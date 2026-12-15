@@ -212,7 +212,8 @@ def test_the_automated_review_is_attached_to_every_draft_and_the_spec_submit_rea
     bad = draft_body(title="Approve expense", statement="Expenses are approved quickly by managers.")
     with pytest.raises(ValidationError, match="specification review .* fails on this draft") as e:
         p.c["requirement.draft"](ctx(p, elic, "requirement.draft", bad, key="d2"))     # run 7: the run is told
-    assert "same title" in str(e.value) and "vague term" in str(e.value)
+    assert "vague term" in str(e.value) and "same title" not in str(e.value)    # same title = a revision of a
+    assert thaw(p.proj("requirement", a).data)["statement"] == draft_body()["statement"]   # refused: a unchanged
     b = p.req.draft({**thaw(p.proj("task", elic).data), "id": elic}, bad, idempotency_key="d2-human")
     p.req.attach_review(p.prj)                  # a draft recorded another way still gets the set's review
     ra, rb = (thaw(p.proj("requirement", r).data) for r in (a, b))
@@ -224,6 +225,29 @@ def test_the_automated_review_is_attached_to_every_draft_and_the_spec_submit_rea
     review = thaw(p.proj("requirement", a).data)["review"]
     assert p.req.submit_spec(a, review=review, elicitation_report=rep, idempotency_key="s-a") == "PROPOSED"
 
+
+def test_a_same_title_draft_revises_the_agents_draft_in_place_and_nothing_else(p):
+    """CP18-01 / CR-0016 rev 2 rework: requirement.draft with the title of the run's own DRAFT replaces that draft's
+    content (same id, the set re-reviewed); a PROPOSED (or APPROVED) requirement is never revised this way: the
+    same title then drafts a new requirement."""
+    elic = to_requirements(p).entity_id
+    a = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(), key="d1"))["id"]
+    better = "A manager can approve a pending expense of a direct report within the approval limit."
+    again = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(statement=better), key="d2"))
+    assert again["id"] == a and p.state("requirement", a) == "DRAFT"
+    assert thaw(p.proj("requirement", a).data)["statement"] == better
+    with p.store.read() as u:
+        same = [r.entity_id for r in u.projections.list("requirement") if r.data.get("title") == "Approve expense"]
+    assert same == [a]                                                                     # no second draft
+    assert thaw(p.proj("requirement", a).data)["review"]["findings"] == []               # re-reviewed, clean
+    rep = report(p.prj)
+    p.c["elicitation_report.submit"](ctx(p, elic, "elicitation_report.submit", {"report": rep}, key="er1"))
+    review = thaw(p.proj("requirement", a).data)["review"]
+    assert p.req.submit_spec(a, review=review, elicitation_report=rep, idempotency_key="s-a") == "PROPOSED"
+    n = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(statement=better + " Also by delegate."),
+                                     key="d3"))["id"]                    # PROPOSED: never revised, a new draft
+    assert n != a and p.state("requirement", n) == "DRAFT" and p.state("requirement", a) == "PROPOSED"
+    assert thaw(p.proj("requirement", a).data)["statement"] == better
 
 OPERATOR = {"id": "asmh-eval-operator", "kind": "service"}
 

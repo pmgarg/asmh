@@ -621,3 +621,58 @@ def test_the_elicitation_instruction_names_the_review_rules_and_the_schemas_chec
     for must in ("Given", "When", "Then", "observable outcome", "vague", "`quality_characteristic`", "`target`",
                  "title", "`assumption_ids`", "first report", "UNANSWERED"):
         assert must in text, must
+
+
+def _spec_review_failure(view, project_id):
+    """A's asmh.sched.design_stage.spec_review_failure (phase1/ws-a-cp18d 9fcdf0c), copied for this C branch until
+    asmh.sched.api exports it: (digest, {verdicts, findings}) of the attached review of a non-PASS DRAFT set."""
+    from asmh.sched.design_stage import content_digest       # test only: the digest A's function uses
+    drafts = sorted((q for q in view.projections("requirement") if q.data.get("project_id") == project_id
+                     and q.state == "DRAFT" and not q.data.get("derived_from")), key=lambda q: q.entity_id)
+    if not drafts:
+        return None
+    reviews = {content_digest({"review": thaw(q.data).get("review") or {},
+                               "set": sorted(thaw(q.data).get("review_set") or ())}) for q in drafts}
+    if len(reviews) != 1:
+        return None
+    d = thaw(drafts[0].data)
+    review, members = d.get("review") or {}, sorted(d.get("review_set") or ())
+    if members != [q.entity_id for q in drafts]:
+        return None
+    verdicts = {k: review.get(k) for k in ("unambiguity", "completeness", "consistency", "testability")}
+    if all(v == "PASS" for v in verdicts.values()):
+        return None
+    return reviews.pop(), {"verdicts": verdicts, "findings": list(review.get("findings") or [])}
+
+
+def test_a_spec_review_rework_context_is_verified_against_the_recomputed_failure_and_names_the_drafts(p, monkeypatch):
+    """CP18-01 / CR-0016 rev 2: an ELICITATION rework task whose reason is SPEC_REVIEW_FAILED {record <project>,
+    digest} gets a pinned item with the verdicts, the findings, the drafts to revise and how to revise them, only when
+    recomputing spec_review_failure from committed state gives the same digest. Without the function: fail closed."""
+    import asmh.sched.api as sched
+    from tests.dev.test_req_proposals import draft_body
+    elic = to_requirements(p)
+    t = {**thaw(elic.data), "id": elic.entity_id}
+    a = p.req.draft(t, draft_body(), idempotency_key="d1")
+    b = p.req.draft(t, draft_body(statement="A manager approves an expense of a direct report quickly."),
+                    idempotency_key="d2")                                     # same title + a vague term
+    p.req.attach_review(p.prj)
+    run = {"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}
+
+    def rework(reason):
+        c = json.loads(p.bundles.resolve(p.ctx(run, {**t, "reason": reason})["ref"]))
+        return {k: v for k, v in c["contents"].items() if k.startswith("rework/")}
+
+    monkeypatch.delattr(sched, "spec_review_failure", raising=False)
+    with p.store.read() as u:
+        from asmh.core.api import ReadView
+        dig, found = _spec_review_failure(ReadView(u), p.prj)
+    reason = [{"type": "SPEC_REVIEW_FAILED", "record": p.prj, "digest": dig, "findings": found}]
+    assert rework(reason) == {}                                         # no recomputation available: not shown
+    monkeypatch.setattr(sched, "spec_review_failure", _spec_review_failure, raising=False)
+    (text,) = rework(reason).values()
+    assert found["verdicts"]["consistency"] == "FAIL" and '"consistency": "FAIL"' in text
+    assert all(f in text for f in found["findings"]) and "same title" in text
+    assert a in text and b in text and "Drafts to revise" in text and "SAME title" in text
+    for bad in ({"digest": "sha256:" + "0" * 64}, {"record": new_id("prj")}, {"type": "REVIEW_DENIED"}):
+        assert rework([{**reason[0], **bad}]) == {}, bad

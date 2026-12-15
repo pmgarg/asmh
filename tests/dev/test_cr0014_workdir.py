@@ -134,13 +134,8 @@ RESEARCH_PLAN: dict = {}             # task id -> the research_plan.update body 
 
 def _research_plan(p):
     """A level 2 research plan for the trial's project (the run's deliverable: mw.completion_gate, CP17-01)."""
-    from pathlib import Path
-    root = Path(__file__).resolve().parents[2]
-    body = json.loads((root / "asmh/schemas/examples/proposals/research-plan-update/valid-min.json").read_text())
-    body["plan"]["project_id"] = p.prj
-    for i, r in enumerate(body["plan"]["persistent_rubric"]):
-        r["id"] = f"R{i + 1}"
-    return body
+    from tests.dev.stage_fixtures import research_plan_body
+    return research_plan_body(p.prj)
 
 
 def plan(kind, task_id):
@@ -175,7 +170,7 @@ def trial(tmp_path, pi_image, base_registry):  # noqa: F811
     def protected_test(ctx):                 # D composes the real committer; this one reads the body like D's does
         body = thaw(ctx.body)
         submitted.append((body, t.test_body_of(ctx, body["test"]["body"]["content_digest"])))
-        return Committed("record:protected_test", f"pt-{ctx.run.run_id}", 1)
+        return Committed("record:protected_test", "art_" + ctx.run.run_id.split("_", 1)[1], 1)   # a K5 id
 
     def research_plan(ctx):
         submitted.append((thaw(ctx.body), None))

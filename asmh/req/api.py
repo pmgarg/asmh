@@ -17,9 +17,9 @@ from asmh.req.records import (REQUIREMENT_GUARDS, adds_behaviour, blocking_open,
 from asmh.req.review import (CHARACTERISTICS_29148, STAKEHOLDER_CLASSES, apply_quality_review, check_set,
                              quality_items, review_rounds, stakeholder_map_digest, stakeholder_map_problems)
 from asmh.req.service import ApprovalPort, JobPort, RequirementsService
-from asmh.req.proposals import is_brownfield, proposal_committers
+from asmh.req.proposals import draft_review_problems, is_brownfield, proposal_committers, revisable_draft
 
-__all__ = ["accepted_request_problem", "request_ref_for", "request_ref_of", "answer_consultation", "consultation_record", "discovery_problems", "discovery_submission",
+__all__ = ["draft_review_problems", "revisable_draft", "accepted_request_problem", "request_ref_for", "request_ref_of", "answer_consultation", "consultation_record", "discovery_problems", "discovery_submission",
            "criterion_ids", "lint_criteria", "lint_criterion", "REQUIREMENT_GUARDS", "adds_behaviour",
            "blocking_open", "check_proposer", "clarification", "entity_problems", "entity_view", "new_version",
            "record_scope_review", "report_assumptions", "requirement_derive", "requirement_draft",

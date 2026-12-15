@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socketserver
 import threading
 from http.server import BaseHTTPRequestHandler
@@ -79,12 +80,17 @@ class ScriptedModel:
 
     def _next(self, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
         """The next turn. A `{"retry": tool_call, "on": text, "max": k}` entry re-issues the tool call (as a real model
-        would after a transient refusal) while the last tool result contains `on`, at most k times, then is skipped."""
+        would after a transient refusal) while the last tool result contains `on`, at most k times, then is skipped.
+        A turn with `"fill_sha": true` has `{{sha}}` replaced by the 40-hex commit id in the last tool result."""
         while True:
             n = self._n
             turn = self.script[n] if n < len(self.script) else {"text": "done"}
             if "retry" not in turn:
                 self._n += 1
+                if turn.get("fill_sha"):            # {{sha}} = the commit the last tool result printed (git rev-parse)
+                    m = re.search(r"\b[0-9a-f]{40}\b", _last_tool_result(body))
+                    turn = json.loads(json.dumps({k: v for k, v in turn.items() if k != "fill_sha"})
+                                      .replace("{{sha}}", m.group(0) if m else "{{sha}}"))
                 return turn, n
             last = _last_tool_result(body)
             if turn["on"] in last and turn.setdefault("_tries", 0) < turn["max"]:

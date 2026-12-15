@@ -36,10 +36,8 @@ def feed(p, kind):
         turns = [propose("requirement.draft", draft_body()), propose("elicitation_report.submit",
                                                                     {"report": report(p.prj)})]
     elif kind == "RESEARCH":
-        plan = json.loads((ROOT / "asmh/schemas/examples/proposals/research-plan-update/valid-min.json").read_text())
-        plan["plan"]["project_id"] = p.prj
-        for i, r in enumerate(plan["plan"]["persistent_rubric"]):
-            r["id"] = f"R{i + 1}"
+        from tests.dev.stage_fixtures import research_plan_body
+        plan = research_plan_body(p.prj)
         shell = {"name": "shell", "input": {"command": "pwd; ls -A"}}
         # K1 s2: a permission the control plane does not answer within 3 x 250 ms is refused (fail closed). On a busy
         # CI runner the in-process plane once stalled past that window (CI 49234285788 attempt 1); a real model would

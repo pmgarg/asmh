@@ -46,29 +46,20 @@ from asmh.adapters.sdk import AdapterBase, message_issues, rfc3339, same_token
 ACTOR = {"id": "asmh-adapter-manager", "kind": "service"}
 SINK_ACTOR = {"id": "asmh-run-endpoints", "kind": "service"}
 SETTLED = ("ACCEPTED", "REJECTED", "DUPLICATE")
-# mw.completion_gate (middleware-baseline.yaml, BLOCKING at before_completion, control plane; CP17-01): a run of a
-# pre-specification planner task completes only once its deliverable proposal was ACCEPTED for that run (the
-# context's DELIVERABLES). R12/T06 (run_result_valid) refuse it otherwise; the refusal names what is missing.
-COMPLETION_GATE = "completion_gate"
-COMPLETION_DELIVERABLES: dict[str, tuple[str, ...]] = {
-    "DISCOVERY": ("discovery_report.submit",),
-    "ELICITATION": ("elicitation_report.submit",),
-    "RESEARCH": ("research_plan.update", "research_report.submit"),
-    "PLANNING": ("task_graph.update",),
-}
+# mw.completion_gate (middleware-baseline.yaml, BLOCKING at before_completion, control plane; CP17-01, CR-0016
+# revision 2): the stage-obligation table (asmh.adapters.stages) decides, for EVERY agent task kind, what completes a
+# run; a kind with no row is refused. R12/T06 (run_result_valid) refuse a COMPLETED result otherwise, naming what is
+# missing. Submission checks from the same table run in EngineRunSink._proposal before the pipeline.
+from asmh.adapters.stages import COMPLETION_GATE, STAGE_OBLIGATIONS, completion_problem, submission_findings  # noqa: E402
+
+COMPLETION_DELIVERABLES: dict[str, tuple[str, ...]] = {k: o.deliverables for k, o in STAGE_OBLIGATIONS.items()}
 
 
 def completion_gate_problem(view: Any, task: Any, run_id: str) -> str | None:
-    """Why the run may not complete yet (None: it may). Reads committed proposal acks only."""
-    kinds = COMPLETION_DELIVERABLES.get(str(task.data.get("kind")))
-    if not kinds:
-        return None
-    ok = [p for p in view.projections(f"record:{ACK_RECORD}")
-          if p.data.get("run_id") == run_id and p.data.get("kind") in kinds and p.data.get("status") == "ACCEPTED"]
-    if ok:
-        return None
-    return (f"{COMPLETION_GATE}: a {task.data.get('kind')} run completes only after its "
-            f"{' or '.join(kinds)} proposal is ACCEPTED, and run {run_id} has none accepted")
+    """Why the run may not complete yet (None: it may). Reads committed proposal acks and state only."""
+    return completion_problem(view, task, run_id)
+
+
 ACK_RECORD = "proposal_ack"
 RESULT_RECORD = "run_result"              # the K1 run result as received, one record per run (record id = run id)
 MODEL_RECORD = "run_model"                 # C6: what answered the run's model calls (record id = run id)
@@ -407,7 +398,12 @@ class EngineRunSink:
             prior = u.projections.get(f"record:{ACK_RECORD}", pid)
         if prior is not None and prior.data.get("idempotency_key") != p["idempotency_key"]:
             return {"proposal_id": pid, "status": "DUPLICATE"}
-        ack = dict(self.pipeline.accept(run, p)) if prior is None else thaw(prior.data["ack"])
+        if prior is not None:
+            ack = thaw(prior.data["ack"])
+        else:
+            findings = self._submission_findings(run, p)
+            ack = ({"proposal_id": pid, "status": "REJECTED", "errors": [{"message": f} for f in findings[:20]]}
+                   if findings else dict(self.pipeline.accept(run, p)))
         issues = message_issues("runtime/proposal-ack", ack)
         if issues or ack.get("proposal_id") != pid:
             ack = {"proposal_id": pid, "status": "REJECTED",
@@ -417,6 +413,19 @@ class EngineRunSink:
                                                  "ack": ack},
                                project_id=run.project_id, actor=SINK_ACTOR, idempotency_key=p["idempotency_key"])
         return ack
+
+    def _submission_findings(self, run: RunView, p: Mapping[str, Any]) -> list[str]:
+        """CR-0016 revision 2 item 2: the deterministic checks the next step applies, from the stage-obligation table,
+        before anything is committed. The findings go back in the REJECTED ack so the run can correct the proposal."""
+        with self.engine.store.read() as u:
+            task = u.projections.get("task", run.task_id)
+            if task is None:
+                return [f"no task {run.task_id}"]
+            try:
+                return submission_findings(ReadView(u), {**thaw(task.data), "id": task.entity_id},
+                                           str(p.get("kind")), p.get("body"))
+            except (KeyError, TypeError, ValueError) as e:         # a malformed body: the pipeline's K5 check names it
+                return [] if p.get("kind") else [f"proposal has no kind ({e!r})"]
 
     def _result(self, run: RunView, r: Mapping[str, Any]) -> dict[str, Any]:
         status = r["status"]
@@ -522,15 +531,25 @@ TRAJECTORY_RECORD = "run_trajectory"
 
 
 def trajectory_event(seq: int, tool: str, params: Mapping[str, Any]) -> dict[str, Any]:
-    """The controller's record of one requested tool call as a D trajectory event (asmh.verify TrajectoryEvent)."""
+    """The controller's record of one requested tool call as a D trajectory event (asmh.verify TrajectoryEvent).
+    Pi's permission requests name B's REGISTERED tools (asmh.adapters.tools.permission_requests: read_file,
+    write_file, edit_file, search {pattern}, shell {argv}); the harness names (view, write, edit) are kept for other
+    runtimes. A shell command is recorded as its command text (argv `bash -c <cmd>` -> <cmd>), so D's monitor sees
+    what ran."""
     p = thaw(params)
     if tool == "shell":
-        return {"seq": seq, "kind": "COMMAND", "value": str(p.get("command", "")), "content": ""}
-    if tool in ("view", "search"):
-        return {"seq": seq, "kind": "FILE_READ", "value": str(p.get("path", ".")), "content": str(p.get("term", ""))}
-    if tool == "write":
+        argv = p.get("argv")
+        if isinstance(argv, (list, tuple)) and argv:
+            cmd = argv[2] if len(argv) >= 3 and argv[1] == "-c" else " ".join(str(a) for a in argv)
+        else:
+            cmd = p.get("command", "")
+        return {"seq": seq, "kind": "COMMAND", "value": str(cmd), "content": ""}
+    if tool in ("view", "read_file", "search"):
+        return {"seq": seq, "kind": "FILE_READ", "value": str(p.get("path", ".")),
+                "content": str(p.get("term", p.get("pattern", "")))}
+    if tool in ("write", "write_file"):
         return {"seq": seq, "kind": "FILE_WRITE", "value": str(p.get("path", "")), "content": str(p.get("content", ""))}
-    if tool == "edit":
+    if tool in ("edit", "edit_file"):
         body = p.get("new") if "new" in p else "\n".join(str(e[2]) for e in p.get("edits") or () if len(e) > 2)
         return {"seq": seq, "kind": "FILE_WRITE", "value": str(p.get("path", "")), "content": str(body or "")}
     return {"seq": seq, "kind": "COMMAND", "value": f"{tool} {json.dumps(p, sort_keys=True)}", "content": ""}
