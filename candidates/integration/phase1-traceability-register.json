@@ -9,10 +9,10 @@
  },
  "evidence_readiness": {
   "COMPONENT_ONLY": 5,
-  "COMPOSED_EVIDENCED": 43,
+  "COMPOSED_EVIDENCED": 45,
   "EXECUTION_EVIDENCED": 22,
   "NO_EVIDENCE": 2,
-  "OPEN_INTEGRATION": 33
+  "OPEN_INTEGRATION": 31
  },
  "rows": [
   {
@@ -3422,7 +3422,7 @@
    "open_integration": [
     "ControlPlane.runtime_path builds AdapterManager without profiles=, so K1 negotiation on the production path has no model profile: every required model feature counts as missing (fail closed). Matching features are never accepted until A passes the model-profile store"
    ],
-   "limitations": "Profile-aware negotiation (profile_gaps) is shown at component and contract level (test_router, test_k1_conformance). On the composed path the catalogue refuses an unserved profile, but feature matching is fail-closed only because no profile store is composed. Phase 1 tasks require no model features, so runs are not blocked.",
+   "limitations": "Profile-aware negotiation (profile_gaps) is shown at component and contract level (test_router, test_k1_conformance). On the composed path the catalogue refuses an unserved profile, but feature matching is fail-closed only because no profile store is composed. Phase 1 tasks require no model features, so runs are not blocked. C now provides the C05.2 store (asmh.router.api.ModelProfiles: K5-validated, digest-pinned profiles by artifact ref; callable as AdapterManager profiles=); A composes it.",
    "class": "CANDIDATE_READY",
    "class_reasons": [
     "1 open integration item(s)",
@@ -3843,15 +3843,25 @@
    "contracts": [],
    "acceptance": "Strategy recorded per run; offloaded outputs referenced by path.",
    "implementation": [
+    "asmh/adapters/pi/adapter.py",
+    "asmh/adapters/pi/runtime.py",
+    "asmh/adapters/runflow.py",
+    "asmh/adapters/trial.py",
     "asmh/context/strategy.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_context_strategy_runs.py::test_a_repository_shipping_pi_configuration_is_refused_before_pi_runs",
+    "tests/dev/test_context_strategy_runs.py::test_a_run_records_and_applies_the_configured_strategy",
+    "tests/dev/test_context_strategy_runs.py::test_a_strategy_the_runtime_cannot_apply_refuses_the_start"
+   ],
    "tests": [
     "tests/dev/test_context_manager.py::test_strategy_comes_from_configuration_and_is_recorded",
     "tests/dev/test_context_manager.py::test_guard_uses_provider_counts_first_and_fires_staged_and_reactive_compaction",
     "tests/dev/test_context_manager.py::test_staged_compaction_collapses_old_observations_and_keeps_verbatim_items",
     "tests/dev/test_context_manager.py::test_full_compaction_archives_history_and_records_touched_artifacts",
-    "tests/dev/test_context_manager.py::test_reset_handoff_uses_the_fixed_template"
+    "tests/dev/test_context_manager.py::test_reset_handoff_uses_the_fixed_template",
+    "tests/dev/test_context_strategy_runs.py::test_the_strategy_comes_from_configuration_and_says_how_pi_applies_it",
+    "tests/dev/test_context_strategy_runs.py::test_workspace_pi_configuration_is_found"
    ],
    "evidence_scope": "COMPONENT",
    "ledger_status": "CANDIDATE_READY",
@@ -3860,13 +3870,10 @@
     "commit": "350bb2044f180a1581ac779ee833bb8a42aec0c7",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48956746671"
    },
-   "open_integration": [
-    "the context strategy (select_strategy: continue / compact / reset) is not selected or recorded per run on the production path; Pi keeps its own session (refused completions continue the same session) and no run records a strategy"
-   ],
-   "limitations": "Component evidence only for strategy selection, compaction and the reset handoff template. Output offloading is on the production path through the shim (offloaded outputs referenced by workspace path; see S1.6.6). C can record the selected strategy on each run (K1 start config + run context) in its own lane.",
+   "open_integration": [],
+   "limitations": "The Pi runtime supports `continue` (auto-compaction off) and `compact`; Pi's compaction is its own model-written summary of older turns, not the deterministic C12.2 compaction of asmh.context.strategy (recorded as the run's `mechanism`). `reset` is refused at start (Pi has no fresh-session handoff). The default stays `compact` (Pi's behaviour before this change). Output offloading is done by the shim on the production path.",
    "class": "CANDIDATE_READY",
    "class_reasons": [
-    "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
    "evidence_kinds": {
@@ -3875,10 +3882,17 @@
      "tests/dev/test_context_manager.py::test_guard_uses_provider_counts_first_and_fires_staged_and_reactive_compaction",
      "tests/dev/test_context_manager.py::test_reset_handoff_uses_the_fixed_template",
      "tests/dev/test_context_manager.py::test_staged_compaction_collapses_old_observations_and_keeps_verbatim_items",
-     "tests/dev/test_context_manager.py::test_strategy_comes_from_configuration_and_is_recorded"
+     "tests/dev/test_context_manager.py::test_strategy_comes_from_configuration_and_is_recorded",
+     "tests/dev/test_context_strategy_runs.py::test_the_strategy_comes_from_configuration_and_says_how_pi_applies_it",
+     "tests/dev/test_context_strategy_runs.py::test_workspace_pi_configuration_is_found"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_context_strategy_runs.py::test_a_repository_shipping_pi_configuration_is_refused_before_pi_runs",
+     "tests/dev/test_context_strategy_runs.py::test_a_run_records_and_applies_the_configured_strategy",
+     "tests/dev/test_context_strategy_runs.py::test_a_strategy_the_runtime_cannot_apply_refuses_the_start"
     ]
    },
-   "evidence_readiness": "OPEN_INTEGRATION"
+   "evidence_readiness": "COMPOSED_EVIDENCED"
   },
   {
    "story": "S1.8.3",
@@ -5988,16 +6002,23 @@
    ],
    "acceptance": "Usage reconciles with the ledger within 1%.",
    "implementation": [
-    "asmh/api/usage.py"
+    "asmh/adapters/pi/adapter.py",
+    "asmh/adapters/trial.py",
+    "asmh/api/usage.py",
+    "asmh/router/profiles.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_usage_runs.py::test_calls_that_cannot_be_priced_are_never_recorded_at_zero",
+    "tests/dev/test_usage_runs.py::test_every_answered_call_of_a_real_run_is_a_usage_record_that_reconciles_with_the_ledger"
+   ],
    "tests": [
     "tests/dev/test_router.py::test_usage_record_is_valid_and_costed_from_the_profile",
     "tests/dev/test_router.py::test_invalid_usage_is_refused",
     "tests/dev/test_router.py::test_usage_reconciles_with_the_ledger_within_one_percent",
     "tests/dev/test_router.py::test_reconcile_against_the_gateway_budget_ledger",
     "tests/dev/test_router.py::test_cost_report_per_component_and_position",
-    "tests/dev/test_router.py::test_pareto_frontier"
+    "tests/dev/test_router.py::test_pareto_frontier",
+    "tests/dev/test_usage_runs.py::test_the_profile_store_pins_validated_profiles_and_prices_like_the_gateway"
    ],
    "evidence_scope": "COMPONENT",
    "ledger_status": "CANDIDATE_READY",
@@ -6006,13 +6027,10 @@
     "commit": "67aeb9bf1d853d9656ba973f2a6051fd36f8f4fd",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48957489844"
    },
-   "open_integration": [
-    "no producer on the production path: usage records are not created from the gateway's settled calls or the run telemetry, and the per-component cost report and the ledger reconciliation are not run over a composed run"
-   ],
-   "limitations": "Component evidence only (asmh/api/usage.py: records, reconciliation within 1% against B's gateway ledger format, cost report). Spend itself is reserved and settled per call by B's RoutedGateway on the composed path; the usage-record producer is C's next item.",
+   "open_integration": [],
+   "limitations": "Composed on PiTrial with the scripted model behind B's real routed gateway and A's real budget ledger; the real-model workflow must compose RunUsageRecorder with K5 model profiles of the real models (A). Input positions are not attributed (all `other`); every call is purpose MAIN_TURN (Pi's own compaction calls are not told apart); the gateway's long-prompt tier has no place in K5 pricing, so such calls show as a reconciliation difference.",
    "class": "CANDIDATE_READY",
    "class_reasons": [
-    "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
    "evidence_kinds": {
@@ -6022,10 +6040,15 @@
      "tests/dev/test_router.py::test_pareto_frontier",
      "tests/dev/test_router.py::test_reconcile_against_the_gateway_budget_ledger",
      "tests/dev/test_router.py::test_usage_reconciles_with_the_ledger_within_one_percent",
-     "tests/dev/test_router.py::test_usage_record_is_valid_and_costed_from_the_profile"
+     "tests/dev/test_router.py::test_usage_record_is_valid_and_costed_from_the_profile",
+     "tests/dev/test_usage_runs.py::test_the_profile_store_pins_validated_profiles_and_prices_like_the_gateway"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_usage_runs.py::test_calls_that_cannot_be_priced_are_never_recorded_at_zero",
+     "tests/dev/test_usage_runs.py::test_every_answered_call_of_a_real_run_is_a_usage_record_that_reconciles_with_the_ledger"
     ]
    },
-   "evidence_readiness": "OPEN_INTEGRATION"
+   "evidence_readiness": "COMPOSED_EVIDENCED"
   },
   {
    "story": "S1.15.1",
