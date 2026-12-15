@@ -155,8 +155,30 @@ def _diagnostics(p, op) -> dict:
                 continue
             out["proposal_acks"].append({k: (str(v)[:400] if not isinstance(v, (int, float, bool)) else v)
                                          for k, v in d.items() if k not in ("body",)})
+        kinds = {t.entity_id: t.data.get("kind") for t in u.projections.list("task")}
+        # every tool call each run requested on the permission path (B2), in order: what a run spent its turns on
+        out["trajectories"] = []
+        for r in u.projections.list("record:run_trajectory"):
+            d = thaw(r.data)
+            ev = list(d.get("events") or ())
+            out["trajectories"].append({"task_kind": kinds.get(d.get("task_id")), "run_id": d.get("run_id"),
+                                        "calls": len(ev), "events": [f"{e.get('kind')} {str(e.get('value'))[:160]}"
+                                                                     for e in ev[-60:]]})
         out["isolation_records"] = sorted(str((r.data or {}).get("status"))
                                           for r in u.projections.list("record:run_isolation"))
+    tel = getattr(p, "telemetry", None)
+    if tel is not None:                 # the runtime's own tool spans: also the proposal tools, which skip B2
+        by_run: dict = {}
+        for sp in list(tel.spans):
+            a = sp.attributes
+            if sp.name == "asmh.tool":
+                by_run.setdefault(a.get("asmh.run_id"), []).append(
+                    f"{a.get('asmh.tool.name')} exit={a.get('asmh.tool.exit_code')} bytes={a.get('asmh.tool.output_bytes')}")
+            elif sp.name == "gen_ai.client":
+                by_run.setdefault(a.get("asmh.run_id"), []).append(
+                    f"model in={a.get('gen_ai.usage.input_tokens')} cache_read={a.get('asmh.usage.cache_read_tokens')} "
+                    f"out={a.get('gen_ai.usage.output_tokens')}")
+        out["tool_spans"] = {rid: {"calls": len(v), "last": v[-60:]} for rid, v in by_run.items()}
     if op is not None:
         out["operator"] = [{"kind": d.kind, "outcome": d.outcome, "reason": d.reason[:300],
                             "failed_checks": {k: v[:200] for k, v in d.checks.items() if v}} for d in op.log][:40]
@@ -226,6 +248,10 @@ def test_one_real_model_composed_trial_in_microvms(evidence, policy_trust, signe
                           budget_account_usd=st["model_usd"])
             report.update(_evidence_classes(p, report))
             report["usage"] = _usage(p, [r.entity_id for r in runs])
+            t0 = min((r.at for r in recs), default=0.0)       # per call: where the tokens and the money went
+            report["calls"] = [{"s": round(r.at - t0), "status": r.status, "in": r.input_tokens,
+                                "cache_read": r.cache_read_input_tokens, "cache_write": r.cache_creation_input_tokens,
+                                "out": r.output_tokens, "usd": round(r.charged_usd, 6)} for r in recs]
             report["runs_unrecorded"] = {r.entity_id: r.state for r in runs
                                          if report["model_provenance"].get(r.entity_id) == "UNRECORDED"}
         report_path.parent.mkdir(parents=True, exist_ok=True)

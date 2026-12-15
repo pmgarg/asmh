@@ -2792,6 +2792,11 @@ class PiRuntime:
         self.profiles = ModelProfiles({PROFILE: rm["profile"] if rm is not None else scripted_profile()})
         self.usage = RunUsageRecorder(p.cp.engine, self.profiles)
         bind_kw = {"profiles": self.profiles} if "profiles" in inspect.signature(self.trial.bind).parameters else {}
+        if rm is not None:
+            # S1.14.2: a real-model run's runtime spans (each tool call: name, exit code, output size) reach C's
+            # collector through the authenticated run API, so a stalled run can be explained (run 18)
+            from asmh.api.telemetry import Collector
+            p.telemetry = bind_kw["telemetry"] = Collector(pricing=lambda model: None)
         self.trial.bind(p.cp, model_gateway_for=gateway, usage=self.usage, **bind_kw,
                         run_identity=ids, policy=p.cp.run_permissions(confinement_of=self.trial.confinement_of), policy_bundle=lambda r: POLICY_BUNDLE,
                         model=lambda task: (model_doc, PROFILE),
