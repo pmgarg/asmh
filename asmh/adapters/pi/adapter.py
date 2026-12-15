@@ -132,7 +132,8 @@ class PiAdapter(ContainerAdapter):
                  image: str = IMAGE, canaries: Sequence[str] = (), run_timeout_s: int = 1800,
                  criteria_of: Callable[[Mapping[str, Any]], Sequence[str]] | None = None,
                  composed_kinds: Callable[[], Collection[str]] | None = None,
-                 context_config: Mapping[str, Any] | None = None, **kw: Any):
+                 context_config: Mapping[str, Any] | None = None,
+                 model_profile_of: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None, **kw: Any):
         if not callable(model_gateway_for):
             raise ValueError("PiAdapter needs model_gateway_for: the run's model gateway (budget reservation per call, "
                              "FR-CP-07) is the only model path")
@@ -162,6 +163,8 @@ class PiAdapter(ContainerAdapter):
         # error never breaks the model call: it is kept in usage_errors, and the run's reconciliation shows the gap
         self.on_model_calls: Callable[[str, Sequence[Any]], Any] | None = None
         self.usage_errors: dict[str, list[str]] = {}
+        # run 20: (start request) -> the run's pinned K5 model profile; Pi's maxTokens/contextWindow come from it
+        self.model_profile_of = model_profile_of
 
     def _declaration(self) -> dict[str, Any]:
         d = super()._declaration()
@@ -216,6 +219,7 @@ class PiAdapter(ContainerAdapter):
             if not callable(getattr(gw, "handle", None)):
                 raise LaunchRefused("the control plane built no model gateway for this run (fail closed)")
             gate = serve_model_channel(sock / "model.sock", self._observed(rid, gw))
+            gw_max = getattr(getattr(getattr(gw, "route", None), "gateway", None), "max_output_tokens", None)
             prov = model_provenance(gw, self.model_id_of(request["model"]))
             self.provenance[rid] = prov
             if self.on_model_provenance is not None:          # recorded before the run can make a model call
@@ -244,11 +248,31 @@ class PiAdapter(ContainerAdapter):
                "idle_s": lim["cmd_idle_s"], "absolute_s": lim["cmd_abs_s"], "output_cap_tokens": lim["output_cap_tokens"],
                "control_sock": "/asmh/sock/control.sock", "model_sock": model_sock, "canaries": self.canaries,
                "run_timeout_s": self.run_timeout_s, "runtime_version": PI_VERSION,
-               "context_strategy": strategy}
+               "context_strategy": strategy, **self.model_limits(request, gw_max)}
         (run_dir / "config.json").write_text(json.dumps(cfg))
         (run_dir / "config.json").chmod(0o644)
         with self._runs_lock:
             self._runs[rid] = {"server": srv, "gate": gate, "dir": run_dir}
+
+    def model_limits(self, request: Mapping[str, Any], gateway_max: int | None = None) -> dict[str, int]:
+        """Pi's per-call output limit and context window, exactly the run's pinned model profile's max_output_tokens
+        and context_window (real-model runs 17/18/20: every DESIGN call stopped at a fixed 8192 output tokens, cutting
+        the compilation's tool call). No adapter default and no cap: the gateway's per-call reservation prices the
+        worst case, so the run budget bounds spend. The one exception is the run's gateway route's own
+        max_output_tokens (B's floor refuses any request above it), applied only when lower and recorded. No profile
+        port, or a profile without both limits, refuses the start (fail closed: never a guessed limit)."""
+        prof = self.model_profile_of(request) if self.model_profile_of is not None else None
+        if not isinstance(prof, Mapping) or not all(isinstance(prof.get(k), int) and not isinstance(prof.get(k), bool)
+                                                    and prof.get(k) > 0 for k in ("max_output_tokens", "context_window")):
+            raise LaunchRefused(f"MODEL_PROFILE_UNRESOLVED: no model profile with max_output_tokens and "
+                                f"context_window for {request.get('model_profile')!r}: Pi's limits are never guessed")
+        out = {"max_tokens": prof["max_output_tokens"], "context_window": prof["context_window"],
+               "profile_max_output_tokens": prof["max_output_tokens"]}
+        if isinstance(gateway_max, int) and gateway_max < out["max_tokens"]:
+            # the run's gateway route refuses any request above its own max_output_tokens (B's floor), so asking
+            # for more would fail every call: the effective limit is the lower one, recorded with both inputs
+            out.update(max_tokens=gateway_max, gateway_max_output_tokens=gateway_max)
+        return out
 
     def _observed(self, rid: str, gw: Any) -> Callable[[str, Mapping[str, str], bytes], Any]:
         """The gateway's handle, telling `on_model_calls` the gateway records (B's RoutedGateway `gateway.records`)

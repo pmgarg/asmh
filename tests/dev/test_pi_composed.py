@@ -73,7 +73,8 @@ class PiPlatform(RunPlatform):
                        bundle_resolver=bundles.resolve if bundles is not None else lambda ref: OBJECTIVE, endpoints=None, token_for=lambda rid: "wl-" + rid,
                        manifest_resolver=lambda ref: MANIFEST if ref == MREF else None,
                        model_gateway_for=lambda req: self.gateway_for(req), clock=lambda: clock.at,
-                       run_timeout_s=240, sandbox_plan=lambda run_id: sandbox_plan(self.eng, run_id))
+                       run_timeout_s=240, sandbox_plan=lambda run_id: sandbox_plan(self.eng, run_id),
+                       model_profile_of=lambda req: {"max_output_tokens": 4096, "context_window": 200000})
         decl = pi.declare()
         super().__init__(store, clock, _workspace(root), adapter=pi, probes_for=decl["capabilities"],
                          tools=lambda task: PI_TOOLS, middleware=lambda task: MREF, telemetry=self.collector,

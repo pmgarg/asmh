@@ -71,7 +71,16 @@ const PROPOSAL_TOOLS = KINDS.length === 0 ? [] : [
       rationale: Type.Optional(Type.String()) }) },
 ];
 
+// run 20: Pi's request builder caps max_tokens at min(model maxTokens, 32000); the run's pinned model profile decides
+// instead (ASMH_MAX_TOKENS = its max_output_tokens). The gateway's per-call reservation prices that worst case.
+const MAX_TOKENS = Number(process.env.ASMH_MAX_TOKENS || "0");
+
 export default function (pi: ExtensionAPI) {
+  if (MAX_TOKENS > 0) {
+    pi.on("before_provider_request", (event: any) =>
+      (event && event.payload && typeof event.payload === "object") ? { ...event.payload, max_tokens: MAX_TOKENS }
+                                                                    : undefined);
+  }
   for (const t of [...TOOLS, ...PROPOSAL_TOOLS]) {
     pi.registerTool({
       name: t.name, label: t.name, description: t.description, parameters: t.parameters,

@@ -36,7 +36,8 @@ from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, PROFILE, ROUTE
 from tests.dev.test_runflow import MINE, MODEL
 from tests.dev.test_scripted_agent import TrialPlatform, real_decider
 
-PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"]}
+PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"],
+               "max_output_tokens": 128000, "context_window": 1000000}   # run 20: Pi limits come from it
 RUN = "run_01M9QZZZZZZZZZZZZZZZZZZZZZ"
 CANDIDATE_MARK = "CANDIDATE-CODE-MARK-7f3a"
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
