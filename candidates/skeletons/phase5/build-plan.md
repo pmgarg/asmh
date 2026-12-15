@@ -150,3 +150,24 @@ there in phase 2). Moving a skeleton file is allowed; changing its refusal into 
 * **OI-5.4:** TBC values to confirm with the owner when the phase opens: `max_workers` 2, N-version `n` 2,
   escalation after 2 failures, T_max 15, reflection rounds 2, depth 3, repair budget 3, R thresholds 0.9 and 0.5.
 * Paid runs: only S5.4.5/S5.4.6 need model spend; estimate per run before reserving.
+
+## Batch 2 status (2026-12-15, branch `skeleton/phase5-rules`)
+
+Batch 5a's deterministic rules are ported, still with no ledger change and nothing enabled at runtime:
+
+| Rule | Production function | Gated operation (refuses below runtime phase 5) |
+|---|---|---|
+| numeric comparison, SR-03 freeze validation, SR-06 verdict, SR-20 preservation | `asmh/verify/scientific/rules.py` | `numeric.compare`, `numeric.derive_reproduction` |
+| SR-19 N-version selection with frozen obligation set | `asmh/sched/nversion_rules.py` | `nversion.select_candidate` |
+| SR-09 frontier and outcome, SR-12 claims, SR-13 audit, SR-16 spike replay | `asmh/research/deep/rules.py` | `frontier.ready_frontier`, `rubrics.derive_outcome`, `claims.check_claim`, `claims.audit_report` |
+
+Proof: `tests/dev/test_phase5_rules.py` swaps the production functions into the frozen reference kernel and runs its
+own counterexample suites on them (AU7-H01, H03, H05, H06, H07 incl. kernel paths; CX-5 to CX-8; RX2-A3; RX4-15):
+all pass; a control with accept-everything stubs fails the same suites; differential property tests for the numeric,
+spike and re-verification rules. Production forms that differ on purpose: RFC 8785 record digests for subtask specs,
+security-module host canonicalisation, an unknown numeric mode fails closed.
+
+Still open in 5a: the C09.16 binding of a spike report to the subtask definition it answered (controller records,
+built with the RESEARCH proposal path); `research/paper/*` operations stay refusing until `asmh.verify.api` exports the
+SR-03/SR-20 functions (D owns that file); the CLAIM_CHECK entailment needs the calibrated judge (phase 4).
+CR drafts for OI-5.1 and OI-6.1: `candidates/skeletons/cr-drafts/`.

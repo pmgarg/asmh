@@ -1,0 +1,69 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://schemas.asmh.local/v1/api/feedback-create.cr-draft-s2-02.schema.json",
+ "title": "API request: create engineer feedback (CR draft S2-02)",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "subject",
+  "tag",
+  "polarity",
+  "cited_words",
+  "reason_category"
+ ],
+ "properties": {
+  "subject": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "RUN",
+      "RELEASE"
+     ]
+    },
+    "id": {
+     "$ref": "../common.schema.json#/$defs/id"
+    }
+   },
+   "required": [
+    "type",
+    "id"
+   ]
+  },
+  "tag": {
+   "type": "string",
+   "enum": [
+    "MISUNDERSTOOD_REQUIREMENT",
+    "OVER_COMPLICATED_DESIGN",
+    "INCONVENIENT_RESULT",
+    "UNNECESSARY_QUESTIONS",
+    "TOO_SLOW",
+    "HUMAN_REPAIR_NEEDED"
+   ]
+  },
+  "polarity": {
+   "type": "string",
+   "enum": [
+    "POSITIVE",
+    "NEGATIVE"
+   ]
+  },
+  "cited_words": {
+   "type": "string",
+   "minLength": 1,
+   "maxLength": 2000
+  },
+  "reason_category": {
+   "type": "string",
+   "enum": [
+    "EXECUTION",
+    "MISUNDERSTANDING",
+    "OMISSION",
+    "COMMUNICATION",
+    "OTHER"
+   ]
+  }
+ }
+}

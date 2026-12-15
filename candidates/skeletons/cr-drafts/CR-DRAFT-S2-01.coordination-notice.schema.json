@@ -1,0 +1,254 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://schemas.asmh.local/v1/artifacts/coordination-notice.cr-draft-s2-01.schema.json",
+ "title": "Coordination Notice",
+ "description": "CR draft S2-01 overlay (LLD C03.12, FR-TG-14, story S5.4.3): a versioned control-plane record through which parallel workers coordinate instead of chatting. Members marked x-asmh-derived are written only by the control plane (SR-00).",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "artifact_type",
+  "schema_version",
+  "project_id",
+  "version",
+  "created_at",
+  "produced_by",
+  "notice_id",
+  "kind",
+  "from_task",
+  "subject",
+  "body",
+  "needs_ack_from",
+  "status"
+ ],
+ "properties": {
+  "artifact_type": {
+   "const": "CoordinationNotice"
+  },
+  "schema_version": {
+   "const": "1.0.0-draft.6"
+  },
+  "project_id": {
+   "$ref": "../common.schema.json#/$defs/id"
+  },
+  "version": {
+   "$ref": "../common.schema.json#/$defs/version"
+  },
+  "created_at": {
+   "$ref": "../common.schema.json#/$defs/timestamp"
+  },
+  "produced_by": {
+   "type": "object",
+   "properties": {
+    "principal": {
+     "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "run_id": {
+     "$ref": "../common.schema.json#/$defs/id"
+    },
+    "task_id": {
+     "$ref": "../common.schema.json#/$defs/id"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "principal"
+   ]
+  },
+  "notice_id": {
+   "$ref": "../common.schema.json#/$defs/id"
+  },
+  "kind": {
+   "type": "string",
+   "enum": [
+    "BLOCKER",
+    "INTERFACE_CHANGE_REQUEST",
+    "DEPENDENCY_READY",
+    "CLARIFICATION",
+    "CANCELLATION",
+    "HANDOFF"
+   ]
+  },
+  "from_task": {
+   "$ref": "../common.schema.json#/$defs/id"
+  },
+  "subject": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "INTERFACE",
+      "TASK"
+     ]
+    },
+    "interface_id": {
+     "type": "string",
+     "minLength": 1
+    },
+    "interface_version": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "task_id": {
+     "$ref": "../common.schema.json#/$defs/id"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "INTERFACE"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "interface_id",
+       "interface_version"
+      ],
+      "not": {
+       "required": [
+        "task_id"
+       ]
+      }
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "TASK"
+       }
+      }
+     },
+     "then": {
+      "required": [
+       "task_id"
+      ],
+      "not": {
+       "anyOf": [
+        {
+         "required": [
+          "interface_id"
+         ]
+        },
+        {
+         "required": [
+          "interface_version"
+         ]
+        }
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "body": {
+   "type": "string",
+   "minLength": 1,
+   "maxLength": 4000
+  },
+  "needs_ack_from": {
+   "type": "array",
+   "items": {
+    "$ref": "../common.schema.json#/$defs/id"
+   },
+   "uniqueItems": true
+  },
+  "acks": {
+   "type": "array",
+   "x-asmh-derived": {
+    "rule": "SR-00"
+   },
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "task_id": {
+      "$ref": "../common.schema.json#/$defs/id"
+     },
+     "at": {
+      "$ref": "../common.schema.json#/$defs/timestamp"
+     }
+    },
+    "required": [
+     "task_id",
+     "at"
+    ]
+   }
+  },
+  "routed_proposal_id": {
+   "$ref": "../common.schema.json#/$defs/id",
+   "x-asmh-derived": {
+    "rule": "SR-00"
+   }
+  },
+  "status": {
+   "type": "string",
+   "enum": [
+    "OPEN",
+    "ACKNOWLEDGED",
+    "ROUTED",
+    "SUPERSEDED",
+    "CLOSED"
+   ],
+   "x-asmh-derived": {
+    "rule": "SR-00",
+    "agent_may_set": [
+     "OPEN"
+    ]
+   }
+  }
+ },
+ "allOf": [
+  {
+   "if": {
+    "properties": {
+     "kind": {
+      "const": "INTERFACE_CHANGE_REQUEST"
+     }
+    }
+   },
+   "then": {
+    "properties": {
+     "subject": {
+      "properties": {
+       "type": {
+        "const": "INTERFACE"
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "if": {
+    "properties": {
+     "kind": {
+      "enum": [
+       "CANCELLATION",
+       "HANDOFF",
+       "DEPENDENCY_READY"
+      ]
+     }
+    }
+   },
+   "then": {
+    "properties": {
+     "subject": {
+      "properties": {
+       "type": {
+        "const": "TASK"
+       }
+      }
+     }
+    }
+   }
+  }
+ ]
+}

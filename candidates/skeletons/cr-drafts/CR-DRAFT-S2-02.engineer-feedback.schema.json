@@ -1,0 +1,140 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://schemas.asmh.local/v1/artifacts/engineer-feedback.cr-draft-s2-02.schema.json",
+ "title": "Engineer Feedback",
+ "description": "CR draft S2-02 overlay (LLD C17.9, FR-EV-18 with draft.6 amendment A-P06-4, story S6.2.1): structured feedback by an engineer on a run or release, routed to an improvement backlog. Offline harness improvement only; never model training, never a gate input.",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "artifact_type",
+  "schema_version",
+  "project_id",
+  "version",
+  "created_at",
+  "produced_by",
+  "feedback_id",
+  "subject",
+  "tag",
+  "polarity",
+  "cited_words",
+  "reason_category",
+  "backlog"
+ ],
+ "properties": {
+  "artifact_type": {
+   "const": "EngineerFeedback"
+  },
+  "schema_version": {
+   "const": "1.0.0-draft.6"
+  },
+  "project_id": {
+   "$ref": "../common.schema.json#/$defs/id"
+  },
+  "version": {
+   "$ref": "../common.schema.json#/$defs/version"
+  },
+  "created_at": {
+   "$ref": "../common.schema.json#/$defs/timestamp"
+  },
+  "produced_by": {
+   "type": "object",
+   "properties": {
+    "principal": {
+     "$ref": "../common.schema.json#/$defs/principal"
+    },
+    "run_id": {
+     "$ref": "../common.schema.json#/$defs/id"
+    },
+    "task_id": {
+     "$ref": "../common.schema.json#/$defs/id"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "principal"
+   ]
+  },
+  "feedback_id": {
+   "$ref": "../common.schema.json#/$defs/id"
+  },
+  "subject": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "RUN",
+      "RELEASE"
+     ]
+    },
+    "id": {
+     "$ref": "../common.schema.json#/$defs/id"
+    }
+   },
+   "required": [
+    "type",
+    "id"
+   ]
+  },
+  "tag": {
+   "type": "string",
+   "enum": [
+    "MISUNDERSTOOD_REQUIREMENT",
+    "OVER_COMPLICATED_DESIGN",
+    "INCONVENIENT_RESULT",
+    "UNNECESSARY_QUESTIONS",
+    "TOO_SLOW",
+    "HUMAN_REPAIR_NEEDED"
+   ]
+  },
+  "polarity": {
+   "type": "string",
+   "enum": [
+    "POSITIVE",
+    "NEGATIVE"
+   ]
+  },
+  "cited_words": {
+   "type": "string",
+   "minLength": 1,
+   "maxLength": 2000
+  },
+  "reason_category": {
+   "type": "string",
+   "enum": [
+    "EXECUTION",
+    "MISUNDERSTANDING",
+    "OMISSION",
+    "COMMUNICATION",
+    "OTHER"
+   ]
+  },
+  "fairness_flag": {
+   "type": "boolean",
+   "x-asmh-derived": {
+    "rule": "SR-00"
+   }
+  },
+  "reviewed_by": {
+   "$ref": "../common.schema.json#/$defs/principal",
+   "x-asmh-derived": {
+    "rule": "SR-00"
+   }
+  },
+  "backlog": {
+   "type": "string",
+   "enum": [
+    "ELICITATION",
+    "ARCHITECTURE_SELECTION",
+    "USABILITY_VERIFICATION",
+    "CONSULTATION_POLICY",
+    "ROUTING_AND_PLANNING",
+    "VERIFICATION_GAPS"
+   ],
+   "x-asmh-derived": {
+    "rule": "SR-00"
+   }
+  }
+ }
+}

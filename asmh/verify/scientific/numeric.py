@@ -1,6 +1,7 @@
 """Numeric tolerance comparison and computed reproduction verdict (S5.3.5; LLD C13.17; FR-VR-24; SR-06, SR-00).
 
-PHASE 5 SKELETON: every operation refuses (asmh/verify/_skeleton.py). Build plan: candidates/skeletons/phase5/build-plan.md.
+PHASE 5 SKELETON: every operation refuses (asmh/verify/_skeleton.py) while runtime phase < 5; then the gated
+operations run the ported rules (rules.py). Build plan: candidates/skeletons/phase5/build-plan.md.
 
 compare: mode ABS | REL | ABS_OR_REL (numpy.isclose style) | ABS_AND_REL; REL relative to |paper value|; stochastic
 metrics aggregate over seeds_min runs (median or mean); NaN/Inf, overflow and convergence health checks.
@@ -13,24 +14,28 @@ sr06_replay; cases CX-5a/b/c.
 """
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping
 
-from asmh.verify._skeleton import refuse
-from asmh.schemas.models.artifacts.paper_contract_schema import PaperContract
-from asmh.schemas.models.artifacts.scientific_replay_record_schema import ScientificReplayRecord
+from asmh.verify._skeleton import gate
+from asmh.verify.scientific.rules import contract_targets, derive_replay, numeric_pass
 
 PHASE = 5
 STORIES = ("S5.3.5",)
 RECORDS = ("artifacts/scientific-replay-record.schema.json", "artifacts/paper-contract.schema.json")
+RULES = "asmh.verify.scientific.rules"
 OPERATIONS = ("compare", "derive_reproduction")
 
 
-def compare(observed: Sequence[float], *, paper_value: float, target: Mapping[str, Any]) -> Mapping[str, Any]:
-    """Return {pass, aggregate, health} for one numeric comparison under the contract target's tolerance."""
-    refuse(__name__, "compare", "S5.3.5", PHASE)
+def compare(observed: float, *, metric: str, contract: Mapping[str, Any]) -> bool:
+    """Pass flag of one deterministic comparison against the FROZEN contract's target for `metric` (rules.numeric_pass);
+    a metric the contract does not name never passes. Gated: refuses below runtime phase 5."""
+    gate(__name__, "compare", "S5.3.5", PHASE)
+    tg = contract_targets(contract).get(metric) if contract.get("frozen") else None
+    return tg is not None and numeric_pass(tg["paper_value"], observed, tg["mode"], tg["abs_tol"], tg["rel_tol"])
 
 
-def derive_reproduction(record: ScientificReplayRecord, *, contract: PaperContract,
-                        expert_review: Mapping[str, Any] | None) -> str:
-    """Return REPRODUCED | PARTIALLY_REPRODUCED | NOT_REPRODUCED | UNVERIFIABLE, computed (SR-06)."""
-    refuse(__name__, "derive_reproduction", "S5.3.5", PHASE)
+def derive_reproduction(record: Mapping[str, Any], *, contract: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Computed verdict, stage scores and pass flags of a replay record (SR-06, rules.derive_replay). The record's own
+    verdict is ignored. Gated: refuses below runtime phase 5."""
+    gate(__name__, "derive_reproduction", "S5.3.5", PHASE)
+    return derive_replay(record, contract)
