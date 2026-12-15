@@ -31,6 +31,12 @@ are recorded as cancel requests right after (the scheduler cancels them with T18
    catalogue is composed (`runtime_for`), some composed runtime must serve its `required_policies` (the finding
    names the policies the composed runtimes serve). T03 still re-checks both in the lease transaction.
 
+10. design first (phase 2 S2.2.4, FR-AC-04, LLD C10.3-C10.7; only with the `design_first` port composed): an
+   IMPLEMENTATION task is admitted only once the current design compilation covers each requirement it links at the
+   current approved version (an interface realising and a test obligation covering every criterion), every interface
+   it targets is in that compilation, and an independent coverage check of that exact compilation is COMPLETE
+   (`design_first(view, project_id, task) -> reasons`; the composition root's `ControlPlane._design_first`).
+
 Not here: K10 incident repairs (phase 6, R31).
 """
 from __future__ import annotations
@@ -221,12 +227,14 @@ class _Planned:
 class PlannerAdmission:
     def __init__(self, engine: TransitionEngine, leases: LeaseManager, *, max_objectives: int = MAX_OBJECTIVES,
                  runtime_for: Callable[[Mapping[str, Any]], Any] | None = None,
-                 call_reservation: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None):
+                 call_reservation: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
+                 design_first: Callable[[Any, str, Mapping[str, Any]], list[str]] | None = None):
         if type(max_objectives) is not int or not 1 <= max_objectives <= MAX_OBJECTIVES:
             raise ValidationError("max_objectives is an integer from 1 to 3 (tighten-only)")
         self.engine, self.leases, self.max_objectives = engine, leases, max_objectives
         self.runtime_for = runtime_for        # C's catalogue.select(task).runtime (None: no runtime composed)
         self.call_reservation = call_reservation  # task -> what one model call of its run reserves (None: floor only)
+        self.design_first = design_first      # check 10 (phase 2 S2.2.4); None: not composed
         kinds = task_kinds()
         self.pre_spec, self.spec_bound = set(kinds["pre_specification"]), set(kinds["specification_bound"])
 
@@ -294,6 +302,8 @@ class PlannerAdmission:
         for a in body["add_tasks"]:
             errs += self._task_errors(view, a, objectives, approved, request_ok, cli_only)
             errs += self._lease_errors(view, pid, a)
+            if self.design_first is not None and a["kind"] == "IMPLEMENTATION":
+                errs += [f"FR-AC-04 design first: {a['client_ref']}: {w}" for w in self.design_first(view, pid, a)]
         reg = view.projection(f"record:{CAPABILITY_REGISTER}", pid)
         errs += build_task_errors(view, None if reg is None else thaw(reg.data), body["add_tasks"])   # 8. SR-24
         existing = {t.entity_id: t for t in view.projections("task") if t.data.get("project_id") == pid}

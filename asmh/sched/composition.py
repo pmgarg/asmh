@@ -45,7 +45,7 @@ from datetime import datetime
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from asmh.api.api import build_api
-from asmh.arch.api import CapabilityRegister, design_binds
+from asmh.arch.api import CapabilityRegister, design_binds, design_record_digest, planning_refusals
 from asmh.context.api import IncrementStart, VerifiedBaseline, baseline_currency, start_increment
 from asmh.core.api import (START_TREE, Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
@@ -62,7 +62,8 @@ from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, PolicyE
                              dispatch_by_machine, make_effects, run_permission_decider)
 from asmh.req.api import (REQUIREMENT_GUARDS, REQUIREMENT_RECORDERS, RESOLUTION_RECORD, RESOLUTION_SUBJECT, RequirementsService,
                            compose_resolution_reader, request_resolution_binds, requirement_binds,
-                           QUALITY_RECORD, QUALITY_SUBJECT, requirement_review_binds, spec_quality_problem)
+                           QUALITY_RECORD, QUALITY_SUBJECT, requirement_review_binds, spec_quality_problem,
+                           task_trajectory_reasons)
 from asmh.req.api import proposal_committers as req_committers
 from asmh.req.api import spec_binding
 from asmh.req.api import recovery_consultation
@@ -75,7 +76,7 @@ from asmh.sched.leases import HEARTBEAT, LeaseManager
 from asmh.sched.maintenance import MaintenanceJobs
 from asmh.sched.convergence import ProjectCapabilities
 from asmh.sched.design_stage import (DesignStageController, DesignStagePredicates, approved_criteria,
-                                    approved_criterion_texts, artifact_binds, compilation_of)
+                                    approved_criterion_texts, artifact_binds, compilation_of, derive_coverage)
 from asmh.arch.api import current_design_record
 from asmh.sched.rejection_limit import REJECTION_LIMIT_REACHED, RejectionLimitSuspension
 from asmh.sched.run_admission import RunAdmission
@@ -809,6 +810,14 @@ class ControlPlane:
     # (model_inventory), unless the caller composes its own inventory over the same engine. None = the plane composes
     # no inventory gate: model_inventory_problems names it and a qualified trial refuses the plane.
     ai_governance: Mapping[str, Any] | None = None
+    # Phase 2 groundwork (w2 batch 4; not authorised before phase 1 acceptance, so every default keeps phase 1 as is):
+    # S2.7.2 SR-26 (LLD C06.6): project -> production hosts of the environment registry, and project -> trajectory
+    # constraints registered for it. With either composed, T12 (mandatory_obligations_pass) and the merge decision
+    # (trajectory_open, through `trajectory_of`) refuse a task while an unreviewed MANDATORY trajectory FAIL stands.
+    production_hosts_of: Callable[[str], Any] | None = None
+    trajectory_constraints_of: Callable[[str], Any] | None = None
+    # S2.2.4 (FR-AC-04): planner admission check 10, design first for IMPLEMENTATION tasks
+    design_first: bool = False
 
     def __post_init__(self):
         self._started = None                    # Fcore-02: this plane object's C02.7 recovery outcome (start())
@@ -1949,6 +1958,10 @@ class ControlPlane:
                                                  evidence_status=evidence_status)
                 out = verification_outcome(obs["expected"], observed, ctx.entity.data.get("kind"),
                                            {"source_commit": obs["candidate"]})
+                if key == "mandatory_obligations_pass" and out.guards[key]:
+                    open_ = self._trajectory(ctx.view, ctx.entity.entity_id)      # S2.7.2 SR-26 (phase 2)
+                    if open_:
+                        return False, "trajectory: " + "; ".join(open_)
                 return out.guards[key], "; ".join(out.reasons)
             return guard
 
@@ -1981,6 +1994,52 @@ class ControlPlane:
                 **task_verification_guards(evidence_store_of=self.evidence_store_of or (lambda _pid: None),
                                            current_versions_of=self._current_versions,
                                            evidence_status=evidence_status)}
+
+    def _trajectory(self, view: Any, task_id: str) -> list[str]:
+        """S2.7.2 (SR-26): the unreviewed MANDATORY trajectory FAILs of the task over the controller event log, in
+        the caller's view. Nothing composed (no production hosts, no registered constraints): [] (phase 1)."""
+        if self.production_hosts_of is None and self.trajectory_constraints_of is None:
+            return []
+        t = view.projection("task", task_id)
+        pid = None if t is None else t.data.get("project_id")
+        hosts = list(self.production_hosts_of(pid) or ()) if self.production_hosts_of and pid else []
+        regs = list(self.trajectory_constraints_of(pid) or ()) if self.trajectory_constraints_of and pid else []
+        try:
+            return task_trajectory_reasons(view, task_id, production_hosts=hosts, registered=regs)
+        except ValidationError as e:                 # a malformed registered constraint never passes silently
+            return [f"trajectory constraints unreadable: {e} (fail closed)"]
+
+    def trajectory_of(self, task_id: str) -> list[str]:
+        """The merge path's port (``merge_checks(..., platform_trajectory_of=plane.trajectory_of)``): `_trajectory` on
+        committed state, so authorisation and the I01 recheck read the same facts as T12."""
+        with self.store.read() as u:
+            return self._trajectory(ReadView(u), task_id)
+
+    def _design_first(self, view: Any, project_id: str, task: Mapping[str, Any]) -> list[str]:
+        """Planner admission check 10 (S2.2.4, FR-AC-04): w2's planning_refusals over the current design record. The
+        coverage check is the controller's own SR-01 derivation of that exact compilation (derive_coverage against
+        the APPROVED criteria, P07's design_coverage_complete rule), never the compiler's or planner's claim."""
+        rec = current_design_record(view, project_id)
+        comp, why = compilation_of(rec)
+        if comp is None:
+            return [f"no accepted design compilation ({why}): interfaces and test obligations come first"]
+        ref = {"artifact_id": rec.entity_id, "digest": design_record_digest(rec.data)}
+        crit = approved_criteria(view, project_id)
+        alt_ok = DesignStagePredicates(clock=self.clock.dt)._selected_comparison(   # the same rule as P07
+            view, project_id, rec, comp, crit)[0] is not None
+        cov = derive_coverage(comp, crit, alternatives_approved=alt_ok)
+        report = {"artifact_type": "DesignCoverageReport", "compilation": ref, "verdict": cov["verdict"],
+                  "checked_by": {"id": "asmh-control-plane", "kind": "service"}}
+
+        def requirement(rid: str):
+            p = view.projection("requirement", rid)
+            if p is None or p.data.get("project_id") != project_id:
+                return None
+            d = thaw(p.data)
+            return {"version": d.get("version"), "criteria": d.get("criteria") or [],
+                    "state": "STALE" if d.get("stale") else p.state}
+        return planning_refusals(dict(task), requirements=requirement, compilation=comp, compilation_ref=ref,
+                                 coverage_report=report)
 
     def _trace_versions(self, view, project_id: str):
         """B's P10 trace report, committers and trace maintainer read node versions from the caller's view (A's
@@ -3526,7 +3585,8 @@ class ControlPlane:
         offered: dict[str, str] = {}
         for owner, part in (("A", planner_committers(self.engine, self.leases, self.capabilities,
                                                      runtime_for_of=lambda: self.runtime_for,
-                                                     call_reservation_of=lambda: self.call_reservation_for)),
+                                                     call_reservation_of=lambda: self.call_reservation_for,
+                                                     design_first=self._design_first if self.design_first else None)),
                             ("A", design_committers(self.engine, self.clock.dt)),
                             ("B", thread_committers(self.engine, current_of=self._trace_versions, clock=self.clock.iso)),
                             # CP18 policy signing 9.1: the agent's dependency proposals reach the project's composed

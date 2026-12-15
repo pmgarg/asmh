@@ -220,7 +220,9 @@ def _committed(entity: str, proj: Any) -> Committed:
 
 def planner_committers(engine: Any, leases: Any, capabilities: Any = None, *,
                        runtime_for_of: Callable[[], Any] | None = None,
-                       call_reservation_of: Callable[[], Any] | None = None) -> dict[str, Committer]:
+                       call_reservation_of: Callable[[], Any] | None = None,
+                       design_first: Callable[[Any, str, Mapping[str, Any]], list[str]] | None = None
+                       ) -> dict[str, Committer]:
     """task_graph.update through A's PlannerAdmission (S1.2.4): the admission re-checks the lease and fencing token in
     its own transaction and commits all new tasks or none. The ack names the first new task (or, for a removal-only
     update, the planner task).
@@ -234,9 +236,10 @@ def planner_committers(engine: Any, leases: Any, capabilities: Any = None, *,
     `runtime_for_of()`: the plane's current runtime selection (C's catalogue.select(task).runtime, or None while no
     runtime is composed), read at each submission; admission check 9 refuses a task no composed runtime could lease.
     `call_reservation_of()`: the plane's per-call reservation port (task -> amounts one model call reserves), read
-    the same way; check 9 refuses a task budget that cannot hold MIN_RUN_CALLS such calls."""
+    the same way; check 9 refuses a task budget that cannot hold MIN_RUN_CALLS such calls.
+    `design_first`: admission check 10 (phase 2 S2.2.4), None = not composed."""
     from asmh.sched.admission import PLANNING_MEMBERS, PlannerAdmission, Rejected, body_problems
-    admission = PlannerAdmission(engine, leases)
+    admission = PlannerAdmission(engine, leases, design_first=design_first)
 
     def task_graph_update(ctx: ProposalContext) -> Committed:
         body = thaw(ctx.body)

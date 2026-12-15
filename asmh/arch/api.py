@@ -13,6 +13,7 @@ from asmh.arch.capabilities import (DESIGN_RECORD, FALLBACKS, Capability, Capabi
                                     current_design_record, design_binds, design_record_digest, manual_design_reviewed, register,
                                     register_problems)
 
+from asmh.arch.design_first import planning_refusals  # noqa: F401
 from asmh.arch.architecture import (ARCH_DIMENSIONS, HeldArtifacts, compare_architectures,  # noqa: F401
                                     comparison_problems, design_fingerprint, feasibility_check, feasibility_verdict,
                                     freeze_basis, spike_meets, still_current)
@@ -26,7 +27,7 @@ from asmh.arch.profiles import PROFILES, Profile, check_profile_record, profile 
 from asmh.arch.semantic import (compat_evidence, derive_flow_compat, derive_implementation_state,  # noqa: F401
                                 derive_interface_reuse, interface_change, schema_compat, sr08_interface)
 
-__all__ = ["DESIGN_RECORD", "FALLBACKS", "Capability", "CapabilityRegister", "current_design_record",
+__all__ = ["planning_refusals", "DESIGN_RECORD", "FALLBACKS", "Capability", "CapabilityRegister", "current_design_record",
            "design_binds", "design_record_digest", "manual_design_reviewed", "register", "register_problems",
            # phase 2 w1
            "ARCH_DIMENSIONS", "HeldArtifacts", "compare_architectures", "comparison_problems", "design_fingerprint",

@@ -37,6 +37,7 @@ def compose_resolution_reader(current) -> None:
     import asmh.req.coverage as _c
     _c.RESOLUTION_CURRENT = current
 from asmh.req.service import ApprovalPort, DECISION_ACK_RECORD, DecisionAlreadyApplied, JobPort, RequirementsService, ReviewEscalated, ReviewRevoked, MAX_REVIEW_REASKS
+from asmh.req.trajectory import task_trajectory_reasons, trajectory_gate
 from asmh.req.signed_review import (qualified_problems as qualified_review_problems, build_packet as review_packet,
                                     decision_body as review_decision_body, sign_decision as sign_review_decision,
                                     verify_decision as verify_review_decision, map_packet as stakeholder_map_packet,
@@ -56,7 +57,8 @@ __all__ = ["DECISION_ACK_RECORD", "DecisionAlreadyApplied", "MAP_PACKET_FORMAT",
            "requirement_binds", "spec_approval_request", "spec_binding", "spec_grant_problems", "spec_submit_problems",
            "unvalidated_assumptions", "CHARACTERISTICS_29148", "STAKEHOLDER_CLASSES", "apply_quality_review",
            "check_set", "quality_items", "review_rounds", "stakeholder_map_digest", "stakeholder_map_problems",
-           "ApprovalPort", "JobPort", "RequirementsService", "is_brownfield", "proposal_committers"]
+           "ApprovalPort", "JobPort", "RequirementsService", "is_brownfield", "proposal_committers",
+           "task_trajectory_reasons", "trajectory_gate"]
 
 # Owner decision 7 (FR-VR-21, LLD C03.5): the consultation a requirement misunderstanding needs before T16 replans
 from asmh.req import recovery_consultation  # noqa: E402

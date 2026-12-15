@@ -192,6 +192,12 @@ class ReadView:
                  "subject_type": str((e.envelope.get("subject") or {}).get("type", ""))}
                 for e in self._u.events.since(int(after_seq), project_id=project_id)]
 
+    def events_since(self, after_seq: int, *, project_id: str) -> list[FrozenDict]:
+        """The committed event envelopes of one project after `after_seq`, frozen (read-only, in the caller's
+        transaction). The SR-26 trajectory check (phase 2 S2.7.2, LLD C06.6) evaluates the controller's own log through
+        it, inside the T12 guard and the merge decision: never an agent's report."""
+        return [freeze(thaw(e.envelope)) for e in self._u.events.since(int(after_seq), project_id=project_id)]
+
 
 @dataclass(frozen=True)
 class GuardContext:
