@@ -1726,6 +1726,71 @@ def test_a_passing_specification_review_gets_no_rework(store, monkeypatch):
     assert p.cp.design_stage.step(p.prj) == []
 
 
+def test_a_denied_spec_approval_gets_bounded_elicitation_rework_then_escalates(store, ended_runs):
+    """CR-0016 revision 2 item 3, equivalent-defect search (2026-12-15): Q03 returns a requirement whose SPEC approval
+    was DENIED to DRAFT with no effect, so nothing asked the elicitation agent to revise it. Now one rework ELICITATION
+    task (reason SPEC_DENIED, the denied approval per requirement) is opened for each new denial of unrevised content,
+    up to MAX_REWORK, then the stage is ESCALATED. Nothing is granted, submitted or relaxed."""
+    DSM = ended_runs
+    p = Platform(store)
+    elic = to_requirements(p)
+    task = {**thaw(elic.data), "id": elic.entity_id}
+    rid, apr = approved_requirement(p, elic)
+    assert p.cp.design_stage.step(p.prj) == []                              # a live SPEC approval: no rework
+    outs, denials = [], []
+    for i in range(DSM.MAX_REWORK + 1):
+        if i:
+            cur = p.proj("requirement", rid)
+            p.req.revise_draft(rid, task, {"title": "Approve expense",
+                                           "statement": f"A manager can approve a pending expense ({i}).",
+                                           "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
+                                           "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                                           "assumption_ids": []})
+            assert p.proj("requirement", rid).version > cur.version              # the agent revised the same DRAFT
+            assert p.cp.design_stage.step(p.prj) == []                           # the old denial no longer binds it
+            assert p.req.submit_spec(rid, review=REVIEW, elicitation_report=None, idempotency_key=f"resubmit-{i}") == "PROPOSED"
+            apr = p.proj("requirement", rid).data["pending_spec_approval"]
+        p.approvals.deny(apr, OWNER)
+        denials.append(apr)
+        assert "Q03" in [t for _, _, t in p.cp.triggers.advance(p.prj)]         # the router fires Q03 on the denial
+        assert p.state("requirement", rid) == "DRAFT"
+        outs.append(p.cp.design_stage.step(p.prj))
+        assert p.cp.design_stage.step(p.prj) == []                              # once per denial
+        if i == 0:
+            (rw,) = [t for t in p.tasks() if t.data["kind"] == "ELICITATION" and t.data.get("reason")]
+            (why,) = thaw(rw.data["reason"])
+            assert why["type"] == "SPEC_DENIED" and why["record"] == p.prj
+            assert why["findings"] == {rid: {"approval": apr, "checks": {}}}       # a human denial records no reasons
+    assert [o[0].split(" task ")[0] for o in outs[:DSM.MAX_REWORK]] == ["rework ELICITATION"] * DSM.MAX_REWORK
+    assert outs[-1][0].startswith(f"stage ELICITATION escalated: denied SPEC approval of {rid}"), outs
+    assert len([t for t in p.tasks() if t.data["kind"] == "ELICITATION"]) == 1 + DSM.MAX_REWORK
+    assert all(p.state("approval", a) == "DENIED" for a in denials)
+    assert p.state("requirement", rid) == "DRAFT" and p.state("project", p.prj) == "REQUIREMENTS"
+    recs = p.listing(f"record:{DSM.REWORK_RECORD}")
+    assert {r.data["cause"] for r in recs} == {"SPEC_DENIED"}
+
+
+def test_a_spec_denial_carries_the_evaluation_operators_recorded_checks(store, ended_runs):
+    """The operator records its failed checks (record:operator_decision) before a DENY takes effect; the rework task
+    carries exactly those checks for the denied requirement."""
+    from asmh.sched.design_stage import spec_denial
+    p = Platform(store)
+    elic = to_requirements(p)
+    rid, apr = approved_requirement(p, elic)
+    p.approvals.deny(apr, OWNER)
+    p.cp.triggers.advance(p.prj)
+    with p.store.read() as u:
+        assert spec_denial(ReadViewOf(u), p.prj)[1] == {rid: {"approval": apr, "checks": {}}}
+    p.eng.put_record("operator_decision", apr, {"project_id": p.prj, "outcome": "DENY", "decided_by": "asmh-eval-operator",
+                                                "checks": {"assumptions_recorded": ["ASM-9 not in the elicitation report"],
+                                                           "review_pass": []}},
+                     project_id=p.prj, actor=SVC, idempotency_key="od")
+    with p.store.read() as u:
+        dig, findings = spec_denial(ReadViewOf(u), p.prj)
+    assert findings == {rid: {"approval": apr, "checks": {"assumptions_recorded": ["ASM-9 not in the elicitation report"]}}}
+    (out,) = p.cp.design_stage.step(p.prj)
+    assert out.startswith("rework ELICITATION task")
+
 def _denied_discovery(p, i=0):
     """A project in DISCOVERY whose current discovery report's DISCOVERY approval was DENIED by the owner."""
     if not getattr(p, "prj", None) or p.state("project", p.prj) is None:
