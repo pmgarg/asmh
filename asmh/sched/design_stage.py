@@ -564,6 +564,43 @@ def spec_review_failure(view, project_id: str) -> tuple[str, dict] | None:
     return reviews.pop(), findings
 
 
+def spec_denial(view, project_id: str) -> tuple[str, dict] | None:
+    """CR-0016 revision 2 item 3, an independent "no" on the ELICITATION deliverable: the project's DRAFT requirements
+    (Q03 returned them to DRAFT) whose SPEC approval was DENIED while it still binds the requirement exactly as it is
+    now (the agent has not revised it since) and no live (REQUESTED or GRANTED) SPEC approval binds it. (digest,
+    findings) where findings maps each such requirement to its denied approval and the failed checks the deciding
+    service recorded (the evaluation operator's record:operator_decision; a human denial records none). None when
+    there is no such requirement. The digest covers the requirement ids and the denied approvals, so a new denial is a
+    new digest and a revised requirement drops out."""
+    from asmh.req.api import requirement_binds
+    drafts = {p.entity_id for p in view.projections("requirement")
+              if p.data.get("project_id") == project_id and p.state == "DRAFT" and not p.data.get("derived_from")}
+    if not drafts:
+        return None
+    denied: dict[str, list[str]] = {}
+    live: set[str] = set()
+    for a in view.projections("approval"):
+        d = thaw(a.data)
+        rid = (d.get("subject") or {}).get("id")
+        if (d.get("kind") != "SPEC" or d.get("project_id") != project_id or rid not in drafts
+                or (d.get("subject") or {}).get("type") != "requirement"):
+            continue
+        current = requirement_binds(view, rid)
+        if current is None or thaw(d.get("binds") or {}) != thaw(current):
+            continue                                  # made for other content: the agent revised it since
+        if a.state == "DENIED":
+            denied.setdefault(rid, []).append(a.entity_id)
+        elif a.state in ("REQUESTED", "GRANTED"):
+            live.add(rid)
+    findings = {}
+    for rid in sorted(set(denied) - live):
+        apr = sorted(denied[rid])[-1]
+        findings[rid] = {"approval": apr, "checks": DesignStageController._decision_checks(view, apr)}
+    if not findings:
+        return None
+    return content_digest({"spec_denied": {r: f["approval"] for r, f in findings.items()}}), findings
+
+
 class DesignStageController:
     """The controller's own steps of the design stage between agent proposals and human review (phase 1 fallbacks
     EXPERT_REVIEW_ROUTE and MANUAL_DESIGN_RECORD; C09.10, C10). `step(project_id)` is idempotent and runs after every
@@ -630,23 +667,26 @@ class DesignStageController:
                     crit = approved_criteria(view, project_id)
                     cov = derive_coverage(comp, crit) if comp is not None and crit else {"verdict": why or "NO_CRITERIA"}
                     findings = {k: v for k, v in cov.items() if v}
-                cands.append((kind, rec.entity_id, dig, rec.version, apr, findings))
+                cands.append((kind, rec.entity_id, dig, rec.version, apr, findings, "REVIEW_DENIED"))
             ddig = thaw(pj.data).get("discovery_report_digest") if pstate == "DISCOVERY" else None
             apr = self._denied(view, project_id, kind="DISCOVERY").get((project_id, ddig)) if ddig else None
             if apr is not None:
-                cands.append(("DISCOVERY", project_id, ddig, pj.version, apr, {}))
+                cands.append(("DISCOVERY", project_id, ddig, pj.version, apr, {}, "REVIEW_DENIED"))
             spec = spec_review_failure(view, project_id) if pstate == "REQUIREMENTS" else None
             if spec is not None:
-                cands.append(("ELICITATION", project_id, spec[0], pj.version, None, spec[1]))
+                cands.append(("ELICITATION", project_id, spec[0], pj.version, None, spec[1], "SPEC_REVIEW_FAILED"))
+            elif pstate == "REQUIREMENTS" and (den := spec_denial(view, project_id)) is not None:
+                # the SPEC approval of an unrevised DRAFT was DENIED (Q03): the elicitation agent revises it
+                cands.append(("ELICITATION", project_id, den[0], pj.version, None, den[1], "SPEC_DENIED"))
             rework = []
-            for kind, rid, dig, ver, apr, findings in cands:
+            for kind, rid, dig, ver, apr, findings, cause in cands:
                 if self._live_task(view, project_id, kind) or self._reworked(view, project_id, kind, rid, dig):
                     continue
                 if apr is not None:
                     decided = self._decision_checks(view, apr)
                     if decided:
                         findings = {**findings, "decision_checks": decided}
-                rework.append((kind, rid, dig, ver, apr, findings, self._attempts(view, project_id, kind)))
+                rework.append((kind, rid, dig, ver, apr, findings, cause, self._attempts(view, project_id, kind)))
             checks_due = False
             if design is not None and granted_on(view, project_id, "REVIEW", design.entity_id, design_digest, now):
                 prior = view.projection(f"record:{ARCH_CHECKS_RECORD}", checks_id(design.entity_id))
@@ -662,9 +702,9 @@ class DesignStageController:
         for adr_id in adrs:
             accept_adr(self.engine, adr_id, now=now, idempotency_key=f"accept:{adr_id}")
             done.append(f"adr accepted {adr_id}")
-        for kind, rid, dig, ver, apr, findings, n in rework:
+        for kind, rid, dig, ver, apr, findings, cause, n in rework:
             try:
-                done.append(self._rework(project_id, kind, rid, dig, ver, apr, findings, n))
+                done.append(self._rework(project_id, kind, rid, dig, ver, apr, findings, n, cause))
             except Conflict:
                 # another controller took this attempt slot first (a duplicate event or a concurrent step): the
                 # next step re-reads committed state, so no second task and no lost escalation
@@ -740,16 +780,15 @@ class DesignStageController:
         return {k: v for k, v in (d.get("checks") or {}).items() if v}
 
     def _rework(self, project_id: str, kind: str, rid: str, dig: str, version: int, approval: str | None,
-                findings: Mapping, n: int) -> str:
+                findings: Mapping, n: int, cause: str = "REVIEW_DENIED") -> str:
         from asmh.sched.project import open_planning_task
         escalate = n >= MAX_REWORK
-        reason = ([{"type": "SPEC_REVIEW_FAILED", "record": rid, "digest": dig, "version": version,
+        reason = ([{"type": "REVIEW_DENIED", "id": approval, "record": rid, "digest": dig, "version": version,
                     "findings": dict(findings)}]
-                  if approval is None else
-                  [{"type": "REVIEW_DENIED", "id": approval, "record": rid, "digest": dig, "version": version,
-                    "findings": dict(findings)}])
+                  if cause == "REVIEW_DENIED" else
+                  [{"type": cause, "record": rid, "digest": dig, "version": version, "findings": dict(findings)}])
         body = {"project_id": project_id, "kind": kind, "record": rid, "digest": dig, "version": version,
-                "approval": approval, "findings": dict(findings), "attempt": n + 1,
+                "approval": approval, "cause": cause, "findings": dict(findings), "attempt": n + 1,
                 "status": "ESCALATED" if escalate else "REWORK_TASK"}
 
         def then(ctx) -> None:
@@ -762,9 +801,10 @@ class DesignStageController:
         self.engine.put_record(REWORK_RECORD, rework_id(project_id, kind, f"attempt-{n + 1}"), body,
                                project_id=project_id, actor=self.requested_by,
                                idempotency_key=f"rework:{project_id}:{kind}:{n + 1}", expected_version=0, then=then)
-        cause = f"failed specification review of {rid}" if approval is None else f"denied approval of {rid}"
-        return (f"stage {kind} escalated: {cause} after {n} rework tasks" if escalate
-                else f"rework {kind} task {body_task[0] if body_task else ''} for {cause}")
+        why = {"SPEC_REVIEW_FAILED": f"failed specification review of {rid}",
+               "SPEC_DENIED": f"denied SPEC approval of {', '.join(sorted(findings))}"}.get(cause, f"denied approval of {rid}")
+        return (f"stage {kind} escalated: {why} after {n} rework tasks" if escalate
+                else f"rework {kind} task {body_task[0] if body_task else ''} for {why}")
 
     @staticmethod
     def _author(u, rec) -> str | None:
@@ -775,7 +815,7 @@ class DesignStageController:
         return None
 
 
-__all__ = ["ADR", "ADR_ACCEPTANCE", "DesignStageController", "MAX_REWORK", "REWORK_RECORD", "rework_id", "spec_review_failure", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
+__all__ = ["ADR", "ADR_ACCEPTANCE", "DesignStageController", "MAX_REWORK", "REWORK_RECORD", "rework_id", "spec_denial", "spec_review_failure", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
            "DESIGN_CONTROLLER", "DesignStagePredicates", "INTERFACE_CONTRACT", "RESEARCH_PLAN", "accept_adr",
            "acceptance_id", "adr_problems", "approved_criteria", "artifact_binds", "checks_id", "compilation_of",
            "content_digest", "derive_coverage", "derive_flow_compat", "granted_on", "put_artifact",
