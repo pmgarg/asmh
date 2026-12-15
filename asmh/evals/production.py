@@ -24,21 +24,31 @@ file; tests use synthetic keys only.
 from __future__ import annotations
 
 import math
+import os
 import subprocess
+import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, evaluation_of, thaw
+from asmh.core.api import TRIAL_RUNNER, Conflict, PolicyDenied, evaluation_of, thaw
 from asmh.security.api import exposure_problems
 from asmh.evals import protected_roots as roots_inventory
 from asmh.evals.conductor import Conductor
 from asmh.evals.results import (EXECUTION_FORMAT, HEAD_FORMAT, OUTCOMES_DONE, REQUIRED_ISOLATION,
                                 authorize_qualified_trial, execution_body, execution_eligibility_problems,
-                                no_product_problem, qa_manifest_problem, register_head_body, trial_state)
+                                no_product_problem, qa_manifest_problem, register_head_body, trial_state,
+                                verify_execution)
 
 # Conductor outcomes that are infrastructure failures of the trial runner, not of the arm under test
 INFRASTRUCTURE_OUTCOMES = frozenset({"INFRASTRUCTURE_FAILURE"})
+# CP18-04: the signed execution record, committed in the trial project (by the trial runner, once) BEFORE the register
+# finish line, so a crash between the two is recovered with the same record, never a second signing
+EXECUTION_RECORD = "trial_execution"
+
+_RUNNING: set = set()                 # (register identity, trial id) run in this process (CP18-04 concurrent starts)
+_RUNNING_LOCK = threading.Lock()
 
 
 def harness_candidate(root: str | Path) -> dict[str, str]:
@@ -149,29 +159,116 @@ class QualifiedTrialRunner:
                                   budget_of=budget_of, protected_roots_of=self.protected_roots_of)
 
     def run(self, trial_id: str) -> dict[str, Any]:
-        """Run one registered trial to its signed execution record (returned) and finish it in the register."""
+        """Run one registered trial to its signed execution record (returned) and finish it in the register.
+
+        CP18-04: the same call RESUMES a trial interrupted at any boundary, from durable state only, keeping its
+        identity, authorization, budget, project and history: a started trial is re-authorised with its start line's
+        own authorization time and must reproduce exactly that authorization digest; its project is the one whose
+        evaluation data names its registration (created only if none exists); the conductor continues from the
+        project's committed limits record (rounds, waits and a kept final outcome, never reset); a signed execution
+        already committed in the project is reused, never signed again; a finished trial returns its execution. One
+        runner at a time per trial (a concurrent start or resume is refused)."""
+        with self._trial_lock(trial_id):
+            entry = self.register.entries.get(trial_id)
+            if entry is not None and entry.outcome is not None:          # boundary 6: finished (seal is separate)
+                if entry.execution is None:
+                    raise PolicyDenied(f"trial {trial_id} finished without a signed execution record (N03)")
+                return dict(entry.execution)
+            a = self._authorization(trial_id, entry)
+            registration = entry.registration if entry is not None else \
+                self.register.start(trial_id, arm=a.arm, task=a.task, index=a.index, authorization=a)
+            pid = self._trial_project(a, registration)                    # boundary 1: created once
+            record = self._saved_execution(a, registration, pid)          # boundaries 4/5: never signed twice
+            if record is None:
+                execution_of = self._observed(a, lambda: project_budget_usd(self.cp, pid))
+                conductor = Conductor(self.cp, pid, human=self.human, launcher=self.runtime,
+                                      protected_sources=self.protected_sources(pid), authorization=a,
+                                      protocol_of=self.protocol_of, trust_of=self.trust_of, execution_of=execution_of,
+                                      **self.conductor_kw)
+                rec = conductor.run()                                     # boundaries 2/3: continues its limits
+                record = self._finish(a, self.pre.entry(trial_id), registration, pid, rec, execution_of())
+            self.register.finish(trial_id, execution=record)
+            return record
+
+    @contextmanager
+    def _trial_lock(self, trial_id: str):
+        """One runner per trial: in this process, and across processes through an exclusive lock file beside a
+        file-backed register."""
+        key = (id(self.register) if self.register.path is None else str(self.register.path), trial_id)
+        with _RUNNING_LOCK:
+            if key in _RUNNING:
+                raise PolicyDenied(f"trial {trial_id} is being run by another runner: no concurrent start or resume "
+                                   f"(CP18-04)")
+            _RUNNING.add(key)
+        fd = None
+        try:
+            if self.register.path is not None:
+                import fcntl
+                fd = os.open(f"{self.register.path}.{trial_id}.lock", os.O_CREAT | os.O_RDWR, 0o600)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise PolicyDenied(f"trial {trial_id} is being run by another runner process (CP18-04)") from None
+            yield
+        finally:
+            if fd is not None:
+                os.close(fd)
+            with _RUNNING_LOCK:
+                _RUNNING.discard(key)
+
+    def _authorization(self, trial_id: str, entry: Any) -> Any:
+        """A new trial: authorised now, and eligible BEFORE its start line (it occupies no slot and spends nothing
+        otherwise). A started trial: re-authorised at its start line's own time; anything but exactly that
+        authorization digest (authority withdrawn or changed since) refuses the resume, and the trial stays open in
+        the register (the batch can never resolve around it: no silent discard)."""
         p, trust = self.protocol_of(), self.trust_of()
+        if entry is None:
+            a = authorize_qualified_trial(p, trial_id=trial_id, review=self.review, qualifications=self.qualifications,
+                                          preregistration=self.pre, trust=trust, authorized_at=self._now())
+            budget = self.budget_for(a)
+            problems = execution_eligibility_problems(a, self._observed(a, lambda: budget)())
+            if problems:
+                raise PolicyDenied(f"trial {trial_id} is not eligible to execute (CP17-06)", issues=problems)
+            return a
+        started = entry.authorization or {}
+        at = (started.get("content") or {}).get("authorized_at")
         a = authorize_qualified_trial(p, trial_id=trial_id, review=self.review, qualifications=self.qualifications,
-                                      preregistration=self.pre, trust=trust, authorized_at=self._now())
-        budget = self.budget_for(a)
-        problems = execution_eligibility_problems(a, self._observed(a, lambda: budget)())
-        if problems:            # refused before its start line: it occupies no slot and spends nothing
-            raise PolicyDenied(f"trial {trial_id} is not eligible to execute (CP17-06)", issues=problems)
-        entry = self.pre.entry(trial_id)
-        registration = self.register.start(trial_id, arm=a.arm, task=a.task, index=a.index, authorization=a)
-        pid = self.create_project(a, registration, budget)
+                                      preregistration=self.pre, trust=trust, authorized_at=str(at))
+        if a.digest != started.get("digest"):
+            raise PolicyDenied(f"trial {trial_id} cannot resume: its authority is not the authorization it started "
+                               f"under (CP18-04, CP16-03)")
+        return a
+
+    def _trial_project(self, a: Any, registration: str) -> str:
+        """The trial's project: the one whose evaluation data names its registration, else created now (once). Its
+        budget is the trial's own share, never reset or raised on resume."""
+        with self.cp.store.read() as u:
+            found = [x.entity_id for x in u.projections.list("project")
+                     if (evaluation_of(thaw(x.data)) or {}).get("registration") == registration]
+        if len(found) > 1:
+            raise PolicyDenied(f"trial {a.trial_id}: {len(found)} projects name its registration (CP18-04)")
+        pid = found[0] if found else self.create_project(a, registration, self.budget_for(a))
         ev = evaluation_of(self._project(pid)) or {}
         if (ev.get("trial_id"), ev.get("arm"), ev.get("registration"), ev.get("protocol_digest")) != \
-                (trial_id, a.arm, registration, a.protocol_digest):
-            raise PolicyDenied(f"trial {trial_id}: the created project {pid} is not this trial's registered project")
-        execution_of = self._observed(a, lambda: project_budget_usd(self.cp, pid))
-        conductor = Conductor(self.cp, pid, human=self.human, launcher=self.runtime,
-                              protected_sources=self.protected_sources(pid), authorization=a,
-                              protocol_of=self.protocol_of, trust_of=self.trust_of, execution_of=execution_of,
-                              **self.conductor_kw)
-        rec = conductor.run()
-        observed = execution_of()
-        return self._finish(a, entry, registration, pid, rec, observed)
+                (a.trial_id, a.arm, registration, a.protocol_digest):
+            raise PolicyDenied(f"trial {a.trial_id}: the created project {pid} is not this trial's registered project")
+        if project_budget_usd(self.cp, pid) != self.budget_for(a):
+            raise PolicyDenied(f"trial {a.trial_id}: project {pid}'s budget is not the trial's share "
+                               f"{self.budget_for(a)} (no budget reset on resume, CP18-04)")
+        return pid
+
+    def _saved_execution(self, a: Any, registration: str, pid: str) -> dict[str, Any] | None:
+        """The signed execution committed in the project before a crash (written by the trial runner), checked to be
+        this trial's, or None."""
+        with self.cp.store.read() as u:
+            r = u.projections.get(f"record:{EXECUTION_RECORD}", pid)
+        if r is None:
+            return None
+        record = dict(thaw(r.data).get("execution") or {})
+        body = verify_execution(record, self.trust_of())
+        if (body.get("trial_id"), body.get("registration"), body.get("project_id")) != (a.trial_id, registration, pid):
+            raise PolicyDenied(f"trial {a.trial_id}: project {pid} holds another trial's execution record (CP18-04)")
+        return record
 
     def _project(self, pid: str) -> Mapping[str, Any] | None:
         with self.cp.store.read() as u:
@@ -219,7 +316,12 @@ class QualifiedTrialRunner:
             harness_candidate=dict(observed["harness_candidate"]),
             verification_history=(st.get("verification_history") or {}).get("digest"))
         record = dict(self.sign(EXECUTION_FORMAT, body))
-        self.register.finish(entry["trial_id"], execution=record)
+        try:                                  # CP18-04: committed once, before the register finish line
+            self.cp.engine.put_record(EXECUTION_RECORD, pid, {"execution": record}, project_id=pid,
+                                      actor=dict(TRIAL_RUNNER), idempotency_key=f"{EXECUTION_RECORD}:{pid}",
+                                      expected_version=0)
+        except Conflict:
+            return self._saved_execution(a, registration, pid)
         return record
 
     def _grade(self, a: Any, st: Mapping[str, Any], outcome: str) -> dict[str, Any] | None:
@@ -241,7 +343,10 @@ class QualifiedTrialRunner:
         return dict(g)
 
     def seal(self) -> dict[str, Any]:
-        """Close the batch's register with the service's signed head record (after every trial finished)."""
+        """Close the batch's register with the service's signed head record (after every trial finished). A
+        register already sealed returns its head record (CP18-04: sealing is resumable, never repeated)."""
+        if getattr(self.register, "sealed", False):
+            return dict(self.register.head_record)
         head = dict(self.sign(HEAD_FORMAT, register_head_body(self.register, service=self.service,
                                                                sealed_at=self._now())))
         self.register.seal(head)

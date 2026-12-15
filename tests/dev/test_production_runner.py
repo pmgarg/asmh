@@ -47,22 +47,33 @@ class Runtime:
 
 
 class World:
-    def __init__(self, p, *, grade=None):
+    def __init__(self, p, *, grade=None, path=None):
         self.p = p
         self.record = prereg(p)
         self.pre = verify_preregistration(self.record, trust(), p)
-        self.reg = TrialRegister(BATCH, preregistration=self.pre)
+        self.path = path
+        self.reg = TrialRegister(BATCH, path, preregistration=self.pre)
         self.eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
         self.cp = SimpleNamespace(engine=self.eng, store=self.eng.store)
         self.runtime = Runtime()
         self.created, self.graded = [], []
         self.candidate, self.env = dict(HARNESS), ENV
         self.roots = thaw(PROTECTED_ROOTS)        # the deployment's inventory, as its protected file holds it
-        review, quals = authority(p)
         self.grade = grade or (lambda task, cand, suite: {"grader": GRADER, "suite_digest": suite["suite_digest"],
                                                           "task": task, "candidate": cand,
                                                           "criteria": {c: "PASS" for c in CRITERIA}})
-        self.runner = P.QualifiedTrialRunner(
+        self.runner = self._runner()
+
+    def restart(self):
+        """A new runner process: the register replayed from disk, the same plane (its committed state)."""
+        self.reg = TrialRegister.load(BATCH, self.path, preregistration=self.pre)
+        self.runner = self._runner()
+        return self
+
+    def _runner(self):
+        review, quals = authority(self.p)
+        p = self.p
+        return P.QualifiedTrialRunner(
             cp=self.cp, runtime=self.runtime, register=self.reg, review=review, qualifications=quals,
             preregistration=self.pre, protocol_of=lambda: p, trust_of=trust,
             candidate_of=lambda: self.candidate, environment_digest_of=lambda: self.env,
@@ -313,3 +324,199 @@ def test_the_runner_never_signs_a_trial_whose_qa_manifest_is_synthetic_or_unsign
     with pytest.raises(PolicyDenied, match="QUALIFIED QA key"):
         w.runner.run(_f(w)["trial_id"])
     assert w.reg.entries[_f(w)["trial_id"]].outcome is None
+
+
+# ------------------------------------------------------------------------------ CP18-04 durable trial recovery
+@pytest.fixture
+def durable_end(monkeypatch):
+    """The conductor's real end persists its final outcome in the limits record (as production does)."""
+    def end(self, rec, snap=None):
+        lim = self._limits_record()
+        if lim is not None and thaw(lim.data).get("outcome"):
+            rec.outcome = thaw(lim.data)["outcome"]
+        else:
+            self._save(rec, outcome=rec.outcome)
+        return rec
+    monkeypatch.setattr(Conductor, "_end", end)
+
+
+class Crash(Exception):
+    """A process dying at a boundary (failure injection)."""
+
+
+def _once(monkeypatch, target, name, after=None):
+    """Make target.name raise Crash on its first call (after `after` ran, when given), then behave normally."""
+    real = getattr(target, name)
+    state = {"n": 0}
+
+    def f(*a, **kw):
+        state["n"] += 1
+        if state["n"] == 1:
+            if after is not None:
+                after(*a, **kw)
+            raise Crash(name)
+        return real(*a, **kw)
+    monkeypatch.setattr(target, name, f)
+    return state
+
+
+def _limits(w, pid):
+    with w.eng.store.read() as u:
+        r = u.projections.get("record:trial_limits", pid)
+    return thaw(r.data) if r is not None else None
+
+
+def _resume_ends_once(w, trial, before):
+    """After a crash: a NEW runner process resumes the same registered trial to one signed execution, with the same
+    registration, authorization and project; the register replays cleanly and the trial is finished exactly once."""
+    w.restart()
+    e = w.reg.entries[trial]
+    assert (e.registration, e.authorization["digest"]) == before
+    body = verify_execution(w.runner.run(trial), trust())
+    assert w.reg.entries[trial].outcome == body["outcome"] and w.reg.entries[trial].registration == before[0]
+    assert len(w.created) == 1 and body["project_id"] == w.created[0] and body["registration"] == before[0]
+    with w.eng.store.read() as u:
+        projects = [x for x in u.projections.list("project")]
+    assert len(projects) == 1                                              # no hidden second project
+    TrialRegister.load(BATCH, w.path, preregistration=w.pre)               # the register replays: one start, one finish
+    return body
+
+
+@pytest.mark.parametrize("boundary", ["start_committed_no_project", "project_created_no_conductor",
+                                      "conductor_interrupted", "outcome_committed_no_execution",
+                                      "execution_signed_no_finish"])
+def test_a_trial_interrupted_at_any_boundary_resumes_as_the_same_trial(p, conducted, durable_end, monkeypatch,
+                                                                       tmp_path, boundary):
+    """CP18-04: a crash at each boundary between the register start and the register finish is recovered by the
+    next runner from durable state: the same trial identity, authorization, budget and project, the conductor's
+    committed counts continued (never reset), and a signed execution generated once and reused, never re-signed."""
+    w = World(p, path=tmp_path / "register.jsonl")
+    trial = _f(w)["trial_id"]
+    import sys
+    signed = []
+    real_sign = _sign                                    # every runner (also after restart) signs through _sign
+    monkeypatch.setattr(sys.modules[__name__], "_sign",
+                        lambda *a: (signed.append(a[3]["completed_at"]) if a[2] == EXECUTION_FORMAT else None,
+                                    real_sign(*a))[1])
+    if boundary == "start_committed_no_project":
+        _once(monkeypatch, w, "create")
+        w.runner.create_project = w.create
+    elif boundary == "project_created_no_conductor":
+        _once(monkeypatch, Conductor, "run")
+    elif boundary == "conductor_interrupted":
+        _once(monkeypatch, Conductor, "round")
+    elif boundary == "outcome_committed_no_execution":
+        _once(monkeypatch, P.QualifiedTrialRunner, "_grade")
+    else:
+        _once(monkeypatch, TrialRegister, "finish")
+    with pytest.raises(Crash):
+        w.runner.run(trial)
+    e = w.reg.entries[trial]
+    before = (e.registration, e.authorization["digest"])
+    assert e.outcome is None
+    limits_before = _limits(w, w.created[0]) if w.created else None
+    body = _resume_ends_once(w, trial, before)
+    with w.eng.store.read() as u:
+        budget = thaw(u.projections.get("project", w.created[0]).data)["budget"]["cost_usd"]
+    assert budget == w.runner.budget_for(SimpleNamespace(arm="F", budget_usd=w.pre.budgets["F"]))
+    lim = _limits(w, w.created[0])
+    if limits_before:                                                      # counts continue, never reset
+        assert lim["rounds"] >= limits_before["rounds"] and lim.get("interrupted", 0) >= \
+            limits_before.get("interrupted", 0)
+    if boundary == "conductor_interrupted":
+        assert limits_before["rounds"] == 1 and lim["rounds"] == 2 and lim["interrupted"] == 1   # the lost round counts
+    if boundary == "outcome_committed_no_execution":
+        assert limits_before["outcome"] == lim["outcome"] == body["outcome"] and w.runtime.launches == 1   # no rerun
+    if boundary == "execution_signed_no_finish":
+        assert len(signed) == 1 and body["completed_at"] == signed[0]     # the committed record, not a new signing
+        assert w.runtime.launches == 1
+    else:
+        assert len(signed) == 1
+
+
+def test_a_finished_trial_and_a_sealed_register_are_never_run_or_sealed_again(p, conducted, durable_end, tmp_path):
+    """CP18-04 boundary 6: a finished trial returns its execution (no rerun) and sealing is resumable, never
+    repeated: the register keeps one head line."""
+    w = World(p, path=tmp_path / "register.jsonl")
+    for e in w.pre.inventory:
+        w.runner.run(e["trial_id"])
+    launches = w.runtime.launches
+    w.restart()
+    trial = _f(w)["trial_id"]
+    assert verify_execution(w.runner.run(trial), trust())["trial_id"] == trial and w.runtime.launches == launches
+    head = w.runner.seal()
+    w.restart()
+    assert w.runner.seal() == head and w.reg.sealed
+    lines = (tmp_path / "register.jsonl").read_text().splitlines()
+    assert sum('"seal"' in x for x in lines) == 1
+
+
+def test_a_resume_under_withdrawn_authority_is_refused_and_the_trial_stays_open(p, conducted, durable_end, monkeypatch,
+                                                                                tmp_path):
+    """CP18-04: a resume must reproduce exactly the authorization the trial started under; if anything it rests on
+    changed (here the review is revoked) nothing runs and the trial stays open, so its batch can never resolve
+    around it (no silent discard, no rerun under other authority)."""
+    from tests.dev.test_trial_results import _revoked
+    w = World(p, path=tmp_path / "register.jsonl")
+    trial = _f(w)["trial_id"]
+    _once(monkeypatch, Conductor, "run")
+    with pytest.raises(Crash):
+        w.runner.run(trial)
+    w.restart()
+    w.runner.trust_of = lambda: _revoked("Prateek", R.OWNER_APPROVER)
+    with pytest.raises(PolicyDenied):
+        w.runner.run(trial)
+    assert w.reg.entries[trial].outcome is None and w.runtime.launches == 0 and w.reg.open_trials() == [trial]
+
+
+def test_concurrent_starts_of_one_trial_run_it_once(p, conducted, durable_end, monkeypatch, tmp_path):
+    """CP18-04: two runners of the same trial at once (threads of one process, and a second process's register
+    replayed from the same file) never both start, create or launch it: one runs, the other is refused."""
+    import threading
+    w = World(p, path=tmp_path / "register.jsonl")
+    trial = _f(w)["trial_id"]
+    gate, go = threading.Event(), threading.Event()
+    real = Runtime.launch_all
+
+    def slow(self, pid):
+        gate.set()
+        go.wait(10)
+        return real(self, pid)
+    monkeypatch.setattr(Runtime, "launch_all", slow)
+    out = {}
+    t = threading.Thread(target=lambda: out.update(first=w.runner.run(trial)))
+    t.start()
+    assert gate.wait(10)
+    with pytest.raises(PolicyDenied, match="being run by another runner"):
+        w.runner.run(trial)                                       # same process
+    import copy
+    other = copy.copy(w)                                          # another process on the same register file and plane
+    other.created = []
+    other.restart()
+    with pytest.raises(PolicyDenied, match="another runner"):
+        other.runner.run(trial)
+    go.set()
+    t.join(10)
+    assert verify_execution(out["first"], trust())["trial_id"] == trial
+    assert w.runtime.launches == 1 and len(w.created) == 1 and other.created == []
+
+
+def test_a_second_process_cannot_append_to_a_register_it_has_not_replayed(p, tmp_path):
+    """CP18-04: the file-backed register appends only on the head it replayed; a stale second writer gets Conflict
+    (it must reload), so two processes never both start a trial or interleave lines."""
+    from asmh.core.api import Conflict
+    from tests.dev.test_trial_results import authorization
+    pre = verify_preregistration(prereg(p), trust(), p)
+    path = tmp_path / "register.jsonl"
+    a = TrialRegister(BATCH, path, preregistration=pre)
+    b = TrialRegister.load(BATCH, path, preregistration=pre)
+    e1, e2 = pre.inventory[0], pre.inventory[1]
+    a.start(e1["trial_id"], arm=e1["arm"], task=e1["task"], index=e1["index"], authorization=authorization(p, pre, e1))
+    with pytest.raises(Conflict, match="another writer"):
+        b.start(e1["trial_id"], arm=e1["arm"], task=e1["task"], index=e1["index"],
+                authorization=authorization(p, pre, e1))
+    with pytest.raises(Conflict, match="another writer"):
+        b.start(e2["trial_id"], arm=e2["arm"], task=e2["task"], index=e2["index"],
+                authorization=authorization(p, pre, e2))
+    b = TrialRegister.load(BATCH, path, preregistration=pre)        # reloaded, it sees the start and goes on
+    assert list(b.entries) == [e1["trial_id"]]
