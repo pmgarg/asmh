@@ -410,3 +410,20 @@ def test_unknown_claim_check_and_ledger():
         w.ctl.claim_check_input(w.prj, w.task)
     with pytest.raises(NotFound):
         w.ctl.decide_claim_check(project_id=w.prj, check_id="art_none", decision="PASS", principal=QA, idempotency_key="d")
+
+
+def test_before_phase_5_level2_ends_at_expert_review():
+    """FR-RS-03: before phase 5 a level 2 selection ends EXPERT_REVIEW_REQUIRED and needs a REVIEW, even when the
+    evidence derived SUFFICIENT; capability-availability.yaml puts research_level2 at phase 5."""
+    import yaml
+    from pathlib import Path
+    cap = yaml.safe_load((Path(__file__).resolve().parents[2] / "asmh/arch/contracts/capability-availability.yaml").read_text())
+    lvl2 = next(c for c in cap["capabilities"] if c["capability"] == "research_level2")
+    assert lvl2["available_from_phase"] == 5 == R.AUTOMATED_LEVEL2_FROM_PHASE
+    w = World(phase=2)
+    w.happy_path()
+    assert w.ctl.outcome(w.prj, w.task) == "EXPERT_REVIEW_REQUIRED"
+    assert not w.ctl.resolution(w.prj, w.task)[0]
+    rec = w.ctl._get("research_plan", w.ctl.control(w.prj, w.task)["plan_id"])
+    w.approvals.grant("REVIEW", rec.entity_id, R.plan_record_digest(rec.data))
+    assert w.ctl.resolution(w.prj, w.task) == (True, "")

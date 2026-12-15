@@ -68,6 +68,7 @@ class ScriptedJudge:
 class World:
     pages: dict = field(default_factory=lambda: {PG_DOC: PG_TEXT})
     judge_route: str = "HUMAN_REVIEW"
+    phase: int = 5                       # the automated level 2 route; phase-gating is tested separately
 
     def __post_init__(self):
         self.store = InMemoryStateStore()
@@ -81,7 +82,8 @@ class World:
         self.approvals = Approvals()
         self.ctl = R.ResearchController(self.engine, catalog=self.catalog, approvals=self.approvals,
                                         judge_route=lambda fam, judge: self.judge_route,
-                                        human_roles=lambda pid: ("qa",) if pid == "quinn" else (), clock=lambda: NOW)
+                                        human_roles=lambda pid: ("qa",) if pid == "quinn" else (), clock=lambda: NOW,
+                                        phase=self.phase)
         self.n = 0
 
     def key(self):

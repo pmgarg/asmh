@@ -25,7 +25,8 @@ from asmh.core.api import record_digest
 # ------------------------------------------------------------------------------------------------ constants
 SUBTASK_TYPES = ("SEARCH", "READ", "INTEGRATE", "VERIFY_CLAIM", "SPIKE", "REPRODUCTION", "SYNTHESIS")
 MAX_PLAN_DEPTH = 3                                     # C09.2 rule 2 (TBC in the baseline; policy value)
-SPIKE_REL_TOL_MAX = 0.1                                # policy spike_rel_tol_max (reference semantic.POLICY)
+SPIKE_REL_TOL_MAX = 0.1
+AUTOMATED_LEVEL2_FROM_PHASE = 5                        # capability-availability.yaml research_level2 (test-checked)                                # policy spike_rel_tol_max (reference semantic.POLICY)
 QUALITY_PRIMARY = frozenset({"PRIMARY_PEER_REVIEWED", "PRIMARY_OFFICIAL", "PRIMARY_SOURCE_CODE"})
 ELIGIBLE_QUALITY = QUALITY_PRIMARY | {"PRIMARY_PREPRINT", "SECONDARY"}        # allow-list (RV7-H03-d)
 ACCEPTED_REFLECTIONS = ("ACCEPTED", "REVISED_ACCEPTED")

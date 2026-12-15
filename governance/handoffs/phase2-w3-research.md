@@ -52,6 +52,26 @@ Commands: `.venv/bin/python -m pytest -q tests/dev/test_research_*.py` (120 test
 7. The broker's transport in production is B's egress route of the research profile (must not follow redirects);
    B composes `check_experiment_plan` into the research_experiment VM plan.
 
+## Batch 2 (composition with A, phase gating)
+
+* `asmh/research/proposals.py`: `proposal_committers(controller, run_profile=)` for the four research proposal kinds
+  (RESEARCH task only; author must be the run's agent_role principal for this run and task; same idempotency key +
+  same body replays, different body is a Conflict via `record:research_proposal`; a spike is refused unless the run's
+  profile is `research_experiment`). `research_resolved(controller, approvals_on_view)` is the P05 guard over a
+  ReadView; `research_dependency` is the dependant guard.
+* `ResearchController.on_view(view, approvals)` gives a read-only controller over a guard's ReadView (writes raise).
+* FR-RS-03: before phase 5 (`AUTOMATED_LEVEL2_FROM_PHASE`, = capability-availability.yaml research_level2) a level 2/3
+  plan ends EXPERT_REVIEW_REQUIRED and resolves only with a REVIEW approval.
+* Tests: tests/dev/test_research_composition.py (A's ProposalContext, design_stage.granted_on, real ReadView),
+  new phase test in test_research_controller.py.
+* Patch for A (sched lane, NOT on this branch): /mnt/project-files/sdlc-harness/impl/phase2/w3-sched-wiring.patch
+  (ControlPlane.research_factory/research_run_profile, research committers composed under owner "A",
+  design_committers(research_composed=True) drops its research_plan.update, DesignStagePredicates(automated_research=)
+  used only when research_level2 is available; tests/dev/test_research_wiring.py). Without research_factory phase 1
+  behaviour is unchanged.
+* Ask for B: broker transport = research egress route (no redirects, https only), compose `check_experiment_plan`
+  into the research_experiment VM plan, and give A a run -> trust-zone profile port for `run_profile`.
+
 ## Limitations (tracked, not accepted)
 
 * Level 2 runs with one search level and a fixed persistent rubric (phase 2 form); the DuMate fan-out, two-level

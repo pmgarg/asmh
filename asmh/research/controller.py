@@ -31,7 +31,7 @@ import copy
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
-from asmh.core.api import NotFound, PolicyDenied, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import RUNTIME_PHASE, NotFound, PolicyDenied, ValidationError, new_id, record_digest, thaw
 from asmh.research import semantics as S
 from asmh.research.broker import SourceCatalog, derive_source, fetch_log
 from asmh.schemas.registry import k5
@@ -75,25 +75,44 @@ class ResearchController:
                  human_roles: Callable[[str], Iterable[str]] = lambda _id: (),
                  indexed_repositories: Callable[[str], Iterable[str]] = lambda _pid: (),
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
-                 spike_rel_tol_max: float = S.SPIKE_REL_TOL_MAX):
+                 spike_rel_tol_max: float = S.SPIKE_REL_TOL_MAX, phase: int = RUNTIME_PHASE):
         self.engine, self.catalog, self.approvals = engine, catalog, approvals
         self.judge_route = judge_route or (lambda family, judge: "HUMAN_REVIEW")
         self.human_roles, self.indexed_repositories, self.clock = human_roles, indexed_repositories, clock
         self.spike_rel_tol_max = spike_rel_tol_max
+        self.phase = phase
 
     # ================================================================== store helpers
+    _view: Any = None                         # a ReadView when bound by on_view (guards read the transaction's view)
+
+    def on_view(self, view: Any, approvals: Approvals | None = None) -> "ResearchController":
+        """A read-only controller over a guard's ReadView (P05 and dependency guards evaluate inside the
+        transition's transaction; they must not open a second read). Any write through it is refused."""
+        c = copy.copy(self)
+        c._view = view
+        if approvals is not None:
+            c.approvals = approvals
+        return c
+
     def _get(self, rt: str, rid: str | None):
         if rid is None:
             return None
+        if self._view is not None:
+            return self._view.projection(f"record:{rt}", rid)
         with self.engine.store.read() as u:
             return u.projections.get(f"record:{rt}", rid)
 
     def _list(self, rt: str, project_id: str) -> list:
-        with self.engine.store.read() as u:
-            rows = [p for p in u.projections.list(f"record:{rt}") if p.data.get("project_id") == project_id]
+        if self._view is not None:
+            rows = [p for p in self._view.projections(f"record:{rt}") if p.data.get("project_id") == project_id]
+        else:
+            with self.engine.store.read() as u:
+                rows = [p for p in u.projections.list(f"record:{rt}") if p.data.get("project_id") == project_id]
         return sorted(rows, key=lambda p: (p.last_seq, p.entity_id))
 
     def _put(self, rt: str, rid: str, data: Mapping, project_id: str, actor: Mapping, key: str):
+        if self._view is not None:
+            raise PolicyDenied("a view-bound research controller is read-only")
         prior = self._get(rt, rid)
         return self.engine.put_record(rt, rid, data, project_id=project_id, actor=dict(actor), idempotency_key=key,
                                       expected_version=prior.version if prior is not None else 0)
@@ -466,10 +485,17 @@ class ResearchController:
         if plan is None:
             return "IN_PROGRESS"
         led, _ = self.ledger(c["ledger_id"])
-        return S.derive_outcome(plan, led, self.audit_pass(project_id, task_id),
-                                budget_exhausted=bool(c["flags"].get("budget_exhausted")),
-                                source_unavailable=bool(c["flags"].get("source_unavailable")),
-                                required_unknowns=c["history"]["unknowns"])
+        out = S.derive_outcome(plan, led, self.audit_pass(project_id, task_id),
+                               budget_exhausted=bool(c["flags"].get("budget_exhausted")),
+                               source_unavailable=bool(c["flags"].get("source_unavailable")),
+                               required_unknowns=c["history"]["unknowns"])
+        # FR-RS-03 / C09.10: before phase 5 (capability research_level2) a level 2 or 3 selection ends with
+        # EXPERT_REVIEW_REQUIRED and a human decision, whatever the evidence derived; the evidence still feeds the
+        # expert. SOURCE_UNAVAILABLE and IN_PROGRESS keep their meaning.
+        if self.phase < S.AUTOMATED_LEVEL2_FROM_PHASE and (plan.get("level") or 0) >= 2 \
+                and out not in ("SOURCE_UNAVAILABLE", "IN_PROGRESS"):
+            return "EXPERT_REVIEW_REQUIRED"
+        return out
 
     def resolution(self, project_id: str, task_id: str) -> tuple[bool, str]:
         """FR-RS-11 / P05: the task's plan resolves on SUFFICIENT with a PASSing audit, or with the approval its
