@@ -241,6 +241,11 @@ def test_the_model_proposes_through_the_shim_and_reads_the_ack(pi_image, tmp_pat
         {"tools": [{"name": "propose", "input": {"kind": "memory.propose", "body": {**good, "text": "refuse me"}}}]},
         {"tools": [{"name": "propose", "input": {"kind": "memory.propose", "body": good, "rationale": "lesson"}}]},
         {"tools": [{"name": "propose", "input": {"kind": "memory.propose", "body": good, "rationale": "lesson"}}]},
+        # run 18: a body sent as a JSON string decoding to an object is parsed (and the span says so); other strings
+        # are refused as before
+        {"tools": [{"name": "propose", "input": {"kind": "memory.propose",
+                                                 "body": json.dumps({**good, "text": "second lesson"})}}]},
+        {"tools": [{"name": "propose", "input": {"kind": "memory.propose", "body": "[1, 2]"}}]},
         {"text": "Recorded the lesson."},
     ]
     try:
@@ -248,7 +253,7 @@ def test_the_model_proposes_through_the_shim_and_reads_the_ack(pi_image, tmp_pat
         assert env.start()["status"] == "STARTED"
         logs = env.wait()
         results = env.model.tool_results()
-        assert len(results) == 5, (results[1:], logs, env.sink.calls)
+        assert len(results) == 7, (results[1:], logs, env.sink.calls)
         schema = json.loads(results[0])
         Draft202012Validator.check_schema(schema)
         assert schema["required"] == ["entry_kind", "text", "origin_run", "data_class"] and "$defs" in schema
@@ -258,7 +263,8 @@ def test_the_model_proposes_through_the_shim_and_reads_the_ack(pi_image, tmp_pat
         acks = [json.loads(r) for r in results[3:5]]
         assert acks[0]["proposal_id"] == acks[1]["proposal_id"]          # same content, same proposal
         sent = [c for c in env.sink.calls if c[0] == "proposal"]
-        assert len(sent) == 2, (env.sink.calls, logs)        # NOT_SENT never left; the repeat replayed the first ack
+        assert len(sent) == 3, (env.sink.calls, logs)        # NOT_SENT never left; the repeat replayed the first ack
+        assert '"ACCEPTED"' in results[5] and '"NOT_SENT"' in results[6] and "body must be a JSON object" in results[6]
         assert ("result", rid, "COMPLETED") in env.sink.calls, (env.sink.calls, logs)
         tools = {t["name"]: t for t in env.model.requests[0]["tools"]}
         for name in ("propose", "proposal_schema"):
@@ -270,7 +276,9 @@ def test_the_model_proposes_through_the_shim_and_reads_the_ack(pi_image, tmp_pat
                  and x.attributes.get("asmh.tool.name") == "propose"]
         got = [(a["asmh.tool.proposal_kind"], a["asmh.tool.proposal_status"]) for a in spans]
         assert got == [("discovery_report.submit", "NOT_SENT"), ("memory.propose", "REJECTED"),
-                       ("memory.propose", "ACCEPTED"), ("memory.propose", "ACCEPTED")], got
+                       ("memory.propose", "ACCEPTED"), ("memory.propose", "ACCEPTED"), ("memory.propose", "ACCEPTED"),
+                       ("memory.propose", "NOT_SENT")], got
+        assert [a["asmh.tool.body_was_string"] for a in spans] == [False] * 4 + [True, False]
         assert spans[0]["asmh.tool.refusal"].startswith("discovery_report.submit: ") and "offered" in spans[0][
             "asmh.tool.refusal"] and "the text says to refuse it" in spans[1]["asmh.tool.refusal"]
         assert "asmh.tool.refusal" not in spans[2] and len(spans[1]["asmh.tool.refusal"]) <= 100 + 2 + 600

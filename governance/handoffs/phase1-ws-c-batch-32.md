@@ -336,3 +336,13 @@ INTERFACE_RULE review: the K5 interface-contract `interface` schema and the desi
 schema are identical, so "copy exactly" is always satisfiable and does not constrain the compilation's shape. Open
 hypotheses for the missing compilation (to confirm from run 19 spans): repeated K5 NOT_SENT on the large compilation
 body, or `body` sent as a JSON string ("body must be a JSON object").
+
+## Follow-up (cp16p): a body or target sent as a JSON string (A asked: hypothesis b)
+
+Pi validates tool arguments against the TypeBox schema BEFORE the harness tool runs and has no string -> object
+coercion, so a `propose` whose `body` the model serialised as a JSON string was refused by Pi itself and left no
+harness trace. `asmh_extension.ts` now accepts `body` and `target` as object OR string; `proposal_tool.object_from_string`
+parses a string that decodes to an object (anything else stays as sent and is refused as before), for every kind; the
+span records `asmh.tool.body_was_string` / `asmh.tool.target_was_string`. The control plane re-validates everything.
+Test: test_pi_adapter (string body ACCEPTED with the flag, a non-object string NOT_SENT).
+Remaining blind spot: any other Pi-side argument validation failure (any tool) still never reaches the harness spans.

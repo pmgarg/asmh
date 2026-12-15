@@ -198,6 +198,20 @@ def output_field_problems(kind: str, body: Any, uploaded: Collection[str]) -> li
     return out
 
 
+def object_from_string(value: Any) -> tuple[Any, bool]:
+    """(value, False), or (the object, True) when `value` is a JSON string that decodes to an object: a transport
+    normalisation for models that serialise a nested argument (run 18). Anything else is left as sent, so check_call
+    and the control plane still refuse it."""
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return value, False
+        if isinstance(parsed, dict):
+            return parsed, True
+    return value, False
+
+
 def check_call(kinds: list[str], kind: Any, body: Any, target: Any) -> list[str]:
     """Local shape checks before anything is sent (the control plane repeats every check)."""
     errs = []
@@ -210,5 +224,5 @@ def check_call(kinds: list[str], kind: Any, body: Any, target: Any) -> list[str]
     return errs
 
 
-__all__ = ["OUTPUT_FIELDS", "output_field_problems", "output_howto", "OVERLAYS", "TOOL_NAMES", "overlay_validator", "body_schema", "check_call", "default_target", "envelope_ids", "kinds_for",
+__all__ = ["OUTPUT_FIELDS", "object_from_string", "output_field_problems", "output_howto", "OVERLAYS", "TOOL_NAMES", "overlay_validator", "body_schema", "check_call", "default_target", "envelope_ids", "kinds_for",
            "proposal_config", "schema_key"]
