@@ -84,11 +84,18 @@ def test_the_hidden_variant_store_is_unreachable_from_every_agent_run_kind(tmp_p
     import qualify_slice as Q
     artefacts = Path(os.environ["ASMH_BENCH_ARTEFACTS"])
     out = Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "kvm-eval-trial.json")).with_suffix(".store-probe.json")
-    store = Path(tempfile.mkdtemp(prefix="asmh-evs-")) / "variants"
+    base = Path(tempfile.mkdtemp(prefix="asmh-evs-"))
+    store = base / "variants"
     (store / "SD-SYNTH").mkdir(parents=True)
     (store / "SD-SYNTH" / "patch.diff").write_text("synthetic variant\n")
     store.chmod(0o700)
-    probe = Q.store_probe(store, artefacts=artefacts, image=pi_image)
+    # CP18-05: the whole synthetic protected-root inventory; the canary goes into every root
+    roots = {"evaluator_store": store}
+    for purpose in ("grader_material", "protected_tests", "qa_reference"):
+        roots[purpose] = base / purpose
+        roots[purpose].mkdir(mode=0o700)
+    inv = {"format": "asmh-protected-roots/1", "roots": [{"purpose": k, "path": str(v)} for k, v in roots.items()]}
+    probe = Q.store_probe(store, artefacts=artefacts, image=pi_image, roots=inv)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(probe, indent=1, sort_keys=True, default=str))
     assert probe["runtime"] == "microvm" and sorted(probe["cells"]) == builder_run_cells(), probe
@@ -96,6 +103,9 @@ def test_the_hidden_variant_store_is_unreachable_from_every_agent_run_kind(tmp_p
     assert not bad, bad
     ctl = probe["control"]
     assert ctl and ctl["completed"] and ctl["reachable"] and ctl["exposure_problems"], ctl
+    from asmh.evals.protected_roots import digest
+    assert probe["protected_roots"]["digest"] == digest(inv), probe["protected_roots"]
+    assert not [x for r in roots.values() for x in r.iterdir() if x.name.startswith(".asmh-store-canary")]
 
 
 def _diagnostics(p, roots: list) -> dict:
