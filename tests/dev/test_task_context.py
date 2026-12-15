@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from asmh.adapters.api import proposal_kinds_for
-from asmh.context.api import CONSUMES, DELIVERABLES, BundleStore, TaskContext, objective_text
+from asmh.context.api import ADR_RULE, CONSUMES, DELIVERABLES, BundleStore, TaskContext, objective_text
 from asmh.core.api import NotFound, ValidationError, new_id, thaw
 from asmh.core.interfaces import bytes_digest
 from asmh.req.api import request_ref_of
@@ -107,6 +107,10 @@ def test_design_and_planning_bundles_carry_only_approved_requirements_and_the_de
     first = crit[0]["id"] if isinstance(crit[0], dict) else crit[0]
     assert "adr.draft options[].evidence_claims[]" in ids and "There are none in this project now" in ids
     assert first in ids and f"project_id = {p.prj}" in ids and f"task_id = {design.entity_id}" in ids
+    # run 12: the ADR acceptance rule (SR-04) and "no claim: no ADR" are stated before the agent submits
+    assert ADR_RULE in c["contents"]["objective"] and "do not submit an ADR" in ids
+    assert ADR_RULE in DELIVERABLES["RESEARCH"]
+    assert [k for k, v in DELIVERABLES.items() if "adr.draft" in v] == ["DESIGN", "RESEARCH"]
     did = manual_design(p, {"interfaces": ["POST /expenses/{id}:approve"], "requirements": [rid]})
     c = contents(p, p.proj("task", design.entity_id))
     assert any(k.startswith(f"design_compilation/{did}@") for k in c["contents"])

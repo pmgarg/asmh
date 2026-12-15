@@ -250,3 +250,23 @@ Tests: test_task_context (obligation/interface/how-to with exact values; a chang
 obligation item), test_proposal_tool, test_id_refs, test_cr0014_workdir (real Pi image: a typed digest is refused in
 run with the how-to, then the placeholder step is ACCEPTED). 352 related tests pass. Limitation: the model can still
 write a wrong test; that is TEST_REVIEW's job.
+
+## Follow-up (cp16k): run 12, DESIGN drafted ADRs no later step could accept
+
+Finding (A, run 49504066819): 9/9 TEST_AUTHORING jobs succeeded on cp16j; the flow then stalled at P07 on two
+PROPOSED ADRs that cite no research claim (phase 1 has no claim-ledger producer). A's committer now refuses them in
+run (ws-a-cp18m 9bcda3e, design_stage.adr_submission_problems).
+
+Root cause in C's lane: the instruction never stated SR-04, and C's own id hint (cp16h, `id-references`) told the
+agent, for `adr.draft options[].evidence_claims[]` with no claims in the project, to "omit the field or leave the list
+empty", which reads as permission to draft an ADR with no claim. Same class as cp15e: state every rule the run is
+judged by before it submits.
+
+Correction: `asmh.context.api.ADR_RULE` (two or more distinct options, choice among them, evidence_refs to stored
+artifact versions, options cite `CLM-<n>` claims from this project's ledgers; no claim -> no ADR, record the design in
+the design compilation) is appended to every kind text that offers `adr.draft` (DESIGN and RESEARCH; a test pins the
+set). The claim id class's empty-set hint now says an ADR needs a claim, so with none do not submit one.
+
+Equivalent search: kinds offered to an agent whose committer accepts but whose downstream acceptance needs a producer
+phase 1 lacks. Offered kinds are already contract ∩ composed committers (cp15d); among them only adr.draft depends on
+a missing producer (claim ledger). research_report.submit / claim_verdict.submit are not offered in phase 1.
