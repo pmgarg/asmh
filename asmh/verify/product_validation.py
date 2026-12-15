@@ -132,7 +132,8 @@ class ProductValidationService:
             return self.runner(snapshot, manifest, packaged)
         kw = {"image": self.image} if self.image else {}
         with ProductSandbox(snapshot, manifest, self.services, packaged=packaged, browser_image=self.browser_image, **kw) as sb:
-            obs = J.validate(manifest, sb.act, self.judge)
+            judge = self.judge.bind(self.project_id, snapshot) if hasattr(self.judge, "bind") else self.judge
+            obs = J.validate(manifest, sb.act, judge)
             v = J.derive_product_verdict(obs, manifest)
             sep = sb.separation()
             problems = sandbox_isolated(sep, sb.session) + screenshot_problems(sb.log, browser=bool(self.browser_image))

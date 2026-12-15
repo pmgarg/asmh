@@ -1,0 +1,184 @@
+"""Human judged review of the source for JUDGED product-validation checks (owner decision 2026-12-15 09:03 UTC, card
+"Human review of the source"; FR-VR-17, P10 section 3.3; HUMAN_REVIEW before phase 4, owner direction 2026-12-12).
+
+Every specification prohibition is a critical item of a mandatory JUDGED code review of the source. A qualified judge is
+a phase 4 capability (calibrated_judge), so in phase 1 a HUMAN decides it:
+
+* :class:`HumanJudgedReview` is the ``judge`` port of :class:`asmh.verify.product_validation.ProductValidationService`
+  (composed through ``ProductValidation(judge=...)``). For one JUDGED check on one frozen source snapshot it looks up the
+  human verdict bound to exactly that snapshot (its digest covers commit, tree and every file) and that checklist (the
+  digest of the check's oracle). With a decided human verdict it returns the per-item verdicts as a qualified result, and
+  :func:`asmh.verify.oracles.judged_verdict` decides (critical FAIL -> FAIL, critical not PASS -> UNVERIFIABLE). Without
+  one it asks B's ApprovalService for ONE REVIEW (role reviewer, subject ``judged_review``/<record id>, binds = the
+  snapshot and checklist digests) and the check stays UNVERIFIABLE, so the session never PASSes on it.
+* :meth:`HumanJudgedReview.decide` is the human's act (API/CLI): a human with the reviewer or QA role (trusted role
+  records, never the request) gives a verdict for every checklist item. The verdicts are recorded first, then the REVIEW
+  approval is GRANTED (every critical item PASS) or DENIED, through B with the same human, so B's own approver checks
+  apply. The evaluation operator, services and agent roles are refused. A verdict counts only when the approval is
+  decided by the same human who recorded it and still binds the same digests.
+* Nothing here is ever produced on a person's behalf: no stand-in, no synthetic decision, no default PASS.
+"""
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from typing import Any, Callable, Iterable, Mapping
+
+from asmh.core.api import PolicyDenied, ReadView, ValidationError, new_id, record_digest, thaw
+from asmh.policy.api import binds_digest
+from asmh.verify.jobs import CONTROLLER
+
+RECORD = "judged_review"
+SUBJECT = "judged_review"
+REVIEW_KIND = "REVIEW"
+REVIEW_ROLE = "reviewer"
+DECIDER_ROLES = frozenset({"reviewer", "qa"})
+VERDICTS = ("PASS", "FAIL", "UNVERIFIABLE")
+OPERATOR_ID = "asmh-eval-operator"
+EXPIRES_S = 7 * 86400
+
+
+def checklist_digest(oracle: Mapping) -> str:
+    return record_digest({"family": oracle.get("family"), "checklist": thaw(oracle.get("checklist") or [])})
+
+
+def review_binds(snapshot_digest: str, checklist: str) -> dict:
+    return {"artifact_digests": sorted([snapshot_digest, checklist])}
+
+
+def review_id(project_id: str, check_id: str, snapshot_digest: str, checklist: str) -> str:
+    h = hashlib.sha256(f"judged-review\0{project_id}\0{check_id}\0{snapshot_digest}\0{checklist}".encode()).digest()
+    return new_id("art", ms=int.from_bytes(h[10:16], "big"), rand=h[:10])
+
+
+def judged_review_binds(view: Any, record_id: str) -> dict | None:
+    """Binds provider for approval subject type ``judged_review`` (A composes it in ControlPlane.subject_binds): the
+    digests the record was opened for; None for an unknown record (B fails closed)."""
+    p = view.projection(f"record:{RECORD}", record_id)
+    if p is None:
+        return None
+    d = thaw(p.data)
+    return review_binds(d["snapshot_digest"], d["checklist_digest"])
+
+
+@dataclass
+class HumanJudgedReview:
+    engine: Any
+    approvals: Any                                       # B's ApprovalService
+    human_roles: Callable[[str], Iterable[str]] = lambda _id: ()
+    project_id: str | None = None
+    snapshot: Any = None                                 # FrozenCandidate of the session
+
+    def bind(self, project_id: str, snapshot: Any) -> "HumanJudgedReview":
+        """The port for one session: ProductValidationService binds it to its project and frozen snapshot."""
+        return HumanJudgedReview(self.engine, self.approvals, self.human_roles, project_id, snapshot)
+
+    # ------------------------------------------------------------------ the judge port
+    def __call__(self, check: Mapping, observations: list) -> dict:
+        if self.project_id is None or self.snapshot is None:
+            return {"qualified": False, "reason": "the human judged review is not bound to a project and source snapshot"}
+        oracle = check.get("oracle") or {}
+        cl = checklist_digest(oracle)
+        sd = self.snapshot.digest
+        rid = review_id(self.project_id, str(check.get("id")), sd, cl)
+        rec = self._record(rid)
+        if rec is None:
+            self.engine.put_record(RECORD, rid, {
+                "check": str(check.get("id")), "family": oracle.get("family"), "checklist": thaw(oracle.get("checklist") or []),
+                "checklist_digest": cl, "snapshot_digest": sd, "commit": self.snapshot.commit, "tree": self.snapshot.tree,
+                "criteria": list(check.get("criteria") or []), "status": "OPEN"},
+                project_id=self.project_id, actor=dict(CONTROLLER), idempotency_key=f"judged-review:{rid}", expected_version=0)
+            rec = self._record(rid)
+        res = self._decided(rid, rec)
+        if res is not None:
+            return res
+        apr = self._live_request(rid)
+        if apr is None:
+            apr = self.approvals.request(
+                project_id=self.project_id, kind=REVIEW_KIND,
+                scope={"action": f"approve.{REVIEW_KIND}", "target": f"{SUBJECT}/{rid}"},
+                binds=review_binds(sd, cl), subject=(SUBJECT, rid), requested_by=dict(CONTROLLER),
+                required_role=REVIEW_ROLE, expires_in_s=EXPIRES_S, idempotency_key=f"judged-review-request:{rid}")
+        return {"qualified": False, "review": rid, "approval": apr,
+                "reason": f"awaiting a human review of the source (approval {apr}, record {rid}); phase 1 has no "
+                          "qualified judge"}
+
+    # ------------------------------------------------------------------ the human's decision
+    def decide(self, project_id: str, record_id: str, principal: Mapping, items: Mapping[str, str], *,
+               notes: str = "") -> dict:
+        p = self._record(record_id, project_id)
+        if p is None:
+            raise ValidationError(f"no judged review {record_id} in project {project_id}")
+        self._check_human(principal)
+        d = thaw(p.data)
+        names = [i["item"] for i in d["checklist"]]
+        got = {str(k): str(v) for k, v in dict(items).items()}
+        if set(got) != set(names) or any(v not in VERDICTS for v in got.values()):
+            raise ValidationError(f"a verdict ({'/'.join(VERDICTS)}) for exactly every checklist item {names} is needed")
+        apr = self._live_request(record_id, project_id)
+        if apr is None:
+            raise ValidationError(f"no open REVIEW request for judged review {record_id}")
+        rec = self.approvals.record(apr)
+        if rec["binds_digest"] != binds_digest(review_binds(d["snapshot_digest"], d["checklist_digest"])):
+            raise PolicyDenied("the review request does not bind this source snapshot and checklist")
+        who = {"kind": "human", "id": str(principal["id"])}
+        if d.get("status") != "DECIDED":
+            self.engine.put_record(RECORD, record_id, {**d, "status": "DECIDED", "items": got, "decided_by": who,
+                                                       "approval": apr, "notes": str(notes)[:2000]},
+                                   project_id=project_id, actor=dict(CONTROLLER),
+                                   idempotency_key=f"judged-review-decide:{record_id}",
+                                   expected_version=p.version)
+        crit = [i["item"] for i in d["checklist"] if i.get("critical")]
+        if all(got[c] == "PASS" for c in crit):
+            self.approvals.grant(apr, who, rec["binds_digest"])
+        else:
+            self.approvals.deny(apr, who)
+        return {"review": record_id, "approval": apr, "items": got}
+
+    # ------------------------------------------------------------------ reads
+    def _record(self, rid: str, project_id: str | None = None):
+        with self.engine.store.read() as u:
+            p = ReadView(u).projection(f"record:{RECORD}", rid)
+        pid = project_id or self.project_id
+        return p if p is not None and p.data.get("project_id") == pid else None
+
+    def _approvals(self, rid: str, project_id: str | None = None) -> list:
+        pid = project_id or self.project_id
+        with self.engine.store.read() as u:
+            return [a for a in ReadView(u).projections("approval") if a.data.get("project_id") == pid
+                    and a.data.get("kind") == REVIEW_KIND and (a.data.get("subject") or {}) == {"type": SUBJECT, "id": rid}]
+
+    def _live_request(self, rid: str, project_id: str | None = None) -> str | None:
+        live = sorted((a.data.get("created_at", ""), a.entity_id) for a in self._approvals(rid, project_id)
+                      if a.state == "REQUESTED")
+        return live[-1][1] if live else None
+
+    def _decided(self, rid: str, rec) -> dict | None:
+        """The human's verdict when it is complete and authentic: record DECIDED by a human, its approval decided
+        (GRANTED or DENIED) by that same human, binding the same digests."""
+        d = thaw(rec.data)
+        if d.get("status") != "DECIDED":
+            return None
+        who = d.get("decided_by") or {}
+        a = next((x for x in self._approvals(rid) if x.entity_id == d.get("approval")), None)
+        if a is None or a.state not in ("GRANTED", "DENIED"):
+            return None
+        ad = thaw(a.data)
+        if (ad.get("approver") or {}).get("id") != who.get("id") or who.get("kind") != "human" \
+                or who.get("id") == OPERATOR_ID \
+                or ad.get("binds_digest") != binds_digest(review_binds(d["snapshot_digest"], d["checklist_digest"])):
+            return None
+        return {"qualified": True, "items": dict(d["items"]), "judge": {"kind": "human", "id": who["id"]},
+                "review": rid, "approval": a.entity_id}
+
+    def _check_human(self, principal: Mapping) -> None:
+        if not isinstance(principal, Mapping) or principal.get("kind") != "human" or not principal.get("id") \
+                or principal.get("id") == OPERATOR_ID:
+            raise PolicyDenied("a judged review of the source is decided only by a human (never the evaluation operator, "
+                               "a service or an agent role)")
+        if not DECIDER_ROLES & set(self.human_roles(str(principal["id"]))):
+            raise PolicyDenied(f"a judged review needs a human with a {sorted(DECIDER_ROLES)} role (trusted role records)")
+
+
+__all__ = ["HumanJudgedReview", "RECORD", "SUBJECT", "checklist_digest", "judged_review_binds", "review_binds",
+           "review_id"]

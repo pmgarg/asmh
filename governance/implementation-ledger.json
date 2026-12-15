@@ -7773,7 +7773,9 @@
     "governance/handoffs/phase1-ws-d-batch-08.md",
     "tests/dev/test_product_validation.py",
     "governance/handoffs/phase1-ws-d-batch-19.md",
-    "governance/handoffs/phase1-ws-d-batch-27.md"
+    "governance/handoffs/phase1-ws-d-batch-27.md",
+    "tests/dev/test_installer_state.py",
+    "tests/dev/test_judged_review_human.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -7781,7 +7783,11 @@
    ],
    "code_refs": [
     "asmh/verify/product_validation.py",
-    "asmh/verify/product_loop.py"
+    "asmh/verify/product_loop.py",
+    "asmh/verify/journeys.py",
+    "asmh/verify/manifest.py",
+    "asmh/verify/product_runtime.py",
+    "asmh/verify/judged_review.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_product_validation.py::test_apv1_blocks_release_with_fun1_pass_and_failing_session",
@@ -7793,10 +7799,23 @@
     "tests/dev/test_product_loop.py::test_sessions_and_tickets_survive_a_restart_of_the_controller",
     "tests/dev/test_product_loop.py::test_a_ticket_closed_after_a_restart_stays_closed",
     "tests/dev/test_product_loop.py::test_requirements_view_and_environment_come_from_committed_records",
-    "tests/dev/test_product_loop.py::test_no_runtime_interface_means_no_session"
+    "tests/dev/test_product_loop.py::test_no_runtime_interface_means_no_session",
+    "tests/dev/test_installer_state.py::test_installer_that_writes_the_declared_file_passes",
+    "tests/dev/test_installer_state.py::test_installer_defects_fail",
+    "tests/dev/test_installer_state.py::test_file_lost_on_restart_fails",
+    "tests/dev/test_installer_state.py::test_undeclared_command_never_runs",
+    "tests/dev/test_installer_state.py::test_cli_and_file_expectation_rules",
+    "tests/dev/test_installer_state.py::test_installer_state_design_registers_only_with_the_cli_restart_file_journey",
+    "tests/dev/test_judged_review_human.py::test_without_a_human_decision_the_check_is_unverifiable_and_one_review_is_requested",
+    "tests/dev/test_judged_review_human.py::test_a_human_reviewer_decides_pass_and_fail_bound_to_the_exact_snapshot",
+    "tests/dev/test_judged_review_human.py::test_the_operator_a_service_an_agent_or_a_human_without_the_role_never_decides",
+    "tests/dev/test_judged_review_human.py::test_a_verdict_must_cover_every_item_with_a_known_value",
+    "tests/dev/test_judged_review_human.py::test_a_recorded_verdict_without_the_same_humans_approval_decision_never_counts",
+    "tests/dev/test_judged_review_human.py::test_a_qa_human_without_bs_reviewer_role_is_refused_by_b",
+    "tests/dev/test_judged_review_human.py::test_product_validation_binds_the_port_to_its_project_and_snapshot"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-27",
+    "branch": "phase1/ws-d-batch-52",
     "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
    },
    "evidence_scope": "COMPONENT",
@@ -7805,9 +7824,19 @@
      "with": "A",
      "item": "compose ProductValidation(engine, clock, services_of, human_roles=B role store) per control plane: merge_checks(product_validation_of=pv.merge_check), IntegrationWorker(product=pv); QA registers the runtime manifest through pv.registry(pid) (attest_obligations by a human with the qa role, register(manifest, pv.requirements(pid), produced_by=QA))",
      "exercise": "checkpoint 12 trial: merge of the API-only trial product waits for the manifest, then a PASS MERGE_CANDIDATE session is bound into the MERGE"
+    },
+    {
+     "with": "A",
+     "item": "CR-0017 part 2: compose ProductValidation(judge=HumanJudgedReview(engine, approvals, human_roles)) and subject_binds['judged_review'] = judged_review_binds; the deciding human needs B's reviewer role (REVIEW approval) and is never asmh-eval-operator",
+     "exercise": "composed run: a specification prohibition's JUDGED code review stays UNVERIFIABLE until a human reviewer decides it through B's approval path, then the session counts the verdict"
+    },
+    {
+     "with": "A",
+     "item": "CR-0017 part 1: DEVELOPMENT QA stand-in manifest for installer-state designs uses interfaces.cli [{name, argv with {artifact}/{target}, timeout_s}] and the journey cli -> restart -> {do: expect_stored, file: {path, digest|contains}} -> API call",
+     "exercise": "real-model run whose design's only state effect is the installer passes product validation through the cli/file journey"
     }
    ],
-   "note": "batch 27: durable product validation sessions/tickets (record:product_validation_session, record:defect_ticket), ProductValidation loop facade; IMPLEMENTED until CI of the exact commit"
+   "note": "batch 27: durable product validation sessions/tickets (record:product_validation_session, record:defect_ticket), ProductValidation loop facade; IMPLEMENTED until CI of the exact commit | batch 52 (CR-0017): cli journey step + installer file expectation in the product sandbox (part 1), human judged-review port for prohibition code reviews (part 2)"
   },
   "S2.1.1": {
    "status": "NOT_STARTED",

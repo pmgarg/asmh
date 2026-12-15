@@ -55,6 +55,27 @@ _ENV = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())}
 MAX_BODY = 4 * 1024 * 1024
 EXCERPT = 4000
 
+# File reader run inside the product container (CR-0017 part 1): JSON in (argv[1]), JSON out. The real path must stay
+# under the install root after every symlink is resolved; a missing or oversized file is a FAIL, never a PASS.
+_FILE = r"""
+import hashlib, json, os, sys
+q = json.loads(sys.argv[1])
+root = os.path.realpath(q["root"])
+p = os.path.realpath(os.path.join(root, q["path"]))
+if not p.startswith(root + os.sep):
+    print(json.dumps({"status": "FAIL", "error": "the path resolves outside the install target"})); sys.exit(0)
+if not os.path.isfile(p):
+    print(json.dumps({"status": "FAIL", "error": "no such file under the install target"})); sys.exit(0)
+size = os.path.getsize(p)
+if size > q["max"]:
+    print(json.dumps({"status": "FAIL", "error": "file larger than the read limit", "size": size})); sys.exit(0)
+b = open(p, "rb").read()
+out = {"status": "PASS", "digest": "sha256:" + hashlib.sha256(b).hexdigest(), "size": len(b)}
+if q.get("contains") is not None:
+    out["contains"] = q["contains"] in b.decode("utf-8", "replace")
+print(json.dumps(out))
+"""
+
 # HTTP client run inside the adapter container: one request, JSON in (argv[1]), JSON out
 _HTTP = r"""
 import json, sys, time, urllib.request, urllib.error
@@ -208,7 +229,7 @@ class ProductSandbox:
         t0 = time.monotonic()
         handler = {"build": self._build, "install": self._install, "start": self._start, "probe": self._probe, "api": self._api,
                    "restart": self._restart, "logs": self._logs, "sitemap": self._sitemap, "page": self._page, "click": self._click,
-                   "db": self._db}.get(op)
+                   "db": self._db, "cli": self._cli, "file": self._file}.get(op)
         self._seen = None
         obs = handler(action) if handler else {"status": "UNKNOWN", "error": f"unknown operation {op!r}"}
         if op in ("build", "install", "start"):
@@ -294,6 +315,42 @@ class ProductSandbox:
         r = _docker("exec", self._product, "sh", f"/src/{script}", arg, INSTALL_ROOT, timeout=600)
         return {"status": "PASS" if r.returncode == 0 else "FAIL", "exit": r.returncode,
                 "tail": (r.stdout + r.stderr).decode(errors="replace")[-1000:]}
+
+    def _cli(self, a) -> dict:
+        """CR-0017 part 1: run a CLI command DECLARED in the manifest (interfaces.cli, by name; never argv from the step)
+        in the product container, as the product's runtime user, in the install target, under the command's timeout.
+        {artifact} is the installed artifact (or the source tree of a development build), {target} the install target."""
+        from asmh.verify.manifest import CLI_MAX_TIMEOUT_S, cli_command_errors, cli_commands
+        if self._product is None:
+            return {"status": "DOWN", "error": "no product container"}
+        cmd = cli_commands(self.manifest).get(a.get("name"))
+        if cmd is None or cli_command_errors({"interfaces": {"cli": [cmd]}}):
+            return {"status": "FAIL", "error": f"CLI command {a.get('name')!r} is not declared in the manifest"}
+        art = "/src" if not self.packaged else f"/artifact/{self.artifact_path.name}" if self.artifact_path else "/src"
+        argv = [x.replace("{artifact}", art).replace("{target}", INSTALL_ROOT) for x in cmd["argv"]]
+        t = min(int(cmd.get("timeout_s", 120)), CLI_MAX_TIMEOUT_S)
+        r = _docker("exec", "--user", PRODUCT_USER, "-w", INSTALL_ROOT, self._product, "timeout", "-s", "KILL", str(t),
+                    *argv, timeout=t + 30)
+        return {"status": "PASS" if r.returncode == 0 else "FAIL", "exit": r.returncode,
+                "tail": (r.stdout + r.stderr).decode(errors="replace")[-1000:]}
+
+    def _file(self, a) -> dict:
+        """CR-0017 part 1: read a file under the install target inside the product container (after resolving every
+        symlink, the real path must stay under the target): its digest, size and, when asked, whether it contains a
+        fragment. Never a path outside the target."""
+        from asmh.verify.manifest import _safe_relpath
+        if self._product is None:
+            return {"status": "DOWN", "error": "no product container"}
+        path = a.get("path")
+        if not _safe_relpath(path):
+            return {"status": "FAIL", "error": f"path {path!r} is not relative to the install target"}
+        r = _docker("exec", "--user", PRODUCT_USER, self._product, "python", "-I", "-c", _FILE,
+                    json.dumps({"root": INSTALL_ROOT, "path": path, "contains": a.get("contains"), "max": MAX_BODY}),
+                    timeout=60)
+        try:
+            return json.loads(r.stdout.decode().strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"status": "FAIL", "error": "the file read produced no observation"}
 
     def _start_env(self) -> dict:
         s = self.manifest.get("startup") if isinstance(self.manifest.get("startup"), Mapping) else {}

@@ -24,7 +24,7 @@ import json
 from typing import Callable, Mapping
 
 from asmh.verify import oracles as OR
-from asmh.verify.manifest import has_restart_check, needs_restart_check
+from asmh.verify.manifest import file_expectation, has_restart_check, needs_restart_check
 
 PHASES = ("BUILD", "INSTALL", "START", "READY", "HEALTH", "DEPENDENCIES")
 READ_KINDS = ("list", "get", "read", "search", "health")
@@ -298,6 +298,9 @@ def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowMo
             elif d == "restart":
                 o = act({"op": "restart"})
                 trace.append(("restart", o.get("status")))
+            elif d == "cli":                                      # CR-0017 part 1: a declared command, product sandbox
+                o = act({"op": "cli", "name": st.get("command")})
+                trace.append(("cli", st.get("command"), o.get("exit")))
             elif d in ("expect_listed", "expect_stored", "check"):
                 o = {}
             elif d == "observe":
@@ -319,6 +322,10 @@ def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowMo
             elif d == "restart":
                 if o.get("status") != "PASS":
                     ok, why = False, "restart failed"
+                    break
+            elif d == "cli":
+                if o.get("status") != "PASS":
+                    ok, why = False, f"step cli {st.get('command')}: {o.get('error') or 'exit ' + str(o.get('exit'))}"
                     break
             elif d == "expect_listed":
                 if model is None:
@@ -346,6 +353,23 @@ def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowMo
                 if model is None:
                     ok, why, unv = False, "expect_stored needs the STATE_MODEL oracle (product profile)", True
                     break
+                f = file_expectation(st)
+                if f is not None:                                 # CR-0017 part 1: installer state under the install target
+                    q = {"op": "file", "path": f.get("path")}
+                    if f.get("contains") is not None:
+                        q["contains"] = f["contains"]
+                    o = act(q)
+                    trace.append(("file", f.get("path"), o.get("status")))
+                    if o.get("status") != "PASS":
+                        ok, why = False, f"expect_stored file {f.get('path')}: {o.get('error') or o.get('status')}"
+                        break
+                    if f.get("digest") is not None and o.get("digest") != f["digest"]:
+                        ok, why = False, f"expect_stored file {f.get('path')}: content digest {o.get('digest')} != {f['digest']}"
+                        break
+                    if f.get("contains") is not None and o.get("contains") is not True:
+                        ok, why = False, f"expect_stored file {f.get('path')}: the required content is missing"
+                        break
+                    continue
                 diff = [x for x in model.diff(act, st.get("entity"), durable=True) if x[0] == "db"]
                 trace.append(("db", st.get("entity"), len(diff)))
                 if diff:
