@@ -24,7 +24,8 @@ from tests.dev.test_pi_composed import BUDGET, pi_image, wait_for  # noqa: F401 
 from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, PROFILE, ROUTE
 from tests.dev.test_runflow import MINE, MODEL, AllowAll
 
-PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"]}
+PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"],
+               "max_output_tokens": 128000, "context_window": 1000000}   # run 20: Pi limits come from it
 APP = "def approve(expense):\n    expense['status'] = 'APPROVED'\n    return expense\n"
 
 

@@ -221,7 +221,13 @@ class Runtime:
             "asmh.usage.cache_read_tokens": call.get("cache_read_tokens"),
             "asmh.usage.cache_write_tokens": call.get("cache_write_tokens"),
             "asmh.usage.reasoning_tokens": 0, "http.response.status_code": call.get("status"),
+            "asmh.stop_reason": call.get("stop_reason"),
+            "asmh.max_tokens": self.cfg.get("max_tokens"),
+            "asmh.profile_max_output_tokens": self.cfg.get("profile_max_output_tokens"),
             **({"error.type": call["error"]} if call.get("error") else {})})
+        if call.get("stop_reason") == "max_tokens":    # run 20: a cut-off answer is never silent
+            print(f"asmh: model call stopped at max_tokens ({self.cfg.get('max_tokens')}): the "
+                  "answer, including any tool call in it, is truncated", file=sys.stderr)
 
     def _kill_pi(self) -> None:
         p = self.pi
@@ -466,8 +472,8 @@ class Runtime:
         (agent_dir / "models.json").write_text(json.dumps({"providers": {"asmh-gateway": {
             "baseUrl": f"http://127.0.0.1:{MODEL_PORT}", "api": "anthropic-messages",
             "apiKey": "gateway-injects-the-credential",
-            "models": [{"id": self.cfg["model_id"], "contextWindow": int(self.cfg.get("context_window", 200000)),
-                        "maxTokens": int(self.cfg.get("max_tokens", 8192))}]}}}))
+            "models": [{"id": self.cfg["model_id"], "contextWindow": int(self.cfg["context_window"]),
+                        "maxTokens": int(self.cfg["max_tokens"])}]}}}))      # run 20: the pinned profile's, no default
         self._t_warm = time.time()
         warm_validators()                             # process start-up, recorded as asmh.startup_s on the run span
         self._t_run = time.time()
@@ -478,7 +484,8 @@ class Runtime:
         before = snapshot(self.ws)
         env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": "/tmp",
                "PI_CODING_AGENT_DIR": str(agent_dir), "ASMH_TOOL_SOCK": TOOL_SOCK, "NO_COLOR": "1",
-               "ASMH_PROPOSAL_KINDS": ",".join(self.cfg.get("proposal_kinds") or ())}
+               "ASMH_PROPOSAL_KINDS": ",".join(self.cfg.get("proposal_kinds") or ()),
+               "ASMH_MAX_TOKENS": str(int(self.cfg["max_tokens"]))}           # run 20: the profile's, every request
         Path(SESSION_DIR).mkdir(parents=True, exist_ok=True)
         deadline = time.monotonic() + float(self.cfg.get("run_timeout_s", 1800))
         limit = int(self.cfg.get("completion_gate_refusals", COMPLETION_GATE_REFUSALS))

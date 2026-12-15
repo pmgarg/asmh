@@ -35,7 +35,7 @@ def turn_events(turn: dict[str, Any], n: int) -> list[dict[str, Any]]:
         ev += [{"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}},
                {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": turn["text"]}},
                {"type": "content_block_stop", "index": i}]
-    stop = "tool_use" if turn.get("tools") else "end_turn"
+    stop = turn.get("stop") or ("tool_use" if turn.get("tools") else "end_turn")   # "stop": e.g. max_tokens
     ev += [{"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None},
             "usage": {"output_tokens": 5}}, {"type": "message_stop"}]
     return ev

@@ -24,7 +24,8 @@ from tests.dev.test_pi_composed import BUDGET, PiPlatform, pi_image, wait_for  #
 from tests.dev.test_runflow import MODEL
 
 REQUEST = "Build an expense approval API: employees submit expenses, their manager approves or rejects them."
-PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"]}
+PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"],
+               "max_output_tokens": 128000, "context_window": 1000000}   # run 20: Pi limits come from it
 
 
 class Allow:

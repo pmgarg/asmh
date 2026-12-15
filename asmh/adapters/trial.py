@@ -284,6 +284,11 @@ class PiTrial:
                                               require_declaration=self.evaluation)
         elif self.evaluation:
             raise PolicyDenied("an evaluation trial scans contexts with the plane's own protected inventory (C4)")
+        # run 20: Pi's maxTokens/contextWindow are the run's pinned profile's: from the profile store when one is
+        # composed, else the profile document. Without both limits the start is refused (never a guessed limit).
+        self.adapter.model_profile_of = lambda req: (
+            profiles(req.get("model_profile")) if profiles is not None and req.get("model_profile") else
+            None if profiles is not None else profile_document)
         self.context = TaskContext(cp.store, bundles=self.bundles, model_of=lambda t: (model(t)[0], profile_document),
                                    gateway_allows=gateway_allows, proposal_kinds_of=lambda role, kind: kinds_for(role, kind, composed),
                                    protected_of=protected_of,      # C4: D's protected bodies, reference criteria

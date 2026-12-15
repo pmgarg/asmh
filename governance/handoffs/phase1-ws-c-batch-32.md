@@ -359,3 +359,24 @@ failure class, error class, interface, observed behaviour when present), the fai
 given/when/then text, and states that the protected tests are not visible. The leak scan covers it (every item of a
 build task is scanned). PiTrial.bind wires D's reader when asmh.verify.api has it (absent on C's branch: none shown).
 Test: undelivered, another task's and another project's reports are not shown; no reader -> nothing.
+
+## Follow-up (cp16r): runs 17/18/20, every DESIGN call cut at 8192 output tokens
+
+Finding (A, from the cp16o refusal spans): every DESIGN model call returned exactly 8192 output tokens, so the
+design_compilation tool-call JSON was truncated and NOT_SENT for missing trailing fields. Pi's models.json used a
+fixed maxTokens 8192 / contextWindow 200000; nothing set them from the run's model profile.
+
+Correction (owner via A: no adapter cap, the budget bounds spend):
+- `PiAdapter(model_profile_of=)` -> `model_limits`: max_tokens = the pinned profile's max_output_tokens,
+  context_window = its context_window. No port, or a profile without both positive integer limits, refuses the start
+  (MODEL_PROFILE_UNRESOLVED). No default remains in the runtime (models.json reads cfg["max_tokens"]).
+- Pi's own request builder caps max_tokens at min(model maxTokens, 32000) (pi-ai simple-options.js); the extension's
+  `before_provider_request` hook sets max_tokens = ASMH_MAX_TOKENS (the profile's) on every request.
+- B's gateway refuses any request above its route's `GatewayConfig.max_output_tokens` (default 64000). The adapter
+  lowers max_tokens to it only when lower and records both (`profile_max_output_tokens`, `gateway_max_output_tokens`);
+  asking more would fail every call. For Sonnet 5.5's 128000 the route must set max_output_tokens=128000 (A/B).
+- PiTrial wires the profile store (else the profile document).
+- ModelTap records `stop_reason`; every gen_ai.client span carries `asmh.stop_reason`, `asmh.max_tokens` and
+  `asmh.profile_max_output_tokens`; a max_tokens stop is logged to stderr.
+Tests: limits unit test (128000, 4096, gateway floor, refusals), real Pi image: requests carry the limit, spans carry
+the stop reason (a scripted max_tokens stop).
