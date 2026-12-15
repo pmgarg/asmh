@@ -232,12 +232,39 @@ def test_a_design_compilation_is_one_versioned_record_authored_by_the_run_and_de
 
 def test_an_adr_draft_is_stored_proposed_and_only_accept_adr_can_accept_it(wd):
     run = live_run(wd)
+    led = json.loads((EX / "artifacts/claim-ledger/valid-full.json").read_text())
+    led["project_id"] = wd.prj
+    led["claims"] = [dict(led["claims"][0], id="CLM-1", status="SUPPORTED")]
+    stored = DS.put_artifact(wd.eng, DS.CLAIM_LEDGER, led, project_id=wd.prj, actor={"id": "erin", "kind": "human"},
+                             idempotency_key="ledger")
     body = json.loads((EX / "proposals/adr-draft/valid-min.json").read_text())
+    body["options"] = [dict(body["options"][0], name="sqlite", evidence_claims=["CLM-1"]),
+                       dict(body["options"][1], name="postgres")]
+    body.update(choice="sqlite", evidence_refs=[{"id": stored.entity_id, "version": stored.version}])
     ack = pipeline(wd).accept(run, proposal(run, "adr.draft", body))
-    assert ack["status"] == "ACCEPTED"
+    assert ack["status"] == "ACCEPTED"                 # the ledger's review is still pending: curable, so stored
     adr = wd.proj(f"record:{DS.ADR}", ack["committed"]["id"])
     assert adr.data["status"] == "PROPOSED" and thaw(adr.data["created_by"])["kind"] == "agent_role"
     assert adr.data["project_id"] == wd.prj
+
+
+def test_an_adr_draft_that_no_later_step_could_accept_is_refused_in_run_with_its_findings(wd):
+    """Real-model run 49504066819 stalled at P07 on two PROPOSED ADRs that cited no claim (phase 1 has no claim
+    ledger producer). The agent now hears it while it can still correct: every SR-04 error only the author can fix."""
+    run = live_run(wd)
+    p = pipeline(wd)
+    body = json.loads((EX / "proposals/adr-draft/valid-min.json").read_text())     # duplicate names, no claims
+    msg = errors(p.accept(run, proposal(run, "adr.draft", body)))
+    for f in ("duplicate option names", "no option cites a claim", "without evidence_refs",
+              "claims in the project's ledgers now: none", "do not submit an ADR"):
+        assert f in msg, (f, msg)
+    cited = dict(body, choice="a", options=[dict(body["options"][0], name="a", evidence_claims=["CLM-7"]),
+                                            dict(body["options"][1], name="b")],
+                 evidence_refs=[{"id": new_id("art"), "version": 1}])
+    msg = errors(p.accept(run, proposal(run, "adr.draft", cited)))
+    assert "cited claims not SUPPORTED: ['CLM-7']" in msg and "is not a stored artifact version" in msg
+    with wd.store.read() as u:
+        assert not list(u.projections.list(f"record:{DS.ADR}"))                       # nothing stored
 
 
 def test_a_research_plan_needs_a_research_run(wd):
