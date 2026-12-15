@@ -980,7 +980,8 @@ class ControlPlane:
                  **dict(verify_ports or {})}
         committers: dict[str, Callable] = {}
         offered: dict[str, str] = {}
-        for owner, part in (("A", planner_committers(self.engine, self.leases, self.capabilities)),
+        for owner, part in (("A", planner_committers(self.engine, self.leases, self.capabilities,
+                                                     runtime_for_of=lambda: self.runtime_for)),
                             ("A", design_committers(self.engine, self.clock.dt)),
                             ("B", thread_committers(self.engine, current_of=self._trace_versions, clock=self.clock.iso)),
                             # CP18 policy signing 9.1: the agent's dependency proposals reach the project's composed

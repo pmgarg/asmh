@@ -181,7 +181,8 @@ def _committed(entity: str, proj: Any) -> Committed:
     return Committed(entity, proj.entity_id, int(proj.version))
 
 
-def planner_committers(engine: Any, leases: Any, capabilities: Any = None) -> dict[str, Committer]:
+def planner_committers(engine: Any, leases: Any, capabilities: Any = None, *,
+                       runtime_for_of: Callable[[], Any] | None = None) -> dict[str, Committer]:
     """task_graph.update through A's PlannerAdmission (S1.2.4): the admission re-checks the lease and fencing token in
     its own transaction and commits all new tasks or none. The ack names the first new task (or, for a removal-only
     update, the planner task).
@@ -190,7 +191,10 @@ def planner_committers(engine: Any, leases: Any, capabilities: Any = None) -> di
     planning cycle (`planning_cycle`), validated against the CR-0013 overlay. They are committed first, in this order,
     through `capabilities` (A's ProjectCapabilities: statuses are never taken from the planner, SR-17; the selection is
     derived, never taken from the planner, SR-24), then the task graph is admitted against the derived selection.
-    Without a composed `capabilities` a body carrying them is refused (fail closed)."""
+    Without a composed `capabilities` a body carrying them is refused (fail closed).
+
+    `runtime_for_of()`: the plane's current runtime selection (C's catalogue.select(task).runtime, or None while no
+    runtime is composed), read at each submission; admission check 9 refuses a task no composed runtime could lease."""
     from asmh.sched.admission import PLANNING_MEMBERS, PlannerAdmission, Rejected, body_problems
     admission = PlannerAdmission(engine, leases)
 
@@ -212,6 +216,7 @@ def planner_committers(engine: Any, leases: Any, capabilities: Any = None) -> di
             if "planning_cycle" in planning:
                 capabilities.plan_cycle(pid, planning["planning_cycle"]["candidates"], actor=actor,
                                         idempotency_key=f"{ctx.idempotency_key}:planning_cycle")
+        admission.runtime_for = runtime_for_of() if runtime_for_of is not None else None
         new = admission.submit(ctx.run.task_id, ctx.proposal["fencing_token"], body,
                                idempotency_key=ctx.idempotency_key)
         tid = new[0] if new else ctx.run.task_id
