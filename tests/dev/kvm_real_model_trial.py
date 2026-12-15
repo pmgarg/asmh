@@ -173,7 +173,11 @@ def _diagnostics(p, op) -> dict:
             a = sp.attributes
             if sp.name == "asmh.tool":
                 by_run.setdefault(a.get("asmh.run_id"), []).append(
-                    f"{a.get('asmh.tool.name')} exit={a.get('asmh.tool.exit_code')} bytes={a.get('asmh.tool.output_bytes')}")
+                    f"{a.get('asmh.tool.name')} exit={a.get('asmh.tool.exit_code')} bytes={a.get('asmh.tool.output_bytes')}"
+                    + (f" {a.get('asmh.tool.proposal_kind')} {a.get('asmh.tool.proposal_status')}"
+                       if a.get("asmh.tool.proposal_kind") else "")
+                    + (" body_was_string" if a.get("asmh.tool.body_was_string") else "")
+                    + (f" refusal={str(a.get('asmh.tool.refusal'))[:600]}" if a.get("asmh.tool.refusal") else ""))
             elif sp.name == "gen_ai.client":
                 by_run.setdefault(a.get("asmh.run_id"), []).append(
                     f"model in={a.get('gen_ai.usage.input_tokens')} cache_read={a.get('asmh.usage.cache_read_tokens')} "
