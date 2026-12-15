@@ -8,7 +8,9 @@ controller's merge decision (at authorisation and again at the I01 claim) reads 
   every observation re-resolved in B's signed evidence store against the versions in force (review A08);
 * ``evidence``: the signed records the obligation set cites, as {id, outcome, current, candidate, obligation_id};
   unreadable records are reported with ``current`` False and their reason;
-* ``trajectory_open``: non-PASS trajectory-monitor verdicts the controller recorded on the task (``monitor_audit``);
+* ``trajectory_open``: non-PASS trajectory-monitor verdicts the controller recorded on the task (``monitor_audit``),
+  plus, with the port ``platform_trajectory_of(task_id)`` (phase 2 S2.7.2, SR-26: the composition root's
+  ``ControlPlane.trajectory_of``), the unreviewed MANDATORY trajectory-constraint FAILs over the controller event log;
 * ``undeclared_dependencies``: the port ``undeclared_dependencies_of(task_id, candidate)`` (C19.5 dependency admission);
   without it, every dependency manifest the candidate changed against its merge base with the target counts as never
   admitted (fail closed; nothing changed = nothing undeclared);
@@ -76,7 +78,8 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
                  constraint_graph_of: Callable[[str, str], str | None] | None = None,
                  host_of: Callable[[str], Any] | None = None, target_branch: str = "main",
                  dependency_check_of: Callable[[str], Callable[..., list] | None] | None = None,
-                 dependency_subject: Mapping | None = None) -> MergeChecks:
+                 dependency_subject: Mapping | None = None,
+                 platform_trajectory_of: Callable[[str], list] | None = None) -> MergeChecks:
     """The integration controller's MergeChecks from committed state (see the module docstring). ``protected_store_of``
     is accepted for the composition root's symmetry; the suite in force reaches the checks through
     ``current_versions_of`` (D's verification_versions reads the same store)."""
@@ -155,7 +158,7 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
         d = data(task_id)
         if d is None:
             return [f"unknown task {task_id}"]
-        return monitor_findings(d)
+        return monitor_findings(d) + (list(platform_trajectory_of(task_id)) if platform_trajectory_of else [])
 
     def undeclared(task_id: str) -> list:
         t = task(task_id)

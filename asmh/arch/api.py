@@ -9,5 +9,7 @@ from asmh.arch.capabilities import (DESIGN_RECORD, FALLBACKS, Capability, Capabi
                                     current_design_record, design_binds, design_record_digest, manual_design_reviewed, register,
                                     register_problems)
 
-__all__ = ["DESIGN_RECORD", "FALLBACKS", "Capability", "CapabilityRegister", "current_design_record",
+from asmh.arch.design_first import planning_refusals  # noqa: F401
+
+__all__ = ["planning_refusals", "DESIGN_RECORD", "FALLBACKS", "Capability", "CapabilityRegister", "current_design_record",
            "design_binds", "design_record_digest", "manual_design_reviewed", "register", "register_problems"]

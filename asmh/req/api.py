@@ -17,6 +17,7 @@ from asmh.req.records import (REQUIREMENT_GUARDS, adds_behaviour, blocking_open,
 from asmh.req.review import (CHARACTERISTICS_29148, STAKEHOLDER_CLASSES, apply_quality_review, check_set,
                              quality_items, review_rounds, stakeholder_map_digest, stakeholder_map_problems)
 from asmh.req.service import ApprovalPort, JobPort, RequirementsService
+from asmh.req.trajectory import task_trajectory_reasons, trajectory_gate
 from asmh.req.proposals import (SUBMITTED_STATES, added_findings, draft_review_problems, is_brownfield,
                                 proposal_committers, review_sets, revisable_draft)
 
@@ -27,4 +28,5 @@ __all__ = ["SUBMITTED_STATES", "added_findings", "review_sets", "draft_review_pr
            "requirement_binds", "spec_approval_request", "spec_binding", "spec_grant_problems", "spec_submit_problems",
            "unvalidated_assumptions", "CHARACTERISTICS_29148", "STAKEHOLDER_CLASSES", "apply_quality_review",
            "check_set", "quality_items", "review_rounds", "stakeholder_map_digest", "stakeholder_map_problems",
-           "ApprovalPort", "JobPort", "RequirementsService", "is_brownfield", "proposal_committers"]
+           "ApprovalPort", "JobPort", "RequirementsService", "is_brownfield", "proposal_committers",
+           "task_trajectory_reasons", "trajectory_gate"]

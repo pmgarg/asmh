@@ -182,7 +182,9 @@ def _committed(entity: str, proj: Any) -> Committed:
 
 
 def planner_committers(engine: Any, leases: Any, capabilities: Any = None, *,
-                       runtime_for_of: Callable[[], Any] | None = None) -> dict[str, Committer]:
+                       runtime_for_of: Callable[[], Any] | None = None,
+                       design_first: Callable[[Any, str, Mapping[str, Any]], list[str]] | None = None
+                       ) -> dict[str, Committer]:
     """task_graph.update through A's PlannerAdmission (S1.2.4): the admission re-checks the lease and fencing token in
     its own transaction and commits all new tasks or none. The ack names the first new task (or, for a removal-only
     update, the planner task).
@@ -194,9 +196,10 @@ def planner_committers(engine: Any, leases: Any, capabilities: Any = None, *,
     Without a composed `capabilities` a body carrying them is refused (fail closed).
 
     `runtime_for_of()`: the plane's current runtime selection (C's catalogue.select(task).runtime, or None while no
-    runtime is composed), read at each submission; admission check 9 refuses a task no composed runtime could lease."""
+    runtime is composed), read at each submission; admission check 9 refuses a task no composed runtime could lease.
+    `design_first`: admission check 10 (phase 2 S2.2.4), None = not composed."""
     from asmh.sched.admission import PLANNING_MEMBERS, PlannerAdmission, Rejected, body_problems
-    admission = PlannerAdmission(engine, leases)
+    admission = PlannerAdmission(engine, leases, design_first=design_first)
 
     def task_graph_update(ctx: ProposalContext) -> Committed:
         body = thaw(ctx.body)
