@@ -1,9 +1,8 @@
 """Sound schema compatibility (draft.5, final audit J01; LLD C10.5, C10.17; FR-AC-12): the C10 home of the comparator.
 
-Byte-for-byte the same algorithm as asmh/sched/schema_compat.py (phase 1 port of design/baseline/tools/asmh_ref/compat.py,
-used there by the design-stage fallback). The design compiler owns C10.17, so the comparator lives here from phase 2;
-tests/dev/test_arch_semantic.py checks both copies and the reference agree, and workstream A is asked to make
-asmh.sched import it from asmh.arch.api so one copy remains.
+Ported from design/baseline/tools/asmh_ref/compat.py (first ported in phase 1 as asmh/sched/schema_compat.py, which
+now re-exports this one). The design compiler owns C10.17, so the single copy lives here; tests/dev/test_arch_compiler.py
+and tests/dev/test_design_stage.py check it differentially against the reference.
 
 Contract. For a schema an interface ACCEPTS (INPUT) a change is compatible only if every instance the OLD schema accepts is still
 accepted by the NEW one (old is contained in new). For a schema an interface RETURNS (OUTPUT) a change is compatible only if every

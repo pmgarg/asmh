@@ -20,7 +20,7 @@ from asmh.core.statemachines import k2
 from asmh.core.transitions import Command, GuardContext, ReadView, TransitionEngine
 from asmh.policy.api import binds_digest
 from asmh.sched import design_stage as DS
-from asmh.sched import schema_compat
+from asmh.arch import api as schema_compat
 
 ROOT = Path(__file__).resolve().parents[2]
 EX = ROOT / "asmh/schemas/examples"
@@ -173,7 +173,7 @@ def test_schema_comparator_matches_the_reference_kernel():
     for a in SCHEMAS:
         for b in SCHEMAS:
             for d in ("INPUT", "OUTPUT"):
-                mine, ref = schema_compat.compare(a, b, d), RC.compare(a, b, d)
+                mine, ref = schema_compat.schema_compare(a, b, d), RC.compare(a, b, d)
                 assert mine == ref, (a, b, d)
                 seen.add(mine[0])
     assert seen == {"COMPATIBLE", "BREAKING", "UNKNOWN"}
