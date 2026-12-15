@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import functools
 import inspect
+import time
 import json
 import subprocess
 import sys
@@ -3238,7 +3239,10 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         workers["system"] = lambda pid: [" ".join(str(a.get(k)) for k in ("action", "outcome", "reason") if a.get(k))
                                          for a in system.work(pid, system_job=system_job)]
     p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else op, launcher=agents[0], workers=workers,
-                            max_rounds=rounds, **(({"poll_s": 5.0, "wall_limit_s": 5400.0, "human_wait_s": REAL_MODEL_HUMAN_WAIT_S}
+                            max_rounds=rounds, **(({"poll_s": 5.0, "wall_limit_s": 5400.0, "human_wait_s": REAL_MODEL_HUMAN_WAIT_S,
+                                                     # run 23: the plane's clock moves with the runner's while the
+                                                     # conductor waits, so a retry backoff elapses (C03.5)
+                                                     "wait": lambda s: (time.sleep(s), p.clock.advance(seconds=s))}
                                                     if runtime.real_model
                                                    else {"poll_s": 0.5, "wall_limit_s": 1500.0}) if runtime
                                                   else {"wait": lambda s: None}),
@@ -4639,3 +4643,30 @@ def test_the_port_gives_the_largest_reservation_of_the_kind_else_of_any_kind_in_
     of = _call_reservation_of(_res_engine(rows, {"t1": "IMPLEMENTATION", "t2": "DESIGN"}), _RES_ROUTE, "m")
     assert of({"project_id": "prj_1", "kind": "IMPLEMENTATION"}) == {"cost_usd": 0.76, "tokens": 112106}
     assert of({"project_id": "prj_1", "kind": "REPAIR"}) == {"cost_usd": 0.9, "tokens": 150000}
+
+
+def test_a_failed_task_inside_its_retry_backoff_is_a_timed_wait_not_a_stall():
+    """Real-model run 49620859955: the conductor reported STALLED one round after the first build task failed
+    verification (T13), while the scheduler's retry backoff (C03.5) had not elapsed. Such a task is waited for."""
+    from datetime import datetime, timedelta, timezone
+    from asmh.evals.conductor import Conductor
+    now = datetime(2026, 12, 15, 19, 0, tzinfo=timezone.utc)
+    rows = [_NS(entity_id="t-wait", state="FAILED_RETRYABLE",
+                data={"project_id": "prj_1", "retry_backoff": {"attempt": 0, "not_before": now.timestamp() + 20}}),
+            _NS(entity_id="t-due", state="FAILED_RETRYABLE",
+                data={"project_id": "prj_1", "retry_backoff": {"attempt": 0, "not_before": now.timestamp() - 1}}),
+            _NS(entity_id="t-other", state="FAILED_RETRYABLE",
+                data={"project_id": "prj_2", "retry_backoff": {"attempt": 0, "not_before": now.timestamp() + 20}}),
+            _NS(entity_id="t-run", state="READY",
+                data={"project_id": "prj_1", "retry_backoff": {"attempt": 0, "not_before": now.timestamp() + 20}})]
+
+    @_cm
+    def read():
+        yield _NS(projections=_NS(list=lambda entity: rows if entity == "task" else []))
+    clock = {"at": now}
+    cp = _NS(store=_NS(read=read), clock=_NS(dt=lambda: clock["at"]))
+    c = Conductor(cp, "prj_1", human=None)
+    assert c.pending_retries() == ["t-wait"]
+    clock["at"] = now + timedelta(seconds=21)
+    assert c.pending_retries() == []
+    assert Conductor(cp, "prj_1", human=None, clock=None).clock is not None   # the plane's clock by default

@@ -262,7 +262,7 @@ class Conductor:
             if moved:
                 rec.pending_human = []
                 continue
-            if self.live_runs():
+            if self.live_runs() or self.pending_retries():   # run 23: a retry backoff is a timed wait, not a stall
                 self.wait(self.poll_s)
                 continue
             rec.final_state = self._project_state()
@@ -611,6 +611,20 @@ class Conductor:
         return out
 
     # ------------------------------------------------------------------------------------------------ state
+    def pending_retries(self) -> list[str]:
+        """FAILED_RETRYABLE tasks of the project whose retry backoff (the scheduler's committed `retry_backoff`,
+        C03.5) has not elapsed yet on the plane's clock: the scheduler fires T14 once it has, so nothing has stalled.
+        Real-model run 49620859955 was reported STALLED one round after its first build task failed verification
+        (T13), inside that backoff. Without a plane clock there is no backoff to wait for."""
+        if self.clock is None:
+            return []
+        now = self.clock().timestamp()
+        with self.cp.store.read() as u:
+            return sorted(t.entity_id for t in u.projections.list("task")
+                          if t.state == "FAILED_RETRYABLE" and t.data.get("project_id") == self.project_id
+                          and isinstance((t.data.get("retry_backoff") or {}).get("not_before"), (int, float))
+                          and now < float(t.data["retry_backoff"]["not_before"]))
+
     def live_runs(self) -> list[str]:
         with self.cp.store.read() as u:
             return sorted(r.entity_id for r in u.projections.list("execution_run")
