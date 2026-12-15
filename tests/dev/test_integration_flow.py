@@ -2831,6 +2831,11 @@ class PiRuntime:
             # run 24: the builder is told how D's black-box executor runs its product (the same mapping the
             # verifier uses: build_jobs reads TRIAL_PRODUCT), so it listens where the protected tests connect
             bind_kw["verification_environment"] = lambda task: trial_verification_environment()
+        if "test_environment" in inspect.signature(self.trial.bind).parameters:
+            # run 25: test authors are told how D's black-box driver reaches the service (asmh.verify.service
+            # blackbox: ASMH_TARGET, ASMH_TARGET_HOST, ASMH_TARGET_PORT), so a protected test never dials localhost
+            bind_kw["test_environment"] = lambda task: {"runner": "pytest", "target_env": "ASMH_TARGET",
+                                                        "host_env": "ASMH_TARGET_HOST", "port_env": "ASMH_TARGET_PORT"}
         if rm is not None:
             # S1.14.2: a real-model run's runtime spans (each tool call: name, exit code, output size) reach C's
             # collector through the authenticated run API, so a stalled run can be explained (run 18)
