@@ -586,7 +586,7 @@ def spec_denial(view, project_id: str) -> tuple[str, dict] | None:
                 or (d.get("subject") or {}).get("type") != "requirement"):
             continue
         current = requirement_binds(view, rid)
-        if current is None or thaw(d.get("binds") or {}) != thaw(current):
+        if current is None or content_digest(thaw(d.get("binds") or {})) != content_digest(thaw(current)):
             continue                                  # made for other content: the agent revised it since
         if a.state == "DENIED":
             denied.setdefault(rid, []).append(a.entity_id)
