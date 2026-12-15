@@ -7,6 +7,21 @@ Source of truth: design/baseline/06-backlog.md (Phase 3), 02-SRS.md, 04-LLD.md, 
 Read those sections, not this summary, before changing a contract. This plan exists so the phase 3 build starts from a
 map instead of a re-read of the 290 KB LLD (owner token-efficiency rule, principles 2-4).
 
+## Batch 2 status (2026-12-15, groundwork, not acceptance)
+
+Working, tested, NOT wired (nothing under asmh/ imports these; stories stay NOT_STARTED):
+* S3.3.1 `asmh/knowledge/lifecycle.py` KnowledgeLifecycle over B's ProjectMemory (record:knowledge_entry):
+  tests/dev/test_phase3_knowledge.py (AT-FR-KN-03 negatives and positive, memory and SQLite stores).
+* S3.2.2 `asmh/knowledge/catalogue.py` snapshot, version ranges, plan_citations, citation_problems (AT-FR-KN-02 check).
+* S3.2.1 `asmh/discovery/report.py` full_problems, conflicts, approval_summary, effective, revision,
+  stakeholder_map_problems: tests/dev/test_phase3_discovery.py (AT-FR-RQ-05).
+* S3.3.2 `asmh/discovery/validation_plan.py` parse_plan, obligations, promotion_refusal, open_items (AT-FR-RQ-14
+  logic; the contract part waits for CR-P3-2).
+Still a fail-closed skeleton: S3.1.1 / S3.1.2 `asmh/api/integrations.py` (needs a sandbox GitHub repo and token).
+CR drafts: candidates/skeletons/cr-drafts/ (CR-P3-1..3, CR-P4-1..3).
+Remaining wiring when phase 3 is authorised: C's context builder reads `KnowledgeLifecycle.serve`; C's intake calls
+`full_problems`; D adds PVP-1 after CR-P3-2; P2-3's depth selector and B's admission read `is_approved`.
+
 ## Phase gates (backlog)
 
 * Mandatory: PR merges remain side-effect intents under policy; separation of duties holds with real code owners.

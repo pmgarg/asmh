@@ -1,4 +1,4 @@
-"""Phase 3 skeletons refuse every operation (fail closed) and are not wired into the product.
+"""Phase 3 groundwork is not wired into the product, and the remaining skeletons refuse every operation (fail closed).
 
 Skeleton workstream S-1 (owner 2026-12-14 16:21 UTC, "skeleton or some working part for other phases"). Phase 3 is not
 authorised (governance/plans authorises phases 0-2), so these modules carry typed interfaces only. This test proves:
@@ -32,11 +32,7 @@ SKELETON_MODULES = {
     "asmh.knowledge.catalogue": catalogue,
     "asmh.knowledge.lifecycle": lifecycle,
 }
-SERVICES = [
-    (report.DiscoveryEngine, (), "S3.2.1"),
-    (validation_plan.ProductValidationPlanner, (), "S3.3.2"),
-    (lifecycle.KnowledgeLifecycle, (), "S3.3.1"),
-    (catalogue.OrganisationCatalogue, (), "S3.2.2"),
+SERVICES = [           # batch 2 turned discovery and knowledge into working code (tests/dev/test_phase3_*.py)
     (integrations.RepositoryHostAdapter, (None, None), "S3.1.1"),
     (integrations.IssueTrackerAdapter, (None, None), "S3.1.2"),
 ]
@@ -121,6 +117,7 @@ def test_enumerations_equal_the_lld_lists():
     assert k5().schema("proposals/memory-propose.schema.json")["properties"]["entry_kind"]["enum"] == \
         [k.value for k in lifecycle.EntryKind][:3]
     assert "AGENT_OBSERVATION" not in {b.value for b in lifecycle.PromotionBasis}
+    assert catalogue.STORY == "S3.2.2" and validation_plan.STORY == "S3.3.2"
     assert len(report.STEPS) == 11 and report.STEPS[-1] == "submit"
 
 
