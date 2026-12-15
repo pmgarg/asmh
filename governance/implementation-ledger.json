@@ -5207,16 +5207,24 @@
    ],
    "note": "review 2026-12-12: monitor audit recorded on the task and T10 POLICY_DENIAL with escalation (asmh/verify/enforcement.py MonitorEnforcer); candidate = main 25d8301 (checkpoint 6, contains batches 17-18), CI run 49065115349 green",
    "integrated_tests": [
+    "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane",
+    "tests/dev/test_runflow.py::test_completed_builder_run_is_audited_over_the_controllers_trajectory_record",
     "tests/dev/test_verify_lifecycle.py::test_s1_9_4_monitor_match_is_audited_and_fails_the_task_by_policy"
    ],
    "integration_pending": [
     {
      "with": "A",
      "item": "call MonitorEnforcer(engine, clock).audit(task, run, controller trajectory events, TaskContext) when a builder run completes (before T12)",
-     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
+     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit",
+     "exercised": [
+      "tests/dev/test_runflow.py::test_completed_builder_run_is_audited_over_the_controllers_trajectory_record",
+      "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane"
+     ],
+     "exercised_note": "A composes MonitorEnforcer in ControlPlane (asmh/sched/composition.py) and C's run sink audits every completed builder run (asmh/adapters/runflow.py)"
     }
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "INTEGRATED",
+   "limitations": "Exercised on the composed plane with the real Pi runtime and a scripted model; no real-model workflow run is cited as execution evidence for the audit yet."
   },
   "S1.9.5": {
    "status": "IN_PROGRESS",
@@ -5428,7 +5436,8 @@
      "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
     }
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "limitations": "Component evidence only. Not on a production path in phase 1: StoreHeldEvidence is not composed into a rubric scorer and rubric_score.submit is not routed to RubricScorer.submit by A's proposal pipeline; every phase 1 score routes to HUMAN_REVIEW because calibrated_judge is a phase 4 capability (S1.17.13). Both integration items stay open."
   },
   "S1.9.9": {
    "status": "IN_PROGRESS",
@@ -5632,7 +5641,12 @@
     "tests/dev/test_gate_evaluator.py::test_transition_mapping_follows_k2_gate_machine",
     "tests/dev/test_gate_evaluator.py::test_evaluate_release_covers_every_gate_and_is_deterministic"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "INTEGRATED",
+   "integrated_tests": [
+    "tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job",
+    "tests/dev/test_integration_flow.py::test_gate_evaluation_without_a_gate_service_fails_closed"
+   ],
+   "limitations": "Applicability context on the composed path is supplied by the gate inputs (release-state provider deferred to phase 4)."
   },
   "S1.11.2": {
    "status": "CANDIDATE_READY",
@@ -5680,7 +5694,9 @@
        "tests/dev/test_gate_service.py"
       ],
       "note": "W03 with B's command key W03:<version>, so B's expire_due and D's job never double-expire"
-     }
+     },
+     "exercised": "tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job",
+     "exercised_note": "the job is registered by ControlPlane.maintenance() and runs idempotently; waivers are disabled in phase 1 (C14), so expiring a real waiver is exercised only in tests/dev/test_gate_service.py::test_waiver_lifecycle_through_the_outbox_effect_and_the_expiry_job"
     },
     {
      "with": "A",
@@ -5702,7 +5718,8 @@
     "tests/dev/test_gate_service.py::test_waiver_lifecycle_through_the_outbox_effect_and_the_expiry_job",
     "tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "INTEGRATED",
+   "limitations": "Gate inputs on the composed path are supplied by the test: the release-state inputs provider is deferred to phase 4 (agreed A and D 2026-12-13; releases are runtime-disabled, R31). Waivers are off in phase 1."
   },
   "S1.11.3": {
    "status": "CANDIDATE_READY",
@@ -5767,7 +5784,9 @@
        "tests/dev/test_gate_service.py::test_stale_mark_runs_in_the_same_transaction_as_the_version_change"
       ],
       "note": "A composes Replanner(marks=[asmh.gates.api.stale_mark]) (S1.2.5)"
-     }
+     },
+     "exercised": "tests/dev/test_gates_stale_composed.py::test_a_superseded_requirement_turns_its_gates_stale_in_the_same_transaction",
+     "exercised_note": "ControlPlane's Replanner(marks=(stale_mark,)): Q04 supersession marks the bound gate STALE (G07) in the same transaction"
     },
     {
      "with": "A",
@@ -5787,8 +5806,10 @@
    "note": "review 2026-12-12 A04: dependency and evidence-revocation invalidation turn gates STALE (stale_mark, evidence_revoked), current() recomputes; candidate = main 25d8301 (checkpoint 6, contains batches 17-18), CI run 49065115349 green",
    "evidence_scope": "COMPONENT",
    "integrated_tests": [
-    "tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job"
-   ]
+    "tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job",
+    "tests/dev/test_gates_stale_composed.py::test_a_superseded_requirement_turns_its_gates_stale_in_the_same_transaction"
+   ],
+   "limitations": "The B binds-digest item stays open: D's release readiness guards (staging_readiness / production_readiness, L03/L08) use B's binds_digest but are only reachable when releases are enabled (phase 4, R31); component tests only (tests/dev/test_gate_readiness.py, tests/dev/test_approvals.py)."
   },
   "S1.12.1": {
    "status": "CANDIDATE_READY",
@@ -7128,7 +7149,12 @@
        "tests/dev/test_threat_model.py::test_spec_binds_provider_computes_the_project_requirements_digest_from_the_view"
       ],
       "note": "A composes compose_binds(requirement_binds, spec_binds_provider(profiles_of)) for subject type requirement"
-     }
+     },
+     "exercised": [
+      "tests/dev/test_threat_model_composed.py::test_a_web_saas_spec_approval_needs_a_current_reviewed_threat_model_on_the_composed_plane",
+      "tests/dev/test_threat_model_composed.py::test_a_project_without_the_profile_adds_no_threat_model_binding"
+     ],
+     "exercised_note": "ControlPlane.subject_binds['requirement'] = compose_binds(requirement_binds, spec_binds_provider(profiles_of)); C's submit_spec -> B's approval.request is refused without a current reviewed model and binds its digest"
     },
     {
      "with": "C",
@@ -7142,7 +7168,12 @@
     }
    ],
    "note": "CR-0008 (approved 2026-12-12 19:52 UTC): record:threat_model validated against the typed K5 ThreatModel schema (packaged byte copy of the CR text); the module's own schema removed",
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "integrated_tests": [
+    "tests/dev/test_threat_model_composed.py::test_a_project_without_the_profile_adds_no_threat_model_binding",
+    "tests/dev/test_threat_model_composed.py::test_a_web_saas_spec_approval_needs_a_current_reviewed_threat_model_on_the_composed_plane"
+   ],
+   "limitations": "Open: threat-model submission and review through C's API/CLI (no endpoint yet; the composed test uses the registry directly), and the SECURITY gate built with with_threat_model_items in gate.evaluate (A; component test only)."
   },
   "S1.17.5": {
    "status": "CANDIDATE_READY",
@@ -7227,7 +7258,8 @@
      "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
     }
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "limitations": "Component evidence only: the test plan is not built on any composed path. Risks from B's RiskRegister, NFRs from C's asmh.req and the profile gate items in gate.evaluate are not wired (all three items open)."
   },
   "S1.17.7": {
    "status": "CANDIDATE_READY",
@@ -7478,8 +7510,16 @@
     "commit": "26e49cf8b6af9ccc33a50fec2b1ecf85f8249ed0",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234"
    },
-   "evidence_scope": "COMPONENT",
-   "note": "batch 28: reconcile() checks merge-commit parents; back to candidate = checkpoint 13 composition 26e49cf (contains cp19), CI run 49147306234 green"
+   "evidence_scope": "INTEGRATED",
+   "note": "batch 28: reconcile() checks merge-commit parents; back to candidate = checkpoint 13 composition 26e49cf (contains cp19), CI run 49147306234 green",
+   "integrated_tests": [
+    "tests/dev/test_merge_path_integrated.py::test_a_merge_commit_with_the_tested_tree_but_other_parents_is_a_mismatch",
+    "tests/dev/test_merge_path_integrated.py::test_a_target_moved_between_authorisation_and_i01_aborts_the_merge",
+    "tests/dev/test_merge_path_integrated.py::test_evidence_revoked_after_the_merge_withholds_the_baseline_and_escalates",
+    "tests/dev/test_merge_path_integrated.py::test_evidence_revoked_between_authorisation_and_i01_aborts_the_merge",
+    "tests/dev/test_merge_path_integrated.py::test_the_binding_carries_unreconciled_intents_and_an_open_intent_on_the_target_refuses",
+    "tests/dev/test_merge_path_integrated.py::test_the_exact_merge_tree_is_verified_merged_under_i01_and_reconciled_on_current_signed_evidence"
+   ]
   },
   "S1.17.13": {
    "status": "CANDIDATE_READY",
@@ -7515,7 +7555,8 @@
     "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
    },
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "limitations": "Component evidence only by design in phase 1: no production path calls a judge because calibrated_judge is a phase 4 capability; every judge-derived score routes to HUMAN_REVIEW (tests/dev/test_judges.py::test_before_phase_4_every_judge_routes_to_human_review)."
   },
   "S1.17.14": {
    "status": "IMPLEMENTED",
