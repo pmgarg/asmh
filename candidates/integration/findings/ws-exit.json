@@ -11,13 +11,17 @@
    "builder_status": "CORRECTED",
    "correction": "the operator writes record:operator_decision (rule digest, bound content digest, checks) before any grant; B's approvals refuse an operator grant without a decision record binding exactly that grant's binds.",
    "code": [
-    "asmh/evals/operator.py"
+    "asmh/evals/operator.py",
+    "asmh/policy/approvals.py"
    ],
    "negative_tests": [
     "tests/dev/test_eval_operator.py::test_e01_grant_needs_the_operators_bound_rule_result",
     "tests/dev/test_eval_operator.py::test_e01_a_record_that_does_not_bind_this_grant_is_refused",
+    "tests/dev/test_eval_operator.py::test_e01_another_approvals_record_does_not_count",
     "tests/dev/test_eval_operator.py::test_e01_stale_after_the_binds_change",
-    "tests/dev/test_eval_operator.py::test_e01_no_rule_digest_port_refuses"
+    "tests/dev/test_eval_operator.py::test_e01_no_rule_digest_port_refuses",
+    "tests/dev/test_eval_operator.py::test_refused_with_a_stale_rule_digest_or_no_rule_port",
+    "tests/dev/test_eval_operator.py::test_refused_as_requester_or_author"
    ],
    "production_evidence": [
     {
