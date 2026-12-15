@@ -84,3 +84,27 @@ def test_a_run_that_cannot_be_suspended_is_reaped_by_the_projects_maintenance_wh
     p.clock.advance(seconds=LEASE_TTL + 1)
     jobs.run_due()
     assert p.state("execution_run", run) == "EXPIRED" and p.state("task", impl) != "RUNNING"
+
+
+def test_a_read_only_run_is_suspended_on_a_bundle_only_checkpoint(store, tmp_path):  # noqa: F811
+    """C-SW-03: a run whose workspace is read-only changes no tree; its checkpoint is the context bundle alone, which
+    satisfies checkpoint_current, so its budget refusal suspends it too. Nothing restores from it."""
+    p, impl, run, _ = _running(store, tmp_path)
+    p.cp.run_checkpoint = lambda run_id: p.cp.checkpoints.write(run_id=run_id, context_bundle_digest=DIGEST,
+                                                                 bundle_only=True)
+    with pytest.raises(BudgetExhausted) as exc:
+        p.cp.budget.reserve_or_suspend(run, {"tokens": 10**6}, purpose="model", idempotency_key="call-2")
+    assert exc.value.extensions["suspended"] is True and p.state("task", impl) == "SUSPENDED"
+    (cp,) = [c for c in p.listing("record:checkpoint") if c.data.get("run_id") == run]
+    assert cp.data["bundle_only"] is True and cp.data["workspace_commit"] is None
+    with pytest.raises(Conflict):
+        p.cp.checkpoints.restore(cp.data, tmp_path / "restore")
+
+
+def test_a_bundle_only_checkpoint_never_carries_a_tree(store, tmp_path):  # noqa: F811
+    from asmh.core.api import ValidationError
+    p, impl, run, ws = _running(store, tmp_path)
+    with pytest.raises(ValidationError):
+        p.cp.checkpoints.write(run_id=run, context_bundle_digest=DIGEST, bundle_only=True, workspace=ws)
+    with pytest.raises(ValidationError):
+        p.cp.checkpoints.write(task_id=impl, context_bundle_digest=DIGEST, bundle_only=True)
