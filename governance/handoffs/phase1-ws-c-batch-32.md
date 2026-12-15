@@ -393,3 +393,17 @@ largest overall, the gateway's reservation formula, and the planning profile's o
 yet, `largest` is the floor (4096 + max_output_tokens at the profile's prices). `task_budget_rule` now says: each task
 budget >= expected spend of its kind + at least one model_call_reservation, in tokens and cost_usd; the gateway
 refuses any call whose reservation does not fit. A adds the matching admission check.
+
+## Follow-up (cp16t): run 24, the builder was never told how verification runs its product
+
+Finding (A, run 49628190052): the first build task failed verification 4x on all obligations (FAILED_TERMINAL); the
+builder's server bound 127.0.0.1 while D's verifier starts it in another container and reaches it at
+http://candidate:8080.
+
+Correction: `TaskContext(verification_environment=)` port (task -> the verifier's product mapping: service_command,
+service_port, host, workspace, read_only, user); `PiTrial.bind(verification_environment=)` passes it. Every
+IMPLEMENTATION/REPAIR run gets a pinned CONSTRAINTS item `verification-environment`: start command, workspace mounted
+read-only, non-root, read-only root fs, /tmp writable, no PORT variable, reached from another host at
+http://<host>:<port>, so listen on 0.0.0.0 (never only 127.0.0.1/localhost), write nothing under the workspace.
+Environment facts only, never test content. A mapping missing a needed fact refuses the context (no half statement);
+no port -> no item. Other kinds never get it.
