@@ -182,7 +182,8 @@ def _committed(entity: str, proj: Any) -> Committed:
 
 
 def planner_committers(engine: Any, leases: Any, capabilities: Any = None, *,
-                       runtime_for_of: Callable[[], Any] | None = None) -> dict[str, Committer]:
+                       runtime_for_of: Callable[[], Any] | None = None,
+                       call_reservation_of: Callable[[], Any] | None = None) -> dict[str, Committer]:
     """task_graph.update through A's PlannerAdmission (S1.2.4): the admission re-checks the lease and fencing token in
     its own transaction and commits all new tasks or none. The ack names the first new task (or, for a removal-only
     update, the planner task).
@@ -194,7 +195,9 @@ def planner_committers(engine: Any, leases: Any, capabilities: Any = None, *,
     Without a composed `capabilities` a body carrying them is refused (fail closed).
 
     `runtime_for_of()`: the plane's current runtime selection (C's catalogue.select(task).runtime, or None while no
-    runtime is composed), read at each submission; admission check 9 refuses a task no composed runtime could lease."""
+    runtime is composed), read at each submission; admission check 9 refuses a task no composed runtime could lease.
+    `call_reservation_of()`: the plane's per-call reservation port (task -> amounts one model call reserves), read
+    the same way; check 9 refuses a task budget that cannot hold MIN_RUN_CALLS such calls."""
     from asmh.sched.admission import PLANNING_MEMBERS, PlannerAdmission, Rejected, body_problems
     admission = PlannerAdmission(engine, leases)
 
@@ -217,6 +220,7 @@ def planner_committers(engine: Any, leases: Any, capabilities: Any = None, *,
                 capabilities.plan_cycle(pid, planning["planning_cycle"]["candidates"], actor=actor,
                                         idempotency_key=f"{ctx.idempotency_key}:planning_cycle")
         admission.runtime_for = runtime_for_of() if runtime_for_of is not None else None
+        admission.call_reservation = call_reservation_of() if call_reservation_of is not None else None
         new = admission.submit(ctx.run.task_id, ctx.proposal["fencing_token"], body,
                                idempotency_key=ctx.idempotency_key)
         tid = new[0] if new else ctx.run.task_id

@@ -203,6 +203,7 @@ class ControlPlane:
     review_budget: Mapping[str, Any] | None = None                 # D's review jobs; None = not composed
     runtime_guards: Mapping[str, Callable] = field(default_factory=dict)   # C RuntimeGuards(catalogue).guards()
     runtime_for: Callable[[Mapping], Any] | None = None            # C catalogue.select(task).runtime
+    call_reservation_for: Callable[[Mapping], Any] | None = None   # task -> what one model call of its run reserves
     # S1.16.1 predicate sources not delivered by any owner yet (absent = the predicate refuses, fail closed):
     brownfield_verified: Callable[[Mapping], bool] | None = None    # repository index confirms a brownfield baseline
     system_evidence: Callable[[Any, str], Any] | None = None        # P12: outcomes of CURRENT system-level evidence
@@ -970,7 +971,8 @@ class ControlPlane:
         committers: dict[str, Callable] = {}
         offered: dict[str, str] = {}
         for owner, part in (("A", planner_committers(self.engine, self.leases, self.capabilities,
-                                                     runtime_for_of=lambda: self.runtime_for)),
+                                                     runtime_for_of=lambda: self.runtime_for,
+                                                     call_reservation_of=lambda: self.call_reservation_for)),
                             ("A", design_committers(self.engine, self.clock.dt)),
                             ("B", thread_committers(self.engine, current_of=self._trace_versions, clock=self.clock.iso)),
                             ("C", req_committers(self.requirements)),
