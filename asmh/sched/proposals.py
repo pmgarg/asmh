@@ -276,6 +276,9 @@ def design_committers(engine: Any, clock: Callable[[], datetime]) -> dict[str, C
         with engine.store.read() as u:
             from asmh.core.api import ReadView
             cur = DS.current_design_record(ReadView(u), ctx.run.project_id)
+            errs = DS.requirement_version_problems(ReadView(u), ctx.run.project_id, content)
+        if errs:                                     # told in run: only the author can fix what the design binds
+            raise ValidationError("; ".join(errs))
         rid = cur.entity_id if cur is not None else new_id("art")      # one current record per project, versioned
         rec = engine.put_record("design_compilation", rid, {"project_id": ctx.run.project_id, "content": content,
                                                              "submitted_by": agent_of(ctx)},

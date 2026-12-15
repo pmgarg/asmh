@@ -89,6 +89,9 @@ class World:
         c["implementation_order"] = [{"interfaces": ["IF-SUBMIT"], "layer": "api", "step": 1}]
         ob = c["test_obligations"][0]
         ob.update(id="TO-1", interfaces=["IF-SUBMIT"], criteria=list(self.crit), tier=2)
+        with self.store.read() as u:          # compiled against the APPROVED requirement versions (P07 compares them)
+            c["requirement_versions"] = [{"id": k, "version": v} for k, v in
+                                         sorted(DS.approved_requirement_versions(ReadView(u), self.prj).items())]
         c.update(over)
         return c
 
@@ -490,4 +493,18 @@ def test_a_contract_is_refused_before_a_compilation_and_for_an_interface_it_does
     other = dict(copy.deepcopy(iface), id="IF-NOT-IN-THE-COMPILATION")
     errs = DS.interface_contract_problems(w.view(), w.prj, dict(contract, interface=other))
     assert errs and "defines no interface with this id" in errs[0]
+
+
+def test_p07_refuses_a_design_compiled_against_another_requirement_version():
+    """Phase 2 w2 finding: coverage was re-derived from the current criteria, but the versions the design binds were
+    never compared, so a design compiled from an older requirement version could pass P07."""
+    w = World()
+    g = preds().design_coverage_complete
+    good = w.compilation()
+    (ref,) = good["requirement_versions"]
+    rid, p = w.design(dict(good, requirement_versions=[dict(ref, version=ref["version"] + 1)]))
+    ok, why = g(w.ctx())
+    assert not ok and "other requirement versions" in why and rid
+    w.design(good, rid=rid, version=p.version)
+    assert g(w.ctx())[0]
 

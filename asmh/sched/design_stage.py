@@ -237,6 +237,36 @@ def approved_criteria(view, project_id: str) -> list[str]:
     return sorted(out)
 
 
+def approved_requirement_versions(view, project_id: str) -> dict[str, int]:
+    """{requirement id: version} of the project's APPROVED, not stale requirements (the set approved_criteria reads)."""
+    out: dict[str, int] = {}
+    for r in view.projections("requirement"):
+        d = thaw(r.data)
+        if d.get("project_id") == project_id and r.state == "APPROVED" and not d.get("stale"):
+            out[r.entity_id] = int(d.get("version", r.version))
+    return out
+
+
+def requirement_version_problems(view, project_id: str, compilation: Mapping[str, Any]) -> list[str]:
+    """The compilation's `requirement_versions` must be exactly the APPROVED requirement versions it was compiled
+    from (phase 2 w2 finding: P07 re-derived coverage from the current criteria but never compared the versions the
+    design claims to bind, so a design built on an older or unapproved requirement version could pass)."""
+    approved = approved_requirement_versions(view, project_id)
+    named: dict[str, Any] = {}
+    for x in compilation.get("requirement_versions") or ():
+        if isinstance(x, Mapping):
+            named[str(x.get("id"))] = x.get("version")
+    out = []
+    for rid, v in sorted(approved.items()):
+        if rid not in named:
+            out.append(f"requirement_versions omits APPROVED requirement {rid} (version {v})")
+        elif named[rid] != v:
+            out.append(f"requirement_versions names {rid} at version {named[rid]}; the APPROVED version is {v}")
+    for rid in sorted(set(named) - set(approved)):
+        out.append(f"requirement_versions names {rid}, which is not an APPROVED requirement of this project")
+    return out
+
+
 def compilation_of(rec) -> tuple[dict | None, str]:
     """(K5 design-compilation content, problem) of a design record."""
     if rec is None:
@@ -429,6 +459,9 @@ class DesignStagePredicates:
         crit = approved_criteria(ctx.view, pid)
         if not crit:
             return False, "no APPROVED requirement criteria"
+        stale = requirement_version_problems(ctx.view, pid, comp)
+        if stale:
+            return False, "design compiled against other requirement versions: " + "; ".join(stale)
         alt_ok = self._selected_comparison(ctx.view, pid, rec, comp, crit)[0] is not None
         d = derive_coverage(comp, crit, alternatives_approved=alt_ok)
         return d["verdict"] == "COMPLETE", "coverage INCOMPLETE: " + ", ".join(
@@ -907,6 +940,7 @@ class DesignStageController:
 
 __all__ = ["ADR", "ADR_ACCEPTANCE", "DesignStageController", "MAX_REWORK", "REWORK_RECORD", "rework_id", "spec_denial", "spec_review_failure", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
            "DESIGN_CONTROLLER", "DesignStagePredicates", "INTERFACE_CONTRACT", "interface_contract_problems",
+           "approved_requirement_versions", "requirement_version_problems",
            "latest_interface_contracts", "RESEARCH_PLAN", "accept_adr",
            "acceptance_id", "adr_problems", "approved_criteria", "artifact_binds", "checks_id", "compilation_of",
            "content_digest", "derive_coverage", "derive_flow_compat", "granted_on", "put_artifact",
