@@ -20,7 +20,8 @@ provider-backed through the budgeted gateway, every agent run in a Firecracker m
 | 11 | idle | an open escalation held an unattended run ~75 minutes | development trials end AWAITING_HUMAN after 300 s (0c0f6e7) |
 | 12 49504066819 | P07 (all pre-build stages, 9 protected tests accepted and reviewed) | ADRs SR-04 could never accept (phase 1 has no claim producer) stayed PROPOSED with no feedback | in-run SR-04 findings for adr.draft (ws-a-cp18m), ADR rule in the instructions (C cp16k) |
 | 13 49510943881 | DESIGN | budget suspend/resume loop: the resume guard asked only for the first-call floor while the gateway reserves a full call (101 runs, 105 escalations) | T07 records the refused reservation; T11/T22 need headroom for it (ws-a-cp18n) |
-| 14 49532711231 | (in progress) | | |
+| 14 49532711231 | IMPLEMENTATION lease (every stage through PLANNING, 3 build tasks admitted) | the first build task was never leased; the planner was offered a static policy list including one the Pi runtime does not serve, admission accepted it and the stall report did not dry-run T03 | admission check 9 (ws-a-cp18o), served policies only (C cp16l), T03 in the stall report |
+| 15 49542550040 | (in progress) | | |
 
 CR-0017 (owner cards 2026-12-15 09:03 and 09:04 UTC) made the development QA stand-in able to verify this product:
 installer file writes are product state (cli journey step + file expectation) and spec prohibitions are checked by a

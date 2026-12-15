@@ -782,7 +782,7 @@
    ],
    "root_cause": "agent stages lacked enforced deliverables, in-run feedback and bounded rework (see CP18-01)",
    "builder_status": "IN_PROGRESS",
-   "correction": "thirteen provider-backed runs (Haiku 1-9, Sonnet 5.5 10-13), each stall root-caused and fixed by class: accepted request, completion gate, greenfield kind, rework with findings, DISCOVERY rework, in-run draft findings, assumption acknowledgement (CR-0012 amendment 4), budget suspension checkpoint and lease reaper (run 9), run token caps (run 10), TEST_AUTHORING obligation context and output hand-back (C cp16j, D cp29, run 11), unattended human wait bound (run 11), in-run SR-04 ADR findings (A cp18m, C cp16k, run 12), budget resume needs the refused reservation (A cp18n, run 13); QA stand-in follows CR-0017 (installer state, human judged review).",
+   "correction": "fourteen provider-backed runs (Haiku 1-9, Sonnet 5.5 10-14), each stall root-caused and fixed by class: accepted request, completion gate, greenfield kind, rework with findings, DISCOVERY rework, in-run draft findings, assumption acknowledgement (CR-0012 amendment 4), budget suspension checkpoint and lease reaper (run 9), run token caps (run 10), TEST_AUTHORING obligation context and output hand-back (C cp16j, D cp29, run 11), unattended human wait bound (run 11), in-run SR-04 ADR findings (A cp18m, C cp16k, run 12), budget resume needs the refused reservation (A cp18n, run 13), planned tasks must be leasable as planned and the planner is offered only served policies (A cp18o, C cp16l, run 14); QA stand-in follows CR-0017 (installer state, human judged review).",
    "code": [
     "tests/dev/kvm_real_model_trial.py",
     "asmh/evals/conductor.py",
@@ -797,9 +797,17 @@
     "tests/dev/test_conductor_maintenance.py::test_the_conductor_runs_the_projects_maintenance_and_its_bookkeeping_is_not_progress",
     "tests/dev/test_budget_suspension_checkpoint.py::test_a_budget_suspension_is_not_resumed_until_the_refused_call_would_fit",
     "tests/dev/test_control_predicates.py::test_a_budget_suspension_resolves_only_when_the_refused_reservation_would_fit_again",
-    "tests/dev/test_proposals.py::test_an_adr_draft_that_no_later_step_could_accept_is_refused_in_run_with_its_findings"
+    "tests/dev/test_proposals.py::test_an_adr_draft_that_no_later_step_could_accept_is_refused_in_run_with_its_findings",
+    "tests/dev/test_admission_leasable.py::test_a_task_requiring_a_policy_no_composed_runtime_serves_is_refused_with_the_served_list",
+    "tests/dev/test_admission_leasable.py::test_a_task_whose_budget_cannot_take_a_first_call_is_refused",
+    "tests/dev/test_conductor_lease_blockers.py::test_a_stall_report_names_the_failed_lease_checks_of_a_ready_task"
    ],
    "production_evidence": [
+    {
+     "kind": "REAL_MODEL",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49532711231",
+     "note": "run 14 (Sonnet): every stage through PLANNING SUCCEEDED, 3 IMPLEMENTATION tasks admitted, 6 TEST_AUTHORING jobs SUCCEEDED; the first build task was never leased (likely a required policy the Pi runtime does not serve), STALLED in IMPLEMENTATION; USD 1.1707"
+    },
     {
      "kind": "REAL_MODEL",
      "ref": "https://github.com/pmgarg/asmh/actions/runs/49510943881",
@@ -837,7 +845,7 @@
     }
    ],
    "limitations": [
-    "Open: no real-model run has reached a verified increment (FUNCTIONAL_SDLC) yet. Runs 1-13 are DIAGNOSTIC.",
+    "Open: no real-model run has reached a verified increment (FUNCTIONAL_SDLC) yet. Runs 1-14 are DIAGNOSTIC.",
     "A task's first lease (T03) is still judged on the first-call floor: a task whose first call cannot fit is refused once (one suspension, one escalation), never in a loop."
    ],
    "equivalent_search": "CP18-01"
@@ -982,7 +990,7 @@
    "limitations": [
     "A real-model run to a verified increment is still outstanding."
    ],
-   "equivalent_search": "candidates/integration/cp18-equivalent-defect-search.md: two dead ends found by search (DENIED SPEC approval: fixed by A; DENIED TEST_REVIEW: fixed by D, ws-d-cp27) and four found by real-model runs 11-13 (TEST_AUTHORING inputs, unattended human wait, unacceptable ADR, budget resume loop), each fixed by class"
+   "equivalent_search": "candidates/integration/cp18-equivalent-defect-search.md: two dead ends found by search (DENIED SPEC approval: fixed by A; DENIED TEST_REVIEW: fixed by D, ws-d-cp27) and five found by real-model runs 11-14 (TEST_AUTHORING inputs, unattended human wait, unacceptable ADR, budget resume loop, unleasable planned task), each fixed by class"
   },
   {
    "id": "CP18-02",
