@@ -183,6 +183,9 @@ def _evidence_classes(p, report: dict) -> dict:
                                    "merge_intents": merges}}
 
 
+NOT_STARTED = {"REQUESTED", "NEGOTIATING", "STARTING", "REJECTED"}      # K2 run states before R04 (runtime.start_ack)
+
+
 def test_one_real_model_composed_trial_in_microvms(evidence, policy_trust, signed_base, tmp_path, pi_image):  # noqa: F811
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
     assert 0 < budget <= 5.0, "a development run stays under the owner's USD 5 no-approval limit"
@@ -223,10 +226,17 @@ def test_one_real_model_composed_trial_in_microvms(evidence, policy_trust, signe
                           budget_account_usd=st["model_usd"])
             report.update(_evidence_classes(p, report))
             report["usage"] = _usage(p, [r.entity_id for r in runs])
+            report["runs_unrecorded"] = {r.entity_id: r.state for r in runs
+                                         if report["model_provenance"].get(r.entity_id) == "UNRECORDED"}
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     assert report["model_calls"] > 0, report
-    assert set(report["model_provenance"].values()) == {"PROVIDER"}, report["model_provenance"]
+    # the adapter records a run's provenance when it starts the run, before any model call (asmh/adapters/pi/adapter.py):
+    # only a run the trial ended before it started may lack it (run 13: the DESIGN run requested as the wall limit hit)
+    unrecorded = report["runs_unrecorded"]
+    assert set(report["model_provenance"].values()) <= {"PROVIDER", "UNRECORDED"}, report["model_provenance"]
+    assert set(unrecorded.values()) <= NOT_STARTED, unrecorded
+    assert "PROVIDER" in report["model_provenance"].values(), report["model_provenance"]
     assert report["charged_usd"] <= budget, report["charged_usd"]
     assert "MICROVM" in report["isolation"] and not any(i.startswith(("CONTAINER", "UNAUTH")) and "run:" in i
                                                          for i in report["isolation"]), report["isolation"]

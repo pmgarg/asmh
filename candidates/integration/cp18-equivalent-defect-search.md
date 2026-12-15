@@ -50,7 +50,11 @@ next in committed state. Builder evidence only. The reviewer decides closure.
 | product validation (run 11) | specification prohibition needs a JUDGED source review; installer state needs a STATE_MODEL journey | **was none: no judge in phase 1 (UNVERIFIABLE) and no cli step / file view, so a spec with a prohibition or an installer could never pass** | **found by run 11; owner decisions 2026-12-15 09:03/09:04 UTC = CR-0017; D ws-d-cp30 02cc5cc (cli step, expect_stored.file, HumanJudgedReview); A composes the judge and subject binds and the DEVELOPMENT QA stand-in uses both** |
 | DESIGN (run 12) | adr.draft that SR-04 can never accept (no claim ledger producer in phase 1) | **was none: stored PROPOSED, adrs_accepted blocks P07 forever (STALLED)** | **found by run 12, fixed by A (ws-a-cp18m 9bcda3e: in-run author-fixable SR-04 findings) and C (ws-c-cp16k 44d1010: ADR rule in DESIGN/RESEARCH instructions). C's search: adr.draft is the only offered kind that depends on a producer phase 1 lacks** |
 | every stage (run 11) | only a person can move the project (open ESCALATION) in an unattended development run | **was none: the trial idled ~75 minutes to the wall limit** | **found by run 11, fixed by A (0c0f6e7: development trials end AWAITING_HUMAN after 300 s)** |
+| every stage (run 13) | a budget suspension (C03.5 T07) whose resume guard asks only for the first-call floor while the gateway reserves a full call | **was none: T11 resumed at once, the new run was refused again: 101 runs, 105 owner escalations in one trial (owner item 7)** | **found by run 13, fixed by A (ws-a-cp18n bb87c60: T07 records the refused reservation as suspension_need; T11/T22 need headroom for it; composed test fails without the fix)** |
 ## Remaining limitations
+
+* A task's first lease (T03) is still judged on the first-call floor, so a task whose first call cannot fit runs once
+  and is refused once (one suspension, one escalation), never in a loop.
 
 * A human denial records no reasons (K5 approval has no reason field), so its rework carries the denial and the
   stage's checks, not free-text findings.
