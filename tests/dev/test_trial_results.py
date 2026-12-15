@@ -45,18 +45,41 @@ def _sign(identity: str, role: str, fmt: str, body: dict) -> dict:
             "signature": cred.sign(body)}
 
 
-def configurations(p, slices) -> dict:
-    """Every arm at the protocol's minimum (M01); each F-minus arm is F's settings with exactly its registered
-    difference."""
+class ComposedPlane:
+    """Test stand-in for the composed ControlPlane the ASMH arms run on: its type and source are part of the arm's
+    derived identity (CP18-03)."""
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+class BaselineAgent:
+    """Test stand-in for a comparison arm's composed mechanism (A-E)."""
+
+
+F_SETTINGS = {"planning": "full", "context_strategy": "indexed", "research_depth_thresholds": "full"}
+
+
+def mechanisms(p, slices, plane=None) -> dict:
+    """CP18-03: the composed mechanism of every arm of the batch; each F-minus arm is F's mechanism with exactly its
+    registered difference applied."""
+    from asmh.evals.arms import ASMH, ArmMechanism, arm_kind
     arms = batch_arms(p, slices)
-    f = {"planning": "full", "context_strategy": "indexed", "research_depth_thresholds": "full", "harness": "asmh"}
-    out = {a: arm_configuration({"harness": a.lower()}, model_id=MODEL_ID) for a in arms if not a.startswith("F")}
-    out["F"] = arm_configuration(f, model_id=MODEL_ID)
+    plane = plane if plane is not None else ComposedPlane()
+    out = {a: ArmMechanism(arm_kind(p, a), BaselineAgent(), {"harness": a.lower()}) for a in arms
+           if arm_kind(p, a) != ASMH}
+    out["F"] = ArmMechanism(ASMH, plane, dict(F_SETTINGS), frozenset(F_SETTINGS))
     for s in p["slices"]:
         for ab in s.get("ablations") or ():
             if ab["id"] in arms:
-                out[ab["id"]] = arm_configuration({**f, **ab["configuration_difference"]}, model_id=MODEL_ID)
+                out[ab["id"]] = ArmMechanism(ASMH, plane, {**F_SETTINGS, **ab["configuration_difference"]},
+                                             frozenset(F_SETTINGS))
     return out
+
+
+def configurations(p, slices) -> dict:
+    """Every arm at the protocol's minimum (M01), its configuration the derived identity of its composed mechanism
+    (CP18-03); each F-minus arm is F's settings with exactly its registered difference."""
+    return {a: arm_configuration(m.identity(), model_id=MODEL_ID) for a, m in mechanisms(p, slices).items()}
 
 
 def grading_plan(p, slices) -> dict:
@@ -913,7 +936,9 @@ def observed_execution(a, **over) -> dict:
     return {"harness_candidate": thaw(a.candidate), "environment_digest": a.environment_digest,
             "config_digest": pre.arm_configurations[a.arm]["config_digest"],
             "runtime": {"isolation": "microvm", "qualified": True, "adapter_digest": "sha256:" + "ad" * 32},
-            "budget_usd": min(5.0, a.budget_usd), "protected_roots": a.protected_roots_digest, **over}
+            "budget_usd": min(5.0, a.budget_usd), "protected_roots": a.protected_roots_digest,
+            "mechanism": {"kind": "ASMH", "config_digest": pre.arm_configurations[a.arm]["config_digest"],
+                          "problems": []}, **over}
 
 
 def _conductor(eng, pid, a, authority, launcher, *, p, trust_of=None, execution=None, sources=True, **kw):
@@ -1093,6 +1118,9 @@ def test_authority_withdrawn_during_a_trial_ends_it_and_it_is_never_a_result(p):
      "qualified microVM"),
     ({"budget_usd": 10_000.0}, "budget cap"),
     ({"budget_usd": float("nan")}, "budget cap"),
+    ({"mechanism": None}, "engineering mechanism"),                                    # CP18-03
+    ({"mechanism": {"kind": "STANDALONE", "config_digest": None, "problems": ["arm F is a ASMH arm"]}},
+     "engineering mechanism"),
     ({"protected_roots": None}, "protected-root inventory"),                          # CP18-05: missing
     ({"protected_roots": "sha256:" + "6" * 64}, "protected-root inventory"),           # CP18-05: substituted
     (None, "no observed execution context"),

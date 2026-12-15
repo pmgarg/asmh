@@ -2863,7 +2863,8 @@ def trial_authority(proto) -> dict:
     seen = {"harness_candidate": {"commit": "a1" * 20, "tree": "b2" * 20}, "environment_digest": "sha256:" + "e" * 64,
             "config_digest": conf, "runtime": {"isolation": "microvm", "qualified": True,
                                                "adapter_digest": "sha256:" + "ad" * 32}, "budget_usd": 5.0,
-            "protected_roots": "sha256:" + "7" * 64}
+            "protected_roots": "sha256:" + "7" * 64,
+            "mechanism": {"kind": "ASMH", "config_digest": conf, "problems": []}}
     # CP17-06: the composed recheck (protocol, key register, observed execution) and the protected-input sources;
     # the declaration from those sources is C's, tested in test_conductor_protected_inputs.py
     return {"authorization": a, "authority": lambda: [], "protocol_of": lambda: proto, "trust_of": lambda: None,

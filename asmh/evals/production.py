@@ -30,11 +30,12 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import TRIAL_RUNNER, Conflict, PolicyDenied, evaluation_of, thaw
 from asmh.security.api import exposure_problems
 from asmh.evals import protected_roots as roots_inventory
+from asmh.evals.arms import ASMH, ArmMechanism, arm_kind, mechanism_problems
 from asmh.evals.conductor import Conductor
 from asmh.evals.results import (EXECUTION_FORMAT, HEAD_FORMAT, OUTCOMES_DONE, REQUIRED_ISOLATION,
                                 authorize_qualified_trial, execution_body, execution_eligibility_problems,
@@ -70,7 +71,8 @@ def project_budget_usd(cp: Any, project_id: str) -> float | None:
 
 def observed_execution(*, runtime: Any, config_digest: str, candidate_of: Callable[[], Mapping[str, str]],
                        environment_digest_of: Callable[[], str], budget_of: Callable[[], float | None],
-                       protected_roots_of: Callable[[], Mapping[str, Any]] | None = None
+                       protected_roots_of: Callable[[], Mapping[str, Any]] | None = None,
+                       mechanism_of: Callable[[], Mapping[str, Any]] | None = None
                        ) -> Callable[[], dict[str, Any]]:
     """`execution_of` for the conductor: what the composed runtime is about to execute on, observed each time it is
     asked. `runtime`: the evaluation PiTrial (C's; microVM runtime, composed qualification). `config_digest`: the arm
@@ -94,7 +96,9 @@ def observed_execution(*, runtime: Any, config_digest: str, candidate_of: Callab
                             "evaluation": bool(getattr(runtime, "evaluation", False)),
                             "qualified": why is None and bool(getattr(runtime, "evaluation", False)),
                             "adapter_digest": adapter.declare()["adapter"]["digest"], "problem": why},
-                "budget_usd": budget_of(), "protected_roots": roots()}
+                "budget_usd": budget_of(), "protected_roots": roots(),
+                # CP18-03: the composed mechanism, its kind and why it is not the arm's (empty: it is)
+                "mechanism": dict(mechanism_of()) if mechanism_of is not None else None}
     return of
 
 
@@ -120,7 +124,7 @@ class QualifiedTrialRunner:
     def __init__(self, *, cp: Any, runtime: Any, register: Any, review: Any, qualifications: Mapping[str, Any],
                  preregistration: Any, protocol_of: Callable[[], Mapping[str, Any]], trust_of: Callable[[], Any],
                  candidate_of: Callable[[], Mapping[str, str]], environment_digest_of: Callable[[], str],
-                 config_digest_of: Callable[[str], str],
+                 mechanism_of: Callable[[str], ArmMechanism], secret_paths_of: Callable[[], Sequence[str]],
                  create_project: Callable[[Any, str, float], str],
                  protected_sources: Callable[[str], Mapping[str, Any]],
                  grader: Callable[[str, str | None, Mapping[str, Any]], Mapping[str, Any] | None],
@@ -136,8 +140,8 @@ class QualifiedTrialRunner:
         self.cp, self.runtime, self.register = cp, runtime, register
         self.review, self.qualifications, self.pre = review, dict(qualifications), preregistration
         self.protocol_of, self.trust_of = protocol_of, trust_of
-        self.candidate_of, self.environment_digest_of, self.config_digest_of = (candidate_of, environment_digest_of,
-                                                                                config_digest_of)
+        self.candidate_of, self.environment_digest_of = candidate_of, environment_digest_of
+        self.mechanism_of, self.secret_paths_of = mechanism_of, secret_paths_of
         self.create_project, self.protected_sources, self.grader = create_project, protected_sources, grader
         self.sign, self.service, self.costs_of, self.human_minutes_of = sign, service, costs_of, human_minutes_of
         self.human = human
@@ -154,9 +158,22 @@ class QualifiedTrialRunner:
         return round(min(a.budget_usd, a.budget_usd / n), 6)
 
     def _observed(self, a: Any, budget_of: Callable[[], float | None]) -> Callable[[], dict[str, Any]]:
-        return observed_execution(runtime=self.runtime, config_digest=self.config_digest_of(a.arm),
+        """CP18-03: the configuration digest is the composed mechanism's derived identity, never a label; the
+        mechanism is re-read and checked against the arm at every observation (start, each round, DONE)."""
+        m = self.mechanism_of(a.arm)
+
+        def mechanism() -> dict[str, Any]:
+            cur = self.mechanism_of(a.arm)
+            conf = (self.pre.arm_configurations or {}).get(a.arm)
+            probs = mechanism_problems(self.protocol_of(), a.arm, cur, conf)
+            if cur is not None and cur.kind == ASMH and cur.composed is not self.cp:
+                probs.append(f"arm {a.arm}'s ASMH mechanism is not the control plane this trial runs on (CP18-03)")
+            return {"kind": getattr(cur, "kind", None), "config_digest": cur.config_digest() if cur else None,
+                    "problems": probs}
+        return observed_execution(runtime=self.runtime, config_digest=m.config_digest() if m else "",
                                   candidate_of=self.candidate_of, environment_digest_of=self.environment_digest_of,
-                                  budget_of=budget_of, protected_roots_of=self.protected_roots_of)
+                                  budget_of=budget_of, protected_roots_of=self.protected_roots_of,
+                                  mechanism_of=mechanism)
 
     def run(self, trial_id: str) -> dict[str, Any]:
         """Run one registered trial to its signed execution record (returned) and finish it in the register.
@@ -168,6 +185,13 @@ class QualifiedTrialRunner:
         project's committed limits record (rounds, waits and a kept final outcome, never reset); a signed execution
         already committed in the project is reused, never signed again; a finished trial returns its execution. One
         runner at a time per trial (a concurrent start or resume is refused)."""
+        e = self.pre.entry(trial_id) or {}
+        if arm_kind(self.protocol_of(), str(e.get("arm"))) != ASMH:
+            # CP18-03 (limitation, stated): this runner composes the ASMH mechanism (F and its ablations) only. The
+            # comparison arms' mechanisms (A-E) are not composed for qualified execution yet, so their trials are
+            # refused here rather than run on the wrong mechanism.
+            raise PolicyDenied(f"trial {trial_id}: arm {e.get('arm')} is a comparison arm; its mechanism is not "
+                               f"composed on the production runner (CP18-03)")
         with self._trial_lock(trial_id):
             entry = self.register.entries.get(trial_id)
             if entry is not None and entry.outcome is not None:          # boundary 6: finished (seal is separate)
@@ -311,7 +335,7 @@ class QualifiedTrialRunner:
             isolation=iso[0] if len(iso) == 1 else "MIXED:" + ",".join(iso),
             model=next(iter(models)) if len(models) == 1 else "MIXED:" + ",".join(sorted(models)),
             model_id=next(iter(ids)) if len(ids) == 1 else conf["model_id"],
-            controls=list(conf["controls"]), usage=usage, human_minutes=dict(self.human_minutes_of(pid)),
+            controls=self._observed_controls(st, roots), usage=usage, human_minutes=dict(self.human_minutes_of(pid)),
             project_id=pid, service=self.service, completed_at=self._now(),
             harness_candidate=dict(observed["harness_candidate"]),
             verification_history=(st.get("verification_history") or {}).get("digest"))
@@ -323,6 +347,15 @@ class QualifiedTrialRunner:
         except Conflict:
             return self._saved_execution(a, registration, pid)
         return record
+
+    def _observed_controls(self, st: Mapping[str, Any], roots: Sequence[str]) -> list[str]:
+        """CP18-03: the mandatory controls signed are the ones OBSERVED enforced for every agent run of the project
+        (B's observed_controls over the committed policy decisions and sandbox isolation records, against the
+        deployment's protected-root and secret-location inventories), never copied from the configuration."""
+        from asmh.security.api import observed_controls
+        runs = sorted((st.get("model_provenance") or {}).keys())
+        return list(observed_controls(self.cp.engine, runs, protected_roots=roots,
+                                      secret_paths=list(self.secret_paths_of() or ()))["controls"])
 
     def _grade(self, a: Any, st: Mapping[str, Any], outcome: str) -> dict[str, Any] | None:
         """The frozen grader the authorization names grades the project's verified product. CP18-06: when the arm's

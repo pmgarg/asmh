@@ -19,7 +19,8 @@ from asmh.evals.conductor import Conductor
 from asmh.evals.results import EXECUTION_FORMAT, HEAD_FORMAT, verify_execution, verify_preregistration
 from asmh.evals.trials import TrialRegister
 from tests.dev.test_trial_results import (BATCH, CANDIDATE, CRITERIA, ENV, GRADER, HARNESS, MODEL_ID, SERVICE,
-                                          _sign, authority, p, prereg, trust)  # noqa: F401 (p: fixture)
+                                          ComposedPlane, _sign, authority, mechanisms, p, prereg,  # noqa: F401
+                                          trust)
 from tests.dev.test_vertical_slice_protocol import PROTECTED_ROOTS
 
 
@@ -54,7 +55,7 @@ class World:
         self.path = path
         self.reg = TrialRegister(BATCH, path, preregistration=self.pre)
         self.eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
-        self.cp = SimpleNamespace(engine=self.eng, store=self.eng.store)
+        self.cp = ComposedPlane(engine=self.eng, store=self.eng.store)
         self.runtime = Runtime()
         self.created, self.graded = [], []
         self.candidate, self.env = dict(HARNESS), ENV
@@ -62,6 +63,7 @@ class World:
         self.grade = grade or (lambda task, cand, suite: {"grader": GRADER, "suite_digest": suite["suite_digest"],
                                                           "task": task, "candidate": cand,
                                                           "criteria": {c: "PASS" for c in CRITERIA}})
+        self.mechanisms = mechanisms(p, self.pre.slices, plane=self.cp)
         self.runner = self._runner()
 
     def restart(self):
@@ -77,7 +79,8 @@ class World:
             cp=self.cp, runtime=self.runtime, register=self.reg, review=review, qualifications=quals,
             preregistration=self.pre, protocol_of=lambda: p, trust_of=trust,
             candidate_of=lambda: self.candidate, environment_digest_of=lambda: self.env,
-            config_digest_of=lambda arm: self.pre.arm_configurations[arm]["config_digest"],
+            mechanism_of=lambda arm: self.mechanisms.get(arm),
+            secret_paths_of=lambda: ["/srv/asmh/secrets/model-key", "/srv/asmh/broker"],
             create_project=self.create, protected_sources=lambda pid: {"stand-in": True},
             grader=self._grade, sign=lambda fmt, body: _sign(SERVICE, R.EVALUATION_SERVICE, fmt, body),
             service=SERVICE, costs_of=lambda pid: {"infra_usd": 0.25}, human_minutes_of=lambda pid: {
@@ -114,6 +117,9 @@ def conducted(monkeypatch):
                         lambda self: None if state["rounds"] == 0 else {"event": {"seq": 1}, "facts": {}})
     monkeypatch.setattr(Conductor, "snapshot_within_limits", lambda self, rec, snap: True)
     monkeypatch.setattr(Conductor, "_end", lambda self, rec, snap=None: rec)
+    import asmh.security.api as sec                # B's reader is tested in test_observed_controls.py
+    monkeypatch.setattr(sec, "observed_controls", lambda engine, runs, **kw: {
+        "controls": list(sec.OBSERVABLE_CONTROLS) if runs else [], "runs": {}})
     monkeypatch.setattr(P, "trial_state", lambda cp, pid, **kw: {
         "candidate": CANDIDATE, "isolation": ["MICROVM"], "model_provenance": {"run_1": "PROVIDER"},
         "model_ids": {"run_1": MODEL_ID}, "provider_usd": 0.4, "recovered_usd": 0.0,
@@ -203,15 +209,16 @@ def test_the_runner_refuses_a_runtime_that_is_not_an_evaluation_runtime(p):
         P.QualifiedTrialRunner(**dict(
             cp=w.cp, runtime=rt, register=w.reg, review=None, qualifications={}, preregistration=w.pre,
             protocol_of=lambda: p, trust_of=trust, candidate_of=dict, environment_digest_of=str,
-            config_digest_of=str, create_project=w.create, protected_sources=dict, grader=w._grade,
-            sign=lambda f, b: {}, service=SERVICE, costs_of=dict, human_minutes_of=dict, human=None,
+            mechanism_of=w.mechanisms.get, secret_paths_of=list, create_project=w.create, protected_sources=dict,
+            grader=w._grade, sign=lambda f, b: {}, service=SERVICE, costs_of=dict, human_minutes_of=dict, human=None,
             protected_roots_of=lambda: w.roots))
 
 
 def test_the_batch_register_is_sealed_with_the_services_signed_head(p, conducted):
     w = World(p)
     for e in w.pre.inventory:
-        w.runner.run(e["trial_id"])
+        if e["arm"].startswith("F"):              # comparison arms are not composed on this runner (CP18-03)
+            w.runner.run(e["trial_id"])
     head = w.runner.seal()
     assert head["format"] == HEAD_FORMAT and w.reg.sealed
 
@@ -262,8 +269,8 @@ def test_the_runner_cannot_be_composed_without_the_deployments_protected_root_in
     w = World(p)
     kw = dict(cp=w.cp, runtime=w.runtime, register=w.reg, review=None, qualifications={}, preregistration=w.pre,
               protocol_of=lambda: p, trust_of=trust, candidate_of=dict, environment_digest_of=str,
-              config_digest_of=str, create_project=w.create, protected_sources=dict, grader=w._grade,
-              sign=lambda f, b: {}, service=SERVICE, costs_of=dict, human_minutes_of=dict, human=None)
+              mechanism_of=w.mechanisms.get, secret_paths_of=list, create_project=w.create, protected_sources=dict,
+              grader=w._grade, sign=lambda f, b: {}, service=SERVICE, costs_of=dict, human_minutes_of=dict, human=None)
     with pytest.raises(TypeError):
         P.QualifiedTrialRunner(**kw)
     with pytest.raises(PolicyDenied, match="protected-root inventory"):
@@ -439,7 +446,8 @@ def test_a_finished_trial_and_a_sealed_register_are_never_run_or_sealed_again(p,
     repeated: the register keeps one head line."""
     w = World(p, path=tmp_path / "register.jsonl")
     for e in w.pre.inventory:
-        w.runner.run(e["trial_id"])
+        if e["arm"].startswith("F"):              # comparison arms are not composed on this runner (CP18-03)
+            w.runner.run(e["trial_id"])
     launches = w.runtime.launches
     w.restart()
     trial = _f(w)["trial_id"]
@@ -520,3 +528,74 @@ def test_a_second_process_cannot_append_to_a_register_it_has_not_replayed(p, tmp
                 authorization=authorization(p, pre, e2))
     b = TrialRegister.load(BATCH, path, preregistration=pre)        # reloaded, it sees the start and goes on
     assert list(b.entries) == [e1["trial_id"]]
+
+
+# ------------------------------------------------------------------------------ CP18-03 arm mechanism
+def _arm(w, arm):
+    return next(e for e in w.pre.inventory if e["arm"] == arm)
+
+
+def test_a_full_asmh_execution_cannot_be_relabelled_as_a_baseline_or_another_configuration(p, conducted):
+    """CP18-03: the configuration identity is derived from the composed mechanism. Running ASMH under a comparison
+    arm's id, or under a configuration digest that is not the composed mechanism's identity, is refused before the
+    start line; the comparison arms' own mechanisms are not composed on this runner, so their trials are refused."""
+    from asmh.evals.arms import ArmMechanism
+    w = World(p)
+    with pytest.raises(PolicyDenied, match="comparison arm"):
+        w.runner.run(_arm(w, "A")["trial_id"])
+    # F's trial on a mechanism of another kind or settings: refused, nothing started
+    f = w.mechanisms["F"]
+    for m in (ArmMechanism("STANDALONE", w.cp, dict(f.settings), f.applies),
+              ArmMechanism(f.kind, w.cp, {**f.settings, "planning": "minimal fixed plan"}, f.applies),
+              ArmMechanism(f.kind, ComposedPlane(engine=w.eng, store=w.eng.store), dict(f.settings), f.applies)):
+        w.mechanisms["F"] = m
+        with pytest.raises(PolicyDenied, match="not eligible") as x:
+            w.runner.run(_f(w)["trial_id"])
+        assert any("CP18-03" in str(i) for i in x.value.extensions["issues"]), x.value.extensions["issues"]
+        assert w.reg.entries == {} and w.runtime.launches == 0
+    w.mechanisms["F"] = f
+    assert verify_execution(w.runner.run(_f(w)["trial_id"]), trust())["arm"] == "F"
+
+
+def test_an_ablation_the_composed_mechanism_does_not_apply_is_refused(p, conducted):
+    """CP18-03: F-minus is F with its registered difference APPLIED; a mechanism that carries the setting but does
+    not act on it is no ablation, and its trial never starts."""
+    from asmh.evals.arms import ArmMechanism
+    w = World(p)
+    ab = next(a for a in w.mechanisms if a.startswith("F-"))
+    m = w.mechanisms[ab]
+    w.mechanisms[ab] = ArmMechanism(m.kind, m.composed, dict(m.settings), frozenset())
+    with pytest.raises(PolicyDenied, match="not eligible") as x:
+        w.runner.run(_arm(w, ab)["trial_id"])
+    assert any("does not apply the registered difference" in str(i) for i in x.value.extensions["issues"])
+
+
+def test_a_mechanism_changed_during_the_trial_withdraws_its_authority(p, conducted, monkeypatch):
+    """CP18-03: the mechanism is re-read at every round; swapped mid-trial the trial ends AUTHORITY_WITHDRAWN."""
+    from asmh.evals.arms import ArmMechanism
+    w = World(p)
+    real = Runtime.launch_all
+    f = w.mechanisms["F"]
+
+    def launch(self, pid):
+        real(self, pid)
+        w.mechanisms["F"] = ArmMechanism(f.kind, f.composed, {**f.settings, "context_strategy": "none"}, f.applies)
+        return []
+    monkeypatch.setattr(Runtime, "launch_all", launch)
+    monkeypatch.setattr(Conductor, "completion_snapshot", lambda self: None)
+    body = verify_execution(w.runner.run(_f(w)["trial_id"]), trust())
+    assert body["outcome"] == "AUTHORITY_WITHDRAWN" and w.runtime.launches == 1
+
+
+def test_the_signed_controls_are_the_observed_ones_not_the_configured_ones(p, conducted, monkeypatch):
+    """CP18-03: the execution signs the mandatory controls B's reader observed enforced for every agent run; a
+    control not observed is missing from the record (the resolver then refuses it as not in force)."""
+    import asmh.security.api as sec
+    seen = {}
+    monkeypatch.setattr(sec, "observed_controls", lambda engine, runs, **kw: (
+        seen.update(runs=runs, **kw), {"controls": ["policy_floor", "sandbox"], "runs": {}})[1])
+    w = World(p)
+    body = verify_execution(w.runner.run(_f(w)["trial_id"]), trust())
+    assert body["controls"] == ["policy_floor", "sandbox"] and seen["runs"] == ["run_1"]
+    assert sorted(seen["protected_roots"]) == sorted(r["path"] for r in PROTECTED_ROOTS["roots"])
+    assert seen["secret_paths"] == ["/srv/asmh/secrets/model-key", "/srv/asmh/broker"]

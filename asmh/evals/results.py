@@ -448,6 +448,11 @@ def execution_eligibility_problems(a: TrialAuthorization, observed: Mapping[str,
     if isinstance(b, bool) or not isinstance(b, (int, float)) or not math.isfinite(b) or b <= 0 \
             or b > a.budget_usd + 1e-9:
         out.append(f"the project's budget cap {b} is not within the authorised budget {a.budget_usd} (CP17-06)")
+    mech = observed.get("mechanism")
+    if not isinstance(mech, Mapping) or not mech.get("kind") or mech.get("problems") \
+            or mech.get("config_digest") != observed.get("config_digest"):
+        out.append(f"the composed engineering mechanism is not arm {a.arm}'s: "
+                   f"{(mech or {}).get('problems') or 'no mechanism observed'} (CP18-03)")
     roots = observed.get("protected_roots")
     if not _SHA.match(str(a.protected_roots_digest or "")) or roots != a.protected_roots_digest:
         out.append(f"the deployment's protected-root inventory {roots} is not the one the slice qualification probed "
