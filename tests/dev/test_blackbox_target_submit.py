@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 
 from asmh.core.api import PolicyDenied
-from asmh.verify.api import blackbox_target_problem
+from asmh.verify.api import blackbox_target_problem, mode_problem
 from tests.dev import test_verify_isolation as TVI
 from tests.dev import test_verify_protected_store as PS
 from tests.dev.test_verify_proposals import Ports, submit
@@ -25,12 +25,16 @@ def bb(body):
     return PS.ptest(mode="BLACK_BOX", body=body)
 
 
+TIER1 = {"obligation_of": lambda pid, oid: dict(PS.obligation(), tier=1) if oid == "TO-SUBMIT" else None}
+TIER2 = {"obligation_of": lambda pid, oid: dict(PS.obligation(), tier=2) if oid == "TO-SUBMIT" else None}
+
+
 @pytest.mark.parametrize("body", [HARDCODED, b"def test_x():\n    assert True\n",
                                   b"import requests\n\ndef test_x():\n    requests.get('http://localhost:8080/health')\n"])
 def test_a_black_box_test_that_never_reads_the_target_is_refused_with_an_actionable_message(body):
     p = Ports()
     with pytest.raises(PolicyDenied) as e:
-        submit(p, test=bb(body), body=body)
+        submit(p, test=bb(body), body=body, **TIER2)
     msg = str(e.value)
     assert all(v in msg for v in ("ASMH_TARGET", "ASMH_TARGET_HOST", "ASMH_TARGET_PORT")) and "localhost" in msg
     assert not [r for r in p.store.access_log() if r.action == "admit" and r.allowed]
@@ -39,12 +43,24 @@ def test_a_black_box_test_that_never_reads_the_target_is_refused_with_an_actiona
 @pytest.mark.parametrize("body", [TVI.BB_TEST, HOST_PORT])
 def test_a_black_box_test_reading_the_target_is_admitted(body):
     p = Ports()
-    out = submit(p, test=bb(body), body=body)
+    out = submit(p, test=bb(body), body=body, **TIER2)
     assert p.store.status(p.store.handle_of(out["id"])) == "ACCEPTED"
 
 
-def test_in_process_tests_are_not_affected():
+def test_in_process_tests_of_tier_1_obligations_are_not_affected():
     assert blackbox_target_problem(TVI.BB_TEST) is None
     p = Ports()
-    out = submit(p)                                              # PS.ptest() is IN_PROCESS, body reads no target
+    out = submit(p, **TIER1)                                     # PS.ptest() is IN_PROCESS, body reads no target
     assert p.store.status(p.store.handle_of(out["id"])) == "ACCEPTED"
+
+
+def test_a_test_whose_mode_can_never_satisfy_its_obligation_is_refused_naming_black_box():
+    """Run 26: an IN_PROCESS test is CANDIDATE_REPORTED; a tier 2 obligation needs controller observation."""
+    p = Ports()
+    with pytest.raises(PolicyDenied) as e:
+        submit(p, **TIER2)
+    msg = str(e.value)
+    assert "BLACK_BOX" in msg and "TO-SUBMIT" in msg and "controller-observed" in msg and "ASMH_TARGET" in msg
+    assert not [r for r in p.store.access_log() if r.action == "admit" and r.allowed]
+    assert mode_problem("IN_PROCESS", {"id": "TO-X", "tier": 1}) is None
+    assert mode_problem("BLACK_BOX", {"id": "TO-X", "tier": 2}) is None

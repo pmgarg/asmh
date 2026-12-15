@@ -60,6 +60,21 @@ def blackbox_target_problem(body: bytes) -> str | None:
             "test to outputs/<name> and submit again.")
 
 
+def mode_problem(mode: Any, obligation: Mapping) -> str | None:
+    """Run 26: a test whose mode can never produce evidence that satisfies its obligation is refused at submission.
+    A tier 2 obligation needs CONTROLLER-observed evidence; an IN_PROCESS test runs inside the candidate's process and
+    its result is CANDIDATE_REPORTED, so only a BLACK_BOX test (the controller's driver calling the running product over
+    its network interface) can satisfy it."""
+    if obligation.get("tier") == 2 and mode != "BLACK_BOX":
+        return (f"{mode} test refused: obligation {obligation.get('id')} needs controller-observed evidence, and an "
+                f"{mode} test runs inside the product's own process, so its result can never satisfy it. Write it as a "
+                "BLACK_BOX test (mode BLACK_BOX): it runs in the controller's driver sandbox and calls the running product "
+                "at os.environ['ASMH_TARGET'] over its network interface. A behaviour that cannot be observed through "
+                "the product's network interface (for example files a build or install script writes) cannot be covered "
+                "by a protected test: do not submit one for it; report that in the run's result instead.")
+    return None
+
+
 def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = None,
                         obligation_of: Callable[[str, str], Mapping | None] | None = None,
                         approved_criteria_of: Callable[[str], Iterable[str]] | None = None,
@@ -98,6 +113,9 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
                                    "test.body.content_digest to {{output:<name>}} (the runtime replaces it with the "
                                    "digest of that output), and submit again; a digest computed by hand or of other "
                                    "bytes never matches.")
+            why = mode_problem(test.get("mode"), ob)
+            if why:
+                raise PolicyDenied(why)
             if test.get("mode") == "BLACK_BOX":
                 missing = blackbox_target_problem(bytes(content))
                 if missing:
@@ -145,4 +163,4 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
     return out
 
 
-__all__ = ["BLACKBOX_TARGET_VARS", "blackbox_target_problem", "proposal_committers"]
+__all__ = ["mode_problem", "BLACKBOX_TARGET_VARS", "blackbox_target_problem", "proposal_committers"]
