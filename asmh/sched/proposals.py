@@ -242,6 +242,11 @@ def design_committers(engine: Any, clock: Callable[[], datetime]) -> dict[str, C
         return _committed(f"record:{DS.RESEARCH_PLAN}", rec)
 
     def interface_contract(ctx: ProposalContext) -> Committed:
+        with engine.store.read() as u:                      # findings the author alone can fix, told in-run
+            from asmh.core.api import ReadView, ValidationError
+            errs = DS.interface_contract_problems(ReadView(u), ctx.run.project_id, thaw(ctx.body["contract"]))
+        if errs:
+            raise ValidationError("; ".join(errs))
         rec = DS.put_artifact(engine, DS.INTERFACE_CONTRACT, thaw(ctx.body["contract"]), project_id=ctx.run.project_id,
                               actor=agent_of(ctx), idempotency_key=ctx.idempotency_key)
         return _committed(f"record:{DS.INTERFACE_CONTRACT}", rec)

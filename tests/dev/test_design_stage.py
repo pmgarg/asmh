@@ -371,6 +371,28 @@ def test_an_interface_redefinition_needs_review_unless_identical():
     assert g(w.ctx())[0]
 
 
+def test_only_the_latest_contract_of_an_interface_is_in_force():
+    w = World()
+    g = preds().interface_reviews_resolved
+    w.design(w.compilation())
+    contract = copy.deepcopy(example("artifacts", "interface-contract"))
+    contract["project_id"] = w.prj
+    same = w.compilation()["interfaces"][0]
+    changed = dict(copy.deepcopy(same), signature={"key0": "y"})
+    c = DS.put_artifact(w.engine, DS.INTERFACE_CONTRACT, dict(contract, interface=changed), project_id=w.prj,
+                        actor=EXPERT, idempotency_key="c")
+    ok, why = g(w.ctx())
+    assert not ok and c.entity_id in why
+    assert DS.interface_contract_problems(w.view(), w.prj, dict(contract, interface=changed))
+    assert not DS.interface_contract_problems(w.view(), w.prj, dict(contract, interface=same))
+    DS.put_artifact(w.engine, DS.INTERFACE_CONTRACT, dict(contract, interface=same), project_id=w.prj, actor=EXPERT,
+                    idempotency_key="s")                      # the corrected contract supersedes the changed one
+    assert g(w.ctx())[0]
+    DS.put_artifact(w.engine, DS.INTERFACE_CONTRACT, dict(contract, interface=changed), project_id=w.prj, actor=EXPERT,
+                    idempotency_key="c2")                     # a later change is in force again and needs its review
+    assert not g(w.ctx())[0]
+
+
 def comparison(w, alternatives, selected=None):
     cmp_ = copy.deepcopy(example("artifacts", "architecture-comparison"))
     cmp_.update(project_id=w.prj, alternatives=alternatives)
