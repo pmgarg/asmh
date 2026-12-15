@@ -878,6 +878,19 @@ def test_the_planner_sees_observed_run_spend_per_task_kind_and_the_free_project_
     assert d["total"] == {"tokens": 800, "cost_usd": 0.6, "wall_seconds": 60} and p["max"]["tokens"] == 500
     assert v["project_budget_remaining"] == {"tokens": 3700, "cost_usd": 4.0, "wall_seconds": 3450}
     assert "BUDGET_EXHAUSTED" in v["task_budget_rule"] and "project_budget_remaining" in v["task_budget_rule"]
+    # run 22: the gateway's per-call worst-case reservation, from its own reservations, and the rule that a task
+    # budget holds at least one on top of the expected spend
+    r = v["model_call_reservation"]
+    assert r["by_task_kind"]["DESIGN"] == {"calls": 2, "tokens": 400, "cost_usd": 0.3}
+    assert r["by_task_kind"]["PLANNING"]["calls"] == 2 and r["largest"]["cost_usd"] == 0.3
+    assert "PLUS at least one `model_call_reservation`" in v["task_budget_rule"]
+    assert "refuses the call" in v["task_budget_rule"]
+    prof = {"max_output_tokens": 64000, "pricing": {"input_per_mtok": 3.0, "output_per_mtok": 15.0}}
+    with store.read() as u:
+        empty = _spend_view(u, "prj_01ARZ3NDEKTSV4RRFFQ69G5FAX", prof)["model_call_reservation"]
+    assert empty["largest"]["tokens"] == 4096 + 64000
+    assert empty["largest"]["cost_usd"] == round((4096 * 3.0 * 1.25 + 64000 * 15.0) / 1e6, 6)
+    assert empty["profile"]["max_output_tokens"] == 64000
     with store.read() as u:
         assert _spend_view(u, "prj_01ARZ3NDEKTSV4RRFFQ69G5FAX")["observed_run_spend_by_task_kind"] == {}
     with store.read() as u:                                    # the planner's item carries it

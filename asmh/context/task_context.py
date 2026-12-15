@@ -37,7 +37,7 @@ SPEND_DIMENSIONS = ("tokens", "cost_usd", "wall_seconds")      # the K5 task bud
 RUN_ENDED = frozenset({"REJECTED", "CANCELLED", "COMPLETED", "FAILED", "EXPIRED", "SUPERSEDED"})   # K2 run terminals
 
 
-def _spend_view(u: Any, pid: str) -> dict[str, Any]:
+def _spend_view(u: Any, pid: str, profile: Any = None) -> dict[str, Any]:
     """Real-model run 15: the planner sized an IMPLEMENTATION task's budget with no evidence and the run was suspended
     BUDGET_EXHAUSTED after USD 1.08 of the project's 4. Evidence from the budget ledger itself (record:budget_account,
     the accounts the gateway reserves against): per task kind, this project's agent runs with their spend (count, max
@@ -64,12 +64,55 @@ def _spend_view(u: Any, pid: str) -> dict[str, Any]:
         for d in SPEND_DIMENSIONS if d in (proj.get("limits") or {})}
     return {"observed_run_spend_by_task_kind": dict(sorted(per_kind.items())),
             "project_budget_remaining": free,
+            "model_call_reservation": _reservation_view(u, pid, profile),
             "task_budget_rule": ("Each task's budget is what ONE run of it may spend (every model call resends the "
-                                 "context, so an agent run uses many times its context size in tokens); size it from "
-                                 "the observed spend of this project's runs above (e.g. at least the largest run of a "
-                                 "comparable kind), and keep the sum of the added tasks' budgets within "
-                                 "`project_budget_remaining`. A run that reaches its task budget is suspended "
+                                 "context, so an agent run uses many times its context size in tokens). Before EVERY "
+                                 "model call the gateway reserves that call's worst case (`model_call_reservation`) "
+                                 "and refuses the call when the reservation does not fit the task's remaining budget, "
+                                 "even when actual spend so far is small. So each task's budget must be at least the "
+                                 "expected spend of its kind (the largest observed run of a comparable kind above) "
+                                 "PLUS at least one `model_call_reservation` of its kind (`largest` when its kind has "
+                                 "no calls yet), in tokens and in cost_usd. Keep the sum of the added tasks' budgets "
+                                 "within `project_budget_remaining`. A run that reaches its task budget is suspended "
                                  "BUDGET_EXHAUSTED.")}
+
+
+def _reservation_view(u: Any, pid: str, profile: Any) -> dict[str, Any]:
+    """Real-model run 22: a build task budgeted at USD 0.80 was suspended before its second call because one call's
+    worst-case reservation (48K input + 64,000 output tokens = USD 0.76) did not fit. Evidence: the gateway's own
+    reservations in this project (record:budget_reservation `maximum`, purpose model), the largest per task kind and
+    overall, plus the profile's prices and output limit and the gateway's formula, for kinds with no call yet."""
+    by_kind: dict[str, dict[str, Any]] = {}
+    for r in u.projections.list("record:budget_reservation"):
+        d = r.data
+        if d.get("project_id") != pid or d.get("purpose") != "model":
+            continue
+        t = u.projections.get("task", str(d.get("task_id")))
+        kind = "UNKNOWN" if t is None else str(t.data.get("kind"))
+        m = d.get("maximum") or {}
+        k = by_kind.setdefault(kind, {"calls": 0, "tokens": 0, "cost_usd": 0.0})
+        k["calls"] += 1
+        k["tokens"] = max(k["tokens"], m.get("tokens", 0))
+        k["cost_usd"] = round(max(k["cost_usd"], m.get("cost_usd", 0)), 6)
+    largest = max(({"task_kind": kd, "tokens": v["tokens"], "cost_usd": v["cost_usd"]} for kd, v in by_kind.items()),
+                  key=lambda x: (x["cost_usd"], x["tokens"]), default=None)
+    prof = profile if isinstance(profile, Mapping) else {}
+    price = prof.get("pricing") if isinstance(prof.get("pricing"), Mapping) else {}
+    out: dict[str, Any] = {"by_task_kind": dict(sorted(by_kind.items())), "largest": largest,
+                           "how_the_gateway_reserves": (
+                               "per call: tokens = request size + 4096 + max_tokens; cost_usd = (request size + 4096) "
+                               "x input price x 1.25 + max_tokens x output price (per million tokens); a run's request "
+                               "grows with its context, so later calls reserve more")}
+    if isinstance(prof.get("max_output_tokens"), int) and price.get("input_per_mtok") is not None:
+        mo, pin, pout = prof["max_output_tokens"], float(price["input_per_mtok"]), float(price["output_per_mtok"])
+        out["profile"] = {"max_output_tokens": mo, "input_per_mtok": pin, "output_per_mtok": pout,
+                          "note": "the gateway route may lower max_tokens below the profile's; observed reservations "
+                                  "above carry the effective value"}
+        if largest is None:      # no call yet: the floor (empty context) at the profile's output limit
+            out["largest"] = {"task_kind": None, "tokens": 4096 + mo,
+                              "cost_usd": round((4096 * pin * 1.25 + mo * pout) / 1e6, 6),
+                              "note": "no call observed in this project: the minimum (empty context)"}
+    return out
 
 
 # K5 task-graph-update add_tasks[].required_policies enum (a served capability outside it is never offered)
@@ -891,9 +934,16 @@ class TaskContext:
         """What a planned task must state and the planner cannot invent: the project's risk class and budget (each
         task's budget is a share of it) and the policies a task may require (K5 task-graph-update)."""
         view = {"project_risk_class": pdata.get("risk_class"), "project_budget": pdata.get("budget"),
-                "planning_task_budget": task.get("budget"), **self._policies_view(), **_spend_view(u, pid)}
+                "planning_task_budget": task.get("budget"), **self._policies_view(),
+                **_spend_view(u, pid, self._profile_of(task))}
         return [self._item("CONSTRAINTS", "project-parameters", "Project parameters for planned tasks", "recorded",
                            view)]
+
+    def _profile_of(self, task: Mapping[str, Any]) -> Any:
+        try:
+            return self.model_of(task)[1] if self.model_of is not None else None
+        except (LookupError, TypeError, ValueError):   # the profile only adds the formula's figures; observed reservations stand
+            return None
 
     def _policies_view(self) -> dict[str, Any]:
         """The policies a planned task may require: only those one composed, qualified runtime serves now (T03 leases
