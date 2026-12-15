@@ -270,3 +270,24 @@ set). The claim id class's empty-set hint now says an ADR needs a claim, so with
 Equivalent search: kinds offered to an agent whose committer accepts but whose downstream acceptance needs a producer
 phase 1 lacks. Offered kinds are already contract ∩ composed committers (cp15d); among them only adr.draft depends on
 a missing producer (claim ledger). research_report.submit / claim_verdict.submit are not offered in phase 1.
+
+## Follow-up (cp16l): run 14, a planned task asked for a policy no composed runtime serves
+
+Finding (A, run 49532711231, first run past PLANNING): the first admitted IMPLEMENTATION task stayed READY and was
+never leased. Leading hypothesis (A): T03 runtime_negotiable could not match its required_policies.
+
+Root cause in C's lane: the planner's `project-parameters` item offered a static policy list (including
+`telemetry`), while T03 (`RuntimeCatalogue.select`) leases only on one qualified runtime whose PROBE-FILTERED
+capabilities cover all of a task's required_policies. The composed Pi runtime serves egress_control,
+secret_isolation, fs_confinement, subprocess_containment, cancel and tool_policy_hook.
+
+Correction: `RuntimeCatalogue.served_policies()` (runtime -> probe-filtered capabilities, qualified runtimes only:
+the exact set `select` matches). `TaskContext(policies_served=)` offers `required_policies_allowed` (their union ∩ the
+K5 enum `TASK_POLICIES`), `policies_by_runtime`, and the rule that one runtime must serve every policy of a task
+(empty when none needed). With no catalogue composed the planner is told to require none. PiTrial.bind passes its
+catalogue. Tests: served sets are selectable, an unprobed capability is not served, an unqualified runtime serves
+nothing; TASK_POLICIES equals the K5 enum; the real Pi trial's planner offer is selectable.
+
+Equivalent search over planner fields that T03 or the lease checks: of add_tasks' fields only required_policies
+depends on the composed runtimes (model_profile is not plannable); budget/risk_class come from the recorded project
+parameters (A's admission check 9 covers budget). No other static allowed list in C's context items.

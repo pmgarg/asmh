@@ -62,6 +62,10 @@ def trial(tmp_path, pi_image):  # noqa: F811
 def test_launch_all_runs_a_real_pi_planner_whose_proposal_commits_on_the_plane(trial):
     t, cp, model = trial
     caps = {r.capability: r.passed for r in t.probes.records()}
+    # run 14: the planner is offered only the policies this trial's catalogue serves (what T03 leases on)
+    assert t.context.policies_served == t.catalogue.served_policies
+    served = t.context._policies_view()["policies_by_runtime"]
+    assert served and all(t.catalogue.select({"required_policies": ps}).runtime for ps in served.values())
     pid, rid = new_id("prj"), new_id("art")
     ref = request_ref_of(cp.engine.put_record("project_request", rid, {"artifact_type": "PROJECT_REQUEST",
                                                                        "project_id": pid, "status": "ACCEPTED",

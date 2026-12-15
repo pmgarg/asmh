@@ -32,6 +32,10 @@ PROPOSE = ("Change project state only through proposals: call `proposal_schema` 
            "body valid against it, read the answer, and fix and resend a REJECTED proposal. ")
 
 # What each (task kind) delivers. Kinds named here are the ones proposal-kinds.yaml offers for the stage.
+# K5 task-graph-update add_tasks[].required_policies enum (a served capability outside it is never offered)
+TASK_POLICIES = ("egress_control", "secret_isolation", "tool_policy_hook", "fs_confinement", "subprocess_containment",
+                 "resume", "cancel", "telemetry", "subagent_inheritance", "private_model_route")
+
 # SR-04 as A's adr.draft committer applies it in run (ws-a-cp18m adr_submission_problems; real-model run 12 stalled at
 # P07 on two ADRs no later step could accept). Stated before the agent submits, for every kind that may draft an ADR.
 ADR_RULE = ("An `adr.draft` is accepted (SR-04) only when it has two or more options with distinct names, its "
@@ -358,8 +362,12 @@ class TaskContext:
                  gateway_allows: Callable[[str], bool], proposal_kinds_of: Callable[[str, str], Sequence[str]],
                  canaries: Sequence[str] = (), max_item_chars: int = 12000,
                  protected_of: Callable[[str], Sequence[str | bytes]] | None = None,
-                 scan_evidence: Callable[[Mapping[str, Any], Mapping[str, Any]], Any] | None = None):
+                 scan_evidence: Callable[[Mapping[str, Any], Mapping[str, Any]], Any] | None = None,
+                 policies_served: Callable[[], Mapping[str, Sequence[str]]] | None = None):
         self.store, self.bundles, self.model_of = store, bundles, model_of
+        # run 14: runtime name -> policies it serves now (RuntimeCatalogue.served_policies, probe-filtered); a planned
+        # task's required_policies are offered from it, never from the static K5 enum
+        self.policies_served = policies_served
         self.protected_of = protected_of
         self.last_scan: dict[str, Any] | None = None
         # checkpoint 15: `scan_evidence(run, scan)` keeps each run's scan (inventory digests, the store suite digest,
@@ -790,11 +798,23 @@ class TaskContext:
         """What a planned task must state and the planner cannot invent: the project's risk class and budget (each
         task's budget is a share of it) and the policies a task may require (K5 task-graph-update)."""
         view = {"project_risk_class": pdata.get("risk_class"), "project_budget": pdata.get("budget"),
-                "planning_task_budget": task.get("budget"),
-                "required_policies_allowed": ["egress_control", "secret_isolation", "tool_policy_hook",
-                                              "fs_confinement", "subprocess_containment", "telemetry"]}
+                "planning_task_budget": task.get("budget"), **self._policies_view()}
         return [self._item("CONSTRAINTS", "project-parameters", "Project parameters for planned tasks", "recorded",
                            view)]
+
+    def _policies_view(self) -> dict[str, Any]:
+        """The policies a planned task may require: only those one composed, qualified runtime serves now (T03 leases
+        a task only on a runtime whose probe-filtered capabilities cover all of them). With no catalogue composed
+        nothing is known to be served, so the planner is told to require none."""
+        served = {n: [p for p in ps if p in TASK_POLICIES] for n, ps in
+                  (self.policies_served() if self.policies_served is not None else {}).items()}
+        allowed = sorted({p for ps in served.values() for p in ps})
+        rule = ("A task is leased only on one runtime that serves every policy in its `required_policies`: choose "
+                "them from one runtime's list below, and leave the list empty when the task needs none. A policy "
+                "no runtime serves leaves the task READY forever.")
+        if not served:
+            rule = "No runtime of this plane is known to serve any policy: give every task `required_policies: []`."
+        return {"required_policies_allowed": allowed, "policies_by_runtime": served, "required_policies_rule": rule}
 
     def _capabilities(self, u, pid, pdata, task) -> list[CandidateItem]:
         """The capability register (SR-24): capabilities and this cycle's selected objectives."""
@@ -807,4 +827,4 @@ class TaskContext:
                            p.state, view)]
 
 
-__all__ = ["ADR_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TaskContext", "objective_text", "protected_leaks"]
+__all__ = ["ADR_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]
