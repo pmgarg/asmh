@@ -676,3 +676,51 @@ def test_a_spec_review_rework_context_is_verified_against_the_recomputed_failure
     assert a in text and b in text and "Drafts to revise" in text and "SAME title" in text
     for bad in ({"digest": "sha256:" + "0" * 64}, {"record": new_id("prj")}, {"type": "REVIEW_DENIED"}):
         assert rework([{**reason[0], **bad}]) == {}, bad
+
+
+def test_a_spec_denial_rework_context_is_verified_by_recomputation_and_names_each_denied_requirement(p, monkeypatch):
+    """A's bounded ELICITATION rework after a DENIED SPEC approval (cp18f): the reason {type SPEC_DENIED, record
+    <project>, digest, findings} is shown only when asmh.sched.api.spec_denial recomputed from committed state gives the
+    same digest; the item names each denied requirement, its approval and the recorded failed checks (none for a human
+    denial) and says how to revise (same-title requirement.draft). A's real spec_denial is exercised on its composed
+    branch (test_integration_flow); here a stand-in reads the same committed denials."""
+    import asmh.sched.api as sched
+    from asmh.core.api import ReadView
+    from asmh.core.interfaces import record_digest
+    from tests.dev.test_integration_flow import OWNER
+    elic = to_requirements(p)
+    t = {**thaw(elic.data), "id": elic.entity_id}
+    rid, apr = approved_requirement(p, elic)
+    p.approvals.deny(apr, OWNER)
+    checks = {apr: {"testability": "criterion AC1 has no observable outcome"}}
+
+    def spec_denial(view, project_id):                   # stand-in: the committed DENIED SPEC approvals
+        found = {}
+        for a in view.projections("approval"):
+            d = thaw(a.data)
+            if a.state == "DENIED" and d.get("kind") == "SPEC" and d.get("project_id") == project_id:
+                found[d["subject"]["id"]] = {"approval": a.entity_id, "checks": checks.get(a.entity_id, {})}
+        return (record_digest({"spec_denied": {r: f["approval"] for r, f in found.items()}}), found) if found else None
+
+    run = {"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}
+
+    def rework(reason):
+        c = json.loads(p.bundles.resolve(p.ctx(run, {**t, "reason": reason})["ref"]))
+        return {k: v for k, v in c["contents"].items() if k.startswith("rework/")}
+
+    monkeypatch.delattr(sched, "spec_denial", raising=False)
+    with p.store.read() as u:
+        dig, found = spec_denial(ReadView(u), p.prj)
+    reason = [{"type": "SPEC_DENIED", "record": p.prj, "digest": dig, "version": 1, "findings": found}]
+    assert rework(reason) == {}                                          # nothing to recompute with: not shown
+    monkeypatch.setattr(sched, "spec_denial", spec_denial, raising=False)
+    (key, text), = rework(reason).items()
+    assert key.startswith("rework/spec-denied/") and rid in text and apr in text and '"Approve expense"' in text
+    assert "no observable outcome" in text and "SAME title" in text and "elicitation_report.submit" in text
+    checks.clear()                                                       # a human denial records no reasons
+    with p.store.read() as u:
+        dig2, _ = spec_denial(ReadView(u), p.prj)
+    (text,) = rework([{**reason[0], "digest": dig2}]).values()
+    assert "recorded no reasons" in text
+    for bad in ({"digest": "sha256:" + "0" * 64}, {"record": new_id("prj")}, {"type": "SPEC_REVIEW_FAILED"}):
+        assert rework([{**reason[0], **bad}]) == {}, bad
