@@ -8,11 +8,11 @@
   "UNVERIFIED": 14
  },
  "evidence_readiness": {
-  "COMPONENT_ONLY": 28,
-  "COMPOSED_EVIDENCED": 34,
-  "EXECUTION_EVIDENCED": 8,
+  "COMPONENT_ONLY": 14,
+  "COMPOSED_EVIDENCED": 36,
+  "EXECUTION_EVIDENCED": 21,
   "NO_EVIDENCE": 2,
-  "OPEN_INTEGRATION": 33
+  "OPEN_INTEGRATION": 32
  },
  "rows": [
   {
@@ -45,7 +45,9 @@
     "asmh/core/eventlog.py",
     "asmh/core/store.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+   ],
    "tests": [
     "tests/dev/test_event_log_integrity.py::test_every_single_edit_breaks_the_chain",
     "tests/dev/test_event_log_integrity.py::test_end_to_end_rewrite_and_truncation_are_caught_only_by_signed_checkpoints",
@@ -61,7 +63,9 @@
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
    },
    "open_integration": [],
-   "limitations": null,
+   "limitations": [
+    "CP18-08 per-story review 2026-12-15: the composed trial (memory and SQLite stores) drives this through the ControlPlane; kvm-eval-trial 49405294161 ran the same composed trial with every agent run and verification in microVMs (scripted model, no model spend)."
+   ],
    "class": "CANDIDATE_READY",
    "class_reasons": [
     "evidence scope unrecorded"
@@ -73,9 +77,15 @@
      "tests/dev/test_event_log_integrity.py::test_sqlite_event_table_is_append_only_at_the_database_level",
      "tests/dev/test_event_log_integrity.py::test_tampered_sqlite_store_is_detected_at_open_and_becomes_read_only",
      "tests/dev/test_state_store.py::test_events_are_valid_k5_envelopes_and_chain_from_project_genesis"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+    ],
+    "EXECUTION": [
+     "https://github.com/pmgarg/asmh/actions/runs/49405294161"
     ]
    },
-   "evidence_readiness": "COMPONENT_ONLY"
+   "evidence_readiness": "EXECUTION_EVIDENCED"
   },
   {
    "story": "S1.1.2",
@@ -111,7 +121,9 @@
     "asmh/core/evaluation.py",
     "asmh/sched/contracts/task-graph-update.cr-0013.schema.json"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+   ],
    "tests": [
     "tests/dev/test_transitions.py::test_transition_appends_event_and_updates_projection_atomically",
     "tests/dev/test_transitions.py::test_coupled_transitions_commit_together",
@@ -144,7 +156,8 @@
    },
    "open_integration": [],
    "limitations": [
-    "C02.9 committers are composed for every phase 1 proposal kind with an owner: A (task_graph.update and the design-stage records), C (requirements), D (protected_test.submit, merge.request, rubric_score.submit), B (memory.propose, trace_link.propose). Kinds of later phases stay refused."
+    "C02.9 committers are composed for every phase 1 proposal kind with an owner: A (task_graph.update and the design-stage records), C (requirements), D (protected_test.submit, merge.request, rubric_score.submit), B (memory.propose, trace_link.propose). Kinds of later phases stay refused.",
+    "CP18-08 per-story review 2026-12-15: the composed trial (memory and SQLite stores) drives this through the ControlPlane; kvm-eval-trial 49405294161 ran the same composed trial with every agent run and verification in microVMs (scripted model, no model spend)."
    ],
    "class": "CANDIDATE_READY",
    "class_reasons": [
@@ -173,9 +186,15 @@
      "tests/dev/test_transitions.py::test_put_record_versions_a_lifecycle_free_record_as_events",
      "tests/dev/test_transitions.py::test_random_walk_keeps_inv_01_06_and_rebuild_equals_live",
      "tests/dev/test_transitions.py::test_transition_appends_event_and_updates_projection_atomically"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+    ],
+    "EXECUTION": [
+     "https://github.com/pmgarg/asmh/actions/runs/49405294161"
     ]
    },
-   "evidence_readiness": "COMPONENT_ONLY"
+   "evidence_readiness": "EXECUTION_EVIDENCED"
   },
   {
    "story": "S1.1.3",
@@ -195,7 +214,9 @@
    "implementation": [
     "asmh/core/store.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+   ],
    "tests": [
     "tests/dev/test_state_store.py::test_rollback_discards_every_change_in_the_unit_of_work",
     "tests/dev/test_state_store.py::test_sqlite_and_memory_stores_agree_on_any_operation_sequence",
@@ -213,7 +234,9 @@
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
    },
    "open_integration": [],
-   "limitations": null,
+   "limitations": [
+    "CP18-08 per-story review 2026-12-15: the composed trial (memory and SQLite stores) drives this through the ControlPlane; kvm-eval-trial 49405294161 ran the same composed trial with every agent run and verification in microVMs (scripted model, no model spend)."
+   ],
    "class": "CANDIDATE_READY",
    "class_reasons": [
     "evidence scope unrecorded"
@@ -227,9 +250,15 @@
      "tests/dev/test_event_log_integrity.py::test_sigkill_during_continuous_appends_never_corrupts_the_chain",
      "tests/dev/test_state_store.py::test_rollback_discards_every_change_in_the_unit_of_work",
      "tests/dev/test_state_store.py::test_sqlite_and_memory_stores_agree_on_any_operation_sequence"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+    ],
+    "EXECUTION": [
+     "https://github.com/pmgarg/asmh/actions/runs/49405294161"
     ]
    },
-   "evidence_readiness": "COMPONENT_ONLY"
+   "evidence_readiness": "EXECUTION_EVIDENCED"
   },
   {
    "story": "S1.1.4",
@@ -314,7 +343,9 @@
     "asmh/core/outbox.py",
     "asmh/core/intents.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+   ],
    "tests": [
     "tests/dev/test_side_effects.py::test_every_external_effect_goes_through_intent_execute",
     "tests/dev/test_side_effects.py::test_intent_is_performed_once_and_confirmed",
@@ -330,7 +361,9 @@
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
    },
    "open_integration": [],
-   "limitations": null,
+   "limitations": [
+    "CP18-08 per-story review 2026-12-15: the composed trial (memory and SQLite stores) drives this through the ControlPlane; kvm-eval-trial 49405294161 ran the same composed trial with every agent run and verification in microVMs (scripted model, no model spend)."
+   ],
    "class": "CANDIDATE_READY",
    "class_reasons": [
     "evidence scope unrecorded"
@@ -342,9 +375,15 @@
      "tests/dev/test_side_effects.py::test_every_external_effect_goes_through_intent_execute",
      "tests/dev/test_side_effects.py::test_intent_is_performed_once_and_confirmed",
      "tests/dev/test_side_effects.py::test_repeated_dispatch_of_the_same_row_performs_once"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+    ],
+    "EXECUTION": [
+     "https://github.com/pmgarg/asmh/actions/runs/49405294161"
     ]
    },
-   "evidence_readiness": "COMPONENT_ONLY"
+   "evidence_readiness": "EXECUTION_EVIDENCED"
   },
   {
    "story": "S1.2.1",
@@ -377,7 +416,9 @@
     "asmh/sched/scheduler.py",
     "asmh/sched/task_effects.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+   ],
    "tests": [
     "tests/dev/test_task_run_machines.py::test_all_144_task_state_pairs",
     "tests/dev/test_task_run_machines.py::test_run_machine_table_and_illegal_run_transitions",
@@ -408,7 +449,9 @@
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
    },
    "open_integration": [],
-   "limitations": null,
+   "limitations": [
+    "CP18-08 per-story review 2026-12-15: the composed trial (memory and SQLite stores) drives this through the ControlPlane; kvm-eval-trial 49405294161 ran the same composed trial with every agent run and verification in microVMs (scripted model, no model spend)."
+   ],
    "class": "CANDIDATE_READY",
    "class_reasons": [
     "evidence scope unrecorded"
@@ -435,9 +478,15 @@
      "tests/dev/test_task_run_machines.py::test_failure_class_guards_read_the_trigger_fact",
      "tests/dev/test_task_run_machines.py::test_new_run_records_the_locally_negotiated_runtime_or_the_lease_fails_closed",
      "tests/dev/test_task_run_machines.py::test_run_machine_table_and_illegal_run_transitions"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+    ],
+    "EXECUTION": [
+     "https://github.com/pmgarg/asmh/actions/runs/49405294161"
     ]
    },
-   "evidence_readiness": "COMPONENT_ONLY"
+   "evidence_readiness": "EXECUTION_EVIDENCED"
   },
   {
    "story": "S1.2.2",
@@ -461,7 +510,9 @@
    "implementation": [
     "asmh/sched/leases.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+   ],
    "tests": [
     "tests/dev/test_leases.py::test_stale_or_non_integer_tokens_are_rejected_by_the_transition",
     "tests/dev/test_leases.py::test_worker_authority_ends_at_expiry_before_the_reaper_runs",
@@ -477,7 +528,9 @@
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
    },
    "open_integration": [],
-   "limitations": null,
+   "limitations": [
+    "CP18-08 per-story review 2026-12-15: the composed trial (memory and SQLite stores) drives this through the ControlPlane; kvm-eval-trial 49405294161 ran the same composed trial with every agent run and verification in microVMs (scripted model, no model spend)."
+   ],
    "class": "CANDIDATE_READY",
    "class_reasons": [
     "evidence scope unrecorded"
@@ -489,9 +542,15 @@
      "tests/dev/test_leases.py::test_stale_or_non_integer_tokens_are_rejected_by_the_transition",
      "tests/dev/test_leases.py::test_worker_authority_ends_at_expiry_before_the_reaper_runs",
      "tests/dev/test_transitions.py::test_fencing_token_must_match_the_current_lease"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+    ],
+    "EXECUTION": [
+     "https://github.com/pmgarg/asmh/actions/runs/49405294161"
     ]
    },
-   "evidence_readiness": "COMPONENT_ONLY"
+   "evidence_readiness": "EXECUTION_EVIDENCED"
   },
   {
    "story": "S1.2.3",
@@ -521,7 +580,9 @@
    "implementation": [
     "asmh/sched/scheduler.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+   ],
    "tests": [
     "tests/dev/test_scheduler.py::test_property_scheduler_never_leases_a_guarded_task",
     "tests/dev/test_scheduler.py::test_stale_or_unapproved_requirements_block_and_unblock",
@@ -536,7 +597,9 @@
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
    },
    "open_integration": [],
-   "limitations": null,
+   "limitations": [
+    "CP18-08 per-story review 2026-12-15: the composed trial (memory and SQLite stores) drives this through the ControlPlane; kvm-eval-trial 49405294161 ran the same composed trial with every agent run and verification in microVMs (scripted model, no model spend)."
+   ],
    "class": "CANDIDATE_READY",
    "class_reasons": [
     "evidence scope unrecorded"
@@ -547,9 +610,15 @@
      "tests/dev/test_scheduler.py::test_one_builder_writer_per_tree_and_ordering_by_priority_and_critical_path",
      "tests/dev/test_scheduler.py::test_property_scheduler_never_leases_a_guarded_task",
      "tests/dev/test_scheduler.py::test_stale_or_unapproved_requirements_block_and_unblock"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+    ],
+    "EXECUTION": [
+     "https://github.com/pmgarg/asmh/actions/runs/49405294161"
     ]
    },
-   "evidence_readiness": "COMPONENT_ONLY"
+   "evidence_readiness": "EXECUTION_EVIDENCED"
   },
   {
    "story": "S1.2.4",
@@ -573,7 +642,9 @@
     "asmh/sched/admission.py",
     "asmh/sched/contracts/task-graph-update.cr-0013.schema.json"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+   ],
    "tests": [
     "tests/dev/test_planner_admission.py::test_cycles_including_existing_tasks_are_rejected",
     "tests/dev/test_planner_admission.py::test_dangling_dependencies_are_rejected",
@@ -590,7 +661,9 @@
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234"
    },
    "open_integration": [],
-   "limitations": null,
+   "limitations": [
+    "CP18-08 per-story review 2026-12-15: the composed trial (memory and SQLite stores) drives this through the ControlPlane; kvm-eval-trial 49405294161 ran the same composed trial with every agent run and verification in microVMs (scripted model, no model spend)."
+   ],
    "class": "CANDIDATE_READY",
    "class_reasons": [
     "evidence scope unrecorded"
@@ -603,9 +676,15 @@
      "tests/dev/test_planner_admission.py::test_oversized_and_malformed_proposals_are_rejected",
      "tests/dev/test_planner_admission.py::test_untraced_or_unauthorised_tasks_are_rejected",
      "tests/dev/test_proposals.py::test_cr_0013_the_planner_sends_its_capabilities_and_candidates_with_the_task_graph"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+    ],
+    "EXECUTION": [
+     "https://github.com/pmgarg/asmh/actions/runs/49405294161"
     ]
    },
-   "evidence_readiness": "COMPONENT_ONLY"
+   "evidence_readiness": "EXECUTION_EVIDENCED"
   },
   {
    "story": "S1.2.5",
@@ -629,7 +708,9 @@
     "asmh/sched/project.py",
     "asmh/core/transitions.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_integration_flow.py::test_requirement_supersession_invalidates_the_build_in_one_transaction"
+   ],
    "tests": [
     "tests/dev/test_invalidation_fanout.py::test_each_dependency_type_invalidates_exactly_its_linked_tasks",
     "tests/dev/test_invalidation_fanout.py::test_dependants_of_an_invalidated_task_are_invalidated_transitively_and_only_they",
@@ -647,15 +728,15 @@
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
    },
    "open_integration": [
-    "B: evidence.mark_stale in-txn effect owner (T20 refuses to commit without it, fail closed)",
-    "B: TraceGraph.impact as the replanner's impact provider at the composition root",
     "B: approval/waiver dependency_new_version branch exercised with real binds through the fan-out (checkpoint flow)",
     "D: gate STALE mark as a replanner mark (gates are record:gate_status)"
    ],
-   "limitations": null,
+   "limitations": [
+    "CP18-08 review: the approval/waiver dependency_new_version branch with real binds and D's gate STALE mark are composed (ControlPlane replanner marks) but have no composed test yet."
+   ],
    "class": "CANDIDATE_READY",
    "class_reasons": [
-    "4 open integration item(s)",
+    "2 open integration item(s)",
     "evidence scope unrecorded"
    ],
    "evidence_kinds": {
@@ -667,6 +748,9 @@
      "tests/dev/test_invalidation_fanout.py::test_project_change_needed_fans_out_the_changed_requirements_and_fails_closed_without_one",
      "tests/dev/test_invalidation_fanout.py::test_trace_graph_reach_invalidates_tasks_without_a_direct_reference",
      "tests/dev/test_transitions.py::test_effect_fired_transition_that_fails_its_guard_aborts_everything_unless_optional"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_integration_flow.py::test_requirement_supersession_invalidates_the_build_in_one_transaction"
     ]
    },
    "evidence_readiness": "OPEN_INTEGRATION"
@@ -755,7 +839,9 @@
     "asmh/sched/scheduler.py",
     "asmh/sched/admission.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+   ],
    "tests": [
     "tests/dev/test_scheduler.py::test_new_project_runs_discovery_and_elicitation_only",
     "tests/dev/test_scheduler.py::test_auth_rules_for_operations_verification_jobs_and_pre_specification",
@@ -769,7 +855,9 @@
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234"
    },
    "open_integration": [],
-   "limitations": null,
+   "limitations": [
+    "CP18-08 per-story review 2026-12-15: the composed trial (memory and SQLite stores) drives this through the ControlPlane; kvm-eval-trial 49405294161 ran the same composed trial with every agent run and verification in microVMs (scripted model, no model spend)."
+   ],
    "class": "CANDIDATE_READY",
    "class_reasons": [
     "evidence scope unrecorded"
@@ -779,9 +867,15 @@
      "tests/dev/test_planner_admission.py::test_untraced_or_unauthorised_tasks_are_rejected",
      "tests/dev/test_scheduler.py::test_auth_rules_for_operations_verification_jobs_and_pre_specification",
      "tests/dev/test_scheduler.py::test_new_project_runs_discovery_and_elicitation_only"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+    ],
+    "EXECUTION": [
+     "https://github.com/pmgarg/asmh/actions/runs/49405294161"
     ]
    },
-   "evidence_readiness": "COMPONENT_ONLY"
+   "evidence_readiness": "EXECUTION_EVIDENCED"
   },
   {
    "story": "S1.2.8",
@@ -805,7 +899,9 @@
     "asmh/sched/scheduler.py",
     "asmh/sched/triggers.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+   ],
    "tests": [
     "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
     "tests/dev/test_project_lifecycle.py::test_scheduler_respects_the_kind_table_in_every_state",
@@ -823,7 +919,9 @@
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49147306234"
    },
    "open_integration": [],
-   "limitations": null,
+   "limitations": [
+    "CP18-08 per-story review 2026-12-15: the composed trial (memory and SQLite stores) drives this through the ControlPlane; kvm-eval-trial 49405294161 ran the same composed trial with every agent run and verification in microVMs (scripted model, no model spend)."
+   ],
    "class": "CANDIDATE_READY",
    "class_reasons": [
     "evidence scope unrecorded"
@@ -837,9 +935,15 @@
      "tests/dev/test_triggers.py::test_event_triggers_are_never_polled",
      "tests/dev/test_triggers.py::test_q03_fires_only_on_a_denied_spec_approval",
      "tests/dev/test_triggers.py::test_states_left_to_acts_or_later_phases_are_never_advanced"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+    ],
+    "EXECUTION": [
+     "https://github.com/pmgarg/asmh/actions/runs/49405294161"
     ]
    },
-   "evidence_readiness": "COMPONENT_ONLY"
+   "evidence_readiness": "EXECUTION_EVIDENCED"
   },
   {
    "story": "S1.2.9",
@@ -864,7 +968,9 @@
     "tools/run_contract_validator.py",
     "tests/dev/test_combined_machines.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+   ],
    "tests": [
     "tests/dev/test_combined_machines.py::test_the_product_graph_is_the_validators_and_has_no_invariant_violation",
     "tests/dev/test_combined_machines.py::test_every_model_edge_is_one_engine_transaction_with_the_same_result",
@@ -882,7 +988,9 @@
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
    },
    "open_integration": [],
-   "limitations": null,
+   "limitations": [
+    "CP18-08 per-story review 2026-12-15: the composed trial (memory and SQLite stores) drives this through the ControlPlane; kvm-eval-trial 49405294161 ran the same composed trial with every agent run and verification in microVMs (scripted model, no model spend)."
+   ],
    "class": "CANDIDATE_READY",
    "class_reasons": [
     "evidence scope COMPONENT"
@@ -896,9 +1004,15 @@
      "tests/dev/test_combined_machines.py::test_fault_no_compliant_runtime_fails_terminal_with_escalation",
      "tests/dev/test_combined_machines.py::test_fault_verification_suspension_keeps_the_completed_run_and_resumes",
      "tests/dev/test_combined_machines.py::test_the_product_graph_is_the_validators_and_has_no_invariant_violation"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+    ],
+    "EXECUTION": [
+     "https://github.com/pmgarg/asmh/actions/runs/49405294161"
     ]
    },
-   "evidence_readiness": "COMPONENT_ONLY"
+   "evidence_readiness": "EXECUTION_EVIDENCED"
   },
   {
    "story": "S1.2.10",
@@ -918,7 +1032,9 @@
    "implementation": [
     "asmh/sched/convergence.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_integration_flow.py::test_non_converging_project_is_held_with_an_escalation"
+   ],
    "tests": [
     "tests/dev/test_project_capabilities.py::test_define_never_sets_a_status_and_t12_derives_it_from_current_evidence_in_the_same_transaction",
     "tests/dev/test_project_capabilities.py::test_regression_reopens_and_counts_and_recovery_reverifies",
@@ -935,13 +1051,14 @@
    },
    "open_integration": [
     "B: criterion_results(view, project_id, criteria) over the signed evidence store (CURRENT PASS/FAIL per criterion) at the composition root",
-    "B: escalation path (ApprovalService.request ESCALATION on the project) and on_evidence calls from evidence append/revoke",
     "Planner (C/A): define() from the admitted capability list; close_cycle() per planning cycle"
    ],
-   "limitations": null,
+   "limitations": [
+    "CP18-08 review: that composed test stubs criterion_results; the store-backed criterion_results and the planner's close_cycle per cycle have no composed test yet."
+   ],
    "class": "CANDIDATE_READY",
    "class_reasons": [
-    "3 open integration item(s)",
+    "2 open integration item(s)",
     "evidence scope unrecorded"
    ],
    "evidence_kinds": {
@@ -951,6 +1068,9 @@
      "tests/dev/test_project_capabilities.py::test_seeded_non_converging_project_is_held_with_an_escalation_after_three_cycles",
      "tests/dev/test_project_capabilities.py::test_spend_without_gain_stalls_before_k_cycles",
      "tests/dev/test_project_capabilities.py::test_without_an_evidence_source_t12_refuses_to_commit"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_integration_flow.py::test_non_converging_project_is_held_with_an_escalation"
     ]
    },
    "evidence_readiness": "OPEN_INTEGRATION"
@@ -978,7 +1098,9 @@
    "implementation": [
     "asmh/core/checkpoints.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_integration_flow.py::test_composed_recovery_expires_a_crashed_lease_and_restarts_from_the_checkpoint"
+   ],
    "tests": [
     "tests/dev/test_checkpoints.py::test_a_checkpoint_captures_the_whole_work_tree_on_a_shadow_ref_and_touches_nothing",
     "tests/dev/test_checkpoints.py::test_restore_matches_the_recorded_digest_or_is_refused",
@@ -999,14 +1121,15 @@
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
    },
    "open_integration": [
-    "A: compose Checkpoints.guards() (checkpoint_current) and the checkpoint.tag_last_good outbox handler in ControlPlane",
     "C/B: the runtime path writes a RUN checkpoint at each task transition and every N tool calls (default 20) with the sandbox workspace mount; D: the verification controller writes VERIFICATION checkpoints (completed levels, evidence ids)",
     "FR-VR-09 regression path: restore last-good and block dependants when a regression is detected (replanner / D's diagnosis)"
    ],
-   "limitations": null,
+   "limitations": [
+    "CP18-08 review: RUN checkpoints every N tool calls and D's VERIFICATION checkpoints are not implemented on the runtime and verification paths; FR-VR-09 last-good restore is not wired."
+   ],
    "class": "CANDIDATE_READY",
    "class_reasons": [
-    "3 open integration item(s)",
+    "2 open integration item(s)",
     "evidence scope COMPONENT"
    ],
    "evidence_kinds": {
@@ -1021,6 +1144,9 @@
      "tests/dev/test_checkpoints.py::test_restore_matches_the_recorded_digest_or_is_refused",
      "tests/dev/test_checkpoints.py::test_suspension_needs_a_checkpoint_written_after_the_last_change",
      "tests/dev/test_checkpoints.py::test_symlinks_and_executables_are_part_of_the_digest"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_integration_flow.py::test_composed_recovery_expires_a_crashed_lease_and_restarts_from_the_checkpoint"
     ]
    },
    "evidence_readiness": "OPEN_INTEGRATION"
@@ -1076,7 +1202,9 @@
     "B (C19.sandbox_manager per K2 effects): outbox handlers for sandbox.create, sandbox.destroy (B's SandboxManager needs C's SandboxBackend; pinned unowned in the drill)",
     "C: EngineRuns.fencing_token returns an ended run's token, so runtime.* rows of runs that expired in flight are retried instead of STALE_DROPped (counted in the drill)"
    ],
-   "limitations": null,
+   "limitations": [
+    "CP18-08 review: C's launch_all relaunch of a run that crashed while REQUESTED is composed (ControlPlane) but the kill -9 drill does not target that window."
+   ],
    "class": "CANDIDATE_READY",
    "class_reasons": [
     "3 open integration item(s)",
@@ -1117,7 +1245,10 @@
    "implementation": [
     "asmh/core/intents.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_integration_flow.py::test_a_crash_after_the_merge_reaches_the_host_settles_by_reconciliation_never_a_second_merge",
+    "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+   ],
    "tests": [
     "tests/dev/test_side_effects.py::test_timeout_goes_to_unknown_and_the_reconciler_decides_without_performing",
     "tests/dev/test_side_effects.py::test_crash_after_the_external_call_is_reconciled_not_repeated"
@@ -1130,7 +1261,9 @@
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48963114865"
    },
    "open_integration": [],
-   "limitations": null,
+   "limitations": [
+    "CP18-08 per-story review 2026-12-15: the composed trial (memory and SQLite stores) drives this through the ControlPlane; kvm-eval-trial 49405294161 ran the same composed trial with every agent run and verification in microVMs (scripted model, no model spend)."
+   ],
    "class": "CANDIDATE_READY",
    "class_reasons": [
     "evidence scope unrecorded"
@@ -1139,9 +1272,16 @@
     "COMPONENT": [
      "tests/dev/test_side_effects.py::test_crash_after_the_external_call_is_reconciled_not_repeated",
      "tests/dev/test_side_effects.py::test_timeout_goes_to_unknown_and_the_reconciler_decides_without_performing"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_integration_flow.py::test_a_crash_after_the_merge_reaches_the_host_settles_by_reconciliation_never_a_second_merge",
+     "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+    ],
+    "EXECUTION": [
+     "https://github.com/pmgarg/asmh/actions/runs/49405294161"
     ]
    },
-   "evidence_readiness": "COMPONENT_ONLY"
+   "evidence_readiness": "EXECUTION_EVIDENCED"
   },
   {
    "story": "S1.3.4",
@@ -1167,7 +1307,10 @@
     "asmh/sched/budget.py",
     "asmh/sched/project.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_integration_flow.py::test_a_model_call_in_flight_at_a_crash_is_charged_at_its_reserved_maximum_after_restart",
+    "tests/dev/test_integration_flow.py::test_budget_exhaustion_suspends_the_run_and_escalates"
+   ],
    "tests": [
     "tests/dev/test_budget_ledger.py::test_reserve_settle_release_keep_run_and_project_accounts_in_step",
     "tests/dev/test_budget_ledger.py::test_a_call_over_the_run_budget_is_refused_and_nothing_is_recorded",
@@ -1193,15 +1336,10 @@
     "commit": "8ec19d3e41350bda5488463fbe9397dbca3b6d97",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49159079113"
    },
-   "open_integration": [
-    "A: compose BudgetControl.guards() (budget_reserved) in ControlPlane, dropping the stand-in",
-    "B/C: the model gateway (B RoutedGateway, C Pi model channel) and tool broker call BudgetControl.reserve_or_suspend before each call and BudgetLedger.settle/release after it",
-    "A: compose checkpoint_current (S1.3.1) so the budget suspension (T07) can commit in the composed control plane"
-   ],
+   "open_integration": [],
    "limitations": null,
    "class": "CANDIDATE_READY",
    "class_reasons": [
-    "3 open integration item(s)",
     "evidence scope COMPONENT"
    ],
    "evidence_kinds": {
@@ -1222,9 +1360,13 @@
      "tests/dev/test_budget_ledger.py::test_without_a_current_checkpoint_the_suspension_fails_closed_and_spend_stays_blocked",
      "tests/dev/test_integration_flow.py::test_a_model_call_in_flight_at_a_crash_is_charged_at_its_reserved_maximum_after_restart",
      "tests/dev/test_project_lifecycle.py::test_planning_tasks_run_under_the_projects_planning_budget"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_integration_flow.py::test_a_model_call_in_flight_at_a_crash_is_charged_at_its_reserved_maximum_after_restart",
+     "tests/dev/test_integration_flow.py::test_budget_exhaustion_suspends_the_run_and_escalates"
     ]
    },
-   "evidence_readiness": "OPEN_INTEGRATION"
+   "evidence_readiness": "COMPOSED_EVIDENCED"
   },
   {
    "story": "S1.3.5",
@@ -1247,7 +1389,9 @@
     "asmh/sched/task_effects.py",
     "asmh/core/checkpoints.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_integration_flow.py::test_composed_recovery_expires_a_crashed_lease_and_restarts_from_the_checkpoint"
+   ],
    "tests": [
     "tests/dev/test_task_run_machines.py::test_resumable_suspended_run_is_resumed_under_the_new_token",
     "tests/dev/test_task_run_machines.py::test_unresumable_suspended_run_is_superseded_by_a_restart",
@@ -1269,7 +1413,9 @@
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
    },
    "open_integration": [],
-   "limitations": null,
+   "limitations": [
+    "CP18-08 review: RESTART from a checkpoint is composed-tested in-process; no KVM run injects a lease expiry."
+   ],
    "class": "CANDIDATE_READY",
    "class_reasons": [
     "evidence scope unrecorded"
@@ -1287,9 +1433,12 @@
      "tests/dev/test_task_run_machines.py::test_resume_impossible_restarts_under_the_same_lease",
      "tests/dev/test_task_run_machines.py::test_resume_refusal_restarts_from_the_checkpoint",
      "tests/dev/test_task_run_machines.py::test_unresumable_suspended_run_is_superseded_by_a_restart"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_integration_flow.py::test_composed_recovery_expires_a_crashed_lease_and_restarts_from_the_checkpoint"
     ]
    },
-   "evidence_readiness": "COMPONENT_ONLY"
+   "evidence_readiness": "COMPOSED_EVIDENCED"
   },
   {
    "story": "S1.4.1",
@@ -6116,7 +6265,10 @@
     "asmh/sched/trace_nodes.py",
     "tests/dev/test_trace_nodes.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_integration_flow.py::test_production_composition_takes_no_stand_ins_and_never_enables_waivers",
+    "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+   ],
    "tests": [
     "tests/dev/test_control_predicates.py::test_owner_action_needs_an_authenticated_human_holding_owner",
     "tests/dev/test_control_predicates.py::test_budget_suspension_resolves_only_when_a_new_run_could_reserve_again",
@@ -6154,7 +6306,8 @@
    },
    "open_integration": [],
    "limitations": [
-    "Control-plane, research and design-stage predicates are composed on the production ControlPlane (no stand-ins; the real Pi loop reaches a verified increment with none). Release predicates stay runtime-disabled until phase 4; gate machine G01-G06 is unreachable by design (record:gate_status). Feasibility verdicts and the architecture basis are read from the reviewed comparison until the design compiler (phase 2). Three named stand-ins (C's run guards) remain only in the test-only CheckpointControlPlane for B2-scripted flows."
+    "Control-plane, research and design-stage predicates are composed on the production ControlPlane (no stand-ins; the real Pi loop reaches a verified increment with none). Release predicates stay runtime-disabled until phase 4; gate machine G01-G06 is unreachable by design (record:gate_status). Feasibility verdicts and the architecture basis are read from the reviewed comparison until the design compiler (phase 2). Three named stand-ins (C's run guards) remain only in the test-only CheckpointControlPlane for B2-scripted flows.",
+    "CP18-08 per-story review 2026-12-15: the composed trial (memory and SQLite stores) drives this through the ControlPlane; kvm-eval-trial 49405294161 ran the same composed trial with every agent run and verification in microVMs (scripted model, no model spend)."
    ],
    "class": "CANDIDATE_READY",
    "class_reasons": [
@@ -6188,9 +6341,16 @@
      "tests/dev/test_trace_nodes.py::test_an_edit_changes_the_version_so_old_links_go_stale",
      "tests/dev/test_trace_nodes.py::test_each_node_type_resolves_from_the_transaction_view",
      "tests/dev/test_trial_runtime.py::test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_ins"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_integration_flow.py::test_production_composition_takes_no_stand_ins_and_never_enables_waivers",
+     "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+    ],
+    "EXECUTION": [
+     "https://github.com/pmgarg/asmh/actions/runs/49405294161"
     ]
    },
-   "evidence_readiness": "COMPONENT_ONLY"
+   "evidence_readiness": "EXECUTION_EVIDENCED"
   },
   {
    "story": "S1.16.2",
@@ -6409,7 +6569,8 @@
    },
    "open_integration": [],
    "limitations": [
-    "K2 in baseline draft.6 has 106 transitions (the backlog text says 105); all 106 are covered. Proposal kinds (27/27) are covered by the phase 0 kernel simulation (S0.4.2), not by this differential."
+    "K2 in baseline draft.6 has 106 transitions (the backlog text says 105); all 106 are covered. Proposal kinds (27/27) are covered by the phase 0 kernel simulation (S0.4.2), not by this differential.",
+    "CP18-08 review: the reference kernel is a conformance oracle; its evidence is contract evidence by design (no production path of its own)."
    ],
    "class": "CANDIDATE_READY",
    "class_reasons": [
