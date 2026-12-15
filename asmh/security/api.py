@@ -90,3 +90,8 @@ __all__ += ["LiveKeyRegister", "Principal", "ProjectKeyring", "ProjectKms", "Pro
 from asmh.security.agent_vm import (exposed_host_paths, exposure_problems, probe_store_unreachable,  # noqa: F401,E402
                                     run_exposure)
 __all__ += ["exposed_host_paths", "exposure_problems", "probe_store_unreachable", "run_exposure"]
+from asmh.security.observed_controls import CONTROLS as OBSERVABLE_CONTROLS  # noqa: F401,E402
+from asmh.security.observed_controls import activated_bundles, observed_controls  # noqa: F401,E402
+__all__ += ["OBSERVABLE_CONTROLS", "activated_bundles", "observed_controls"]
+from asmh.security.dep_proposals import dependency_committers, run_subject  # noqa: F401,E402
+__all__ += ["dependency_committers", "run_subject"]

@@ -3240,7 +3240,7 @@
    }
   },
   "S1.4.1": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_policy_engine.py",
     "tests/dev/test_policy_floor.py",
@@ -3251,12 +3251,13 @@
     "governance/handoffs/phase1-ws-b-review-12.md",
     "tests/dev/test_policy_floor_credentials.py",
     "governance/handoffs/phase1-ws-b-review-13.md",
-    "governance/handoffs/phase1-ws-b-review-14.md"
+    "governance/handoffs/phase1-ws-b-review-14.md",
+    "governance/handoffs/phase1-ws-b-review-18.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-14.md",
+    "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
     "commit": "1ca9965ed69c1ae92d869e5833de85f508d8a17f",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49199913132",
     "extra_runs": [
@@ -3321,19 +3322,36 @@
     "tests/dev/test_policy_floor_credentials.py::test_ordinary_commands_are_not_mistaken_for_credential_reads",
     "tests/dev/test_policy_floor_credentials.py::test_write_content_mentioning_a_credential_path_is_not_a_credential_access",
     "tests/dev/test_dep_install_hashes.py::test_agent_dependency_installs_outside_admission_are_denied",
-    "tests/dev/test_dep_install_hashes.py::test_workspace_code_without_dependencies_and_non_install_commands_pass"
+    "tests/dev/test_dep_install_hashes.py::test_workspace_code_without_dependencies_and_non_install_commands_pass",
+    "tests/dev/test_observed_controls.py::test_every_logged_decision_records_which_mandatory_step_decided",
+    "tests/dev/test_observed_controls.py::test_controls_are_derived_from_the_committed_records_of_the_runs",
+    "tests/dev/test_observed_controls.py::test_a_run_without_any_decision_shows_no_policy_enforcement",
+    "tests/dev/test_observed_controls.py::test_a_decision_without_the_enforcement_block_or_from_an_unactivated_bundle_is_not_enforcement",
+    "tests/dev/test_observed_controls.py::test_a_let_through_decision_that_skipped_the_floor_is_refused",
+    "tests/dev/test_observed_controls.py::test_exposure_of_a_protected_root_or_a_secret_location_loses_that_control",
+    "tests/dev/test_observed_controls.py::test_missing_inventories_mean_not_observed",
+    "tests/dev/test_observed_controls.py::test_isolation_record_not_written_by_the_sandbox_manager_or_not_microvm_loses_isolation_controls",
+    "tests/dev/test_observed_controls.py::test_a_run_with_no_isolation_record_has_no_isolation_controls"
    ],
    "code_refs": [
     "asmh/policy/engine.py",
     "asmh/policy/pep.py",
     "asmh/policy/pdp.py",
     "asmh/policy/floor.py",
-    "asmh/policy/run_permissions.py"
+    "asmh/policy/run_permissions.py",
+    "asmh/security/observed_controls.py"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "integrated_tests": [
+    "tests/dev/test_scripted_agent.py::test_write_and_edit_run_through_b_s_real_decider_on_the_signed_base_bundle",
+    "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane"
+   ],
+   "integration_pending": [
+    "CP18-03: the production runner derives an arm's policy_floor control from the committed policy.decided enforcement records (asmh.security.api.observed_controls) instead of the registered config (A composes)"
+   ]
   },
   "S1.4.2": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_policy_engine.py",
     "tests/dev/test_policy_floor.py",
@@ -3344,12 +3362,13 @@
     "governance/handoffs/phase1-ws-b-review-12.md",
     "tests/dev/test_policy_high_water.py",
     "tests/dev/test_policy_mandatory.py",
-    "governance/handoffs/phase1-ws-b-review-13.md"
+    "governance/handoffs/phase1-ws-b-review-13.md",
+    "governance/handoffs/phase1-ws-b-review-18.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-17.md",
+    "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
     "commit": "6dd17785ad049d6d1a65463936309c196a107dc5",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49378487355",
     "extra_runs": [
@@ -3404,7 +3423,9 @@
     "tests/dev/test_policy_high_water.py::test_advance_revalidates_against_the_state_it_writes_over",
     "tests/dev/test_bundle_digest_reproduction.py::test_script_reproduces_the_base_bundle_digest",
     "tests/dev/test_bundle_digest_reproduction.py::test_script_tracks_any_change_and_ignores_only_the_signature",
-    "tests/dev/test_bundle_digest_reproduction.py::test_script_refuses_links_and_unusual_paths"
+    "tests/dev/test_bundle_digest_reproduction.py::test_script_refuses_links_and_unusual_paths",
+    "tests/dev/test_bundle_digest_reproduction.py::test_recorded_digest_is_what_the_tree_holds_by_both_computations",
+    "tests/dev/test_bundle_digest_reproduction.py::test_check_fails_on_any_drift_from_the_recorded_digest"
    ],
    "code_refs": [
     "asmh/policy/bundle.py",
@@ -3415,9 +3436,18 @@
     "tools/policy_sign.md",
     "tools/fetch_policy_tools.py",
     "asmh/policy/mandatory.py",
-    "tools/bundle_digest.sh"
+    "tools/bundle_digest.sh",
+    "asmh/policy/bundles/base.digest",
+    "tools/check_bundle_digest.sh"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "integrated_tests": [
+    "tests/dev/test_scripted_agent.py::test_write_and_edit_run_through_b_s_real_decider_on_the_signed_base_bundle",
+    "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane"
+   ],
+   "integration_pending": [
+    "CP18 section 10: CI step `sh tools/check_bundle_digest.sh asmh/policy/bundles/base` (no Python) in .github (A's lane)"
+   ]
   },
   "S1.4.3": {
    "status": "CANDIDATE_READY",
@@ -3522,7 +3552,8 @@
     "tests/dev/test_integration_flow.py::test_expired_spec_approval_blocks_approval_and_the_build",
     "tests/dev/test_integration_flow.py::test_grant_after_expiry_is_refused_before_the_expiry_job_runs",
     "tests/dev/test_integration_flow.py::test_approval_bound_to_old_content_does_not_approve_the_new_content",
-    "tests/dev/test_integration_flow.py::test_maintenance_job_expires_unanswered_approvals"
+    "tests/dev/test_integration_flow.py::test_maintenance_job_expires_unanswered_approvals",
+    "tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job"
    ]
   },
   "S1.4.4": {
@@ -3577,6 +3608,13 @@
    ],
    "limitations": [
     "run endpoint handlers (C RunEndpoints) are not composed into the probe API: an admitted run request is answered 503 at the fail-closed handler stage"
+   ],
+   "integrated_tests": [
+    "tests/dev/test_integration_flow.py::test_api_bearer_is_a_run_token_or_a_human_token",
+    "tests/dev/test_scripted_agent.py::test_a_scripted_builder_runs_on_the_real_runtime_path_and_its_merge_request_names_the_result_commit"
+   ],
+   "integration_pending": [
+    "role-sandbox KVM probe serves run_api cells from build_api without composed run handlers (503 at the handler stage)"
    ]
   },
   "S1.4.5": {
@@ -3613,7 +3651,8 @@
    ],
    "evidence_scope": "INTEGRATED",
    "integrated_tests": [
-    "tests/dev/test_integration_flow.py::test_api_runs_on_the_same_composition"
+    "tests/dev/test_integration_flow.py::test_api_runs_on_the_same_composition",
+    "tests/dev/test_integration_flow.py::test_api_bearer_is_a_run_token_or_a_human_token"
    ]
   },
   "S1.4.6": {
@@ -3644,7 +3683,10 @@
     "asmh/policy/autonomy.py",
     "asmh/policy/bundles/base/policy/autonomy.rego"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "INTEGRATED",
+   "integrated_tests": [
+    "tests/dev/test_scripted_agent.py::test_write_and_edit_run_through_b_s_real_decider_on_the_signed_base_bundle"
+   ]
   },
   "S1.5.1": {
    "status": "CANDIDATE_READY",
@@ -3733,7 +3775,12 @@
     "asmh/security/guest/agent_init.py",
     "tools/agent_vm_exercise.py"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "INTEGRATED",
+   "integrated_tests": [
+    "tests/dev/test_scripted_agent.py::test_a_scripted_builder_runs_on_the_real_runtime_path_and_its_merge_request_names_the_result_commit",
+    "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane",
+    "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane"
+   ]
   },
   "S1.5.2": {
    "status": "CANDIDATE_READY",
@@ -3789,7 +3836,14 @@
     "asmh/security/probes/role_probe.py",
     "asmh/security/run_effects.py"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "integrated_tests": [
+    "tests/dev/test_integration_flow.py::test_expired_run_credentials_are_revoked_by_b_broker_through_the_outbox",
+    "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
+   ],
+   "integration_pending": [
+    "the egress proxy is not composed in the control plane: agent microVMs have no network device; the proxy's default-deny rules and credential injection are exercised only by the role-sandbox KVM probe (tools/role_sandbox.py)"
+   ]
   },
   "S1.5.3": {
    "status": "CANDIDATE_READY",
@@ -3819,7 +3873,11 @@
    "code_refs": [
     "asmh/security/identity.py"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "INTEGRATED",
+   "integrated_tests": [
+    "tests/dev/test_integration_flow.py::test_api_bearer_is_a_run_token_or_a_human_token",
+    "tests/dev/test_scripted_agent.py::test_a_scripted_builder_runs_on_the_real_runtime_path_and_its_merge_request_names_the_result_commit"
+   ]
   },
   "S1.5.4": {
    "status": "CANDIDATE_READY",
@@ -3858,7 +3916,8 @@
    ],
    "evidence_scope": "INTEGRATED",
    "integrated_tests": [
-    "tests/dev/test_integration_flow.py::test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port"
+    "tests/dev/test_integration_flow.py::test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port",
+    "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane"
    ]
   },
   "S1.5.5": {
@@ -3890,7 +3949,10 @@
     "asmh/security/contracts/tool-registry.json",
     "tools/gen_tool_registry.py"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "the runtime tool registry (asmh/security/tools.py) is not composed: the plane enforces tools only through the bundle's generated tools.registered data"
+   ]
   },
   "S1.5.6": {
    "status": "CANDIDATE_READY",
@@ -3942,7 +4004,10 @@
     "asmh/security/project_signer.py"
    ],
    "limitations": "Local development signer: cosign keys on disk encrypted with passwords released by the local KMS only to the signer identity; caller identity from Unix peer credentials. NOT the normative mTLS + external-KMS/HSM boundary (K3 s2 step 3, A-VER-10); full conformity not claimed until it exists (owner review 2026-12-12 A11e, B01).",
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "CP18 section 10 item 9.3: the deployed signer (signer_deploy serve) is not yet the composed plane's evidence signer; A and D compose asmh.thread.api.evidence_path_from_client in the composed workflow (exercised today only by tools/signer_exercise.py on KVM)"
+   ]
   },
   "S1.5.7": {
    "status": "CANDIDATE_READY",
@@ -3970,7 +4035,10 @@
     "asmh/security/signer.py"
    ],
    "limitations": "Local development signer: cosign keys on disk encrypted with passwords released by the local KMS only to the signer identity; caller identity from Unix peer credentials. NOT the normative mTLS + external-KMS/HSM boundary (K3 s2 step 3, A-VER-10); full conformity not claimed until it exists (owner review 2026-12-12 A11e, B01).",
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "INTEGRATED",
+   "integrated_tests": [
+    "tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job"
+   ]
   },
   "S1.6.1": {
    "status": "CANDIDATE_READY",
@@ -5547,7 +5615,8 @@
    ],
    "evidence_scope": "INTEGRATED",
    "integrated_tests": [
-    "tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification"
+    "tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification",
+    "tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job"
    ]
   },
   "S1.10.2": {
@@ -5587,7 +5656,9 @@
    ],
    "evidence_scope": "INTEGRATED",
    "integrated_tests": [
-    "tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification"
+    "tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification",
+    "tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job",
+    "tests/dev/test_verify_composed.py::test_s1_9_1_composed_revoked_evidence_never_satisfies_t12"
    ]
   },
   "S1.11.1": {
@@ -5839,9 +5910,13 @@
     "asmh/thread/proposals.py",
     "asmh/thread/trace_maintainer.py"
    ],
-   "evidence_scope": "COMPONENT",
+   "evidence_scope": "INTEGRATED",
    "limitations": [
     "trace_report_complete (P10) guard is not composed by the control plane yet (WS-A S1.16.1 part 2 provides the node-version resolver); P10 stays fail-closed until then"
+   ],
+   "integrated_tests": [
+    "tests/dev/test_integration_flow.py::test_p10_trace_report_reads_node_versions_from_the_composed_plane",
+    "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
    ]
   },
   "S1.12.2": {
@@ -5895,7 +5970,8 @@
    "integrated_tests": [
     "tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification",
     "tests/dev/test_integration_flow.py::test_verification_without_an_evidence_store_fails_closed",
-    "tests/dev/test_integration_flow.py::test_requirement_supersession_invalidates_the_build_in_one_transaction"
+    "tests/dev/test_integration_flow.py::test_requirement_supersession_invalidates_the_build_in_one_transaction",
+    "tests/dev/test_verify_composed.py::test_s1_9_1_composed_revoked_evidence_never_satisfies_t12"
    ]
   },
   "S1.12.3": {
@@ -5928,7 +6004,13 @@
     "asmh/thread/memory.py",
     "asmh/thread/proposals.py"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "integrated_tests": [
+    "tests/dev/test_integration_flow.py::test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_composed_plane"
+   ],
+   "integration_pending": [
+    "project memory retrieval into context bundles is not composed (only memory.propose commits on the plane)"
+   ]
   },
   "S1.13.1": {
    "status": "CANDIDATE_READY",
@@ -5958,7 +6040,10 @@
    "code_refs": [
     "asmh/security/privacy.py"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "ProtectedStore (wrapped DEKs, AES-GCM) is not composed as the plane's store for protected data classes"
+   ]
   },
   "S1.13.2": {
    "status": "CANDIDATE_READY",
@@ -5983,7 +6068,10 @@
    "code_refs": [
     "asmh/security/privacy.py"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "legal holds and signed deletion proofs are not composed (no plane operation calls them); TLS 1.3 probe not run against the composed API server"
+   ]
   },
   "S1.13.3": {
    "status": "CANDIDATE_READY",
@@ -6019,7 +6107,11 @@
     "asmh/security/egress_proxy.py",
     "asmh/security/broker.py"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "INTEGRATED",
+   "integrated_tests": [
+    "tests/dev/test_integration_flow.py::test_cancel_timeout_revokes_broker_credentials_before_the_run_is_cancelled",
+    "tests/dev/test_scripted_agent.py::test_write_and_edit_run_through_b_s_real_decider_on_the_signed_base_bundle"
+   ]
   },
   "S1.13.4": {
    "status": "CANDIDATE_READY",
@@ -6046,21 +6138,25 @@
    "code_refs": [
     "asmh/security/restore.py"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "restore_drill is not registered as a composed maintenance job (A's MaintenanceJobs, 30 days)"
+   ]
   },
   "S1.13.5": {
-   "status": "CANDIDATE_READY",
+   "status": "IMPLEMENTED",
    "evidence": [
     "tests/dev/test_dependency_admission.py",
     "governance/handoffs/phase1-ws-b-batch-06.md",
     "governance/handoffs/phase1-ws-b-review-13.md",
     "governance/handoffs/phase1-ws-b-review-14.md",
-    "governance/handoffs/phase1-ws-b-review-15.md"
+    "governance/handoffs/phase1-ws-b-review-15.md",
+    "governance/handoffs/phase1-ws-b-review-18.md"
    ],
    "independent_review": null,
    "candidate": {
     "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-16.md",
+    "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
     "commit": "5f4efe48407fa826d87fab4735b0736e1e027415",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49349016211",
     "extra_runs": [
@@ -6113,7 +6209,14 @@
     "tests/dev/test_dep_sources.py::test_proposal_admission_install_build_merge_path",
     "tests/dev/test_dep_sources.py::test_the_merge_boundary_refuses_unadmitted_transitive_and_unmediated_dependencies",
     "tests/dev/test_dep_sources.py::test_install_and_merge_re_enforce_dep_add_for_the_recorded_requester",
-    "tests/dev/test_dep_install_hashes.py::test_a_digest_with_a_luhn_valid_digit_run_is_admitted"
+    "tests/dev/test_dep_install_hashes.py::test_a_digest_with_a_luhn_valid_digit_run_is_admitted",
+    "tests/dev/test_dep_proposals.py::test_the_agents_proposal_is_admitted_by_the_controller_and_installs",
+    "tests/dev/test_dep_proposals.py::test_a_proposed_hash_that_is_not_the_registrys_is_refused_before_any_decision",
+    "tests/dev/test_dep_proposals.py::test_a_closure_missing_a_member_is_refused",
+    "tests/dev/test_dep_proposals.py::test_another_runs_members_are_not_part_of_this_runs_lock",
+    "tests/dev/test_dep_proposals.py::test_an_ask_closure_is_rejected_with_the_pending_security_review",
+    "tests/dev/test_dep_proposals.py::test_without_a_controller_or_from_another_source_the_proposal_fails_closed",
+    "tests/dev/test_dep_proposals.py::test_run_subject_is_the_pipelines_subject_shape"
    ],
    "code_refs": [
     "asmh/security/admission.py",
@@ -6123,9 +6226,15 @@
     "tools/dep_registry_probe.py",
     "asmh/security/dep_sources.py",
     "asmh/security/pep740.py",
-    "tools/agent_vm_exercise.py"
+    "tools/agent_vm_exercise.py",
+    "asmh/security/dep_proposals.py"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "CP18 section 10: dependency.add committer (asmh.security.api.dependency_committers) not yet composed in ControlPlane.proposal_pipeline (A)",
+    "CP18 section 10: composed KVM dependency-mediation scenario (proposal, registry facts, admission, hash-bound install, dependency-bearing build, verification, merge-tree admission, sandbox refusal) not yet run (A, B, D)",
+    "tests/dev/test_merge_dependency_admission.py uses a dependency-controller stand-in; the composed merge check with B's real controller is part of the scenario"
+   ]
   },
   "S1.14.1": {
    "status": "CANDIDATE_READY",
@@ -6274,7 +6383,10 @@
    "code_refs": [
     "asmh/security/harness_release.py"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "harness release records (asmh/security/harness_release.py) are not composed: release stays disabled until phase 4"
+   ]
   },
   "S1.14.4": {
    "status": "CANDIDATE_READY",
@@ -7060,7 +7172,13 @@
     "asmh/security/ai_governance.py",
     "asmh/security/model_routes.py"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "integrated_tests": [
+    "tests/dev/test_integration_flow.py::test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port"
+   ],
+   "integration_pending": [
+    "ModelInventory (RoutedGateway(inventory=)) is not composed: the plane's gateway routes without the model inventory gate"
+   ]
   },
   "S1.17.4": {
    "status": "CANDIDATE_READY",
@@ -7166,7 +7284,10 @@
     "asmh/security/admission.py",
     "asmh/security/ai_governance.py"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "COMPONENT",
+   "integration_pending": [
+    "RiskRegister, SupplierRegister (OrgContext(suppliers=)) and ConfigurationBaselines are not composed in the plane"
+   ]
   },
   "S1.17.6": {
    "status": "CANDIDATE_READY",
@@ -7374,7 +7495,11 @@
    "code_refs": [
     "asmh/security/source_track.py"
    ],
-   "evidence_scope": "COMPONENT"
+   "evidence_scope": "INTEGRATED",
+   "integrated_tests": [
+    "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
+    "tests/dev/test_integration_flow.py::test_a_crash_after_the_merge_reaches_the_host_settles_by_reconciliation_never_a_second_merge"
+   ]
   },
   "S1.17.11": {
    "status": "CANDIDATE_READY",
