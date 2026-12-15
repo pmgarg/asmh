@@ -32,6 +32,45 @@ PROPOSE = ("Change project state only through proposals: call `proposal_schema` 
            "body valid against it, read the answer, and fix and resend a REJECTED proposal. ")
 
 # What each (task kind) delivers. Kinds named here are the ones proposal-kinds.yaml offers for the stage.
+SPEND_DIMENSIONS = ("tokens", "cost_usd", "wall_seconds")      # the K5 task budget's dimensions
+RUN_ENDED = frozenset({"REJECTED", "CANCELLED", "COMPLETED", "FAILED", "EXPIRED", "SUPERSEDED"})   # K2 run terminals
+
+
+def _spend_view(u: Any, pid: str) -> dict[str, Any]:
+    """Real-model run 15: the planner sized an IMPLEMENTATION task's budget with no evidence and the run was suspended
+    BUDGET_EXHAUSTED after USD 1.08 of the project's 4. Evidence from the budget ledger itself (record:budget_account,
+    the accounts the gateway reserves against): per task kind, this project's agent runs with their spend (count, max
+    and total per dimension, how many ended), and the project budget still free (limit - spent - reserved)."""
+    accounts = [thaw(p.data) for p in u.projections.list("record:budget_account") if p.data.get("project_id") == pid]
+    per_kind: dict[str, dict[str, Any]] = {}
+    for a in accounts:
+        if a.get("kind") != "run":
+            continue
+        run = u.projections.get("execution_run", str(a.get("owner_id")))
+        t = None if run is None else u.projections.get("task", str(run.data.get("task_id")))
+        kind = "UNKNOWN" if t is None else str(t.data.get("kind"))
+        k = per_kind.setdefault(kind, {"runs": 0, "runs_ended": 0, "max": {d: 0 for d in SPEND_DIMENSIONS},
+                                       "total": {d: 0 for d in SPEND_DIMENSIONS}})
+        k["runs"] += 1
+        k["runs_ended"] += int(run is not None and run.state in RUN_ENDED)
+        for d in SPEND_DIMENSIONS:
+            used = (a.get("spent") or {}).get(d, 0) + (a.get("reserved") or {}).get(d, 0)
+            k["max"][d] = max(k["max"][d], used)
+            k["total"][d] = round(k["total"][d] + used, 6)
+    proj = next((a for a in accounts if a.get("kind") == "project" and a.get("owner_id") == pid), None)
+    free = None if proj is None else {
+        d: round(proj["limits"][d] - proj["spent"].get(d, 0) - proj["reserved"].get(d, 0), 6)
+        for d in SPEND_DIMENSIONS if d in (proj.get("limits") or {})}
+    return {"observed_run_spend_by_task_kind": dict(sorted(per_kind.items())),
+            "project_budget_remaining": free,
+            "task_budget_rule": ("Each task's budget is what ONE run of it may spend (every model call resends the "
+                                 "context, so an agent run uses many times its context size in tokens); size it from "
+                                 "the observed spend of this project's runs above (e.g. at least the largest run of a "
+                                 "comparable kind), and keep the sum of the added tasks' budgets within "
+                                 "`project_budget_remaining`. A run that reaches its task budget is suspended "
+                                 "BUDGET_EXHAUSTED.")}
+
+
 # K5 task-graph-update add_tasks[].required_policies enum (a served capability outside it is never offered)
 TASK_POLICIES = ("egress_control", "secret_isolation", "tool_policy_hook", "fs_confinement", "subprocess_containment",
                  "resume", "cancel", "telemetry", "subagent_inheritance", "private_model_route")
@@ -798,7 +837,7 @@ class TaskContext:
         """What a planned task must state and the planner cannot invent: the project's risk class and budget (each
         task's budget is a share of it) and the policies a task may require (K5 task-graph-update)."""
         view = {"project_risk_class": pdata.get("risk_class"), "project_budget": pdata.get("budget"),
-                "planning_task_budget": task.get("budget"), **self._policies_view()}
+                "planning_task_budget": task.get("budget"), **self._policies_view(), **_spend_view(u, pid)}
         return [self._item("CONSTRAINTS", "project-parameters", "Project parameters for planned tasks", "recorded",
                            view)]
 
