@@ -307,6 +307,7 @@ class TrialAuthorization:
     grading: Mapping[str, Any]
     qa_manifest: Mapping[str, Any]
     authorized_at: str
+    protected_roots_digest: str = ""    # CP18-05: the protected-root inventory the slice qualification probed
     digest: str = ""
     _seal: Any = field(default=None, repr=False, compare=False)
     _authority: Any = field(default=None, repr=False, compare=False)    # (review, qualification, preregistration)
@@ -409,7 +410,8 @@ def authorize_qualified_trial(p: Mapping[str, Any], *, trial_id: str, review: An
                            review.digest, qualification.digest, pre.digest, freeze(pre.harness_candidate),
                            pre.environment_digest, float(pre.budgets[e["arm"]]),
                            freeze({"grader": pre.grading["grader"], "suite": pre.grading["suites"][e["task"]]}),
-                           freeze(s.get("qa_manifest") or {}), authorized_at)
+                           freeze(s.get("qa_manifest") or {}), authorized_at,
+                           protected_roots_digest=str(qualification.protected_roots_digest))
     object.__setattr__(a, "_authority", (review, qualification, pre))
     return seal_snapshot(a, _SEALED)
 
@@ -420,7 +422,8 @@ def execution_eligibility_problems(a: TrialAuthorization, observed: Mapping[str,
     from the composed runtime, never from the trial's own records: {harness_candidate {commit, tree} (the running
     checkout), environment_digest (recomputed from the benchmark artefacts), config_digest (the arm configuration the
     runtime was composed from), runtime {isolation, qualified, adapter_digest} (the evaluation adapter and its current
-    composed qualification), budget_usd (the project's budget account cap)}. Empty = eligible."""
+    composed qualification), budget_usd (the project's budget account cap), protected_roots (the digest of the
+    deployment's protected-root inventory, CP18-05)}. Empty = eligible."""
     if not getattr(a, "verified", False) or a._authority is None:
         return ["the trial authorization is not a verified, unaltered authorization (CP17-06)"]
     if not isinstance(observed, Mapping):
@@ -445,6 +448,10 @@ def execution_eligibility_problems(a: TrialAuthorization, observed: Mapping[str,
     if isinstance(b, bool) or not isinstance(b, (int, float)) or not math.isfinite(b) or b <= 0 \
             or b > a.budget_usd + 1e-9:
         out.append(f"the project's budget cap {b} is not within the authorised budget {a.budget_usd} (CP17-06)")
+    roots = observed.get("protected_roots")
+    if not _SHA.match(str(a.protected_roots_digest or "")) or roots != a.protected_roots_digest:
+        out.append(f"the deployment's protected-root inventory {roots} is not the one the slice qualification probed "
+                   f"{a.protected_roots_digest or None} (CP18-05)")
     return out
 
 
@@ -739,7 +746,8 @@ def _start_authorization_problems(p: Mapping[str, Any], pre: Preregistration, e:
     want = {"trial_id": e.trial_id, "arm": e.arm, "task": e.task, "index": e.index, "batch_id": pre.batch_id,
             "preregistration_digest": pre.digest, "protocol_digest": protocol_digest(p),
             "candidate": thaw(pre.harness_candidate), "environment_digest": pre.environment_digest}
-    if not a or a.get("digest") != record_digest(c) or any(thaw(c.get(k)) != v for k, v in want.items()):
+    if not a or a.get("digest") != record_digest(c) or any(thaw(c.get(k)) != v for k, v in want.items()) \
+            or not _SHA.match(str(c.get("protected_roots_digest") or "")):
         return [f"trial {e.trial_id}: did not start under its own verified authorization for this preregistration, "
                 f"protocol, candidate and environment (CP16-03)"]
     return []

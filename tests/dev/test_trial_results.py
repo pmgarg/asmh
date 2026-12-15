@@ -903,7 +903,7 @@ def observed_execution(a, **over) -> dict:
     return {"harness_candidate": thaw(a.candidate), "environment_digest": a.environment_digest,
             "config_digest": pre.arm_configurations[a.arm]["config_digest"],
             "runtime": {"isolation": "microvm", "qualified": True, "adapter_digest": "sha256:" + "ad" * 32},
-            "budget_usd": min(5.0, a.budget_usd), **over}
+            "budget_usd": min(5.0, a.budget_usd), "protected_roots": a.protected_roots_digest, **over}
 
 
 def _conductor(eng, pid, a, authority, launcher, *, p, trust_of=None, execution=None, sources=True, **kw):
@@ -1083,6 +1083,8 @@ def test_authority_withdrawn_during_a_trial_ends_it_and_it_is_never_a_result(p):
      "qualified microVM"),
     ({"budget_usd": 10_000.0}, "budget cap"),
     ({"budget_usd": float("nan")}, "budget cap"),
+    ({"protected_roots": None}, "protected-root inventory"),                          # CP18-05: missing
+    ({"protected_roots": "sha256:" + "6" * 64}, "protected-root inventory"),           # CP18-05: substituted
     (None, "no observed execution context"),
 ])
 def test_a_registered_trial_runs_only_on_the_execution_its_authorization_covers(p, over, why):

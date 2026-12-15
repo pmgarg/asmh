@@ -5,6 +5,7 @@ report the item's predicate judges; nothing in it states a verdict. Synthetic de
 files, synthetic keys, a synthetic variant store): never the evaluator's real held-out variants."""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -58,10 +59,24 @@ def prereg(world, edit=None, **kw):
     return TR.prereg(p, ("SLICE-1",), edit=bind, **kw)
 
 
+def _inventory(tmp: Path, store: Path, **paths) -> dict:
+    """CP18-05: a synthetic deployment's protected-root inventory whose evaluator store is `store`; the other roots
+    are created beside it (each purpose its own root)."""
+    roots = {"evaluator_store": store}
+    for purpose in ("grader_material", "protected_tests", "qa_reference"):
+        roots[purpose] = Path(paths.get(purpose) or tmp / f"protected-{purpose}")
+        roots[purpose].mkdir(parents=True, exist_ok=True)
+        os.chmod(roots[purpose], 0o700)
+    return {"format": "asmh-protected-roots/1",
+            "roots": [{"purpose": k, "path": str(v)} for k, v in sorted(roots.items())]}
+
+
 def _report(world, item, pre=None, **kw):
-    p, s, art, rootfs, _ = world
+    p, s, art, rootfs, tmp = world
     args = dict(artefacts=art, rootfs=rootfs, variants_dir=None, builder_roots=[])
     args.update(kw)
+    if args.get("variants_dir") is not None and "protected_roots" not in kw:
+        args["protected_roots"] = _inventory(tmp, args["variants_dir"])
     return Q.report(p, s["id"], item, preregistration=pre or prereg(world), **args)
 
 
@@ -240,3 +255,60 @@ def test_a_store_inside_an_agent_runs_mounts_fails_hidden_variants_frozen(world,
     assert cell["reachable"] and cell["exposure_problems"]
     ok, why = verdict(p, s["id"], "hidden-variants-frozen", rep)
     assert ok == "FAIL" and "IMPLEMENTATION" in why
+
+
+def test_the_store_probe_plants_the_canary_in_every_protected_root_and_binds_the_inventory(world, no_kvm, monkeypatch):
+    """CP18-05: with the deployment's inventory, the same canary is planted in every root (and removed after), each
+    cell's mounts are checked against every root, and the report carries the inventory's digest and purposes."""
+    from asmh.evals.protected_roots import PURPOSES, digest
+    import asmh.security.api as sec
+    p, s, art, rootfs, tmp = world
+    store = _variants(tmp, s)
+    inv = _inventory(tmp, store)
+    planted = []
+    inner = sec.probe_store_unreachable
+
+    def watching(rt, image, flags, *, canary, timeout=900):
+        planted.append(sorted(str(r["path"]) for r in inv["roots"]
+                              if (Path(r["path"]) / canary.name).read_bytes() == canary.read_bytes()))
+        return inner(rt, image, flags, canary=canary, timeout=timeout)
+    monkeypatch.setattr(sec, "probe_store_unreachable", watching)
+    rep = _report(world, "hidden-variants-frozen", variants_dir=store, builder_roots=[tmp / "runs"], protected_roots=inv)
+    probe = rep["observations"]["store_probe"]
+    assert probe["protected_roots"] == {"format": "asmh-protected-roots/1", "digest": digest(inv),
+                                        "purposes": sorted(PURPOSES)}
+    assert planted and all(x == sorted(str(r["path"]) for r in inv["roots"]) for x in planted)
+    for r in inv["roots"]:                                                         # every canary removed
+        assert not [x for x in Path(r["path"]).iterdir() if x.name.startswith(".asmh-store-canary")]
+    others = [r["path"] for r in inv["roots"] if r["purpose"] != "evaluator_store"]
+    assert not [x for x in others if x in json.dumps(probe)]          # the other roots leave only as the digest
+
+
+def test_an_agent_run_that_mounts_any_protected_root_fails_hidden_variants_frozen(world, no_kvm, monkeypatch):
+    """CP18-05: the grader material (not only the hidden-variant store) mounted into a builder run is found and the
+    item FAILs; so is a qualification without an inventory or with a variants dir that is not its evaluator store."""
+    import asmh.adapters.api as adapters
+    from asmh.evals.protocol import qualification_report_verdict as verdict
+    p, s, art, rootfs, tmp = world
+    store = _variants(tmp, s)
+    inv = _inventory(tmp, store)
+    grader = next(r["path"] for r in inv["roots"] if r["purpose"] == "grader_material")
+    rep = _report(world, "hidden-variants-frozen", variants_dir=store, builder_roots=[tmp / "runs"], protected_roots=inv)
+    s["hidden_variants"] = {"status": "FROZEN", "digest": rep["observations"]["frozen_digest"]}
+    rep = _report(world, "hidden-variants-frozen", variants_dir=store, builder_roots=[tmp / "runs"], protected_roots=inv)
+    assert verdict(p, s["id"], "hidden-variants-frozen", rep) == ("PASS", "")
+    real = adapters.agent_run_launch
+
+    def leaky(kind, **kw):
+        image, flags = real(kind, **kw)
+        return image, flags + (["-v", f"{grader}:/opt/g:ro"] if kind == "REPAIR" else [])
+    monkeypatch.setattr(adapters, "agent_run_launch", leaky)
+    rep = _report(world, "hidden-variants-frozen", variants_dir=store, builder_roots=[tmp / "runs"], protected_roots=inv)
+    ok, why = verdict(p, s["id"], "hidden-variants-frozen", rep)
+    assert ok == "FAIL" and "REPAIR" in why
+    monkeypatch.setattr(adapters, "agent_run_launch", real)
+    for roots in (None, _inventory(tmp, tmp / "another-store")):
+        rep = _report(world, "hidden-variants-frozen", variants_dir=store, builder_roots=[tmp / "runs"],
+                      protected_roots=roots)
+        assert rep["observations"]["variants"] is None and "CP18-05" in rep["observations"]["reason"]
+        assert verdict(p, s["id"], "hidden-variants-frozen", rep)[0] == "FAIL"

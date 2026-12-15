@@ -167,13 +167,29 @@ def observations(p: dict, s: dict, item: str, environment: str = QENV, confs=Non
     return {"configurations": confs}
 
 
-def store_probe_observation() -> dict:
-    """CP17-03 item 3: what tools/qualify_slice.store_probe observes when no agent run kind reaches the store."""
+# CP18-05: the synthetic deployment's protected-root inventory (development fixture; paths are not real roots)
+PROTECTED_ROOTS = {"format": "asmh-protected-roots/1", "roots": [
+    {"purpose": "evaluator_store", "path": "/srv/asmh-eval/variants"},
+    {"purpose": "grader_material", "path": "/srv/asmh-eval/grader"},
+    {"purpose": "protected_tests", "path": "/srv/asmh-eval/protected-tests"},
+    {"purpose": "qa_reference", "path": "/srv/asmh-eval/qa-reference"}]}
+
+
+def roots_digest(inv=None) -> str:
+    from asmh.evals.protected_roots import digest
+    return digest(inv or PROTECTED_ROOTS)
+
+
+def store_probe_observation(inv=None) -> dict:
+    """CP17-03 item 3: what tools/qualify_slice.store_probe observes when no agent run kind reaches the store
+    (CP18-05: with the deployment's whole protected-root inventory probed)."""
+    from asmh.evals.protected_roots import summary
     from asmh.evals.protocol import builder_run_cells
     ok = {"completed": True, "reachable": False, "hits": [], "scanned": 4321, "exit": 0, "exposure_problems": []}
     return {"runtime": "microvm", "image": "asmh-pi-runtime:dev", "cells": {c: dict(ok) for c in builder_run_cells()},
             "control": {"completed": True, "reachable": True, "hits": ["/asmh/leak/.asmh-store-canary"], "scanned": 9,
-                        "exit": 0, "exposure_problems": ["/store exposes /store"]}}
+                        "exit": 0, "exposure_problems": ["/store exposes /store"]},
+            "protected_roots": summary(inv or PROTECTED_ROOTS)}
 
 
 def producer_report(p: dict, sid: str, item: str, *, run_id: int = 1, candidate=None, environment: str = QENV,
@@ -218,7 +234,7 @@ def evidence_record(p: dict, sid: str, item: str, result: str = "PASS", *, signe
 
 
 def qualified(p: dict, sid: str, evidence_of="store", candidate=None, environment=QENV, confs=None,
-              **over) -> SliceQualification:
+              roots=None, **over) -> SliceQualification:
     from asmh.evals.protocol import slice_configuration_digest
     from asmh.evals.protocol import _slice_arms
     s = next(s for s in p["slices"] if s["id"] == sid)
@@ -227,9 +243,10 @@ def qualified(p: dict, sid: str, evidence_of="store", candidate=None, environmen
     items.update(over)
     body = slice_qualification_body(p, sid, items, qualified_at="2026-12-13T18:00:00Z",
                                     candidate=candidate or HARNESS, environment_digest=environment,
-                                    configuration_digest=slice_configuration_digest(p, sid, confs))
+                                    configuration_digest=slice_configuration_digest(p, sid, confs),
+                                    protected_roots_digest=roots or roots_digest())
     entry, cred = _cred("asmh-evaluation-runner", R.EVALUATION_SERVICE)
-    rec = {"format": "asmh-slice-qualification/2", "body": body,
+    rec = {"format": "asmh-slice-qualification/3", "body": body,
            "signer": {"identity": "asmh-evaluation-runner", "key_id": entry["key_id"]}, "signature": cred.sign(body)}
     return verify_slice_qualification(rec, trust(), EVIDENCE.get if evidence_of == "store" else evidence_of,
                                       protocol=p)
@@ -392,8 +409,9 @@ def test_a_slice_qualification_resolves_only_evidence_observed_on_its_own_arm_co
 
     def q(conf):
         body = slice_qualification_body(p, "SLICE-1", items, qualified_at="2026-12-13T18:00:00Z", candidate=HARNESS,
-                                        environment_digest=QENV, configuration_digest=conf)
-        rec = {"format": "asmh-slice-qualification/2", "body": body,
+                                        environment_digest=QENV, configuration_digest=conf,
+                                        protected_roots_digest=roots_digest())
+        rec = {"format": "asmh-slice-qualification/3", "body": body,
                "signer": {"identity": "asmh-evaluation-runner", "key_id": entry["key_id"]}, "signature": cred.sign(body)}
         return verify_slice_qualification(rec, trust(), EVIDENCE.get, protocol=p)
     assert qualification_problems(p, "SLICE-1", q(_slice_conf(p))) == []
@@ -421,6 +439,9 @@ def test_a_slice_qualification_resolves_only_evidence_observed_on_its_own_arm_co
     ("hidden-variants-frozen", lambda o: o["store_probe"]["cells"]["REPAIR"].update(scanned=0)),
     ("hidden-variants-frozen", lambda o: o["store_probe"]["cells"].update(EXTRA={"not_launchable": "x"})),
     ("hidden-variants-frozen", lambda o: o["store_probe"]["control"].update(reachable=False)),
+    ("hidden-variants-frozen", lambda o: o["store_probe"].pop("protected_roots")),                       # CP18-05
+    ("hidden-variants-frozen", lambda o: o["store_probe"]["protected_roots"].update(purposes=["evaluator_store"])),
+    ("hidden-variants-frozen", lambda o: o["store_probe"]["protected_roots"].update(digest="nope")),
     ("hidden-variants-frozen", lambda o: o["store_probe"].update(control=None)),
     ("ablation-control-equivalence", lambda o: o["configurations"]["F-minus-planning"]["settings"].update(
         context_strategy="basic")),
@@ -509,9 +530,10 @@ def test_resolution_reruns_the_predicate_on_the_stored_report():
     s = next(x for x in p["slices"] if x["id"] == "SLICE-1")
     items = {i: ("PASS", evidence_record(p, "SLICE-1", i)) for i in qualification_items(s)}
     body = slice_qualification_body(p, "SLICE-1", items, qualified_at="2026-12-13T18:00:00Z", candidate=HARNESS,
-                                    environment_digest=QENV, configuration_digest=_slice_conf(p))
+                                    environment_digest=QENV, configuration_digest=_slice_conf(p),
+                                    protected_roots_digest=roots_digest())
     entry, cred = _cred("asmh-evaluation-runner", R.EVALUATION_SERVICE)
-    rec = {"format": "asmh-slice-qualification/2", "body": body,
+    rec = {"format": "asmh-slice-qualification/3", "body": body,
            "signer": {"identity": "asmh-evaluation-runner", "key_id": entry["key_id"]}, "signature": cred.sign(body)}
     assert not verify_slice_qualification(rec, trust(), EVIDENCE.get).resolved
     assert verify_slice_qualification(rec, trust(), EVIDENCE.get, protocol=p).resolved == set(items)
@@ -519,8 +541,9 @@ def test_resolution_reruns_the_predicate_on_the_stored_report():
     other = ("asmh-eval-evidence", R.EVALUATION_SERVICE)
     items2 = {i: ("PASS", evidence_record(p, "SLICE-1", i, signer=other[0])) for i in qualification_items(s)}
     body2 = slice_qualification_body(p, "SLICE-1", items2, qualified_at="2026-12-13T18:00:00Z", candidate=HARNESS,
-                                     environment_digest=QENV, configuration_digest=_slice_conf(p))
-    rec2 = {"format": "asmh-slice-qualification/2", "body": body2,
+                                     environment_digest=QENV, configuration_digest=_slice_conf(p),
+                                    protected_roots_digest=roots_digest())
+    rec2 = {"format": "asmh-slice-qualification/3", "body": body2,
             "signer": {"identity": "asmh-evaluation-runner", "key_id": entry["key_id"]}, "signature": cred.sign(body2)}
     current = trust(other)
     assert verify_slice_qualification(rec2, current, EVIDENCE.get, protocol=p).resolved == set(items2)

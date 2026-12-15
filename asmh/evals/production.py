@@ -27,10 +27,11 @@ import math
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Mapping
 
 from asmh.core.api import PolicyDenied, evaluation_of, thaw
 from asmh.security.api import exposure_problems
+from asmh.evals import protected_roots as roots_inventory
 from asmh.evals.conductor import Conductor
 from asmh.evals.results import (EXECUTION_FORMAT, HEAD_FORMAT, OUTCOMES_DONE, REQUIRED_ISOLATION,
                                 authorize_qualified_trial, execution_body, execution_eligibility_problems,
@@ -58,11 +59,21 @@ def project_budget_usd(cp: Any, project_id: str) -> float | None:
 
 
 def observed_execution(*, runtime: Any, config_digest: str, candidate_of: Callable[[], Mapping[str, str]],
-                       environment_digest_of: Callable[[], str], budget_of: Callable[[], float | None]
+                       environment_digest_of: Callable[[], str], budget_of: Callable[[], float | None],
+                       protected_roots_of: Callable[[], Mapping[str, Any]] | None = None
                        ) -> Callable[[], dict[str, Any]]:
     """`execution_of` for the conductor: what the composed runtime is about to execute on, observed each time it is
     asked. `runtime`: the evaluation PiTrial (C's; microVM runtime, composed qualification). `config_digest`: the arm
-    configuration this runtime was composed from (the deployment's own, never the trial's records)."""
+    configuration this runtime was composed from (the deployment's own, never the trial's records).
+    `protected_roots_of()`: the deployment's protected-root inventory (CP18-05), re-read each time; its digest is
+    observed, or None when it is missing or incomplete (never eligible)."""
+    def roots() -> str | None:
+        try:
+            inv = protected_roots_of() if protected_roots_of is not None else None
+        except (PolicyDenied, OSError):
+            return None
+        return roots_inventory.digest(inv) if inv is not None and not roots_inventory.problems(inv) else None
+
     def of() -> dict[str, Any]:
         adapter = runtime.adapter
         why = runtime.qualification_problem() if getattr(runtime, "require_qualification", False) \
@@ -73,7 +84,7 @@ def observed_execution(*, runtime: Any, config_digest: str, candidate_of: Callab
                             "evaluation": bool(getattr(runtime, "evaluation", False)),
                             "qualified": why is None and bool(getattr(runtime, "evaluation", False)),
                             "adapter_digest": adapter.declare()["adapter"]["digest"], "problem": why},
-                "budget_usd": budget_of()}
+                "budget_usd": budget_of(), "protected_roots": roots()}
     return of
 
 
@@ -91,7 +102,10 @@ class QualifiedTrialRunner:
     `protected_sources(project_id)` the authenticated sources of its protected-input declaration (C's
     declare_protected_inputs_from_records); `grader(task, candidate, suite) -> grading` the independent frozen grader;
     `sign(format, body) -> record` the EVALUATION_SERVICE signer; `costs_of(project_id) -> {infra_usd, optimisation_usd}`
-    and `human_minutes_of(project_id)` the measured per-trial costs."""
+    and `human_minutes_of(project_id)` the measured per-trial costs; `protected_roots_of()` the deployment's
+    protected-root inventory (asmh.evals.protected_roots.load of the evaluator deployment's own file, CP18-05). It is
+    required: its digest must be the one the slice qualification's store probe covered (checked before the start
+    line and at every protected boundary), and every agent run's exposure is checked against all of its roots."""
 
     def __init__(self, *, cp: Any, runtime: Any, register: Any, review: Any, qualifications: Mapping[str, Any],
                  preregistration: Any, protocol_of: Callable[[], Mapping[str, Any]], trust_of: Callable[[], Any],
@@ -102,11 +116,13 @@ class QualifiedTrialRunner:
                  grader: Callable[[str, str | None, Mapping[str, Any]], Mapping[str, Any] | None],
                  sign: Callable[[str, Mapping[str, Any]], Mapping[str, Any]], service: str,
                  costs_of: Callable[[str], Mapping[str, float]], human_minutes_of: Callable[[str], Mapping[str, float]],
-                 human: Any, protected_roots: Sequence[str | Path] = (), clock: Callable[[], datetime] | None = None,
-                 **conductor_kw: Any):
+                 human: Any, protected_roots_of: Callable[[], Mapping[str, Any]],
+                 clock: Callable[[], datetime] | None = None, **conductor_kw: Any):
         if not getattr(runtime, "evaluation", False) or not getattr(runtime, "require_qualification", False):
             raise PolicyDenied("a registered trial runs only on an evaluation runtime that requires its composed "
                                "qualification (CP15-01, C1)")
+        if not callable(protected_roots_of):
+            raise PolicyDenied("a registered trial runs only with the deployment's protected-root inventory (CP18-05)")
         self.cp, self.runtime, self.register = cp, runtime, register
         self.review, self.qualifications, self.pre = review, dict(qualifications), preregistration
         self.protocol_of, self.trust_of = protocol_of, trust_of
@@ -115,7 +131,7 @@ class QualifiedTrialRunner:
         self.create_project, self.protected_sources, self.grader = create_project, protected_sources, grader
         self.sign, self.service, self.costs_of, self.human_minutes_of = sign, service, costs_of, human_minutes_of
         self.human = human
-        self.protected_roots = [str(r) for r in protected_roots]
+        self.protected_roots_of = protected_roots_of
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.conductor_kw = conductor_kw
 
@@ -130,7 +146,7 @@ class QualifiedTrialRunner:
     def _observed(self, a: Any, budget_of: Callable[[], float | None]) -> Callable[[], dict[str, Any]]:
         return observed_execution(runtime=self.runtime, config_digest=self.config_digest_of(a.arm),
                                   candidate_of=self.candidate_of, environment_digest_of=self.environment_digest_of,
-                                  budget_of=budget_of)
+                                  budget_of=budget_of, protected_roots_of=self.protected_roots_of)
 
     def run(self, trial_id: str) -> dict[str, Any]:
         """Run one registered trial to its signed execution record (returned) and finish it in the register."""
@@ -165,10 +181,15 @@ class QualifiedTrialRunner:
     def _finish(self, a: Any, entry: Mapping[str, Any], registration: str, pid: str, rec: Any,
                 observed: Mapping[str, Any]) -> dict[str, Any]:
         st = trial_state(self.cp, pid, authorization={"digest": a.digest, "content": a.content()})
-        # CP17-03 item 5, post-execution: every agent run's recorded host exposure (B's run isolation record) reaches
-        # none of the evaluator's protected roots (the hidden-variant store the qualification probed); else no signed
-        # execution exists for the trial and it can never be a result
-        leaks = [x for r, paths in sorted((st.get("exposure") or {}).items()) for root in self.protected_roots
+        # CP17-03 item 5 / CP18-05, post-execution: every agent run's recorded host exposure (B's run isolation
+        # record) reaches none of the roots of the deployment's protected-root inventory, which is still the one the
+        # authorization binds; else no signed execution exists for the trial and it can never be a result
+        inv = self.protected_roots_of()
+        if roots_inventory.problems(inv) or roots_inventory.digest(inv) != a.protected_roots_digest:
+            raise PolicyDenied(f"trial {a.trial_id}: the protected-root inventory is missing or not the authorised "
+                               f"one at completion (CP18-05)", issues=roots_inventory.problems(inv))
+        roots = sorted(roots_inventory.paths(inv).values())
+        leaks = [x for r, paths in sorted((st.get("exposure") or {}).items()) for root in roots
                  for x in (exposure_problems(paths, root) if paths is not None else [f"run {r}: no exposure record"])]
         if leaks:
             raise PolicyDenied(f"trial {a.trial_id}: an agent run reached a protected root (CP17-03)", issues=leaks)

@@ -20,6 +20,7 @@ from asmh.evals.results import EXECUTION_FORMAT, HEAD_FORMAT, verify_execution, 
 from asmh.evals.trials import TrialRegister
 from tests.dev.test_trial_results import (BATCH, CANDIDATE, CRITERIA, ENV, GRADER, HARNESS, MODEL_ID, SERVICE,
                                           _sign, authority, p, prereg, trust)  # noqa: F401 (p: fixture)
+from tests.dev.test_vertical_slice_protocol import PROTECTED_ROOTS
 
 
 
@@ -56,6 +57,7 @@ class World:
         self.runtime = Runtime()
         self.created, self.graded = [], []
         self.candidate, self.env = dict(HARNESS), ENV
+        self.roots = thaw(PROTECTED_ROOTS)        # the deployment's inventory, as its protected file holds it
         review, quals = authority(p)
         self.grade = grade or (lambda task, cand, suite: {"grader": GRADER, "suite_digest": suite["suite_digest"],
                                                           "task": task, "candidate": cand,
@@ -68,7 +70,8 @@ class World:
             create_project=self.create, protected_sources=lambda pid: {"stand-in": True},
             grader=self._grade, sign=lambda fmt, body: _sign(SERVICE, R.EVALUATION_SERVICE, fmt, body),
             service=SERVICE, costs_of=lambda pid: {"infra_usd": 0.25}, human_minutes_of=lambda pid: {
-                "approval_review": 1.0, "fallback_qa": 0.0}, human=None, max_rounds=3, wait=lambda s: None)
+                "approval_review": 1.0, "fallback_qa": 0.0}, human=None, protected_roots_of=lambda: self.roots,
+            max_rounds=3, wait=lambda s: None)
 
     def _grade(self, task, cand, suite):
         self.graded.append((task, cand))
@@ -189,7 +192,8 @@ def test_the_runner_refuses_a_runtime_that_is_not_an_evaluation_runtime(p):
             cp=w.cp, runtime=rt, register=w.reg, review=None, qualifications={}, preregistration=w.pre,
             protocol_of=lambda: p, trust_of=trust, candidate_of=dict, environment_digest_of=str,
             config_digest_of=str, create_project=w.create, protected_sources=dict, grader=w._grade,
-            sign=lambda f, b: {}, service=SERVICE, costs_of=dict, human_minutes_of=dict, human=None))
+            sign=lambda f, b: {}, service=SERVICE, costs_of=dict, human_minutes_of=dict, human=None,
+            protected_roots_of=lambda: w.roots))
 
 
 def test_the_batch_register_is_sealed_with_the_services_signed_head(p, conducted):
@@ -204,13 +208,71 @@ def test_a_run_that_reached_a_protected_root_gets_no_signed_execution(p, conduct
     """CP17-03 item 5, post-execution: an agent run whose recorded host exposure reaches the evaluator's protected
     store (or lacks its exposure record) leaves the trial without a signed execution: never a result."""
     w = World(p)
-    w.runner.protected_roots = ["/srv/evaluator/variants"]
-    assert verify_execution(w.runner.run(_f(w)["trial_id"]), trust())          # exposure outside the store: signed
-    for exposure in ({"run_1": ["/srv/evaluator"]}, {"run_1": None}):
+    assert verify_execution(w.runner.run(_f(w)["trial_id"]), trust())          # exposure outside every root: signed
+    # CP18-05: every root of the inventory counts, not only the hidden-variant store
+    for exposure in ({"run_1": ["/srv/asmh-eval"]}, {"run_1": ["/srv/asmh-eval/qa-reference/slice-1"]},
+                     {"run_1": ["/srv/asmh-eval/grader"]}, {"run_1": None}):
         w2 = World(p)
-        w2.runner.protected_roots = ["/srv/evaluator/variants"]
         st = P.trial_state(None, None)
         monkeypatch.setattr(P, "trial_state", lambda cp, pid, _st={**st, "exposure": exposure}, **kw: _st)
         with pytest.raises(PolicyDenied, match="protected root"):
             w2.runner.run(_f(w2)["trial_id"])
         assert w2.reg.entries[_f(w2)["trial_id"]].outcome is None
+
+
+def _roots(**paths):
+    inv = thaw(PROTECTED_ROOTS)
+    inv["roots"] = [{"purpose": r["purpose"], "path": paths.get(r["purpose"], r["path"])} for r in inv["roots"]
+                    if paths.get(r["purpose"], r["path"]) is not None]
+    return inv
+
+
+@pytest.mark.parametrize("roots", [
+    None,                                                           # no inventory file at all
+    {"format": "asmh-protected-roots/1", "roots": []},              # empty
+    _roots(qa_reference=None),                                      # partial: a purpose missing
+    _roots(grader_material="/srv/elsewhere/grader"),                # substituted root
+    _roots(protected_tests="relative/tests"),                       # not an absolute root
+])
+def test_a_missing_partial_or_substituted_protected_root_inventory_is_refused_before_the_start_line(p, conducted, roots):
+    """CP18-05: the protected-root inventory comes from the deployment and must be exactly the one the slice
+    qualification's store probe covered; otherwise nothing starts, nothing is created and nothing launches."""
+    w = World(p)
+    w.roots = roots
+    with pytest.raises(PolicyDenied, match="not eligible") as x:
+        w.runner.run(_f(w)["trial_id"])
+    assert any("protected-root inventory" in str(i) for i in x.value.extensions["issues"]), x.value.extensions
+    assert w.reg.entries == {} and w.created == [] and w.runtime.launches == 0
+
+
+def test_the_runner_cannot_be_composed_without_the_deployments_protected_root_inventory(p):
+    """CP18-05: a caller cannot omit the protected roots and still produce qualified execution evidence."""
+    w = World(p)
+    kw = dict(cp=w.cp, runtime=w.runtime, register=w.reg, review=None, qualifications={}, preregistration=w.pre,
+              protocol_of=lambda: p, trust_of=trust, candidate_of=dict, environment_digest_of=str,
+              config_digest_of=str, create_project=w.create, protected_sources=dict, grader=w._grade,
+              sign=lambda f, b: {}, service=SERVICE, costs_of=dict, human_minutes_of=dict, human=None)
+    with pytest.raises(TypeError):
+        P.QualifiedTrialRunner(**kw)
+    with pytest.raises(PolicyDenied, match="protected-root inventory"):
+        P.QualifiedTrialRunner(**kw, protected_roots_of=None)
+
+
+def test_a_protected_root_inventory_changed_during_the_trial_gets_no_signed_execution(p, conducted, monkeypatch):
+    """CP18-05: the inventory is re-read at every protected boundary; substituted while the trial ran, the trial
+    ends without a signed execution (it is never a result)."""
+    w = World(p)
+    real = Runtime.launch_all
+
+    def launch(self, pid):
+        real(self, pid)
+        w.roots = _roots(evaluator_store="/srv/other/variants")
+        return []
+    monkeypatch.setattr(Runtime, "launch_all", launch)
+    try:
+        body = verify_execution(w.runner.run(_f(w)["trial_id"]), trust())
+    except PolicyDenied as x:
+        assert "protected-root inventory" in str(x.detail)
+        assert w.reg.entries[_f(w)["trial_id"]].outcome is None
+    else:
+        assert body["outcome"] == "AUTHORITY_WITHDRAWN"         # the round recheck caught it first
