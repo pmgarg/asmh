@@ -2729,8 +2729,13 @@ class PiRuntime:
         # budgeted gateway (PinnedHTTPS), and the trial is development evidence, never a qualified result.
         self.real_model = real_model
         if real_model is not None:     # the project's budget account is the hard cap on the run's total model spend
-            self.PROJECT_BUDGET = {**self.PROJECT_BUDGET, "cost_usd": float(real_model["budget_usd"])}
-            self.TASK_BUDGET = {**self.TASK_BUDGET, "cost_usd": min(1.0, float(real_model["budget_usd"]))}
+            # Dollars are the binding limit on a provider run. Token caps are sized for agentic runs that resend
+            # their context on every call. Runs 9 and 10 each reached 400K tokens in one DESIGN run, at USD 0.05
+            # (Haiku) and well under USD 1 (Sonnet), and stopped with BUDGET_EXHAUSTED. The dollar caps are unchanged.
+            self.PROJECT_BUDGET = {**self.PROJECT_BUDGET, "cost_usd": float(real_model["budget_usd"]),
+                                   "tokens": 40_000_000}
+            self.TASK_BUDGET = {**self.TASK_BUDGET, "cost_usd": min(1.0, float(real_model["budget_usd"])),
+                                "tokens": 4_000_000}
         from tests.dev.test_pi_adapter import PROFILE
         self.work = Path(work)
         (self.work / "model").mkdir(parents=True, exist_ok=True)
