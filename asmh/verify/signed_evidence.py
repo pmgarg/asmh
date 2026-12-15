@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, ValidationError, bytes_digest, new_id, record_digest
+from asmh.verify.attempts import evidence_id_for
 from asmh.verify.rubrics import EvidenceFact, HeldEvidence
 
 VERIFIER_ID = "asmh-verification-controller"
@@ -46,9 +47,12 @@ class EvidencePublisher:
     policy_bundle: Mapping[str, str]               # {"version", "digest"} of the policy bundle in force
     verifier_version: str
 
-    def records(self, run: Any, *, requirement_versions: Mapping[str, int], suite: Mapping[str, str]
-                ) -> list[dict]:
-        """The K5 records for a run (unsigned); `suite` = {"suite_id", "digest"} of the protected suite in force."""
+    def records(self, run: Any, *, requirement_versions: Mapping[str, int], suite: Mapping[str, str],
+                attempt_id: str | None = None) -> list[dict]:
+        """The K5 records for a run (unsigned); `suite` = {"suite_id", "digest"} of the protected suite in force.
+        `attempt_id`: the verification attempt this run is (CP18-07): each record's id is then
+        attempts.evidence_id_for(attempt_id, obligation). The verification controller always passes it; a record
+        published without one is bound to no attempt and no reader qualifies it."""
         per: dict[str, list] = {}
         for r in run.results:
             if r.obligation_id and r.level == 2:
@@ -70,8 +74,9 @@ class EvidencePublisher:
             details = "; ".join(f"{r.check}: {r.outcome}{' ' + r.failure_class if r.failure_class else ''} {r.detail}"
                                 for r in rs)[:2000]
             gaps = list(run.gaps)
+            eid = evidence_id_for(attempt_id, ob) if attempt_id is not None else new_id("evd")
             out.append({
-                "id": new_id("evd"), "version": 1, "project_id": self.project_id, "data_class": "EVIDENCE_AUDIT",
+                "id": eid, "version": 1, "project_id": self.project_id, "data_class": "EVIDENCE_AUDIT",
                 "created_at": self.clock(), "created_by": {"id": VERIFIER_ID, "kind": "service"},
                 "scope": "CRITERION",
                 "subject": {"requirement": {"id": req, "version": int(requirement_versions[req]), "criterion_id": crit},
@@ -85,9 +90,10 @@ class EvidencePublisher:
                 "observation": dict(OBSERVATION[profile]), "obligation_id": ob})
         return out
 
-    def publish(self, run: Any, *, requirement_versions: Mapping[str, int], suite: Mapping[str, str]) -> dict[str, str]:
+    def publish(self, run: Any, *, requirement_versions: Mapping[str, int], suite: Mapping[str, str],
+                attempt_id: str | None = None) -> dict[str, str]:
         ids = {}
-        for rec in self.records(run, requirement_versions=requirement_versions, suite=suite):
+        for rec in self.records(run, requirement_versions=requirement_versions, suite=suite, attempt_id=attempt_id):
             ob = rec["obligation_id"]      # signed with the record (K5 obligation_id; CP17-02 ties attempts to it)
             ids[ob] = self.store.append_evidence(self.producer.produce(rec))
         return ids

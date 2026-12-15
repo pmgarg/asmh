@@ -4849,7 +4849,10 @@
     "governance/handoffs/phase1-ws-d-batch-44.md",
     "tests/dev/test_verify_product_deps.py",
     "governance/handoffs/phase1-ws-d-batch-46.md",
-    "tests/dev/test_evidence_obligation_id.py"
+    "tests/dev/test_evidence_obligation_id.py",
+    "governance/handoffs/phase1-ws-d-batch-47.md",
+    "tests/dev/test_evidence_attempt_binding.py",
+    "tests/dev/test_dependency_build_merge_composed.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -4899,11 +4902,15 @@
     "tests/dev/test_verify_product_deps.py::test_admitted_dependencies_are_installed_by_the_controller_and_used_by_every_step",
     "tests/dev/test_verify_product_deps.py::test_dependencies_that_are_not_admitted_fail_the_build_and_nothing_passes",
     "tests/dev/test_verify_product_deps.py::test_a_candidate_without_a_declaration_never_calls_the_installer",
-    "tests/dev/test_evidence_obligation_id.py::test_the_obligation_id_is_signed_and_matches_the_returned_map"
+    "tests/dev/test_evidence_obligation_id.py::test_the_obligation_id_is_signed_and_matches_the_returned_map",
+    "tests/dev/test_evidence_attempt_binding.py::test_two_identical_attempts_publish_distinct_evidence_bound_to_each",
+    "tests/dev/test_evidence_attempt_binding.py::test_an_attempt_claiming_another_attempts_evidence_has_problems",
+    "tests/dev/test_dependency_build_merge_composed.py::test_an_admitted_dependency_is_built_verified_and_merged_on_the_exact_tree",
+    "tests/dev/test_dependency_build_merge_composed.py::test_a_revoked_admission_fails_verification"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-46",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-46.md"
+    "branch": "phase1/ws-d-batch-47",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-47.md"
    },
    "note": "batch 44 (review CP16-04): the candidate's asmh.deps.json is installed only by B's dependency controller outside the candidate; no installer/refused/malformed/shipped .asmh-deps -> build FAIL INSTALL_FAILED; IMPLEMENTED until exact-commit CI",
    "integration_pending": [
@@ -5296,7 +5303,9 @@
     "governance/handoffs/phase1-ws-d-batch-40.md",
     "governance/handoffs/phase1-ws-d-batch-42.md",
     "https://github.com/pmgarg/asmh/actions/runs/49213937830",
-    "https://github.com/pmgarg/asmh/actions/runs/49221149155"
+    "https://github.com/pmgarg/asmh/actions/runs/49221149155",
+    "governance/handoffs/phase1-ws-d-batch-47.md",
+    "tests/dev/test_evidence_attempt_binding.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -5340,11 +5349,12 @@
     "tests/dev/test_verification_attempts.py::test_a_container_attempt_stays_in_the_history_after_a_later_microvm_labelled_attempt",
     "tests/dev/test_verification_attempts.py::test_an_attempt_that_ran_without_a_result_is_aborted_not_missing",
     "tests/dev/test_verification_attempts.py::test_a_crash_between_start_and_result_is_aborted_on_recovery_and_retries_are_new_attempts",
-    "tests/dev/test_verification_attempts.py::test_attempts_are_immutable_and_duplicate_or_forged_entries_are_flagged"
+    "tests/dev/test_verification_attempts.py::test_attempts_are_immutable_and_duplicate_or_forged_entries_are_flagged",
+    "tests/dev/test_evidence_attempt_binding.py::test_an_attempt_without_a_full_source_commit_is_refused"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-42",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-42.md"
+    "branch": "phase1/ws-d-batch-47",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-47.md"
    },
    "integration_pending": [
     {
@@ -6859,7 +6869,9 @@
     "governance/handoffs/phase1-ws-d-batch-31.md",
     "governance/handoffs/phase1-ws-d-batch-43.md",
     "tests/dev/test_merge_dependency_admission.py",
-    "governance/handoffs/phase1-ws-d-batch-44.md"
+    "governance/handoffs/phase1-ws-d-batch-44.md",
+    "governance/handoffs/phase1-ws-d-batch-47.md",
+    "tests/dev/test_dependency_build_merge_composed.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -6912,11 +6924,13 @@
     "tests/dev/test_merge_dependency_admission.py::test_merge_with_admitted_dependencies_then_a_revoked_admission_stops_the_call_at_i01",
     "tests/dev/test_merge_dependency_admission.py::test_unadmitted_dependencies_are_never_authorised",
     "tests/dev/test_merge_dependency_admission.py::test_export_tree_writes_exactly_the_tree_into_an_empty_directory",
-    "tests/dev/test_merge_dependency_admission.py::test_a_dependency_check_that_raises_refuses_the_merge"
+    "tests/dev/test_merge_dependency_admission.py::test_a_dependency_check_that_raises_refuses_the_merge",
+    "tests/dev/test_dependency_build_merge_composed.py::test_an_admission_revoked_after_authorisation_stops_the_merge_at_i01",
+    "tests/dev/test_dependency_build_merge_composed.py::test_an_unmediated_manifest_in_the_merge_tree_is_refused"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-44",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-44.md"
+    "branch": "phase1/ws-d-batch-47",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-47.md"
    },
    "integration_pending": [
     {
@@ -7546,7 +7560,9 @@
     "governance/handoffs/phase1-ws-d-batch-28.md",
     "governance/handoffs/phase1-ws-d-batch-32.md",
     "governance/handoffs/phase1-ws-d-batch-45.md",
-    "tests/dev/test_product_page_full_body.py"
+    "tests/dev/test_product_page_full_body.py",
+    "governance/handoffs/phase1-ws-d-batch-47.md",
+    "tests/dev/test_qa_signer_use.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -7593,11 +7609,14 @@
     "tests/dev/test_qa_signers.py::test_cli_prepare_sign_verify",
     "tests/dev/test_qa_signers.py::test_register_entries_are_checked",
     "tests/dev/test_qa_signers.py::test_template_digests_are_what_the_body_names",
-    "tests/dev/test_product_page_full_body.py::test_a_page_over_4kb_keeps_every_row_and_control"
+    "tests/dev/test_product_page_full_body.py::test_a_page_over_4kb_keeps_every_row_and_control",
+    "tests/dev/test_qa_signer_use.py::test_a_key_signs_only_bodies_of_its_own_use",
+    "tests/dev/test_qa_signer_use.py::test_a_registered_trial_refuses_a_development_attestation_and_records_a_qualified_one",
+    "tests/dev/test_qa_signer_use.py::test_the_plain_path_and_unmatched_records_read_unsigned"
    ],
    "candidate": {
-    "branch": "phase1/ws-d-batch-45",
-    "handoff": "governance/handoffs/phase1-ws-d-batch-45.md"
+    "branch": "phase1/ws-d-batch-47",
+    "handoff": "governance/handoffs/phase1-ws-d-batch-47.md"
    },
    "evidence_scope": "COMPONENT",
    "note": "batch 45 (W4-D1 from phase 2 w4): pages parsed whole (was a 4,000-character prefix: rows/controls lost); stored API text is an excerpt + text_chars; IMPLEMENTED until exact-commit CI",

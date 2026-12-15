@@ -116,7 +116,8 @@ class SystemVerification:
         try:
             run = self.verifier.verify(repo=repo, commit=candidate, plan=plan, builder=SYSTEM_BUILDER,
                                        candidate_run=None, verifying_run=new_id("run"))
-            ids = self.publisher.publish(run, requirement_versions=requirement_versions, suite=suite)
+            ids = self.publisher.publish(run, requirement_versions=requirement_versions, suite=suite,
+                                         attempt_id=aid)
         except BaseException as e:
             finish_attempt(self.engine, project_id, aid, "ABORTED", clock=self.clock, reason=f"{type(e).__name__}: {e}",
                            executor=executor_of(run), evidence_ids=ids)

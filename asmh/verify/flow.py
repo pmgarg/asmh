@@ -246,7 +246,8 @@ class VerificationController:
                                        stop=job.stop.is_set, **verify_kw)
             if job.stop.is_set():
                 raise Conflict("verification stopped by the controller: the result is discarded (A02)")
-            ids = self.publisher.publish(run, requirement_versions=requirement_versions, suite=suite)
+            ids = self.publisher.publish(run, requirement_versions=requirement_versions, suite=suite,
+                                         attempt_id=aid)
             obs = {"by": CONTROLLER["id"], "candidate": run.candidate.commit, "expected": [dict(e) for e in expected],
                    "observed": run.observations(ids), "gaps": list(run.gaps), "run_outcome": run.outcome,
                    "verified_at": self.clock(), "run_id": run_id, "attempt_id": aid}
