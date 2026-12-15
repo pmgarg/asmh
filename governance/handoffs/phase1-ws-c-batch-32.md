@@ -216,3 +216,37 @@ once locally against A's real `spec_denial` on ws-a-cp18f (deny, Q03, recompute,
   `asmh.req.api.review_sets` (drafts + submitted, entity ids as finding names) via `added_findings`. A same-title
   draft after PROPOSED is now refused as a duplicate (it is changed by clarification or a new version), not
   recorded as a second requirement. The committer checks who may draft before reviewing.
+
+## Follow-up (cp16j): run 11, test authors could not hand back their test files
+
+Finding (A, run 11): all 12 TEST_AUTHORING jobs failed; 22 `protected_test.submit` were REJECTED by D's committer
+("the run's output has no test body with the submitted content digest"). The agents wrote `/tmp/t/test_x.py` and typed
+a sha256 they computed themselves.
+
+Root cause (C): the test author's context never said how a run hands a file back (CR-0014 run outputs: `write_file`
+at `outputs/<name>`, then `{{output:<name>}}` in the field), and the job's context did not contain the obligation or
+the interface it was ordered to test at all (the AUTH-4 allow-list admits TEST_OBLIGATION and INTERFACE_CONTRACT, but
+C never built those inputs from D's `test_order`). Nothing refused a typed digest before the committer did, so the
+agent learnt of it only in the REJECTED ack.
+
+Correction:
+- `asmh/context/task_context.py`: for a TEST_AUTHORING job with `test_order`, the obligation (`test-obligation/<id>`)
+  and every interface it names (`interface/<id>`) come from the ordered `record:design_compilation`, only when the
+  project matches and `design_record_digest` equals the order's `design_digest`; they enter the allow-listed assurance
+  inputs with their digests. A pinned item `test-authoring` states the delivery rule and this job's exact values
+  (obligation id, criteria, requirement {id, version}, interfaces, mode, contract rules, `authoring.job_task_id`,
+  `authoring.inputs_digest` = digest of the allowed inputs, `saw_candidate: false`, status PROPOSED).
+- `asmh/adapters/proposal_tool.py`: `OUTPUT_FIELDS` (kind -> fields that must be a run output digest),
+  `output_howto`, `output_field_problems`; the Pi runtime refuses (NOT_SENT, with the how-to) a value in such a field
+  that is not the digest of a file this run uploaded, before anything is sent.
+- `asmh/adapters/id_refs.py`: `test.obligation_id` must be the job's ordered obligation; `authoring.job_task_id` must
+  be the job's own task.
+
+Equivalent-defect search: every committer that reads run outputs. Only D's `protected_test_submit`
+(`test_body_of` -> adapter `output_of`) does; rubric, spike and artifact digests in other kinds refer to stored
+evidence, not run uploads, so `OUTPUT_FIELDS` has one row and a test pins it.
+
+Tests: test_task_context (obligation/interface/how-to with exact values; a changed design digest gives no
+obligation item), test_proposal_tool, test_id_refs, test_cr0014_workdir (real Pi image: a typed digest is refused in
+run with the how-to, then the placeholder step is ACCEPTED). 352 related tests pass. Limitation: the model can still
+write a wrong test; that is TEST_REVIEW's job.

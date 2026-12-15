@@ -244,7 +244,13 @@ def test_a_test_author_runs_in_its_read_only_inputs_and_sees_no_candidate(trial)
                          "expected": {}, "assertions": [{"subject": "status", "operator": "EQUALS",
                                                          "expected": "APPROVED"}],
                          "polarity": "POSITIVE", "cleanup": []}}})
-        return steps
+        # run 11: a typed digest (even the right one) that names no file written to outputs/ is refused in-run,
+        # with how to hand the file back; the run then sends the placeholder
+        import copy
+        import hashlib
+        typed = copy.deepcopy(steps[2])
+        typed[2]["test"]["body"]["content_digest"] = "sha256:" + hashlib.sha256(TEST_BODY.encode()).hexdigest()
+        return steps[:2] + [typed] + steps[2:]
     plans["VERIFICATION_JOB"] = job_plan
     from asmh.core.api import Command
     t0 = p.proj("task", tid)
@@ -270,6 +276,7 @@ def test_a_test_author_runs_in_its_read_only_inputs_and_sees_no_candidate(trial)
     seen = "\n".join(agent.tool_results(tid))
     assert "PROBE-END" in seen and "SEEN:" not in seen and CANDIDATE_MARK not in seen and "WROTE" not in seen, seen
     assert "assurance-inputs.json" in seen
+    assert "is not the digest of a file this run wrote to outputs/" in seen and "{{output:<name>}}" in seen, seen
     assert p.state("execution_run", run) == "COMPLETED", result
     got = [s for s in submitted if "test" in s[0]]
     assert len(got) == 1, (submitted, agent.tool_results(tid)[1:])
