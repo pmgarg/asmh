@@ -1,0 +1,28 @@
+{
+ "cp17_02_aborted_undeclared_attempt_counts_as_declared": {
+  "isolation": "MICROVM",
+  "verdict": "DEFECT_PRESENT"
+ },
+ "cp17_02_evidence_of_another_obligation_binds_the_attempt": {
+  "isolation": {
+   "no_obligation": "MICROVM",
+   "other_obligation": "MICROVM"
+  },
+  "verdict": "DEFECT_PRESENT"
+ },
+ "cp17_03_store_probe_from_agent_runs": {
+  "predicate": "PASS",
+  "verdict": "DEFECT_PRESENT",
+  "why": ""
+ },
+ "cp17_06_callback_replaces_the_derived_recheck": {
+  "launcher_calls": 1,
+  "refusal": null,
+  "verdict": "DEFECT_PRESENT"
+ },
+ "cp17_06_registered_trial_without_protected_sources_runs": {
+  "launcher_calls": 1,
+  "refusal": null,
+  "verdict": "DEFECT_PRESENT"
+ }
+}

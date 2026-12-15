@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Phase 1 traceability register (checkpoint 17 review section 10): for every phase 1 story of the frozen backlog,
+the requirement, design behaviour (HLD/LLD components), contracts, implementation, production call path, tests and
+evidence status, generated from the frozen baseline (design/baseline/tools/source-data/backlog.yaml,
+design/baseline/07-rtm.csv) and the implementation ledger (governance/implementation-ledger.json). Nothing here is
+hand-entered: a gap in the ledger shows as a gap.
+
+Classes (the review's): CANDIDATE_READY, IMPLEMENTED_CONNECTED (IMPLEMENTED with integrated evidence and no open
+integration item), IMPLEMENTED_NOT_COMPOSED (IMPLEMENTED, component evidence or an open integration item), UNVERIFIED
+(IMPLEMENTED with no CI run recorded for its candidate), INCOMPLETE (IN_PROGRESS / NOT_STARTED) and
+BLOCKED_ON_OWNER (incomplete, and its ledger entry names an owner-controlled prerequisite). No story is ACCEPTED here:
+acceptance is the owner's, after independent review.
+
+  python tools/traceability_register.py [--out-dir candidates/integration]   # writes .md and .json
+  python tools/traceability_register.py --check                               # exit 1 if a story is missing
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import sys
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+BACKLOG = ROOT / "design/baseline/tools/source-data/backlog.yaml"
+RTM = ROOT / "design/baseline/07-rtm.csv"
+LEDGER = ROOT / "governance/implementation-ledger.json"
+OWNER_WORDS = ("owner", "held-out", "held out", "key ceremony", "z6", "sealed-2")
+
+
+def backlog_stories(phase: int = 1) -> list[dict]:
+    d = yaml.safe_load(BACKLOG.read_text(encoding="utf-8"))
+    out = []
+    for ph in d["phases"]:
+        for ep in ph.get("epics") or []:
+            for s in ep.get("stories") or []:
+                if str(s["id"]).startswith(f"S{phase}."):
+                    out.append({**s, "epic": ep.get("id"), "epic_title": ep.get("title")})
+    return out
+
+
+def rtm() -> dict[str, dict]:
+    with RTM.open(encoding="utf-8") as f:
+        return {r["req_id"]: r for r in csv.DictReader(f)}
+
+
+def _open_items(pending) -> list[str]:
+    out = []
+    for x in pending or []:
+        if isinstance(x, str):
+            out.append(x)
+        elif isinstance(x, dict) and not x.get("exercised"):
+            out.append(str(x.get("item")))
+    return out
+
+
+def classify(e: dict) -> tuple[str, list[str]]:
+    status = e.get("status")
+    why: list[str] = []
+    text = " ".join(str(e.get(k) or "") for k in ("note", "limitations")).lower() + " " + \
+        json.dumps(e.get("candidate") or {}).lower()
+    if status == "ACCEPTED":
+        return "ACCEPTED", ["accepted by the owner"]
+    if status in ("IN_PROGRESS", "NOT_STARTED", None):
+        later = [w for w in ("phase 2", "phase 3", "phase 4") if w in text]
+        if later:
+            return "INCOMPLETE", [f"ledger status {status}; depends on a {later[0]} capability (read the note)"]
+        if any(w in text for w in OWNER_WORDS):
+            return "BLOCKED_ON_OWNER", ["incomplete; the ledger names an owner-controlled prerequisite (keyword match: "
+                                        "read the note)"]
+        return "INCOMPLETE", [f"ledger status {status}"]
+    open_items = _open_items(e.get("integration_pending"))
+    if status == "CANDIDATE_READY":
+        if open_items:
+            why.append(f"{len(open_items)} open integration item(s)")
+        if e.get("evidence_scope") != "INTEGRATED":
+            why.append(f"evidence scope {e.get('evidence_scope') or 'unrecorded'}")
+        return "CANDIDATE_READY", why
+    if not ((e.get("candidate") or {}).get("ci_run")):
+        return "UNVERIFIED", ["no CI run recorded for its candidate"]
+    if e.get("evidence_scope") == "INTEGRATED" and not open_items:
+        return "IMPLEMENTED_CONNECTED", []
+    return "IMPLEMENTED_NOT_COMPOSED", ([f"{len(open_items)} open integration item(s)"] if open_items else []) + \
+        ([f"evidence scope {e.get('evidence_scope') or 'unrecorded'}"] if e.get("evidence_scope") != "INTEGRATED"
+         else [])
+
+
+def production_path(e: dict) -> list[str]:
+    """The composed (ControlPlane) tests that exercise the story on the real production call path, as the ledger
+    records them; empty = none recorded."""
+    out = list(e.get("integrated_tests") or [])
+    for x in e.get("integration_pending") or []:
+        if isinstance(x, dict) and x.get("exercised"):
+            out.append(str(x["exercised"]))
+    return sorted(set(out))
+
+
+def build() -> dict:
+    stories, req, led = backlog_stories(), rtm(), json.loads(LEDGER.read_text(encoding="utf-8"))
+    ledger = led["stories"]
+    rows, missing = [], []
+    for s in stories:
+        e = ledger.get(s["id"])
+        if e is None:
+            missing.append(s["id"])
+            e = {}
+        reqs = list(s.get("reqs") or e.get("requirements") or [])
+        r = [req.get(x) or {} for x in reqs]
+        cls, why = classify(e) if e else ("INCOMPLETE", ["not in the ledger"])
+        cand = e.get("candidate") or {}
+        rows.append({
+            "story": s["id"], "title": s.get("title"), "epic": s.get("epic"), "requirements": reqs,
+            "design": sorted({c for x in r for c in (x.get("hld", "") + " " + x.get("lld", "")).split() if c}),
+            "contracts": sorted({c for x in r for c in x.get("contracts", "").split() if c}),
+            "acceptance": s.get("ac"), "implementation": list(e.get("code_refs") or []),
+            "production_path": production_path(e), "tests": list(e.get("acceptance_tests") or []),
+            "evidence_scope": e.get("evidence_scope"), "ledger_status": e.get("status"),
+            "candidate": {k: cand.get(k) for k in ("branch", "commit", "ci_run") if cand.get(k)},
+            "open_integration": _open_items(e.get("integration_pending")),
+            "limitations": e.get("limitations"), "class": cls, "class_reasons": why})
+    counts: dict[str, int] = {}
+    for x in rows:
+        counts[x["class"]] = counts.get(x["class"], 0) + 1
+    return {"format": "asmh-phase1-traceability/1", "stories": len(rows), "missing_from_ledger": missing,
+            "classes": dict(sorted(counts.items())), "rows": rows}
+
+
+def markdown(reg: dict) -> str:
+    out = ["# Phase 1 traceability register", "",
+           "Generated by `tools/traceability_register.py` from the frozen backlog and RTM and the implementation "
+           "ledger. No story is ACCEPTED here. A production path lists the composed (ControlPlane) tests the ledger "
+           "records; `none recorded` means component evidence only.", "",
+           f"Stories: {reg['stories']}. Classes: " + ", ".join(f"{k} {v}" for k, v in reg["classes"].items()) + ".",
+           ""]
+    if reg["missing_from_ledger"]:
+        out += [f"Missing from the ledger: {', '.join(reg['missing_from_ledger'])}", ""]
+    out += ["| Story | Title | Requirements | Design | Contracts | Implementation | Production path | Tests | "
+            "Evidence | Class |", "|---|---|---|---|---|---|---|---|---|---|"]
+    for x in reg["rows"]:
+        cand = x["candidate"]
+        ev = (f"{x['ledger_status']}, {x['evidence_scope'] or 'scope unrecorded'}"
+              + (f", {cand['commit'][:7]}" if cand.get("commit") else "")
+              + (f", [CI]({cand['ci_run']})" if cand.get("ci_run") else ", no CI recorded"))
+        cls = x["class"] + (f" ({'; '.join(x['class_reasons'])})" if x["class_reasons"] else "")
+        cell = lambda v: "<br>".join(f"`{i}`" for i in v) if v else "none recorded"  # noqa: E731
+        out.append(f"| {x['story']} | {x['title']} | {', '.join(x['requirements'])} | {' '.join(x['design'])} | "
+                   f"{' '.join(x['contracts'])} | {cell(x['implementation'])} | {cell(x['production_path'])} | "
+                   f"{len(x['tests'])} acceptance test(s) | {ev} | {cls} |")
+    pend = [x for x in reg["rows"] if x["open_integration"]]
+    if pend:
+        out += ["", "## Open integration items", ""]
+        for x in pend:
+            out += [f"* **{x['story']}**: " + "; ".join(x["open_integration"])]
+    return "\n".join(out) + "\n"
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--out-dir", type=Path, default=ROOT / "candidates/integration")
+    ap.add_argument("--check", action="store_true")
+    a = ap.parse_args(argv)
+    reg = build()
+    if a.check:
+        print(json.dumps({k: reg[k] for k in ("stories", "missing_from_ledger", "classes")}, indent=1))
+        return 1 if reg["missing_from_ledger"] or reg["stories"] != 105 else 0
+    a.out_dir.mkdir(parents=True, exist_ok=True)
+    (a.out_dir / "phase1-traceability-register.json").write_text(json.dumps(reg, indent=1) + "\n", encoding="utf-8")
+    (a.out_dir / "phase1-traceability-register.md").write_text(markdown(reg), encoding="utf-8")
+    print(json.dumps({k: reg[k] for k in ("stories", "missing_from_ledger", "classes")}, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

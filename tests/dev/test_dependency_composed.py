@@ -4,12 +4,12 @@ engine (signed base bundle, synthetic keys) and the plane's approval service. AL
 admission opens exactly one security_approver review in the plane bound to the exact dependency view."""
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 
 import pytest
 
 from asmh.core.api import Conflict, InMemoryStateStore, PolicyDenied, ValidationError, new_id
-from asmh.security.dep_controller import PypiRegistry
 from asmh.security.dep_install import ADMIT_SCOPE
 from tests.dev.policy_fixtures import AGENT
 from tests.dev.test_dep_controller import LOCK, ORG, Registry, publish
@@ -33,7 +33,7 @@ def plane(base_registry, tmp_path):
 
 
 def _ctl(p, pid, reg, tmp_path):
-    return p.cp.dependency_controller(pid, registry=PypiRegistry(reg.url, registry="pypi-proxy", clock=p.clock.dt),
+    return p.cp.dependency_controller(pid, registry=reg.pypi(clock=p.clock.dt),
                                       org=ORG, admission_policy=DOC, wheelhouse=tmp_path / "wheelhouse")
 
 
@@ -74,3 +74,38 @@ def test_the_dependency_path_is_composed_once_per_project_and_never_without_a_po
     with pytest.raises(PolicyDenied, match="no project"):
         publish(reg)
         _ctl(p, other, reg, tmp_path).request(LOCK, root="asmhdemo", subject=AGENT)
+
+
+def test_the_planes_merge_boundary_port_rechecks_the_exact_tree_and_fails_closed_without_a_controller(
+        plane, tmp_path, monkeypatch):
+    """Re-review CP16-04 composed: D's merge_checks(dependency_check_of=) takes the plane's port. A merge tree whose
+    declared dependency no current product admission covers, or that declares one through an unmediated manifest, is
+    refused; a project without a composed dependency controller gets no check (None) so D's merge check refuses."""
+    from types import SimpleNamespace
+
+    from asmh.sched.integration import worker as W
+    p, pid, reg = plane
+    assert p.cp.dependency_check_of(pid) is None                     # nothing composed yet
+    ctl = _ctl(p, pid, reg, tmp_path)
+    check = p.cp.dependency_check_of(pid)
+    assert check is not None and check.__self__ is ctl
+    clean, foreign, undeclared = (tmp_path / n for n in ("clean", "foreign", "undeclared"))
+    for d in (clean, foreign, undeclared):
+        d.mkdir()
+        (d / "app.py").write_text("print('x')\n")
+    (foreign / "requirements.txt").write_text("asmhdemo==1.0.0\n")
+    (undeclared / "asmh.deps.json").write_text(json.dumps({"format": "asmh-deps/1", "dependencies": [
+        {"name": "asmhdemo", "version": "1.0.0", "sha256": "0" * 64, "admission_id": new_id("art")}]}))
+    subject = {"kind": "task", "id": new_id("tsk"), "project_id": pid}
+    assert check(clean, subject=subject) == []
+    assert check(foreign, subject=subject) and check(undeclared, subject=subject)
+    monkeypatch.setattr(W, "_task", lambda engine, t: SimpleNamespace(data={"project_id": pid}, state="SUCCEEDED"))
+    n = lambda *a, **k: None  # noqa: E731
+    checks = W.merge_checks(p.eng, evidence_store_of=n, evidence_status=n, current_versions_of=n,
+                            policy_allows=lambda k, b: True, policy_version=lambda: "p",
+                            dependency_check_of=p.cp.dependency_check_of)
+    assert checks.dependencies(subject["id"], foreign)
+    assert checks.dependencies(subject["id"], clean) == []
+    monkeypatch.setattr(W, "_task", lambda engine, t: SimpleNamespace(data={"project_id": new_id("prj")},
+                                                                       state="SUCCEEDED"))
+    assert "fail closed" in checks.dependencies(subject["id"], clean)[0]

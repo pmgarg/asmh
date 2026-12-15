@@ -19,10 +19,11 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, Conflict, ReadView, new_id, record_digest, thaw
+from asmh.verify.attempts import executor_of, finish_attempt, recover_attempts, start_attempt
 from asmh.verify.build_jobs import SUITE_ID
 from asmh.verify.environments import record_environment
 from asmh.verify.jobs import CONTROLLER
@@ -84,6 +85,7 @@ class SystemVerification:
     verifier: Any                 # VerifierService (the controller's)
     publisher: Any                # EvidencePublisher of the project
     clock: Callable[[], str]
+    _live: set = field(default_factory=set, init=False, repr=False)
 
     def _records(self, view: Any, project_id: str) -> list[dict]:
         return [thaw(p.data) | {"id": p.entity_id} for p in view.projections(f"record:{SYSTEM_RECORD}")
@@ -107,9 +109,23 @@ class SystemVerification:
         with self.engine.store.read() as u:
             if any(r["request_id"] == request_id for r in self._records(ReadView(u), project_id)):
                 raise Conflict(f"system verification request {request_id} is already served")
-        run = self.verifier.verify(repo=repo, commit=candidate, plan=plan, builder=SYSTEM_BUILDER, candidate_run=None,
-                                   verifying_run=new_id("run"))
-        ids = self.publisher.publish(run, requirement_versions=requirement_versions, suite=suite)
+        aid = start_attempt(self.engine, project_id, subject={"kind": "system_request", "id": request_id},
+                            run_id=None, candidate=candidate, clock=self.clock)          # review CP16-01
+        self._live.add(aid)
+        run, ids = None, None
+        try:
+            run = self.verifier.verify(repo=repo, commit=candidate, plan=plan, builder=SYSTEM_BUILDER,
+                                       candidate_run=None, verifying_run=new_id("run"))
+            ids = self.publisher.publish(run, requirement_versions=requirement_versions, suite=suite)
+        except BaseException as e:
+            finish_attempt(self.engine, project_id, aid, "ABORTED", clock=self.clock, reason=f"{type(e).__name__}: {e}",
+                           executor=executor_of(run), evidence_ids=ids)
+            raise
+        finally:
+            self._live.discard(aid)
+        record_environment(self.engine, project_id, dict(run.executor))
+        finish_attempt(self.engine, project_id, aid, "EXECUTED", clock=self.clock, executor=dict(run.executor),
+                       evidence_ids=ids, outcome=run.outcome)
         missing = sorted(set(plan.criteria) - {r.criterion for r in run.results if r.level == 2 and r.obligation_id})
         data = {"project_id": project_id, "request_id": request_id, "by": CONTROLLER["id"], "candidate": run.candidate.commit,
                 "candidate_digest": run.candidate.digest, "environment_digest": record_digest(dict(run.executor)),
@@ -117,15 +133,19 @@ class SystemVerification:
                 "evidence": dict(sorted(ids.items())), "criteria_without_evidence": missing, "gaps": list(run.gaps),
                 "outcome": "PASS" if run.outcome == "PASS" and not missing and ids else
                            "FAIL" if run.outcome == "FAIL" else "UNVERIFIABLE",
-                "verified_at": self.clock()}
+                "verified_at": self.clock(), "attempt_id": aid}
         rid = "art_" + request_id.split("_", 1)[-1]
-        record_environment(self.engine, project_id, dict(run.executor))
         self.engine.put_record(SYSTEM_RECORD, rid, data, project_id=project_id, actor=dict(CONTROLLER),
                                idempotency_key=f"system:{request_id}")
         return data | {"id": rid}
 
+    def recover(self, project_id: str) -> list[str]:
+        """ABORT the project's STARTED system attempts that this controller does not run (crash recovery)."""
+        return recover_attempts(self.engine, project_id, kind="system_request", live=set(self._live), clock=self.clock)
+
     def work(self, project_id: str, *, system_job: Callable[[Mapping], dict | None]) -> list[dict]:
         out = []
+        self.recover(project_id)
         for r in self.pending(project_id):
             kw = system_job(r)
             if kw is None:

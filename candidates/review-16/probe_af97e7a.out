@@ -1,0 +1,11 @@
+registry_name_with_unapproved_endpoint           ACCEPTED  base=https://169.254.169.254 registry=pypi
+artifact_url_outside_approved_destinations       ACCEPTED  downloaded from ['https://attacker.example/x-1.0-py3-none-any.whl']
+unauthorized_resolved_address                    UNCHECKED opener(url) is called with a URL; no address is resolved or checked before urllib connects
+redirect_outside                                 ACCEPTED  urllib.request.urlopen follows 30x with HTTPRedirectHandler (no destination check)
+publisher_provenance                             NOT_CHECKED publisher_verified='NOT_APPLICABLE'
+scratch_admission_reused_for_product             ACCEPTED  ClosureAdmission fields have no scope: True; install() has no purpose
+revoked_admission                                NO_CONTROL EngineDependencyAdmissions has no revoke()
+merge_boundary_recheck                           NO_CONTROL DependencyController has no merge-time check of the tree's dependencies
+one_key_across_projects                          ACCEPTED  same keyid for prj_01J0SGNA and prj_01J0SGNB: True
+key_not_bound_to_project                         ACCEPTED  B's store accepts evidence signed by the key that also signs A's
+rotation_and_key_revocation                      NO_CONTROL no rotate/revoke-key; signer_deploy has only `serve`

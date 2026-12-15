@@ -1,0 +1,179 @@
+"""Verification attempts: one immutable, append-only history entry per execution of the verifier (review CP16-01;
+NFR-SE-01, FR-VR-16, FR-EV-17, S1.9.7, S1.15.2).
+
+The task projection's ``verification_job`` is the CURRENT job only; a retry, a repair, a stop, a late-refused result or
+a crash replaced it. Every verification execution therefore also gets its own record, written by the verification
+controller in the hash-chained event log as ``record:verification_attempt`` (id: a fresh ``art_`` ULID per attempt):
+
+* version 1, STARTED {subject {kind, id}, run_id, candidate, started_at}: committed BEFORE the verifier is called;
+* version 2, exactly one terminal state, never changed afterwards (put with expected_version=1):
+  - EXECUTED  {executor, environment_digest, isolation, evidence_ids, outcome, finished_at}: the verifier ran and its
+    evidence was published;
+  - ABORTED   {reason, finished_at, + executor/environment_digest/isolation/evidence_ids when known}: the verifier was
+    called (it may have launched sandboxes) but no result was recorded (exception, stop, late refusal), or a STARTED
+    attempt was found on controller restart;
+  - NOT_EXECUTED {reason, finished_at}: only when the verifier provably was never called (failure between STARTED and
+    the call).
+
+``attempts_of(engine, project_id)`` reads the EVENT LOG (not projections): every attempt ever started in the project,
+each with every version as committed, its actor, and ``problems`` (anything that is not exactly the lifecycle above
+written by the controller, an EXECUTED entry whose environment digest is not the digest of its executor identity or
+whose isolation is not the identity's, missing evidence). A reader qualifies nothing from an attempt with problems.
+``job_attempt_problems`` checks that a task's current verification_job names an attempt of that task, run and candidate.
+"""
+from __future__ import annotations
+
+from typing import Any, Callable, Mapping
+
+from asmh.core.api import Conflict, ValidationError, new_id, record_digest, thaw
+
+RECORD = "verification_attempt"
+ETYPE = f"record:{RECORD}"
+CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
+TERMINAL = ("EXECUTED", "ABORTED", "NOT_EXECUTED")
+RESTART_REASON = "STARTED attempt found on controller recovery: a launch cannot be ruled out"
+
+
+def start_attempt(engine: Any, project_id: str, *, subject: Mapping[str, str], run_id: str | None, candidate: str,
+                  clock: Callable[[], str]) -> str:
+    if set(subject) != {"kind", "id"} or subject["kind"] not in ("task", "system_request"):
+        raise ValidationError("attempt subject is {kind: task|system_request, id}")
+    aid = new_id("art")
+    engine.put_record(RECORD, aid, {"status": "STARTED", "subject": dict(subject), "run_id": run_id,
+                                    "candidate": candidate, "started_at": clock()},
+                      project_id=project_id, actor=dict(CONTROLLER), idempotency_key=f"attempt:{aid}:started")
+    return aid
+
+
+def finish_attempt(engine: Any, project_id: str, attempt_id: str, status: str, *, clock: Callable[[], str],
+                   reason: str | None = None, executor: Mapping | None = None, evidence_ids: Any = None,
+                   outcome: str | None = None) -> dict:
+    """The one terminal version of a STARTED attempt (Conflict if it already has one)."""
+    if status not in TERMINAL:
+        raise ValidationError(f"terminal attempt status is one of {TERMINAL}")
+    if status == "EXECUTED" and (executor is None or outcome is None or evidence_ids is None):
+        raise ValidationError("an EXECUTED attempt names its executor identity, evidence and outcome")
+    if status != "EXECUTED" and not reason:
+        raise ValidationError(f"a {status} attempt names its reason")
+    with engine.store.read() as u:
+        p = u.projections.get(ETYPE, attempt_id)
+    if p is None or p.data.get("project_id") != project_id:
+        raise ValidationError(f"no verification attempt {attempt_id} in project {project_id}")
+    if p.version != 1 or p.data.get("status") != "STARTED":
+        raise Conflict(f"verification attempt {attempt_id} is already {p.data.get('status')}: attempts are immutable")
+    data = {k: v for k, v in thaw(p.data).items() if k != "project_id"}
+    data.update(status=status, finished_at=clock())
+    if reason:
+        data["reason"] = str(reason)[:500]
+    if executor is not None:
+        ident = thaw(dict(executor))
+        data.update(executor=ident, environment_digest=record_digest(ident),
+                    isolation=str(ident.get("isolation") or "UNDECLARED"))
+    if evidence_ids is not None:
+        data["evidence_ids"] = {str(k): str(v) for k, v in dict(evidence_ids).items()}
+    if outcome is not None:
+        data["outcome"] = outcome
+    engine.put_record(RECORD, attempt_id, data, project_id=project_id, actor=dict(CONTROLLER),
+                      idempotency_key=f"attempt:{attempt_id}:{status}", expected_version=1)
+    return data
+
+
+def executor_of(run: Any) -> dict | None:
+    """The executor identity a (possibly partial) verification run names, if any."""
+    ex = getattr(run, "executor", None)
+    return dict(ex) if isinstance(ex, Mapping) else None
+
+
+def _problems(versions: list[dict]) -> list[str]:
+    out = []
+    if [v["version"] for v in versions] not in ([1], [1, 2]):
+        out.append(f"versions {[v['version'] for v in versions]}: an attempt is STARTED then exactly one terminal state")
+    for v in versions:
+        if v["actor"] != CONTROLLER:
+            out.append(f"version {v['version']} written by {v['actor']}, not the verification controller")
+    first = versions[0]["data"]
+    if first.get("status") != "STARTED":
+        out.append(f"first version is {first.get('status')}, not STARTED")
+    if len(versions) >= 2:
+        last = versions[-1]["data"]
+        st = last.get("status")
+        if st not in TERMINAL:
+            out.append(f"terminal version is {st}")
+        for k in ("subject", "run_id", "candidate", "started_at"):
+            if last.get(k) != first.get(k):
+                out.append(f"terminal version changed {k}")
+        ex = last.get("executor")
+        if st == "EXECUTED":
+            if not isinstance(ex, dict) or not isinstance(last.get("evidence_ids"), dict) or not last.get("outcome"):
+                out.append("EXECUTED without executor identity, evidence or outcome")
+        if ex is not None:
+            if not isinstance(ex, dict) or last.get("environment_digest") != record_digest(ex):
+                out.append("environment_digest is not the digest of the recorded executor identity")
+            elif last.get("isolation") != str(ex.get("isolation") or "UNDECLARED"):
+                out.append("isolation differs from the recorded executor identity")
+    return out
+
+
+def attempts_of(engine: Any, project_id: str) -> list[dict]:
+    """Every verification attempt of the project from the event log: [{id, status, data (latest), versions [{version,
+    actor, data, event_id}], problems}], in order of the first event."""
+    seen: dict[str, list[dict]] = {}
+    for ev in engine.store.iter_events():
+        env = ev.envelope
+        if env["subject"]["type"] != ETYPE or env["project_id"] != project_id:
+            continue
+        proj = (env.get("payload") or {}).get("projection") or {}
+        data = {k: v for k, v in thaw(proj.get("data") or {}).items() if k != "project_id"}
+        seen.setdefault(env["subject"]["id"], []).append({"version": env["subject"]["version"],
+                                                          "actor": thaw(env.get("actor")), "data": data,
+                                                          "event_id": env["id"]})
+    out = []
+    for aid, versions in seen.items():
+        last = versions[-1]["data"]
+        out.append({"id": aid, "status": last.get("status"), "data": last, "versions": versions,
+                    "problems": _problems(versions)})
+    return out
+
+
+def job_attempt_problems(engine: Any, project_id: str, task_id: str) -> list[str]:
+    """The task's current verification_job names an attempt of THIS task, run and candidate."""
+    with engine.store.read() as u:
+        t = u.projections.get("task", task_id)
+    if t is None:
+        return [f"no task {task_id}"]
+    job = thaw(t.data.get("verification_job")) or {}
+    aid = job.get("attempt_id")
+    if not aid:
+        return ["the verification job names no attempt"]
+    hit = [a for a in attempts_of(engine, project_id) if a["id"] == aid]
+    if not hit:
+        return [f"attempt {aid} does not exist in project {project_id}"]
+    a = hit[0]
+    out = list(a["problems"])
+    d = a["data"]
+    if d.get("subject") != {"kind": "task", "id": task_id}:
+        out.append(f"attempt {aid} belongs to {d.get('subject')}, not task {task_id}")
+    if d.get("run_id") != job.get("run_id") or d.get("candidate") != job.get("candidate"):
+        out.append(f"attempt {aid} is for run {d.get('run_id')} / {d.get('candidate')}, not the job's")
+    return out
+
+
+def recover_attempts(engine: Any, project_id: str, *, kind: str, live: set[str] = frozenset(),
+                     clock: Callable[[], str]) -> list[str]:
+    """ABORT every STARTED attempt of the project that is not running in this controller (``live``): after a crash
+    the launch cannot be ruled out, so it is never NOT_EXECUTED. Only attempts of subject ``kind`` (task |
+    system_request: each controller recovers its own). Returns the attempt ids aborted."""
+    done = []
+    for a in attempts_of(engine, project_id):
+        if a["status"] == "STARTED" and a["id"] not in live and len(a["versions"]) == 1 \
+                and (a["data"].get("subject") or {}).get("kind") == kind:
+            try:
+                finish_attempt(engine, project_id, a["id"], "ABORTED", clock=clock, reason=RESTART_REASON)
+                done.append(a["id"])
+            except Conflict:
+                pass                    # finished concurrently
+    return done
+
+
+__all__ = ["RECORD", "RESTART_REASON", "TERMINAL", "attempts_of", "finish_attempt", "job_attempt_problems",
+           "recover_attempts", "start_attempt"]

@@ -1,0 +1,28 @@
+{
+ "cp17_02_aborted_undeclared_attempt_counts_as_declared": {
+  "isolation": "UNAUTHENTICATED:ABORTED attempt's executor has no registered identity for environment sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee (declared MICROVM): it may have run in unknown isolation",
+  "verdict": "DEFECT_ABSENT"
+ },
+ "cp17_02_evidence_of_another_obligation_binds_the_attempt": {
+  "isolation": {
+   "no_obligation": "UNAUTHENTICATED:attempt evidence ev2: names no obligation (CP17-02)",
+   "other_obligation": "UNAUTHENTICATED:attempt evidence ev1: is evidence of obligation obl_B, not obl_A"
+  },
+  "verdict": "DEFECT_ABSENT"
+ },
+ "cp17_03_store_probe_from_agent_runs": {
+  "predicate": "FAIL",
+  "verdict": "DEFECT_ABSENT",
+  "why": "no store probe from microVMs booted as the evaluation adapter boots agent runs (CP17-03)"
+ },
+ "cp17_06_callback_replaces_the_derived_recheck": {
+  "launcher_calls": 0,
+  "refusal": "trial batch-7:F:S1-T1:0 is no longer authorised: nothing runs (CP16-03, CP17-06)",
+  "verdict": "DEFECT_ABSENT"
+ },
+ "cp17_06_registered_trial_without_protected_sources_runs": {
+  "launcher_calls": 0,
+  "refusal": "registered trial project prj_01KBS35CG0D7WPCJFRNAENRV36: no protected-input sources to declare from (CP17-06, CP16-06): nothing runs",
+  "verdict": "DEFECT_ABSENT"
+ }
+}

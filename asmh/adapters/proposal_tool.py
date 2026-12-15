@@ -15,6 +15,8 @@ rationale): the same
 proposal sent twice in one run is one proposal (the endpoint answers DUPLICATE), never two commits."""
 from __future__ import annotations
 
+from collections.abc import Collection
+
 import copy
 import hashlib
 import json
@@ -39,9 +41,12 @@ def _contract() -> dict[str, Any]:
     return yaml.safe_load(src.read_text(encoding="utf-8"))["kinds"]
 
 
-def kinds_for(role: str, task_kind: str) -> list[str]:
-    """The proposal kinds a run of (role, task kind) may submit, in contract order."""
-    return [k for k, v in _contract().items() if role in v.get("roles", ()) and task_kind in v.get("task_kinds", ())]
+def kinds_for(role: str, task_kind: str, composed: Collection[str] | None = None) -> list[str]:
+    """The proposal kinds a run of (role, task kind) may submit, in contract order. With `composed` (the kinds the
+    plane's proposal pipeline has a committer for), only those: a kind nobody commits in this phase is refused at run
+    time (fail closed), so it is never offered (real-model run 5: research_evidence.add)."""
+    return [k for k, v in _contract().items() if role in v.get("roles", ()) and task_kind in v.get("task_kinds", ())
+            and (composed is None or k in composed)]
 
 
 def schema_key(kind: str) -> str:
@@ -138,9 +143,9 @@ def body_schema(kind: str, *, frozen: bool = False) -> dict[str, Any]:
     return json.loads(_body_schema(kind, frozen))
 
 
-def proposal_config(role: str, task_kind: str) -> dict[str, Any]:
+def proposal_config(role: str, task_kind: str, composed: Collection[str] | None = None) -> dict[str, Any]:
     """The runtime-config entries for the proposal tools of one run (empty kinds: the tools are not offered)."""
-    kinds = kinds_for(role, task_kind)
+    kinds = kinds_for(role, task_kind, composed)
     return {"proposal_kinds": kinds, "proposal_schemas": {k: body_schema(k) for k in kinds}}
 
 

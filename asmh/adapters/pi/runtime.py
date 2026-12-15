@@ -42,6 +42,14 @@ from asmh.context.api import SECRET_PATTERNS, LoopDetector
 
 MODEL_PORT = 18080
 TOOL_SOCK = "/tmp/asmh-tools.sock"
+SESSION_DIR = "/tmp/asmh-pi/sessions"      # Pi's session of this run (sandbox tmpfs): a refused completion continues it
+# mw.completion_gate (CP17-01): the control plane refuses a COMPLETED result of a planner task that has not delivered
+# its deliverable proposal (asmh.adapters.runflow COMPLETION_DELIVERABLES). The runtime gives the refusal back to the
+# model as a new turn of the same Pi session; the Nth refused completion ends the run FAILED with class
+# COMPLETION_GATE_FAILURE_CLASS, after which the frozen T09/T14/T15 retry bound applies. N is pending a focused CR.
+COMPLETION_GATE_REFUSALS = 2
+COMPLETION_GATE_FAILURE_CLASS = "OUTPUT_INVALID"
+COMPLETION_GATE_MARK = "completion_gate"
 EXT = Path(__file__).with_name("asmh_extension.ts")
 REDACTED = "[asmh: redacted secret material]"
 
@@ -380,11 +388,32 @@ class Runtime:
         self._srv, _ = serve_json(TOOL_SOCK, handler)
 
     # ------------------------------------------------------------------------------------------- run
-    def _pi_argv(self) -> list[str]:
-        return ["pi", "--provider", "asmh-gateway", "--model", self.cfg["model_id"], "--no-session",
+    def _pi_argv(self, feedback: str | None = None) -> list[str]:
+        """The Pi command. `feedback` continues the run's own session with one new user turn (a refused
+        completion); the session lives in the sandbox's /tmp and ends with it."""
+        argv = ["pi", "--provider", "asmh-gateway", "--model", self.cfg["model_id"], "--session-dir", SESSION_DIR,
                 "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-themes",
-                "--no-builtin-tools", "-e", str(EXT), "--tools", ",".join(self.cfg.get("tools", T.TOOLS)),
-                "-p", self.cfg["prompt"]]
+                "--no-builtin-tools", "-e", str(EXT), "--tools", ",".join(self.cfg.get("tools", T.TOOLS))]
+        return argv + (["--continue", "-p", feedback] if feedback is not None else ["-p", self.cfg["prompt"]])
+
+    def _run_pi(self, env: Mapping[str, str], timeout_s: float, feedback: str | None = None) -> tuple[bytes, bool]:
+        self.pi = subprocess.Popen(self._pi_argv(feedback), cwd=self.ws, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, env=env)
+        try:
+            out, _ = self.pi.communicate(timeout=max(1.0, timeout_s))
+            return out, False
+        except subprocess.TimeoutExpired:
+            self._kill_pi()
+            out, _ = self.pi.communicate()
+            return out, True
+
+    @staticmethod
+    def gate_refusal(ack: Mapping[str, Any] | None) -> str | None:
+        """The completion gate's refusal in a result-ack, or None (accepted, or refused for another reason)."""
+        if not isinstance(ack, Mapping) or ack.get("status") != "REJECTED":
+            return None
+        hits = [str(e) for e in ack.get("errors") or () if COMPLETION_GATE_MARK in str(e)]
+        return "; ".join(hits) or None
 
     def run(self) -> int:
         t0 = time.monotonic()
@@ -395,9 +424,9 @@ class Runtime:
             "apiKey": "gateway-injects-the-credential",
             "models": [{"id": self.cfg["model_id"], "contextWindow": int(self.cfg.get("context_window", 200000)),
                         "maxTokens": int(self.cfg.get("max_tokens", 8192))}]}}}))
-        t_warm = time.time()
+        self._t_warm = time.time()
         warm_validators()                             # process start-up, recorded as asmh.startup_s on the run span
-        t_run = time.time()
+        self._t_run = time.time()
         stop_fwd = forward_tcp_to_unix(MODEL_PORT, self.cfg["model_sock"],
                                        tap_factory=lambda: ModelTap(self.model_call))
         self._serve()
@@ -406,17 +435,42 @@ class Runtime:
         env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": "/tmp",
                "PI_CODING_AGENT_DIR": str(agent_dir), "ASMH_TOOL_SOCK": TOOL_SOCK, "NO_COLOR": "1",
                "ASMH_PROPOSAL_KINDS": ",".join(self.cfg.get("proposal_kinds") or ())}
-        self.pi = subprocess.Popen(self._pi_argv(), cwd=self.ws, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT, start_new_session=True, env=env)
+        Path(SESSION_DIR).mkdir(parents=True, exist_ok=True)
+        deadline = time.monotonic() + float(self.cfg.get("run_timeout_s", 1800))
+        limit = int(self.cfg.get("completion_gate_refusals", COMPLETION_GATE_REFUSALS))
+        refusals, feedback, texts, code = 0, None, [], 0
         try:
-            out, _ = self.pi.communicate(timeout=float(self.cfg.get("run_timeout_s", 1800)))
-            timed_out = False
-        except subprocess.TimeoutExpired:
-            self._kill_pi()
-            out, _ = self.pi.communicate()
-            timed_out = True
-        stop_fwd.set()
-        text = redact(out.decode("utf-8", errors="replace"), self.cfg.get("canaries", []))[0]
+            while True:
+                out, timed_out = self._run_pi(env, deadline - time.monotonic(), feedback)
+                texts.append(redact(out.decode("utf-8", errors="replace"), self.cfg.get("canaries", []))[0])
+                status, failure, body = self._outcome(timed_out, before, t0, "\n".join(texts))
+                ack = self._submit(status, failure, body, refusals)
+                if ack is None:
+                    return 2
+                refusal = self.gate_refusal(ack) if status == "COMPLETED" else None
+                if refusal is None:
+                    code = 0 if status == "COMPLETED" else 1
+                    break
+                refusals += 1
+                if refusals >= limit:          # the Nth refused completion: FAILED, the frozen retry bound applies
+                    failure = {"class": COMPLETION_GATE_FAILURE_CLASS,
+                               "detail": f"completion refused {refusals} times by the completion gate: {refusal}"[:2000]}
+                    if self._submit("FAILED", failure, body, refusals) is None:
+                        return 2
+                    code = 1
+                    break
+                feedback = (f"The harness refused to complete this task ({refusals} of {limit}): {refusal}. Deliver "
+                            "what the task asks for now, through `proposal_schema` and `propose`; read each answer and "
+                            "fix and resend a REJECTED proposal. Stop only once it is ACCEPTED.")
+        except RunRevoked:
+            return 3
+        finally:
+            stop_fwd.set()
+            self.shim.stop_heartbeats()
+        return code
+
+    def _outcome(self, timed_out: bool, before: Mapping[str, Any], t0: float, text: str):
+        """The K1 status, failure and result body of what Pi did so far (all of its turns)."""
         after = snapshot(self.ws)
         changed = sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
         arts = [self.shim.artifact(p, "application/octet-stream") for p in changed if p in after]
@@ -441,26 +495,29 @@ class Runtime:
                                          "detail": "workspace is not a git repository or the commit failed"}
         else:
             status = "COMPLETED"
+        return status, failure, {"final_message": text[-20000:] or "(no output)", "usage": usage,
+                                 "changed_files": changed, "artifacts": arts, "commit": commit, "claims": claims}
+
+    def _submit(self, status: str, failure: Mapping[str, str] | None, body: Mapping[str, Any],
+                attempt: int) -> dict[str, Any] | None:
+        """Send one K1 result (its own idempotency key per completion attempt); None when it was refused locally."""
         if failure is not None:
             self.span("asmh.error", time.time(), time.time(), {"asmh.error.class": failure["class"],
                                                                "asmh.error.detail": failure["detail"]})
-        self.span("asmh.run", t_run, time.time(), {"asmh.runtime": "pi", "asmh.runtime.version": self.cfg.get("runtime_version", "unknown"),
-                                                   "asmh.status": status, "asmh.tool_calls": len(self.calls),
-                                                   "asmh.telemetry_errors": self.telemetry_errors,
-                                                   "asmh.startup_s": round(t_run - t_warm, 3)}, root=True)
+        self.span("asmh.run" if attempt == 0 else "asmh.completion_attempt", self._t_run, time.time(), {
+            "asmh.runtime": "pi", "asmh.runtime.version": self.cfg.get("runtime_version", "unknown"),
+            "asmh.status": status, "asmh.tool_calls": len(self.calls), "asmh.telemetry_errors": self.telemetry_errors,
+            "asmh.startup_s": round(self._t_run - self._t_warm, 3), "asmh.completion_attempt": attempt},
+            root=attempt == 0)
         self.flush_spans()
+        key = f"{self.cfg['run_id']}:result"            # one key per completion attempt and per gate-ended FAILED
+        if attempt:
+            key += f":{attempt}" + (":failed" if status == "FAILED" else "")
         try:
-            self.shim.submit_result(status=status, final_message=text[-20000:] or "(no output)", usage=usage,
-                                    changed_files=changed, artifacts=arts, failure=failure,
-                                    commit=commit, claims=claims)
-        except RunRevoked:
-            return 3
+            return self.shim.submit_result(status=status, failure=failure, idempotency_key=key, **body)
         except ValidationError as e:                  # never silently: the control plane sees no result -> lease expiry
             print(f"asmh: result rejected locally: {e} {getattr(e, 'details', '') or e.__dict__}", file=sys.stderr)
-            return 2
-        finally:
-            self.shim.stop_heartbeats()
-        return 0 if status == "COMPLETED" else 1
+            return None
 
 
 GATEWAY_ERRORS = (("budget_exhausted", "BUDGET_EXHAUSTED"),      # the run's gateway refused the reservation
