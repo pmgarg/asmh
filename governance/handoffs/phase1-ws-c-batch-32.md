@@ -89,6 +89,9 @@ asserts FILE_READ / FILE_WRITE / the git command).
   refuses no deliverable, a rejected one, one from another run and other kinds; unknown/disabled kinds refused;
   deliverables are offered contract kinds; every check exists; instructions are generated from the row; RESEARCH
   completes on the plan only; ELICITATION needs a clean draft set; plan-check cases; derived fields; checkers.
+* `test_cr0014_workdir.py::test_a_research_run_completes_in_its_read_only_context_store`: on the real Pi runtime
+  path, a research plan without SYNTHESIS gets a REJECTED ack with the finding, nothing is committed, and the
+  corrected plan completes the run.
 * `test_req_proposals.py`: revise path (same id, re-reviewed; PROPOSED never revised).
 * `test_task_context.py`: SPEC_REVIEW_FAILED context verified against the recomputed failure (copy of A's
   cp18d function); wrong digest, project or type, or no export: not shown.

@@ -130,6 +130,7 @@ PROBE = ("awk '{print $2}' /proc/self/mounts | grep -E '^/(workspace|task|candid
 
 
 RESEARCH_PLAN: dict = {}             # task id -> the research_plan.update body its run proposes
+RESEARCH_BAD: dict = {}              # task id -> a plan the run proposes first, refused by the submission checks
 
 
 def _research_plan(p):
@@ -143,6 +144,7 @@ def plan(kind, task_id):
         return [("shell", "pwd; ls -A; awk '{print $2}' /proc/self/mounts | grep -E '^/workspace' | sed 's/^/SEEN:/'; "
                           "touch x 2>/dev/null && echo WROTE; "
                           "python3 -c \"open('/task/y', 'w')\" 2>/dev/null && echo WROTE"),
+                *([("research_plan.update", None, RESEARCH_BAD[task_id])] if task_id in RESEARCH_BAD else []),
                 ("research_plan.update", None, RESEARCH_PLAN[task_id]),   # its deliverable (completion gate)
                 ("text", "research probe: {{shell}}")]
     if kind == "VERIFICATION_JOB":
@@ -292,6 +294,9 @@ def test_a_research_run_completes_in_its_read_only_context_store(trial):
     task = p.task_of("RESEARCH")
     assert task.state == "LEASED", task.state
     RESEARCH_PLAN[task.entity_id] = _research_plan(p)
+    bad = _research_plan(p)                     # CP18-01: findings at submit, in the run, nothing committed
+    bad["plan"]["subtasks"] = bad["plan"]["subtasks"][:1]
+    RESEARCH_BAD[task.entity_id] = bad
     run = task.data["current_run_id"]
     assert t.workspace_of(run) == k1_workspace_of(p.store)(run) == {"ref": "context_bundle", "mode": "ro"}
     assert t.confinement_of(run) == {"workspace_root": "/task", "outputs_root": "/tmp/asmh-outputs"}
@@ -301,6 +306,9 @@ def test_a_research_run_completes_in_its_read_only_context_store(trial):
     assert p.state("execution_run", run) == "COMPLETED", result
     out = "\n".join(agent.tool_results(task.entity_id))
     assert "/task" in out and "context-bundle" in out and "SEEN:" not in out and "WROTE" not in out, out
+    assert "REJECTED" in out and "exactly one SYNTHESIS subtask" in out, out        # the model saw the finding
+    plans_committed = [b for b, _ in submitted if "plan" in b]
+    assert plans_committed == [RESEARCH_PLAN[task.entity_id]], plans_committed    # the refused plan never committed
 
 
 @pytest.mark.parametrize("hostile", [
