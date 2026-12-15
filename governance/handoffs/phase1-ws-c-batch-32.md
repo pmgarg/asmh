@@ -346,3 +346,16 @@ parses a string that decodes to an object (anything else stays as sent and is re
 span records `asmh.tool.body_was_string` / `asmh.tool.target_was_string`. The control plane re-validates everything.
 Test: test_pi_adapter (string body ACCEPTED with the flag, a non-object string NOT_SENT).
 Remaining blind spot: any other Pi-side argument validation failure (any tool) still never reaches the harness spans.
+
+## Follow-up (cp16q): run 19, a retried build task must see its defect reports
+
+Finding (A, run 49591548941): the first IMPLEMENTATION task stalled in VERIFYING; D's ws-d-cp31 6a5b8b8 now routes a
+failed verification to a sanitized defect report + T13, so T14 re-leases the task.
+
+Correction: `TaskContext(delivered_reports=)` port ((view, task id) -> delivered K5 defect reports; D's
+asmh.verify.api.delivered_reports). For IMPLEMENTATION/REPAIR tasks with delivered reports of this project and task, a
+pinned DEFECT_REPORT item `defects/<last report>` lists each report (no, attempt, criterion, requirement version,
+failure class, error class, interface, observed behaviour when present), the failing criteria with their own
+given/when/then text, and states that the protected tests are not visible. The leak scan covers it (every item of a
+build task is scanned). PiTrial.bind wires D's reader when asmh.verify.api has it (absent on C's branch: none shown).
+Test: undelivered, another task's and another project's reports are not shown; no reader -> nothing.
