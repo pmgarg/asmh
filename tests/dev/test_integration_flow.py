@@ -1677,6 +1677,153 @@ def test_a_denied_discovery_gets_bounded_rework_then_escalates(store, monkeypatc
     assert p.state("project", p.prj) == "DISCOVERY"
 
 
+def test_a_failed_specification_review_gets_bounded_elicitation_rework_then_escalates(store, monkeypatch):
+    """CR-0016 revision 2 item 3 (APPROVED 2026-12-15; real-model run 49410515320 stalled in REQUIREMENTS): when the
+    automated specification review (FR-RQ-07) of the project's DRAFT set fails, no SPEC can be submitted. Once no
+    ELICITATION run is live, one rework ELICITATION task carries the review's verdicts and findings; each changed
+    failing set gets one, up to MAX_REWORK, then the stage is ESCALATED. Nothing is submitted or approved."""
+    from asmh.sched import design_stage as DSM
+    p = Platform(store)
+    elic = to_requirements(p)
+    task = {**thaw(elic.data), "id": elic.entity_id}
+    vague = {"given": "a manager", "when": "they approve", "then": "it works quickly"}   # lint: no observable outcome
+    outs = []
+    for i in range(DSM.MAX_REWORK + 1):
+        p.req.draft(task, {"title": f"Approve expense {i}", "statement": "A manager can approve a pending expense.",
+                           "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [vague],
+                           "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                           "assumption_ids": []}, idempotency_key=f"d{i}")
+        p.req.attach_review(p.prj)
+        if i == 0:
+            assert p.cp.design_stage.step(p.prj) == []                          # the elicitation run is live
+            monkeypatch.setattr(DSM.DesignStageController, "_live_task",
+                                staticmethod(lambda view, pid, kind: False))
+        outs.append(p.cp.design_stage.step(p.prj))
+        assert p.cp.design_stage.step(p.prj) == []                              # once per failing set
+        if i == 0:
+            (rw,) = [t for t in p.tasks() if t.data["kind"] == "ELICITATION" and t.data.get("reason")]
+            (why,) = thaw(rw.data["reason"])
+            assert why["type"] == "SPEC_REVIEW_FAILED" and why["record"] == p.prj
+            assert why["findings"]["verdicts"]["testability"] == "FAIL" and why["findings"]["findings"]
+    assert [o[0].split(" task ")[0] for o in outs[:DSM.MAX_REWORK]] == ["rework ELICITATION"] * DSM.MAX_REWORK
+    assert outs[-1][0].startswith("stage ELICITATION escalated: failed specification review"), outs
+    assert len([t for t in p.tasks() if t.data["kind"] == "ELICITATION"]) == 1 + DSM.MAX_REWORK
+    assert p.state("project", p.prj) == "REQUIREMENTS"
+    assert not [a for a in p.listing("approval") if a.data["kind"] == "SPEC"]           # nothing submitted
+
+
+def test_a_passing_specification_review_gets_no_rework(store, monkeypatch):
+    from asmh.sched import design_stage as DSM
+    monkeypatch.setattr(DSM.DesignStageController, "_live_task", staticmethod(lambda view, pid, kind: False))
+    p = Platform(store)
+    elic = to_requirements(p)
+    task = {**thaw(elic.data), "id": elic.entity_id}
+    p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
+                       "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
+                       "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                       "assumption_ids": []}, idempotency_key="d1")
+    p.req.attach_review(p.prj)
+    assert p.cp.design_stage.step(p.prj) == []
+
+
+def _denied_discovery(p, i=0):
+    """A project in DISCOVERY whose current discovery report's DISCOVERY approval was DENIED by the owner."""
+    if not getattr(p, "prj", None) or p.state("project", p.prj) is None:
+        p.prj = new_id("prj")
+        p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
+                     data={"project_id": p.prj, "request_accepted": True, "request_ref": accept_request(p.eng, p.prj),
+                           "owner": "olivia", "risk_class": "LOW", "budget": PROJECT_BUDGET})
+        fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
+        p.tick()
+    disc = [t for t in p.tasks() if t.data["kind"] == "DISCOVERY"][-1]
+    rep = discovery_report(p.prj)
+    rep["report"]["users"][0]["goals"] = [f"approve fast {i}"]
+    apr = p.req.submit_discovery({**thaw(disc.data), "id": disc.entity_id}, rep, brownfield=False)
+    p.approvals.deny(apr, OWNER)
+    return apr
+
+
+@pytest.fixture
+def ended_runs(monkeypatch):
+    """Each denied stage run is taken as ended (the rework waits for the live run otherwise)."""
+    from asmh.sched import design_stage as DSM
+    monkeypatch.setattr(DSM.DesignStageController, "_live_task", staticmethod(lambda view, pid, kind: False))
+    return DSM
+
+
+def test_the_rework_bound_survives_a_controller_restart(store, ended_runs):
+    """CR-0016 rev 2 / owner point 4: the bound is counted from committed rework records, so a new controller (a
+    restart) neither repeats a rework nor resets the count."""
+    DSM = ended_runs
+    p = Platform(store)
+    _denied_discovery(p, 0)
+    (first,) = p.cp.design_stage.step(p.prj)
+    assert first.startswith("rework DISCOVERY task")
+    fresh = DSM.DesignStageController(p.eng, p.approvals, p.clock.dt)           # restart: no memory
+    assert fresh.step(p.prj) == []
+    for i in range(1, DSM.MAX_REWORK + 1):
+        _denied_discovery(p, i)
+        fresh = DSM.DesignStageController(p.eng, p.approvals, p.clock.dt)
+        (out,) = fresh.step(p.prj)
+    assert out.startswith("stage DISCOVERY escalated"), out
+    assert len([t for t in p.tasks() if t.data["kind"] == "DISCOVERY"]) == 1 + DSM.MAX_REWORK
+
+
+def test_duplicate_or_concurrent_rework_events_create_one_task_per_slot(store, ended_runs):
+    """Owner point 6: a duplicate event (the same denial acted on twice) and a concurrent step on another denial both
+    collide on the attempt slot (expected_version 0): one task, never more than MAX_REWORK."""
+    from asmh.core.api import Conflict
+    p = Platform(store)
+    apr = _denied_discovery(p, 0)
+    ctl = p.cp.design_stage
+    dig = p.proj("project", p.prj).data["discovery_report_digest"]
+    ver = p.proj("project", p.prj).version
+    ctl._rework(p.prj, "DISCOVERY", p.prj, dig, ver, apr, {}, 0)
+    with pytest.raises(Conflict):                                               # same slot, another denial
+        ctl._rework(p.prj, "DISCOVERY", p.prj, "sha256:" + "0" * 64, ver, apr, {}, 0)
+    assert ctl.step(p.prj) == []                                                # the duplicate event: nothing new
+    assert len([t for t in p.tasks() if t.data["kind"] == "DISCOVERY"]) == 2
+
+
+def test_a_rework_task_carries_the_exact_deliverable_and_the_recorded_decision_checks(store, ended_runs):
+    """Owner point 5: the reason names the denied approval, the exact deliverable (record, digest, version) and the
+    failed checks the deciding evaluation operator recorded before its decision; a human denial records none."""
+    p = Platform(store)
+    apr = _denied_discovery(p, 0)
+    p.eng.put_record("operator_decision", apr, {"approval_id": apr, "kind": "DISCOVERY", "outcome": "DENY",
+                                                "checks": {"discovery_report_has_journeys_and_seeds": "no journey",
+                                                           "discovery_report_k5_valid": ""},
+                                                "decided_by": "asmh-eval-operator"},
+                     project_id=p.prj, actor={"id": "asmh-eval-operator", "kind": "service"}, idempotency_key="od")
+    p.cp.design_stage.step(p.prj)
+    (rw,) = [t for t in p.tasks() if t.data["kind"] == "DISCOVERY" and t.data.get("reason")]
+    (why,) = thaw(rw.data["reason"])
+    pj = p.proj("project", p.prj)
+    assert (why["id"], why["record"], why["digest"]) == (apr, p.prj, pj.data["discovery_report_digest"])
+    assert why["version"] == pj.version
+    assert why["findings"] == {"decision_checks": {"discovery_report_has_journeys_and_seeds": "no journey"}}
+
+
+def test_rework_runs_share_the_project_budget_and_cannot_lease_once_it_is_spent(store, ended_runs):
+    """Owner point 7: rework never adds budget. Every rework task runs under the same project account as the stage's
+    other tasks (T03 budget_reserved checks the project account first), each task keeps the kind's max_attempts, and
+    the rework count is bounded, so runs per stage <= (1 + MAX_REWORK) x max_attempts and spend <= the project
+    budget. Here the project budget is used up: the rework task exists but no run can start."""
+    DSM = ended_runs
+    p = Platform(store)
+    _denied_discovery(p, 0)
+    pj = p.proj("project", p.prj)
+    p.eng.record_data("project", p.prj, {"budget": {"tokens": 0, "cost_usd": 0.0, "wall_seconds": 0}},
+                      expected_version=pj.version, project_id=p.prj, actor=SVC, note="budget spent")
+    (out,) = p.cp.design_stage.step(p.prj)
+    assert out.startswith("rework DISCOVERY task")
+    p.tick()
+    (rw,) = [t for t in p.tasks() if t.data["kind"] == "DISCOVERY" and t.data.get("reason")]
+    assert p.state("task", rw.entity_id) not in ("LEASED", "RUNNING")
+    assert int(rw.data.get("max_attempts", MAX_ATTEMPTS)) == MAX_ATTEMPTS
+    assert DSM.MAX_REWORK == 2
+
+
 def test_a_proposal_kind_offered_by_two_owners_is_refused(store):
     p = Platform(store)
     with pytest.raises(ValidationError, match="offered twice"):
@@ -3774,6 +3921,47 @@ def test_operator_denies_when_a_check_fails_and_records_why(store):
     assert p.state("approval", rid) == "DENIED"
     (d,) = op.log
     assert d.outcome == "DENY" and d.checks["discovery_report_has_journeys_and_seeds"]
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_operator_acknowledges_only_assumptions_recorded_in_the_elicitation_report(store, recorded):
+    """Owner decision 2026-12-15 (CR-0012 amendment 4; real-model run 49424123662 stalled because the operator's SPEC
+    grant could not acknowledge ASM-1): the operator acknowledges, with its SPEC grant, exactly the required UNVALIDATED
+    assumptions that the project's elicitation report records, and lists them in its durable decision record. An
+    assumption the report does not record means no grant (DENY with the reason). B's Q02 check is unchanged."""
+    p, op = _operator_world(store)
+    task = {"id": new_id("tsk"), "project_id": p.prj, "kind": "ELICITATION", "role": "planner"}
+    rid = p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
+                             "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
+                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                             "assumption_ids": []}, idempotency_key="d1")
+    p.req.attach_review(p.prj)
+    if recorded:
+        p.eng.put_record("elicitation_report", new_id("art"),
+                         {"project_id": p.prj, "report": {"assumptions": [
+                             {"id": "ASM-1", "statement": "amounts are integers", "basis": "AGENT_INFERENCE",
+                              "risk_if_wrong": "LOW", "validation_status": "UNVALIDATED"}]}},
+                         project_id=p.prj, actor=SVC, idempotency_key="er")
+    from asmh.evals.conductor import Conductor
+    from asmh.evals.operator import DECISION_RECORD, allowed_pairs
+    role = allowed_pairs(op.rule)["SPEC"]
+    from asmh.core.api import ReadView
+    with p.cp.store.read() as u:
+        binds = p.cp.subject_binds["requirement"](ReadView(u), rid)              # what Q01's effect binds
+    apr = p.approvals.request(project_id=p.prj, kind="SPEC", scope={"action": "approve.SPEC",
+                              "target": f"requirement/{rid}"}, binds=binds,
+                              subject=("requirement", rid), requested_by=SVC, required_role=role,
+                              required_acknowledgements=["ASM-1"])
+    Conductor(p.cp, p.prj, human=op, max_rounds=1, wait=lambda s: None).run()
+    dec = thaw(p.proj(f"record:{DECISION_RECORD}", apr).data)
+    if recorded:
+        assert p.state("approval", apr) == "GRANTED"
+        assert list(p.proj("approval", apr).data["acknowledged_assumptions"]) == ["ASM-1"]
+        assert dec["outcome"] == "GRANT" and list(dec["acknowledged_assumptions"]) == ["ASM-1"]
+    else:
+        assert p.state("approval", apr) == "DENIED"
+        assert dec["outcome"] == "DENY" and "ASM-1" in dec["checks"]["assumptions_recorded"]
+        assert "acknowledged_assumptions" not in dec
 
 
 def test_operator_writes_a_durable_decision_record_before_a_grant_and_fails_closed_without_one(store):

@@ -166,11 +166,13 @@ class EvaluationOperator:
         failed = {k: v for k, v in checks.items() if v}
         d = OperatorDecision(a["id"], kind, "DENY" if failed else "GRANT", checks, self.digest,
                              "; ".join(f"{k}: {v}" for k, v in failed.items()))
+        acks = tuple(sorted(set(a.get("required_acknowledgements") or ()))) if kind == "SPEC" and not failed else ()
         self._write(a["id"], pid, d, {"required_role": a.get("required_role"), "binds_digest": a.get("binds_digest"),
-                                      "protocol_digest": ev.get("protocol_digest"), "trial_id": ev.get("trial_id")},
+                                      "protocol_digest": ev.get("protocol_digest"), "trial_id": ev.get("trial_id"),
+                                      **({"acknowledged_assumptions": list(acks)} if acks else {})},
                     key=f"{a['id']}:{a.get('binds_digest')}", prior=prior)
         self.log.append(d)
-        return HumanDecision(grant=not failed, principal=dict(OPERATOR), reason=d.reason)
+        return HumanDecision(grant=not failed, principal=dict(OPERATOR), reason=d.reason, acknowledged_assumptions=acks)
 
     def _write(self, record_id: str, project_id: str, d: "OperatorDecision", extra: Mapping[str, Any], *, key: str,
                prior: Any = None) -> None:
@@ -366,7 +368,30 @@ class EvaluationOperator:
         req = u.projections.get("requirement", subj.get("id", "")) if subj.get("type") == "requirement" else None
         if req is None or req.data.get("project_id") != project.get("project_id"):
             return {"requirement_review_all_pass": "the SPEC approval is not about a requirement of this project"}
-        return self._spec_checks(thaw(req.data))
+        return {**self._spec_checks(thaw(req.data)),
+                "assumptions_recorded": self._unrecorded_assumptions(u, a, project.get("project_id"))}
+
+    @staticmethod
+    def recorded_assumptions(u, project_id: str) -> set[str]:
+        """UNVALIDATED assumption ids written in this project's committed elicitation reports (record:elicitation_report,
+        K5 elicitation-report `assumptions`)."""
+        out = set()
+        for r in u.projections.list("record:elicitation_report"):
+            d = thaw(r.data)
+            if d.get("project_id") != project_id:
+                continue
+            for x in (d.get("report") or {}).get("assumptions") or ():
+                if isinstance(x, Mapping) and x.get("validation_status") == "UNVALIDATED" and x.get("id"):
+                    out.add(x["id"])
+        return out
+
+    def _unrecorded_assumptions(self, u, a: Mapping[str, Any], project_id: str) -> str:
+        """Owner decision 2026-12-15 (CR-0012 amendment 4): the operator acknowledges, with a SPEC grant, only the
+        UNVALIDATED assumptions recorded in the project's elicitation report; every acknowledged id is listed in its
+        decision record (and so in the owner's audit population). Any other required acknowledgement: no grant."""
+        need = set(a.get("required_acknowledgements") or ())
+        missing = sorted(need - self.recorded_assumptions(u, project_id))
+        return f"assumptions not recorded in an elicitation report of this project: {missing}" if missing else ""
 
     @staticmethod
     def _spec_checks(d: Mapping[str, Any]) -> dict[str, str]:

@@ -527,15 +527,41 @@ def put_artifact(engine, record_type: str, artifact: Mapping[str, Any], *, proje
 
 
 REWORK_RECORD = "stage_rework"
-MAX_REWORK = 2          # CR-0016 (PROPOSED): rework tasks per stage kind before the stage escalates to the owner
+MAX_REWORK = 2          # CR-0016 (APPROVED 2026-12-15): rework tasks per stage kind before the stage escalates to the owner
 
 
 def rework_id(project_id: str, record_id: str, digest: str) -> str:
-    """One rework record per (project, record, denied digest): a stable art_ id."""
+    """A stable art_ id for a rework record; the controller keys it (project, stage kind, attempt slot)."""
     import hashlib
     from asmh.core.api import new_id as _nid
     h = hashlib.sha256(f"stage-rework\0{project_id}\0{record_id}\0{digest}".encode()).digest()
     return _nid("art", ms=int.from_bytes(h[10:16], "big"), rand=h[:10])
+
+
+def spec_review_failure(view, project_id: str) -> tuple[str, dict] | None:
+    """(digest, findings) when the automated specification review attached to the project's current DRAFT requirement
+    set (C's RequirementService.attach_review: the same `review` and `review_set` on every draft of the set) is not
+    PASS on every verdict; None when there is no draft set, the drafts carry different reviews (a set being
+    re-reviewed), or every verdict is PASS. The digest covers the set and its review, so a changed set is a new
+    failure."""
+    drafts = sorted((p for p in view.projections("requirement")
+                     if p.data.get("project_id") == project_id and p.state == "DRAFT"
+                     and not p.data.get("derived_from")), key=lambda p: p.entity_id)
+    if not drafts:
+        return None
+    reviews = {content_digest({"review": thaw(p.data).get("review") or {},
+                               "set": sorted(thaw(p.data).get("review_set") or ())}) for p in drafts}
+    if len(reviews) != 1:
+        return None
+    d = thaw(drafts[0].data)
+    review, members = d.get("review") or {}, sorted(d.get("review_set") or ())
+    if members != [p.entity_id for p in drafts]:
+        return None
+    verdicts = {k: review.get(k) for k in ("unambiguity", "completeness", "consistency", "testability")}
+    if all(v == "PASS" for v in verdicts.values()):
+        return None
+    findings = {"verdicts": verdicts, "findings": list(review.get("findings") or [])}
+    return reviews.pop(), findings
 
 
 class DesignStageController:
@@ -581,35 +607,46 @@ class DesignStageController:
             # plan or design record whose REVIEW of exactly this digest was DENIED gets ONE rework task of its stage
             # kind carrying the denial and the independent check's findings, bounded by MAX_REWORK per stage kind;
             # once exhausted the stage is ESCALATED to the owner (no task). No check, reviewer or guard is changed.
+            # CR-0016 (APPROVED 2026-12-15, revision 2 item 3): bounded rework after an independent "no" on the
+            # stage's current deliverable. Candidates, one per stage kind at most:
+            #   RESEARCH / DESIGN: the REVIEW of exactly the current research plan / design record digest is DENIED;
+            #   DISCOVERY: the DISCOVERY approval of exactly the project's current discovery_report_digest is DENIED;
+            #   ELICITATION: the automated specification review (FR-RQ-07) of the current DRAFT set fails, so Q01
+            #   cannot submit it.
+            # Each carries the exact deliverable (record, digest, version) and the applicable findings. Nothing is
+            # granted, submitted or relaxed: P02-P07, Q01 and every reviewer and approver stay as they are.
+            pj = view.projection("project", project_id)
+            pstate = None if pj is None else pj.state
             denied = self._denied(view, project_id)
-            rework = []
+            cands = []
             for kind, rec, dig in ([("RESEARCH", p, content_digest(p.data)) for p in _records(view, RESEARCH_PLAN, project_id)]
                                    + ([("DESIGN", design, design_digest)] if design is not None else [])):
                 apr = denied.get((rec.entity_id, dig))
-                if apr is None or self._live_task(view, project_id, kind):
+                if apr is None:
                     continue
-                if view.projection(f"record:{REWORK_RECORD}", rework_id(project_id, rec.entity_id, dig)) is not None:
-                    continue
-                n = sum(1 for p in view.projections(f"record:{REWORK_RECORD}")
-                        if p.data.get("project_id") == project_id and p.data.get("kind") == kind)
                 findings = {}
                 if kind == "DESIGN":
                     comp, why = compilation_of(rec)
                     crit = approved_criteria(view, project_id)
                     cov = derive_coverage(comp, crit) if comp is not None and crit else {"verdict": why or "NO_CRITERIA"}
                     findings = {k: v for k, v in cov.items() if v}
-                rework.append((kind, rec.entity_id, dig, apr, findings, n))
-            # CR-0016 amendment 1 (PROPOSED; real-model run 49402337268): the same bounded rework for a DISCOVERY
-            # approval DENIED for the project's current discovery report (subject = the project, bound to
-            # discovery_report_digest). The approval's own checks stay with its decider; findings are left empty.
-            pj = view.projection("project", project_id)
-            ddig = thaw(pj.data).get("discovery_report_digest") if pj is not None and pj.state == "DISCOVERY" else None
+                cands.append((kind, rec.entity_id, dig, rec.version, apr, findings))
+            ddig = thaw(pj.data).get("discovery_report_digest") if pstate == "DISCOVERY" else None
             apr = self._denied(view, project_id, kind="DISCOVERY").get((project_id, ddig)) if ddig else None
-            if apr is not None and not self._live_task(view, project_id, "DISCOVERY") \
-                    and view.projection(f"record:{REWORK_RECORD}", rework_id(project_id, project_id, ddig)) is None:
-                n = sum(1 for p in view.projections(f"record:{REWORK_RECORD}")
-                        if p.data.get("project_id") == project_id and p.data.get("kind") == "DISCOVERY")
-                rework.append(("DISCOVERY", project_id, ddig, apr, {}, n))
+            if apr is not None:
+                cands.append(("DISCOVERY", project_id, ddig, pj.version, apr, {}))
+            spec = spec_review_failure(view, project_id) if pstate == "REQUIREMENTS" else None
+            if spec is not None:
+                cands.append(("ELICITATION", project_id, spec[0], pj.version, None, spec[1]))
+            rework = []
+            for kind, rid, dig, ver, apr, findings in cands:
+                if self._live_task(view, project_id, kind) or self._reworked(view, project_id, kind, rid, dig):
+                    continue
+                if apr is not None:
+                    decided = self._decision_checks(view, apr)
+                    if decided:
+                        findings = {**findings, "decision_checks": decided}
+                rework.append((kind, rid, dig, ver, apr, findings, self._attempts(view, project_id, kind)))
             checks_due = False
             if design is not None and granted_on(view, project_id, "REVIEW", design.entity_id, design_digest, now):
                 prior = view.projection(f"record:{ARCH_CHECKS_RECORD}", checks_id(design.entity_id))
@@ -625,8 +662,13 @@ class DesignStageController:
         for adr_id in adrs:
             accept_adr(self.engine, adr_id, now=now, idempotency_key=f"accept:{adr_id}")
             done.append(f"adr accepted {adr_id}")
-        for kind, rid, dig, apr, findings, n in rework:
-            done.append(self._rework(project_id, kind, rid, dig, apr, findings, n))
+        for kind, rid, dig, ver, apr, findings, n in rework:
+            try:
+                done.append(self._rework(project_id, kind, rid, dig, ver, apr, findings, n))
+            except Conflict:
+                # another controller took this attempt slot first (a duplicate event or a concurrent step): the
+                # next step re-reads committed state, so no second task and no lost escalation
+                continue
         if checks_due:
             register_arch_checks(self.engine, project_id, idempotency_key=f"checks:{design.entity_id}:{design_digest}")
             done.append(f"architecture checks registered {design.entity_id}")
@@ -667,14 +709,47 @@ class DesignStageController:
                    and t.state not in ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED")
                    for t in view.projections("task"))
 
-    def _rework(self, project_id: str, kind: str, rid: str, dig: str, approval: str, findings: Mapping,
-                n: int) -> str:
+    @staticmethod
+    def _stage_reworks(view, project_id: str, kind: str) -> list:
+        return [p for p in view.projections(f"record:{REWORK_RECORD}")
+                if p.data.get("project_id") == project_id and p.data.get("kind") == kind]
+
+    @classmethod
+    def _attempts(cls, view, project_id: str, kind: str) -> int:
+        """Rework records of the stage kind so far: durable (committed records), so restarts, new deliverable
+        versions and runtime retries of a rework task never reset the bound."""
+        return len(cls._stage_reworks(view, project_id, kind))
+
+    @classmethod
+    def _reworked(cls, view, project_id: str, kind: str, rid: str, dig: str) -> bool:
+        """This exact (deliverable, digest) already has a rework record (task or escalation)."""
+        return any(p.data.get("record") == rid and p.data.get("digest") == dig
+                   for p in cls._stage_reworks(view, project_id, kind))
+
+    @staticmethod
+    def _decision_checks(view, approval_id: str) -> dict:
+        """The failed checks the deciding service recorded for this denial, when it recorded any (the CR-0012
+        evaluation operator's durable record:operator_decision, written by asmh-eval-operator before the decision took
+        effect). A human denial records no reasons in K5 (approval has no reason field): empty."""
+        rec = view.projection("record:operator_decision", approval_id)
+        if rec is None:
+            return {}
+        d = thaw(rec.data)
+        if d.get("outcome") != "DENY" or d.get("decided_by") != "asmh-eval-operator":
+            return {}
+        return {k: v for k, v in (d.get("checks") or {}).items() if v}
+
+    def _rework(self, project_id: str, kind: str, rid: str, dig: str, version: int, approval: str | None,
+                findings: Mapping, n: int) -> str:
         from asmh.sched.project import open_planning_task
         escalate = n >= MAX_REWORK
-        reason = [{"type": "REVIEW_DENIED", "id": approval, "record": rid, "digest": dig,
-                   "findings": dict(findings)}]
-        body = {"project_id": project_id, "kind": kind, "record": rid, "digest": dig, "approval": approval,
-                "findings": dict(findings), "attempt": n + 1,
+        reason = ([{"type": "SPEC_REVIEW_FAILED", "record": rid, "digest": dig, "version": version,
+                    "findings": dict(findings)}]
+                  if approval is None else
+                  [{"type": "REVIEW_DENIED", "id": approval, "record": rid, "digest": dig, "version": version,
+                    "findings": dict(findings)}])
+        body = {"project_id": project_id, "kind": kind, "record": rid, "digest": dig, "version": version,
+                "approval": approval, "findings": dict(findings), "attempt": n + 1,
                 "status": "ESCALATED" if escalate else "REWORK_TASK"}
 
         def then(ctx) -> None:
@@ -682,11 +757,14 @@ class DesignStageController:
                 body_task.append(open_planning_task(ctx, project_id, kind, reason=reason))
 
         body_task: list = []
-        self.engine.put_record(REWORK_RECORD, rework_id(project_id, rid, dig), body, project_id=project_id,
-                               actor=self.requested_by, idempotency_key=f"rework:{rid}:{dig}", expected_version=0,
-                               then=then)
-        return (f"stage {kind} escalated: approval of {rid} denied after {n} rework tasks" if escalate
-                else f"rework {kind} task {body_task[0] if body_task else ''} for denied approval of {rid}")
+        # one record per (project, stage kind, attempt slot), created with expected_version 0: two steps acting on the
+        # same or different denials at once collide on the slot, so the bound can never be exceeded
+        self.engine.put_record(REWORK_RECORD, rework_id(project_id, kind, f"attempt-{n + 1}"), body,
+                               project_id=project_id, actor=self.requested_by,
+                               idempotency_key=f"rework:{project_id}:{kind}:{n + 1}", expected_version=0, then=then)
+        cause = f"failed specification review of {rid}" if approval is None else f"denied approval of {rid}"
+        return (f"stage {kind} escalated: {cause} after {n} rework tasks" if escalate
+                else f"rework {kind} task {body_task[0] if body_task else ''} for {cause}")
 
     @staticmethod
     def _author(u, rec) -> str | None:
@@ -697,7 +775,7 @@ class DesignStageController:
         return None
 
 
-__all__ = ["ADR", "ADR_ACCEPTANCE", "DesignStageController", "MAX_REWORK", "REWORK_RECORD", "rework_id", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
+__all__ = ["ADR", "ADR_ACCEPTANCE", "DesignStageController", "MAX_REWORK", "REWORK_RECORD", "rework_id", "spec_review_failure", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
            "DESIGN_CONTROLLER", "DesignStagePredicates", "INTERFACE_CONTRACT", "RESEARCH_PLAN", "accept_adr",
            "acceptance_id", "adr_problems", "approved_criteria", "artifact_binds", "checks_id", "compilation_of",
            "content_digest", "derive_coverage", "derive_flow_compat", "granted_on", "put_artifact",
