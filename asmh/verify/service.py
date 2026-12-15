@@ -71,6 +71,8 @@ ISOLATION_CLASS = "CONTAINER_NOT_MICROVM"
 BLACKBOX_FLAGS = ("--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "1g", "--memory-swap", "1g",
                   "--cpus", "1", "--pids-limit", "256", "--ipc", "none", "--read-only", "--tmpfs", "/tmp:rw,size=128m",
                   "--user", "10001:10001", "--env-file", "/dev/null")
+SERVICE_NOT_READY = "SERVICE_NOT_READY"
+DRIVER_READY_S = 30          # how long the driver probes the candidate's test interface before giving up (exit 3)
 DRIVER_BOOT = ("import os, socket, sys, time\n"
                "h, p = os.environ['ASMH_TARGET_HOST'], int(os.environ['ASMH_TARGET_PORT'])\n"
                "end = time.time() + float(os.environ.get('ASMH_READY_S', '30'))\n"
@@ -230,6 +232,10 @@ class ExecResult:
     timed_out: bool
     junit: str | None
     log_tail: str
+    # run 24: a black-box run whose candidate service never accepted a connection on its test interface (the driver
+    # sent it nothing), with the tail of the CANDIDATE's own output only (never the driver's or pytest's)
+    service_not_ready: bool = False
+    candidate_log: str = ""
 
 
 class Executor(Protocol):
@@ -352,9 +358,11 @@ class DockerExecutor:
             logs = subprocess.run(["docker", "logs", "--tail", "50", cand], capture_output=True, env=env, timeout=60)
             junit = (out / "junit.xml").read_text(errors="replace") if (out / "junit.xml").is_file() else None
             tail = (r.stdout + r.stderr + logs.stdout + logs.stderr).decode(errors="replace")[-2000:]
-            if r.returncode == 3 and junit is None:
+            not_ready = r.returncode == 3 and junit is None
+            if not_ready:
                 tail = "candidate service never became ready on its test interface\n" + tail
-            return ExecResult(r.returncode, r.returncode in (124, 137), junit, tail)
+            return ExecResult(r.returncode, r.returncode in (124, 137), junit, tail, not_ready,
+                              (logs.stdout + logs.stderr).decode(errors="replace")[-1000:] if not_ready else "")
         finally:
             subprocess.run(["docker", "rm", "-f", cand], capture_output=True, env=env, timeout=60)
             subprocess.run(["docker", "network", "rm", net], capture_output=True, env=env, timeout=60)
@@ -483,6 +491,7 @@ class CheckResult:
     obligation_id: str | None = None
     criterion: str | None = None
     profile: str | None = None     # C13.1 execution profile of a level 2 result: candidate_in_process | candidate_blackbox
+    facts: Mapping | None = None   # builder-observable facts of a SERVICE_NOT_READY run (no protected material)
 
 
 # LLD C13.1/C13.3: results produced in the candidate's process are CANDIDATE_REPORTED with integrity CANARY_AND_COUNT.
@@ -525,6 +534,10 @@ def _suite_outcome(res: ExecResult, declared: int, cases: list | None = None,
     failure is FAIL whatever else is wrong with the report; a report that does not bind is UNVERIFIABLE, never PASS."""
     if res.timed_out:
         return "FAIL", "TIMEOUT", "time limit reached"
+    if res.service_not_ready and res.junit is None:
+        # the candidate's service never accepted a connection on its declared test interface: the product does not
+        # serve what it must (no test ran, nothing was sent to it)
+        return "FAIL", SERVICE_NOT_READY, "candidate service never became ready on its test interface"
     cases = parse_junit(res.junit) if cases is None else cases
     if cases is None:
         return "UNVERIFIABLE", "UNPARSEABLE_OUTPUT", res.log_tail[-300:]
@@ -806,7 +819,12 @@ class VerifierService:
                     src = body.decode(errors="replace")
                     o, fcls, d = _suite_outcome(res, declared_tests(src),
                                                 expected=expected_test_ids(f"test_{h}", src) or frozenset())
-                    out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_blackbox"))
+                    facts = None
+                    if fcls == SERVICE_NOT_READY:
+                        facts = {"service_command": list(plan.service_command), "port": int(plan.service_port),
+                                 "ready_s": int(getattr(self.executor, "ready_s", DRIVER_READY_S)),
+                                 "candidate_log": res.candidate_log[-600:]}
+                    out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_blackbox", facts))
                     continue
                 res = self.executor.pytest(self._ws(fc, base / f"l2-{h}"), [f"/protected/test_{h}.py",
                                                                           f"/protected/test_zcanary_{nonce}.py"],

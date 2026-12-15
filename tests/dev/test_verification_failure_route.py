@@ -147,3 +147,30 @@ def test_each_task_expects_only_the_obligations_of_its_own_criteria():
     comp2 = {"test_obligations": [{"id": "TO-12", "criteria": [a1, a2], "tier": 2}]}
     view = View({"t1": ("VERIFYING", t([a1])), "t2": ("BLOCKED", t([a2], ["t1"]))})
     assert [e["id"] for e in task_expected(view, comp2, "t1", view.tasks["t1"][1])] == ["TO-12"]
+
+
+@needs_grader
+def test_a_service_bound_to_loopback_fails_service_not_ready_and_the_report_says_how_it_was_probed(b, tmp_path):
+    """Run 24: the candidate listens on 127.0.0.1, so the driver never reaches candidate:8080. That is a distinct failure
+    class (SERVICE_NOT_READY, diagnosed INTERFACE_MISMATCH -> LOCAL_DEFECT, REPAIR), and the defect report states how the
+    service was started and probed plus the tail of the candidate's OWN output, never test text or driver output."""
+    b.design()
+    src = TVI.SERVER % {"probes": [], "skew": 0}
+    src = src.replace('("0.0.0.0", 8080)', '("127.0.0.1", 8080)').replace(
+        "http.server.ThreadingHTTPServer(", 'print("listening on 127.0.0.1:8080", flush=True)\nhttp.server.ThreadingHTTPServer(')
+    assert '("127.0.0.1", 8080)' in src
+    b.repo, b.sha = TVS.make_repo(tmp_path / "lo", TVS.GOOD, {"server.py": src})
+    b.result = {"commit": b.sha, "claims": [f"{b.crit}: a manager can approve a pending expense"]}
+    (act,) = b.vc.work(b.p.prj, build_job=b.jobs())
+    assert act["action"] == "T12_REFUSED" and act["route"]["action"] == "T13", act
+    d = thaw(b.p.proj("task", b.task).data)
+    (f,) = d["obligation_set"]["failures"]
+    assert f["failure_class"] == "SERVICE_NOT_READY" and f["facts"]["port"] == 8080
+    assert "listening on 127.0.0.1:8080" in f["facts"]["candidate_log"]
+    assert d["last_failure"]["observed"] == ["SERVICE_NOT_READY"]
+    assert d["current_diagnosis"]["result"]["recovery_action"] == "REPAIR"
+    (rep,) = records(b, REPORT_RECORD)
+    text = rep["observed_behaviour"]
+    assert "did not accept a TCP connection on port 8080" in text and "python -I /ws/server.py" in text
+    assert "0.0.0.0" in text and "listening on 127.0.0.1:8080" in text and rep["interface"] == "candidate:8080"
+    assert "def test" not in text and "urllib" not in text and "pytest" not in text

@@ -516,6 +516,8 @@ class FirecrackerExecutor:
         return self._one("in_process", {"argv": argv}, workspace, timeout_s, protected, "/.asmh/out/io/res/junit.xml",
                          trusted=True)
 
+    ready_s = 60 + BOOT_MARGIN_S       # candidate readiness wait of the black-box run (facts of SERVICE_NOT_READY)
+
     def blackbox(self, workspace: Path, service_command: list[str], port: int, protected: Path, targets: list[str],
                  timeout_s: int) -> ExecResult:
         """Candidate VM (service on vsock TEST_INTERFACE_PORT) + driver VM (protected test, no candidate code), joined
@@ -530,7 +532,7 @@ class FirecrackerExecutor:
                 self._end(cand)
                 log = debugfs_cat(cand.job, "/.asmh/out/log") or ""
                 return ExecResult(3, False, None, "candidate service never became ready on its test interface\n"
-                                  + log[-1500:])
+                                  + log[-1500:], True, log[-1000:])
             d = Path(tempfile.mkdtemp(prefix="vm-driver-", dir=self.work))
             (d / "empty").mkdir()
             relay = VsockRelay(str(cand.dir / "v.sock"), str(d / "v.sock"), TEST_INTERFACE_PORT).start()
@@ -548,9 +550,10 @@ class FirecrackerExecutor:
                 self._check_booted()
             clog = (debugfs_cat(cand.job, "/.asmh/out/log") or "")[-600:]
             tail = (res.log_tail + "\n" + clog)[-2000:]
-            if res.exit_code == 3 and res.junit is None:
+            not_ready = res.exit_code == 3 and res.junit is None
+            if not_ready:
                 tail = "candidate service never became ready on its test interface\n" + tail
-            return ExecResult(res.exit_code, res.timed_out, res.junit, tail)
+            return ExecResult(res.exit_code, res.timed_out, res.junit, tail, not_ready, clog if not_ready else "")
         finally:
             if relay is not None:
                 relay.close()

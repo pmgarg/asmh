@@ -51,11 +51,18 @@ CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 
 
 # ------------------------------------------------------------------ 1. classification
+# Verifier-only failure classes the reference kernel does not produce (its table above stays identical): a black-box
+# run whose candidate service never accepted a connection on the declared test interface (run 24) is an interface the
+# candidate does not serve.
+VERIFIER_RULE_LABELS = {"SERVICE_NOT_READY": "INTERFACE_MISMATCH"}
+
+
 def rule_labels(observed_failures: Iterable[str]) -> list[dict]:
     """RULE labels from controller-observed failure classes; unknown classes add no label (they leave UNKNOWN)."""
-    return [{"taxonomy": "ENGINEERING", "label": RULE_FAILURE_LABELS[fc], "confidence": 1.0,
+    table = {**RULE_FAILURE_LABELS, **VERIFIER_RULE_LABELS}
+    return [{"taxonomy": "ENGINEERING", "label": table[fc], "confidence": 1.0,
              "evidence": [f"controller:{fc}"], "source": "RULE"}
-            for fc in sorted(set(observed_failures)) if fc in RULE_FAILURE_LABELS]
+            for fc in sorted(set(observed_failures)) if fc in table]
 
 
 def canonical_labels(submitted: Iterable, submitter: Mapping | None, human_roles: Callable[[str], Iterable[str]]

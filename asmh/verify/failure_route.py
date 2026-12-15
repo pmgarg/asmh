@@ -61,7 +61,10 @@ def failed_obligations(obs: Mapping) -> list[dict]:
         classes = sorted({str(f["failure_class"]) for f in fails if f["obligation_id"] == oid and f.get("failure_class")})
         crits = sorted({str(f["criterion"]) for f in fails if f["obligation_id"] == oid and f.get("criterion")}) \
             or sorted(c for c in str(by_ob.get(oid, {}).get("ref") or "").split(",") if c)
-        out.append({"obligation_id": oid, "criteria": crits, "failure_classes": classes or ["TEST_FAILED"]})
+        facts = next((dict(f["facts"]) for f in fails if f["obligation_id"] == oid and isinstance(f.get("facts"), Mapping)),
+                     None)
+        out.append({"obligation_id": oid, "criteria": crits, "failure_classes": classes or ["TEST_FAILED"],
+                    **({"facts": facts} if facts else {})})
     return out
 
 
@@ -71,6 +74,20 @@ def _requirement_ref(task: Mapping, criterion: str) -> dict:
         if isinstance(r, Mapping) and r.get("id") == rid:
             return {"id": rid, "version": int(r["version"])}
     raise ValidationError(f"criterion {criterion} belongs to no requirement of the task")
+
+
+def not_ready_observation(ref: Mapping, criterion: str, rclass: str, facts: Mapping) -> Observation:
+    """Run 24: what the builder can act on when its service never became reachable on the test interface. Only
+    builder-observable facts: how the controller started and probed the service, and the tail of the CANDIDATE's own
+    output (the driver never connected, so nothing protected was ever sent to it; the driver's output is not used)."""
+    cmd = " ".join(str(x) for x in facts.get("service_command") or [])
+    msg = (f"service did not accept a TCP connection on port {facts.get('port')} within {facts.get('ready_s')} s; "
+           f"it was started as `{cmd}` in its own sandbox (non-root, read-only workspace, no PORT variable) and "
+           f"probed from another host as candidate:{facts.get('port')}, so it must listen on 0.0.0.0, not 127.0.0.1")
+    log = str(facts.get("candidate_log") or "").strip()
+    if log:
+        msg += "; service output tail: " + log[-(560 - min(len(msg), 400)):].replace("\n", " | ")
+    return Observation(ref, criterion, rclass, exception_message=msg, interface=f"candidate:{facts.get('port')}")
 
 
 def _t10(engine: Any, p: Any, failure_class: str, why: str, clock: Callable[[], str]) -> dict:
@@ -132,8 +149,13 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
         try:
             # minimal observation: requirement, criterion, failure class. The verifier's detail text names protected
             # tests, so none of it reaches the builder (the sanitizer would degrade it anyway).
-            report = desk.deliver(task_id, Observation(_requirement_ref(d, crit), crit, rclass),
-                                  ProtectedMaterial.build(()))
+            nr = next((f for f in failed if "SERVICE_NOT_READY" in f["failure_classes"] and f.get("facts")), None)
+            if nr is not None:
+                crit = nr["criteria"][0] if nr["criteria"] else crit
+                ob = not_ready_observation(_requirement_ref(d, crit), crit, rclass, nr["facts"])
+            else:
+                ob = Observation(_requirement_ref(d, crit), crit, rclass)
+            report = desk.deliver(task_id, ob, ProtectedMaterial.build(()))
         except CapReached:
             return {"task": task_id, "action": "T10", "failure_class": "UNRECOVERABLE",
                     "reason": "defect report cap reached (escalated)"}
@@ -196,5 +218,5 @@ def delivered_reports(view: Any, task_id: str) -> list[dict]:
     return sorted(out, key=lambda x: (x.get("report_no") or 0, x.get("id")))
 
 
-__all__ = ["DELIVER_EFFECT", "DELIVER_OWNER", "DELIVERY_RECORD", "DefectDelivery", "REPORT_RECORD", "delivered_reports",
+__all__ = ["not_ready_observation", "DELIVER_EFFECT", "DELIVER_OWNER", "DELIVERY_RECORD", "DefectDelivery", "REPORT_RECORD", "delivered_reports",
            "failed_obligations", "route_failed_verification"]

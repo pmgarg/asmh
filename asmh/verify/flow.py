@@ -255,7 +255,8 @@ class VerificationController:
                    # run 19: the verifier's failure class per failing obligation (no detail text: it names protected
                    # tests), which the failure route diagnoses (rule labels) when T12 is refused
                    "failures": [{"obligation_id": r.obligation_id, "criterion": r.criterion, "level": r.level,
-                                 "outcome": r.outcome, "failure_class": r.failure_class}
+                                 "outcome": r.outcome, "failure_class": r.failure_class,
+                                 **({"facts": dict(r.facts)} if r.facts else {})}
                                 for r in run.results if r.obligation_id and r.outcome != "PASS"]}
             p = self._task(task_id)
             why = self._late(p, run_id) or ("verification stopped by the controller" if job.stop.is_set() else None)

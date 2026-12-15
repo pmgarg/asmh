@@ -5496,9 +5496,10 @@
     "tests/dev/test_verification_failure_route.py::test_a_refusal_that_is_no_candidate_failure_escalates_instead_of_stalling",
     "tests/dev/test_verification_failure_route.py::test_a_task_left_verifying_after_its_obligation_set_was_recorded_is_routed_on_the_next_turn",
     "tests/dev/test_verification_failure_route.py::test_defect_report_deliver_is_owned_by_the_controller",
-    "tests/dev/test_verification_failure_route.py::test_each_task_expects_only_the_obligations_of_its_own_criteria"
+    "tests/dev/test_verification_failure_route.py::test_each_task_expects_only_the_obligations_of_its_own_criteria",
+    "tests/dev/test_verification_failure_route.py::test_a_service_bound_to_loopback_fails_service_not_ready_and_the_report_says_how_it_was_probed"
    ],
-   "note": "review 2026-12-12: durable per-task count, T10 terminal transition and escalation (asmh/verify/enforcement.py); candidate = main 25d8301 (checkpoint 6, contains batches 17-18), CI run 49065115349 green | batch 53 (run 19): refused T12 of a build task routes to T13 with one sanitized defect report (diagnosed by rule labels) or T10; defect_report.deliver outbox owner; per-task expected obligations leave out obligations a later task realises",
+   "note": "review 2026-12-12: durable per-task count, T10 terminal transition and escalation (asmh/verify/enforcement.py); candidate = main 25d8301 (checkpoint 6, contains batches 17-18), CI run 49065115349 green | batch 53 (run 19): refused T12 of a build task routes to T13 with one sanitized defect report (diagnosed by rule labels) or T10; defect_report.deliver outbox owner; per-task expected obligations leave out obligations a later task realises | run 24: black-box SERVICE_NOT_READY class (driver never connected) with builder-observable facts + candidate log tail in the defect report",
    "integrated_tests": [
     "tests/dev/test_verify_lifecycle.py::test_s1_9_3_defect_report_cap_is_durable_and_ends_in_t10_with_escalation"
    ],
