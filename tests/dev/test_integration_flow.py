@@ -2740,7 +2740,11 @@ class PiRuntime:
             # (Haiku) and well under USD 1 (Sonnet), and stopped with BUDGET_EXHAUSTED. The dollar caps are unchanged.
             self.PROJECT_BUDGET = {**self.PROJECT_BUDGET, "cost_usd": float(real_model["budget_usd"]),
                                    "tokens": 40_000_000}
-            self.TASK_BUDGET = {**self.TASK_BUDGET, "cost_usd": min(1.0, float(real_model["budget_usd"])),
+            # Run 17: a Sonnet DESIGN run spent USD 0.68 and its next call's worst-case reservation (USD 0.46: the
+            # resent context plus the full output allowance) no longer fit a USD 1 task budget, so the task was
+            # suspended BUDGET_EXHAUSTED with the project budget mostly unspent. A control-plane task may now spend
+            # 40% of the run's budget; planned build tasks size their own budgets from observed spend (C cp16m).
+            self.TASK_BUDGET = {**self.TASK_BUDGET, "cost_usd": round(0.4 * float(real_model["budget_usd"]), 2),
                                 "tokens": 4_000_000}
         from tests.dev.test_pi_adapter import PROFILE
         self.work = Path(work)
