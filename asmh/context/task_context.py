@@ -119,8 +119,13 @@ REWORK_RECORDS: dict[str, tuple[str, str, str]] = {      # kind -> (record type,
     # amendment 1: the DISCOVERY approval of the project's discovery_report (the record is the project, the
     # digest its discovery_report_digest; the denied report is the context item "discovery-report")
     "DISCOVERY": ("project", "discovery-report", "discovery_report.submit"),
+    # CR-0016 rev 2 (D cp27): a DENIED TEST_REVIEW of a protected test; the record is D's controller-written
+    # record:test_rework named by the task's test_order.rework. The denied test body is protected and never shown.
+    "VERIFICATION_JOB/TEST_AUTHORING": ("test_rework", "", "protected_test.submit"),
 }
-REWORK_APPROVAL = {"DESIGN": "REVIEW", "RESEARCH": "REVIEW", "DISCOVERY": "DISCOVERY"}
+REWORK_APPROVAL = {"DESIGN": "REVIEW", "RESEARCH": "REVIEW", "DISCOVERY": "DISCOVERY",
+                   "VERIFICATION_JOB/TEST_AUTHORING": "TEST_REVIEW"}
+TEST_REVIEW_SUBJECT = "protected_test"                # D's REVIEW_SUBJECT (asmh.verify.test_jobs)
 CAPABILITY_REGISTER = "capability_register"           # A's convergence record (SR-24), one per project
 
 
@@ -375,9 +380,13 @@ class TaskContext:
                 items += self._request(u, pdata)
             for part in CONSUMES.get(kind, ()):
                 items += getattr(self, f"_{part}")(u, pid, pdata, task)
-            items += self._rework(u, pid, kind, task)
-        if kind != "VERIFICATION_JOB":     # C4: a worker other than the assurance job never sees protected material
-            self._refuse_leaks(pid, items)
+            rework = self._rework(u, pid, kind, task)
+            items += rework
+        # C4: a worker other than the assurance job never sees protected material. A TEST_AUTHORING rework job's
+        # denial item (reviewer findings) is scanned too: a finding that quotes the denied protected test refuses it.
+        scanned = items if kind != "VERIFICATION_JOB" else rework
+        if scanned:
+            self._refuse_leaks(pid, scanned)
             if self.scan_evidence is not None:
                 self.scan_evidence(run, dict(self.last_scan or {}))
         model, profile = self.model_of(task)
@@ -539,6 +548,8 @@ class TaskContext:
         from asmh.core.interfaces import record_digest
         if kind == "ELICITATION":
             return self._spec_rework(u, pid, task) + self._spec_denied_rework(u, pid, task)
+        if kind == "VERIFICATION_JOB" and task.get("assurance_type") == "TEST_AUTHORING":
+            return self._test_review_rework(u, pid, task)
         if kind not in REWORK_RECORDS:
             return []
         rtype, ref_fmt, proposal = REWORK_RECORDS[kind]
@@ -584,6 +595,49 @@ class TaskContext:
                                      _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True))
             if rtype == "project" and not any(i.ref == ref for i in out):   # DISCOVERY does not CONSUME its report
                 out += self._discovery(u, pid, dict(rec.data), task)
+        return out
+
+    def _test_review_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """CR-0016 rev 2 (D cp27): a rework TEST_AUTHORING job after a DENIED TEST_REVIEW. The reason {type
+        REVIEW_DENIED, id <approval>, record <test handle>, digest <body digest>, requirement, findings} is shown only
+        when the approval is a DENIED TEST_REVIEW of this project whose subject is that handle and whose binds hold that
+        digest and requirement, AND D's controller record:test_rework named by the task's test_order.rework says the
+        same for THIS task. Only the denial, the requirement and the findings are shown: never the test body."""
+        from asmh.core.interfaces import record_digest
+        order = task.get("test_order") or {}
+        rw = order.get("rework") or {}
+        rec = u.projections.get("record:test_rework", str(rw.get("record"))) if rw.get("record") else None
+        out = []
+        for r in task.get("reason") or ():
+            if not isinstance(r, Mapping) or r.get("type") != "REVIEW_DENIED" or rec is None:
+                continue
+            apr = u.projections.get("approval", str(r.get("id")))
+            if apr is None or apr.state != "DENIED":
+                continue
+            ad, rd = thaw(apr.data), thaw(rec.data)
+            binds = ad.get("binds") or {}
+            req = r.get("requirement") if isinstance(r.get("requirement"), Mapping) else None
+            if (ad.get("kind") != "TEST_REVIEW" or ad.get("project_id") != pid
+                    or (ad.get("subject") or {}) != {"type": TEST_REVIEW_SUBJECT, "id": r.get("record")}
+                    or r.get("digest") not in (binds.get("artifact_digests") or ())
+                    or req is None or record_digest(dict(req)) not in
+                    {record_digest(dict(x)) for x in binds.get("requirement_versions") or () if isinstance(x, Mapping)}
+                    or rd.get("project_id") != pid or rd.get("handle") != r.get("record")
+                    or rd.get("approval") != apr.entity_id or rd.get("digest") != r.get("digest")
+                    or rd.get("task") != task.get("id") or rd.get("attempt") != rw.get("attempt")):
+                continue
+            findings = rd.get("findings") or {}
+            lines = [f"Rework (attempt {rw.get('attempt')}) after a DENIED TEST_REVIEW (CR-0016). Approval "
+                     f"{apr.entity_id} DENIED the protected test {r.get('record')} (body digest {r.get('digest')}) of "
+                     f"obligation {order.get('obligation_id')} for requirement {req.get('id')} version "
+                     f"{req.get('version')}. The denied test itself is protected and is not shown here."]
+            lines += (["Findings recorded with the denial (each must be resolved):", _json(findings)] if findings
+                      else ["The reviewer recorded no reasons. Check the new test against the criteria and the "
+                            "obligation in your inputs."])
+            lines.append("Author a NEW test for the same obligation and submit it with `protected_test.submit`. A test "
+                         "with the same body digest stays denied.")
+            out.append(CandidateItem("DEFECT_REPORT", f"rework/{apr.entity_id}", _cap("\n".join(lines), self.max_chars),
+                                     "SPEC", pinned=True))
         return out
 
     def _spec_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:

@@ -66,7 +66,7 @@ def trial(tmp_path, pi_image):  # noqa: F811
     yield from _trial(tmp_path, lambda store: AllowAll())
 
 
-def _trial(tmp_path, policy_of, context_config=None, usage_of=None):
+def _trial(tmp_path, policy_of, context_config=None, usage_of=None, profiles=None):
     clock = Clock()
     store = InMemoryStateStore(clock=clock.dt)
     (tmp_path / "model").mkdir()
@@ -101,7 +101,7 @@ def _trial(tmp_path, policy_of, context_config=None, usage_of=None):
            pipeline=ProposalPipeline(store, committers=cs, decide=AllowStandIn(), clock=lambda: clock.at),
            repo_of=lambda pid: bare,
            qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [],
-           usage=usage_of(p) if usage_of is not None else None)
+           usage=usage_of(p) if usage_of is not None else None, profiles=profiles)
     t.bare = bare
     yield t, p, agent, merges
     t.close()

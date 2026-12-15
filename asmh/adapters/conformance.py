@@ -109,11 +109,14 @@ def effective_capabilities(declaration: Mapping[str, Any], ledger: ProbeLedger, 
 
 def negotiate(adapter: AdapterBase, request: Mapping[str, Any], ledger: ProbeLedger, *,
               now: datetime | None = None, log: Callable[[dict[str, Any]], None] | None = None,
-              profile: Mapping[str, Any] | None = None) -> dict[str, Any]:
+              profile: Mapping[str, Any] | None = None, profile_store: bool = False) -> dict[str, Any]:
     """Control-plane negotiation (K1 s3). ACCEPTED only when the probe-filtered capabilities cover every required
     policy, the routed model profile has every required model feature (K1 s3 step 4, FR-MR-04; normalised profile
     fields only), AND the adapter itself accepts; otherwise REJECTED with `missing` / `missing_model_features`.
-    Without a resolved profile every required model feature counts as missing (fail closed)."""
+    Without a resolved profile every required model feature counts as missing (fail closed). When a model-profile
+    store is composed (`profile_store`, S1.6.8) and the ref is not in it, LONG_CONTEXT is missing too for any context
+    minimum: nothing says the routed model has that window. (With no store composed the context minimum is checked
+    only against the adapter's declared max_context_tokens.)"""
     now = now or utcnow()
     validate_message("runtime/negotiate-request", request, what="negotiate-request")
     decl = adapter.declare()
@@ -123,6 +126,8 @@ def negotiate(adapter: AdapterBase, request: Mapping[str, Any], ledger: ProbeLed
     features = set(own.get("missing_model_features", []))
     if profile is None:
         features |= set(request["required_model_features"])
+        if profile_store and request["min_context_tokens"] > 0:
+            features.add("LONG_CONTEXT")
     else:
         features |= set(profile_gaps(profile, request["required_model_features"],
                                      min_context_tokens=request["min_context_tokens"]))
