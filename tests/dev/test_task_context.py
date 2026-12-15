@@ -111,6 +111,10 @@ def test_design_and_planning_bundles_carry_only_approved_requirements_and_the_de
     assert ADR_RULE in c["contents"]["objective"] and "do not submit an ADR" in ids
     assert ADR_RULE in DELIVERABLES["RESEARCH"]
     assert [k for k, v in DELIVERABLES.items() if "adr.draft" in v] == ["DESIGN", "RESEARCH"]
+    # run 16: interface contracts only after the accepted compilation, interface copied exactly
+    from asmh.context.task_context import INTERFACE_RULE
+    assert INTERFACE_RULE in c["contents"]["objective"]
+    assert [k for k, v in DELIVERABLES.items() if "interface_contract.update" in v] == ["DESIGN"]
     did = manual_design(p, {"interfaces": ["POST /expenses/{id}:approve"], "requirements": [rid]})
     c = contents(p, p.proj("task", design.entity_id))
     assert any(k.startswith(f"design_compilation/{did}@") for k in c["contents"])
