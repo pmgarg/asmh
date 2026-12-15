@@ -51,4 +51,10 @@ std::vector<double> cumulative(const std::vector<double>& xs) {
   for (double x : xs) out.push_back(s += x);
   return out;
 }
+
+Summary summarise(const std::vector<double>& xs) {
+  Summary s{xs.size(), mean(xs), xs[0], xs[0]};
+  for (double x : xs) { s.min = std::min(s.min, x); s.max = std::max(s.max, x); }
+  return s;
+}
 }  // namespace numlib

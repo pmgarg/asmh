@@ -290,6 +290,11 @@ class CliSandbox:
     def _logs(self, _a) -> dict:
         return {"status": "PASS", "lines": list(self._stderr_tail)}
 
+    def export_prefix(self, dest: Path) -> Path:
+        """Copy the installed prefix out of the session (for controller tools such as the ABI analyzer); symlinks are kept."""
+        shutil.copytree(self._work / "prefix", dest, symlinks=True)
+        return dest
+
     def separation(self) -> dict:
         return {"runtime": "CLI_PRODUCT_SANDBOX", "network": "none", "cap_drop": ["ALL"], "user": PRODUCT_USER,
                 "no_new_privileges": True, "docker_socket": False, "image": self.image,
