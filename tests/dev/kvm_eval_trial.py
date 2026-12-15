@@ -64,6 +64,16 @@ def test_trial_agent_runs_and_verification_run_in_microvms_and_resolve_as_microv
         assert st["isolation"] == ["MICROVM"], st["isolation"]
         assert set(st["model_provenance"].values()) == {"TEST_DOUBLE"}, st["model_provenance"]
         assert st["facts"] and not any(st["facts"].values()), st["facts"]
+        # CP18-03 / B's S1.4.1 item: the four mandatory controls observed over THIS trial's own microVM runs, from the
+        # records the enforcing components committed (B's reader, the one the production runner signs), against a
+        # synthetic deployment inventory: protected roots and secret locations that no run may expose
+        import asmh.security.api as sec
+        obs = sec.observed_controls(p.eng, sorted(runs), protected_roots=["/srv/asmh-eval", str(work / "protected")],
+                                    secret_paths=[str(Path.home() / ".config/asmh"), "/run/asmh-signer"])
+        report["observed_controls"] = {"controls": obs["controls"],
+                                       "problems": {r: {c: v.get("problems") for c, v in d.items() if v.get("problems")}
+                                                    for r, d in obs["runs"].items()}}
+        assert sorted(obs["controls"]) == sorted(sec.OBSERVABLE_CONTROLS), report["observed_controls"]
         report["verdict"] = "KVM_EVAL_TRIAL_MICROVM_OK"
     finally:
         if world and "verdict" not in report:
