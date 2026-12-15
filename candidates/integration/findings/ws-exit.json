@@ -1,0 +1,1113 @@
+{
+ "findings": [
+  {
+   "id": "CP12-E01",
+   "title": "operator grant bound to the frozen rule result for the exact content",
+   "owners": [
+    "EXIT",
+    "B"
+   ],
+   "root_cause": "RC1: grant trusted because present",
+   "builder_status": "CORRECTED",
+   "correction": "the operator writes record:operator_decision (rule digest, bound content digest, checks) before any grant; B's approvals refuse an operator grant without a decision record binding exactly that grant's binds.",
+   "code": [
+    "asmh/evals/operator.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_eval_operator.py::test_e01_grant_needs_the_operators_bound_rule_result",
+    "tests/dev/test_eval_operator.py::test_e01_a_record_that_does_not_bind_this_grant_is_refused",
+    "tests/dev/test_eval_operator.py::test_e01_stale_after_the_binds_change",
+    "tests/dev/test_eval_operator.py::test_e01_no_rule_digest_port_refuses"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_integration_flow.py::test_operator_writes_a_durable_decision_record_before_a_grant_and_fails_closed_without_one"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": "every operator act (SUBMIT, REGISTER, TEST_REVIEW, SPEC, DISCOVERY)"
+  },
+  {
+   "id": "CP12-E02",
+   "title": "operator_report fails on SUBMIT and REGISTER acts",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "RC5: report assumed approval acts only",
+   "builder_status": "CORRECTED",
+   "correction": "operator_report counts every act kind and outcome; the audit population includes non-approval acts.",
+   "code": [
+    "asmh/evals/operator.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_integration_flow.py::test_operator_report_counts_every_outcome_and_audits_every_act"
+   ],
+   "production_evidence": [
+    {
+     "kind": "KVM",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405294161",
+     "note": "kvm-eval-trial on 150adda: composed trial, every agent run and verification in microVMs, scripted model"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": "E03 same root"
+  },
+  {
+   "id": "CP12-E03",
+   "title": "audit population leaves out non-approval acts",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "RC5",
+   "builder_status": "CORRECTED",
+   "correction": "the audit population is the decision history of F and F-minus projects (every operator act), sampled 10% by the owner.",
+   "code": [
+    "asmh/evals/operator.py",
+    "asmh/evals/results.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_integration_flow.py::test_operator_report_counts_every_outcome_and_audits_every_act",
+    "tests/dev/test_trial_results.py::test_the_audit_population_is_the_decision_history_of_f_and_f_minus_projects"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405304308",
+     "note": "checkpoint 18 PR 55 head 150adda, 9,225 passed"
+    }
+   ],
+   "limitations": [
+    "No owner audit has been run on real trial data yet (no qualified trial exists)."
+   ],
+   "equivalent_search": "M06"
+  },
+  {
+   "id": "CP12-E04",
+   "title": "a resolved_by label clears a material audit disagreement",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "RC1",
+   "builder_status": "CORRECTED",
+   "correction": "a material disagreement blocks until an owner-signed resolution names exactly it (decision version, affected evidence); labels clear nothing.",
+   "code": [
+    "asmh/evals/operator.py",
+    "asmh/evals/results.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_integration_flow.py::test_a_material_disagreement_blocks_until_a_signed_resolution_names_it",
+    "tests/dev/test_trial_results.py::test_a_resolution_binds_the_decision_version_and_the_affected_evidence"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_owner_signing_cli.py::test_the_owner_signs_an_audit_resolution_that_clears_exactly_its_disagreement"
+    }
+   ],
+   "limitations": [
+    "Signing uses synthetic owner keys in tests; the owner's real key signs only owner-confirmed records."
+   ],
+   "equivalent_search": "N01, M06"
+  },
+  {
+   "id": "CP12-E07",
+   "title": "protocol review and slice qualification read from populated dataclasses",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "RC1",
+   "builder_status": "CORRECTED",
+   "correction": "protocol approval only from a verified owner-signed review bound to the exact digest; qualification only from signed evidence resolved from the producer report (CP15-02, CP16-02).",
+   "code": [
+    "asmh/evals/protocol.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_vertical_slice_protocol.py::test_only_a_verified_owner_signed_review_authorises_a_run",
+    "tests/dev/test_vertical_slice_protocol.py::test_recorded_v2_approval_does_not_authorise_version_3",
+    "tests/dev/test_vertical_slice_protocol.py::test_verified_authority_objects_changed_after_verification_authorise_nothing"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405304308",
+     "note": "checkpoint 18 PR 55 head 150adda, 9,225 passed"
+    }
+   ],
+   "limitations": [
+    "Protocol v3 is not yet approved by the owner; no real qualification has run."
+   ],
+   "equivalent_search": "CP15-02, CP16-02/03"
+  },
+  {
+   "id": "CP12-E08",
+   "title": "a changed worker report counts as progress",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "RC5",
+   "builder_status": "CORRECTED",
+   "correction": "progress is only a durable committed token (event log position / record version), not a report text change.",
+   "code": [
+    "asmh/evals/conductor.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_integration_flow.py::test_a_changing_worker_report_is_not_progress_but_a_durable_token_is"
+   ],
+   "production_evidence": [
+    {
+     "kind": "KVM",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405294161",
+     "note": "kvm-eval-trial on 150adda: composed trial, every agent run and verification in microVMs, scripted model"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": "round accounting in CP15-05"
+  },
+  {
+   "id": "CP12-E09",
+   "title": "pending human QA or approval ends the trial as STALLED",
+   "owners": [
+    "EXIT",
+    "A"
+   ],
+   "root_cause": "RC5",
+   "builder_status": "CORRECTED",
+   "correction": "pending human work is WAITING (reported, counted against the wall deadline, resumed on answer), never STALLED; budget and runtime failures classified separately; survives restart.",
+   "code": [
+    "asmh/evals/conductor.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_integration_flow.py::test_pending_human_work_waits_reports_and_resumes_instead_of_stalling",
+    "tests/dev/test_integration_flow.py::test_runtime_unavailable_is_an_infrastructure_failure_and_budget_suspension_a_budget_failure",
+    "tests/dev/test_integration_flow.py::test_a_restart_never_extends_the_trial_deadline"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_integration_flow.py::test_a_pending_human_approval_survives_a_restart_and_is_answered_once"
+    }
+   ],
+   "limitations": [
+    "Not restated since checkpoint 15; no reviewer verdict since."
+   ],
+   "equivalent_search": "CP12-A4"
+  },
+  {
+   "id": "CP12-E10",
+   "title": "DONE inferred from the absence of selected P12 failures",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "RC4",
+   "builder_status": "CORRECTED",
+   "correction": "explicit phase 1 completion predicate listing every fact; DONE persists the single validated snapshot (CP15-05).",
+   "code": [
+    "asmh/evals/conductor.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_integration_flow.py::test_done_needs_every_phase1_completion_fact",
+    "tests/dev/test_integration_flow.py::test_mandatory_facts_invalidated_after_the_snapshot_never_become_done"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment"
+    },
+    {
+     "kind": "KVM",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405294161",
+     "note": "kvm-eval-trial on 150adda: composed trial, every agent run and verification in microVMs, scripted model"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": "CP15-05"
+  },
+  {
+   "id": "N01",
+   "title": "owner audit completion",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "RC1: empty disagreement set read as audited",
+   "builder_status": "CORRECTED",
+   "correction": "AuditClearance only from an OWNER_APPROVER-signed audit-completion record covering batch, protocol, population digest, sampled ids and outcomes; no audit is never a clean audit.",
+   "code": [
+    "asmh/evals/operator.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_integration_flow.py::test_no_audit_is_never_a_clean_audit_and_the_completion_binds_exactly_its_batch"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_owner_signing_cli.py::test_the_owner_signs_the_audit_completion_and_an_unaudited_sheet_is_never_signed"
+    }
+   ],
+   "limitations": [
+    "Synthetic owner key in tests."
+   ],
+   "equivalent_search": "N02"
+  },
+  {
+   "id": "N02",
+   "title": "audit and trial batch binding",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "RC1",
+   "builder_status": "CORRECTED",
+   "correction": "the clearance binds batch identity, final register digest, protocol digest and population digest; cross-batch and stale clearances refused.",
+   "code": [
+    "asmh/evals/results.py",
+    "asmh/evals/protocol.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_trial_results.py::test_the_audit_clearance_binds_this_batch_register_protocol_and_population"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405304308",
+     "note": "checkpoint 18 PR 55 head 150adda, 9,225 passed"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": "N01"
+  },
+  {
+   "id": "N03",
+   "title": "trial execution authority",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "RC1: caller-supplied scores and outcomes",
+   "builder_status": "CORRECTED",
+   "correction": "results resolved only from the runner-signed execution and grading evidence; signed register head; preregistered trial inventory; registration before execution (CP17-06 production runner).",
+   "code": [
+    "asmh/evals/trials.py",
+    "asmh/evals/results.py",
+    "asmh/evals/production.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_trial_results.py::test_acceptance_comes_only_from_a_resolved_batch",
+    "tests/dev/test_trial_results.py::test_a_registered_trial_without_its_authorization_never_starts"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_trial_runtime.py::test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_ins"
+    },
+    {
+     "kind": "KVM",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405294161",
+     "note": "kvm-eval-trial on 150adda: composed trial, every agent run and verification in microVMs, scripted model"
+    }
+   ],
+   "limitations": [
+    "Not restated since checkpoint 14; covered by CP17-06 which remains open."
+   ],
+   "equivalent_search": "CP17-06"
+  },
+  {
+   "id": "N04",
+   "title": "qualification provenance from authenticated per-run evidence",
+   "owners": [
+    "EXIT",
+    "B",
+    "D"
+   ],
+   "root_cause": "RC6: labels trusted",
+   "builder_status": "CORRECTED",
+   "correction": "isolation, model provenance and controls resolved from per-run records (record:run_isolation, record:run_model, signed verification evidence); container/test-double runs never qualified; every comparison and ablation configuration validated (CP17-03, CP18-03).",
+   "code": [
+    "asmh/evals/results.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_vertical_slice_protocol.py::test_container_or_test_double_runs_are_never_the_qualified_configuration",
+    "tests/dev/test_trial_results.py::test_every_agent_run_is_isolated_by_its_own_authenticated_record"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_trial_runtime.py::test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_ins"
+    },
+    {
+     "kind": "KVM",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405294161",
+     "note": "kvm-eval-trial on 150adda: composed trial, every agent run and verification in microVMs, scripted model"
+    }
+   ],
+   "limitations": [
+    "Comparison arm mechanisms A-E are not composed (CP18-03)."
+   ],
+   "equivalent_search": "CP15-01, CP17-03"
+  },
+  {
+   "id": "N05",
+   "title": "cost reconciliation",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "RC5",
+   "builder_status": "CORRECTED",
+   "correction": "arm costs recomputed from the executions, audit records and QA preparation under the approved amortisation; caller totals ignored.",
+   "code": [
+    "asmh/evals/results.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_trial_results.py::test_costs_are_recomputed_from_the_executions_audit_and_qa_preparation"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405304308",
+     "note": "checkpoint 18 PR 55 head 150adda, 9,225 passed"
+    }
+   ],
+   "limitations": [
+    "No real qualified batch yet."
+   ],
+   "equivalent_search": "M08, CP15-04"
+  },
+  {
+   "id": "N06",
+   "title": "operator crash consistency",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "RC5: effect before the act record",
+   "builder_status": "CORRECTED",
+   "correction": "durable pending act before the effect, reconciled on restart against the exact effect (CP15-06).",
+   "code": [
+    "asmh/evals/operator.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_integration_flow.py::test_a_crash_around_the_manifest_registration_never_drops_the_act_from_the_audit",
+    "tests/dev/test_integration_flow.py::test_a_crash_around_the_spec_submit_never_drops_the_act_from_the_audit"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405304308",
+     "note": "checkpoint 18 PR 55 head 150adda, 9,225 passed"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": "every operator act kind"
+  },
+  {
+   "id": "M01",
+   "title": "mandatory benchmark configuration",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "RC1/RC5",
+   "builder_status": "CORRECTED",
+   "correction": "the protocol's mandatory configuration is checked whatever the preregistration declares.",
+   "code": [
+    "asmh/evals/results.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_trial_results.py::test_the_preregistration_meets_the_protocols_mandatory_configuration_whatever_it_declares",
+    "tests/dev/test_trial_results.py::test_an_execution_below_the_protocol_minimum_never_qualifies_even_if_it_matches_its_preregistration"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405304308",
+     "note": "checkpoint 18 PR 55 head 150adda, 9,225 passed"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": "closed by checkpoint 15; regression tests kept"
+  },
+  {
+   "id": "M02",
+   "title": "per-arm environment digest comparability",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "RC1/RC5",
+   "builder_status": "CORRECTED",
+   "correction": "every arm's trial must carry the slice's environment digest.",
+   "code": [
+    "asmh/evals/results.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_trial_results.py::test_one_arm_in_another_environment_is_refused_and_one_trial_is_never_qualified"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405304308",
+     "note": "checkpoint 18 PR 55 head 150adda, 9,225 passed"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": "closed by checkpoint 15; regression tests kept"
+  },
+  {
+   "id": "M03",
+   "title": "binary complete_product_success endpoint",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "RC1/RC5",
+   "builder_status": "CORRECTED",
+   "correction": "primary endpoint is binary from criterion grading.",
+   "code": [
+    "asmh/evals/results.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_trial_results.py::test_the_primary_endpoint_is_binary_complete_product_success_from_criterion_grading"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405304308",
+     "note": "checkpoint 18 PR 55 head 150adda, 9,225 passed"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": "closed by checkpoint 15; regression tests kept"
+  },
+  {
+   "id": "M04",
+   "title": "signed register replay",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "RC1/RC5",
+   "builder_status": "CORRECTED",
+   "correction": "the signed register replays to the same batch after save/reload.",
+   "code": [
+    "asmh/evals/results.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_trial_results.py::test_a_signed_register_saved_and_reloaded_resolves_to_the_same_batch"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405304308",
+     "note": "checkpoint 18 PR 55 head 150adda, 9,225 passed"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": "closed by checkpoint 15; regression tests kept"
+  },
+  {
+   "id": "M05",
+   "title": "resolved result integrity",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "RC1/RC5",
+   "builder_status": "CORRECTED",
+   "correction": "acceptance only from a resolved batch.",
+   "code": [
+    "asmh/evals/results.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_trial_results.py::test_acceptance_comes_only_from_a_resolved_batch"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405304308",
+     "note": "checkpoint 18 PR 55 head 150adda, 9,225 passed"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": "closed by checkpoint 15; regression tests kept"
+  },
+  {
+   "id": "M06",
+   "title": "audit completeness",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "RC1/RC5",
+   "builder_status": "CORRECTED",
+   "correction": "unresolved or unscoped disagreement blocks every trial.",
+   "code": [
+    "asmh/evals/results.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_trial_results.py::test_a_material_disagreement_without_a_valid_trial_scope_blocks_every_trial",
+    "tests/dev/test_trial_results.py::test_the_audit_population_is_the_decision_history_of_f_and_f_minus_projects"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405304308",
+     "note": "checkpoint 18 PR 55 head 150adda, 9,225 passed"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": "closed by checkpoint 15; regression tests kept"
+  },
+  {
+   "id": "M08",
+   "title": "durable trial limits",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "limits held in memory",
+   "builder_status": "CORRECTED",
+   "correction": "rounds, waits and deadline in committed state, commencement committed before work (CP15-05).",
+   "code": [
+    "asmh/evals/conductor.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_integration_flow.py::test_a_registered_trial_keeps_its_limits_and_counts_in_committed_state",
+    "tests/dev/test_integration_flow.py::test_completion_at_the_deadline_counts_and_one_moment_later_does_not"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405304308",
+     "note": "checkpoint 18 PR 55 head 150adda, 9,225 passed"
+    }
+   ],
+   "limitations": [
+    "Not restated since checkpoint 15."
+   ],
+   "equivalent_search": "CP15-05"
+  },
+  {
+   "id": "CP15-02",
+   "title": "slice qualification integrity",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "RC1",
+   "builder_status": "CORRECTED",
+   "correction": "immutable authenticated qualification snapshots (closed checkpoint 16).",
+   "code": [
+    "asmh/evals/protocol.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_vertical_slice_protocol.py::test_verified_authority_objects_changed_after_verification_authorise_nothing"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405304308",
+     "note": "checkpoint 18 PR 55 head 150adda, 9,225 passed"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": "CP16-02"
+  },
+  {
+   "id": "CP15-03",
+   "title": "authoritative qualification sources",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "RC1",
+   "builder_status": "CORRECTED",
+   "correction": "qualification evidence generated only by the evaluation service from the producer workflow's report artifact.",
+   "code": [
+    "tools/qualify_slice.py",
+    "asmh/evals/protocol.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_vertical_slice_protocol.py::test_qualification_evidence_comes_only_from_the_items_own_producer_report"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_owner_signing_cli.py::test_the_evaluation_service_generates_qualification_evidence_from_the_producer_report"
+    }
+   ],
+   "limitations": [
+    "Not restated since checkpoint 15; continued as CP16-02."
+   ],
+   "equivalent_search": "CP16-02"
+  },
+  {
+   "id": "CP15-04",
+   "title": "matched-spend accounting",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "tolerance compounded",
+   "builder_status": "CORRECTED",
+   "correction": "spend bounds measured directly against F (closed checkpoint 17).",
+   "code": [
+    "asmh/evals/protocol.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_vertical_slice_protocol.py::test_spend_tolerance_is_measured_against_f_and_never_compounded",
+    "tests/dev/test_vertical_slice_protocol.py::test_matched_spend_applies_to_the_compute_scaling_arms_and_caps_the_others"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405304308",
+     "note": "checkpoint 18 PR 55 head 150adda, 9,225 passed"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": ""
+  },
+  {
+   "id": "CP15-05",
+   "title": "durable limits and completion snapshot",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "round count persisted after work",
+   "builder_status": "CORRECTED",
+   "correction": "commencement committed before work; one validated completion snapshot persisted with DONE (closed checkpoint 17).",
+   "code": [
+    "asmh/evals/conductor.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_integration_flow.py::test_round_and_wait_commencement_is_committed_before_the_work",
+    "tests/dev/test_integration_flow.py::test_a_crash_while_persisting_done_leaves_nothing_and_a_restart_keeps_the_outcome"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_integration_flow.py::test_done_persists_the_one_completion_snapshot_it_validated"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": ""
+  },
+  {
+   "id": "CP15-06",
+   "title": "exact pending-action reconciliation",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "existence of a later act counted",
+   "builder_status": "CORRECTED",
+   "correction": "pending act reconciled against its exact requirement version, review binding, digest and manifest (closed checkpoint 16).",
+   "code": [
+    "asmh/evals/operator.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_integration_flow.py::test_a_pending_manifest_act_reconciles_only_against_its_exact_registration",
+    "tests/dev/test_integration_flow.py::test_a_pending_spec_submit_reconciles_only_against_its_exact_submission"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405304308",
+     "note": "checkpoint 18 PR 55 head 150adda, 9,225 passed"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": ""
+  },
+  {
+   "id": "CP16-02",
+   "title": "item-specific qualification evidence at the production boundary",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "RC2: property asserted, not observed",
+   "builder_status": "IN_PROGRESS",
+   "correction": "each item's predicate re-runs on the stored producer report; hidden-variants needs the store probe over every protected root of the deployment inventory (CP18-05) on every agent run kind's actual microVM launch; configuration identity derived from mechanisms (CP18-03).",
+   "code": [
+    "tools/qualify_slice.py",
+    "asmh/evals/protocol.py",
+    "asmh/evals/protected_roots.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_vertical_slice_protocol.py::test_each_items_predicate_fails_when_its_property_was_not_observed",
+    "tests/dev/test_vertical_slice_protocol.py::test_resolution_reruns_the_predicate_on_the_stored_report",
+    "tests/dev/test_vertical_slice_protocol.py::test_hidden_variants_cannot_qualify_until_their_frozen_digest_is_registered",
+    "tests/dev/test_qualify_slice.py::test_an_agent_run_that_mounts_any_protected_root_fails_hidden_variants_frozen"
+   ],
+   "production_evidence": [
+    {
+     "kind": "KVM",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405294161",
+     "note": "kvm-eval-trial on 150adda: composed trial, every agent run and verification in microVMs, scripted model"
+    }
+   ],
+   "limitations": [
+    "No producer run on the owner's real evaluator deployment yet (needs the owner's protected-roots.json and protocol v3 approval).",
+    "Ablation-control-equivalence compares declared mechanism identities; the plane does not yet apply ablation settings (CP18-03)."
+   ],
+   "equivalent_search": "CP17-03, CP18-05"
+  },
+  {
+   "id": "CP16-03",
+   "title": "current qualification authority before execution",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "RC1",
+   "builder_status": "IN_PROGRESS",
+   "correction": "authorization re-derived before start, every round and finish: revoked keys, superseded protocol, other candidate/environment, withdrawn authority all refuse; the production runner re-authorizes on resume.",
+   "code": [
+    "asmh/evals/results.py",
+    "asmh/evals/production.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_trial_results.py::test_a_key_revoked_after_qualification_refuses_the_trial_before_any_model_spend",
+    "tests/dev/test_trial_results.py::test_a_superseded_protocol_is_refused_before_the_trial_and_at_every_recheck",
+    "tests/dev/test_trial_results.py::test_authority_withdrawn_during_a_trial_ends_it_and_it_is_never_a_result",
+    "tests/dev/test_production_runner.py::test_a_resume_under_withdrawn_authority_is_refused_and_the_trial_stays_open"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49449416394",
+     "note": "ws-exit-realmodel d689045 (CP18-04/05/06, D cp25, B f09a7f5)"
+    }
+   ],
+   "limitations": [
+    "Open at the production qualification boundary: no qualified trial has run on the owner's evaluator deployment."
+   ],
+   "equivalent_search": "CP18-04"
+  },
+  {
+   "id": "CP17-01",
+   "title": "successful real-model SDLC run",
+   "owners": [
+    "A",
+    "C"
+   ],
+   "root_cause": "agent stages lacked enforced deliverables, in-run feedback and bounded rework (see CP18-01)",
+   "builder_status": "IN_PROGRESS",
+   "correction": "eight provider-backed Haiku runs, each stall root-caused and fixed by class: accepted request, completion gate, greenfield kind, rework with findings, DISCOVERY rework, in-run draft findings, assumption acknowledgement (CR-0012 amendment 4).",
+   "code": [
+    "tests/dev/kvm_real_model_trial.py",
+    "asmh/evals/conductor.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_integration_flow.py::test_denied_stage_reviews_get_bounded_rework_then_escalate",
+    "tests/dev/test_integration_flow.py::test_a_denied_discovery_gets_bounded_rework_then_escalates"
+   ],
+   "production_evidence": [
+    {
+     "kind": "REAL_MODEL",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49424123662",
+     "note": "run 8: through REQUIREMENTS, stalled at operator SPEC grant (ASM-1 unacknowledged), USD 0.0211"
+    },
+    {
+     "kind": "REAL_MODEL",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49410515320",
+     "note": "run 7: DISCOVERY rework worked"
+    }
+   ],
+   "limitations": [
+    "Open: no real-model run has reached a verified increment (FUNCTIONAL_SDLC) yet. Runs 1-8 are DIAGNOSTIC."
+   ],
+   "equivalent_search": "CP18-01"
+  },
+  {
+   "id": "CP17-02",
+   "title": "aborted verification attempts with undeclared executors",
+   "owners": [
+    "EXIT",
+    "D"
+   ],
+   "root_cause": "RC6",
+   "builder_status": "CORRECTED",
+   "correction": "isolation only from the registered executor of committed evidence bound to candidate, environment, project and attempt (closed checkpoint 18; CP18-07 binds the attempt).",
+   "code": [
+    "asmh/evals/results.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_trial_results.py::test_a_verification_job_is_isolated_only_through_its_signed_evidence",
+    "tests/dev/test_trial_results.py::test_a_microvm_verification_never_qualifies_agent_runs_that_were_not"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405304308",
+     "note": "checkpoint 18 PR 55 head 150adda, 9,225 passed"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": "CP18-07"
+  },
+  {
+   "id": "CP17-03",
+   "title": "qualification of actual configured and observed properties",
+   "owners": [
+    "EXIT",
+    "B",
+    "C"
+   ],
+   "root_cause": "RC2",
+   "builder_status": "IN_PROGRESS",
+   "correction": "preregistration-bound configuration digest; store probe boots every agent run kind's actual launch; eligibility separate from compliance; producer artifact binding; observed controls signed (CP18-03).",
+   "code": [
+    "tools/qualify_slice.py",
+    "asmh/evals/protocol.py",
+    "asmh/evals/results.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_trial_results.py::test_a_trial_is_not_eligible_on_a_qualification_observed_on_other_arm_configurations",
+    "tests/dev/test_vertical_slice_protocol.py::test_a_slice_qualification_resolves_only_evidence_observed_on_its_own_arm_configurations",
+    "tests/dev/test_production_runner.py::test_a_run_that_reached_a_protected_root_gets_no_signed_execution"
+   ],
+   "production_evidence": [
+    {
+     "kind": "KVM",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405294161",
+     "note": "kvm-eval-trial on 150adda: composed trial, every agent run and verification in microVMs, scripted model"
+    }
+   ],
+   "limitations": [
+    "Comparison arm mechanisms are not composed (CP18-03)."
+   ],
+   "equivalent_search": "CP18-03, CP18-05"
+  },
+  {
+   "id": "CP17-06",
+   "title": "complete production evaluation runner",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "runner pieces composed only in tests",
+   "builder_status": "IN_PROGRESS",
+   "correction": "QualifiedTrialRunner: authorization, register, conductor, grading, signed execution, seal; recovery (CP18-04), protected roots (CP18-05), no-product (CP18-06), mechanisms (CP18-03).",
+   "code": [
+    "asmh/evals/production.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_trial_results.py::test_a_registered_trial_runs_only_on_the_execution_its_authorization_covers",
+    "tests/dev/test_trial_results.py::test_a_supplied_callback_never_replaces_the_derived_authority_recheck",
+    "tests/dev/test_production_runner.py::test_the_runner_never_signs_a_trial_whose_qa_manifest_is_synthetic_or_unsigned"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49449416394",
+     "note": "ws-exit-realmodel d689045 (CP18-04/05/06, D cp25, B f09a7f5)"
+    }
+   ],
+   "limitations": [
+    "Comparison arms A-E refused (mechanisms not composed).",
+    "No run on the owner's evaluator deployment."
+   ],
+   "equivalent_search": "CP18-03..06"
+  },
+  {
+   "id": "CP18-01",
+   "title": "agent correction lifecycle across every stage",
+   "owners": [
+    "C",
+    "A"
+   ],
+   "root_cause": "deliverables, validation, feedback and rework defined per stage ad hoc instead of from one contract",
+   "builder_status": "IN_PROGRESS",
+   "correction": "CR-0016 rev 2 (owner approved): record:stage_rework attempt slots keyed (project, kind, slot), expected_version 0 (no duplicates), MAX_REWORK 2 then ESCALATED, durable across restarts and task versions, findings + deliverable version + decision checks carried, rework shares the project budget; C's stage-obligation table (pending compose).",
+   "code": [
+    "asmh/sched/design_stage.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_integration_flow.py::test_the_rework_bound_survives_a_controller_restart",
+    "tests/dev/test_integration_flow.py::test_duplicate_or_concurrent_rework_events_create_one_task_per_slot",
+    "tests/dev/test_integration_flow.py::test_rework_runs_share_the_project_budget_and_cannot_lease_once_it_is_spent",
+    "tests/dev/test_integration_flow.py::test_a_passing_specification_review_gets_no_rework"
+   ],
+   "positive_tests": [
+    "tests/dev/test_integration_flow.py::test_a_rework_task_carries_the_exact_deliverable_and_the_recorded_decision_checks",
+    "tests/dev/test_integration_flow.py::test_a_failed_specification_review_gets_bounded_elicitation_rework_then_escalates"
+   ],
+   "production_evidence": [
+    {
+     "kind": "REAL_MODEL",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49424123662",
+     "note": "run 8: DISCOVERY rework and in-run draft findings worked"
+    }
+   ],
+   "limitations": [
+    "C's every-stage table not yet composed; real-model run to a verified increment outstanding."
+   ],
+   "equivalent_search": "C's stage table covers every agent kind"
+  },
+  {
+   "id": "CP18-02",
+   "title": "unapproved CR-0016 behaviour",
+   "owners": [
+    "A"
+   ],
+   "root_cause": "code ran ahead of the owner decision",
+   "builder_status": "CORRECTED",
+   "correction": "CR-0016 original, amendment 1, revision 2 and the dev QA option approved by the owner on cards 2026-12-15 01:37 UTC; CR-0012 amendment 4 approved 02:20 UTC; governance texts on governance/phase1-controls (21db082, ce537cd, 27b0170). Synthetic QA keys are use DEVELOPMENT and refused by every qualified path.",
+   "code": [
+    "governance/change-requests"
+   ],
+   "negative_tests": [
+    "tests/dev/test_trial_results.py::test_a_trial_on_a_synthetic_or_unsigned_qa_manifest_is_never_qualified",
+    "tests/dev/test_production_runner.py::test_the_runner_never_signs_a_trial_whose_qa_manifest_is_synthetic_or_unsigned"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49449416394",
+     "note": "ws-exit-realmodel d689045 (CP18-04/05/06, D cp25, B f09a7f5)"
+    }
+   ],
+   "limitations": [
+    "Governance texts reach main with the next checkpoint merge."
+   ],
+   "equivalent_search": "every CR-gated behaviour checked against approved CR status"
+  },
+  {
+   "id": "CP18-03",
+   "title": "actual benchmark mechanism and mandatory-control enforcement",
+   "owners": [
+    "EXIT",
+    "B",
+    "C",
+    "D"
+   ],
+   "root_cause": "configuration identity was a registered digest, not derived from what ran",
+   "builder_status": "IN_PROGRESS",
+   "correction": "asmh/evals/arms.py ArmMechanism: identity = settings + kind + implementation + source digest; config digest derived from it; mechanism re-checked at start, every round and finish; relabelling and foreign planes refused; signed controls = B's observed_controls from committed enforcement records.",
+   "code": [
+    "asmh/evals/arms.py",
+    "asmh/evals/production.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_production_runner.py::test_a_full_asmh_execution_cannot_be_relabelled_as_a_baseline_or_another_configuration",
+    "tests/dev/test_production_runner.py::test_an_ablation_the_composed_mechanism_does_not_apply_is_refused",
+    "tests/dev/test_production_runner.py::test_a_mechanism_changed_during_the_trial_withdraws_its_authority"
+   ],
+   "positive_tests": [
+    "tests/dev/test_production_runner.py::test_the_signed_controls_are_the_observed_ones_not_the_configured_ones"
+   ],
+   "production_evidence": [],
+   "limitations": [
+    "Comparison arm mechanisms A-E (S1.15.2, S1.17.9 NOT_STARTED) are not composed; their trials are refused.",
+    "The plane applies no ablation setting yet, so F-minus is refused."
+   ],
+   "equivalent_search": "N04, CP17-03"
+  },
+  {
+   "id": "CP18-04",
+   "title": "production trial lifecycle recovery",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "runner state was process-local",
+   "builder_status": "CORRECTED",
+   "correction": "resume at each boundary from committed records (registration, authorization, project, execution record before register finish), per-trial lock, register flock + head check.",
+   "code": [
+    "asmh/evals/production.py",
+    "asmh/evals/trials.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_production_runner.py::test_a_trial_interrupted_at_any_boundary_resumes_as_the_same_trial",
+    "tests/dev/test_production_runner.py::test_concurrent_starts_of_one_trial_run_it_once",
+    "tests/dev/test_production_runner.py::test_a_second_process_cannot_append_to_a_register_it_has_not_replayed",
+    "tests/dev/test_production_runner.py::test_a_finished_trial_and_a_sealed_register_are_never_run_or_sealed_again"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49449416394",
+     "note": "ws-exit-realmodel d689045 (CP18-04/05/06, D cp25, B f09a7f5)"
+    }
+   ],
+   "limitations": [
+    "Failure injection is in-process; not exercised on the KVM runner."
+   ],
+   "equivalent_search": "conductor recovery CP15-05"
+  },
+  {
+   "id": "CP18-05",
+   "title": "mandatory protected-root inventory",
+   "owners": [
+    "EXIT",
+    "C",
+    "D"
+   ],
+   "root_cause": "protected roots were assumed, not inventoried",
+   "builder_status": "CORRECTED",
+   "correction": "asmh-protected-roots/1 inventory (4 purposes) from the evaluator deployment; probe plants the canary in every root; qualification /3 and TrialAuthorization bind its digest; runner requires it and re-reads it at finish.",
+   "code": [
+    "asmh/evals/protected_roots.py",
+    "tools/qualify_slice.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_production_runner.py::test_a_missing_partial_or_substituted_protected_root_inventory_is_refused_before_the_start_line",
+    "tests/dev/test_production_runner.py::test_the_runner_cannot_be_composed_without_the_deployments_protected_root_inventory",
+    "tests/dev/test_production_runner.py::test_a_protected_root_inventory_changed_during_the_trial_gets_no_signed_execution",
+    "tests/dev/test_qualify_slice.py::test_an_agent_run_that_mounts_any_protected_root_fails_hidden_variants_frozen"
+   ],
+   "positive_tests": [
+    "tests/dev/test_qualify_slice.py::test_the_store_probe_plants_the_canary_in_every_protected_root_and_binds_the_inventory"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49449416394",
+     "note": "ws-exit-realmodel d689045 (CP18-04/05/06, D cp25, B f09a7f5)"
+    }
+   ],
+   "limitations": [
+    "KVM store probe over the full synthetic inventory pending (eval on the new head).",
+    "Owner must provide the real protected-roots.json on the runner."
+   ],
+   "equivalent_search": "C's declaration, D's protected store"
+  },
+  {
+   "id": "CP18-06",
+   "title": "unsuccessful trial with no verified product",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "result contract required a candidate commit",
+   "builder_status": "CORRECTED",
+   "correction": "candidate None only when the outcome is not DONE and every criterion FAILs; success 0; cost and history kept; no CR needed.",
+   "code": [
+    "asmh/evals/results.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_trial_results.py::test_a_no_product_result_cannot_claim_success_or_a_fabricated_commit",
+    "tests/dev/test_trial_results.py::test_a_signed_score_or_a_grading_without_candidate_is_refused"
+   ],
+   "positive_tests": [
+    "tests/dev/test_trial_results.py::test_a_trial_that_ends_before_any_verified_product_is_an_unsuccessful_trial_with_its_cost",
+    "tests/dev/test_production_runner.py::test_a_trial_that_stops_before_any_verified_product_is_signed_as_unsuccessful"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49449416394",
+     "note": "ws-exit-realmodel d689045 (CP18-04/05/06, D cp25, B f09a7f5)"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": "every stage of failure (DISCOVERY..IMPLEMENTATION)"
+  },
+  {
+   "id": "CP18-08",
+   "title": "traceability evidence completeness",
+   "owners": [
+    "A",
+    "B",
+    "C",
+    "D"
+   ],
+   "root_cause": "register classes did not show evidence readiness",
+   "builder_status": "IN_PROGRESS",
+   "correction": "tools/traceability_register.py register; this finding register added.",
+   "code": [
+    "tools/traceability_register.py",
+    "tools/finding_register.py"
+   ],
+   "negative_tests": [],
+   "production_evidence": [],
+   "limitations": [
+    "EVIDENCE_READINESS classes and per-owner production-path tests pending."
+   ],
+   "equivalent_search": ""
+  }
+ ]
+}
