@@ -25,6 +25,11 @@ are recorded as cancel requests right after (the scheduler cancels them with T18
 8. SR-24 (S1.16.6, FR-TG-10, reviewer 3 AT3-05, reviewer 2 A8): IMPLEMENTATION and REPAIR tasks are admitted only
    after a planning cycle derived the priorities (asmh.sched.planning, stored in the capability register); their
    objective must be a derived priority and their criteria must belong to the selected capability.
+9. leasable as planned (real-model run 14): a task whose own fields already fail the lease (T03) is refused here,
+   with findings the planner can fix in the same run, instead of sitting READY forever: its own budget must take the
+   first call (the run part of the T03 budget_reserved check, on a fresh run), and, when a runtime
+   catalogue is composed (`runtime_for`), some composed runtime must serve its `required_policies` (the finding
+   names the policies the composed runtimes serve). T03 still re-checks both in the lease transaction.
 
 Not here: K10 incident repairs (phase 6, R31).
 """
@@ -33,13 +38,14 @@ from __future__ import annotations
 from collections import deque
 from functools import lru_cache
 from importlib import resources
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 import yaml
 
-from asmh.core.api import (Conflict, PolicyDenied, ReadView, TransitionEngine, ValidationError, freeze, new_id,
-                           thaw)
+from asmh.core.api import (Conflict, PolicyDenied, ReadView, TransitionEngine, ValidationError, budget_headroom,
+                           freeze, new_id, thaw)
 from asmh.schemas import k5
+from asmh.sched.budget import first_call
 from asmh.sched.leases import LeaseManager
 
 RISK_ORDER = ("LOW", "MEDIUM", "HIGH", "CRITICAL")      # K5 common riskClass, ascending (pinned by a test)
@@ -132,11 +138,27 @@ def kahn_acyclic(nodes: set[str], edges: list[tuple[str, str]]) -> list[str]:
     return sorted(n for n, d in indeg.items() if d > 0)
 
 
+@lru_cache(maxsize=1)
+def _policies() -> tuple[str, ...]:
+    """Every policy a task may require (K5 task-graph-update `required_policies` enum)."""
+    item = k5().schema(BODY_SCHEMA)["properties"]["add_tasks"]["items"]
+    return tuple(item["properties"]["required_policies"]["items"]["enum"])
+
+
+class _Planned:
+    """A task as planned (not yet committed), for the T03 checks admission can already decide."""
+
+    def __init__(self, client_ref: str, data: Mapping[str, Any]):
+        self.entity_id, self.data = client_ref, freeze(dict(data))
+
+
 class PlannerAdmission:
-    def __init__(self, engine: TransitionEngine, leases: LeaseManager, *, max_objectives: int = MAX_OBJECTIVES):
+    def __init__(self, engine: TransitionEngine, leases: LeaseManager, *, max_objectives: int = MAX_OBJECTIVES,
+                 runtime_for: Callable[[Mapping[str, Any]], Any] | None = None):
         if type(max_objectives) is not int or not 1 <= max_objectives <= MAX_OBJECTIVES:
             raise ValidationError("max_objectives is an integer from 1 to 3 (tighten-only)")
         self.engine, self.leases, self.max_objectives = engine, leases, max_objectives
+        self.runtime_for = runtime_for        # C's catalogue.select(task).runtime (None: no runtime composed)
         kinds = task_kinds()
         self.pre_spec, self.spec_bound = set(kinds["pre_specification"]), set(kinds["specification_bound"])
 
@@ -186,6 +208,7 @@ class PlannerAdmission:
             errs.append("FR-TG-01: duplicate client_ref")
         for a in body["add_tasks"]:
             errs += self._task_errors(view, a, objectives, approved, request_ok)
+            errs += self._lease_errors(view, pid, a)
         reg = view.projection(f"record:{CAPABILITY_REGISTER}", pid)
         errs += build_task_errors(view, None if reg is None else thaw(reg.data), body["add_tasks"])   # 8. SR-24
         existing = {t.entity_id: t for t in view.projections("task") if t.data.get("project_id") == pid}
@@ -266,6 +289,23 @@ class PlannerAdmission:
                 req = view.projection("requirement", rid) if rid in ref_ids else None
                 if req is None or k not in thaw(req.data).get("criteria", []):
                     errs.append(f"AUTH-2: {c}: criterion {k} is not in a linked requirement version")
+        return errs
+
+    def _lease_errors(self, view, pid: str, a: Mapping[str, Any]) -> list[str]:
+        """Check 9: what of the lease (T03) the task's own fields already decide."""
+        c, errs = a["client_ref"], []
+        planned = _Planned(c, {"project_id": pid, "budget": a["budget"]})
+        why = [w for w in budget_headroom(view, planned, first_call(None)) if not w.startswith("project")]
+        if why:                               # the project's budget is the owner's to raise, not the planner's to fix
+            errs.append(f"T03 budget_reserved: {c}: its budget {a['budget']} could never be leased ({'; '.join(why)}); "
+                        f"give it a budget that can take at least one model call")
+        if self.runtime_for is not None:
+            need = list(a.get("required_policies") or ())
+            if self.runtime_for({"required_policies": need}) is None:
+                served = [x for x in sorted(set(need) | set(_policies()))
+                          if self.runtime_for({"required_policies": [x]}) is not None]
+                errs.append(f"T03 runtime_negotiable: {c}: no composed runtime serves required_policies {need}; the "
+                            f"composed runtimes serve {served}: require only policies from that list")
         return errs
 
     def _request_cancel(self, task_id: str, by: str) -> None:
