@@ -850,6 +850,18 @@ def test_a_test_authoring_context_carries_its_obligation_interface_and_every_del
     assert f"test.obligation_id = {ob['id']}" in how and f"job_task_id: {tid}" in how and str(ob["criteria"]) in how
     assert f"'id': '{rid}', 'version': {version}" in how and "inputs_digest: sha256:" in how
     assert "contract.polarity NEGATIVE" in how and "saw_candidate: false" in how
+    assert "test-environment" not in c                                  # no driver mapping composed: no item
+    # run 25: how D's driver runs a black-box test (environment facts), pinned for the job
+    p.ctx.test_environment = lambda task: {"runner": "pytest", "target_env": "ASMH_TARGET",
+                                           "host_env": "ASMH_TARGET_HOST", "port_env": "ASMH_TARGET_PORT"}
+    env = json.loads(p.bundles.resolve(p.ctx(run, t)["ref"]))["contents"]["test-environment"]
+    assert 'os.environ["ASMH_TARGET"]' in env and 'int(os.environ["ASMH_TARGET_PORT"])' in env
+    assert "Never localhost, 127.0.0.1, a fixed port" in env and "urllib.error.HTTPError" in env
+    assert "already up" in env and "standard library only" in env and "pytest" in env
+    p.ctx.test_environment = lambda task: {"runner": "pytest"}
+    with pytest.raises(ValidationError, match="target_env"):
+        p.ctx(run, t)
+    p.ctx.test_environment = None
     stale = {**t, "test_order": {**order, "design_digest": "sha256:" + "9" * 64}}
     c = json.loads(p.bundles.resolve(p.ctx(run, stale)["ref"]))["contents"]
     assert not [k for k in c if k.startswith(("test-obligation/", "interface/"))] and "test-authoring" in c
