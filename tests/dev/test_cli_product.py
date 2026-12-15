@@ -1,0 +1,197 @@
+"""S2.7.4 groundwork: product validation of a command-line C++ product (profile CLI_TOOL, CLI adapter) through the unchanged
+session path (ProductValidationService with ``runner=cli_runner()``), on a real g++ build in a digest-pinned toolchain image.
+
+Seeded defects of the slice-2 kind (vertical-slice protocol SLICE-2: changed error code, performance regression, behaviour change
+outside scope) plus wrong answer, crash and packaging difference; each is invisible to the product's own unit tests and caught by
+a QA-attested obligation with the matching oracle and failure class (EXPECTED_OUTPUT, NUMERICAL, DIFFERENTIAL, PERFORMANCE, time
+limit). The correct product passes INCREMENT and RELEASE_CANDIDATE."""
+from __future__ import annotations
+
+import copy
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from asmh.verify.cli_runtime import CXX_IMAGE, CliSandbox, cli_isolated, cli_runner
+from asmh.verify.manifest import RuntimeManifestRegistry
+from asmh.verify.product_runtime import run_lifecycle
+from asmh.verify.product_store import ProductEvidenceStore
+from asmh.verify.product_validation import ProductValidationService
+from asmh.verify.service import CONTROLLER, freeze
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_product_validation import AGENT, C1, CLOCK, PROJECT, QA, REQV, ROLES  # noqa: E402
+
+SAMPLE = Path(__file__).resolve().parent / "product_sample_cpp" / "repo"
+ENV = {"image": CXX_IMAGE, "services": []}
+BIG = " ".join(str((i * 37) % 1001 - 500) for i in range(10000))
+REFERENCE = ['{"count": 3, "mean": 2.667, "min": 1.000, "max": 5.000}\n', '{"count": 2, "mean": -0.250, "min": -1.500, "max": 1.000}\n']
+
+
+def _image_ready() -> bool:
+    try:
+        return subprocess.run(["docker", "image", "inspect", CXX_IMAGE], capture_output=True, timeout=30).returncode == 0
+    except Exception:
+        return False
+
+
+needs_cxx = pytest.mark.skipif(not _image_ready() and __import__("os").environ.get("ASMH_REQUIRE_GRADER") != "1",
+                               reason="needs Docker and the pinned C++ toolchain image (required in CI)")
+
+
+def cli(stdin):
+    return {"op": "cli", "command": "numstat", "stdin": stdin}
+
+
+def manifest():
+    return {
+        "profile": {"category": "CLI_TOOL", "adapters": ["CLI"],
+                    "oracles": ["EXPECTED_OUTPUT", "NUMERICAL", "DIFFERENTIAL", "PERFORMANCE"]},
+        "build": {"command": ["sh", "build.sh"], "artifact": "dist/numstat.tar.gz"}, "install": {"script": "install.sh"},
+        "startup": {"command_name": "numstat", "args": ["--version"]}, "readiness": {}, "dependencies": [],
+        "interfaces": {"cli": [{"name": "numstat", "path": "numstat"}], "pages": {}, "api": [], "page_views": {}, "devices": []},
+        "journeys": [], "resource_budgets": {"cli_timeout_ms": 5000}, "monitoring": {}, "cleanup": {},
+        "environment": {"network": "DENY_EXCEPT_DECLARED"},
+        "checks": [
+            {"id": "max", "criteria": [C1], "channel": "CLI", "actions": [cli("5 1 2")],
+             "oracle": {"type": "EXPECTED_OUTPUT", "field": "json.max", "expected": 5.0}},
+            {"id": "mean", "criteria": [C1], "channel": "CLI", "actions": [cli("5 1 2")],
+             "oracle": {"type": "NUMERICAL", "field": "json.mean", "reference": 2.6666667, "abs_tol": 0.001}},
+            {"id": "invalid-input-exit", "criteria": [C1], "channel": "CLI", "actions": [cli("1 x")],
+             "oracle": {"type": "EXPECTED_OUTPUT", "field": "exit_code", "expected": 2}},
+            {"id": "empty-input-exit", "criteria": [C1], "channel": "CLI", "actions": [cli("")],
+             "oracle": {"type": "EXPECTED_OUTPUT", "field": "exit_code", "expected": 3}},
+            {"id": "unchanged-output", "criteria": [C1], "channel": "CLI", "actions": [cli("5 1 2"), cli("1 -1.5")],
+             "oracle": {"type": "DIFFERENTIAL", "field": "stdout", "recording": REFERENCE, "documented_changes": {}}},
+            {"id": "large-input-time", "criteria": [C1], "channel": "CLI", "actions": [cli(BIG)], "limits": {"time_ms": 250, "memory_mb": 256},
+             "oracle": {"type": "EXPECTED_OUTPUT", "field": "json.count", "expected": 10000}},
+            {"id": "latency", "criteria": [C1], "channel": "CLI", "actions": [cli(BIG)] * 20,
+             "oracle": {"type": "PERFORMANCE", "quantile": 0.95, "max_ms": 150, "min_samples": 20}},
+        ]}
+
+
+SEEDED = {
+    "wrong_answer": ("src/stats.cpp", "s.max = std::max(s.max, x);", "s.max = std::max(s.min, x);"),
+    "crash_on_empty_input": ("src/main.cpp", '  if (xs.empty()) { std::cerr << "no numbers\\n"; return 3; }\n', ""),
+    "changed_error_code": ("src/main.cpp", 'std::cerr << error << "\\n"; return 2;', 'std::cerr << error << "\\n"; return 1;'),
+    "behaviour_change_outside_scope": ("src/stats.cpp", '\\"mean\\": %.*f', '\\"average\\": %.*f'),
+    "performance_regression": ("src/stats.cpp", "  s.mean = sum / static_cast<double>(xs.size());\n",
+                               "  s.mean = sum / static_cast<double>(xs.size());\n  volatile double z = 0;\n"
+                               "  for (double a : xs) for (double b : xs) z = z + a * b;\n"),
+    "packaging_differs": ("build.sh", " && cp share/numstat.conf build/pkg/share/", ""),
+}
+EXPECT = {  # variant -> (stage, failing check ids, failure classes)
+    "wrong_answer": ("INCREMENT", {"max", "unchanged-output"}, {"WRONG_ANSWER"}),
+    "crash_on_empty_input": ("INCREMENT", {"empty-input-exit"}, {"RUNTIME_ERROR"}),
+    "changed_error_code": ("INCREMENT", {"invalid-input-exit"}, {"WRONG_ANSWER"}),
+    "behaviour_change_outside_scope": ("INCREMENT", {"unchanged-output"}, {"WRONG_ANSWER"}),
+    "performance_regression": ("INCREMENT", {"large-input-time", "latency"}, {"TIME_LIMIT", "WRONG_ANSWER"}),
+    "packaging_differs": ("RELEASE_CANDIDATE", set(), set()),
+}
+
+
+def git(repo, *a):
+    return subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def snapshot(tmp: Path, variant: str | None = None):
+    repo = tmp / "repo"
+    shutil.copytree(SAMPLE, repo)
+    if variant:
+        f, old, new = SEEDED[variant]
+        text = (repo / f).read_text()
+        assert old in text, (variant, old)
+        (repo / f).write_text(text.replace(old, new))
+    git(repo, "init", "-q")
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.name=b", "-c", "user.email=b@x", "commit", "-q", "-m", variant or "correct")
+    return freeze(repo, git(repo, "rev-parse", "HEAD"), tmp / "snap")
+
+
+def service():
+    m = manifest()
+    reg = RuntimeManifestRegistry(PROJECT, CLOCK, human_roles=lambda i: ROLES.get(i, ()))
+    reg.attest_obligations(m["checks"], QA)
+    reg.register(m, REQV, produced_by=AGENT)
+    store = ProductEvidenceStore(PROJECT, CLOCK, human_roles=lambda i: ROLES.get(i, ()))
+    return ProductValidationService(PROJECT, CLOCK, reg, store, {}, human_roles=lambda i: ROLES.get(i, ()), browser_image=None,
+                                    runner=cli_runner())
+
+
+def test_cli_manifest_registers_with_attested_checks():
+    reg = RuntimeManifestRegistry(PROJECT, CLOCK, human_roles=lambda i: ROLES.get(i, ()))
+    m = manifest()
+    probs, _ = reg.problems(m, REQV)
+    assert any("QA-attested" in p for p in probs)                     # unattested checks never cover a criterion
+    reg.attest_obligations(m["checks"], QA)
+    assert reg.problems(m, REQV)[0] == []
+
+
+def test_separation_rules():
+    good = {"network": "none", "cap_drop": ["ALL"], "user": "10001:10001", "no_new_privileges": True, "docker_socket": False,
+            "image": CXX_IMAGE, "agent_workspace_mounted": False}
+    assert cli_isolated(good) == [] and CXX_IMAGE.startswith("gcc@sha256:")
+    for k, v in (("network", "bridge"), ("user", "0:0"), ("docker_socket", True), ("image", "gcc:14"), ("agent_workspace_mounted", True)):
+        assert cli_isolated(dict(good, **{k: v})), k
+
+
+@needs_cxx
+@pytest.mark.parametrize("variant", [None, *SEEDED])
+def test_unit_tests_pass_on_every_variant(tmp_path, variant):
+    fc = snapshot(tmp_path, variant)
+    r = subprocess.run(["docker", "run", "--rm", "--network", "none", "-v", f"{fc.root}:/r:ro", CXX_IMAGE, "sh", "-c",
+                        "cp -r /r /w && cd /w && sh build.sh >/dev/null && ./build/unit_tests"], capture_output=True, text=True,
+                       timeout=300)
+    assert r.returncode == 0 and "4 passed" in r.stdout, r.stderr
+
+
+@needs_cxx
+def test_adapter_measures_inside_the_container_and_fails_closed(tmp_path):
+    m = manifest()
+    with CliSandbox(snapshot(tmp_path), m, packaged=True) as sb:
+        assert run_lifecycle(sb.act, m) == {p: "PASS" for p in ("BUILD", "INSTALL", "START", "READY", "HEALTH", "DEPENDENCIES")}
+        o = sb.act(cli("1 2 3"))
+        assert o["status"] == "PASS" and o["json"]["count"] == 3 and 0 < o["latency_ms"] < 1000 and o["mem_mb"] > 0
+        assert sb.act({"op": "cli", "command": "rm", "args": ["-rf", "/"]})["status"] == "FAIL"        # undeclared command
+        assert sb.act({"op": "api", "name": "x"})["status"] == "UNKNOWN"
+        assert sb.act({"op": "probe", "what": "dependency", "name": "db"})["status"] == "UNKNOWN"
+        assert sb.artifact.startswith("sha256:") and cli_isolated(sb.separation()) == []
+    m2 = copy.deepcopy(m)
+    m2["install"]["script"] = "../evil.sh"
+    with CliSandbox(snapshot(tmp_path / "b"), m2) as sb:
+        assert run_lifecycle(sb.act, m2)["INSTALL"] == "FAIL"
+
+
+@needs_cxx
+@pytest.mark.parametrize("stage", ["INCREMENT", "RELEASE_CANDIDATE"])
+def test_correct_cli_product_passes(tmp_path, stage):
+    s = service()
+    sess = s.validate(snapshot(tmp_path), stage, REQV, environment=ENV)
+    r = sess.record
+    assert r["verdict"] == "PASS", r["reasons"]
+    assert all(c["verdict"] == "PASS" for c in r["checks"]) and len(r["checks"]) == 7
+    bundle = s.store.get(CONTROLLER, "evidence", r["evidence_digest"], purpose="gate")
+    assert bundle["separation"]["runtime"] == "CLI_PRODUCT_SANDBOX" and {o["action"]["op"] for o in bundle["observations"]} >= {"build", "install", "cli"}
+
+
+@needs_cxx
+@pytest.mark.parametrize("variant", list(SEEDED))
+def test_seeded_cli_defect_is_caught(tmp_path, variant):
+    stage, failing, classes = EXPECT[variant]
+    s = service()
+    sess = s.validate(snapshot(tmp_path, variant), stage, REQV, environment=ENV)
+    r = sess.record
+    tickets = [s.tickets[t].record for t in r["defect_tickets"]]
+    assert r["verdict"] == "FAIL", r["reasons"]
+    if variant == "packaging_differs":
+        assert r["comparisons"]["development_build"]["verdict"] == "PASS"
+        assert "PACKAGING_DIFFERENCE" in {t["class"] for t in tickets}
+        return
+    bad = {c["id"] for c in r["checks"] if c["verdict"] == "FAIL"}
+    assert failing <= bad, (bad, r["reasons"])
+    assert {c["failure_class"] for c in r["checks"] if c["id"] in failing} <= classes | {"WRONG_ANSWER"}
+    assert classes & {c["failure_class"] for c in r["checks"] if c["id"] in failing}
+    assert {t["where"] for t in tickets if t["class"] == "CHECK_FAILED"} >= failing
