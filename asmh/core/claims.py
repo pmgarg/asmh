@@ -166,6 +166,10 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/design_stage.py::_reviews": (
         "NON_AUTHORITY", "A's design-stage controller: which (artifact, digest) pairs already have a REQUESTED or "
         "GRANTED REVIEW, only to avoid requesting a second review; authorises nothing (P05/P07 use granted_on)"),
+    "asmh/sched/design_stage.py::spec_denial": (
+        "NON_AUTHORITY", "A's CR-0016 rev 2 rework trigger: a live (REQUESTED or GRANTED) SPEC approval that covers "
+        "the requirement's CURRENT binds only suppresses an ELICITATION rework task; authorises nothing (Q02 uses B's "
+        "approval_current)"),
     "asmh/arch/capabilities.py::manual_design_reviewed": (
         "AUTHORITY", "C's capability check: GRANTED REVIEW whose binds artifact_digests include the CURRENT design "
         "record digest"),
