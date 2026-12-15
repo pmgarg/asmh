@@ -2663,6 +2663,14 @@ TRIAL_PRODUCT = {"build_command": ("python", "-m", "compileall", "-q", "."),
                  "service_command": ("python", "-I", "/ws/server.py"), "service_port": 8080, "timeout_s": 60}
 
 
+def trial_verification_environment() -> dict:
+    """What C's `verification-environment` context item states, from TRIAL_PRODUCT (what the verifier starts) and
+    D's black-box executor (asmh.verify.service: candidate container with network alias `candidate`, /ws mounted
+    read-only, non-root, read-only root filesystem)."""
+    return {"service_command": list(TRIAL_PRODUCT["service_command"]), "service_port": TRIAL_PRODUCT["service_port"],
+            "host": "candidate", "workspace": "/ws", "read_only": True, "user": "non-root"}
+
+
 TRIAL_SCRIPT = {
     "DISCOVERY": lambda p, t: [("discovery_report.submit", "artifact", discovery_report(p.prj))],
     "ELICITATION": lambda p, t: [("requirement.draft", "artifact",
@@ -2819,6 +2827,10 @@ class PiRuntime:
         self.profiles = ModelProfiles({PROFILE: rm["profile"] if rm is not None else scripted_profile()})
         self.usage = RunUsageRecorder(p.cp.engine, self.profiles)
         bind_kw = {"profiles": self.profiles} if "profiles" in inspect.signature(self.trial.bind).parameters else {}
+        if "verification_environment" in inspect.signature(self.trial.bind).parameters:
+            # run 24: the builder is told how D's black-box executor runs its product (the same mapping the
+            # verifier uses: build_jobs reads TRIAL_PRODUCT), so it listens where the protected tests connect
+            bind_kw["verification_environment"] = lambda task: trial_verification_environment()
         if rm is not None:
             # S1.14.2: a real-model run's runtime spans (each tool call: name, exit code, output size) reach C's
             # collector through the authenticated run API, so a stalled run can be explained (run 18)
