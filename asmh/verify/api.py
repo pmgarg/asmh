@@ -172,3 +172,7 @@ __all__ += ["DELIVERY_RECORD", "DefectDelivery", "delivered_reports", "failed_ob
 from asmh.verify.proposals import BLACKBOX_TARGET_VARS, blackbox_target_problem, mode_problem  # noqa: E402
 
 __all__ += ["BLACKBOX_TARGET_VARS", "blackbox_target_problem", "mode_problem"]
+
+from asmh.verify.obligations import cli_only_criteria, cli_only_obligation, served_over_network  # noqa: E402
+
+__all__ += ["cli_only_criteria", "cli_only_obligation", "served_over_network"]  # CR-0018: for A's SR-01 / P07
