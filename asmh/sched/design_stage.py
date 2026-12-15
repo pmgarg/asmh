@@ -286,6 +286,35 @@ def adr_problems(view, project_id: str, adr, now: datetime) -> list[str]:
     return errs
 
 
+def adr_submission_problems(view, project_id: str, adr: Mapping[str, Any]) -> list[str]:
+    """In-run findings for an AGENT's adr.draft (CR-0016 rev 2 item 2; real-model run 49504066819 stalled at P07 on two
+    PROPOSED ADRs that no later step could ever accept): the SR-04 errors that no later human or controller step can
+    cure. Curable, so NOT reported here: claims that exist in a claim ledger but whose statuses wait for an expert's
+    REVIEW of that ledger, and unresolved limitations that wait for a RISK_ACCEPTANCE. Everything else (fewer than two
+    options, a choice outside the options, no evidence_refs, no cited claim, a cited claim in no ledger of the
+    project, an evidence_ref that is not a stored artifact version) can only be fixed by the author, so the agent is
+    told now. accept_adr and adrs_accepted are unchanged (SR-04 at acceptance and at every evaluation)."""
+    body = {k: v for k, v in thaw(adr).items() if k != "project_id"}
+    recorded: dict[str, str] = {}
+    for led in _records(view, CLAIM_LEDGER, project_id):
+        for c in thaw(led.data).get("ledger", {}).get("claims", []):
+            recorded[c.get("id")] = c.get("status")
+    known = {c: "SUPPORTED" for c in recorded}                # pending review: curable by the expert's REVIEW
+    errs = sr04_adr(dict(body, status="ACCEPTED", research_level=0), known, True)
+    for r in body.get("evidence_refs") or []:
+        found = None
+        for rt in (RESEARCH_PLAN, CLAIM_LEDGER, INTERFACE_CONTRACT, COMPARISON):
+            found = found or view.projection(f"record:{rt}", r.get("id", ""))
+        if found is None or found.data.get("project_id") != project_id or found.version < int(r.get("version", 0) or 0):
+            errs.append(f"SR-04: evidence_ref {r.get('id')} v{r.get('version')} is not a stored artifact version")
+    if errs:
+        errs.append("An ADR is accepted only when it has two or more options, its choice is one of them, evidence_refs "
+                    "name stored artifacts, and its options cite research claims (CLM-<n>) from this project's claim "
+                    f"ledgers; claims in the project's ledgers now: {sorted(recorded) or 'none'}. If no claim supports the "
+                    "decision, do not submit an ADR: record the design in the design compilation")
+    return errs
+
+
 # ------------------------------------------------------------------------------------------------ predicates
 class DesignStagePredicates:
     """The P05/P07 design-stage predicates. Ports: clock() -> datetime (UTC); protected_readiness(project_id, obligation_ids)
@@ -835,4 +864,4 @@ __all__ = ["ADR", "ADR_ACCEPTANCE", "DesignStageController", "MAX_REWORK", "REWO
            "DESIGN_CONTROLLER", "DesignStagePredicates", "INTERFACE_CONTRACT", "RESEARCH_PLAN", "accept_adr",
            "acceptance_id", "adr_problems", "approved_criteria", "artifact_binds", "checks_id", "compilation_of",
            "content_digest", "derive_coverage", "derive_flow_compat", "granted_on", "put_artifact",
-           "register_arch_checks", "sr04_adr", "submit_adr"]
+           "adr_submission_problems", "register_arch_checks", "sr04_adr", "submit_adr"]
