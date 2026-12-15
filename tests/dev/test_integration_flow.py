@@ -2652,6 +2652,12 @@ def trial_manifest(criteria):
             "profile": {"category": "SERVICE", "adapters": ["API"], "oracles": ["EXPECTED_OUTPUT"]}}
 
 
+# An unattended real-model development run has nobody to answer an escalation or an owner approval: once only a person
+# can move the project, the trial ends AWAITING_HUMAN after this much waiting instead of idling to the wall limit (run
+# 11, 49481603027: all agent work was done ~20 minutes in, then ~75 minutes passed waiting on open ESCALATIONs).
+REAL_MODEL_HUMAN_WAIT_S = 300.0
+
+
 TRIAL_PRODUCT = {"build_command": ("python", "-m", "compileall", "-q", "."),
                  "service_command": ("python", "-I", "/ws/server.py"), "service_port": 8080, "timeout_s": 60}
 
@@ -3149,7 +3155,8 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         workers["system"] = lambda pid: [" ".join(str(a.get(k)) for k in ("action", "outcome", "reason") if a.get(k))
                                          for a in system.work(pid, system_job=system_job)]
     p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else op, launcher=agents[0], workers=workers,
-                            max_rounds=rounds, **(({"poll_s": 5.0, "wall_limit_s": 5400.0} if runtime.real_model
+                            max_rounds=rounds, **(({"poll_s": 5.0, "wall_limit_s": 5400.0, "human_wait_s": REAL_MODEL_HUMAN_WAIT_S}
+                                                    if runtime.real_model
                                                    else {"poll_s": 0.5, "wall_limit_s": 1500.0}) if runtime
                                                   else {"wait": lambda s: None}),
                             **p.authority)
