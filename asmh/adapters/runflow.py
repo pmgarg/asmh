@@ -175,6 +175,19 @@ class RuntimeCatalogue:
             return "runtime not registered in this catalogue"
         return self.qualification_of(decl) if self.qualification_of is not None else None
 
+    def served_policies(self) -> dict[str, list[str]]:
+        """Runtime name -> the PROBE-FILTERED capabilities it serves now, for qualified runtimes only: exactly what
+        `select` would match a task's `required_policies` against (real-model run 14: a planner offered a static policy
+        list asked for one no composed runtime serves, so its task was never leased)."""
+        now, out = self._clock(), {}
+        for decl in sorted(self._decl.values(), key=lambda x: (x["runtime"]["name"], x["adapter"]["digest"])):
+            if self.qualification_problem(decl):
+                continue
+            eff, _, _ = effective_capabilities(decl, self.probes, now)
+            name = decl["runtime"]["name"]
+            out[name] = sorted(set(out.get(name, ())) | eff)
+        return out
+
     def select(self, task_data: Mapping[str, Any]) -> Selection:
         d = thaw(task_data)
         rejected = set(d.get("rejected_runtimes") or ())

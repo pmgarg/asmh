@@ -280,7 +280,8 @@ class PiTrial:
         self.context = TaskContext(cp.store, bundles=self.bundles, model_of=lambda t: (model(t)[0], profile_document),
                                    gateway_allows=gateway_allows, proposal_kinds_of=lambda role, kind: kinds_for(role, kind, composed),
                                    protected_of=protected_of,      # C4: D's protected bodies, reference criteria
-                                   scan_evidence=lambda run, scan: record_context_scan(cp.engine, run, scan))
+                                   scan_evidence=lambda run, scan: record_context_scan(cp.engine, run, scan),
+                                   policies_served=self.catalogue.served_policies)   # run 14: what T03 can lease
         builder = RequestBuilder(cp.store, context=self.context, tools=tools or (lambda t: list(TOOLS)),
                                  middleware=self._middleware_ref, credentials=credentials or (lambda r: "trial-runtime"),
                                  policy_bundle=lambda r: policy_bundle(r.get("id", "")), model=model,
