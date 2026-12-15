@@ -1790,6 +1790,21 @@ def test_a_spec_denial_carries_the_evaluation_operators_recorded_checks(store, e
     assert findings == {rid: {"approval": apr, "checks": {"assumptions_recorded": ["ASM-9 not in the elicitation report"]}}}
     (out,) = p.cp.design_stage.step(p.prj)
     assert out.startswith("rework ELICITATION task")
+    # composed: C's TaskContext verifies the reason by recomputing A's spec_denial and shows the denied requirement
+    # with the operator's recorded checks to the rework run (ws-c-cp16d)
+    from asmh.context.bundle import BundleStore
+    from asmh.context.task_context import TaskContext
+    (rw,) = [t for t in p.tasks() if t.data["kind"] == "ELICITATION" and t.data.get("reason")]
+    ctx = TaskContext(store, bundles=BundleStore(), model_of=lambda t: ("m", {}), gateway_allows=lambda c: True,
+                      proposal_kinds_of=lambda r, k: ())
+    with store.read() as u:
+        items = ctx._rework(u, p.prj, "ELICITATION", {**thaw(rw.data), "id": rw.entity_id})
+    (item,) = [i for i in items if i.ref.startswith("rework/spec-denied/")]
+    assert rid in item.text and apr in item.text and "ASM-9 not in the elicitation report" in item.text
+    with store.read() as u:                               # a reason whose digest does not recompute is never shown
+        forged = {**thaw(rw.data), "id": rw.entity_id,
+                  "reason": [dict(thaw(rw.data["reason"])[0], digest="sha256:" + "0" * 64)]}
+        assert not ctx._rework(u, p.prj, "ELICITATION", forged)
 
 def _denied_discovery(p, i=0):
     """A project in DISCOVERY whose current discovery report's DISCOVERY approval was DENIED by the owner."""
