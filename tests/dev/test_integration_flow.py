@@ -17,6 +17,7 @@ verification; budget exhaustion (suspend + escalation); crash recovery on the SQ
 from __future__ import annotations
 
 import functools
+import inspect
 import json
 import subprocess
 import sys
@@ -2688,6 +2689,21 @@ class MergePolicy:                      # B's policy engine port for git.merge: 
         return kind == "MERGE" and branch == "main"
 
 
+def scripted_profile() -> dict:
+    """K5 model profile of the scripted route's model (C05.2), priced exactly as that route's gateway charges."""
+    from asmh.router.api import gateway_pricing, validate_profile
+    from tests.dev.test_pi_adapter import ROUTE
+    from tests.dev.test_runflow import MODEL
+    d = json.loads((Path(__file__).resolve().parents[2]
+                    / "asmh/schemas/examples/artifacts/model-profile/valid-min.json").read_text())
+    d.update({k: MODEL[k] for k in ("provider", "model_id", "model_version")},
+             context_window=1_000_000, max_output_tokens=128_000, inputs=["TEXT"],
+             data_class_permissions=sorted(ROUTE.data_classes),
+             pricing=gateway_pricing(ROUTE.gateway.prices[MODEL["model_id"]]))
+    validate_profile(d)
+    return d
+
+
 class PiRuntime:
     """The trial's agent side on C's real runtime: PiTrial (a real Pi container per run on the composed plane: C's
     local negotiation and run guards, B's sandbox manager, B's K6 decision for every tool call, the budgeted model
@@ -2748,7 +2764,13 @@ class PiRuntime:
                                              requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
             if rm.get("tap"):
                 gateway = rm["tap"](gateway)
-        self.trial.bind(p.cp, model_gateway_for=gateway,
+        # C05.2 model-profile store (S1.6.8) and the usage-record producer priced from it (S1.14.4)
+        from asmh.api.api import RunUsageRecorder
+        from asmh.router.api import ModelProfiles
+        self.profiles = ModelProfiles({PROFILE: rm["profile"] if rm is not None else scripted_profile()})
+        self.usage = RunUsageRecorder(p.cp.engine, self.profiles)
+        bind_kw = {"profiles": self.profiles} if "profiles" in inspect.signature(self.trial.bind).parameters else {}
+        self.trial.bind(p.cp, model_gateway_for=gateway, usage=self.usage, **bind_kw,
                         run_identity=ids, policy=p.cp.run_permissions(confinement_of=self.trial.confinement_of), policy_bundle=lambda r: POLICY_BUNDLE,
                         model=lambda task: (model_doc, PROFILE),
                         profile_document={**model_doc, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY",

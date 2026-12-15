@@ -45,6 +45,41 @@ PRICES = {
 MODEL_ID = os.environ.get("ASMH_MODEL_ID") or "claude-haiku-5-5"
 assert MODEL_ID in PRICES, f"unknown model {MODEL_ID!r}: add its list price to PRICES first"
 
+# C05.2 model profiles of the dispatchable models: limits and features as the provider documents them
+# (platform.claude.com/docs/en/models/<model>/overview, read 2026-12-15), never invented. Pricing is NOT taken from
+# here: the profile is priced exactly as B's gateway charges (gateway_pricing), so usage records reconcile with the
+# ledger. read_price_ratio is the documented cache-read ratio (5% on Sonnet/Opus 5.5; the gateway still charges 10%,
+# which overstates their cache-read spend: reported to B).
+DOCUMENTED = {
+    "claude-haiku-5-5": {"context_window": 1_000_000, "max_output_tokens": 128_000, "read_price_ratio": 0.10},
+    "claude-sonnet-5-5": {"context_window": 1_000_000, "max_output_tokens": 128_000, "read_price_ratio": 0.05},
+    "claude-opus-5-5": {"context_window": 1_000_000, "max_output_tokens": 128_000, "read_price_ratio": 0.05},
+}
+assert set(DOCUMENTED) == set(PRICES)
+
+
+def documented_profile(model_id: str, price, data_classes) -> dict:
+    """The K5 model profile (validated) of a dispatchable model: provider-documented limits, gateway pricing."""
+    from asmh.router.api import gateway_pricing, validate_profile
+    doc = DOCUMENTED[model_id]
+    profile = {
+        "artifact_type": "ModelProfile", "schema_version": "1.0.0-draft.3",
+        "project_id": "tsk_01J00000000000000000000000", "version": 1, "created_at": "2026-12-15T00:00:00.000Z",
+        "produced_by": {"principal": {"id": "asmh-integration-owner", "kind": "service"}},
+        "provider": "anthropic", "model_id": model_id, "model_version": model_id,
+        "context_window": doc["context_window"], "max_output_tokens": doc["max_output_tokens"],
+        "streaming": "TEXT_AND_TOOL_DELTAS", "tool_call_format": "ANTHROPIC_BLOCKS", "parallel_tool_calls": True,
+        "reasoning": {"supported": True, "control": "EFFORT_LEVEL", "levels": ["low", "medium", "high", "xhigh", "max"]},
+        "prompt_caching": {"supported": True, "mode": "EXPLICIT_BREAKPOINTS", "min_tokens": 512, "ttl_seconds": 300,
+                           "read_price_ratio": doc["read_price_ratio"]},
+        "inputs": ["TEXT", "IMAGE"], "structured_output": True, "cancellation": "STREAM_ABORT",
+        "token_counting": "PROVIDER_REPORTED", "data_class_permissions": sorted(data_classes),
+        "pricing": gateway_pricing(price),
+        "conformance_probe_ref": f"documented:platform.claude.com/docs/en/models/{model_id}",
+    }
+    validate_profile(profile)
+    return profile
+
 
 def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list) -> dict:
     from asmh.security.gateway import GatewayConfig, Price
@@ -61,7 +96,23 @@ def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list) -> 
             return g
         return build
     return {"route": route, "ledger": ledger, "ledger_run": ledger_run, "tap": tap, "budget_usd": budget,
-            "model_id": MODEL_ID}
+            "model_id": MODEL_ID,
+            "profile": documented_profile(MODEL_ID, route.gateway.prices[MODEL_ID], route.data_classes)}
+
+
+def _usage(p, run_ids) -> dict:
+    """S1.14.4 on the real run: per-run usage records (priced from the pinned profile) against the ledger's settled
+    model spend (AT-FR-EV-11, 1%). Reported, not asserted: a reconciliation problem is a finding, not a crash."""
+    from asmh.api.api import reconcile_run, usage_records_of
+    from tests.dev.test_integration_flow import ReadViewOf
+    out = {"records": 0, "problems": []}
+    with p.store.read() as u:
+        view = ReadViewOf(u)
+        for rid in run_ids:
+            out["records"] += len(usage_records_of(view, rid))
+            rec = reconcile_run(view, rid)
+            out["problems"] += [f"{rid}: {x}" for x in rec.problems]
+    return out
 
 
 def _settle_isolation(p, timeout_s: float = 120.0) -> None:
@@ -168,6 +219,7 @@ def test_one_real_model_composed_trial_in_microvms(evidence, base_registry, tmp_
                           statuses=sorted({str(r.status) for r in recs}),
                           budget_account_usd=st["model_usd"])
             report.update(_evidence_classes(p, report))
+            report["usage"] = _usage(p, [r.entity_id for r in runs])
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     assert report["model_calls"] > 0, report
