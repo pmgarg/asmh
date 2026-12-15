@@ -33,6 +33,7 @@ from asmh.security.roles import (PRIMARY_INPUT, VERIFICATION_PROFILES, VmPlan, h
                                  workspace_problems)
 
 SANDBOX_OWNER = "C19.sandbox_manager"
+CHECKED_PROFILES = frozenset({"research_experiment"})   # launched only through a composed plan check
 BROKER_OWNER = "C19.broker"
 ACTOR = {"id": "asmh-sandbox-manager", "kind": "service"}
 BROKER_ACTOR = {"id": "asmh-secret-broker", "kind": "service"}
@@ -82,16 +83,21 @@ class SandboxManager:
     def __init__(self, engine: Any, backend: SandboxBackend, *, state_dirs: tuple[str, ...] = (),
                  mount_plan_check: Callable[..., Any] | None = None,
                  workspace_of: Callable[[str], "Mapping[str, str] | None"] | None = None,
-                 candidate_roots: tuple[str, ...] = ()):
+                 candidate_roots: tuple[str, ...] = (),
+                 profile_checks: "Mapping[str, Callable[[str, str | None, VmPlan], list[str]]] | None" = None):
         """`workspace_of(run_id)` -> the run's K1 start-request workspace {ref, mode} (None: the run has none).
         With it every run's workspace is checked against its profile (CR-0014: the sandbox enforces the reference and
         mode independently of the runtime adapter); without it no research / test_author / trace_discovery /
         semantic_judge run is created, and the other profiles keep their trust-zone mounts and modes only.
         `candidate_roots`: host directories holding candidate code,
-        builder output or protected suites, never reachable by the candidate-isolated profiles (SR-15)."""
+        builder output or protected suites, never reachable by the candidate-isolated profiles (SR-15).
+        `profile_checks`: {profile: check(run_id, task_id, plan) -> problems}, run on the exact plan before the backend
+        is asked to create it; a profile in CHECKED_PROFILES (research_experiment, C09 G03) is refused when no check
+        for it is composed."""
         self.engine, self.backend = engine, backend
         self.state_dirs, self.mount_plan_check = tuple(state_dirs), mount_plan_check
         self.workspace_of, self.candidate_roots = workspace_of, tuple(candidate_roots)
+        self.profile_checks = dict(profile_checks or {})
 
     def profile_of(self, run, task) -> str:
         d = thaw(run.data)
@@ -123,6 +129,13 @@ class SandboxManager:
             raise PolicyDenied(f"run {run_id}: sandbox refused for profile {prof}: {bad}")
         plan = plan_vm(prof, host_paths, state_dirs=self.state_dirs,
                        mount_plan_check=self.mount_plan_check, assurance_type=assurance)
+        check = self.profile_checks.get(prof)
+        if check is None and prof in CHECKED_PROFILES:
+            raise PolicyDenied(f"run {run_id}: profile {prof} needs its plan check composed (fail closed)")
+        if check is not None:
+            bad = list(check(run_id, run.data.get("task_id"), plan))
+            if bad:
+                raise PolicyDenied(f"run {run_id}: sandbox plan refused for profile {prof}: {bad}")
         info = thaw(self.backend.create(run_id, plan))
         self.engine.put_record("sandbox", run_id, {
             "run_id": run_id, "status": "ACTIVE", "profile": prof, "network": plan.network,

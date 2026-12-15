@@ -95,3 +95,6 @@ from asmh.security.observed_controls import activated_bundles, observed_controls
 __all__ += ["OBSERVABLE_CONTROLS", "activated_bundles", "observed_controls"]
 from asmh.security.dep_proposals import dependency_committers, run_subject  # noqa: F401,E402
 __all__ += ["dependency_committers", "run_subject"]
+from asmh.security.research_route import (EXPERIMENT_PROFILE as RESEARCH_EXPERIMENT_PROFILE,  # noqa: F401,E402
+                                          ResearchEgress, experiment_plan_check, run_profile_of)
+__all__ += ["RESEARCH_EXPERIMENT_PROFILE", "ResearchEgress", "experiment_plan_check", "run_profile_of"]
