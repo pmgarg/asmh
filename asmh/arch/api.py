@@ -2,12 +2,38 @@
 
 S1.16.8 (FR-SM-14): the capability register and phase fallbacks. `CapabilityRegister(...).guards()` supplies the
 K2 guard `capability_available` (P07, T01, T03) for the composition root; `judge_calibrated()` and `trace_mode()`
-answer the phase questions of SR-07 (verification) and the trace report. Architecture selection, ADRs and the design
-compiler follow in later stories. Implementation status is tracked per story in governance/implementation-ledger.json.
+answer the phase questions of SR-07 (verification) and the trace report. Implementation status is tracked per story in
+governance/implementation-ledger.json.
+
+Phase 2 (w1; S2.4.1-S2.4.4, S2.6.3, S2.6.4, S2.7.1, S2.7.8, S2.7.9): the design compiler (compiler.py), SR-01 coverage
+(coverage.py), interface semantics and the sound schema comparator (semantic.py, compat.py), domain profiles
+(profiles.py) and the frozen architecture basis with SR-25 comparison (architecture.py).
 """
 from asmh.arch.capabilities import (DESIGN_RECORD, FALLBACKS, Capability, CapabilityRegister,  # noqa: F401
                                     current_design_record, design_binds, design_record_digest, manual_design_reviewed, register,
                                     register_problems)
 
+from asmh.arch.architecture import (ARCH_DIMENSIONS, HeldArtifacts, compare_architectures,  # noqa: F401
+                                    comparison_problems, design_fingerprint, feasibility_check, feasibility_verdict,
+                                    freeze_basis, spike_meets, still_current)
+from asmh.arch.compat import compare as schema_compare  # noqa: F401
+from asmh.arch.compiler import (CompileResult, CycleError, ProposedSynthesizer, SpecSynthesizer,  # noqa: F401
+                                Synthesizer, compile_design, elicitation_questions, order_respected, planning_tasks,
+                                requirement_graph)
+from asmh.arch.coverage import (check_submitted_report, coverage_report, derive_coverage,  # noqa: F401
+                                satisfaction)
+from asmh.arch.profiles import PROFILES, Profile, check_profile_record, profile  # noqa: F401
+from asmh.arch.semantic import (compat_evidence, derive_flow_compat, derive_implementation_state,  # noqa: F401
+                                derive_interface_reuse, interface_change, schema_compat, sr08_interface)
+
 __all__ = ["DESIGN_RECORD", "FALLBACKS", "Capability", "CapabilityRegister", "current_design_record",
-           "design_binds", "design_record_digest", "manual_design_reviewed", "register", "register_problems"]
+           "design_binds", "design_record_digest", "manual_design_reviewed", "register", "register_problems",
+           # phase 2 w1
+           "ARCH_DIMENSIONS", "HeldArtifacts", "compare_architectures", "comparison_problems", "design_fingerprint",
+           "feasibility_check", "feasibility_verdict", "freeze_basis", "spike_meets", "still_current", "schema_compare",
+           "CompileResult", "CycleError", "ProposedSynthesizer", "SpecSynthesizer", "Synthesizer", "compile_design",
+           "elicitation_questions", "order_respected", "planning_tasks", "requirement_graph",
+           "check_submitted_report", "coverage_report", "derive_coverage", "satisfaction",
+           "PROFILES", "Profile", "check_profile_record", "profile",
+           "compat_evidence", "derive_flow_compat", "derive_implementation_state", "derive_interface_reuse",
+           "interface_change", "schema_compat", "sr08_interface"]
