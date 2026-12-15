@@ -160,20 +160,22 @@ def completion_problem(view: Any, task: Any, run_id: str) -> str | None:
 
 
 # ------------------------------------------------------------------------------------------- completion extras
-def _project_drafts(view: Any, project_id: str) -> list[dict[str, Any]]:
-    return [thaw(p.data) for p in sorted(view.projections("requirement"), key=lambda p: p.entity_id)
-            if p.data.get("project_id") == project_id and p.state == "DRAFT" and not p.data.get("derived_from")]
-
-
 def _draft_set_clean(view: Any, task: Mapping[str, Any]) -> list[str]:
-    """The project's DRAFT requirement set passes the draft-level part of the automated specification review
-    (FR-RQ-07): what attach_review would find without the report."""
-    from asmh.req.api import check_set
-    drafts = _project_drafts(view, str(task.get("project_id")))
+    """The project's requirement set passes the draft-level part of the automated specification review (FR-RQ-07):
+    what the review finds over the requirements still in DRAFT, beyond what it finds on the submitted ones.
+
+    Run 10: the evaluation operator submitted the SPEC (Q01, DRAFT -> PROPOSED) as soon as the elicitation report
+    was ACCEPTED, while the ELICITATION run was still running. The gate then read "no DRAFT requirement", refused the
+    run's completion twice and failed it (FAILED_RETRYABLE) although its work was done. A requirement that left DRAFT
+    through Q01 passed this review (Q01 requires the attached automated review), so the set is judged as it is now:
+    remaining DRAFTs are checked against the submitted ones; none left but submitted ones present = clean; neither =
+    refused."""
+    from asmh.req.api import added_findings, review_sets
+    drafts, submitted = review_sets(view.projections("requirement"), str(task.get("project_id")))
     if not drafts:
-        return ["the project has no DRAFT requirement: draft each requirement with requirement.draft"]
-    found = check_set(drafts)["findings"]
-    return [f"the specification review finds: {f}" for f in found]
+        return [] if submitted else \
+            ["the project has no DRAFT requirement: draft each requirement with requirement.draft"]
+    return [f"the specification review finds: {f}" for f in added_findings(submitted, drafts)]
 
 
 EXTRA_COMPLETION: dict[str, Callable[[Any, Mapping[str, Any]], list[str]]] = {"draft_set_clean": _draft_set_clean}
@@ -326,24 +328,27 @@ def _design_coverage(view, task, kind, body) -> list[str]:
 
 def _report_review(view, task, kind, body) -> list[str]:
     """What the automated specification review finds once this elicitation report is the linked one, beyond what
-    it finds on the drafts alone: OPEN BLOCKING/MAJOR ambiguities, OPEN conflicts, UNANSWERED questions."""
-    from asmh.req.api import check_set
+    it finds on the requirements alone: OPEN BLOCKING/MAJOR ambiguities, OPEN conflicts, UNANSWERED questions."""
+    from asmh.req.api import check_set, review_sets
     rep = thaw(body).get("report") if isinstance(body, Mapping) else None
     if not isinstance(rep, Mapping):
         return []
-    drafts = _project_drafts(view, str(task.get("project_id")))
-    before = set(check_set(drafts)["findings"]) if drafts else set()
-    return [f for f in check_set(drafts, rep)["findings"] if f not in before]
+    drafts, submitted = review_sets(view.projections("requirement"), str(task.get("project_id")))
+    reqs = submitted + drafts
+    before = set(check_set(reqs)["findings"]) if reqs else set()
+    return [f for f in check_set(reqs, rep)["findings"] if f not in before]
 
 
 def _draft_review(view, task, kind, body) -> list[str]:
-    from asmh.req.api import check_set, revisable_draft
+    """requirement.draft: what the review newly finds with this draft added (or replacing the draft it revises),
+    against the other drafts AND the requirements already submitted (run 10: the SPEC can be submitted mid-run)."""
+    from asmh.req.api import added_findings, review_sets, revisable_draft
     pid = str(task.get("project_id"))
-    target = revisable_draft([p for p in view.projections("requirement") if p.data.get("project_id") == pid],
+    reqs = list(view.projections("requirement"))
+    target = revisable_draft([p for p in reqs if p.data.get("project_id") == pid],
                              thaw(body).get("title") if isinstance(body, Mapping) else None)
-    drafts = [d for d in _project_drafts(view, pid) if d.get("id") != target]     # a revision replaces its draft
-    before = set(check_set(drafts)["findings"]) if drafts else set()
-    return [f for f in check_set(drafts + [{**thaw(body), "id": "this draft"}])["findings"] if f not in before]
+    drafts, submitted = review_sets(reqs, pid, exclude={target} if target else ())
+    return added_findings(submitted + drafts, [{**thaw(body), "id": "this draft"}])
 
 
 def _constraint_entity(view, task, kind, body) -> list[str]:

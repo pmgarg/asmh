@@ -197,3 +197,22 @@ once locally against A's real `spec_denial` on ws-a-cp18f (deny, Q03, recompute,
   semantics, so a consultation answer or accepted proposal reaches it). A writable run without a tree, an unknown
   mode, or a writer without `bundle_only` stays fail closed. Needs A: `Checkpoints.write(bundle_only=True)` for RUN
   scope records `workspace_commit: None, bundle_only: True` (no snapshot). PiTrial.bind sets `cp.run_checkpoint`.
+
+## Follow-up (cp16i): run 10 ELICITATION FAILED after its work was accepted
+
+* Evidence (run 49459259955 report): the ELICITATION run's result was FAILED with no error, after its drafts and two
+  elicitation_report.submit were ACCEPTED, and the SPEC grants then came from those drafts.
+* Root cause: the evaluation operator submits the SPEC (Q01, DRAFT -> PROPOSED) as soon as the elicitation report is
+  ACCEPTED, while the run is still running. The completion gate's `draft_set_clean` read only DRAFT requirements, so
+  it found "no DRAFT requirement" and refused completion. The model resent the report (the second accepted report),
+  was refused again, and after N=2 refusals the run FAILED (OUTPUT_INVALID, FAILED_RETRYABLE). Reproduced on
+  committed state: test_req_proposals `test_an_elicitation_run_whose_spec_was_submitted_mid_run_may_complete` fails
+  without the fix with exactly that refusal.
+* Fix: requirements that left DRAFT through Q01 (PROPOSED/APPROVED) passed the review Q01 requires, so the gate
+  judges the set as it is now: DRAFTs left are checked against the submitted ones; none left but submitted = clean.
+* Equivalent defects (same class: the reviews read only DRAFT while the set can move mid-run): the in-run
+  requirement.draft review (stage check and committer) and the report review ignored submitted requirements, so a
+  new draft duplicating or conflicting with a PROPOSED requirement was accepted. Both now review against
+  `asmh.req.api.review_sets` (drafts + submitted, entity ids as finding names) via `added_findings`. A same-title
+  draft after PROPOSED is now refused as a duplicate (it is changed by clarification or a new version), not
+  recorded as a second requirement. The committer checks who may draft before reviewing.
