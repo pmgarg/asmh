@@ -2717,6 +2717,32 @@ def scripted_profile() -> dict:
     return d
 
 
+def _call_reservation_of(engine, route, model_id):
+    """The per-call reservation port for admission check 9, from what the gateway actually reserved in the project
+    (record:budget_reservation `maximum`, purpose model: the largest for the task's kind, else the largest of any
+    kind), else the gateway's floor for an empty context (4096 + the route's max_tokens limit at its prices)."""
+    def of(task):
+        best: dict = {}
+        with engine.store.read() as u:
+            for r in u.projections.list("record:budget_reservation"):
+                d = r.data
+                if d.get("project_id") != task.get("project_id") or d.get("purpose") != "model":
+                    continue
+                t = u.projections.get("task", str(d.get("task_id")))
+                kind = None if t is None else t.data.get("kind")
+                m = dict(d.get("maximum") or {})
+                for key in (kind, "*"):
+                    if float(m.get("cost_usd", 0)) > float(best.get(key, {}).get("cost_usd", 0)):
+                        best[key] = m
+        got = best.get(task.get("kind")) or best.get("*")
+        if got:
+            return {"cost_usd": float(got.get("cost_usd", 0)), "tokens": int(got.get("tokens", 0))}
+        price, mo = route.gateway.prices[model_id], route.gateway.max_output_tokens
+        return {"cost_usd": round((4096 * price.input_per_mtok * 1.25 + mo * price.output_per_mtok) / 1e6, 6),
+                "tokens": 4096 + mo}
+    return of
+
+
 class PiRuntime:
     """The trial's agent side on C's real runtime: PiTrial (a real Pi container per run on the composed plane: C's
     local negotiation and run guards, B's sandbox manager, B's K6 decision for every tool call, the budgeted model
@@ -2797,6 +2823,8 @@ class PiRuntime:
             # collector through the authenticated run API, so a stalled run can be explained (run 18)
             from asmh.api.telemetry import Collector
             p.telemetry = bind_kw["telemetry"] = Collector(pricing=lambda model: None)
+            # admission check 9 (ws-a-cp18r): what one model call of a task reserves (real-model run 22)
+            p.cp.call_reservation_for = _call_reservation_of(p.cp.engine, rm["route"], model_doc["model_id"])
         self.trial.bind(p.cp, model_gateway_for=gateway, usage=self.usage, **bind_kw,
                         run_identity=ids, policy=p.cp.run_permissions(confinement_of=self.trial.confinement_of), policy_bundle=lambda r: POLICY_BUNDLE,
                         model=lambda task: (model_doc, PROFILE),
