@@ -5137,7 +5137,8 @@
     "governance/handoffs/phase1-ws-d-batch-03.md",
     "tests/dev/test_verify_sanitizer_monitor.py",
     "governance/handoffs/phase1-ws-d-batch-17.md",
-    "governance/handoffs/phase1-ws-d-batch-19.md"
+    "governance/handoffs/phase1-ws-d-batch-19.md",
+    "tests/dev/test_verification_failure_route.py"
    ],
    "independent_review": null,
    "candidate": {
@@ -5152,15 +5153,24 @@
    ],
    "code_refs": [
     "asmh/verify/sanitizer.py",
-    "asmh/verify/enforcement.py"
+    "asmh/verify/enforcement.py",
+    "asmh/verify/failure_route.py",
+    "asmh/verify/flow.py",
+    "asmh/verify/build_jobs.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_verify_sanitizer_monitor.py::test_no_protected_content_leaks_across_the_eval_suite",
     "tests/dev/test_verify_sanitizer_monitor.py::test_cap_is_enforced_and_config_only_lowers_it",
     "tests/dev/test_verify_sanitizer_monitor.py::test_every_report_has_an_audit_record",
-    "tests/dev/test_verify_lifecycle.py::test_s1_9_3_defect_report_cap_is_durable_and_ends_in_t10_with_escalation"
+    "tests/dev/test_verify_lifecycle.py::test_s1_9_3_defect_report_cap_is_durable_and_ends_in_t10_with_escalation",
+    "tests/dev/test_verification_failure_route.py::test_a_failing_candidate_goes_failed_retryable_with_one_defect_report_and_is_retried",
+    "tests/dev/test_verification_failure_route.py::test_at_the_defect_cap_the_task_is_escalated_not_left_verifying",
+    "tests/dev/test_verification_failure_route.py::test_a_refusal_that_is_no_candidate_failure_escalates_instead_of_stalling",
+    "tests/dev/test_verification_failure_route.py::test_a_task_left_verifying_after_its_obligation_set_was_recorded_is_routed_on_the_next_turn",
+    "tests/dev/test_verification_failure_route.py::test_defect_report_deliver_is_owned_by_the_controller",
+    "tests/dev/test_verification_failure_route.py::test_each_task_expects_only_the_obligations_of_its_own_criteria"
    ],
-   "note": "review 2026-12-12: durable per-task count, T10 terminal transition and escalation (asmh/verify/enforcement.py); candidate = main 25d8301 (checkpoint 6, contains batches 17-18), CI run 49065115349 green",
+   "note": "review 2026-12-12: durable per-task count, T10 terminal transition and escalation (asmh/verify/enforcement.py); candidate = main 25d8301 (checkpoint 6, contains batches 17-18), CI run 49065115349 green | batch 53 (run 19): refused T12 of a build task routes to T13 with one sanitized defect report (diagnosed by rule labels) or T10; defect_report.deliver outbox owner; per-task expected obligations leave out obligations a later task realises",
    "integrated_tests": [
     "tests/dev/test_verify_lifecycle.py::test_s1_9_3_defect_report_cap_is_durable_and_ends_in_t10_with_escalation"
    ],
@@ -5173,6 +5183,11 @@
       "tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification",
       "tests/dev/test_integration_flow.py::test_retry_waits_for_the_backoff_then_the_scheduler_retries_and_leases"
      ]
+    },
+    {
+     "with": "A",
+     "item": "real-model run: a builder candidate failing a protected obligation goes VERIFYING -> FAILED_RETRYABLE (T13, one delivered defect report) -> READY (T14) and the next run's context shows the delivered report (C reads asmh.verify.api.delivered_reports)",
+     "exercise": "real-model run 21 or later"
     }
    ],
    "evidence_scope": "COMPONENT"
