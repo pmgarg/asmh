@@ -802,3 +802,46 @@ def test_a_test_review_rework_context_shows_the_verified_denial_and_never_the_te
     p.ctx.protected_of = None                                        # no protected-source port: no rework context
     with pytest.raises(PolicyDenied, match="protected-source port"):
         rework(t)
+
+
+def test_a_test_authoring_context_carries_its_obligation_interface_and_every_delivery_rule(p):
+    """Run 11: 22 protected_test.submit were refused because the test author was never told how to hand back the
+    test file (outputs/<name> and {{output:<name>}}) or which values the test fields take. The job's context now
+    carries the obligation and interfaces it was ordered on (AUTH-4 allow-list) and a pinned item with every rule
+    and this job's exact values; a design record changed since the order gives no obligation item."""
+    from asmh.arch.api import design_record_digest
+    from asmh.verify.jobs import CONTROLLER, order_verification_job
+    from tests.dev.test_integration_flow import DESIGNER, compilation
+    elic = to_requirements(p)
+    with_request(p)
+    rid, apr = approved_requirement(p, elic)
+    p.grant(apr)
+    p.fire("requirement", rid, "Q02")
+    content = compilation(p, ("IF-APPROVE",))
+    did = new_id("art")
+    rec = p.eng.put_record("design_compilation", did, {"project_id": p.prj, "content": content}, project_id=p.prj,
+                           actor=DESIGNER, idempotency_key=new_id("evt"))
+    ob = next(o for o in content["test_obligations"] if o.get("tier") == 2)
+    tid = new_id("tsk")
+    version = p.proj("requirement", rid).data["version"]
+    job = order_verification_job(
+        ordered_by=CONTROLLER, task_id=tid, project_id=p.prj, assurance_type="TEST_AUTHORING",
+        subject_ref={"artifact_id": did, "digest": design_record_digest(rec.data)},
+        request_ref={"artifact_id": did, "digest": "sha256:" + "2" * 64}, objective=f"author the test for {ob['id']}",
+        completion_check="protected_test.submit accepted", requirement_refs=[{"id": rid, "version": version}],
+        risk_class="LOW", budget={"tokens": 1000, "cost_usd": 1.0, "wall_seconds": 60},
+        created_at="2026-12-15T09:00:00Z")
+    order = {"key": "k", "obligation_id": ob["id"], "design_record": did, "design_digest": design_record_digest(rec.data),
+             "criteria": list(ob["criteria"]), "interfaces": list(ob.get("interfaces") or [])}
+    t = {**{k: v for k, v in job.items() if k not in ("version", "state")}, "test_order": order}
+    run = {"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}
+    c = json.loads(p.bundles.resolve(p.ctx(run, t)["ref"]))["contents"]
+    how = c["test-authoring"]
+    assert f"test-obligation/{ob['id']}" in c and all(f"interface/{i}" in c for i in order["interfaces"])
+    assert "`outputs/<name>`" in how and "{{output:<name>}}" in how and "Never compute or type a digest" in how
+    assert f"test.obligation_id = {ob['id']}" in how and f"job_task_id: {tid}" in how and str(ob["criteria"]) in how
+    assert f"'id': '{rid}', 'version': {version}" in how and "inputs_digest: sha256:" in how
+    assert "contract.polarity NEGATIVE" in how and "saw_candidate: false" in how
+    stale = {**t, "test_order": {**order, "design_digest": "sha256:" + "9" * 64}}
+    c = json.loads(p.bundles.resolve(p.ctx(run, stale)["ref"]))["contents"]
+    assert not [k for k in c if k.startswith(("test-obligation/", "interface/"))] and "test-authoring" in c

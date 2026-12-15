@@ -80,7 +80,7 @@ ID_CLASSES: tuple[IdClass, ...] = (
     IdClass("obligation", "^TO-[A-Z0-9_-]+$", "test-obligation ids (`TO-<NAME>`, upper case)"),
 )
 # Fixed K5 ids of this run (any ULID-pattern field with this name): the value is known, so it is stated and checked.
-FIXED = {"project_id": "project", "run_id": "run", "task_id": "task"}
+FIXED = {"project_id": "project", "run_id": "run", "task_id": "task", "job_task_id": "task"}
 REFERENCE_ULID = {"requirement_ref/id": _requirements, "requirement/id": _requirements, "parent/id": _requirements}
 
 
@@ -175,7 +175,11 @@ def id_findings(view: Any, task: Mapping[str, Any], run_id: str | None, kind: st
             if not isinstance(v, str):
                 continue
             ok_form = re.search(pat, v) is not None
-            if cls is not None and cls.allowed is not None:
+            ordered = (task.get("test_order") or {}).get("obligation_id") if leaf == "obligation_id" else None
+            if ordered:                              # run 11: a test-authoring job tests the obligation it was ordered for
+                if v != ordered:
+                    out.append(f"{at}: {v!r} must be this job's obligation {ordered}")
+            elif cls is not None and cls.allowed is not None:
                 ids = allowed(cls.name, cls.allowed)
                 if v not in ids:
                     out.append(f"{at}: {v!r} is not one of the {cls.what}. " + _allowed_text(ids, cls.when_none))

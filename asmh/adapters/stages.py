@@ -410,7 +410,9 @@ CHECK_TEXT = {
     "design_coverage": "the coverage check above",
     "planner_admission": "the task-graph admission checks (objectives, links, acyclic graph, risk, priorities)",
     "merge_request": "the merge-request checks",
-    "protected_test": "the protected-test checks",
+    "protected_test": "the protected-test rules in the context item `test-authoring` (the file handed back through "
+                      "outputs/ and {{output:<name>}}, the obligation, criterion, requirement, contract and authoring "
+                      "fields)",
     "rubric_score": "the rubric-score checks",
     "claim_verdict": "the claim-verdict checks",
     "trace_link": "the trace-link checks",

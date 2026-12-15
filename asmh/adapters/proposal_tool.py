@@ -164,6 +164,40 @@ def default_target(kind: str) -> dict[str, Any]:
     return {"entity": kind.split(".", 1)[0]}
 
 
+# Proposal fields that carry a file the run hands back (run 11): the run writes the file with write_file at
+# outputs/<name> and puts the placeholder {{output:<name>}} in the field; the runtime uploads the file and puts its
+# content digest there. Equivalent search: protected_test.submit is the only kind whose committer reads run outputs.
+OUTPUT_FIELDS: dict[str, tuple[tuple[str, ...], ...]] = {"protected_test.submit": (("test", "body", "content_digest"),)}
+
+
+def output_howto(kind: str) -> str | None:
+    """The instruction for a kind's output fields (None: it has none)."""
+    fields = OUTPUT_FIELDS.get(kind)
+    if not fields:
+        return None
+    names = ", ".join("`" + ".".join(f) + "`" for f in fields)
+    return (f"`{kind}` hands back a file: write it with the `write_file` tool at the relative path `outputs/<name>` "
+            f"(for example `outputs/test_approve.py`; nothing else you write leaves the sandbox), then set {names} to "
+            "the literal text `{{output:<name>}}` (for example `{{output:test_approve.py}}`). The harness uploads "
+            "that file and puts its sha256 digest in the field. Never compute or type a digest yourself: a digest "
+            "that matches no file you wrote to outputs/ is refused.")
+
+
+def output_field_problems(kind: str, body: Any, uploaded: Collection[str]) -> list[str]:
+    """After {{output:<name>}} expansion: each output field must hold the digest of a file this run uploaded."""
+    out = []
+    for path in OUTPUT_FIELDS.get(kind, ()):
+        v: Any = body
+        for k in path:
+            v = v.get(k) if isinstance(v, Mapping) else None
+        if v is None:
+            continue                                  # missing: the schema check names it
+        if v not in uploaded:
+            out.append(f"{'.'.join(path)}: {str(v)[:80]!r} is not the digest of a file this run wrote to outputs/. "
+                       + (output_howto(kind) or ""))
+    return out
+
+
 def check_call(kinds: list[str], kind: Any, body: Any, target: Any) -> list[str]:
     """Local shape checks before anything is sent (the control plane repeats every check)."""
     errs = []
@@ -176,5 +210,5 @@ def check_call(kinds: list[str], kind: Any, body: Any, target: Any) -> list[str]
     return errs
 
 
-__all__ = ["OVERLAYS", "TOOL_NAMES", "overlay_validator", "body_schema", "check_call", "default_target", "envelope_ids", "kinds_for",
+__all__ = ["OUTPUT_FIELDS", "output_field_problems", "output_howto", "OVERLAYS", "TOOL_NAMES", "overlay_validator", "body_schema", "check_call", "default_target", "envelope_ids", "kinds_for",
            "proposal_config", "schema_key"]

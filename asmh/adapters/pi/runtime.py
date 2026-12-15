@@ -349,8 +349,8 @@ class Runtime:
                 body = self.expand_outputs(body)
             except (OSError, ValueError, ValidationError) as e:
                 body, problems_out = None, [f"run output: {e}"]
-            else:
-                problems_out = []
+            else:              # run 11: an output field must carry a file this run wrote to outputs/ (never a typed digest)
+                problems_out = PT.output_field_problems(kind, body, {o["digest"] for o in self.outputs.values()})
             problems = problems_out or PT.check_call(kinds, kind, body, target)
             if problems:
                 text = json.dumps({"status": "NOT_SENT", "errors": problems})

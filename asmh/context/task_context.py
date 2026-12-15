@@ -522,10 +522,70 @@ class TaskContext:
                 else [p for p in self._project_requirements(u, pid) if p.state == "APPROVED"])
         if any(p is None or p.data.get("project_id") != pid for p in reqs):
             raise NotFound("verification job names requirements that do not exist in its project")
-        assurance_inputs_bundle(str(task.get("assurance_type")), [
-            {"kind": "REQUIREMENT_VERSION", "ref": f"{p.entity_id}@{p.data.get('version')}", "state": p.state,
-             "digest": record_digest({k: v for k, v in thaw(p.data).items() if k != "project_id"})} for p in reqs])
-        return self._requirement_items(reqs)
+        inputs = [{"kind": "REQUIREMENT_VERSION", "ref": f"{p.entity_id}@{p.data.get('version')}", "state": p.state,
+                   "digest": record_digest({k: v for k, v in thaw(p.data).items() if k != "project_id"})} for p in reqs]
+        extra: list[CandidateItem] = []
+        order = task.get("test_order")
+        if task.get("assurance_type") == "TEST_AUTHORING" and isinstance(order, Mapping):
+            ob_items, ob_inputs = self._test_order_inputs(u, pid, order)
+            inputs += ob_inputs
+            extra += ob_items
+        allowed = assurance_inputs_bundle(str(task.get("assurance_type")), inputs)
+        if isinstance(order, Mapping) and task.get("assurance_type") == "TEST_AUTHORING":
+            extra.append(self._test_authoring_howto(u, pid, task, order, reqs, record_digest(allowed)))
+        return self._requirement_items(reqs) + extra
+
+    def _test_order_inputs(self, u, pid: str, order: Mapping[str, Any]) -> tuple[list[CandidateItem], list[dict]]:
+        """Run 11: a test author needs the obligation it tests and the interfaces it names (AUTH-4 allow-list kinds
+        TEST_OBLIGATION and INTERFACE_CONTRACT), from the design record its order names, at the digest it was ordered
+        on. A changed or missing design record gives no obligation item (the job is stale; D re-orders it)."""
+        from asmh.arch.api import design_record_digest
+        from asmh.core.interfaces import record_digest
+        from asmh.sched.api import compilation_of
+        rec = u.projections.get("record:design_compilation", str(order.get("design_record")))
+        if rec is None or rec.data.get("project_id") != pid or design_record_digest(rec.data) != order.get("design_digest"):
+            return [], []
+        comp, _ = compilation_of(rec)
+        if not isinstance(comp, Mapping):
+            return [], []
+        ob = next((o for o in comp.get("test_obligations") or () if o.get("id") == order.get("obligation_id")), None)
+        if ob is None:
+            return [], []
+        ifs = [i for i in comp.get("interfaces") or () if i.get("id") in set(ob.get("interfaces") or ())]
+        items = [self._item("ACCEPTANCE_CRITERIA", f"test-obligation/{ob['id']}", f"Test obligation {ob['id']}",
+                            "ORDERED", ob)]
+        items += [self._item("INTERFACE_CONTRACT", f"interface/{i['id']}", f"Interface {i['id']}", "DESIGNED", i)
+                  for i in ifs]
+        inputs = [{"kind": "TEST_OBLIGATION", "ref": f"{rec.entity_id}#{ob['id']}", "digest": record_digest(dict(ob))}]
+        inputs += [{"kind": "INTERFACE_CONTRACT", "ref": f"{rec.entity_id}#{i['id']}", "digest": record_digest(dict(i))}
+                   for i in ifs]
+        return items, inputs
+
+    def _test_authoring_howto(self, u, pid: str, task: Mapping[str, Any], order: Mapping[str, Any], reqs: list,
+                              inputs_digest: str) -> CandidateItem:
+        """Run 11 (the cp15e lesson: the instruction names every rule the run is judged by): how a TEST_AUTHORING job
+        delivers its test, with the exact values of this job."""
+        from asmh.adapters.api import output_howto
+        crit = list(order.get("criteria") or ())
+        req_of = {p.entity_id: {"id": p.entity_id, "version": p.data.get("version")} for p in reqs}
+        lines = [
+            "How to deliver this protected test (each rule is checked; a refusal names what to fix):",
+            f"1. Write the test file. {output_howto('protected_test.submit')}",
+            "2. Send exactly one `protected_test.submit` with body {\"test\": {...}} (see `proposal_schema`):",
+            f"   - test.project_id = {pid}; test.obligation_id = {order.get('obligation_id')}",
+            f"   - test.criterion = one of {crit} (each an APPROVED criterion of this obligation); test.requirement = "
+            f"the requirement that criterion belongs to, as {{id, version}}: {list(req_of.values())}",
+            f"   - test.interface = the interface tested, one of {list(order.get('interfaces') or ())}; test.mode = "
+            "BLACK_BOX or IN_PROCESS",
+            "   - test.contract has preconditions, trigger, expected, assertions (at least one; WITHIN_TOLERANCE needs "
+            "a tolerance) and cleanup; a NEGATIVE obligation needs contract.polarity NEGATIVE",
+            "   - test.body = {language, entry (the test function or file entry point), content_digest = "
+            "\"{{output:<name>}}\"}",
+            f"   - test.authoring = {{job_task_id: {task.get('id')}, inputs_digest: {inputs_digest}, "
+            "saw_candidate: false}; test.status = PROPOSED (or omit it)",
+            "3. You never see candidate code or other protected tests; write the test from the requirement, the "
+            "obligation and the interface only."]
+        return CandidateItem("REMINDER", "test-authoring", _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True)
 
     def _research_plan(self, u, pid, pdata, task) -> list[CandidateItem]:
         return [self._item("RESEARCH_NOTE", f"research-plan/{p.entity_id}", "Research plan", p.state,

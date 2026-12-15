@@ -149,3 +149,16 @@ def test_fixed_and_reference_tables_name_real_schema_leaves(leaf):
     tails = {"/".join(p.split("/")[-2:]) for k in ("consultation.request", "protected_test.submit",
                                                     "requirement.draft") for p in id_paths(k)}
     assert set(REFERENCE_ULID) <= tails
+
+
+def test_a_test_author_must_name_the_obligation_it_was_ordered_for_and_its_own_task_as_the_job():
+    """Run 11: a test-authoring job's protected test names the obligation of its test_order and the job's own task."""
+    job = {"id": TID, "project_id": PID, "kind": "VERIFICATION_JOB", "assurance_type": "TEST_AUTHORING",
+           "current_run_id": RID, "test_order": {"obligation_id": "TO-3"}}
+    body = {"test": {"obligation_id": "TO-4", "authoring": {"job_task_id": "tsk_01ARZ3NDEKTSV4RRFFQ69G5FAX"}}}
+    fs = id_findings(View(), job, RID, "protected_test.submit", body)
+    assert "/test/obligation_id: 'TO-4' must be this job's obligation TO-3" in fs
+    assert f"/test/authoring/job_task_id: 'tsk_01ARZ3NDEKTSV4RRFFQ69G5FAX' must be this task's id {TID}" in fs
+    ok = {"test": {"obligation_id": "TO-3", "authoring": {"job_task_id": TID}}}
+    assert not [f for f in id_findings(View(), job, RID, "protected_test.submit", ok)
+                if "obligation_id" in f or "job_task_id" in f]
