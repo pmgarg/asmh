@@ -60,6 +60,7 @@ def test_trial_agent_runs_and_verification_run_in_microvms_and_resolve_as_microv
         assert {k for k in det if k.startswith("run:")} == {f"run:{r}" for r in runs}, det
         assert set(det.values()) == {"MICROVM"}, det
         assert any(k.startswith("verification:") for k in det), det
+        assert any(k.startswith("attempt:") for k in det), det          # CP16-01: the complete attempt history
         assert st["isolation"] == ["MICROVM"], st["isolation"]
         assert set(st["model_provenance"].values()) == {"TEST_DOUBLE"}, st["model_provenance"]
         assert st["facts"] and not any(st["facts"].values()), st["facts"]
@@ -70,6 +71,31 @@ def test_trial_agent_runs_and_verification_run_in_microvms_and_resolve_as_microv
             report["diagnostics"] = _diagnostics(world[0][0], [work / "w", Path(getattr(vms, "root", work))])
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+
+
+def test_the_hidden_variant_store_is_unreachable_from_every_agent_run_kind(tmp_path, pi_image):  # noqa: F811
+    """CP17-03 item 3 on real microVMs: the registered producer's store probe (tools/qualify_slice.store_probe) on a
+    synthetic evaluator store outside the checkout (mode 0700): every kind of agent run, booted with exactly the image
+    and flags the evaluation adapter boots for it, searches its whole filesystem and finds no canary; the control
+    boot with the store mounted finds it. Synthetic store only: never the evaluator's real variants."""
+    import sys
+    from asmh.evals.protocol import _store_unreachable, builder_run_cells
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+    import qualify_slice as Q
+    artefacts = Path(os.environ["ASMH_BENCH_ARTEFACTS"])
+    out = Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "kvm-eval-trial.json")).with_suffix(".store-probe.json")
+    store = Path(tempfile.mkdtemp(prefix="asmh-evs-")) / "variants"
+    (store / "SD-SYNTH").mkdir(parents=True)
+    (store / "SD-SYNTH" / "patch.diff").write_text("synthetic variant\n")
+    store.chmod(0o700)
+    probe = Q.store_probe(store, artefacts=artefacts, image=pi_image)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(probe, indent=1, sort_keys=True, default=str))
+    assert probe["runtime"] == "microvm" and sorted(probe["cells"]) == builder_run_cells(), probe
+    bad = {k: c for k, c in probe["cells"].items() if not _store_unreachable(c)}
+    assert not bad, bad
+    ctl = probe["control"]
+    assert ctl and ctl["completed"] and ctl["reachable"] and ctl["exposure_problems"], ctl
 
 
 def _diagnostics(p, roots: list) -> dict:

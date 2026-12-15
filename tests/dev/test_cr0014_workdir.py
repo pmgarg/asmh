@@ -129,11 +129,26 @@ PROBE = ("awk '{print $2}' /proc/self/mounts | grep -E '^/(workspace|task|candid
          "touch /assurance/x 2>/dev/null && echo WROTE; echo PROBE-END")
 
 
+RESEARCH_PLAN: dict = {}             # task id -> the research_plan.update body its run proposes
+
+
+def _research_plan(p):
+    """A level 2 research plan for the trial's project (the run's deliverable: mw.completion_gate, CP17-01)."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    body = json.loads((root / "asmh/schemas/examples/proposals/research-plan-update/valid-min.json").read_text())
+    body["plan"]["project_id"] = p.prj
+    for i, r in enumerate(body["plan"]["persistent_rubric"]):
+        r["id"] = f"R{i + 1}"
+    return body
+
+
 def plan(kind, task_id):
     if kind == "RESEARCH":
         return [("shell", "pwd; ls -A; awk '{print $2}' /proc/self/mounts | grep -E '^/workspace' | sed 's/^/SEEN:/'; "
                           "touch x 2>/dev/null && echo WROTE; "
                           "python3 -c \"open('/task/y', 'w')\" 2>/dev/null && echo WROTE"),
+                ("research_plan.update", None, RESEARCH_PLAN[task_id]),   # its deliverable (completion gate)
                 ("text", "research probe: {{shell}}")]
     if kind == "VERIFICATION_JOB":
         return [("shell", PROBE),
@@ -164,7 +179,7 @@ def trial(tmp_path, pi_image, base_registry):  # noqa: F811
 
     def research_plan(ctx):
         submitted.append((thaw(ctx.body), None))
-        return Committed("record:research_plan", f"rp-{ctx.run.run_id}", 1)
+        return Committed("record:research_plan", "rpl_" + ctx.run.run_id.split("_", 1)[1], 1)   # a K5 id
     cs = planner_committers(p.eng, p.leases)
     cs.update(proposal_committers(p.req))
     cs.update({"protected_test.submit": protected_test, "research_plan.update": research_plan})
@@ -281,6 +296,7 @@ def test_a_research_run_completes_in_its_read_only_context_store(trial):
     p.tick()
     task = p.task_of("RESEARCH")
     assert task.state == "LEASED", task.state
+    RESEARCH_PLAN[task.entity_id] = _research_plan(p)
     run = task.data["current_run_id"]
     assert t.workspace_of(run) == k1_workspace_of(p.store)(run) == {"ref": "context_bundle", "mode": "ro"}
     assert t.confinement_of(run) == {"workspace_root": "/task", "outputs_root": "/tmp/asmh-outputs"}

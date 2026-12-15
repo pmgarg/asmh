@@ -194,6 +194,8 @@ def sign_result(result: Mapping, signing: Any) -> dict:
     executor identity it was measured on (incl. its isolation class), signed by the verification controller."""
     b = {"suite": dict(result["suite"]), "verifier_version": result["verifier_version"],
          "executor": dict(result["executor"])}
+    if result["report"].get("project_id") is not None:
+        b["project_id"] = result["report"]["project_id"]    # CP16-05: a project-scoped signer key checks it
     return sign_typed_record(signing, REPORT_SCHEMA, result["report"], b)
 
 

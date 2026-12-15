@@ -1,0 +1,11 @@
+{
+ "cp16_03": {
+  "verdict": "DEFECT_ABSENT",
+  "launcher_calls": 0,
+  "refusal": "registered trial project prj_<id>: no verified trial authorization and authority recheck (CP16-03): nothing runs"
+ },
+ "cp16_06": {
+  "verdict": "DEFECT_ABSENT",
+  "refusal": "TypeError: Conductor.__init__() got an unexpected keyword argument 'protected_inputs'"
+ }
+}

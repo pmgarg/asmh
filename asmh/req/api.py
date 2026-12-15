@@ -7,7 +7,8 @@ review rounds (FR-RQ-07), consultation (C06.4), the minimal discovery report (C0
 engine. Constraints and trajectory constraints (C06.3, C06.6) and the product validation plan (C06.8) are other
 stories. Status per story in governance/implementation-ledger.json.
 """
-from asmh.req.intake import answer_consultation, consultation_record, discovery_problems, discovery_submission
+from asmh.req.intake import (accepted_request_problem, answer_consultation, consultation_record, discovery_problems,
+                             discovery_submission, request_ref_for, request_ref_of)
 from asmh.req.linter import criterion_ids, lint_criteria, lint_criterion
 from asmh.req.records import (REQUIREMENT_GUARDS, adds_behaviour, blocking_open, check_proposer, clarification,
                               entity_problems, entity_view, new_version, record_scope_review, report_assumptions,
@@ -18,7 +19,7 @@ from asmh.req.review import (CHARACTERISTICS_29148, STAKEHOLDER_CLASSES, apply_q
 from asmh.req.service import ApprovalPort, JobPort, RequirementsService
 from asmh.req.proposals import is_brownfield, proposal_committers
 
-__all__ = ["answer_consultation", "consultation_record", "discovery_problems", "discovery_submission",
+__all__ = ["accepted_request_problem", "request_ref_for", "request_ref_of", "answer_consultation", "consultation_record", "discovery_problems", "discovery_submission",
            "criterion_ids", "lint_criteria", "lint_criterion", "REQUIREMENT_GUARDS", "adds_behaviour",
            "blocking_open", "check_proposer", "clarification", "entity_problems", "entity_view", "new_version",
            "record_scope_review", "report_assumptions", "requirement_derive", "requirement_draft",

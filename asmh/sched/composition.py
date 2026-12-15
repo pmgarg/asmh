@@ -42,7 +42,7 @@ from asmh.core.api import (budget_account, Reconciler, SideEffectExecutor, inten
                            evaluation_of, k2, record_digest, thaw)
 
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark
-from asmh.adapters.api import (IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
+from asmh.adapters.api import (run_checkpointer, IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
                                RunEndpoints, TrajectoryRecorder, register_runtime_effects)
 from asmh.policy.api import EngineBundleHighWater, PolicyBundleRegistry
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, PolicyEnforcementPoint, compose_binds,
@@ -200,6 +200,9 @@ class ControlPlane:
     revoked_evidence: Callable[[], Any] | None = None              # signed revocations over the project stores (A11)
     waiver_authority: Any = None                                   # B WaiverAuthority (signed owner authorization)
     workspace_of: Callable[[Mapping], Any] | None = None           # run data -> its Git work tree (checkpoints)
+    # C batch 22: run id -> the run's host Git work tree, for the RUN checkpoint a blocking consultation takes just
+    # before T07 (None for a run without one, e.g. a store-profile run). Absent = no checkpoint port: T07 stays refused
+    run_work_tree_of: Callable[[str], Any] | None = None
     review_budget: Mapping[str, Any] | None = None                 # D's review jobs; None = not composed
     runtime_guards: Mapping[str, Callable] = field(default_factory=dict)   # C RuntimeGuards(catalogue).guards()
     runtime_for: Callable[[Mapping], Any] | None = None            # C catalogue.select(task).runtime
@@ -312,7 +315,13 @@ class ControlPlane:
             self.review_jobs = ReviewJobService(self.engine, self.clock.iso, dict(self.review_budget))
         self.requirements = RequirementsService(self.engine, approvals=ApprovalsPort(self.approvals, self._project_of),
                                                 jobs=self.review_jobs or _NoReviewJobs(), clock=self.clock.iso,
-                                                operator_allowed=self.operator_allowed)   # CR-0012 amendment 1
+                                                operator_allowed=self.operator_allowed,   # CR-0012 amendment 1
+                                                # C batch 22: a blocking consultation checkpoints its run just
+                                                # before T07 (guard checkpoint_current); without a work tree port
+                                                # nothing is checkpointed and T07 stays refused (fail closed)
+                                                checkpoint=run_checkpointer(self.engine, self.checkpoints.write,
+                                                                            workspace_path_of=self.run_work_tree_of)
+                                                if self.run_work_tree_of is not None else None)
         self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts)
         self._reconciler: Reconciler | None = None
         self._gates: dict[str, GateService] = {}
@@ -784,6 +793,13 @@ class ControlPlane:
                                    policy_input=policy_input, environment=environment, clock=self.clock.dt)
         self._dependencies[project_id] = ctl
         return ctl
+
+    def dependency_check_of(self, project_id: str) -> Callable[..., list] | None:
+        """D's merge-boundary port (re-review CP16-04, ``merge_checks(..., dependency_check_of=)``): the merge_check of
+        the project's composed dependency controller, or None when the project has none (D's check then refuses the
+        merge tree: fail closed, never an unchecked merge)."""
+        ctl = self._dependencies.get(project_id)
+        return ctl.merge_check if ctl is not None else None
 
     def _merge_binding_current(self, ctx: Any):
         """B's I01 MERGE check: the recheck of the intent's project's integration controller (none: refused)."""

@@ -135,6 +135,30 @@ class GitHost:
         out = self._git("diff", "--name-only", "--no-renames", "-z", base, candidate).stdout
         return sorted(x for x in out.split("\0") if x)
 
+    def tree_paths(self, tree: str) -> list[str]:
+        """Every file path in ``tree`` (the exact merge tree), recursively."""
+        out = self._git("ls-tree", "-r", "-z", "--name-only", _sha(tree, "tree")).stdout
+        return sorted(x for x in out.split("\0") if x)
+
+    def export_tree(self, tree: str, dest: Path) -> Path:
+        """Write the files of ``tree`` (the exact merge tree) into ``dest`` (new or empty directory) for a check that
+        reads a directory, such as B's dependency merge check. Git's own archive; extraction with the tar ``data``
+        filter (no absolute paths, no links out of ``dest``, no device files)."""
+        import io
+        import tarfile
+        dest = Path(dest)
+        dest.mkdir(parents=True, exist_ok=True)
+        if any(dest.iterdir()):
+            raise ValidationError(f"export target {dest} is not empty")
+        r = subprocess.run(["git", "-C", str(self.repo), "archive", "--format=tar", _sha(tree, "tree")],
+                           capture_output=True, timeout=120,
+                           env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"})
+        if r.returncode != 0:
+            raise ValidationError(f"git archive failed: {r.stderr[:300]!r}")
+        with tarfile.open(fileobj=io.BytesIO(r.stdout)) as t:
+            t.extractall(dest, filter="data")
+        return dest
+
     def is_ancestor(self, a: str, b: str) -> bool:
         return self._git("merge-base", "--is-ancestor", a, b, ok=(0, 1)).returncode == 0
 

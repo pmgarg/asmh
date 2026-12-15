@@ -278,9 +278,33 @@ REVIEW = {"rounds": 0, "unambiguity": "PASS", "completeness": "PASS", "consisten
           "findings": []}
 
 
+REQUEST_TEXT: dict[str, str] = {}        # project id -> its request text, where it is not the flow's default
+
+
+def project_request(project_id):
+    """The project's ACCEPTED record:project_request (id, data as stored): C batch 22, K5 request_ref binding. The
+    trial projects carry the trial product's request (TRIAL_REQUEST), which the real-model runs read."""
+    import hashlib
+    h = hashlib.sha256(f"project-request\0{project_id}".encode()).digest()
+    rid = new_id("art", ms=int.from_bytes(h[10:16], "big"), rand=h[:10])
+    return rid, {"artifact_type": "PROJECT_REQUEST", "project_id": project_id, "status": "ACCEPTED",
+                 "text": REQUEST_TEXT.get(project_id,
+                                          "An expense-approval HTTP API: submit, manager approve, audit log, CSV export."),
+                 "submitted_by": {"id": "olivia", "kind": "human"}, "accepted_by": {"id": "olivia", "kind": "human"}}
+
+
+def accept_request(eng, project_id):
+    """Records the project's ACCEPTED request; returns its K5 request_ref {artifact_id, digest}."""
+    from asmh.req.api import request_ref_of
+    rid, data = project_request(project_id)
+    return request_ref_of(eng.put_record("project_request", rid, data, project_id=project_id, actor=SVC,
+                                         idempotency_key="request-accepted"))
+
+
 def discovery_report(project_id):
+    from asmh.req.api import request_ref_for
     r = json.loads((ROOT / "asmh/schemas/examples/artifacts/discovery-report/valid-full.json").read_text())
-    r.update(project_id=project_id,
+    r.update(project_id=project_id, request_ref=request_ref_for(*project_request(project_id)),
              users=[{"persona": "manager", "goals": ["approve fast"], "pains": ["email"]}],
              journeys=[{"id": "J1", "persona": "manager", "steps": ["open", "approve"], "success_signal": "approved"}],
              success_metrics=[{"id": "M1", "metric": "approval time", "target": "< 1 day", "measurement": "audit"}],
@@ -303,9 +327,10 @@ def to_requirements(p, evaluation=None):
     `evaluation` the trial runner creates the project as an evaluation project (CR-0012)."""
     from asmh.core.api import TRIAL_RUNNER
     p.prj = new_id("prj")
+    ref = accept_request(p.eng, p.prj)
     p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER if evaluation else SVC, idempotency_key="c",
-                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": PROJECT_BUDGET, **({"evaluation": evaluation} if evaluation else {})})
+                 data={"project_id": p.prj, "request_accepted": True, "request_ref": ref, "owner": "olivia",
+                       "risk_class": "LOW", "budget": PROJECT_BUDGET, **({"evaluation": evaluation} if evaluation else {})})
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     disc = p.task_of("DISCOVERY")
@@ -1429,7 +1454,7 @@ def test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_co
     p.prj = new_id("prj")
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
                  data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": PROJECT_BUDGET})
+                       "budget": PROJECT_BUDGET, "request_ref": accept_request(p.eng, p.prj)})
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     ids = p.cp.run_identity(RUN_KEYS, "k1")
@@ -1484,7 +1509,7 @@ def test_the_trigger_router_moves_the_project_from_discovery_to_implementation_w
     p.prj = new_id("prj")
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
                  data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": PROJECT_BUDGET})
+                       "budget": PROJECT_BUDGET, "request_ref": accept_request(p.eng, p.prj)})
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")                 # request.accepted: the intake act
     p.tick()
     assert adv() == []
@@ -1547,6 +1572,69 @@ def test_agent_design_records_reach_implementation_only_through_an_independent_r
     assert adv() == []                                                       # architecture checks not registered
     assert p.cp.design_stage.step(p.prj) == [f"architecture checks registered {did}"]
     assert adv() == ["P07"] and p.state("project", p.prj) == "IMPLEMENTATION"
+
+
+def test_a_denied_design_review_is_not_requested_again_for_the_same_digest(store):
+    """Real-model run 4 (Haiku, 49375561250): the evaluation operator DENIED the review of an incomplete design
+    (coverage INCOMPLETE) and the design-stage controller requested a new REVIEW of the SAME digest on every step, 31
+    times until the round limit. A DENIED review of a digest stands: no new request until a new version exists (which
+    gets its own review), so the stall is visible instead of a request loop."""
+    p = Platform(store)
+    adv = lambda: [t for _, _, t in p.cp.triggers.advance(p.prj)]          # noqa: E731
+    elic = to_requirements(p)
+    rid, spec = approved_requirement(p, elic)
+    p.grant(spec, OWNER)
+    adv()
+    planner = {"id": "planner:run_01J00000000000000000000002", "kind": "agent_role"}
+    did = new_id("art")
+    p.eng.put_record("design_compilation", did, {"project_id": p.prj, "content": compilation(p),
+                                                 "submitted_by": planner},
+                     project_id=p.prj, actor=planner, idempotency_key="dc-1")
+    assert p.cp.design_stage.step(p.prj) == [f"review requested {did}"]
+    (dr,) = [a for a in p.listing("approval") if a.data["kind"] == "REVIEW" and a.state == "REQUESTED"]
+    p.approvals.deny(dr.entity_id, REVIEWER)
+    (rw,) = p.cp.design_stage.step(p.prj)                                    # CR-0016: one rework task, no re-review
+    assert rw.startswith("rework DESIGN task tsk_"), rw
+    assert p.cp.design_stage.step(p.prj) == []                              # the rework task is live
+    assert len([a for a in p.listing("approval") if a.data["kind"] == "REVIEW"]) == 1
+    (task,) = [t for t in p.tasks() if t.data["kind"] == "DESIGN"]
+    (why,) = thaw(task.data["reason"])
+    assert why["type"] == "REVIEW_DENIED" and why["id"] == dr.entity_id and why["record"] == did
+    content = dict(compilation(p), notes="revised after the denied review")
+    cur = p.proj("record:design_compilation", did)
+    p.eng.put_record("design_compilation", did, {"project_id": p.prj, "content": content, "submitted_by": planner},
+                     project_id=p.prj, actor=planner, idempotency_key="dc-2", expected_version=cur.version)
+    assert p.cp.design_stage.step(p.prj) == [f"review requested {did}"]      # a new version: a new review
+
+
+def test_denied_stage_reviews_get_bounded_rework_then_escalate(store, monkeypatch):
+    """CR-0016 (PROPOSED, recommended option): each denied version of the current design gets one rework DESIGN task
+    (carrying the denial and the derived coverage findings); after MAX_REWORK the stage is ESCALATED to the owner and
+    no further task is created. Nothing is granted or relaxed on the way. (Each rework run is taken as finished.)"""
+    from asmh.sched import design_stage as DSM
+    monkeypatch.setattr(DSM.DesignStageController, "_live_task", staticmethod(lambda view, pid, kind: False))
+    p = Platform(store)
+    elic = to_requirements(p)
+    rid, spec = approved_requirement(p, elic)
+    p.grant(spec, OWNER)
+    planner = {"id": "planner:run_01J00000000000000000000002", "kind": "agent_role"}
+    did, outs = new_id("art"), []
+    for i in range(DSM.MAX_REWORK + 1):
+        cur = p.proj("record:design_compilation", did)
+        p.eng.put_record("design_compilation", did, {"project_id": p.prj, "content": dict(compilation(p), notes=str(i)),
+                                                     "submitted_by": planner},
+                         project_id=p.prj, actor=planner, idempotency_key=f"dc-{i}",
+                         expected_version=cur.version if cur is not None else 0)
+        assert p.cp.design_stage.step(p.prj) == [f"review requested {did}"]
+        (dr,) = [a for a in p.listing("approval") if a.data["kind"] == "REVIEW" and a.state == "REQUESTED"]
+        p.approvals.deny(dr.entity_id, REVIEWER)
+        outs.append(p.cp.design_stage.step(p.prj))
+        assert p.cp.design_stage.step(p.prj) == []                          # once per denied digest
+    assert [o[0].split(" task ")[0] for o in outs[:DSM.MAX_REWORK]] == ["rework DESIGN"] * DSM.MAX_REWORK
+    assert outs[-1][0].startswith("stage DESIGN escalated"), outs
+    assert len([t for t in p.tasks() if t.data["kind"] == "DESIGN"]) == DSM.MAX_REWORK
+    recs = p.listing(f"record:{DSM.REWORK_RECORD}")
+    assert sorted(r.data["status"] for r in recs) == ["ESCALATED"] + ["REWORK_TASK"] * DSM.MAX_REWORK
 
 
 def test_a_proposal_kind_offered_by_two_owners_is_refused(store):
@@ -2299,7 +2387,8 @@ TRIAL_SCRIPT = {
                                   {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
                                    "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
                                    "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
-                                   "assumption_ids": []})],
+                                   "assumption_ids": []}),
+                                 ("elicitation_report.submit", "artifact", {"report": elicitation_report(p.prj)})],
     "RESEARCH": lambda p, t: [("research_plan.update", "artifact", _research_plan(p))],
     "DESIGN": lambda p, t: [("design_compilation.submit", "artifact",       # the trial product is an HTTP service
                              {"compilation": compilation(p, kind="API_OPERATION")})],
@@ -2342,8 +2431,16 @@ class PiRuntime:
     TASK_BUDGET = {"tokens": 400000, "cost_usd": 1.0, "wall_seconds": 3600}     # one Pi call reserves body + 12,288
     PROJECT_BUDGET = {"tokens": 4000000, "cost_usd": 10.0, "wall_seconds": 36000}  # synthetic: no model is billed
 
-    def __init__(self, work, clock, microvm=None):
+    def __init__(self, work, clock, microvm=None, real_model=None):
         from asmh.adapters.api import PiTrial
+        # `real_model` (KVM runner only, tests/dev/kvm_real_model_trial.py): {"route": a provider ModelRoute whose
+        # key is read from the runner's key file, "ledger": the aggregate model-spend ledger, "ledger_run": its OPEN
+        # reservation}. No ScriptedAgent then: every model call of every agent run goes to the provider through B's
+        # budgeted gateway (PinnedHTTPS), and the trial is development evidence, never a qualified result.
+        self.real_model = real_model
+        if real_model is not None:     # the project's budget account is the hard cap on the run's total model spend
+            self.PROJECT_BUDGET = {**self.PROJECT_BUDGET, "cost_usd": float(real_model["budget_usd"])}
+            self.TASK_BUDGET = {**self.TASK_BUDGET, "cost_usd": min(1.0, float(real_model["budget_usd"]))}
         from tests.dev.test_pi_adapter import PROFILE
         self.work = Path(work)
         (self.work / "model").mkdir(parents=True, exist_ok=True)
@@ -2371,14 +2468,23 @@ class PiRuntime:
         from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, PROFILE, ROUTE
         from tests.dev.test_runflow import MODEL
         self.p, self.script = p, script
-        self.agent = ScriptedAgent(self.sock, lambda kind, task_id: self.plans.get(task_id, [("text", "no plan")]))
-        self.trial.bind(p.cp, model_gateway_for=p.cp.model_gateway_for(
-                            ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
-                            transports={ROUTE.name: unix_transport(self.sock)},
-                            requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"}))),
+        rm = self.real_model
+        model_doc = MODEL if rm is None else {**MODEL, "model_id": rm.get("model_id", MODEL["model_id"])}
+        if rm is None:
+            self.agent = ScriptedAgent(self.sock, lambda kind, task_id: self.plans.get(task_id, [("text", "no plan")]))
+            gateway = p.cp.model_gateway_for(ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
+                                             transports={ROUTE.name: unix_transport(self.sock)},
+                                             requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
+        else:
+            gateway = p.cp.model_gateway_for(ledger_run=rm["ledger_run"], ledger=rm["ledger"], routes=(rm["route"],),
+                                             transports={},
+                                             requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
+            if rm.get("tap"):
+                gateway = rm["tap"](gateway)
+        self.trial.bind(p.cp, model_gateway_for=gateway,
                         run_identity=ids, policy=p.cp.run_permissions(confinement_of=self.trial.confinement_of), policy_bundle=lambda r: POLICY_BUNDLE,
-                        model=lambda task: (MODEL, PROFILE),
-                        profile_document={**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY",
+                        model=lambda task: (model_doc, PROFILE),
+                        profile_document={**model_doc, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY",
                                                                               "TEST_DATA"]},
                         gateway_allows=lambda dc: True, state_dirs=(str(self.work / "state"),), pipeline=pipeline,
                         repo_of=lambda pid: p.product_repo,
@@ -2388,6 +2494,8 @@ class PiRuntime:
 
     # ---------------------------------------------------------------- the conductor's launcher port
     def launch_all(self, pid):
+        if self.real_model is not None:          # the provider answers: no scripted plans
+            return self.trial.launch_all(pid)
         for t in self.p.tasks():
             run = t.data.get("current_run_id")
             if t.state == "LEASED" and run and t.entity_id not in self.plans \
@@ -2466,7 +2574,7 @@ def _replace_value(v, old, new):
 
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
-          host_factory=None, world=None, registration=None, microvm=None):
+          host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=False):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -2484,7 +2592,10 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     `microvm` (with `pi`, KVM runner only): {"artefacts": pinned firecracker + kernel dir, "rootfs": D's trial rootfs}:
     every agent run boots in B's Firecracker microVM and every verification step runs on D's microVM executor.
     `registration`: the trial's register start-line digest in its evaluation data (a registered trial: the conductor
-    keeps its limits and counts in committed state, re-review M08)."""
+    keeps its limits and counts in committed state, re-review M08).
+    `dev_qa` (real-model DEVELOPMENT runs only, with `merges`): the QA stand-in of dev_qa_register registers the
+    request-derived runtime manifest instead of the operator registering the slice's pre-attested template (the
+    agents' own criteria cannot match the slice's fixed reference criterion)."""
     from asmh.evals.operator import RuleCheck
     from asmh.evals.api import protocol_digest
     template, digests = slice_preattestation()
@@ -2495,7 +2606,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     sysev: list = []                         # D's P12 reader, bound once the plane exists
     clock = resume["clock"] if resume else Clock()
     work = work or Path(tempfile.mkdtemp())
-    runtime = PiRuntime(work, clock, microvm=microvm) if pi else None
+    runtime = PiRuntime(work, clock, microvm=microvm, real_model=real_model) if pi else None
     p = Platform(store, clock, directory=OPERATOR_DIRECTORY, operator_rule_current=rule, evidence=evidence,
                  current_versions_of=lambda pid, d: versions[0](pid, d),
                  system_evidence=lambda view, pid: sysev[0](view, pid) if sysev else [],
@@ -2519,6 +2630,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
                                      evidence_status=evidence_status, policy_digest_of=lambda pid: POL))
     p.task_budget = runtime.TASK_BUDGET if runtime else BUDGET
     p.registration = registration
+    p.authority = trial_authority(proto) if registration else {}        # CP16-03
     if not resume:
         _new_trial_project(p, proto, runtime)
     ids = p.cp.run_identity(RUN_KEYS, "k1")
@@ -2528,14 +2640,112 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     p.host_factory, p.world = host_factory, world
     p.microvm = microvm
     return _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human,
-                       merges, merge_ports, policy_registry, versions, resume)
+                       merges, merge_ports, policy_registry, versions, resume, dev_qa=dev_qa)
+
+
+@pytest.fixture
+def plane_declaration_stand_in(monkeypatch):
+    """The registered plane-level trials here carry a stand-in authorization (trial_authority) and so a stand-in for
+    the protected-input declaration resolved from its sources: the real declaration from authenticated records is C's
+    (asmh.context declare_protected_inputs_from_records), tested in test_conductor_protected_inputs.py."""
+    from asmh.evals.conductor import Conductor
+    monkeypatch.setattr(Conductor, "_declare_protected_inputs", lambda self: None)
+
+
+def trial_authority(proto) -> dict:
+    """A registered trial's CP16-03 authorization and authority recheck for these plane-level trials (trial t1, arm
+    F, the trial protocol). The authorization is a sealed stand-in here: how it is established from the owner's
+    approval, the slice qualification and the current key register, and refused when any of them no longer holds, is
+    tested in tests/dev/test_trial_results.py against real signed records."""
+    from asmh.evals import results
+    from asmh.evals.api import protocol_digest
+    from asmh.evals.protocol import seal_snapshot
+    from asmh.core.api import freeze
+    from types import SimpleNamespace
+
+    class PlaneAuthorization(results.TrialAuthorization):
+        def recheck(self, p, trust):            # the stand-in rests on no signed records: nothing to re-establish
+            return []
+    conf = "sha256:" + "c" * 64
+    a = PlaneAuthorization("t1", "batch-plane", "F", "S1-T1", 0, "SLICE-1", protocol_digest(proto),
+                           "sha256:" + "1" * 64, "sha256:" + "2" * 64, "sha256:" + "3" * 64,
+                           freeze({"commit": "a1" * 20, "tree": "b2" * 20}), "sha256:" + "e" * 64, 100.0,
+                           freeze({}), freeze({}), "2026-12-14T08:30:00Z")
+    object.__setattr__(a, "_authority", (None, None, SimpleNamespace(arm_configurations={"F": {"config_digest": conf}})))
+    a = seal_snapshot(a, results._SEALED)
+    seen = {"harness_candidate": {"commit": "a1" * 20, "tree": "b2" * 20}, "environment_digest": "sha256:" + "e" * 64,
+            "config_digest": conf, "runtime": {"isolation": "microvm", "qualified": True,
+                                               "adapter_digest": "sha256:" + "ad" * 32}, "budget_usd": 5.0}
+    # CP17-06: the composed recheck (protocol, key register, observed execution) and the protected-input sources;
+    # the declaration from those sources is C's, tested in test_conductor_protected_inputs.py
+    return {"authorization": a, "authority": lambda: [], "protocol_of": lambda: proto, "trust_of": lambda: None,
+            "execution_of": lambda: seen, "protected_sources": {"stand-in": True}}
+
+
+# The trial product's request (K5 api/request-submit): what a real-model run reads in its context bundle. The scripted
+# agents ignore it; the real-model development runs (tests/dev/kvm_real_model_trial.py) have nothing else to go on.
+TRIAL_REQUEST = {"text": "Build a small HTTP service in Python (standard library only). `server.py` listens on port 8080 "
+                         "(or $PORT when set) and answers GET /add?a=<integer>&b=<integer> with HTTP 200 and the JSON "
+                         "body {\"sum\": a+b}. A request with a missing or non-integer parameter gets HTTP 400. GET "
+                         "/health answers HTTP 200 once the service is ready. Packaging: `build.sh` (run from the "
+                         "repository root) writes dist/product.tar.gz containing server.py, and `install.sh ARTIFACT "
+                         "TARGET` installs server.py into the directory TARGET from ARTIFACT, which is either that "
+                         "tarball or a directory holding server.py. No other endpoints, no persistence, no "
+                         "authentication. Users: developers who call it from scripts."}
+
+
+
+def elicitation_report(project_id):
+    """The ELICITATION run's deliverable (C's completion gate, CR-0016 part 1): the K5 minimal example, READY_FOR_SPEC."""
+    r = json.loads((ROOT / "asmh/schemas/examples/artifacts/elicitation-report/valid-min.json").read_text())
+    r.update(project_id=project_id, assumptions=[], ambiguities=[], validation_outcome="READY_FOR_SPEC")
+    return r
+
+def dev_qa_manifest(criteria):
+    """DEVELOPMENT ONLY (real-model development runs; owner card 2026-12-14 on who registers the QA manifest): the
+    runtime manifest a QA stand-in writes from TRIAL_REQUEST alone, before and independently of anything the agents
+    write. Its checks are the request's observable behaviour; as the stand-in cannot read the agents' criteria, every
+    check names every mandatory criterion (coarse, strict mapping: one failing check fails every criterion). Never
+    used in a qualified trial: there a human QA pre-attests per slice (CR-0012 amendment 3)."""
+    def check(cid, path, field, expected):
+        return {"id": cid, "criteria": sorted(criteria), "channel": "API", "mandatory": True,
+                "actions": [{"op": "api", "method": "GET", "path": path}],
+                "oracle": {"type": "EXPECTED_OUTPUT", "field": field, "expected": expected}}
+    m = trial_manifest(criteria)
+    m["readiness"] = {"port": 8080, "ready_path": "/health", "health_path": "/health",
+                      "dependencies_path": "/health", "timeout_s": 20}
+    m["checks"] = [check("dev-sum", "/add?a=2&b=3", "body.sum", 5),
+                   check("dev-sum-negative", "/add?a=-4&b=10", "body.sum", 6),
+                   check("dev-missing-parameter", "/add?a=2", "code", 400),
+                   check("dev-non-integer", "/add?a=x&b=3", "code", 400)]
+    return m
+
+
+def dev_qa_register(pv, pid) -> list[str]:
+    """DEVELOPMENT QA stand-in (see dev_qa_manifest): once the project's mandatory criteria are APPROVED and no ACTIVE
+    manifest is bound to them, the trial's QA identity attests and registers the request-derived manifest through D's
+    ordinary human-QA path (K07 attestation, FR-VR-36 registration). Labelled in every report as DEVELOPMENT."""
+    req = pv.requirements(pid)
+    if not req.mandatory_criteria or pv.manifest_ready(pid)[0]:
+        return []
+    m = dev_qa_manifest(req.mandatory_criteria)
+    reg = pv.registry(pid)
+    reg.attest_obligations(m["checks"], QA_HUMAN)
+    r = reg.register(m, req, produced_by=QA_HUMAN)
+    return [f"DEVELOPMENT QA stand-in registered runtime manifest {r.id} for {len(req.mandatory_criteria)} criteria"]
 
 
 def _new_trial_project(p, proto, runtime):
+    """The trial's project with its ACCEPTED request (TRIAL_REQUEST, bound by K5 request_ref), then P01."""
     from asmh.core.api import TRIAL_RUNNER
     from asmh.evals.api import protocol_digest
+    REQUEST_TEXT[p.prj] = TRIAL_REQUEST["text"]
     p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER, idempotency_key="c",
                  data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "request_ref": accept_request(p.eng, p.prj),
+                       # the trial product starts from an empty repository (one intake commit): GREENFIELD, so the
+                       # discovery report needs no brownfield baseline (real-model run 3: refused as brownfield)
+                       "kind": "GREENFIELD",
                        "budget": runtime.PROJECT_BUDGET if runtime else PROJECT_BUDGET,
                        **({"planning_budget": runtime.TASK_BUDGET} if runtime else {}),
                        "evaluation": {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F",
@@ -2545,7 +2755,7 @@ def _new_trial_project(p, proto, runtime):
 
 
 def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human, merges,
-                merge_ports, policy_registry, versions, resume):
+                merge_ports, policy_registry, versions, resume, dev_qa=False):
     from asmh.evals.conductor import Conductor
     from asmh.evals.operator import EvaluationOperator
     from tests.dev.k1_support import POLICY_BUNDLE
@@ -2625,7 +2835,10 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                       **({"candidate_source_of": runtime.candidate_source_of} if runtime else {}))
 
             # CR-0012 amendment 3: the operator registers the slice template a human QA pre-attested (never attests)
-            workers["qa manifest (operator)"] = lambda pid: op.register_manifests(pid, pv)
+            if dev_qa:
+                workers["qa manifest (DEVELOPMENT QA stand-in)"] = lambda pid: dev_qa_register(pv, pid)
+            else:
+                workers["qa manifest (operator)"] = lambda pid: op.register_manifests(pid, pv)
             p.merges = True
             workers["integration"] = lambda pid: [" ".join(str(a.get(k)) for k in ("action", "intent", "reason") if a.get(k))
                                                   + (f" {a['reasons']}" if a.get("reasons") else "")
@@ -2633,8 +2846,10 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         workers["system"] = lambda pid: [" ".join(str(a.get(k)) for k in ("action", "outcome", "reason") if a.get(k))
                                          for a in system.work(pid, system_job=system_job)]
     p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else op, launcher=agents[0], workers=workers,
-                            max_rounds=rounds, **({"poll_s": 0.5, "wall_limit_s": 1500.0} if runtime
-                                                  else {"wait": lambda s: None}))
+                            max_rounds=rounds, **(({"poll_s": 5.0, "wall_limit_s": 5400.0} if runtime.real_model
+                                                   else {"poll_s": 0.5, "wall_limit_s": 1500.0}) if runtime
+                                                  else {"wait": lambda s: None}),
+                            **p.authority)
     if p.world is not None:
         p.world.append((p, agents[0]))
     try:
@@ -2674,6 +2889,39 @@ def test_trial_without_verification_composed_fails_closed_at_the_increment(store
     p10 = next(b for b in rec.blockers if b.get("transition") == "P10")
     assert [f.split(":")[0] for f in p10["failed"]] == ["increment_tasks_succeeded", "capabilities_verified",
                                                        "trace_report_complete"], p10
+
+
+def test_the_plane_composes_the_consultation_checkpoint_only_with_a_work_tree_port(store, tmp_path):
+    """C batch 22: with `run_work_tree_of` (run id -> its host Git work tree) the plane gives RequirementsService the
+    RUN checkpointer, so a blocking consultation is checkpointed before T07; without it there is no port and T07 stays
+    refused by checkpoint_current (fail closed). The checkpointer itself fails closed for a run with no start bundle."""
+    assert Platform(store, workspace_of=lambda run: tmp_path).cp.requirements.checkpoint is None
+    p = Platform(InMemoryStateStore(), run_work_tree_of=lambda run_id: tmp_path)
+    assert callable(p.cp.requirements.checkpoint)
+    with pytest.raises(Conflict, match="no recorded start context bundle"):
+        p.cp.requirements.checkpoint("run_unknown")
+
+
+def test_the_trial_project_carries_its_accepted_request_into_the_discovery_context(store):
+    """Real-model run 2 (2026-12-14): the DISCOVERY agent got a context bundle with only its objective, because the
+    trial project had `request_accepted` but no request. The trial now records its request as the request API does,
+    and C's TaskContext puts it in the bundle of the project's runs."""
+    from asmh.context.bundle import BundleStore
+    from asmh.context.task_context import TaskContext
+    p, rec, op, agents = trial(store, rounds=3)
+    from asmh.req.api import request_ref_of
+    pj = p.proj("project", p.prj)
+    req = p.proj("record:project_request", pj.data["request_ref"]["artifact_id"])
+    assert req.data["status"] == "ACCEPTED" and req.data["text"] == TRIAL_REQUEST["text"]
+    from asmh.req.api import is_brownfield
+    assert not is_brownfield(thaw(pj.data))           # real-model run 3: the empty trial repository is greenfield
+    assert request_ref_of(req) == pj.data["request_ref"]
+    ctx = TaskContext(store, bundles=BundleStore(), model_of=lambda t: ("m", {}), gateway_allows=lambda c: True,
+                      proposal_kinds_of=lambda r, k: ())
+    with store.read() as u:
+        (item,) = ctx._request(u, pj.data)
+    assert item.ref == f"request/{req.entity_id}" and TRIAL_REQUEST["text"][:40] in item.text
+    assert req.entity_id in item.text and pj.data["request_ref"]["digest"] in item.text      # cite as request_ref
 
 
 @needs_grader
@@ -2754,19 +3002,20 @@ def test_a_changing_worker_report_is_not_progress_but_a_durable_token_is(store):
     p, rec, op, _ = trial(store)
     assert rec.outcome == "STALLED"
     n = iter(range(10 ** 6))
-    chatter = Conductor(p.cp, p.prj, human=op, workers={"chatter": lambda pid: [f"still waiting {next(n)}"]},
+    chatter = Conductor(p.cp, p.prj, **p.authority, human=op, workers={"chatter": lambda pid: [f"still waiting {next(n)}"]},
                         max_rounds=25, wait=lambda s: None)
     r = chatter.run()
     assert r.outcome == "STALLED" and r.rounds == 1 and r.progress == [], (r.outcome, r.rounds)
     assert any(a["actor"] == "chatter" for a in r.actions)                 # recorded, never counted
     m = iter(range(10 ** 6))
-    moving = Conductor(p.cp, p.prj, human=op, progress_sources={"ledger": lambda pid: next(m)}, max_rounds=5,
+    moving = Conductor(p.cp, p.prj, **p.authority, human=op, progress_sources={"ledger": lambda pid: next(m)}, max_rounds=5,
                        wait=lambda s: None)
     r = moving.run()
     assert r.outcome == "ROUND_LIMIT" and [x["source"] for x in r.progress] == ["ledger"] * 5
     assert set(p.cp.progress_sources(p.prj)) == {"protected_store"}         # no evidence store composed here
 
 
+@pytest.mark.usefixtures("plane_declaration_stand_in")
 def test_a_registered_trial_keeps_its_limits_and_counts_in_committed_state(store):
     """Re-review M08: a registered trial's limits and cumulative rounds and human waiting live in committed state
     (record:trial_limits). A restarted conductor continues the counts; one with other limits is refused; a final
@@ -2780,30 +3029,35 @@ def test_a_registered_trial_keeps_its_limits_and_counts_in_committed_state(store
     assert (lim["max_rounds"], lim["wall_limit_s"], lim["rounds"]) == (40, 4 * 3600.0, rec.rounds), dict(lim)
     assert lim["started_at"] and lim["outcome"] is None and rec.outcome == "STALLED"
     with pytest.raises(PolicyDenied, match="registered limits"):
-        Conductor(p.cp, p.prj, human=op, max_rounds=400, wait=lambda s: None).run()
+        Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=400, wait=lambda s: None).run()
     with pytest.raises(PolicyDenied, match="registered limits"):
-        Conductor(p.cp, p.prj, human=op, max_rounds=40, human_wait_s=10 ** 6, wait=lambda s: None).run()
-    again = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None).run()
+        Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=40, human_wait_s=10 ** 6, wait=lambda s: None).run()
+    again = Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=40, wait=lambda s: None).run()
     assert again.rounds == rec.rounds + 1 and p.proj(f"record:{LIMITS_RECORD}", p.prj).data["rounds"] == again.rounds
     # completion is judged on committed time: inside the limit DONE, after it WALL_LIMIT (and that is final)
-    c = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None)
-    c.verified_increment = lambda: True
+    from asmh.evals.conductor import COMPLETION_FACTS
+
+    def completed_at(c, when):                              # the facts hold, observed on an event committed `when`
+        c.completion = lambda: dict.fromkeys(COMPLETION_FACTS, "")
+        real = c.completion_snapshot
+        c.completion_snapshot = lambda: (lambda s: s and {**s, "event": {**s["event"], "ts": when.isoformat()}})(real())
+    c = Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=40, wait=lambda s: None)
     t0 = c.trial_started_at()
-    c.completed_at = lambda: t0 + timedelta(hours=5)
+    completed_at(c, t0 + timedelta(hours=5))
     late = c.run()
     assert late.outcome == "WALL_LIMIT"
     assert p.proj(f"record:{LIMITS_RECORD}", p.prj).data["outcome"] == "WALL_LIMIT"
-    c2 = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None)
-    c2.verified_increment = lambda: True
-    c2.completed_at = lambda: t0 + timedelta(minutes=5)
+    c2 = Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=40, wait=lambda s: None)
+    completed_at(c2, t0 + timedelta(minutes=5))
     assert c2.run().outcome == "WALL_LIMIT"                 # a restart never turns a late completion into DONE
     # a registered trial that ran into its round limit stays there after a restart
     q, r, op2, _ = trial(InMemoryStateStore(), registration=reg, rounds=2)
     assert r.outcome == "ROUND_LIMIT", r.outcome
-    after = Conductor(q.cp, q.prj, human=op2, max_rounds=2, wait=lambda s: None).run()
+    after = Conductor(q.cp, q.prj, **q.authority, human=op2, max_rounds=2, wait=lambda s: None).run()
     assert after.outcome == "ROUND_LIMIT" and after.rounds == r.rounds == 2 and not after.actions
 
 
+@pytest.mark.usefixtures("plane_declaration_stand_in")
 def test_round_and_wait_commencement_is_committed_before_the_work(store):
     """Re-review CP15-05: a registered trial commits a round as used before its work starts, and an open human wait
     (with its start on the plane's clock) before it waits. A crash in either leaves the commitment behind: the
@@ -2819,7 +3073,7 @@ def test_round_and_wait_commencement_is_committed_before_the_work(store):
     class Crash(Exception):
         pass
 
-    c = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None)
+    c = Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=40, wait=lambda s: None)
 
     def crashing_round(r):
         assert lim()["round_open"] == r.rounds and lim()["rounds"] == r.rounds     # committed before the work
@@ -2828,11 +3082,11 @@ def test_round_and_wait_commencement_is_committed_before_the_work(store):
     with pytest.raises(Crash):
         c.run()
     assert lim()["round_open"] == before + 1 and lim()["rounds"] == before + 1
-    again = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None).run()
+    again = Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=40, wait=lambda s: None).run()
     assert lim()["round_open"] is None and lim()["interrupted"] == 1
     assert again.rounds >= before + 2                                       # the interrupted round stays used
     # a crash during a human wait: charged up to the restart on the plane's clock
-    w = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None)
+    w = Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=40, wait=lambda s: None)
     w.no_progress_reason = lambda r: "AWAITING_HUMAN"
     w.pending_human = lambda: [{"kind": "ESCALATION"}]
     w.round = lambda r: False
@@ -2845,13 +3099,14 @@ def test_round_and_wait_commencement_is_committed_before_the_work(store):
         w.run()
     used = float(lim()["human_wait_used_s"])
     p.clock.advance(minutes=10)
-    r = Conductor(p.cp, p.prj, human=op, max_rounds=40, wait=lambda s: None).run()
+    r = Conductor(p.cp, p.prj, **p.authority, human=op, max_rounds=40, wait=lambda s: None).run()
     assert lim()["wait_open_at"] is None and lim()["interrupted"] == 2
     assert float(lim()["human_wait_used_s"]) >= used + 600.0 and r.human_wait_s >= used + 600.0
     # DONE: the completion time is the committed event the facts were observed on
     q, _, op2, _ = trial(InMemoryStateStore(), registration=reg)
-    d = Conductor(q.cp, q.prj, human=op2, max_rounds=40, wait=lambda s: None)
-    d.verified_increment = lambda: True
+    d = Conductor(q.cp, q.prj, **q.authority, human=op2, max_rounds=40, wait=lambda s: None)
+    from asmh.evals.conductor import COMPLETION_FACTS
+    d.completion = lambda: dict.fromkeys(COMPLETION_FACTS, "")
     head = d.completion_event()
     out = d.run()
     got = q.proj(f"record:{LIMITS_RECORD}", q.prj).data
@@ -2859,6 +3114,125 @@ def test_round_and_wait_commencement_is_committed_before_the_work(store):
     assert got["completed_at"] == datetime.fromisoformat(head["ts"].replace("Z", "+00:00")).isoformat()
     from asmh.evals.conductor import event_of
     assert event_of(q.cp.store, q.prj, head["id"]) == head
+
+
+def _completed_trial(store, reg="sha256:" + "ce" * 32, **kw):
+    """A registered trial whose completion facts are forced to hold (the conductor's own reading of them is what is
+    under test), and a helper that commits one unrelated event of the project."""
+    from asmh.evals.conductor import COMPLETION_FACTS, Conductor
+    q, _, op, _ = trial(store, registration=reg)
+    holds = {"v": True}
+    c = Conductor(q.cp, q.prj, **q.authority, human=op, max_rounds=40, wait=lambda s: None, **kw)
+    c.completion = lambda: dict.fromkeys(COMPLETION_FACTS, "" if holds["v"] else "invalidated")
+    n = {"i": 0}
+
+    def commit_event():
+        n["i"] += 1
+        from asmh.core.api import new_id
+        q.cp.engine.put_record("trial_probe", new_id("art"), {"n": n["i"]}, project_id=q.prj,
+                               actor=dict(SVC), idempotency_key=f"probe:{n['i']}")
+    return q, c, holds, commit_event
+
+
+@pytest.mark.usefixtures("plane_declaration_stand_in")
+def test_done_persists_the_one_completion_snapshot_it_validated(store):
+    """Checkpoint 16 review CP15-05: the completion snapshot validated against the limits is the one persisted with
+    DONE (event identity, time, facts digest), in one transaction that refuses when anything else was committed
+    after it. The checkpoint 16 conductor read the completion event twice (validation, then recording), so an event
+    committed in between moved the recorded completion away from the validated one."""
+    from asmh.core.api import record_digest
+    from asmh.evals.conductor import LIMITS_RECORD
+    q, c, holds, commit_event = _completed_trial(store)
+    seen = []
+    real = c.snapshot_within_limits
+
+    def between(rec, snap):                     # an event commits between validation and final recording
+        seen.append(snap["event"])
+        if len(seen) == 1:
+            commit_event()
+        return real(rec, snap)
+    c.snapshot_within_limits = between
+    out = c.run()
+    got = thaw(q.proj(f"record:{LIMITS_RECORD}", q.prj).data)
+    assert out.outcome == "DONE" and len(seen) == 2 and seen[0] != seen[1]
+    assert got["completion_event"] == seen[1] and got["completion_snapshot"]["event"] == seen[1]
+    assert got["completion_snapshot"]["facts_digest"] == record_digest(got["completion_snapshot"]["facts"])
+    assert got["completed_at"] == datetime.fromisoformat(seen[1]["ts"].replace("Z", "+00:00")).isoformat()
+
+
+@pytest.mark.usefixtures("plane_declaration_stand_in")
+def test_mandatory_facts_invalidated_after_the_snapshot_never_become_done(store):
+    """CP15-05: evidence invalidated concurrently (an event after the snapshot that makes a fact fail) refuses the
+    DONE write; the next look sees the failed fact, so the trial does not end DONE and no snapshot is persisted."""
+    from asmh.evals.conductor import LIMITS_RECORD
+    q, c, holds, commit_event = _completed_trial(store)
+
+    def invalidate(rec, snap):
+        holds["v"] = False
+        commit_event()
+        return True
+    c.snapshot_within_limits = invalidate
+    c.round = lambda rec: False
+    c.live_runs = lambda: []
+    c.no_progress_reason = lambda rec: "STALLED"
+    c.blockers = lambda: []
+    out = c.run()
+    got = thaw(q.proj(f"record:{LIMITS_RECORD}", q.prj).data)
+    assert out.outcome == "STALLED" and got["outcome"] is None and got.get("completion_snapshot") is None
+
+
+@pytest.mark.usefixtures("plane_declaration_stand_in")
+def test_a_crash_while_persisting_done_leaves_nothing_and_a_restart_keeps_the_outcome(store):
+    """CP15-05: a crash inside the final write rolls it back (no half-written outcome); the restarted conductor
+    decides from a new snapshot. Once DONE is persisted, a later restart keeps the original completion identity and
+    time even after the project moved on, and cannot reset the trial's limits."""
+    from asmh.evals.conductor import LIMITS_RECORD, Conductor
+    q, c, holds, commit_event = _completed_trial(store)
+    lim = lambda: thaw(q.proj(f"record:{LIMITS_RECORD}", q.prj).data)      # noqa: E731
+
+    class Crash(Exception):
+        pass
+    real_save = c._save
+
+    def crashing_save(rec, *, then=None, **extra):
+        if extra.get("outcome") == "DONE":
+            def boom(ctx):
+                then(ctx)
+                raise Crash()
+            return real_save(rec, then=boom, **extra)
+        return real_save(rec, then=then, **extra)
+    c._save = crashing_save
+    with pytest.raises(Crash):
+        c.run()
+    assert lim()["outcome"] is None and lim().get("completion_snapshot") is None
+    again = Conductor(q.cp, q.prj, **q.authority, human=c.human, max_rounds=40, wait=lambda s: None)
+    again.completion = c.completion
+    first = again.run()
+    done = lim()
+    assert first.outcome == "DONE" and done["completion_snapshot"]["event"] == done["completion_event"]
+    commit_event()                                           # the project moves on after the trial ended
+    later = Conductor(q.cp, q.prj, **q.authority, human=c.human, max_rounds=40, wait=lambda s: None)
+    later.completion = c.completion
+    assert later.run().outcome == "DONE"
+    assert lim()["completion_event"] == done["completion_event"] and lim()["completed_at"] == done["completed_at"]
+    with pytest.raises(PolicyDenied, match="registered limits"):
+        Conductor(q.cp, q.prj, **q.authority, human=c.human, max_rounds=99, wait=lambda s: None).run()
+
+
+@pytest.mark.usefixtures("plane_declaration_stand_in")
+def test_completion_at_the_deadline_counts_and_one_moment_later_does_not(store):
+    """CP15-05 / M08 on the snapshot: an increment committed exactly wall_limit_s after the trial's first event is
+    within the limits; one microsecond later it is WALL_LIMIT."""
+    from datetime import timedelta
+    from asmh.evals.conductor import TrialRecord
+    q, c, holds, commit_event = _completed_trial(store)
+    t0 = c.trial_started_at()
+    at = lambda dt: {"event": {"seq": 1, "id": "e", "ts": (t0 + dt).isoformat()}}     # noqa: E731
+    rec = TrialRecord(q.prj)
+    assert c.snapshot_within_limits(rec, at(timedelta(seconds=c.wall_limit_s)))
+    assert not c.snapshot_within_limits(rec, at(timedelta(seconds=c.wall_limit_s, microseconds=1)))
+    rec.rounds = c.max_rounds + 1
+    assert not c.snapshot_within_limits(rec, at(timedelta(seconds=1)))
 
 
 def test_pending_human_work_waits_reports_and_resumes_instead_of_stalling(store):
@@ -2873,14 +3247,14 @@ def test_pending_human_work_waits_reports_and_resumes_instead_of_stalling(store)
                               "target": f"project/{p.prj}"}, binds={"artifact_digests": [digest]},
                               subject=("project", p.prj), requested_by=SVC, required_role="owner")
     clock = _Clockwork()
-    r = Conductor(p.cp, p.prj, human=op, wait=clock.wait, monotonic=clock, poll_s=60, human_wait_s=600).run()
+    r = Conductor(p.cp, p.prj, **p.authority, human=op, wait=clock.wait, monotonic=clock, poll_s=60, human_wait_s=600).run()
     assert r.outcome == "AWAITING_HUMAN" and r.human_wait_s == 600, (r.outcome, r.human_wait_s)
     assert [x.get("approval") for x in r.pending_human] == [rid] and r.pending_human[0]["kind"] == "ESCALATION"
     assert r.completion["no_open_approvals"] and r.completion["project_in_verification"]
     p.grant(rid, OWNER)                                    # a person answers through B's service, outside the trial
-    r = Conductor(p.cp, p.prj, human=op, wait=clock.wait, monotonic=clock, poll_s=60, human_wait_s=600).run()
+    r = Conductor(p.cp, p.prj, **p.authority, human=op, wait=clock.wait, monotonic=clock, poll_s=60, human_wait_s=600).run()
     assert r.outcome == "STALLED" and not r.pending_human and not r.completion["no_open_approvals"]
-    qa = Conductor(p.cp, p.prj, human=op, wait=clock.wait, monotonic=clock, poll_s=60, human_wait_s=120,
+    qa = Conductor(p.cp, p.prj, **p.authority, human=op, wait=clock.wait, monotonic=clock, poll_s=60, human_wait_s=120,
                    human_dependencies={"qa_manifest": lambda pid: [{"kind": "HUMAN_QA_MANIFEST",
                                                                     "reason": "no exact criterion match"}]}).run()
     assert qa.outcome == "AWAITING_HUMAN" and qa.pending_human == [
@@ -2899,7 +3273,7 @@ def test_runtime_unavailable_is_an_infrastructure_failure_and_budget_suspension_
     class Down:
         def launch_all(self, pid):
             raise Unavailable("runtime image not available")
-    r = Conductor(p.cp, p.prj, human=op, launcher=Down(), wait=lambda s: None).run()
+    r = Conductor(p.cp, p.prj, **p.authority, human=op, launcher=Down(), wait=lambda s: None).run()
     assert r.outcome == "INFRASTRUCTURE_FAILURE" and r.errors[0]["actor"] == "launcher"
 
     class View:
@@ -3243,6 +3617,7 @@ def _operator_world(store, *, evaluation=True, review_ok=True, rule=None):
             "budget": PROJECT_BUDGET}
     if evaluation:
         data["evaluation"] = {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F"}
+    data["request_ref"] = accept_request(p.eng, p.prj)
     p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER if evaluation else SVC,
                  idempotency_key="c", data=data)
     return p, EvaluationOperator(store, rc, record=p.eng.put_record)
@@ -3534,6 +3909,29 @@ def _manifest_world(store, *, bound=True, evaluation=True, slice_id="SLICE-1", c
     op = EvaluationOperator(store, rc, qa_manifests={"SLICE-1": qa} if qa else {},
                             operator_allowed=p.cp.operator_allowed, record=p.eng.put_record)
     return p, op, pv, rid
+
+
+def test_the_development_qa_stand_in_registers_the_request_derived_manifest_once(store):
+    """Real-model DEVELOPMENT runs: for criteria the agents wrote (no exact match with the slice's reference criterion,
+    so the operator leaves it open), the QA stand-in attests and registers the request-derived manifest through D's
+    human-QA path: every check names every mandatory criterion, the attester and registrar are the trial's QA
+    identity, and nothing is registered again while the manifest is ACTIVE for the same requirements."""
+    p, op, pv, rid = _manifest_world(store, criterion=crit(then="the expense status is APPROVED and the approver is recorded"))
+    assert op.register_manifests(p.prj, pv)[0].startswith("left the runtime manifest")  # inexact: left for a human QA
+    assert pv.manifest_ready(p.prj)[0] is False
+    (msg,) = dev_qa_register(pv, p.prj)
+    assert msg.startswith("DEVELOPMENT QA stand-in registered runtime manifest")
+    assert pv.manifest_ready(p.prj) == (True, "")
+    (man,) = p.listing("record:runtime_manifest")
+    rec = man.data["record"]
+    assert rec["produced_by"]["principal"] == QA_HUMAN
+    crits = set(pv.requirements(p.prj).mandatory_criteria)
+    assert crits and all(set(c["criteria"]) == crits for c in rec["manifest"]["checks"])
+    assert {c["id"] for c in rec["manifest"]["checks"]} == {"dev-sum", "dev-sum-negative", "dev-missing-parameter",
+                                                            "dev-non-integer"}
+    atts = p.listing("record:obligation_attestation")
+    assert len(atts) == 4 and {a.data["by"] for a in atts} == {"human:quinn"}
+    assert dev_qa_register(pv, p.prj) == []
 
 
 def test_operator_registers_the_qa_preattested_slice_manifest_and_never_attests(store):
