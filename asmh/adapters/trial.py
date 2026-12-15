@@ -37,7 +37,7 @@ from asmh.adapters.conformance import PROBE_MAX_AGE, ProbeLedger, run_suite
 from asmh.adapters.sdk import rfc3339
 from asmh.adapters.container.sandbox import ContainerSandboxBackend
 from asmh.adapters.container.stores import PRIMARY_STORE, expected_workspace
-from asmh.adapters.runflow import record_model_provenance, record_run_context, run_checkpointer
+from asmh.adapters.runflow import record_context_strategy, record_model_provenance, record_run_context, run_checkpointer
 from asmh.adapters.workspaces import container_confinement_of, k1_workspace_of, run_profile
 from asmh.adapters.pi.adapter import IMAGE, PiAdapter
 from asmh.adapters.proposal_tool import kinds_for
@@ -91,7 +91,8 @@ class PiTrial:
     def __init__(self, *, root: Path, model_profiles: Sequence[str], image: str = IMAGE, canaries: Sequence[str] = (),
                  run_timeout_s: int = 1800, clock: Callable[[], datetime] | None = None, probe: bool = True,
                  require_qualification: bool = True, runtime: Any = None,
-                 sandbox_backend: Callable[..., Any] | None = None, evaluation: bool = False):
+                 sandbox_backend: Callable[..., Any] | None = None, evaluation: bool = False,
+                 context_config: Mapping[str, Any] | None = None):
         """`runtime`: the launcher the adapter starts its sandbox with (compat = local container, or B's
         asmh.security.agent_vm.MicrovmRuntime). `sandbox_backend(adapter, workspace_ref_of=)`: B's SandboxManager
         backend (default ContainerSandboxBackend). `evaluation=True` (CP15-01): an evaluation trial's agent runs must
@@ -117,7 +118,7 @@ class PiTrial:
                                  bundle_resolver=self.bundles.resolve, endpoints=None, token_for=self._token,
                                  manifest_resolver=self._manifest_of, model_gateway_for=self._gateway,
                                  image=image, canaries=canaries, run_timeout_s=run_timeout_s, clock=self.clock,
-                                 criteria_of=self._criteria_of, runtime=runtime)
+                                 criteria_of=self._criteria_of, runtime=runtime, context_config=context_config)
         if evaluation and self.adapter.isolation != "microvm":
             raise PolicyDenied("an evaluation trial's adapter is not microVM-isolated (CP15-01)")
         self.adapter.profile_of = self._profile_of_request     # CR-0014: the adapter's own start check
@@ -225,11 +226,17 @@ class PiTrial:
              repo_of: Callable[[str], Any] | None = None,
              protected_of: Callable[[str], Sequence[Any]] | None = None,
              qa_reference_of: Callable[[str], Sequence[Any]] | None = None,
-             grader_material_of: Callable[[str], Sequence[Any]] | None = None) -> "PiTrial":
+             grader_material_of: Callable[[str], Sequence[Any]] | None = None,
+             usage: Callable[[str, Sequence[Any]], Any] | None = None) -> "PiTrial":
         from asmh.security.api import sandbox_plan
         self.cp, self.run_identity, self.gateway_for = cp, run_identity, model_gateway_for
         # C6: what answers each run's model calls is recorded from the composed gateway before the run starts
         self.adapter.on_model_provenance = lambda rid, prov: record_model_provenance(cp.engine, rid, prov)
+        # S1.8.2: the context strategy each run was started with, recorded before it starts
+        self.adapter.on_context_strategy = lambda rid, rec: record_context_strategy(cp.engine, rid, rec)
+        # S1.14.4: one usage record per answered model call, priced from the model-profile store (C05.2)
+        if usage is not None:
+            self.adapter.on_model_calls = usage
         if policy is None:                    # B's real decider, its floor confined by this runtime's write roots
             policy = cp.run_permissions(confinement_of=self.confinement_of)
         self.b2 = cp.run_endpoints(policy=policy, policy_bundle=policy_bundle, run_identity=run_identity,

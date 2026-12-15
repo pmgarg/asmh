@@ -125,3 +125,20 @@ verifies it by recomputing `asmh.sched.api.spec_denial(view, pid)` (same digest;
 `elicitation_report.submit`. Test: test_task_context
 `test_a_spec_denial_rework_context_is_verified_by_recomputation_and_names_each_denied_requirement`; also checked
 once locally against A's real `spec_denial` on ws-a-cp18f (deny, Q03, recompute, rendered).
+
+## Follow-up (cp16f): S1.8.2 and S1.14.4 on the production path, C05.2 profile store
+
+* S1.8.2: PiAdapter(context_config=) selects the run's strategy with asmh.context.api.select_strategy (default
+  `{"context.strategy": "compact"}` = Pi's behaviour before), refuses a strategy Pi cannot apply (`reset`) at start,
+  writes Pi's global settings (compaction on/off) and records `record:run_context_strategy` before the run starts
+  (PiTrial wires `on_context_strategy`). Found while doing it: Pi 0.73 merges `<cwd>/.pi/settings.json` over the
+  harness settings, so a repository or a run could reconfigure the runtime (compaction, retry, package resolution).
+  The runtime now refuses to start Pi while the workspace has a `.pi` (FAILED, class POLICY).
+* S1.14.4: `asmh.api.api.RunUsageRecorder(engine, profiles)` gets the gateway's records of every call it forwarded
+  (PiAdapter `on_model_calls`; PiTrial.bind(usage=)) and writes one K5 `record:usage_record` per answered call with
+  reported usage, priced from the profile. `reconcile_run(view, run)` compares with the ledger's settled model spend
+  (record:budget_reservation, purpose model). Unpriceable calls are listed in `gaps`, never recorded at zero.
+* C05.2: `asmh.router.api.ModelProfiles({ref: K5 profile})` (validated, digest-pinned, one profile per model;
+  `store(ref)` = AdapterManager `profiles=`; `for_model(model_id)` for pricing). `gateway_pricing(price)` turns B's
+  gateway Price into K5 pricing so the two costs agree.
+* Tests: tests/dev/test_context_strategy_runs.py (5), tests/dev/test_usage_runs.py (3); 399 related tests pass.

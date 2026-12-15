@@ -54,6 +54,29 @@ EXT = Path(__file__).with_name("asmh_extension.ts")
 REDACTED = "[asmh: redacted secret material]"
 
 
+
+PI_CONFIG_DIR = ".pi"       # Pi 0.73 merges <cwd>/.pi/settings.json over the agent-dir settings (CONFIG_DIR_NAME)
+
+
+def workspace_pi_config(ws: Path) -> list[str]:
+    """Pi configuration in the workspace (a brownfield repository or a run could ship one): Pi would merge it over
+    the harness's own settings, so its presence refuses the run."""
+    d = Path(ws) / PI_CONFIG_DIR
+    if not (d.exists() or d.is_symlink()):
+        return []
+    if d.is_symlink() or not d.is_dir():
+        return [PI_CONFIG_DIR]
+    return sorted(str(p.relative_to(ws)) for p in d.rglob("*"))[:5] or [PI_CONFIG_DIR + "/"]
+
+
+def pi_settings(strategy: Mapping[str, Any]) -> dict[str, Any]:
+    """Pi's global settings for the run (S1.8.2): compaction on or off as the adapter's selected context strategy
+    says. A run config without that strategy is refused (the runtime never falls back to Pi's own default)."""
+    comp = (strategy.get("pi_settings") or {}).get("compaction")
+    if not isinstance(comp, Mapping) or not isinstance(comp.get("enabled"), bool):
+        raise SystemExit("asmh: the run config carries no context strategy for Pi (S1.8.2); refusing to start")
+    return {"compaction": {"enabled": comp["enabled"]}}
+
 def _iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
@@ -155,6 +178,7 @@ class Runtime:
                          control_transport(cfg["control_sock"], cfg["run_id"], cfg["token"]), stop_runtime=self._kill_pi)
         self.loop = LoopDetector(wall_clock_cap_s=cfg.get("wall_clock_cap_s"))
         self.suspended: str | None = None
+        self.config_refused: str | None = None    # a workspace-supplied Pi configuration was found (never applied)
         self.calls: list[dict[str, Any]] = []
         self._lock = threading.Lock()
         self.run_span = secrets.token_hex(8)          # K1 section 9: every runtime span hangs under asmh.run
@@ -397,6 +421,12 @@ class Runtime:
         return argv + (["--continue", "-p", feedback] if feedback is not None else ["-p", self.cfg["prompt"]])
 
     def _run_pi(self, env: Mapping[str, str], timeout_s: float, feedback: str | None = None) -> tuple[bytes, bool]:
+        found = workspace_pi_config(self.ws)
+        if found:                                     # Pi would merge it over the harness's settings: never run it
+            self.config_refused = (f"the workspace contains Pi configuration {found}: Pi merges a project "
+                                   f"{PI_CONFIG_DIR}/ over the harness settings (compaction, retry, packages), so "
+                                   "the run is refused (remove it; the harness configures the runtime)")
+            return f"asmh: {self.config_refused}".encode(), False
         self.pi = subprocess.Popen(self._pi_argv(feedback), cwd=self.ws, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, env=env)
         try:
@@ -419,6 +449,8 @@ class Runtime:
         t0 = time.monotonic()
         agent_dir = Path("/tmp/asmh-pi")
         agent_dir.mkdir(parents=True, exist_ok=True)
+        strategy = self.cfg.get("context_strategy") or {}         # S1.8.2: the adapter's selected strategy
+        (agent_dir / "settings.json").write_text(json.dumps(pi_settings(strategy)))
         (agent_dir / "models.json").write_text(json.dumps({"providers": {"asmh-gateway": {
             "baseUrl": f"http://127.0.0.1:{MODEL_PORT}", "api": "anthropic-messages",
             "apiKey": "gateway-injects-the-credential",
@@ -480,10 +512,12 @@ class Runtime:
             print(f"asmh: claims naming no criterion of this task were dropped: {refused[:5]}", file=sys.stderr)
         usage = {"tokens_in": 0, "tokens_out": 0, "cost_usd": 0, "wall_seconds": round(time.monotonic() - t0, 3)}
         failure, commit = None, None
-        if not self.suspended and not timed_out and self.pi.returncode == 0:
+        if not self.config_refused and not self.suspended and not timed_out and self.pi.returncode == 0:
             commit = commit_workspace(self.ws, f"asmh run {self.cfg['run_id']}",
                                       read_only=self.cfg.get("workspace_mode") == "ro")
-        if self.suspended:
+        if self.config_refused:
+            status, failure = "FAILED", {"class": "POLICY", "detail": self.config_refused[:2000]}
+        elif self.suspended:
             status, failure = "FAILED", {"class": "REPEATED_FAILURE", "detail": f"suspended: {self.suspended}"}
         elif timed_out:
             status, failure = "FAILED", {"class": "INFRASTRUCTURE", "detail": "run timeout"}
