@@ -4596,3 +4596,46 @@ def test_a_crash_around_the_spec_submit_never_drops_the_act_from_the_audit(store
         eff = rec.data["reconciled_effect"]
         assert eff["requirement"] == rid and eff["version"] == rec.data["requirement_version"]
     assert [e["outcome"] for e in decision_population(store, [p.prj])] == ["SUBMIT"]
+
+
+# ---------------------------------------------------------------- admission check 9's per-call reservation port
+# (ws-a-cp18r, real-model run 22) as the real-model harness composes it
+from contextlib import contextmanager as _cm  # noqa: E402
+from types import SimpleNamespace as _NS  # noqa: E402
+
+from asmh.security.gateway import GatewayConfig as _GC, Price as _Price  # noqa: E402
+from asmh.security.model_routes import ModelRoute as _MR  # noqa: E402
+
+_RES_ROUTE = _MR("anthropic", _GC("api.anthropic.com", {"m": _Price(2.0, 10.0)}, 10.0, lambda: "k"),
+                   frozenset({"SOURCE_CODE"}), "US", True, 30)
+
+
+def _res_engine(rows, tasks):
+    class P:
+        def list(self, entity):
+            return [_NS(data=r) for r in rows] if entity == "record:budget_reservation" else []
+
+        def get(self, machine, eid):
+            return _NS(data={"kind": tasks[eid]}) if machine == "task" and eid in tasks else None
+
+    @_cm
+    def read():
+        yield _NS(projections=P())
+    return _NS(store=_NS(read=read))
+
+
+def _res_row(task, usd, tokens, pid="prj_1", purpose="model"):
+    return {"project_id": pid, "purpose": purpose, "task_id": task, "maximum": {"cost_usd": usd, "tokens": tokens}}
+
+
+def test_with_no_call_yet_the_port_gives_the_gateway_floor_at_the_route_limit():
+    of = _call_reservation_of(_res_engine([], {}), _RES_ROUTE, "m")
+    assert of({"project_id": "prj_1", "kind": "IMPLEMENTATION"}) == {"cost_usd": 0.65024, "tokens": 68096}
+
+
+def test_the_port_gives_the_largest_reservation_of_the_kind_else_of_any_kind_in_the_project():
+    rows = [_res_row("t1", 0.5, 90000), _res_row("t1", 0.76, 112106), _res_row("t2", 0.9, 150000),
+            _res_row("t3", 5.0, 1, pid="prj_other"), _res_row("t2", 9.0, 1, purpose="judge")]
+    of = _call_reservation_of(_res_engine(rows, {"t1": "IMPLEMENTATION", "t2": "DESIGN"}), _RES_ROUTE, "m")
+    assert of({"project_id": "prj_1", "kind": "IMPLEMENTATION"}) == {"cost_usd": 0.76, "tokens": 112106}
+    assert of({"project_id": "prj_1", "kind": "REPAIR"}) == {"cost_usd": 0.9, "tokens": 150000}
