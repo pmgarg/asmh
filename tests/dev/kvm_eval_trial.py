@@ -23,7 +23,7 @@ from tests.dev.test_integration_flow import evidence  # noqa: F401 (fixture)
 from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
 
 
-def test_trial_agent_runs_and_verification_run_in_microvms_and_resolve_as_microvm(evidence, base_registry,  # noqa: F811
+def test_trial_agent_runs_and_verification_run_in_microvms_and_resolve_as_microvm(evidence, policy_trust, signed_base,  # noqa: F811
                                                                                   tmp_path, pi_image):  # noqa: F811
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     report_path = Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "kvm-eval-trial.json"))
@@ -32,7 +32,7 @@ def test_trial_agent_runs_and_verification_run_in_microvms_and_resolve_as_microv
     work = Path(tempfile.mkdtemp(prefix="asmh-kt-"))    # short: every AF_UNIX socket path stays <= 107 bytes
     try:
         p, rec, op, rt = F.trial(InMemoryStateStore(), evidence=evidence, rounds=400, work=work / "w",
-                                 merges=True, policy_registry=base_registry, pi=True, world=world,
+                                 merges=True, policy_bundle=(policy_trust, signed_base), pi=True, world=world,
                                  microvm={"artefacts": artefacts, "rootfs": rootfs})
         report.update(outcome=rec.outcome, final_state=rec.final_state, errors=list(rec.errors),
                       blockers=list(rec.blockers), actions=list(rec.actions)[-40:])

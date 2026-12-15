@@ -2881,9 +2881,15 @@ def _replace_value(v, old, new):
 
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
-          host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=False):
+          host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=False,
+          policy_bundle=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
+
+    `policy_bundle` ((PolicyTrust, signed bundle dir); instead of `policy_registry`): the plane's own registry, as
+    ControlPlane.policy_registry composes it, with the durable high water in this plane's event log, so the bundle's
+    activation is recorded where B's observed_controls reads it (kvm-eval 49499935246: decisions answered by a bundle
+    "never activated over the durable high water" when the registry came pre-loaded without it).
 
     `pi`: run every agent task on C's real runtime instead (PiTrial: real Pi containers, C's three run guards, B's
     sandbox manager, B's K6 permission decisions for every tool call, the budgeted model gateway) with C's
@@ -2909,6 +2915,11 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     proto, review = _eval_protocol(digests)
     pre = signed_preattestation(template, protocol_digest(proto))
     rule = RuleCheck(proto, review)
+    if policy_bundle is not None:
+        if policy_registry is not None:
+            raise ValueError("give policy_bundle or policy_registry, not both")
+        from asmh.policy.api import PolicyBundleRegistry
+        policy_registry = PolicyBundleRegistry(policy_bundle[0])   # high water and load once the plane exists
     versions: list = []                      # D's committed-state provider, bound once the engine exists
     sysev: list = []                         # D's P12 reader, bound once the plane exists
     clock = resume["clock"] if resume else Clock()
@@ -2923,6 +2934,10 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
                     if persistent else {}))
     store._clock = p.clock.dt              # one clock for the store's outbox stamps and the plane (both wall time live)
     p.prj = resume["project"] if resume else new_id("prj")
+    if policy_bundle is not None:                       # ControlPlane.policy_registry: durable high water, then load
+        from asmh.policy.api import EngineBundleHighWater
+        policy_registry.high_water = EngineBundleHighWater(p.eng, project_id=p.prj)
+        policy_registry.load(policy_bundle[1])
     if resume and resume.get("protected"):              # carried objects get the NEW plane's ports (no old handle)
         for st in resume["protected"].values():
             st.operator_allowed = p.cp.operator_allowed

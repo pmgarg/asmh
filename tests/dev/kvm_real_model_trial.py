@@ -183,7 +183,7 @@ def _evidence_classes(p, report: dict) -> dict:
                                    "merge_intents": merges}}
 
 
-def test_one_real_model_composed_trial_in_microvms(evidence, base_registry, tmp_path, pi_image):  # noqa: F811
+def test_one_real_model_composed_trial_in_microvms(evidence, policy_trust, signed_base, tmp_path, pi_image):  # noqa: F811
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
     assert 0 < budget <= 5.0, "a development run stays under the owner's USD 5 no-approval limit"
     key_file = Path(os.environ.get("ASMH_MODEL_KEY_FILE", Path.home() / ".config/asmh/anthropic-api-key"))
@@ -199,7 +199,7 @@ def test_one_real_model_composed_trial_in_microvms(evidence, base_registry, tmp_
     p = op = None
     try:
         p, rec, op, rt = F.trial(InMemoryStateStore(), evidence=evidence, rounds=1500, work=work / "w", merges=True,
-                                 policy_registry=base_registry, pi=True,
+                                 policy_bundle=(policy_trust, signed_base), pi=True,
                                  microvm={"artefacts": artefacts, "rootfs": rootfs},
                                  real_model=_real_model(budget, os.environ["ASMH_LEDGER_RUN"], key_file, gateways),
                                  dev_qa=True)
