@@ -2439,9 +2439,9 @@ class ScriptedAgents:
 
 
 def _research_plan(p):
-    plan = json.loads((ROOT / "asmh/schemas/examples/artifacts/research-plan/valid-min.json").read_text())
-    plan.update(project_id=p.prj, question="Which storage keeps the approval audit trail tamper-evident?")
-    return {"plan": plan}
+    """A research plan that passes the RESEARCH row's submission check (LLD C09.2 plan_check, C's stage table)."""
+    from tests.dev.stage_fixtures import research_plan_body
+    return research_plan_body(p.prj, "Which storage keeps the approval audit trail tamper-evident?")
 
 
 def _planning(p, t):
