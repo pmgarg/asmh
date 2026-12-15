@@ -3010,12 +3010,21 @@ def elicitation_report(project_id):
     r.update(project_id=project_id, assumptions=[], ambiguities=[], validation_outcome="READY_FOR_SPEC")
     return r
 
-def dev_qa_manifest(criteria):
+def dev_qa_manifest(criteria, *, prohibitions=(), interfaces=None):
     """DEVELOPMENT ONLY (real-model development runs; owner card 2026-12-14 on who registers the QA manifest): the
     runtime manifest a QA stand-in writes from TRIAL_REQUEST alone, before and independently of anything the agents
     write. Its checks are the request's observable behaviour; as the stand-in cannot read the agents' criteria, every
     check names every mandatory criterion (coarse, strict mapping: one failing check fails every criterion). Never
-    used in a qualified trial: there a human QA pre-attests per slice (CR-0012 amendment 3)."""
+    used in a qualified trial: there a human QA pre-attests per slice (CR-0012 amendment 3).
+
+    CR-0017 (owner cards 2026-12-15 09:03/09:04 UTC; run 11 found both gaps):
+    * part 1: when the APPROVED design keeps durable state (D's K07 rule over `interfaces`, unchanged), the request's
+      installer is exercised as a declared cli command (install, restart, the installed server.py is there and reads
+      $PORT, as the request requires) under the STATE_MODEL oracle;
+    * part 2: every mandatory specification prohibition is a critical item of one mandatory JUDGED review of the
+      source. Its verdict comes only from a HUMAN reviewer through the judged-review approval (D's
+      HumanJudgedReview); the stand-in never decides it, so an unattended run waits on a person there."""
+    from asmh.verify.manifest import design_state
     def check(cid, path, field, expected):
         return {"id": cid, "criteria": sorted(criteria), "channel": "API", "mandatory": True,
                 "actions": [{"op": "api", "method": "GET", "path": path}],
@@ -3027,6 +3036,23 @@ def dev_qa_manifest(criteria):
                    check("dev-sum-negative", "/add?a=-4&b=10", "body.sum", 6),
                    check("dev-missing-parameter", "/add?a=2", "code", 400),
                    check("dev-non-integer", "/add?a=x&b=3", "code", 400)]
+    oracles = ["EXPECTED_OUTPUT"]
+    if design_state(list(interfaces) if interfaces is not None else None) == "STATEFUL":
+        m["interfaces"]["cli"] = [{"name": "install", "argv": ["sh", "install.sh", "{artifact}", "{target}"],
+                                   "timeout_s": 120}]
+        m["journeys"] = [{"id": "dev-install-restart", "criteria": sorted(criteria), "mandatory": True,
+                          "steps": [{"do": "cli", "command": "install"}, {"do": "restart"},
+                                    {"do": "expect_stored", "file": {"path": "server.py", "contains": "PORT"}}]}]
+        oracles.append("STATE_MODEL")
+    if prohibitions:
+        m["checks"].append({
+            "id": "dev-prohibition-review", "criteria": sorted(criteria), "channel": "API", "mandatory": True,
+            "actions": [], "corroborate": [{"op": "source"}],
+            "oracle": {"type": "JUDGED", "family": "code-review",
+                       "checklist": [{"item": f"the source honours specification prohibition {p}", "critical": True,
+                                      "prohibition": p} for p in sorted(prohibitions)]}})
+        oracles.append("JUDGED")
+    m["profile"] = dict(m["profile"], oracles=oracles)
     return m
 
 
@@ -3037,7 +3063,8 @@ def dev_qa_register(pv, pid) -> list[str]:
     req = pv.requirements(pid)
     if not req.mandatory_criteria or pv.manifest_ready(pid)[0]:
         return []
-    m = dev_qa_manifest(req.mandatory_criteria)
+    m = dev_qa_manifest(req.mandatory_criteria, prohibitions=req.mandatory_prohibitions,
+                        interfaces=req.approved_interfaces)
     reg = pv.registry(pid)
     reg.attest_obligations(m["checks"], QA_HUMAN)
     r = reg.register(m, req, produced_by=QA_HUMAN)
@@ -3124,12 +3151,16 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
             from asmh.sched.integration.githost import GitHost
             from asmh.sched.integration.worker import IntegrationWorker, merge_checks
             from asmh.thread.api import evidence_status
-            from asmh.verify.api import ProductValidation
+            from asmh.verify.api import HumanJudgedReview, ProductValidation
             host = (p.host_factory or GitHost)(p.product_repo)
             (p.work / "product").mkdir(parents=True, exist_ok=True)
+            # CR-0017 part 2: a JUDGED check (a specification prohibition's source review) is decided by a human
+            # reviewer through a REVIEW approval; never the eval operator (D 02cc5cc)
             pv = ProductValidation(p.eng, p.clock.iso, services_of=lambda pid: {},
                                    human_roles=OPERATOR_DIRECTORY.human_roles, workdir=p.work / "product",
-                                   qa_signers=qa_register)
+                                   qa_signers=qa_register,
+                                   judge=HumanJudgedReview(p.eng, p.cp.approvals,
+                                                           human_roles=OPERATOR_DIRECTORY.human_roles))
             p.pv = pv
             checks = merge_checks(p.eng, evidence_store_of=evidence.store, evidence_status=evidence_status,
                                   current_versions_of=lambda pid, d: versions[0](pid, d), policy_allows=MergePolicy(),
