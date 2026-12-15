@@ -47,6 +47,28 @@ def test_the_profile_store_pins_validated_profiles_and_prices_like_the_gateway()
         store.add("not-a-ref", profile_doc("other"))
 
 
+def test_profile_pricing_uses_the_gateway_prices_own_cache_read_factor():
+    """B's Price.cache_read_factor (Sonnet/Opus 5.5 = 0.05) prices cache reads; a Price without it uses 0.1."""
+    from types import SimpleNamespace
+    assert gateway_pricing(SimpleNamespace(input_per_mtok=2.0, output_per_mtok=10.0, cache_read_factor=0.05)) == {
+        "input_per_mtok": 2.0, "output_per_mtok": 10.0, "cached_input_per_mtok": 0.1, "cache_write_per_mtok": 2.5}
+    assert gateway_pricing(SimpleNamespace(input_per_mtok=2.0, output_per_mtok=10.0))["cached_input_per_mtok"] == 0.2
+
+
+def test_the_smoke_run_never_charges_a_non_default_cache_read_factor_at_the_default():
+    import dataclasses
+    import importlib.util
+    from asmh.security.gateway import Price
+    spec = importlib.util.spec_from_file_location("pi_smoke", ROOT / "tools/pi_smoke.py")
+    smoke = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(smoke)
+    assert smoke.gateway_price("claude-haiku-5-5") == Price(0.10, 0.50, 0.50, 2.50, 100_000)
+    if "cache_read_factor" in {f.name for f in dataclasses.fields(Price)}:             # B's gateway composed
+        assert smoke.gateway_price("claude-opus-5-5").cache_read_factor == 0.05
+    else:
+        with pytest.raises(SystemExit, match="no cache_read_factor"):
+            smoke.gateway_price("claude-opus-5-5")
+
 def _run(t, p, agent):
     rid, impl = to_implementation(p, budget=BUDGET)
     agent.plan = lambda kind, task_id: [] if kind != "IMPLEMENTATION" else [
@@ -98,3 +120,28 @@ def test_calls_that_cannot_be_priced_are_never_recorded_at_zero(tmp_path, pi_ima
             recs, rc = usage_records_of(view, run), reconcile_run(view, run)
         assert recs == [] and not rc.ok and "differs" in rc.problems[0], rc.problems
         assert len(box["r"].gaps[run]) == len(agent.requests) and "no model profile" in box["r"].gaps[run][0]
+
+
+def test_the_trial_composes_the_profile_store_into_negotiation_and_prices_usage_from_it(tmp_path, pi_image):  # noqa: F811
+    """S1.6.8 + S1.14.4: PiTrial.bind(profiles=) passes the store to A's runtime_path(profiles=) (the adapter manager's
+    negotiation checks the routed model's pinned profile) and, with no usage port given, records usage priced from
+    it. A plane whose runtime_path takes no store refuses the composition rather than dropping the store."""
+    from asmh.core.api import PolicyDenied
+    from tests.dev.test_runflow import PROFILE as RUN_PROFILE
+    store = ModelProfiles({RUN_PROFILE: {**profile_doc(), "context_window": 1_000_000}})
+    gen = _trial(tmp_path, lambda s: AllowAll(), profiles=store)
+    try:
+        t, p, agent, merges = next(gen)
+    except PolicyDenied as e:                         # this plane cannot take it: never composed without the store
+        assert "runtime_path takes no model-profile store" in str(e)
+        return
+    try:
+        assert t.manager._profile_store and t.manager._profiles(RUN_PROFILE)["model_id"] == MODEL["model_id"]
+        impl, run = _run(t, p, agent)
+        assert p.state("execution_run", run) == "COMPLETED", agent.tool_results(impl)
+        with p.store.read() as u:
+            view = ReadView(u)
+            recs, rc = usage_records_of(view, run), reconcile_run(view, run)
+        assert len(recs) == len(agent.requests) >= 4 and rc.ok, rc.problems
+    finally:
+        gen.close()

@@ -73,11 +73,13 @@ CACHE_WRITE_FACTOR = 1.25      # ... and cache writes at 1.25x
 
 def gateway_pricing(price: Any) -> dict[str, float]:
     """K5 profile pricing equal to what B's model gateway charges for a model (its `Price`: base input/output rates;
-    cache reads and writes at the gateway's factors), so usage-record cost and the budget ledger's settled spend are
+    cache reads at the Price's own cache_read_factor when it has one, else 0.1; writes at 1.25), so usage-record cost and the budget ledger's settled spend are
     computed the same way. A long-prompt tier has no place in K5 pricing: calls above it are charged more by the
     gateway and show as a reconciliation difference (never hidden)."""
     i, o = float(price.input_per_mtok), float(price.output_per_mtok)
-    return {"input_per_mtok": i, "output_per_mtok": o, "cached_input_per_mtok": round(i * CACHE_READ_FACTOR, 9),
+    read = getattr(price, "cache_read_factor", None)          # B's per-model factor (e.g. 0.05); else the default
+    read = CACHE_READ_FACTOR if read is None else float(read)
+    return {"input_per_mtok": i, "output_per_mtok": o, "cached_input_per_mtok": round(i * read, 9),
             "cache_write_per_mtok": round(i * CACHE_WRITE_FACTOR, 9)}
 
 

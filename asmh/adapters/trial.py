@@ -227,7 +227,8 @@ class PiTrial:
              protected_of: Callable[[str], Sequence[Any]] | None = None,
              qa_reference_of: Callable[[str], Sequence[Any]] | None = None,
              grader_material_of: Callable[[str], Sequence[Any]] | None = None,
-             usage: Callable[[str, Sequence[Any]], Any] | None = None) -> "PiTrial":
+             usage: Callable[[str, Sequence[Any]], Any] | None = None,
+             profiles: Any = None) -> "PiTrial":
         from asmh.security.api import sandbox_plan
         self.cp, self.run_identity, self.gateway_for = cp, run_identity, model_gateway_for
         # C6: what answers each run's model calls is recorded from the composed gateway before the run starts
@@ -235,6 +236,11 @@ class PiTrial:
         # S1.8.2: the context strategy each run was started with, recorded before it starts
         self.adapter.on_context_strategy = lambda rid, rec: record_context_strategy(cp.engine, rid, rec)
         # S1.14.4: one usage record per answered model call, priced from the model-profile store (C05.2)
+        # S1.6.8: `profiles` is the model-profile store (C05.2, asmh.router.api.ModelProfiles); negotiation checks the
+        # routed model's normalised features against it, and usage records are priced from it by default
+        if usage is None and profiles is not None:
+            from asmh.api.usage import RunUsageRecorder
+            usage = RunUsageRecorder(cp.engine, profiles)
         if usage is not None:
             self.adapter.on_model_calls = usage
         if policy is None:                    # B's real decider, its floor confined by this runtime's write roots
@@ -286,8 +292,14 @@ class PiTrial:
         reqs = getattr(cp, "requirements", None)
         if reqs is not None and getattr(reqs, "checkpoint", None) is None:     # until A composes the port
             reqs.checkpoint = self.checkpoint
+        path_extra = {}
+        if profiles is not None:
+            if "profiles" not in inspect.signature(cp.runtime_path).parameters:
+                raise PolicyDenied("this control plane's runtime_path takes no model-profile store (S1.6.8): "
+                                   "compose A's runtime_path(profiles=) first")
+            path_extra["profiles"] = profiles
         self.manager = cp.runtime_path(adapters=self.catalogue.adapters, probes=self.probes, sandbox=sandbox,
-                                       request_builder=builder)
+                                       request_builder=builder, **path_extra)
         # C1: start/resume refuse an unqualified runtime at the manager (set here until A's runtime_path takes it)
         self.manager.qualification_of = lambda adapter: self._qualification_of_decl(adapter.declare())
         self.launcher = RunLauncher(cp.engine, self.catalogue)

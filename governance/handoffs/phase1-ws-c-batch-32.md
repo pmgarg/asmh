@@ -142,3 +142,30 @@ once locally against A's real `spec_denial` on ws-a-cp18f (deny, Q03, recompute,
   `store(ref)` = AdapterManager `profiles=`; `for_model(model_id)` for pricing). `gateway_pricing(price)` turns B's
   gateway Price into K5 pricing so the two costs agree.
 * Tests: tests/dev/test_context_strategy_runs.py (5), tests/dev/test_usage_runs.py (3); 399 related tests pass.
+
+## Follow-up (cp16g): TEST_AUTHORING rework context, profile store on the runtime path, cache-read factor
+
+* CR-0016 rev 2 on D's protected-test path (D ws-d-cp27 5b9ff14): `REWORK_RECORDS["VERIFICATION_JOB/TEST_AUTHORING"]`
+  (approval kind TEST_REVIEW). The reason `{type REVIEW_DENIED, id, record <test handle>, digest <body digest>,
+  requirement, findings}` is shown only when the approval is a DENIED TEST_REVIEW of the project, subject
+  `protected_test/<handle>`, binding that digest (artifact_digests) and requirement (requirement_versions), AND D's
+  `record:test_rework` named by `test_order.rework.record` agrees (handle, approval, digest, task, attempt). The pinned
+  item names the denial, obligation, requirement and the record's findings; never the test body. The protected-leak
+  scan now also runs on a verification job's rework items (a finding quoting protected material refuses the context;
+  no protected-source port refuses it too). Test: test_task_context
+  `test_a_test_review_rework_context_shows_the_verified_denial_and_never_the_test`. Checked once against D's real
+  flow (ws-d-cp27 merged locally: submit, deny, bind_reviews -> real rework task -> context): composed test kept at
+  /mnt/project-files/sdlc-harness/impl/phase1-ws-c/cp16g-composed-test_test_review_rework_context.py for A.
+* S1.6.8: `PiTrial.bind(profiles=ModelProfiles)` passes the store to A's `runtime_path(profiles=)` (ws-a-cp18h) and,
+  without a usage port, records usage with `RunUsageRecorder(cp.engine, profiles)`. A plane whose runtime_path has
+  no `profiles` refuses the composition (never drops the store). A's finding: with a store composed, an unknown
+  profile ref now fails LONG_CONTEXT for any context minimum (`negotiate(profile_store=True)`), so a run is
+  rejected unless its pinned profile has the window. Limitation: with NO store composed the minimum is still checked
+  only against the adapter's declared window (failing closed there rejected 103 existing runs in planes that have no
+  store yet); A's planes should always compose one. Tests: test_k1_conformance
+  `test_a_composed_profile_store_refuses_an_unknown_profile_for_any_context_minimum`, test_usage_runs
+  `test_the_trial_composes_the_profile_store_into_negotiation_and_prices_usage_from_it` (positive branch checked
+  locally on ws-a-cp18h: real run COMPLETED, usage reconciles; with the K5 example's context_window 1 the same run was
+  REJECTED at negotiation).
+* `gateway_pricing` reads B's `Price.cache_read_factor` (0.1 when absent). tools/pi_smoke.py prices Sonnet/Opus 5.5
+  (2/10, 4/20 as A's harness) with cache-read factor 0.05, refusing them on a gateway Price without that field.
