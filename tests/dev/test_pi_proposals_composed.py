@@ -18,6 +18,7 @@ from asmh.core.api import InMemoryStateStore, SqliteStateStore, new_id, thaw
 from asmh.req.api import proposal_committers, request_ref_of
 from asmh.security.api import sandbox_plan
 from asmh.sched.proposals import ProposalPipeline, planner_committers
+from tests.dev.stage_fixtures import as_this_run
 from tests.dev.test_integration_flow import SVC, Clock, discovery_report, fire_project
 from tests.dev.test_pi_composed import BUDGET, PiPlatform, pi_image, wait_for  # noqa: F401 (fixture)
 from tests.dev.test_runflow import MODEL
@@ -81,7 +82,7 @@ def to_discovery(p):
 def test_a_real_pi_planner_proposes_the_discovery_report_through_the_pipeline(disc):
     p = disc
     tid, run, ref = to_discovery(p)
-    report = discovery_report(p.prj)
+    report = as_this_run(discovery_report(p.prj))
     report["report"]["request_ref"] = ref                                        # the accepted request's ref
     p.model.script = [
         {"tools": [{"name": "proposal_schema", "input": {"kind": "discovery_report.submit"}}]},
@@ -151,7 +152,7 @@ def test_a_discovery_run_that_stops_without_its_report_is_told_and_completes_aft
     new turn of the same session; the model proposes, the report is ACCEPTED, and the second completion is accepted."""
     p = disc
     tid, run, ref = to_discovery(p)
-    report = discovery_report(p.prj)
+    report = as_this_run(discovery_report(p.prj))
     report["report"]["request_ref"] = ref
     p.model.script = [
         {"text": "I have read the request."},                                        # stops without its deliverable

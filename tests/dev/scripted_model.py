@@ -87,6 +87,7 @@ class ScriptedModel:
             turn = self.script[n] if n < len(self.script) else {"text": "done"}
             if "retry" not in turn:
                 self._n += 1
+                turn = _fill_ids(turn, body)
                 if turn.get("fill_sha"):            # {{sha}} = the commit the last tool result printed (git rev-parse)
                     m = re.search(r"\b[0-9a-f]{40}\b", _last_tool_result(body))
                     turn = json.loads(json.dumps({k: v for k, v in turn.items() if k != "fill_sha"})
@@ -128,3 +129,21 @@ def _last_tool_result(body: dict[str, Any]) -> str:
                 c = res[-1].get("content")
                 return c if isinstance(c, str) else "".join(x.get("text", "") for x in c or [])
     return ""
+
+
+ID_LINE = {"run_id": re.compile(r"\brun_id = (run_[0-9A-HJKMNP-TV-Z]{26})"),
+           "task_id": re.compile(r"\btask_id = (tsk_[0-9A-HJKMNP-TV-Z]{26})")}
+
+
+def _fill_ids(turn: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """`{{run_id}}` / `{{task_id}}` in a turn are what a real model copies from the context item `id-references`
+    (`run_id = ..., task_id = ...`) in the prompt it was sent; left as they are when the prompt does not state them."""
+    raw = json.dumps(turn)
+    if "{{run_id}}" not in raw and "{{task_id}}" not in raw:
+        return turn
+    text = json.dumps(body)
+    for k, rx in ID_LINE.items():
+        m = rx.search(text)
+        if m:
+            raw = raw.replace("{{" + k + "}}", m.group(1))
+    return json.loads(raw)

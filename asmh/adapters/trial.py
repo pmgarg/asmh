@@ -288,10 +288,12 @@ class PiTrial:
                                  checkpoint_context=self.bundles.find, started=record_run_context(cp.engine))
         self.request_builder = builder
         # batch 22: a control-plane suspension (consultation T07) first checkpoints the run (checkpoint_current)
-        self.checkpoint = run_checkpointer(cp.engine, cp.checkpoints.write, workspace_path_of=self.run_workspace_path)
+        self.checkpoint = run_checkpointer(cp.engine, cp.checkpoints.write, workspace_path_of=self.run_workspace_path,
+                                           workspace_mode_of=lambda rid: self.workspace_of(rid).get("mode"))
         reqs = getattr(cp, "requirements", None)
         if reqs is not None and getattr(reqs, "checkpoint", None) is None:     # until A composes the port
             reqs.checkpoint = self.checkpoint
+        cp.run_checkpoint = self.checkpoint     # A's plane port (BudgetControl checkpoints before T07, ws-a-cp18i)
         path_extra = {}
         if profiles is not None:
             if "profiles" not in inspect.signature(cp.runtime_path).parameters:

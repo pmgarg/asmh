@@ -382,6 +382,7 @@ class TaskContext:
                 items += getattr(self, f"_{part}")(u, pid, pdata, task)
             rework = self._rework(u, pid, kind, task)
             items += rework
+            items += self._id_references(u, run, task, role, kind)
         # C4: a worker other than the assurance job never sees protected material. A TEST_AUTHORING rework job's
         # denial item (reviewer findings) is scanned too: a finding that quotes the denied protected test refuses it.
         scanned = items if kind != "VERIFICATION_JOB" else rework
@@ -596,6 +597,18 @@ class TaskContext:
             if rtype == "project" and not any(i.ref == ref for i in out):   # DISCOVERY does not CONSUME its report
                 out += self._discovery(u, pid, dict(rec.data), task)
         return out
+
+    def _id_references(self, u, run: Mapping[str, Any], task: Mapping[str, Any], role: str,
+                       kind: str) -> list[CandidateItem]:
+        """Real-model run 9: what every id field of the offered proposal kinds must hold, with the ids the run may
+        cite now (or that there are none, so the field is omitted or left empty). The same rule is checked on submit
+        (asmh.adapters.id_refs.id_findings), whose refusal names the allowed ids."""
+        from asmh.adapters.api import id_reference_text
+        from asmh.core.api import ReadView
+        text = id_reference_text(ReadView(u), task, str(run.get("id") or run.get("run_id") or ""),
+                                 list(self.kinds_of(role, kind)))
+        return [CandidateItem("REMINDER", "id-references", _cap(text, self.max_chars), "SPEC", pinned=True)] \
+            if text else []
 
     def _test_review_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
         """CR-0016 rev 2 (D cp27): a rework TEST_AUTHORING job after a DENIED TEST_REVIEW. The reason {type

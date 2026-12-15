@@ -27,3 +27,17 @@ def research_plan(project_id: str, question: str | None = None) -> dict:
 
 def research_plan_body(project_id: str, question: str | None = None) -> dict:
     return {"plan": research_plan(project_id, question)}
+
+
+
+def as_this_run(body):
+    """Every `produced_by` in a proposal body names the run and task that send it, as a model reads them from the
+    context item `id-references` (the scripted model fills `{{run_id}}` / `{{task_id}}` from its prompt)."""
+    if isinstance(body, dict):
+        out = {k: as_this_run(v) for k, v in body.items()}
+        if isinstance(out.get("produced_by"), dict):
+            out["produced_by"] = {**out["produced_by"], "run_id": "{{run_id}}", "task_id": "{{task_id}}"}
+        return out
+    if isinstance(body, list):
+        return [as_this_run(v) for v in body]
+    return body

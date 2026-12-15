@@ -170,6 +170,11 @@ def design_compilation(p, kind: str = "API_OPERATION") -> dict[str, Any]:
     base = json.loads((ROOT / "asmh/schemas/examples/artifacts/design-compilation/valid-min.json").read_text())
     with p.store.read() as u:
         crits = DS.approved_criteria(ReadView(u), p.prj)
+        rid = sorted(crits)[0].rsplit(".", 1)[0]
+        req = u.projections.get("requirement", rid)
+    # each node names a real requirement of the project (the example's placeholder id is refused as dangling)
+    base["nodes"] = [dict(n, requirement={**n["requirement"], "id": rid, "version": req.data.get("version", req.version)})
+                     for n in base["nodes"]]
     iface, ob = dict(base["interfaces"][0], id="IF-APPROVE", realises=crits), base["test_obligations"][0]
     if kind:
         iface = dict(iface, kind=kind, semantics=dict(iface["semantics"], operation="POST /expenses/{id}/approve"),

@@ -451,7 +451,7 @@ class EngineRunSink:
                 return [f"no task {run.task_id}"]
             try:
                 return submission_findings(ReadView(u), {**thaw(task.data), "id": task.entity_id},
-                                           str(p.get("kind")), p.get("body"))
+                                           str(p.get("kind")), p.get("body"), run_id=run.run_id)
             except (KeyError, TypeError, ValueError) as e:         # a malformed body: the pipeline's K5 check names it
                 return [] if p.get("kind") else [f"proposal has no kind ({e!r})"]
 
@@ -715,13 +715,16 @@ class RequestBuilder:
 
     def _restart_checkpoint(self, r: Mapping[str, Any]) -> dict[str, Any] | None:
         """K1 start `checkpoint` of a RESTART run: the RUN checkpoint `checkpoint_seq` of the run it restarts
-        (record:checkpoint). None when nothing was checkpointed (seq 0); a seq without its record refuses."""
+        (record:checkpoint). None when nothing was checkpointed (seq 0) or the checkpoint is bundle-only (a read-only
+        run, C-SW-03): a plain START on a fresh context. A seq without its record refuses."""
         seq, of = int(r.get("checkpoint_seq") or 0), r.get("restart_of")
         if seq <= 0 or not of:
             return None
         with self._store.read() as u:
             recs = [p for p in u.projections.list("record:checkpoint")
                     if p.data.get("scope") == "RUN" and p.data.get("key") == of and p.data.get("seq") == seq]
+        if len(recs) == 1 and recs[0].data.get("bundle_only") is True and not recs[0].data.get("workspace_commit"):
+            return None             # C-SW-03: a read-only run's bundle-only checkpoint restarts as a plain START
         if len(recs) != 1 or not recs[0].data.get("workspace_commit"):
             raise Conflict(f"RESTART of {of}: no RUN checkpoint {seq} recorded (fail closed)")
         d = recs[0].data
@@ -758,20 +761,37 @@ def run_context_of(view: Any, run_id: str) -> Mapping[str, Any] | None:
 
 
 def run_checkpointer(engine: TransitionEngine, write: Callable[..., Any], *,
-                     workspace_path_of: Callable[[str], Any]) -> Callable[[str], Any]:
-    """The `checkpoint(run_id)` port of a control-plane suspension (RequirementsService consultation, RunLoopMonitor):
-    a RUN checkpoint of the run, through `write` (A's Checkpoints.write), on the context bundle the run was started
-    on (record:run_context) and the run's host work tree `workspace_path_of(run_id)`. No recorded bundle or no work
-    tree: Conflict (fail closed; the T07 guard checkpoint_current then refuses the suspension)."""
+                     workspace_path_of: Callable[[str], Any],
+                     workspace_mode_of: Callable[[str], str | None] | None = None) -> Callable[[str], Any]:
+    """The `checkpoint(run_id)` port of a control-plane suspension (RequirementsService consultation, BudgetControl,
+    RunLoopMonitor): a RUN checkpoint of the run, through `write` (A's Checkpoints.write), on the context bundle the
+    run was started on (record:run_context) and the run's host work tree `workspace_path_of(run_id)`.
+
+    C-SW-03 (run 9): a run with no work tree whose K1 workspace is READ-ONLY (`workspace_mode_of(run_id) == "ro"`:
+    store-profile research/test-author runs, read-only planner runs) changes no tree, so there is nothing to snapshot.
+    Its durable output is its proposals (already committed) and its run outputs (bound into those proposals by
+    digest). Its checkpoint is BUNDLE-ONLY (`write(..., workspace=None, bundle_only=True)`); a RESTART from it is a
+    K1 START with a freshly built context, the seq-0 semantics of cp14t (so a consultation answer or an accepted
+    proposal reaches the restarted run). A writable run without a tree, an unknown mode, no recorded bundle, or a
+    `write` that cannot record a bundle-only checkpoint: Conflict (fail closed; T07's checkpoint_current refuses)."""
+    import inspect
+
     def checkpoint(run_id: str) -> Any:
         with engine.store.read() as u:
             bundle = run_context_of(ReadView(u), run_id)
         if bundle is None:
             raise Conflict(f"run {run_id}: no recorded start context bundle: no checkpoint (fail closed)")
         ws = workspace_path_of(run_id)
-        if ws is None:
-            raise Conflict(f"run {run_id}: no checkpointable work tree: no checkpoint (fail closed)")
-        return write(run_id=run_id, context_bundle_digest=bundle["digest"], workspace=ws)
+        if ws is not None:
+            return write(run_id=run_id, context_bundle_digest=bundle["digest"], workspace=ws)
+        mode = workspace_mode_of(run_id) if workspace_mode_of is not None else None
+        if mode != "ro":
+            raise Conflict(f"run {run_id}: no checkpointable work tree and its workspace is not read-only "
+                           f"({mode!r}): no checkpoint (fail closed)")
+        if "bundle_only" not in inspect.signature(write).parameters:
+            raise Conflict(f"run {run_id}: read-only run without a work tree, and this plane's checkpoint writer "
+                           "records no bundle-only checkpoint: no checkpoint (fail closed)")
+        return write(run_id=run_id, context_bundle_digest=bundle["digest"], workspace=None, bundle_only=True)
     return checkpoint
 
 
