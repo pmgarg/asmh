@@ -651,6 +651,9 @@ class Conductor:
             if t.state in ("PENDING", "BLOCKED"):        # why the scheduler does not make it READY (T01 dry run)
                 cmd = Command("task", t.entity_id, "T01", t.version, CONDUCTOR, f"probe:T01:{t.version}", self.project_id)
                 b["failed"] = [str(f) for f in (self.cp.engine.check(cmd) or [])]
+            elif t.state == "READY":                      # why the scheduler does not lease it (T03 dry run, run 14)
+                cmd = Command("task", t.entity_id, "T03", t.version, CONDUCTOR, f"probe:T03:{t.version}", self.project_id)
+                b["failed"] = [str(f) for f in (self.cp.engine.check(cmd) or [])]
             out.append(b)
         return out
 
