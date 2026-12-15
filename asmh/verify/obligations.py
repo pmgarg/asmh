@@ -27,6 +27,43 @@ CANDIDATE = "CANDIDATE_REPORTED"
 BUILD_TASK_KINDS = ("IMPLEMENTATION", "REPAIR")
 
 
+HTTP_VERBS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+
+
+def served_over_network(interface: Mapping) -> bool:
+    """Whether an APPROVED design interface is reachable through the running service (an HTTP binding, method or path, or
+    an operation named by an HTTP verb): such an interface is never CLI-only, whatever kind it is labelled (CR-0018)."""
+    sig = interface.get("signature") if isinstance(interface.get("signature"), Mapping) else {}
+    sem = interface.get("semantics") if isinstance(interface.get("semantics"), Mapping) else {}
+    if any(k in sig for k in ("method", "path", "http", "route", "url")) or isinstance(interface.get("http"), Mapping):
+        return True
+    for op in (sig.get("operation"), sem.get("operation"), interface.get("name")):
+        w = str(op or "").split()
+        if w and w[0].upper() in HTTP_VERBS:
+            return True
+    return False
+
+
+def cli_only_criteria(interfaces: Iterable[Mapping] | None) -> frozenset[str]:
+    """CR-0018: criteria whose realising interfaces in the APPROVED design are all CLI_COMMAND interfaces the running
+    service does not expose (packaging, build and install scripts). They are verified by a mandatory controller-observed
+    product-validation journey (cli step, then the file it writes), not by a protected test."""
+    realisers: dict[str, list[Mapping]] = {}
+    for i in interfaces or ():
+        if isinstance(i, Mapping):
+            for c in i.get("realises") or ():
+                realisers.setdefault(str(c), []).append(i)
+    return frozenset(c for c, its in realisers.items()
+                     if its and all(i.get("kind") == "CLI_COMMAND" and not served_over_network(i) for i in its))
+
+
+def cli_only_obligation(obligation: Mapping, cli_only: Iterable[str]) -> bool:
+    """An obligation all of whose criteria are CLI-only (CR-0018): no protected test is ordered for it and it is not part
+    of a build task's T12 expected set; the product-validation journey covers it."""
+    crit = set(obligation.get("criteria") or ())
+    return bool(crit) and crit <= set(cli_only)
+
+
 def expected_obligations(compilation: Mapping | None, criteria: Iterable[str],
                          frozen: Iterable[Mapping] = ()) -> list[dict]:
     """K5 obligation-set `expected[]` for a task with `criteria`, from the accepted design compilation record."""

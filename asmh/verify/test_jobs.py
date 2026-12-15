@@ -41,6 +41,7 @@ from asmh.core.api import AsmhError, Conflict, ReadView, Unavailable, new_id, re
 from asmh.policy.api import binds_digest
 from asmh.schemas import k5
 from asmh.verify.jobs import CONTROLLER, order_verification_job
+from asmh.verify.obligations import cli_only_criteria, cli_only_obligation
 
 REVIEW_SUBJECT = "protected_test"
 REVIEW_EXPIRES_S = 7 * 86400
@@ -173,7 +174,8 @@ class ProtectedTestJobs:
         comp, why = _compilation(rec)
         if comp is None:
             return [{"action": "NO_COMPILATION", "reason": why}]
-        tier2 = [o for o in comp["test_obligations"] if o.get("tier") == 2]
+        cli_only = cli_only_criteria(comp.get("interfaces"))          # CR-0018: covered by a product-validation journey
+        tier2 = [o for o in comp["test_obligations"] if o.get("tier") == 2 and not cli_only_obligation(o, cli_only)]
         ddig = design_record_digest(rec.data)
         current = {self._refs_key(o, reqs, ddig)[1] for o in tier2 if o.get("criteria")
                    and not {criterion_requirement(c) for c in o["criteria"]} - set(reqs)}
