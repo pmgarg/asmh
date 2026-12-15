@@ -37,6 +37,21 @@ PAYLOAD = {"MODIFY": "modified_action", "ASK": "ask", "DEFER": "defer"}
 NO_BUNDLE = {"version": "none", "digest": "sha256:" + "0" * 64}
 
 
+STAGES = ("invalid_input", "floor", "no_bundle", "pdp_error", "pdp", "history", "modify", "invalid_decision")
+
+
+def enforcement(stage: str) -> dict[str, Any]:
+    """What a logged decision shows about the mandatory pipeline that produced it (re-review CP18-03: controls are
+    derived from these committed records, never copied from a registered configuration). `deny_floor` is `passed`
+    when the deny floor ran and let the request through to the decision point, `denied` when the floor (or its
+    failure) decided, `not_reached` when the input was refused before the floor. `pdp` is `true` when the signed
+    bundle's decision point answered (the logged bundle digest names that bundle)."""
+    if stage not in STAGES:
+        stage = "unknown"
+    floor = {"invalid_input": "not_reached", "floor": "denied", "unknown": "unknown"}.get(stage, "passed")
+    return {"stage": stage, "deny_floor": floor, "pdp": stage in ("pdp", "history", "modify", "invalid_decision")}
+
+
 def redact(value: Any) -> Any:
     """Decision-log redaction (K6 section 5 "full input stored redacted"): the shared telemetry pipeline (S1.13.3,
     asmh.security telemetry): secret-like keys, secret-shaped values, registered secrets and personal data."""
@@ -86,9 +101,9 @@ class PolicyEngine:
     def decide(self, raw_input: Mapping[str, Any], *, confinement: Confinement | None = None) -> dict[str, Any]:
         """`confinement`: the run's trusted write roots (from control-plane data, never from the input's params)."""
         start = time.perf_counter()
-        inp, out = self._evaluate(raw_input, confinement)
+        inp, out, stage = self._evaluate(raw_input, confinement)
         latency_ms = round((time.perf_counter() - start) * 1000, 3)
-        self._log(inp, out, latency_ms, confinement)
+        self._log(inp, out, latency_ms, confinement, stage)
         return out
 
     def recheck(self, raw_input: Mapping[str, Any], *, confinement: Confinement | None = None) -> dict[str, Any]:
@@ -99,7 +114,7 @@ class PolicyEngine:
         return self._evaluate(raw_input, confinement)[1]
 
     def _evaluate(self, raw_input: Mapping[str, Any],
-                  confinement: Confinement | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+                  confinement: Confinement | None = None) -> tuple[dict[str, Any], dict[str, Any], str]:
         decision_id = new_id("pol")
         inp = copy.deepcopy(dict(raw_input)) if isinstance(raw_input, Mapping) else {}
         bundle_ref = NO_BUNDLE
@@ -123,7 +138,8 @@ class PolicyEngine:
         if errors:
             out = {"decision_id": decision_id, "decision": "DENY", "reasons": ["fail_closed", "invalid_decision"],
                    "obligations": [], "params_digest": out["params_digest"], "bundle": bundle_ref}
-        return inp, out
+            stage = "invalid_decision"
+        return inp, out, stage
 
     @staticmethod
     def _params_digest(inp: Mapping[str, Any]) -> str:
@@ -154,13 +170,13 @@ class PolicyEngine:
         if floor:
             return deny("deny_floor", floor), "floor"
         if active is None:
-            return deny("fail_closed", "no_verified_bundle"), "pdp"
+            return deny("fail_closed", "no_verified_bundle"), "no_bundle"
         try:
             d2 = active[1].query(inp, timeout_s=self.query_timeout_s)
             if d2.get("decision") not in RANK or not d2.get("reasons"):
                 raise PdpError("malformed decision")
         except PdpError as e:
-            return deny("fail_closed", "pdp_error:" + str(e)[:80]), "pdp"
+            return deny("fail_closed", "pdp_error:" + str(e)[:80]), "pdp_error"
         d = d2
         if self.risk_hint is not None:
             try:
@@ -217,7 +233,7 @@ class PolicyEngine:
 
     # ------------------------------------------------------------------ decision log (K6 section 5)
     def _log(self, inp: Mapping[str, Any], out: Mapping[str, Any], latency_ms: float,
-             confinement: Confinement | None = None) -> None:
+             confinement: Confinement | None = None, stage: str = "unknown") -> None:
         subj = inp.get("subject") if isinstance(inp.get("subject"), Mapping) else {}
         proj = inp.get("project") if isinstance(inp.get("project"), Mapping) else {}
         action = inp.get("action") if isinstance(inp.get("action"), Mapping) else {}
@@ -232,6 +248,7 @@ class PolicyEngine:
                    "ts": _ts(self.clock()), "action_type": str(action.get("type", "")),
                    "params_digest": out["params_digest"], "run_id": subj.get("run_id"),
                    "input_redacted": redact(inp) if out["reasons"][-1:] != ["invalid_input"] else {"invalid": True}}
+        payload["enforcement"] = enforcement(stage)    # CP18-03: which mandatory step actually decided, as observed
         if confinement is not None:                    # the trusted roots the floor used, so the decision is auditable
             payload["confinement"] = {"workspace_root": confinement.workspace_root,
                                       "outputs_root": confinement.outputs_root}
