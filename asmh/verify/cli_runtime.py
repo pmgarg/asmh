@@ -225,10 +225,15 @@ class CliSandbox:
             return {"status": "FAIL", "error": f"no CLI command {name!r} declared"}
         if not isinstance(args, list) or not all(isinstance(x, str) for x in args):
             return {"status": "FAIL", "error": "args must be a list of strings"}
-        tmo = int(timeout_ms or ((self.manifest.get("resource_budgets") or {}).get("cli_timeout_ms") or DEFAULT_TIMEOUT_MS))
+        return self._measure(path, args, stdin if isinstance(stdin, str) else "",
+                             timeout_ms or (self.manifest.get("resource_budgets") or {}).get("cli_timeout_ms"))
+
+    def _measure(self, path: str, args: list[str], stdin: str, timeout_ms=None) -> dict:
+        """Run ``path args`` once in a fresh container through the measuring runner (product prefix and /tool read-only)."""
+        tmo = int(timeout_ms or DEFAULT_TIMEOUT_MS)
         io = self._work / "io"
         tag = uuid.uuid4().hex[:8]
-        (io / f"in-{tag}").write_text(stdin if isinstance(stdin, str) else "")
+        (io / f"in-{tag}").write_text(stdin)
         os.chmod(io / f"in-{tag}", 0o644)
         r = self._run(["/tool/runner", str(tmo), f"/io/in-{tag}", f"/io/out-{tag}", f"/io/err-{tag}", path, *args],
                       [("prefix", "/opt/product", True), ("tool", "/tool", True), ("io", "/io", False)],
