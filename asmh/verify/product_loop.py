@@ -153,7 +153,9 @@ class ProductValidation:
                                                               approved_digests=approved_digests,
                                                               protocol_digest=ev["protocol_digest"],
                                                               scope=ev["slice"], signers=self.qa_signers(),
-                                                              operator_allowed=operator_allowed, criteria_texts=texts)
+                                                              operator_allowed=operator_allowed, criteria_texts=texts,
+                                                              require_use="QUALIFIED" if ev.get("registration")
+                                                              else None)
 
     def manifest_ready(self, project_id: str) -> tuple[bool, str]:
         req = self.requirements(project_id)

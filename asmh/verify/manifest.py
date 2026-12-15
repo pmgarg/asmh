@@ -24,7 +24,7 @@ from __future__ import annotations
 import copy
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical_json, new_id, record_digest, thaw
 from asmh.schemas import k5
@@ -362,7 +362,8 @@ class RuntimeManifestRegistry:
         E, m = self.problems(manifest, req, decided_by=decided_by, reason=reason, open_defect_obligations=open_defect_obligations)
         if E:
             raise ValidationError("runtime manifest refused: " + "; ".join(E), problems=E)
-        return self._store(m, req, produced_by=produced_by)
+        # owner point 8: the plain path carries no QA signature; a qualified reader never accepts it
+        return self._store(m, req, produced_by=produced_by, extra={"attestation_use": UNSIGNED, "attestation_key": None})
 
     def _store(self, m: dict, req: RequirementsView, *, produced_by: Mapping, extra: Mapping | None = None
                ) -> RegisteredManifest:
@@ -386,7 +387,7 @@ class RuntimeManifestRegistry:
     def register_preattested(self, template: Mapping, preattested: Mapping, req: RequirementsView, *, registrar: Mapping,
                              approved_digests: Iterable[str], protocol_digest: str, scope: str | None,
                              signers: QaSignerRegister | None, operator_allowed: Callable[[str], bool],
-                             criteria_texts: Mapping[str, Mapping]) -> RegisteredManifest:
+                             criteria_texts: Mapping[str, Mapping], require_use: str | None = None) -> RegisteredManifest:
         """The evaluation operator REGISTERS a slice's manifest template that a human QA pre-attested (never attests).
 
         ``req`` is this project's CURRENT requirements view (the caller reads it from committed state). Refused unless: the
@@ -401,10 +402,13 @@ class RuntimeManifestRegistry:
         12:00 UTC: exact match, else human QA); and every registration rule holds. The manifest records each mapping
         (trial requirement id + version, criterion, reference criterion, attested obligation digests, protocol digest)
         and only digests of the protected reference content. The record
-        keeps the human QA as attester and the operator as registrar; no attestation is created here."""
+        keeps the human QA as attester and the operator as registrar; no attestation is created here.
+        ``require_use`` (owner point 8): "QUALIFIED" refuses a DEVELOPMENT attestation; the record stores the
+        attestation's use and key (``attestation_use``, ``attestation_key``) for ``manifest_attestation``."""
         E = preattestation_problems(template, preattested, registrar=registrar, project_id=self.project_id,
                                     operator_allowed=operator_allowed, signers=signers,
-                                    approved_digests=approved_digests, protocol_digest=protocol_digest, scope=scope)
+                                    approved_digests=approved_digests, protocol_digest=protocol_digest, scope=scope,
+                                    require_use=require_use)
         if E:
             raise PolicyDenied("pre-attested manifest refused: " + "; ".join(E), problems=E)
         body = preattested["body"]
@@ -438,9 +442,10 @@ class RuntimeManifestRegistry:
         attestation = {"qa": {"kind": "human", "id": str(body["qa"]["identity"])}, "key_id": body["qa"]["key_id"],
                        "attested_at": body["attested_at"], "body_digest": record_digest(thaw(dict(body))),
                        "signature": preattested["signature"], "template_digest": body["template_digest"],
-                       "protocol_digest": body["protocol_digest"], "scope": dict(body["scope"])}
+                       "protocol_digest": body["protocol_digest"], "scope": dict(body["scope"]), "use": body["use"]}
         return self._store(m, req, produced_by=registrar,
-                           extra={"attestation": attestation, "registrar": dict(registrar), "mappings": mappings})
+                           extra={"attestation": attestation, "registrar": dict(registrar), "mappings": mappings,
+                                  "attestation_use": body["use"], "attestation_key": body["qa"]["key_id"]})
 
     # ------------------------------------------------------------------ queries
     def versions(self) -> tuple[RegisteredManifest, ...]:
@@ -512,7 +517,8 @@ def criteria_coverage(mandatory: Iterable[str], texts: Mapping[str, Mapping], re
 
 def preattestation_problems(template: Mapping, att: Mapping, *, registrar: Mapping, project_id: str,
                             operator_allowed: Callable[[str], bool], signers: QaSignerRegister | None,
-                            approved_digests: Iterable[str], protocol_digest: str, scope: str | None) -> list[str]:
+                            approved_digests: Iterable[str], protocol_digest: str, scope: str | None,
+                            require_use: str | None = None) -> list[str]:
     """Why the operator may not register ``template`` under the signed QA attestation ``att`` in ``project_id``
     (empty: it may). The attestation must verify against the QA signer register (asmh.verify.qa_signers) and bind this
     template, these obligations, this protocol digest and this slice scope."""
@@ -521,7 +527,7 @@ def preattestation_problems(template: Mapping, att: Mapping, *, registrar: Mappi
     if dict(registrar or {}) != EVAL_OPERATOR or operator_allowed(project_id) is not True:
         E.append("CR-0012 A3 item 2: only the evaluation operator registers pre-attested content, in an evaluation "
                  "project whose rule check passes")
-    bad = verify_attestation(att, signers)
+    bad = verify_attestation(att, signers, require_use=require_use)
     if bad:
         return E + [f"K07: {b}" for b in bad]
     body = att["body"]
@@ -546,6 +552,27 @@ def preattestation_problems(template: Mapping, att: Mapping, *, registrar: Mappi
         if d not in approved:
             E.append(f"obligation {o.get('id')} digest is not in the owner-approved protocol (qa_preattested)")
     return E
+
+
+UNSIGNED = "UNSIGNED"
+
+
+def manifest_attestation(engine: Any, project_id: str) -> dict | None:
+    """Owner point 8, from committed state: how the project's ACTIVE runtime manifest (record:runtime_manifest of the
+    highest manifest_version, as RuntimeManifestRegistry reads it) is attested: {use (QUALIFIED | DEVELOPMENT |
+    UNSIGNED), key (QA key id or None), digest (manifest record digest), id, manifest_version}. None: no manifest.
+    A record written before uses were recorded, or by anyone but a registry path, reads as UNSIGNED."""
+    with engine.store.read() as u:
+        rows = [thaw(p.data) for p in u.projections.list("record:runtime_manifest")]
+    rows = [r for r in rows if (r.get("record") or {}).get("project_id") == project_id]
+    if not rows:
+        return None
+    r = max(rows, key=lambda x: x["record"]["manifest_version"])
+    use = r.get("attestation_use")
+    att = r.get("attestation") if isinstance(r.get("attestation"), Mapping) else {}
+    signed = use in ("QUALIFIED", "DEVELOPMENT") and att.get("use") == use and att.get("key_id") == r.get("attestation_key")
+    return {"use": use if signed else UNSIGNED, "key": r.get("attestation_key") if signed else None,
+            "digest": r.get("digest"), "id": r.get("id"), "manifest_version": r["record"]["manifest_version"]}
 
 
 def runtime_manifest_current(registry: RuntimeManifestRegistry, requirements_digest: str) -> bool:

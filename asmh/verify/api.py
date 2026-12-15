@@ -132,6 +132,8 @@ from asmh.verify.qa_signers import (QaSignerRegister, attestation_body, register
 
 __all__ += ["QaSignerRegister", "attestation_body", "register_entry", "sign_attestation", "template_digests",
             "verify_attestation"]
+from asmh.verify.manifest import manifest_attestation  # noqa: E402  (owner point 8: QA use of the active manifest)
+__all__ += ["manifest_attestation"]
 # persistent tier-2 protected test store (checkpoint 12 review RC3/A4; batch 29)
 from asmh.verify.protected_persist import PersistentProtectedTestStore, persistent_protected_store  # noqa: E402
 
@@ -152,6 +154,6 @@ from asmh.verify.microvm import FirecrackerExecutor, verification_executor  # no
 
 __all__ += ["FirecrackerExecutor", "verification_executor"]
 # verification attempts: complete execution history (review CP16-01; batch 42)
-from asmh.verify.attempts import attempts_of, job_attempt_problems  # noqa: E402
+from asmh.verify.attempts import attempts_of, evidence_attempt_problems, evidence_id_for, job_attempt_problems  # noqa: E402,E501
 
-__all__ += ["attempts_of", "job_attempt_problems"]
+__all__ += ["attempts_of", "evidence_attempt_problems", "evidence_id_for", "job_attempt_problems"]

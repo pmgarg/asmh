@@ -20,9 +20,20 @@ each with every version as committed, its actor, and ``problems`` (anything that
 written by the controller, an EXECUTED entry whose environment digest is not the digest of its executor identity or
 whose isolation is not the identity's, missing evidence). A reader qualifies nothing from an attempt with problems.
 ``job_attempt_problems`` checks that a task's current verification_job names an attempt of that task, run and candidate.
+
+Evidence bound to its attempt (review CP18-07): the signed evidence an attempt publishes has the id
+``evidence_id_for(attempt_id, obligation_id)``: ``evd_`` + a ULID whose time part is the attempt ULID's and whose 80-bit
+random part is the first 80 bits of SHA-256(``asmh-verification-evidence/1`` | attempt id | obligation id). The id is in
+the signed record (with ``obligation_id``), so evidence of one attempt never verifies as another attempt's even when
+candidate, obligation and environment are identical, and an attempt publishes at most one record per obligation (the
+evidence store refuses a second record with the same id). ``evidence_attempt_problems(record, attempt)`` is the
+reader's check; an EXECUTED attempt whose evidence_ids are not derived this way has problems. An attempt's candidate is
+always a full commit SHA (a missing or abbreviated source commit is refused at start and flagged on read).
 """
 from __future__ import annotations
 
+import hashlib
+import re
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import Conflict, ValidationError, new_id, record_digest, thaw
@@ -32,12 +43,54 @@ ETYPE = f"record:{RECORD}"
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 TERMINAL = ("EXECUTED", "ABORTED", "NOT_EXECUTED")
 RESTART_REASON = "STARTED attempt found on controller recovery: a launch cannot be ruled out"
+COMMIT = re.compile(r"^[0-9a-f]{40}$")
+_ATTEMPT_ID = re.compile(r"^art_([0-9A-HJKMNP-TV-Z]{26})$")
+_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+EVIDENCE_ID_DOMAIN = b"asmh-verification-evidence/1"
+
+
+def evidence_id_for(attempt_id: str, obligation_id: str) -> str:
+    """The id of the signed evidence record attempt ``attempt_id`` publishes for ``obligation_id`` (CP18-07)."""
+    m = _ATTEMPT_ID.match(attempt_id or "")
+    if not m or not isinstance(obligation_id, str) or not obligation_id:
+        raise ValidationError("evidence ids derive from an art_ attempt id and an obligation id")
+    h = hashlib.sha256(EVIDENCE_ID_DOMAIN + b"\0" + attempt_id.encode() + b"\0" + obligation_id.encode()).digest()
+    n = int.from_bytes(h[:10], "big")                       # 80 bits -> 16 Crockford characters
+    rand = "".join(_CROCKFORD[(n >> (5 * i)) & 31] for i in reversed(range(16)))
+    return f"evd_{m.group(1)[:10]}{rand}"
+
+
+def evidence_attempt_problems(record: Mapping[str, Any], attempt: Mapping[str, Any]) -> list[str]:
+    """Why the (verified) evidence ``record`` is not evidence of ``attempt`` (an ``attempts_of`` entry): [] = it is.
+    The record must carry this attempt's derived id for its obligation, the attempt's candidate as source commit, the
+    attempt's environment digest, and be listed by the attempt under that obligation."""
+    out = list(attempt.get("problems") or [])
+    d = attempt.get("data") or {}
+    ob = record.get("obligation_id")
+    if not isinstance(ob, str) or not ob:
+        return out + ["the evidence names no obligation"]
+    try:
+        want = evidence_id_for(str(attempt.get("id")), ob)
+    except ValidationError as e:
+        return out + [str(e)]
+    if record.get("id") != want:
+        out.append(f"evidence {record.get('id')} is not attempt {attempt.get('id')}'s evidence for {ob}")
+    src = (record.get("subject") or {}).get("source_commit")
+    if not isinstance(src, str) or not COMMIT.match(src) or src != d.get("candidate"):
+        out.append(f"evidence source commit {src!r} is not the attempt's candidate {d.get('candidate')!r}")
+    if record.get("environment_digest") != d.get("environment_digest"):
+        out.append("evidence environment digest is not the attempt's executor identity")
+    if (d.get("evidence_ids") or {}).get(ob) != record.get("id"):
+        out.append(f"attempt {attempt.get('id')} does not list this evidence for {ob}")
+    return out
 
 
 def start_attempt(engine: Any, project_id: str, *, subject: Mapping[str, str], run_id: str | None, candidate: str,
                   clock: Callable[[], str]) -> str:
     if set(subject) != {"kind", "id"} or subject["kind"] not in ("task", "system_request"):
         raise ValidationError("attempt subject is {kind: task|system_request, id}")
+    if not isinstance(candidate, str) or not COMMIT.match(candidate):
+        raise ValidationError(f"a verification attempt needs the candidate's full source commit, not {candidate!r}")
     aid = new_id("art")
     engine.put_record(RECORD, aid, {"status": "STARTED", "subject": dict(subject), "run_id": run_id,
                                     "candidate": candidate, "started_at": clock()},
@@ -84,8 +137,11 @@ def executor_of(run: Any) -> dict | None:
     return dict(ex) if isinstance(ex, Mapping) else None
 
 
-def _problems(versions: list[dict]) -> list[str]:
+def _problems(versions: list[dict], attempt_id: str = "") -> list[str]:
     out = []
+    cand = versions[0]["data"].get("candidate")
+    if not isinstance(cand, str) or not COMMIT.match(cand):
+        out.append(f"candidate {cand!r} is not a full source commit")
     if [v["version"] for v in versions] not in ([1], [1, 2]):
         out.append(f"versions {[v['version'] for v in versions]}: an attempt is STARTED then exactly one terminal state")
     for v in versions:
@@ -106,6 +162,14 @@ def _problems(versions: list[dict]) -> list[str]:
         if st == "EXECUTED":
             if not isinstance(ex, dict) or not isinstance(last.get("evidence_ids"), dict) or not last.get("outcome"):
                 out.append("EXECUTED without executor identity, evidence or outcome")
+            else:
+                for ob, evd in sorted(last["evidence_ids"].items()):
+                    try:
+                        ok = evd == evidence_id_for(attempt_id, ob)
+                    except ValidationError:
+                        ok = False
+                    if not ok:
+                        out.append(f"evidence {evd} for {ob} is not bound to this attempt (CP18-07)")
         if ex is not None:
             if not isinstance(ex, dict) or last.get("environment_digest") != record_digest(ex):
                 out.append("environment_digest is not the digest of the recorded executor identity")
@@ -131,7 +195,7 @@ def attempts_of(engine: Any, project_id: str) -> list[dict]:
     for aid, versions in seen.items():
         last = versions[-1]["data"]
         out.append({"id": aid, "status": last.get("status"), "data": last, "versions": versions,
-                    "problems": _problems(versions)})
+                    "problems": _problems(versions, aid)})
     return out
 
 

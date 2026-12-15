@@ -9,7 +9,13 @@ made for anything else never verifies here). The body binds:
 * the reference criterion CONTENT the obligations cover (``criteria``: id -> given/when/then),
 * the template digest and every obligation digest,
 * the owner-approved protocol digest the attestation is made under (``protocol_digest``),
-* the project scope rule (``scope``: the protocol slice whose evaluation projects may use it).
+* the project scope rule (``scope``: the protocol slice whose evaluation projects may use it),
+* its use (``use``: QUALIFIED or DEVELOPMENT; owner requirement 2026-12-15 point 8).
+
+Use (owner point 8: "Synthetic QA credentials are technically restricted to development execution and cannot produce
+qualified evidence"): every register entry carries a required ``use`` (QUALIFIED | DEVELOPMENT, no default; an entry
+without one is refused). A key signs only bodies of its own use, and a qualified check (``require_use="QUALIFIED"``)
+refuses a DEVELOPMENT body, so a development key never yields an attestation a qualified trial accepts.
 
 Only the public key is in the QA signer register (owner-provisioned, like governance/reviewers/register.json; format
 ``asmh-qa-signer-register/1``, role ``QA``, status ACTIVE|REVOKED). The builder never holds a QA key, and the
@@ -49,6 +55,7 @@ REGISTER_FORMAT = "asmh-qa-signer-register/1"
 BODY_FORMAT = "asmh-qa-attestation/1"
 ROLE = "QA"
 SSH_ED25519 = "SSH-ED25519"
+USES = ("QUALIFIED", "DEVELOPMENT")
 TIMEOUT_S = 120
 NOT_QA = ("builder", "asmh-builder", "claude-builder", "claude", "asmh-eval-operator", "asmh-verification-controller",
           "asmh-integration-controller")
@@ -92,6 +99,8 @@ class QaSignerRegister:
                 raise ValidationError(f"QA signer identity {ident!r} is not a human QA identity")
             if e.get("role") != ROLE or e.get("algorithm") != SSH_ED25519 or e.get("status") not in ("ACTIVE", "REVOKED"):
                 raise ValidationError(f"QA signer entry {e.get('key_id')}: role QA, algorithm SSH-ED25519, ACTIVE|REVOKED")
+            if e.get("use") not in USES:
+                raise ValidationError(f"QA signer entry {e.get('key_id')}: use is required, one of {USES} (no default)")
             key, kid = parse_public_key(e.get("public_key", ""))
             if e.get("key_id") != kid or e["public_key"] != key:
                 raise ValidationError(f"QA signer entry {e.get('key_id')}: key id is not the fingerprint of its key")
@@ -112,10 +121,10 @@ class QaSignerRegister:
                      and e["status"] == "ACTIVE"), None)
 
 
-def register_entry(public_key_line: str, identity: str, *, registered_by: str, now: str | None = None) -> dict:
-    """A register entry for the owner to add (public key only)."""
+def register_entry(public_key_line: str, identity: str, *, use: str, registered_by: str, now: str | None = None) -> dict:
+    """A register entry for the owner to add (public key only); ``use`` QUALIFIED or DEVELOPMENT."""
     key, kid = parse_public_key(public_key_line)
-    e = {"identity": identity, "role": ROLE, "algorithm": SSH_ED25519, "public_key": key, "key_id": kid,
+    e = {"identity": identity, "role": ROLE, "use": use, "algorithm": SSH_ED25519, "public_key": key, "key_id": kid,
          "status": "ACTIVE", "provisioned_at": now or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
          "registered_by": registered_by}
     QaSignerRegister([e])
@@ -150,7 +159,7 @@ def template_digests(template: Mapping) -> dict:
 
 
 def attestation_body(template: Mapping, *, qa_identity: str, key_id: str, criteria: Mapping[str, Mapping],
-                     protocol_digest: str, scope: str, attested_at: str) -> dict:
+                     protocol_digest: str, scope: str, attested_at: str, use: str) -> dict:
     """The complete body a QA human signs (see the module docstring)."""
     obl = template_obligations(template)
     ids = [o.get("id") for o in obl]
@@ -163,11 +172,13 @@ def attestation_body(template: Mapping, *, qa_identity: str, key_id: str, criter
         raise ValidationError(f"reference criterion content missing or empty for {sorted(named - set(crit)) or 'some'}")
     if not (isinstance(protocol_digest, str) and protocol_digest.startswith("sha256:")) or not scope:
         raise ValidationError("an attestation names the protocol digest and the slice scope it is made for")
+    if use not in USES:
+        raise ValidationError(f"an attestation names its use, one of {USES}")
     return {"format": BODY_FORMAT, "qa": {"identity": qa_identity, "key_id": key_id, "kind": "human", "role": ROLE},
             "attested_at": attested_at, "template_digest": template_digest(template),
             "obligations": {o["id"]: obligation_digest(o) for o in obl},
             "criteria": {k: crit[k] for k in sorted(named)}, "protocol_digest": protocol_digest,
-            "scope": {"slice": scope, "projects": "EVALUATION"}}
+            "scope": {"slice": scope, "projects": "EVALUATION"}, "use": use}
 
 
 def sign_attestation(body: Mapping, private_key: Path) -> dict:
@@ -193,8 +204,9 @@ def signature_valid(public_key: str, body_digest: str, signature: str) -> bool:
     return out.returncode == 0
 
 
-def verify_attestation(att: Mapping, register: QaSignerRegister | None) -> list[str]:
-    """Problems with ``att`` ({body, signature}); empty when a registered, ACTIVE human QA key signed exactly this body."""
+def verify_attestation(att: Mapping, register: QaSignerRegister | None, *, require_use: str | None = None) -> list[str]:
+    """Problems with ``att`` ({body, signature}); empty when a registered, ACTIVE human QA key signed exactly this body,
+    the body's use is the key's use, and (``require_use``) the use a qualified check needs."""
     if register is None:
         return ["no QA signer register composed (fail closed)"]
     if not isinstance(att, Mapping) or not isinstance(att.get("body"), Mapping):
@@ -214,6 +226,14 @@ def verify_attestation(att: Mapping, register: QaSignerRegister | None) -> list[
         return ["the attestation's body digest does not match its body"]
     if not signature_valid(entry["public_key"], d, att.get("signature")):
         return ["the QA signature does not verify over this exact body (modified or fabricated attestation)"]
+    use = body.get("use")
+    if use not in USES:
+        return [f"the attestation names no use ({USES})"]
+    if use != entry["use"]:
+        return [f"a {entry['use']} QA key signed a {use} body: a key signs only bodies of its own use"]
+    if require_use is not None and use != require_use:
+        return [f"a {use} attestation where {require_use} is required (owner point 8: development QA credentials "
+                "never produce qualified evidence)"]
     return []
 
 
@@ -224,6 +244,7 @@ def _main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("prepare")
     for a in ("--template", "--criteria", "--identity", "--public-key", "--protocol-digest", "--scope", "--out"):
         p.add_argument(a, required=True)
+    p.add_argument("--use", required=True, choices=USES)
     s = sub.add_parser("sign")
     for a in ("--body", "--key", "--out"):
         s.add_argument(a, required=True)
@@ -235,7 +256,8 @@ def _main(argv: list[str] | None = None) -> int:
         _key, kid = parse_public_key(Path(a.public_key).read_text(encoding="utf-8"))
         body = attestation_body(json.loads(Path(a.template).read_text()), qa_identity=a.identity, key_id=kid,
                                 criteria=json.loads(Path(a.criteria).read_text()), protocol_digest=a.protocol_digest,
-                                scope=a.scope, attested_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+                                scope=a.scope, attested_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                use=a.use)
         Path(a.out).write_text(json.dumps(body, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
         print(f"body digest {record_digest(body)}: review it, then sign")
     elif a.cmd == "sign":
@@ -253,5 +275,5 @@ if __name__ == "__main__":
     sys.exit(_main())
 
 
-__all__ = ["BODY_FORMAT", "NAMESPACE", "QaSignerRegister", "attestation_body", "register_entry", "sign_attestation",
+__all__ = ["BODY_FORMAT", "NAMESPACE", "USES", "QaSignerRegister", "attestation_body", "register_entry", "sign_attestation",
            "signature_valid", "template_digests", "verify_attestation"]
