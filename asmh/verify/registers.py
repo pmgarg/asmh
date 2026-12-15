@@ -170,6 +170,7 @@ NOT_DECISIONS = {
     "verify.oracles:_differential": "as above",
     "verify.product_runtime:ProductSandbox._build": "an observation of the product; runtime_verdict and derive_product_verdict decide",
     "verify.product_runtime:ProductSandbox._install": "as above",
+    "verify.product_runtime:ProductSandbox._cli": "as above (CR-0017: a declared CLI command; the journey decides)",
     "verify.product_runtime:ProductSandbox._wait_started": "as above",
     "verify.product_runtime:ProductSandbox._restart": "as above",
     "verify.product_runtime:ProductSandbox._probe": "as above",

@@ -157,3 +157,7 @@ __all__ += ["FirecrackerExecutor", "verification_executor"]
 from asmh.verify.attempts import attempts_of, evidence_attempt_problems, evidence_id_for, job_attempt_problems  # noqa: E402,E501
 
 __all__ += ["attempts_of", "evidence_attempt_problems", "evidence_id_for", "job_attempt_problems"]
+# human judged review of the source for JUDGED checks (owner decision 2026-12-15 09:03 UTC; batch 52)
+from asmh.verify.judged_review import HumanJudgedReview, judged_review_binds  # noqa: E402
+
+__all__ += ["HumanJudgedReview", "judged_review_binds"]

@@ -22,6 +22,7 @@ requirement change makes it STALE and P12 ``runtime_manifest_current`` refuses).
 from __future__ import annotations
 
 import copy
+import re
 import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
@@ -44,6 +45,9 @@ READ_VERBS = ("GET", "HEAD", "OPTIONS")
 NEUTRAL_INTERFACE_KINDS = ("UI_VIEW", "CONFIG_SCHEMA")
 ACT_STEPS = ("ui", "api", "cli", "device", "observe")
 CHECK_STEPS = ("expect_listed", "expect_stored", "check")
+STATE_EXPECTATIONS = ("expect_listed", "expect_stored")
+CLI_MAX_TIMEOUT_S = 600
+CLI_PLACEHOLDERS = ("{artifact}", "{target}")
 QA_ROLES = frozenset({"qa"})
 REPLACEMENT_ROLES = frozenset({"qa", "owner"})
 
@@ -90,6 +94,71 @@ def design_state(interfaces) -> str | None:
     return "STATELESS" if all(interface_state(i) in ("READ", "NEUTRAL", "PURE") for i in interfaces) else "STATEFUL"
 
 
+def cli_commands(manifest) -> dict:
+    """The CLI commands the manifest declares (``interfaces.cli``: [{name, argv, timeout_s}]), by name (CR-0017 part 1)."""
+    itf = (manifest or {}).get("interfaces") if isinstance((manifest or {}).get("interfaces"), dict) else {}
+    return {c.get("name"): c for c in itf.get("cli") or [] if isinstance(c, dict) and isinstance(c.get("name"), str)}
+
+
+def cli_command_errors(manifest) -> list[str]:
+    E = []
+    itf = (manifest or {}).get("interfaces") if isinstance((manifest or {}).get("interfaces"), dict) else {}
+    names = []
+    for c in itf.get("cli") or []:
+        if not isinstance(c, dict) or not isinstance(c.get("name"), str) or not c.get("name"):
+            E.append(f"FR-VR-36 (CR-0017): CLI command {c!r} needs a name")
+            continue
+        names.append(c["name"])
+        argv = c.get("argv")
+        if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a for a in argv):
+            E.append(f"FR-VR-36 (CR-0017): CLI command {c['name']} needs argv, a non-empty list of strings")
+        t = c.get("timeout_s", 120)
+        if isinstance(t, bool) or not isinstance(t, int) or not 0 < t <= CLI_MAX_TIMEOUT_S:
+            E.append(f"FR-VR-36 (CR-0017): CLI command {c['name']} timeout_s must be an integer in (0, {CLI_MAX_TIMEOUT_S}]")
+    if len(names) != len(set(names)):
+        E.append("FR-VR-36 (CR-0017): CLI command names must be unique")
+    return E
+
+
+def _safe_relpath(p) -> bool:
+    return isinstance(p, str) and bool(p) and not p.startswith("/") and ".." not in p.split("/") and "\\" not in p \
+        and "\0" not in p
+
+
+def file_expectation(step) -> dict | None:
+    """The installer-state expectation of a journey step (CR-0017 part 1): ``{"do": "expect_stored", "file": {"path",
+    "digest" | "contains"}}``. K5 closes the journey step list and the CR adds no K5 overlay, so the CR's ``expect_file``
+    is the durable-store expectation with a file under the install target as its store."""
+    if isinstance(step, Mapping) and step.get("do") == "expect_stored" and "file" in step:
+        return step["file"] if isinstance(step["file"], Mapping) else {}
+    return None
+
+
+def cli_step_errors(journey: Mapping, manifest) -> list[str]:
+    """Registration checks of ``cli`` steps and file expectations (CR-0017 part 1)."""
+    E, cmds, jid = [], cli_commands(manifest), journey.get("id")
+    for s in journey.get("steps") or []:
+        if not isinstance(s, dict):
+            continue
+        if s.get("do") == "cli" and s.get("command") not in cmds:
+            E.append(f"FR-VR-36 (CR-0017): journey {jid} runs CLI command {s.get('command')!r}, which the manifest does "
+                     "not declare in interfaces.cli")
+        f = file_expectation(s)
+        if f is not None:
+            if s.get("entity") is not None:
+                E.append(f"FR-VR-36 (CR-0017): journey {jid} expects a file and an entity in one step; use two steps")
+            if not _safe_relpath(f.get("path")):
+                E.append(f"FR-VR-36 (CR-0017): journey {jid} file path {f.get('path')!r} must be relative to the "
+                         "install target, without '..'")
+            dg, cont = f.get("digest"), f.get("contains")
+            ok_dg = isinstance(dg, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", dg) is not None
+            ok_c = isinstance(cont, str) and bool(cont)
+            if ok_dg == ok_c or (dg is not None and not ok_dg) or (cont is not None and not ok_c):
+                E.append(f"FR-VR-36 (CR-0017): journey {jid} file expectation needs exactly one of a sha256 digest or a "
+                         "non-empty content fragment")
+    return E
+
+
 def has_state_model_restart(manifest) -> bool:
     if "STATE_MODEL" not in (((manifest or {}).get("profile") or {}).get("oracles") or []):
         return False
@@ -99,7 +168,7 @@ def has_state_model_restart(manifest) -> bool:
             continue
         k = [x.get("do") for x in j.get("steps") or [] if isinstance(x, dict)]
         for i, x in enumerate(k):
-            if x == "restart" and any(y in act for y in k[:i]) and any(y in ("expect_listed", "expect_stored") for y in k[i + 1:]):
+            if x == "restart" and any(y in act for y in k[:i]) and any(y in STATE_EXPECTATIONS for y in k[i + 1:]):
                 return True
     return False
 
@@ -266,6 +335,7 @@ class RuntimeManifestRegistry:
         if net != "DENY_EXCEPT_DECLARED":
             E.append(f"FR-VR-39 (P09): product sandbox network {net!r}; only DENY_EXCEPT_DECLARED is allowed")
         E += OR.limit_errors(env.get("limits") if env is not None else None, "FR-VR-36 (P10): environment")
+        E += cli_command_errors(m)
         for c in m["checks"]:
             E += OR.check_spec_errors(c, orc)
         obl = [("journey", j) for j in m["journeys"] if isinstance(j, dict)] + [("check", c) for c in m["checks"] if isinstance(c, dict)]
@@ -296,8 +366,9 @@ class RuntimeManifestRegistry:
             kinds = [s.get("do") for s in j.get("steps") or [] if isinstance(s, dict)]
             if j.get("mandatory", True) and not (any(k in ACT_STEPS for k in kinds) and any(k in CHECK_STEPS for k in kinds)):
                 E.append(f"FR-VR-36: mandatory journey {j.get('id')} has no action step or no outcome check")
-            if any(k in ("expect_listed", "expect_stored") for k in kinds) and "STATE_MODEL" not in orc:
+            if any(k in STATE_EXPECTATIONS for k in kinds) and "STATE_MODEL" not in orc:
                 E.append(f"FR-VR-36: journey {j.get('id')} uses expected-state steps; declare the STATE_MODEL oracle in the profile")
+            E += cli_step_errors(j, m)
             for s in j.get("steps") or []:
                 if isinstance(s, dict) and s.get("do") == "check":
                     t = (s.get("oracle") or {}).get("type")
