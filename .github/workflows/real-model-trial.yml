@@ -4,7 +4,7 @@
 # result. Manual dispatch ONLY (never push or pull_request, so fork code never reaches the owner's machine). The model
 # key stays on the runner (~/.config/asmh/anthropic-api-key) and is read at call time, never as an argument or env
 # value. Spend: the dispatch names an OPEN reservation in governance/budget/model-spend.json; the aggregate cap is
-# checked first and the run refuses a budget above USD 5 (the owner's no-approval limit).
+# checked first and the run refuses a budget above USD 10 (owner approval 2026-12-15 14:02 UTC; was USD 5).
 name: real-model-trial
 on:
   workflow_dispatch:
@@ -13,7 +13,7 @@ on:
         description: "OPEN reservation in governance/budget/model-spend.json (its run field)"
         required: true
       budget_usd:
-        description: "budget for this run (USD, <= the reservation, <= 5)"
+        description: "budget for this run (USD, <= the reservation, <= 10)"
         required: true
       model:
         description: "provider model for every agent run"
