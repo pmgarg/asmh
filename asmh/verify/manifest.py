@@ -30,6 +30,7 @@ from typing import Any, Callable, Iterable, Mapping
 from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical_json, new_id, record_digest, thaw
 from asmh.schemas import k5
 from asmh.verify import oracles as OR
+from asmh.verify.obligations import cli_only_criteria
 from asmh.verify.qa_signers import (QaSignerRegister, template_digest, template_obligations,
                                     verify_attestation)
 
@@ -132,6 +133,47 @@ def file_expectation(step) -> dict | None:
     if isinstance(step, Mapping) and step.get("do") == "expect_stored" and "file" in step:
         return step["file"] if isinstance(step["file"], Mapping) else {}
     return None
+
+
+def runs_cli_then_file(journey: Mapping, manifest) -> bool:
+    """A journey that runs a CLI command the manifest declares and, after it, checks a file the command wrote (CR-0018)."""
+    cmds, ran = cli_commands(manifest), False
+    for s in journey.get("steps") or []:
+        if not isinstance(s, Mapping):
+            continue
+        if s.get("do") == "cli" and s.get("command") in cmds:
+            ran = True
+        elif ran and file_expectation(s) is not None:
+            return True
+    return False
+
+
+def cli_only_errors(manifest, approved_interfaces, attested: Callable[[Mapping], bool]) -> list[str]:
+    """CR-0018 items 1, 4 and 5: every criterion the APPROVED design realises only through CLI_COMMAND interfaces the service
+    does not expose must be named by a mandatory, QA-attested journey that runs a declared CLI command and then checks the
+    file it writes; and the service may not serve such an interface (its name in ``interfaces.api``), since a criterion the
+    running service exposes needs a protected test, not a journey."""
+    if approved_interfaces is None:
+        return []
+    cli_only = cli_only_criteria(approved_interfaces)
+    if not cli_only:
+        return []
+    E = []
+    itf = (manifest or {}).get("interfaces") if isinstance((manifest or {}).get("interfaces"), dict) else {}
+    served = {o.get("name") for o in itf.get("api") or [] if isinstance(o, dict)}
+    cli_names = {i.get("name") for i in approved_interfaces if isinstance(i, Mapping) and i.get("kind") == "CLI_COMMAND"
+                 and set(map(str, i.get("realises") or ())) & cli_only}
+    both = sorted(n for n in cli_names & served if n)
+    if both:
+        E.append(f"FR-VR-36 (CR-0018): the approved design declares {both} CLI-only, but the manifest serves them in "
+                 "interfaces.api; an interface the running service exposes is verified by a protected test")
+    cov = {c for j in (manifest or {}).get("journeys") or [] if isinstance(j, dict) and j.get("mandatory", True)
+           and attested(j) and runs_cli_then_file(j, manifest) for c in j.get("criteria") or []}
+    miss = sorted(c for c in cli_only if c not in cov)
+    if miss:
+        E.append(f"FR-VR-36 (CR-0018): CLI-only criteria {miss} have no mandatory QA-attested journey that runs a declared "
+                 "CLI command and then checks the file it writes")
+    return E
 
 
 def cli_step_errors(journey: Mapping, manifest) -> list[str]:
@@ -350,6 +392,7 @@ class RuntimeManifestRegistry:
         miss = [c for c in req.mandatory_criteria if c not in cov]
         if miss:
             E.append(f"FR-VR-33/36: mandatory criteria with no mandatory QA-attested verification obligation: {miss}")
+        E += cli_only_errors(m, req.approved_interfaces, is_attested)
         crit = {i.get("prohibition") for _, j in obl if j.get("mandatory", True) and is_attested(j)
                 and (j.get("oracle") or {}).get("type") == "JUDGED"
                 and any(isinstance(a, dict) and a.get("op") == "source" for a in j.get("corroborate") or [])
