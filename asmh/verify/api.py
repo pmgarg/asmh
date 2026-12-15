@@ -161,3 +161,11 @@ __all__ += ["attempts_of", "evidence_attempt_problems", "evidence_id_for", "job_
 from asmh.verify.judged_review import HumanJudgedReview, judged_review_binds  # noqa: E402
 
 __all__ += ["HumanJudgedReview", "judged_review_binds"]
+
+# real-model run 19: a refused T12 routes to T13 (one sanitized defect report) or T10; defect_report.deliver owner
+from asmh.verify.failure_route import (DELIVERY_RECORD, DefectDelivery, delivered_reports, failed_obligations,  # noqa: E402
+                                       route_failed_verification)
+from asmh.verify.build_jobs import task_expected  # noqa: E402
+
+__all__ += ["DELIVERY_RECORD", "DefectDelivery", "delivered_reports", "failed_obligations", "route_failed_verification",
+            "task_expected"]

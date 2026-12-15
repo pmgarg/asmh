@@ -84,6 +84,39 @@ def verification_versions(engine: Any, store_of: Callable[[str], Any], *, policy
     return versions
 
 
+LIVE_EXCLUDED = ("CANCELLED", "INVALIDATED")
+
+
+def downstream_criteria(view: Any, task_id: str, project_id: str) -> set[str]:
+    """Criteria realised by the live build tasks that depend, directly or transitively, on ``task_id``."""
+    tasks = {t.entity_id: thaw(t.data) for t in view.projections("task")
+             if t.data.get("project_id") == project_id and t.state not in LIVE_EXCLUDED}
+    down, frontier = set(), {task_id}
+    while frontier:
+        nxt = {tid for tid, d in tasks.items() if tid not in down and tid != task_id
+               and frontier & set(d.get("depends_on") or ())}
+        down |= nxt
+        frontier = nxt
+    return {c for tid in down if tasks[tid].get("kind") in BUILDER_KINDS
+            for c in tasks[tid].get("acceptance_criteria_refs") or ()}
+
+
+def task_expected(view: Any, compilation: Mapping, task_id: str, task: Mapping) -> list[dict]:
+    """C13.2 required obligations of one build task (run 19, three IMPLEMENTATION tasks from the planner): the test
+    obligations covering the task's OWN criteria. An obligation that also covers a criterion realised by a task that
+    depends on this one (it comes later in the plan) is verified there, not here, so the first task is never held to
+    behaviour its successors build. When that would leave the task with no obligation at all, nothing is dropped (an
+    empty set is never verifiable, INV-14): such a plan has tasks that cannot be verified on their own."""
+    criteria = tuple(task.get("acceptance_criteria_refs") or ())
+    full = expected_obligations(compilation, criteria)
+    later = downstream_criteria(view, task_id, task["project_id"]) - set(criteria)
+    if not later:
+        return full
+    covers = {o["id"]: set(o.get("criteria") or ()) for o in compilation.get("test_obligations") or []}
+    kept = [e for e in full if not (covers.get(e["id"], set()) & later)]
+    return kept or full
+
+
 def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Callable[[str], Mapping | None],
                protected_store_of: Callable[[str], Any],
                run_result_of: Callable[[Any, Mapping, str], Mapping | None] = default_run_result
@@ -101,6 +134,7 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             run_id = d.get("current_run_id")
             result = run_result_of(view, d, run_id)
             comp, _why = _compilation(current_design_record(view, d["project_id"]))
+            expected = task_expected(view, comp, tid, d) if comp is not None else None
         if not isinstance(result, Mapping) or not result.get("commit") or comp is None:
             return None
         pid = d["project_id"]
@@ -117,10 +151,10 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
         return {"candidate": result["commit"], "repo": repo, "plan": plan,
                 "builder": {"id": d.get("role") or "builder", "kind": "agent_role"},
                 "candidate_run": run_id, "verifying_run": new_id("run"),
-                "expected": expected_obligations(comp, criteria),
+                "expected": expected,
                 "requirement_versions": {r["id"]: int(r["version"]) for r in d.get("requirement_refs") or []},
                 "suite": {"suite_id": SUITE_ID, "digest": store.suite_digest()}}
     return job
 
 
-__all__ = ["SUITE_ID", "build_jobs", "claims_of", "default_run_result", "verification_versions"]
+__all__ = ["SUITE_ID", "build_jobs", "downstream_criteria", "task_expected", "claims_of", "default_run_result", "verification_versions"]
