@@ -24,3 +24,24 @@ def test_an_implemented_story_without_recorded_ci_is_unverified_and_open_integra
                        "integration_pending": ["B: something"]})[0] == "IMPLEMENTED_NOT_COMPOSED"
     assert T.classify({"status": "IMPLEMENTED", "candidate": {"ci_run": "x"}, "evidence_scope": "INTEGRATED",
                        "integration_pending": [{"item": "y", "exercised": "t::t"}]})[0] == "IMPLEMENTED_CONNECTED"
+
+
+def test_evidence_readiness_keeps_the_kinds_apart_and_never_hides_an_open_integration_item():
+    """Checkpoint 18 review CP18-08: component, contract, composed and execution evidence are listed separately; an open
+    mandatory integration item makes the story OPEN_INTEGRATION whatever else it records."""
+    e = {"status": "CANDIDATE_READY", "acceptance_tests": ["tests/dev/test_k1_contract.py::t", "tests/dev/test_x.py::t"],
+         "integrated_tests": ["tests/dev/test_integration_flow.py::t"],
+         "candidate": {"extra_runs": ["https://github.com/pmgarg/asmh/actions/runs/1"]}}
+    assert set(T.evidence_kinds(e)) == {"COMPONENT", "CONTRACT", "COMPOSED", "EXECUTION"}
+    assert T.readiness(e) == "EXECUTION_EVIDENCED"
+    assert T.readiness({**e, "integration_pending": [{"item": "B: wire it"}]}) == "OPEN_INTEGRATION"
+    assert T.readiness({**e, "integration_pending": [{"item": "B", "exercised": "t::t"}]}) == "EXECUTION_EVIDENCED"
+    assert T.readiness({"acceptance_tests": ["tests/dev/test_x.py::t"]}) == "COMPONENT_ONLY"
+    assert T.readiness({}) == "NO_EVIDENCE"
+
+
+def test_a_note_naming_an_owner_prerequisite_does_not_make_a_story_owner_blocked():
+    """CP18-08: S1.15.1 is not exclusively blocked on the owner; only an explicit ledger `blocked_on: OWNER` is."""
+    note = {"status": "IN_PROGRESS", "note": "needs the owner's held-out suite"}
+    assert T.classify(note)[0] == "INCOMPLETE"
+    assert T.classify({**note, "blocked_on": "OWNER"})[0] == "BLOCKED_ON_OWNER"
