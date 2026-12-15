@@ -305,7 +305,10 @@ class ControlPlane:
         self.approvals = ApprovalService(self.engine, clock=self.clock.dt)
         self.defects = DefectReportDesk(self.engine, self.clock.iso)   # D S1.9.3: the only defect-report path
         self.monitor = MonitorEnforcer(self.engine, self.clock.iso)     # D S1.9.4: audit every completed builder run
-        self.budget = BudgetControl(self.engine)          # gateway/tool broker: reserve_or_suspend, settle, release
+        # gateway/tool broker: reserve_or_suspend, settle, release. A budget suspension takes the run's checkpoint
+        # through the plane's one run-checkpoint port, the same one the consultation suspension uses (run 9)
+        self.run_checkpoint: Callable[[str], Any] | None = None
+        self.budget = BudgetControl(self.engine, checkpoint=self._checkpoint_run)
         self.triggers = TriggerRouter(self.engine)        # condition-triggered K2 transitions (advance after each step)
         self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt)   # reviews, ADRs, checks
         if self.review_jobs is None and self.review_budget is not None:
@@ -861,6 +864,15 @@ class ControlPlane:
         vc = VerificationController(self.engine, verifier, publisher, self.clock.iso)
         vc.register(self.dispatcher)
         return vc
+
+    def _checkpoint_run(self, run_id: str) -> Any:
+        """The plane's run-checkpoint port for control-plane suspensions: `run_checkpoint` when composed, else the
+        port the requirements consultation was given (C's run_checkpointer). None composed: Conflict (fail closed,
+        T07's checkpoint_current then refuses the suspension)."""
+        port = self.run_checkpoint or getattr(self.requirements, "checkpoint", None)
+        if port is None:
+            raise Conflict(f"run {run_id}: no run-checkpoint port is composed")
+        return port(run_id)
 
     def runtime_path(self, *, adapters: Mapping[str, Any], probes: Any, sandbox: Any, request_builder: Any,
                      qualification_of: Callable[[Any], str | None] | None = None,
