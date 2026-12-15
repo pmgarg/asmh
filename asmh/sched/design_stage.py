@@ -564,6 +564,22 @@ def spec_review_failure(view, project_id: str) -> tuple[str, dict] | None:
     return reviews.pop(), findings
 
 
+def _binds_cover(approval_binds: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+    """The approval's binds contain the subject's current binds (B's canonical form; a SPEC approval may also bind
+    more, e.g. the threat model digest merged by compose_binds)."""
+    from asmh.policy.api import canonical_binds
+    a, c = canonical_binds(approval_binds), canonical_binds(current)
+    for key in ("requirement_versions", "artifact_digests"):
+        have = [_item_key(x) for x in a.get(key) or ()]
+        if any(_item_key(x) not in have for x in c.get(key) or ()):
+            return False
+    return True
+
+
+def _item_key(x: Any) -> str:
+    return content_digest(x) if isinstance(x, Mapping) else str(x)
+
+
 def spec_denial(view, project_id: str) -> tuple[str, dict] | None:
     """CR-0016 revision 2 item 3, an independent "no" on the ELICITATION deliverable: the project's DRAFT requirements
     (Q03 returned them to DRAFT) whose SPEC approval was DENIED while it still binds the requirement exactly as it is
@@ -586,7 +602,7 @@ def spec_denial(view, project_id: str) -> tuple[str, dict] | None:
                 or (d.get("subject") or {}).get("type") != "requirement"):
             continue
         current = requirement_binds(view, rid)
-        if current is None or content_digest(thaw(d.get("binds") or {})) != content_digest(thaw(current)):
+        if current is None or not _binds_cover(thaw(d.get("binds") or {}), current):
             continue                                  # made for other content: the agent revised it since
         if a.state == "DENIED":
             denied.setdefault(rid, []).append(a.entity_id)
