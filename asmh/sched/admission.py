@@ -298,7 +298,7 @@ class PlannerAdmission:
         """Check 9: what of the lease (T03) the task's own fields already decide."""
         c, errs = a["client_ref"], []
         planned = _Planned(c, {"project_id": pid, "budget": a["budget"]})
-        call = self._call_reservation(a)
+        call = self._call_reservation(pid, a)
         why = [w for w in budget_headroom(view, planned, call) if not w.startswith("project")]
         if why:                               # the project's budget is the owner's to raise, not the planner's to fix
             shown = {d: round(v, 6) for d, v in call.items() if v}
@@ -316,7 +316,7 @@ class PlannerAdmission:
                             f"composed runtimes serve {served}: require only policies from that list")
         return errs
 
-    def _call_reservation(self, a: Mapping[str, Any]) -> dict[str, float]:
+    def _call_reservation(self, pid: str, a: Mapping[str, Any]) -> dict[str, float]:
         """What check 9 asks a task budget to hold: the scheduler's first-call floor, raised to MIN_RUN_CALLS times
         what one model call of the task's run reserves (the composed `call_reservation(task)` port: the gateway
         reserves the context plus the model's maximum output before every call). Real-model run 49612264317: a build
@@ -325,7 +325,7 @@ class PlannerAdmission:
         est = first_call(None)
         if self.call_reservation is None:
             return est
-        got = self.call_reservation({"kind": a.get("kind"), "role": a.get("role"),
+        got = self.call_reservation({"project_id": pid, "kind": a.get("kind"), "role": a.get("role"),
                                      "required_policies": list(a.get("required_policies") or ())})
         if got:                               # an agent run makes at least two calls (a tool call, then its answer)
             per = budget_amounts(got)
