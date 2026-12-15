@@ -5,8 +5,11 @@
 # 2026-12-13 10:52 and 10:53 UTC): spec submission, request acceptance by the trial runner, TEST_REVIEW.
 # Version 3: amendment 3 (owner cards 2026-12-13 11:56 and 12:00 UTC): the operator registers the runtime manifest a
 # human QA pre-attested for the slice (never attests); exact bidirectional criterion match, else human QA.
+# Version 4: amendment 4 (owner card 2026-12-15 02:20 UTC "Yes, recorded and audited"): a SPEC grant acknowledges
+# exactly the UNVALIDATED assumptions the project's elicitation report recorded (none other), the acknowledgement is in
+# the operator's decision record, and the decision is in the owner audit population like every other.
 id: ASMH-EVAL-OPERATOR-RULE
-version: 3
+version: 4
 cr: CR-0012
 principal: {id: asmh-eval-operator, kind: service}
 scope: evaluation projects only (project data `evaluation` set by asmh-trial-runner at creation, owner-approved protocol digest carrying this rule's digest)
@@ -16,7 +19,9 @@ decides:
     grant_when: [discovery_report_k5_valid, discovery_report_has_journeys_and_seeds]
   - kind: SPEC
     role: owner
-    grant_when: [requirement_review_all_pass, no_quality_defects, every_criterion_given_when_then]
+    grant_when: [requirement_review_all_pass, no_quality_defects, every_criterion_given_when_then,
+                 assumptions_recorded]      # amendment 4: every UNVALIDATED assumption is in the elicitation report
+    acknowledges: recorded_unvalidated_assumptions   # amendment 4: written into the decision record; audited
   - kind: REVIEW
     role: reviewer
     subjects: [research_plan, design_compilation]
