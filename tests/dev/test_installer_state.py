@@ -221,6 +221,7 @@ def test_cli_journey_registers():
         {"do": "cli", "command": "configure"}, {"do": "restart"}, dict(fexp(contains="x"), entity="expense")])]}, "two steps"),
     (manifest([dict(journey(), steps=[{"do": "cli", "command": "configure"}, {"do": "restart"},
                                       {"do": "expect_stored", "file": "state.txt"}])]), "relative"),
+    (manifest([dict(journey(), steps=[{"do": "device", "op": "tap"}, {"do": "restart"}, fexp(contains="x")])]), "device"),
     (dict(manifest(), profile={"category": "WEB_APPLICATION", "adapters": ["API"], "oracles": ["EXPECTED_OUTPUT"]}),
      "STATE_MODEL"),
 ])
