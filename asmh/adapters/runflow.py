@@ -88,6 +88,34 @@ def record_model_provenance(engine: Any, run_id: str, provenance: Mapping[str, A
                       project_id=pid, actor=ADAPTER_ACTOR, idempotency_key=f"run-model:{run_id}")
 
 
+STRATEGY_RECORD = "run_context_strategy"     # S1.8.2: the context strategy a run was started with (id = run id)
+
+
+def record_context_strategy(engine: Any, run_id: str, strategy: Mapping[str, Any]) -> None:
+    """`record:run_context_strategy` <run id> (S1.8.2, FR-CX-02, AT-FR-CX-02): the context strategy the runtime adapter
+    selected from configuration and applied to the run (asmh.context.api.select_strategy plus the runtime's mechanism).
+    Written once, before the run starts; a different strategy for the same run is a conflict."""
+    with engine.store.read() as u:
+        run = u.projections.get("execution_run", run_id)
+        prior = u.projections.get(f"record:{STRATEGY_RECORD}", run_id)
+    if run is None:
+        raise NotFound(f"run {run_id}: no committed run to record the context strategy of")
+    if prior is not None:
+        if thaw(prior.data).get("strategy") != thaw(strategy):
+            raise Conflict(f"run {run_id}: context strategy already recorded differently")
+        return
+    pid = run.data.get("project_id")
+    engine.put_record(STRATEGY_RECORD, run_id, {"run_id": run_id, "task_id": run.data.get("task_id"),
+                                                "project_id": pid, "strategy": thaw(strategy)},
+                      project_id=pid, actor=ADAPTER_ACTOR, idempotency_key=f"run-context-strategy:{run_id}")
+
+
+def context_strategy_of(view: Any, run_id: str) -> dict[str, Any] | None:
+    """The context strategy recorded for the run (record_context_strategy), or None."""
+    rec = view.projection(f"record:{STRATEGY_RECORD}", run_id)
+    return dict(thaw(rec.data)["strategy"]) if rec is not None else None
+
+
 def model_provenance_of(view: Any, run_id: str) -> dict[str, Any]:
     """The run's recorded model provenance, or {"model_source": "UNRECORDED"} (never assumed to be a real model)."""
     rec = view.projection(f"record:{MODEL_RECORD}", run_id)

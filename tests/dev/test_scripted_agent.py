@@ -66,14 +66,14 @@ def trial(tmp_path, pi_image):  # noqa: F811
     yield from _trial(tmp_path, lambda store: AllowAll())
 
 
-def _trial(tmp_path, policy_of):
+def _trial(tmp_path, policy_of, context_config=None, usage_of=None):
     clock = Clock()
     store = InMemoryStateStore(clock=clock.dt)
     (tmp_path / "model").mkdir()
     (tmp_path / "model").chmod(0o777)
     agent = ScriptedAgent(tmp_path / "model" / "model.sock", plan)
     t = PiTrial(root=tmp_path / "trial", model_profiles=[PROFILE], clock=lambda: clock.at,
-                require_qualification=False)  # not a conformance test: see test_pi_composed_qualification
+                require_qualification=False, context_config=context_config)  # not a conformance test: see test_pi_composed_qualification
     p = TrialPlatform(store, clock, workspace_of=lambda run: None, **t.control_plane_kwargs())
     merges = []
     bare, seed = tmp_path / "product.git", tmp_path / "seed"
@@ -100,7 +100,8 @@ def _trial(tmp_path, policy_of):
            state_dirs=(str(tmp_path / "state"),),
            pipeline=ProposalPipeline(store, committers=cs, decide=AllowStandIn(), clock=lambda: clock.at),
            repo_of=lambda pid: bare,
-           qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [])
+           qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [],
+           usage=usage_of(p) if usage_of is not None else None)
     t.bare = bare
     yield t, p, agent, merges
     t.close()

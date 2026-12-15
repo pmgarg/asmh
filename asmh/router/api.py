@@ -1,8 +1,9 @@
 """Public interface of C05 (LLD-C05): pinned routing with evaluation-gated changes (S1.6.5) and model profiles with
 profile-aware matching (S1.6.8). Other modules import C05 only through this file (LLD-0.1)."""
-from asmh.router.profiles import MODEL_FEATURES, estimate_cost_usd, family, profile_gaps, validate_profile
+from asmh.router.profiles import (MODEL_FEATURES, ModelProfiles, estimate_cost_usd, family, gateway_pricing,
+                                  profile_gaps, validate_profile)
 from asmh.router.routing import (MIN_REPEATED_RUNS, RouteDecision, check_routing_change, route, table_digest,
                                  validate_table)
 
-__all__ = ["MODEL_FEATURES", "estimate_cost_usd", "family", "profile_gaps", "validate_profile", "MIN_REPEATED_RUNS",
+__all__ = ["ModelProfiles", "gateway_pricing", "MODEL_FEATURES", "estimate_cost_usd", "family", "profile_gaps", "validate_profile", "MIN_REPEATED_RUNS",
            "RouteDecision", "check_routing_change", "route", "table_digest", "validate_table"]
