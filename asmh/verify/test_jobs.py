@@ -174,14 +174,17 @@ class ProtectedTestJobs:
         if comp is None:
             return [{"action": "NO_COMPILATION", "reason": why}]
         tier2 = [o for o in comp["test_obligations"] if o.get("tier") == 2]
+        ddig = design_record_digest(rec.data)
+        current = {self._refs_key(o, reqs, ddig)[1] for o in tier2 if o.get("criteria")
+                   and not {criterion_requirement(c) for c in o["criteria"]} - set(reqs)}
+        out = self._supersede(project_id, rec, jobs, current)
+        jobs = {k: t for k, t in jobs.items() if k in current}
         if not tier2:
-            return []
+            return out
         store = self.protected_store_of(project_id)
         if store is None:
-            return [{"action": "NO_STORE", "reason": "no protected test store composed for the project (fail closed)"}]
+            return out + [{"action": "NO_STORE", "reason": "no protected test store composed for the project (fail closed)"}]
         status = store.obligation_status(CONTROLLER, purpose=PURPOSE, obligation_ids=[o["id"] for o in tier2])
-        ddig = design_record_digest(rec.data)
-        out = []
         for o in tier2:
             oid, st = o["id"], status.get(o["id"], "MISSING")
             if st == "READY":
@@ -204,6 +207,39 @@ class ProtectedTestJobs:
                             "reason": f"authoring job is {prior.state}"})
                 continue
             out.append({"obligation": oid, "task": self._order(project_id, rec, ddig, o, refs, key), "action": "ORDERED"})
+        return out
+
+    def _supersede(self, project_id: str, rec, jobs: Mapping, current: set) -> list[dict]:
+        """An open authoring job (first order or rework) whose order key is not a key of the current design record
+        (the design was replaced, the obligation was split or removed, or a requirement version changed) is ended:
+        T18 (cancel.request) while no worker holds a lease, otherwise T20 (dependency.new_version: the design record it
+        was ordered from is no longer current; the live run is cancelled by the coupled run transition). Its late
+        submissions are refused by the committer anyway (SR-15: unknown obligation). Real-model run 11."""
+        from asmh.core.api import Command
+        out = []
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            stale = [t for t in view.projections("task") if t.data.get("project_id") == project_id
+                     and t.data.get(ORDER_KEY) is not None and t.state not in ENDED
+                     and t.data[ORDER_KEY]["key"] not in current]
+        for t in sorted(stale, key=lambda t: t.entity_id):
+            order = t.data[ORDER_KEY]
+            changed = sorted({str(order.get("design_record")), t.entity_id} - {"None"})
+            done = None
+            for tr in (("T18", "T20") if t.state in ("PENDING", "BLOCKED", "READY", "FAILED_RETRYABLE",
+                                                       "FAILED_TERMINAL", "SUSPENDED") else ("T20",)):
+                try:
+                    self.engine.transition(Command("task", t.entity_id, tr, t.version, dict(CONTROLLER),
+                                                   f"supersede:{t.entity_id}:{tr}", project_id,
+                                                   guard_inputs={"changed": changed}))
+                    done = tr
+                    break
+                except AsmhError as e:
+                    why = str(e)
+            out.append({"obligation": order.get("obligation_id"), "task": t.entity_id,
+                        **({"action": "SUPERSEDED", "transition": done} if done else
+                           {"action": "SUPERSEDE_REFUSED", "reason": why}),
+                        "design_record": rec.entity_id})
         return out
 
     def bind_reviews(self, project_id: str) -> list[dict]:

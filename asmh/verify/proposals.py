@@ -69,11 +69,17 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
             ob = obligation_of(pid, str(test.get("obligation_id")))
             if ob is None:
                 raise PolicyDenied(f"SR-15: unknown obligation {test.get('obligation_id')} in the current design "
-                                   "compilation")
+                                   "compilation: the design was replaced after this job was ordered, so this job is "
+                                   "superseded (the controller cancels it and orders jobs for the current obligations). "
+                                   "Do not resubmit; end the run.")
             digest = test["body"]["content_digest"]
             content = test_body_of(ctx, digest)
             if not isinstance(content, (bytes, bytearray)) or bytes_digest(bytes(content)) != digest:
-                raise PolicyDenied("the run's output has no test body with the submitted content digest")
+                raise PolicyDenied("the run's output has no test body with the submitted content digest "
+                                   f"{digest}. Write the test file's exact bytes to outputs/<name> in the run, set "
+                                   "test.body.content_digest to {{output:<name>}} (the runtime replaces it with the "
+                                   "digest of that output), and submit again; a digest computed by hand or of other "
+                                   "bytes never matches.")
             critical = bool(critical_of(pid, test["requirement"]))
             prof = profile_for(TEST_AUTHORING)
             seen = sorted({m["store"] for m in prof.get("mounts") or []} & set(TEST_AUTHOR_FORBIDDEN))
