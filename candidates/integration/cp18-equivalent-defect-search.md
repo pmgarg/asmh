@@ -42,6 +42,9 @@ next in committed state. Builder evidence only. The reviewer decides closure.
 | VERIFICATION_JOB / TEST_AUTHORING | TEST_REVIEW DENIED (human, or the operator in evaluation projects) | **was none: reported and never asked again, so the obligation is never READY and P07 stalls** | **found, fixed by D (ws-d-cp27 5b9ff14: record:test_rework, bounded TEST_AUTHORING rework, then escalation; composed); context row by C (ws-c-cp16g d574230), composed test tests/dev/test_test_review_rework_context.py** |
 | VERIFICATION_JOB / judges, claim check, trace discovery | output refused at submit | findings in-run; gate N=2 then retry or T15 | covered (their output is itself the independent decision) |
 | OPERATIONS | not enabled in phase 1 | refused | n/a |
+| every stage (run 9) | run refused at its run-token cap (BUDGET_EXHAUSTED) | **was none when the run had no checkpoint: T07 refused, R13 refuses the class, task RUNNING until the wall limit** | **found by real-model run 9, fixed by A: the budget suspension checkpoints the run first (ws-a-cp18i); C decides a bundle-only checkpoint for runs without a work tree (C-SW-03)** |
+| every stage (run 9) | run ended with no accepted result (process gone, result refused) | **was startup recovery only: no periodic lease reaper in the composed plane or the trial conductor** | **found by run 9, fixed by A: per-project lease_reap maintenance job (ws-a-cp18j); the conductor runs the project's maintenance by default** |
+| DESIGN (run 9) | adr.draft refused: evidence_claims not CLM-n ids | findings in-run, but the run is never told which claim ids exist, so it repeats the error until its budget ends | **found by run 9, assigned to C: instruction and refusal name the citable ids; same check for every id-pattern field of every row** |
 
 ## Remaining limitations
 

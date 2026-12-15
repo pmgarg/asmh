@@ -2830,7 +2830,9 @@
    "builder_status": "IN_PROGRESS",
    "code": [
     "tests/dev/kvm_real_model_trial.py",
-    "asmh/evals/conductor.py"
+    "asmh/evals/conductor.py",
+    "asmh/sched/budget.py",
+    "asmh/sched/leases.py"
    ],
    "correction": "eight provider-backed Haiku runs, each stall root-caused and fixed by class: accepted request, completion gate, greenfield kind, rework with findings, DISCOVERY rework, in-run draft findings, assumption acknowledgement (CR-0012 amendment 4).",
    "equivalent_search": "CP18-01",
@@ -2840,17 +2842,25 @@
    ],
    "id": "CP17-01",
    "limitations": [
-    "Open: no real-model run has reached a verified increment (FUNCTIONAL_SDLC) yet. Runs 1-8 are DIAGNOSTIC."
+    "Open: no real-model run has reached a verified increment (FUNCTIONAL_SDLC) yet. Runs 1-9 are DIAGNOSTIC."
    ],
    "negative_tests": [
     "tests/dev/test_integration_flow.py::test_denied_stage_reviews_get_bounded_rework_then_escalate",
-    "tests/dev/test_integration_flow.py::test_a_denied_discovery_gets_bounded_rework_then_escalates"
+    "tests/dev/test_integration_flow.py::test_a_denied_discovery_gets_bounded_rework_then_escalates",
+    "tests/dev/test_budget_suspension_checkpoint.py::test_a_budget_refusal_checkpoints_the_run_then_suspends_and_escalates",
+    "tests/dev/test_budget_suspension_checkpoint.py::test_a_run_that_cannot_be_suspended_is_reaped_by_the_projects_maintenance_when_its_lease_runs_out",
+    "tests/dev/test_conductor_maintenance.py::test_the_conductor_runs_the_projects_maintenance_and_its_bookkeeping_is_not_progress"
    ],
    "owners": [
     "A",
     "C"
    ],
    "production_evidence": [
+    {
+     "kind": "REAL_MODEL",
+     "note": "run 9: DISCOVERY rework, 12 SPEC grants, RESEARCH reviewed; DESIGN run refused at its run-token cap after 5 ADRs cited non-claim ids, task stayed RUNNING (fixed: budget suspension checkpoints first, periodic lease reaper, conductor runs maintenance); USD 0.0550",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49449469976"
+    },
     {
      "kind": "REAL_MODEL",
      "note": "run 8: through REQUIREMENTS, stalled at operator SPEC grant (ASM-1 unacknowledged), USD 0.0211",

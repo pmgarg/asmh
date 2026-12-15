@@ -147,8 +147,10 @@ class Conductor:
     """Drive one project on a composed control plane `cp` (asmh.sched.composition.ControlPlane).
 
     `launcher`: C's RunLauncher over cp.engine (None = no agent runs: the trial can only advance as far as the
-    humans and controllers take it). `human`: the HumanPort answering approvals. `jobs`: cp.maintenance(project_id)
-    or None. `stop_states`: project states that end the trial without a verified increment (the terminal states).
+    humans and controllers take it). `human`: the HumanPort answering approvals. `jobs`: the project's periodic
+    maintenance (lease reaper, approval and waiver expiry, intent reconciliation); None = cp.maintenance(project_id)
+    when the plane composes it (a trial without them left a run with no accepted result RUNNING forever: real-model
+    run 9). `stop_states`: project states that end the trial without a verified increment (the terminal states).
     The trial is DONE when the increment is verified: the project is in VERIFICATION and P12's
     ``system_evidence_current`` holds (CURRENT system-level evidence, all PASS). P12 itself (RELEASE) stays disabled
     until phase 4, so phase 1 ends there. `wait(seconds)` sleeps while runs are live."""
@@ -167,6 +169,8 @@ class Conductor:
                  authorization: Any = None, authority: Callable[[], list[str]] | None = None,
                  protocol_of: Callable[[], Mapping[str, Any]] | None = None, trust_of: Callable[[], Any] | None = None,
                  execution_of: Callable[[], Mapping[str, Any]] | None = None):
+        if jobs is None and callable(getattr(cp, "maintenance", None)):
+            jobs = cp.maintenance(project_id)
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
         self.workers = dict(workers or {})      # other composed actors with a turn per round (e.g. the verification
         #                                         worker): name -> fn(project_id) -> actions taken (recorded only)
@@ -539,10 +543,18 @@ class Conductor:
         for name, fn in self.workers.items():
             self._turn(rec, name, lambda fn=fn: fn(pid))
         self._turn(rec, "human", self._answer_approvals)
+        bookkeeping = 0
         if self.jobs is not None:
-            self._turn(rec, "jobs", lambda: [f"{k} {v}" for k, v in (self.jobs.run_due() or {}).items()
-                                            if v not in ("not_due", "NOT_DUE")])
-        moved = self._seq() - seq0
+            ran: dict[str, str] = {}
+
+            def jobs() -> list[str]:
+                ran.update(self.jobs.run_due() or {})
+                return [f"{k} {v}" for k, v in ran.items() if v not in ("not_due", "NOT_DUE")]
+            self._turn(rec, "jobs", jobs)
+            # a job run writes its own claim and finish records (MaintenanceJobs): not progress by themselves, only
+            # what the job changed (a reaped lease, an expired approval) is
+            bookkeeping = 2 * sum(1 for v in ran.values() if v == "RAN" or str(v).startswith("FAILED"))
+        moved = max(0, self._seq() - seq0 - bookkeeping)
         now = rec.actions[n0:]
         tokens = self._read_tokens(rec)
         changed = sorted(k for k in tokens if tokens[k] != self._tokens.get(k))
