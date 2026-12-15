@@ -83,6 +83,13 @@ ADR_RULE = ("An `adr.draft` is accepted (SR-04) only when it has two or more opt
             "lists them). If no claim supports a decision, do not submit an ADR: record the design in the design "
             "compilation.")
 
+# Real-model run 16 stalled at P07 on interface contracts that differed from the accepted compilation (each needed a
+# REVIEW nothing requests); A's committer refuses them in run (ws-a-cp18p). Stated before the agent submits.
+INTERFACE_RULE = ("Send each `interface_contract.update` only after your `design_compilation.submit` is ACCEPTED, with "
+                  "`contract.interface` copied exactly from that compilation's interface object of the same id (every "
+                  "field unchanged). A contract whose interface differs from the compilation is refused; to change an "
+                  "interface, first submit a revised `design_compilation.submit`, then its contracts.")
+
 DELIVERABLES: dict[str, str] = {
     "DISCOVERY": "Study the accepted request (and, for an existing product, the workspace). Deliver exactly one "
                  "`discovery_report.submit` proposal: the report states the problem, stakeholders, users, journeys, "
@@ -123,7 +130,8 @@ DELIVERABLES: dict[str, str] = {
               "it; every obligation has an executable contract (`contract.assertions`); no event lacks a producer or "
               "consumer; references and ids resolve and are unique; `implementation_order` lists every interface "
               "once and respects `call_edges`; `low_confidence_extractions` is empty; `compilation.project_id` is "
-              "this project; interface `status` is PROPOSED and node `implementation_state` NOT_STARTED.\n" + ADR_RULE,
+              "this project; interface `status` is PROPOSED and node `implementation_state` NOT_STARTED.\n" + INTERFACE_RULE
+              + "\n" + ADR_RULE,
     "PLANNING": "Plan the implementation of the approved design. Deliver exactly one `task_graph.update`: "
                 "`objectives` are this cycle's selected objectives from the capability register (at most three), "
                 "and each added task (kind IMPLEMENTATION, role builder) names one of them, a completion check, "
@@ -866,4 +874,4 @@ class TaskContext:
                            p.state, view)]
 
 
-__all__ = ["ADR_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]
+__all__ = ["ADR_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]

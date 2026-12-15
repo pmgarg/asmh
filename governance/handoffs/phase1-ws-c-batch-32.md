@@ -310,3 +310,14 @@ Read-only over the ledger; nothing estimated or invented.
 Equivalent search: the other planner field A's lease reads is required_policies (cp16l). risk_class comes from the
 project's recorded risk class. No other planned value has a runtime-observed cost.
 Limitation: before any run has an account (first planning of a project), only the project budget is evidence.
+
+## Follow-up (cp16n): run 16, interface contracts that differ from the accepted compilation
+
+Finding (A, run 49555651867): stall at P07 (interface_reviews_resolved). Five `interface_contract.update` came after
+the accepted compilation; four differed from the compilation's own interface objects, so each needed a REVIEW nothing
+requests. A refuses such contracts in run (ws-a-cp18p 5284425).
+
+C correction (same class as cp15e/cp16k: state the rule before submit): `asmh.context.task_context.INTERFACE_RULE` in
+the DESIGN text: send each contract only after `design_compilation.submit` is ACCEPTED, `contract.interface` copied
+exactly from the compilation's interface object; change an interface by a revised compilation first.
+Equivalent search: DESIGN is the only kind offered `interface_contract.update` (test pins it).
