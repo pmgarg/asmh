@@ -385,3 +385,23 @@ def test_cr_0013_k1_validators_split_the_planning_members_off_the_envelope(wu):
     assert any("'DESCOPED' was expected" in p for p in split_planning_proposal(bad)[1])
     other = {"kind": "requirement.draft", "body": {"capabilities": []}}
     assert split_planning_proposal(other) == (other, [])
+
+
+def test_an_interface_contract_that_differs_from_the_compilation_is_refused_in_run(wd):
+    """Real-model run 49555651867 stalled at P07: four interface contracts differed from the design compilation's own
+    definition of their interfaces, so each needed a REVIEW nothing requests. The agent now hears it in run."""
+    run = live_run(wd)
+    p = pipeline(wd)
+    comp = compilation(wd.prj)
+    assert p.accept(run, proposal(run, "design_compilation.submit", {"compilation": comp}))["status"] == "ACCEPTED"
+    contract = json.loads((EX / "artifacts/interface-contract/valid-min.json").read_text())
+    contract["project_id"] = wd.prj
+    same = comp["interfaces"][0]
+    changed = dict(same, signature={"key0": "y"})
+    msg = errors(p.accept(run, proposal(run, "interface_contract.update", {"contract": dict(contract, interface=changed)})))
+    assert f"interface {same['id']}" in msg and "['signature']" in msg and "revised design_compilation" in msg
+    with wd.store.read() as u:
+        assert not list(u.projections.list(f"record:{DS.INTERFACE_CONTRACT}"))        # nothing stored
+    for iface in (same, dict(same, id="IF-NEW")):                                     # identical, or a new interface
+        ack = p.accept(run, proposal(run, "interface_contract.update", {"contract": dict(contract, interface=iface)}))
+        assert ack["status"] == "ACCEPTED", ack

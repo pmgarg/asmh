@@ -286,6 +286,35 @@ def adr_problems(view, project_id: str, adr, now: datetime) -> list[str]:
     return errs
 
 
+def latest_interface_contracts(view, project_id: str) -> dict[str, Any]:
+    """Interface id -> the project's latest interface contract for it (the one in force; an earlier contract for the
+    same interface is superseded and defines nothing). A contract without an interface id is kept under its record id,
+    so it is still checked."""
+    out: dict[str, Any] = {}
+    for c in _records(view, INTERFACE_CONTRACT, project_id):              # ordered by commit
+        iface = thaw(c.data).get("contract", {}).get("interface") or {}
+        out[iface.get("id") or c.entity_id] = c
+    return out
+
+
+def interface_contract_problems(view, project_id: str, contract: Mapping[str, Any]) -> list[str]:
+    """In-run findings for an AGENT's interface_contract.update (real-model run 49555651867 stalled at P07: four
+    contracts differed from the design compilation's own definition of their interfaces, so each needed a REVIEW that
+    nothing in phase 1 requests). A contract for an interface the current compilation defines must carry exactly that
+    definition; a change to an interface is made by a revised design_compilation.submit, then its contracts."""
+    comp, _ = compilation_of(current_design_record(view, project_id))
+    current = {i.get("id"): i for i in (comp or {}).get("interfaces", [])}
+    iface = thaw(contract).get("interface") or {}
+    old = current.get(iface.get("id"))
+    if old is None or record_digest(old) == record_digest(iface):
+        return []
+    old, iface = thaw(old), thaw(iface)
+    diff = sorted(k for k in set(old) | set(iface) if old.get(k) != iface.get(k))
+    return [f"interface {iface.get('id')}: this contract's definition differs from the current design compilation's "
+            f"in {diff}; send the interface exactly as the compilation defines it (copy that object), or change the "
+            f"interface by submitting a revised design_compilation.submit first"]
+
+
 def adr_submission_problems(view, project_id: str, adr: Mapping[str, Any]) -> list[str]:
     """In-run findings for an AGENT's adr.draft (CR-0016 rev 2 item 2; real-model run 49504066819 stalled at P07 on two
     PROPOSED ADRs that no later step could ever accept): the SR-04 errors that no later human or controller step can
@@ -366,7 +395,7 @@ class DesignStagePredicates:
         current = {i["id"]: i for i in (comp or {}).get("interfaces", [])}
         now = self.clock()
         bad = []
-        for c in _records(ctx.view, INTERFACE_CONTRACT, pid):
+        for c in latest_interface_contracts(ctx.view, pid).values():
             iface = thaw(c.data).get("contract", {}).get("interface") or {}
             old = current.get(iface.get("id"))
             if old is None or record_digest(old) == record_digest(iface):
@@ -861,7 +890,8 @@ class DesignStageController:
 
 
 __all__ = ["ADR", "ADR_ACCEPTANCE", "DesignStageController", "MAX_REWORK", "REWORK_RECORD", "rework_id", "spec_denial", "spec_review_failure", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
-           "DESIGN_CONTROLLER", "DesignStagePredicates", "INTERFACE_CONTRACT", "RESEARCH_PLAN", "accept_adr",
+           "DESIGN_CONTROLLER", "DesignStagePredicates", "INTERFACE_CONTRACT", "interface_contract_problems",
+           "latest_interface_contracts", "RESEARCH_PLAN", "accept_adr",
            "acceptance_id", "adr_problems", "approved_criteria", "artifact_binds", "checks_id", "compilation_of",
            "content_digest", "derive_coverage", "derive_flow_compat", "granted_on", "put_artifact",
            "adr_submission_problems", "register_arch_checks", "sr04_adr", "submit_adr"]
