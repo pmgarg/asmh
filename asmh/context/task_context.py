@@ -32,6 +32,14 @@ PROPOSE = ("Change project state only through proposals: call `proposal_schema` 
            "body valid against it, read the answer, and fix and resend a REJECTED proposal. ")
 
 # What each (task kind) delivers. Kinds named here are the ones proposal-kinds.yaml offers for the stage.
+# SR-04 as A's adr.draft committer applies it in run (ws-a-cp18m adr_submission_problems; real-model run 12 stalled at
+# P07 on two ADRs no later step could accept). Stated before the agent submits, for every kind that may draft an ADR.
+ADR_RULE = ("An `adr.draft` is accepted (SR-04) only when it has two or more options with distinct names, its "
+            "`choice` is one of them, `evidence_refs` name stored artifact versions of this project, and its options "
+            "cite research claims (`CLM-<n>`) from this project's claim ledgers (the context item `id-references` "
+            "lists them). If no claim supports a decision, do not submit an ADR: record the design in the design "
+            "compilation.")
+
 DELIVERABLES: dict[str, str] = {
     "DISCOVERY": "Study the accepted request (and, for an existing product, the workspace). Deliver exactly one "
                  "`discovery_report.submit` proposal: the report states the problem, stakeholders, users, journeys, "
@@ -63,7 +71,7 @@ DELIVERABLES: dict[str, str] = {
                    "commit_message, dependency_set, network_usage), and a check no checker covers is MANUAL.",
     "DESIGN": "Design the product for the approved requirements. Deliver exactly one `design_compilation.submit` "
               "for this project, `interface_contract.update` for each interface it defines, `adr.draft` for each "
-              "architecture decision, and `requirement.derive` only for a requirement the design must add. Do not "
+              "architecture decision that research claims support, and `requirement.derive` only for a requirement the design must add. Do not "
               "write product code.\n"
               "The coverage check (SR-01, the same derivation the design review gate uses) refuses a compilation "
               "unless, against the APPROVED criteria in this context: every criterion is realised by an interface "
@@ -72,7 +80,7 @@ DELIVERABLES: dict[str, str] = {
               "it; every obligation has an executable contract (`contract.assertions`); no event lacks a producer or "
               "consumer; references and ids resolve and are unique; `implementation_order` lists every interface "
               "once and respects `call_edges`; `low_confidence_extractions` is empty; `compilation.project_id` is "
-              "this project; interface `status` is PROPOSED and node `implementation_state` NOT_STARTED.",
+              "this project; interface `status` is PROPOSED and node `implementation_state` NOT_STARTED.\n" + ADR_RULE,
     "PLANNING": "Plan the implementation of the approved design. Deliver exactly one `task_graph.update`: "
                 "`objectives` are this cycle's selected objectives from the capability register (at most three), "
                 "and each added task (kind IMPLEMENTATION, role builder) names one of them, a completion check, "
@@ -88,7 +96,7 @@ DELIVERABLES: dict[str, str] = {
                 "form a DAG whose `depends_on` name existing subtasks and never a subtask at the same `depth`; every "
                 "`depth` is at most 3; there is exactly one SYNTHESIS subtask, at the greatest depth; every subtask's "
                 "`addresses` names unknowns or rubric item ids; `outcome` is IN_PROGRESS (the controller derives "
-                "it).",
+                "it).\n" + ADR_RULE,
     "IMPLEMENTATION": "Implement the objective in the workspace so that the completion check and the acceptance "
                       "criteria of the named requirements hold; run the visible tests. The harness commits your "
                       "changes when you stop.",
@@ -799,4 +807,4 @@ class TaskContext:
                            p.state, view)]
 
 
-__all__ = ["CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TaskContext", "objective_text", "protected_leaks"]
+__all__ = ["ADR_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TaskContext", "objective_text", "protected_leaks"]

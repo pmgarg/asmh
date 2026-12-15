@@ -70,7 +70,10 @@ def _requirements(view: Any, task: Mapping[str, Any], run_id: str) -> dict[str, 
 ULID = "^[a-z]{3}_[0-9A-HJKMNP-TV-Z]{26}$"
 CRITERION = r"^req_[0-9A-HJKMNP-TV-Z]{26}\.AC[0-9]+$"
 ID_CLASSES: tuple[IdClass, ...] = (
-    IdClass("claim", "^CLM-[0-9]+$", "research claim ids (`CLM-<n>`) from the project's claim ledgers", _claims),
+    IdClass("claim", "^CLM-[0-9]+$", "research claim ids (`CLM-<n>`) from the project's claim ledgers", _claims,
+            # run 12: "omit the field" alone let a DESIGN run draft ADRs that SR-04 can never accept
+            "omit the field or leave the list empty. An `adr.draft` is accepted only when an option cites a claim, "
+            "so while there are none do not submit an ADR: record the design in the design compilation"),
     IdClass("criterion", CRITERION, "acceptance-criterion ids (`<requirement id>.AC<n>`) of the project's "
             "requirements", _criteria),
     IdClass("assumption", "^ASM-[0-9]+$", "assumption ids this report defines (`ASM-<n>`)"),
