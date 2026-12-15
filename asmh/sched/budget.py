@@ -61,7 +61,8 @@ class BudgetControl:
             task_id = exc.extensions.get("task_id")
             if isinstance(task_id, str):
                 try:
-                    self.exhausted(task_id, reasons=exc.extensions.get("reasons") or [exc.detail])
+                    self.exhausted(task_id, reasons=exc.extensions.get("reasons") or [exc.detail],
+                                   need=amounts(maximum))
                     exc.extensions["suspended"] = True
                 except AsmhError as why:          # e.g. no current checkpoint: the call stays refused regardless
                     exc.extensions["suspended"] = False
@@ -69,7 +70,11 @@ class BudgetControl:
                     exc.extensions["suspension_failed"] = list(why.extensions.get("failed") or [])
             raise
 
-    def exhausted(self, task_id: str, *, reasons: list[str]) -> dict:
+    def exhausted(self, task_id: str, *, reasons: list[str], need: Mapping[str, Any] | None = None) -> dict:
+        """`need`: the reservation that was refused. T07 records it on the task (`suspension_need`), and the T11/T22
+        guard resumes only when the accounts can take at least that much again: real-model run 13 resumed a DESIGN
+        task 100 times because the resume guard asked only for FIRST_CALL_FLOOR while the gateway reserved a full
+        call's maximum, so every resumed run was refused at once and opened one more owner escalation."""
         with self.engine.store.read() as u:
             t = ReadView(u).projection("task", task_id)
         if t is None:
@@ -86,7 +91,8 @@ class BudgetControl:
                 t = ReadView(u).projection("task", task_id)
         res = self.engine.transition(Command("task", task_id, "T07", t.version, self.actor,
                                              f"budget-exhausted:{task_id}:{t.version}", t.data["project_id"],
-                                             payload={"reason": BUDGET_EXHAUSTED, "details": list(reasons)}))
+                                             payload={"reason": BUDGET_EXHAUSTED, "details": list(reasons),
+                                                      **({"need": dict(amounts(need))} if need else {})}))
         return {"state": res.state, "events": list(res.response.get("events", ()))}
 
 
