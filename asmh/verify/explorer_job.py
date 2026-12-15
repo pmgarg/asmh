@@ -212,14 +212,6 @@ class _Index:
         return None, None, None
 
 
-def _page_view(view: str | None) -> bool:
-    """Rendered-page record ids are not used as evidence of ABSENCE: the phase 1 product adapter keeps only the first 4000
-    characters of a page (asmh/verify/product_runtime.py ``_HTTP``), so a long page loses rows it does show (reported to the
-    owner of that module as W4-D1). Absence is confirmed on API list views and the durable store; page rows still feed the
-    sweep's expected-state model."""
-    return bool(view) and str(view).startswith("page:")
-
-
 def _target(a: Mapping) -> str | None:
     return {"api": a.get("name"), "click": a.get("control"), "page": a.get("page")}.get(a.get("op"))
 
@@ -268,7 +260,7 @@ def _evidence(cls: str, where: str, log: list[dict], ix: _Index) -> list[int] | 
                 before = after = None
                 for p in reversed(log[:e["i"]]):
                     pe, pv, ids = ix.read_view(p)
-                    if pe == ent and pv != "db" and not _page_view(pv):
+                    if pe == ent and pv != "db":
                         before = (p["i"], pv, ids)
                         break
                 if before:
@@ -295,7 +287,7 @@ def _evidence(cls: str, where: str, log: list[dict], ix: _Index) -> list[int] | 
                                                          and (q["action"].get("body") or {}).get("id") == rid):
                     break
                 qe, qv, ids = ix.read_view(q)
-                if qe != ent or ids is None or rid in ids or _page_view(qv):
+                if qe != ent or ids is None or rid in ids:
                     continue
                 if cls == "NOT_PERSISTED" and restarted is None:
                     return [e["i"], q["i"]]
@@ -319,7 +311,7 @@ def _evidence(cls: str, where: str, log: list[dict], ix: _Index) -> list[int] | 
                 last.clear()
                 continue
             qe, qv, ids = ix.read_view(e)
-            if qe is None or _page_view(qv):
+            if qe is None:
                 continue
             first = seen_first.setdefault((qe, qv), set(ids))
             if cls == "UNEXPECTED_STATE" and ids - first - acked.get(qe, set()):
