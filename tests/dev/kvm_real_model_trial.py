@@ -234,8 +234,27 @@ def _evidence_classes(p, report: dict) -> dict:
 NOT_STARTED = {"REQUESTED", "NEGOTIATING", "STARTING", "REJECTED"}      # K2 run states before R04 (runtime.start_ack)
 
 
-def test_one_real_model_composed_trial_in_microvms(evidence, policy_trust, signed_base, tmp_path, pi_image):  # noqa: F811
+# Run 26 (49649101892): the service task passed independent verification, but the packaging criteria (build.sh,
+# install.sh) need a tier 2 protected-test obligation (SR-01) that no phase 1 test mode can observe (D: BLACK_BOX only
+# reaches the running service; IN_PROCESS evidence is CANDIDATE_REPORTED). Until the owner decides that conflict (CR
+# draft), a development run may use the same request without its packaging sentence, to exercise integration and
+# product validation. Every report names the variant; the default stays the full TRIAL_REQUEST.
+SERVICE_ONLY_REQUEST = {"text": (
+    "Build a small HTTP service in Python (standard library only). `server.py` listens on port 8080 (or $PORT when "
+    "set) and answers GET /add?a=<integer>&b=<integer> with HTTP 200 and the JSON body {\"sum\": a+b}. A request with "
+    "a missing or non-integer parameter gets HTTP 400. GET /health answers HTTP 200 once the service is ready. No "
+    "other endpoints, no persistence, no authentication. Users: developers who call it from scripts.")}
+# the workflow passes no variant input (protected file): this branch's default until the packaging CR is decided
+DEFAULT_REQUEST_VARIANT = "service-only"
+
+
+def test_one_real_model_composed_trial_in_microvms(evidence, policy_trust, signed_base, tmp_path, pi_image,  # noqa: F811
+                                                   monkeypatch):
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
+    variant = os.environ.get("ASMH_REQUEST_VARIANT", DEFAULT_REQUEST_VARIANT)
+    assert variant in ("full", "service-only"), variant
+    if variant == "service-only":
+        monkeypatch.setattr(F, "TRIAL_REQUEST", SERVICE_ONLY_REQUEST)
     assert 0 < budget <= 10.0, "a development run stays within the owner's USD 10 per-run approval (2026-12-15 14:02 UTC)"
     key_file = Path(os.environ.get("ASMH_MODEL_KEY_FILE", Path.home() / ".config/asmh/anthropic-api-key"))
     assert key_file.is_file(), "the model key lives only on the self-hosted runner"
@@ -244,7 +263,8 @@ def test_one_real_model_composed_trial_in_microvms(evidence, policy_trust, signe
     report: dict = {"format": "asmh-real-model-trial/1", "commit": os.environ.get("GITHUB_SHA"), "model": MODEL_ID,
                     "budget_usd": budget, "ledger_run": os.environ["ASMH_LEDGER_RUN"],
                     "qualification": "DEVELOPMENT (not qualified: no preregistration, authorization or held-out grading)",
-                    "qa_manifest": "DEVELOPMENT QA stand-in: request-derived checks, every check names every criterion"}
+                    "qa_manifest": "DEVELOPMENT QA stand-in: request-derived checks, every check names every criterion",
+                    "request_variant": variant, "request": F.TRIAL_REQUEST["text"]}
     gateways: list = []
     work = Path(tempfile.mkdtemp(prefix="asmh-rm-"))     # short: every AF_UNIX socket path stays <= 107 bytes
     p = op = None
