@@ -5428,14 +5428,16 @@
     "tests/dev/test_verify_test_jobs.py::test_usable_tests_need_no_job_and_critical_ones_wait_for_a_human_review",
     "tests/dev/test_protected_inventory.py::test_the_inventory_lists_stale_tests_too_with_their_body_digests",
     "tests/dev/test_protected_inventory.py::test_only_the_controller_and_reviewers_read_the_inventory_and_every_read_is_logged",
-    "tests/dev/test_protected_inventory.py::test_the_persistent_store_serves_the_same_inventory_after_reload"
+    "tests/dev/test_protected_inventory.py::test_the_persistent_store_serves_the_same_inventory_after_reload",
+    "tests/dev/test_blackbox_target_submit.py::test_a_black_box_test_that_never_reads_the_target_is_refused_with_an_actionable_message",
+    "tests/dev/test_blackbox_target_submit.py::test_a_black_box_test_reading_the_target_is_admitted"
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-41",
     "handoff": "governance/handoffs/phase1-ws-d-batch-41.md"
    },
    "evidence_scope": "COMPONENT",
-   "note": "batch 29: persistent tier-2 store (SQLite, one transaction per call, sealed, refused on tamper/truncation); candidate = checkpoint 13 composition 26e49cf (contains cp19), CI run 49147306234 green",
+   "note": "batch 29: persistent tier-2 store (SQLite, one transaction per call, sealed, refused on tamper/truncation); candidate = checkpoint 13 composition 26e49cf (contains cp19), CI run 49147306234 green | run 25: protected_test.submit refuses a BLACK_BOX test that never reads ASMH_TARGET/_HOST/_PORT",
    "integration_pending": [
     {
      "with": "A",
