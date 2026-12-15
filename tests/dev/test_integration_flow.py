@@ -2368,7 +2368,7 @@ def _qa_key():
 def qa_register():
     """The QA signer register the owner keeps (D's asmh.verify.qa_signers), holding the synthetic QA key."""
     from asmh.verify.qa_signers import QaSignerRegister, register_entry
-    return QaSignerRegister([register_entry(_qa_key()[1], QA_HUMAN["id"], registered_by="owner",
+    return QaSignerRegister([register_entry(_qa_key()[1], QA_HUMAN["id"], use="DEVELOPMENT", registered_by="owner",
                                             now="2026-12-13T10:00:00Z")])
 
 
@@ -2386,9 +2386,9 @@ def signed_preattestation(template, protocol, *, criteria=None, scope="SLICE-1",
     from asmh.verify.qa_signers import attestation_body, register_entry, sign_attestation
     priv, pub = key or _qa_key()
     body = attestation_body(template, qa_identity=QA_HUMAN["id"],
-                            key_id=register_entry(pub, "x", registered_by="t")["key_id"],
+                            key_id=register_entry(pub, "x", use="DEVELOPMENT", registered_by="t")["key_id"],
                             criteria=criteria or {SLICE_REF: crit()}, protocol_digest=protocol, scope=scope,
-                            attested_at="2026-12-13T11:30:00Z")
+                            attested_at="2026-12-13T11:30:00Z", use="DEVELOPMENT")
     return sign_attestation(body, priv)
 
 
@@ -2857,12 +2857,13 @@ def trial_authority(proto) -> dict:
     a = PlaneAuthorization("t1", "batch-plane", "F", "S1-T1", 0, "SLICE-1", protocol_digest(proto),
                            "sha256:" + "1" * 64, "sha256:" + "2" * 64, "sha256:" + "3" * 64,
                            freeze({"commit": "a1" * 20, "tree": "b2" * 20}), "sha256:" + "e" * 64, 100.0,
-                           freeze({}), freeze({}), "2026-12-14T08:30:00Z")
+                           freeze({}), freeze({}), "2026-12-14T08:30:00Z", protected_roots_digest="sha256:" + "7" * 64)
     object.__setattr__(a, "_authority", (None, None, SimpleNamespace(arm_configurations={"F": {"config_digest": conf}})))
     a = seal_snapshot(a, results._SEALED)
     seen = {"harness_candidate": {"commit": "a1" * 20, "tree": "b2" * 20}, "environment_digest": "sha256:" + "e" * 64,
             "config_digest": conf, "runtime": {"isolation": "microvm", "qualified": True,
-                                               "adapter_digest": "sha256:" + "ad" * 32}, "budget_usd": 5.0}
+                                               "adapter_digest": "sha256:" + "ad" * 32}, "budget_usd": 5.0,
+            "protected_roots": "sha256:" + "7" * 64}
     # CP17-06: the composed recheck (protocol, key register, observed execution) and the protected-input sources;
     # the declaration from those sources is C's, tested in test_conductor_protected_inputs.py
     return {"authorization": a, "authority": lambda: [], "protocol_of": lambda: proto, "trust_of": lambda: None,

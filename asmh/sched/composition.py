@@ -71,7 +71,7 @@ from asmh.sched.recovery import RecoveryManager
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.security.api import (DependencyController, EngineRunLeases, IsolationRecorder, RoutedGateway, RunCredentials,
                                SandboxManager, WorkloadIdentityIssuer, api_token_verifier, broker_effects,
-                               sandbox_effects)
+                               dependency_committers, sandbox_effects)
 from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, evidence_node_versions, evidence_status,
                              thread_effects, trace_guards,
                              trace_impact)
@@ -943,7 +943,8 @@ class ControlPlane:
                           verify_ports: Mapping[str, Callable] | None = None,
                           owners: Mapping[str, Mapping[str, Callable]] | None = None) -> ProposalPipeline:
         """The proposal validation pipeline (C02.9) for C's run sink, with every owner's committers: A (task graph,
-        design-stage records), B (memory.propose, trace_link.propose over this plane's node versions), C (requirement
+        design-stage records), B (memory.propose, trace_link.propose over this plane's node versions, dependency
+        proposals to the project's DependencyController), C (requirement
         drafts, derivations, clarifications, discovery and elicitation reports, constraints, consultations) and D
         (protected tests, merge requests, rubric scores: each only when all its ports are supplied in `verify_ports`;
         the protected store, the current design's obligations and the approved criteria come from this plane).
@@ -960,6 +961,9 @@ class ControlPlane:
         for owner, part in (("A", planner_committers(self.engine, self.leases, self.capabilities)),
                             ("A", design_committers(self.engine, self.clock.dt)),
                             ("B", thread_committers(self.engine, current_of=self._trace_versions, clock=self.clock.iso)),
+                            # CP18 policy signing 9.1: the agent's dependency proposals reach the project's composed
+                            # DependencyController (admission, never installation); none composed: fail closed
+                            ("B", dependency_committers(self._dependencies.get)),
                             ("C", req_committers(self.requirements)),
                             ("D", verify_committers(**ports)),
                             *sorted((owners or {}).items())):

@@ -221,7 +221,7 @@ def test_attempt_evidence_of_another_candidate_or_obligation_is_refused(tmp_path
     finish_attempt(f.e, f.prj, other, "EXECUTED", clock=clock, outcome="PASS", executor=real["data"]["executor"],
                    evidence_ids={ob: eid})
     det = history(f)["detail"]
-    assert "binds candidate" in det[f"attempt:{other}"], det[f"attempt:{other}"]
+    assert "not bound to this attempt (CP18-07)" in det[f"attempt:{other}"], det[f"attempt:{other}"]
 
 
 def test_signed_evidence_binds_an_attempt_only_through_its_own_signed_obligation():
