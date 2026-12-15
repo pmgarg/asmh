@@ -380,3 +380,16 @@ Correction (owner via A: no adapter cap, the budget bounds spend):
   `asmh.profile_max_output_tokens`; a max_tokens stop is logged to stderr.
 Tests: limits unit test (128000, 4096, gateway floor, refusals), real Pi image: requests carry the limit, spans carry
 the stop reason (a scripted max_tokens stop).
+
+## Follow-up (cp16s): run 22, a task budget that cannot hold one worst-case model call
+
+Finding (A, run 49612264317): DESIGN, PLANNING and 9 protected tests passed; the first IMPLEMENTATION task (USD 0.80)
+was suspended before its second call: one call's worst-case reservation (48K input + 64,000 output = USD 0.76) did
+not fit after USD 0.06 spent.
+
+Correction: `project-parameters` carries `model_call_reservation`: the gateway's own reservations in this project
+(record:budget_reservation `maximum`, purpose model) per task kind (calls, largest tokens and cost_usd) and the
+largest overall, the gateway's reservation formula, and the planning profile's output limit and prices; with no call
+yet, `largest` is the floor (4096 + max_output_tokens at the profile's prices). `task_budget_rule` now says: each task
+budget >= expected spend of its kind + at least one model_call_reservation, in tokens and cost_usd; the gateway
+refuses any call whose reservation does not fit. A adds the matching admission check.

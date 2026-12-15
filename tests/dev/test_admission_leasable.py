@@ -51,3 +51,23 @@ def test_without_a_composed_runtime_only_the_lease_itself_decides(store):  # noq
     (impl,) = _submit(p, planner, dict(build_item(rid), required_policies=["telemetry"]),
                       PlannerAdmission(p.eng, p.leases))
     assert p.state("task", impl) in ("PENDING", "READY")
+
+
+def _per_call(task):
+    """The composed per-call reservation port: what one model call of a task reserves (gateway worst case)."""
+    return {"cost_usd": 0.76, "tokens": 112106}
+
+
+def test_a_task_budget_that_cannot_hold_two_worst_case_calls_is_refused_with_the_reservation(store):  # noqa: F811
+    """Real-model run 49612264317: the planner gave a build task USD 0.80; each call reserves USD 0.76 (48K input +
+    64,000 output tokens), so the task suspended before its second call. Admission now says so in run."""
+    p = Platform(store)
+    rid, planner = to_planning(p)
+    adm = PlannerAdmission(p.eng, p.leases, call_reservation=_per_call)
+    with pytest.raises(Rejected) as exc:
+        _submit(p, planner, build_item(rid, {"tokens": 700000, "cost_usd": 0.8, "wall_seconds": 900}), adm)
+    msg = " ".join(exc.value.extensions.get("reasons") or [str(exc.value)])
+    assert "T03 budget_reserved" in msg and "'cost_usd': 0.76" in msg and "'cost_usd': 1.52" in msg
+    (impl,) = _submit(p, planner, build_item(rid, {"tokens": 700000, "cost_usd": 2.0, "wall_seconds": 900}), adm,
+                      key="g2")
+    assert p.state("task", impl) in ("PENDING", "READY", "LEASED")

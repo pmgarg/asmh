@@ -42,12 +42,13 @@ from typing import Any, Callable, Mapping
 
 import yaml
 
-from asmh.core.api import (Conflict, PolicyDenied, ReadView, TransitionEngine, ValidationError, budget_headroom,
-                           freeze, new_id, thaw)
+from asmh.core.api import (BUDGET_DIMENSIONS, Conflict, PolicyDenied, ReadView, TransitionEngine, ValidationError,
+                           budget_amounts, budget_headroom, freeze, new_id, thaw)
 from asmh.schemas import k5
 from asmh.sched.budget import first_call
 from asmh.sched.leases import LeaseManager
 
+MIN_RUN_CALLS = 2          # check 9: a task budget holds at least two worst-case call reservations of its runtime
 RISK_ORDER = ("LOW", "MEDIUM", "HIGH", "CRITICAL")      # K5 common riskClass, ascending (pinned by a test)
 
 
@@ -154,11 +155,13 @@ class _Planned:
 
 class PlannerAdmission:
     def __init__(self, engine: TransitionEngine, leases: LeaseManager, *, max_objectives: int = MAX_OBJECTIVES,
-                 runtime_for: Callable[[Mapping[str, Any]], Any] | None = None):
+                 runtime_for: Callable[[Mapping[str, Any]], Any] | None = None,
+                 call_reservation: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None):
         if type(max_objectives) is not int or not 1 <= max_objectives <= MAX_OBJECTIVES:
             raise ValidationError("max_objectives is an integer from 1 to 3 (tighten-only)")
         self.engine, self.leases, self.max_objectives = engine, leases, max_objectives
         self.runtime_for = runtime_for        # C's catalogue.select(task).runtime (None: no runtime composed)
+        self.call_reservation = call_reservation  # task -> what one model call of its run reserves (None: floor only)
         kinds = task_kinds()
         self.pre_spec, self.spec_bound = set(kinds["pre_specification"]), set(kinds["specification_bound"])
 
@@ -295,10 +298,15 @@ class PlannerAdmission:
         """Check 9: what of the lease (T03) the task's own fields already decide."""
         c, errs = a["client_ref"], []
         planned = _Planned(c, {"project_id": pid, "budget": a["budget"]})
-        why = [w for w in budget_headroom(view, planned, first_call(None)) if not w.startswith("project")]
+        call = self._call_reservation(pid, a)
+        why = [w for w in budget_headroom(view, planned, call) if not w.startswith("project")]
         if why:                               # the project's budget is the owner's to raise, not the planner's to fix
+            shown = {d: round(v, 6) for d, v in call.items() if v}
             errs.append(f"T03 budget_reserved: {c}: its budget {a['budget']} could never be leased ({'; '.join(why)}); "
-                        f"give it a budget that can take at least one model call")
+                        f"give it a budget that can take its model calls: each call reserves up to "
+                        f"{ {d: round(v / MIN_RUN_CALLS, 6) for d, v in shown.items()} } before it is made, and the "
+                        f"budget must hold at least {shown} ({MIN_RUN_CALLS} calls) on top of what the task is expected "
+                        f"to spend")
         if self.runtime_for is not None:
             need = list(a.get("required_policies") or ())
             if self.runtime_for({"required_policies": need}) is None:
@@ -307,6 +315,22 @@ class PlannerAdmission:
                 errs.append(f"T03 runtime_negotiable: {c}: no composed runtime serves required_policies {need}; the "
                             f"composed runtimes serve {served}: require only policies from that list")
         return errs
+
+    def _call_reservation(self, pid: str, a: Mapping[str, Any]) -> dict[str, float]:
+        """What check 9 asks a task budget to hold: the scheduler's first-call floor, raised to MIN_RUN_CALLS times
+        what one model call of the task's run reserves (the composed `call_reservation(task)` port: the gateway
+        reserves the context plus the model's maximum output before every call). Real-model run 49612264317: a build
+        task budget of USD 0.80 could not take its second call (one call reserved USD 0.76 with 64,000 output
+        tokens)."""
+        est = first_call(None)
+        if self.call_reservation is None:
+            return est
+        got = self.call_reservation({"project_id": pid, "kind": a.get("kind"), "role": a.get("role"),
+                                     "required_policies": list(a.get("required_policies") or ())})
+        if got:                               # an agent run makes at least two calls (a tool call, then its answer)
+            per = budget_amounts(got)
+            est = {d: max(est[d], MIN_RUN_CALLS * per[d]) for d in BUDGET_DIMENSIONS}
+        return est
 
     def _request_cancel(self, task_id: str, by: str) -> None:
         for _ in range(3):
