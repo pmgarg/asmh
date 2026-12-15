@@ -3076,7 +3076,6 @@
    "id": "CP18-01",
    "limitations": [
     "C's TaskContext must add a VERIFICATION_JOB/TEST_AUTHORING row to REWORK_RECORDS to show the denial to the agent (asked by A). Not yet exercised in a real-model run. The escalation request follows the committed ESCALATED record (a crash in between is re-requested by the next step).",
-    "C's context row for the TEST_AUTHORING rework is pending.",
     "A real-model run to a verified increment is still outstanding."
    ],
    "negative_tests": [
@@ -3114,7 +3113,8 @@
     "tests/dev/test_integration_flow.py::test_a_rework_task_carries_the_exact_deliverable_and_the_recorded_decision_checks",
     "tests/dev/test_integration_flow.py::test_a_failed_specification_review_gets_bounded_elicitation_rework_then_escalates",
     "tests/dev/test_integration_flow.py::test_a_spec_denial_carries_the_evaluation_operators_recorded_checks",
-    "tests/dev/test_stage_obligations.py::test_every_agent_task_kind_of_k2_and_every_assurance_type_has_a_row"
+    "tests/dev/test_stage_obligations.py::test_every_agent_task_kind_of_k2_and_every_assurance_type_has_a_row",
+    "tests/dev/test_test_review_rework_context.py::test_a_denied_test_reviews_rework_job_gets_the_verified_denial_and_never_the_test_body"
    ],
    "production_evidence": [
     {

@@ -39,13 +39,11 @@ next in committed state. Builder evidence only. The reviewer decides closure.
 | IMPLEMENTATION / REPAIR | merge.request refused at submit | findings in-run; gate N=2 then retry or T15 | covered |
 | IMPLEMENTATION / REPAIR | independent verification FAIL | K2 T13/T14 retry with the defect report, bounded by max_attempts, then T15 | covered (K2) |
 | VERIFICATION_JOB / TEST_AUTHORING | protected_test.submit refused | findings in-run; gate N=2 then retry or T15 | covered |
-| VERIFICATION_JOB / TEST_AUTHORING | TEST_REVIEW DENIED (human, or the operator in evaluation projects) | **was none: reported and never asked again, so the obligation is never READY and P07 stalls** | **found, fixed by D (ws-d-cp27 5b9ff14: record:test_rework, bounded TEST_AUTHORING rework, then escalation; composed); C adds the context row** |
+| VERIFICATION_JOB / TEST_AUTHORING | TEST_REVIEW DENIED (human, or the operator in evaluation projects) | **was none: reported and never asked again, so the obligation is never READY and P07 stalls** | **found, fixed by D (ws-d-cp27 5b9ff14: record:test_rework, bounded TEST_AUTHORING rework, then escalation; composed); context row by C (ws-c-cp16g d574230), composed test tests/dev/test_test_review_rework_context.py** |
 | VERIFICATION_JOB / judges, claim check, trace discovery | output refused at submit | findings in-run; gate N=2 then retry or T15 | covered (their output is itself the independent decision) |
 | OPERATIONS | not enabled in phase 1 | refused | n/a |
 
 ## Remaining limitations
 
-* C's context row for the TEST_AUTHORING rework (denial, requirement and findings, never the protected test body) is
-  pending; until it lands the rework job runs with the generic TEST_AUTHORING context.
 * A human denial records no reasons (K5 approval has no reason field), so its rework carries the denial and the
   stage's checks, not free-text findings.
