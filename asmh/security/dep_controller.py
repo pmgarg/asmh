@@ -31,9 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import urllib.error
 import urllib.parse
-import urllib.request
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -43,8 +41,10 @@ from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
 from asmh.security.admission import NA, OrgContext, admit_closure
+from asmh.security.dep_sources import GuardedFetcher, RegistrySource
 from asmh.security.dep_install import (ADMIT_SCOPE, EngineDependencyAdmissions, InstallRefused, InstallReport,
                                        _EXACT, _norm, bind_closure, install_admitted)
+from asmh.security.pep740 import verify_provenance
 from asmh.security.pep508 import (default_environment, eval_marker, parse_requirement, satisfies,  # noqa: F401
                                   version_key)
 
@@ -86,35 +86,49 @@ class FetchedArtifact:
 
 
 class PypiRegistry:
-    """The approved PyPI registry or proxy (`base_url`, e.g. https://pypi.org or the organisation's proxy), named
-    `registry` in the organisation's approved registries. `opener(url) -> (status, bytes)` defaults to urllib with
-    the process proxy settings."""
+    """The approved PyPI registry or proxy, reached only at its approved endpoint configuration `source`
+    (asmh/security/dep_sources.py `RegistrySource`: API base, artefact and CDN hosts, provenance kind) and only through
+    `fetcher` (`GuardedFetcher`: every destination, redirect and resolved address checked before connecting). The
+    download URLs in the registry metadata are destinations to check, never authority."""
 
     ecosystem = "pypi"
 
-    def __init__(self, base_url: str, *, registry: str, clock: Callable[[], datetime] = lambda: datetime.now(
-            timezone.utc), opener: Callable[[str], tuple[int, bytes]] | None = None, timeout_s: float = 60):
-        if not base_url.startswith(("https://", "http://127.0.0.1", "http://localhost")):
-            raise ValidationError("the approved registry is reached over HTTPS (or a local test registry)")
-        self.base, self.registry, self.clock, self.timeout = base_url.rstrip("/"), registry, clock, timeout_s
-        self.opener = opener or self._urlopen
+    def __init__(self, source: RegistrySource, *, clock: Callable[[], datetime] = lambda: datetime.now(
+            timezone.utc), fetcher: GuardedFetcher | None = None):
+        if not isinstance(source, RegistrySource) or source.ecosystem != "pypi":
+            raise ValidationError("PypiRegistry needs the approved pypi RegistrySource of the registry")
+        self.source, self.registry, self.clock = source, source.registry, clock
+        self.fetcher = fetcher if fetcher is not None else GuardedFetcher(source)
+        if self.fetcher.source != source:
+            raise ValidationError("the fetcher is bound to another registry source")
+        self.base = source.api
 
-    def _urlopen(self, url: str) -> tuple[int, bytes]:
-        try:
-            with urllib.request.urlopen(url, timeout=self.timeout) as r:
-                return r.status, r.read()
-        except urllib.error.HTTPError as e:
-            return e.code, b""
-
-    def _json(self, path: str) -> dict[str, Any] | None:
-        status, body = self.opener(self.base + path)
+    def _json(self, path: str, accept: str = "application/json") -> dict[str, Any] | None:
+        status, body, _ = self.fetcher.get(self.base + path, api=True, accept=accept)
         if status == 404:
             return None
         if status != 200:
             raise PolicyDenied(f"registry {self.registry} answered {status} for {path} (facts unknown)")
         return json.loads(body)
 
-    def fetch(self, name: str, version: str, wheelhouse: Path, env: Mapping[str, str]) -> FetchedArtifact | None:
+    def _provenance(self, q: str, version: str, filename: str, sha_hex: str, pinned: str | None) -> dict[str, Any]:
+        if self.source.provenance != "pep740":
+            return {"publisher_verified": NA, "provenance": {"reason": "the registry publishes no provenance"}}
+        try:
+            prov = self._json(f"/integrity/{q}/{urllib.parse.quote(version)}/{urllib.parse.quote(filename)}"
+                              "/provenance", accept="application/vnd.pypi.integrity.v1+json")
+        except (PolicyDenied, ValueError) as e:
+            return {"publisher_verified": None, "provenance": {"reason": f"provenance not fetched: {e}"[:300]}}
+        res = verify_provenance(prov, filename=filename, sha256_hex=sha_hex, pinned_publisher=pinned)
+        verified = res.verified
+        if pinned is not None and verified is None:
+            verified = False                     # the organisation pins a publisher: unproven provenance is a risk
+        return {"publisher_verified": verified,
+                "provenance": {"publishers": list(res.publishers), "reason": res.reason,
+                               **({"pinned": pinned} if pinned else {})}}
+
+    def fetch(self, name: str, version: str, wheelhouse: Path, env: Mapping[str, str], *,
+              pinned_publisher: str | None = None) -> FetchedArtifact | None:
         """Facts for (name, version) and the downloaded wheel; None when the name does not exist."""
         q = urllib.parse.quote(_norm(name))
         proj = self._json(f"/pypi/{q}/json")
@@ -158,13 +172,15 @@ class PypiRegistry:
             lic = None                                        # a licence text, not an expression: unknown
         wheelhouse.mkdir(parents=True, exist_ok=True)
         dest = wheelhouse / Path(w["filename"]).name
-        status, body = self.opener(w["url"])
+        status, body, _final = self.fetcher.get(str(w.get("url") or ""), api=False)
         if status != 200:
             raise PolicyDenied(f"{name} {version}: download answered {status}")
         got = hashlib.sha256(body).hexdigest()
         if got == digest:
             dest.write_bytes(body)
         facts["downloaded_sha256"] = "sha256:" + got
+        facts.update(self._provenance(q, version, Path(w["filename"]).name, got, pinned_publisher)
+                     if got == digest else {"publisher_verified": None})
         facts["versions"][version] = {"sha256": "sha256:" + digest, "licence": lic, "vulns": vulns,
                                       "install_scripts": False}
         requires: tuple[str, ...] = ()
@@ -202,6 +218,10 @@ class DependencyController:
                  environment: Mapping[str, str] | None = None, clock: Callable[[], datetime] | None = None):
         if registry.registry not in org.approved_registries.get(registry.ecosystem, frozenset()):
             raise PolicyDenied(f"{registry.registry} is not an approved {registry.ecosystem} registry")
+        approved = (org.registry_sources.get(registry.ecosystem) or {}).get(registry.registry)
+        if approved is None or getattr(registry, "source", None) != approved:
+            raise PolicyDenied(f"registry {registry.registry} is not reached at its approved endpoint configuration "
+                               "(API, artefact and CDN hosts): refused")
         self.engine, self.project_id, self.pep, self.approvals = engine, project_id, pep, approvals
         self.registry, self.org, self.doc = registry, org, dict(admission_policy)
         self.wheelhouse, self.policy_input = Path(wheelhouse), policy_input
@@ -217,7 +237,12 @@ class DependencyController:
         for e in lock:
             if not _EXACT.match(str(e.get("version") or "")):
                 raise PolicyDenied(f"{e.get('name')}: {e.get('version')!r} is not one exact version")
-        fetched = [self.registry.fetch(e["name"], str(e["version"]), self.wheelhouse, self.env) for e in lock]
+        approved = (self.org.registry_sources.get(self.registry.ecosystem) or {}).get(self.registry.registry)
+        if approved is None or self.registry.source != approved:     # the organisation's config changed since
+            raise PolicyDenied(f"registry {self.registry.registry}: its approved endpoint configuration changed")
+        fetched = [self.registry.fetch(e["name"], str(e["version"]), self.wheelhouse, self.env,
+                                       pinned_publisher=self.org.trusted_publishers.get(_norm(e["name"])))
+                   for e in lock]
         resolved = []
         for e, f in zip(lock, fetched):
             if f is not None and f.facts.get("no_wheel"):
@@ -256,6 +281,7 @@ class DependencyController:
             facts = {k: v for k, v in (f.facts if f else {}).items() if k != "first_publish_age_days"}
             return facts
         return {"scope": scope, "admission_policy_digest": record_digest(self.doc),
+                "registry_source": self.registry.source.as_dict(),
                 "closure": [{**r, "facts": stable(f), "decision": a.decision, "rules": list(a.rules)}
                             for r, f, a in zip(resolved, fetched, admissions)]}
 
@@ -325,19 +351,30 @@ class DependencyController:
                 return DependencyOutcome("APPROVAL_REQUIRED", None, rid, "ASK", vd, rules)
             approvals.append(("admission", gid))
         ca = bind_closure(resolved, admissions, project_id=self.project_id, admission_policy=self.doc,
-                          policy_decision_id=decision["decision_id"], view_digest=vd, approvals=approvals)
-        aid = self.admissions.record(ca, view=view)
+                          policy_decision_id=decision["decision_id"], view_digest=vd, approvals=approvals,
+                          scope=scope)
+        aid = self.admissions.record(ca, view=view, evidence={"fetches": self._trail()}, requester=subject)
         return DependencyOutcome("ADMITTED", aid, dict(approvals).get("admission"), worst, vd, rules)
 
-    def install(self, admission_id: str, target: Path, *, subject: Mapping[str, Any],
-                python: str | None = None) -> InstallReport:
-        """Install the admitted closure after re-establishing current authority (facts, policy, approvals)."""
+    def _trail(self) -> list[dict[str, Any]]:
+        out = [dict(t) for t in self.registry.fetcher.trail]
+        self.registry.fetcher.trail.clear()
+        return out[-200:]
+
+    def current(self, admission_id: str, *, subject: Mapping[str, Any]) -> Any:
+        """Re-establish the current authority of a committed admission, as at install and at the merge boundary:
+        the record (written by the admission service, not rewritten, not revoked, approvals still granted and
+        unexpired), the registry facts re-fetched now from the approved endpoints and re-decided (same artifacts, no
+        new DENY, an ALLOW closure still ALLOW, an ASK closure still the reviewed view), and `dep.add` re-enforced under
+        the active bundle for the requester recorded at admission (`subject` is the caller, used for nothing that
+        grants authority). Returns the ClosureAdmission; raises InstallRefused otherwise."""
         ca = self.admissions.load(admission_id)
         with self.engine.store.read() as u:
             view = thaw(u.projections.get("record:dependency_admission", admission_id).data.get("view") or {})
         lock = [{"name": a.name, "version": a.version} for a in ca.artifacts]
         root = view.get("root") or self._root_of(ca)
-        resolved, admissions, worst, now_view = self._decide(lock, root, str(view.get("scope") or "product"))
+        resolved, admissions, worst, now_view = self._decide(lock, root, ca.scope)
+        self._trail()
         cur = {(r["name"], r["version"], r["sha256"]) for r in resolved}
         if cur != {(a.name, a.version, a.sha256) for a in ca.artifacts}:
             raise InstallRefused("the registry no longer publishes the admitted artifacts")
@@ -347,11 +384,39 @@ class DependencyController:
         if ca.decision == "ASK" and record_digest(now_view) != ca.view_digest:
             raise InstallRefused("the dependency view changed since it was reviewed: a new review is needed")
         root_entry = next(r for r in resolved if r["name"] == _norm(root))
-        decision, pending = self._policy(subject, root_entry)
+        # dep.add is re-enforced for the subject recorded at admission (the requester), not for the caller: the
+        # caller (D's verifier or integration controller) only asks whether that authority still holds
+        decision, pending = self._policy(self.admissions.requester(admission_id), root_entry)
         if decision is None:
             raise InstallRefused(f"dep.add is not currently authorised (approval {pending} pending)")
+        return ca
+
+    def install(self, admission_id: str, target: Path, *, subject: Mapping[str, Any], purpose: str = "product",
+                python: str | None = None) -> InstallReport:
+        """Install the admitted closure after re-establishing current authority (`current`). `purpose` is what the
+        install is for: a product install (the product's build environment) needs a product-scope admission; a
+        scratch admission (A-R3-4, research experiments) never installs into a product."""
+        if purpose not in ("product", "scratch_experiment"):
+            raise ValidationError("purpose is product or scratch_experiment")
+        ca = self.admissions.load(admission_id)
+        if purpose == "product" and ca.scope != "product":
+            raise InstallRefused(f"admission {admission_id} is a {ca.scope} admission: never a product install")
+        self.current(admission_id, subject=subject)
         return install_admitted(admission_id, admissions=self.admissions, wheelhouse=self.wheelhouse,
                                 target=target, python=python)
+
+    def revoke(self, admission_id: str, *, reason: str, by: Mapping[str, Any]) -> None:
+        """Revoke a committed admission (a security approver's or the owner's decision, or the controller's on a
+        policy or fact change). It never installs or passes a merge check again."""
+        self.admissions.revoke(admission_id, reason=reason, by=by)
+
+    def merge_check(self, tree: Path, *, subject: Mapping[str, Any]) -> list[str]:
+        """The merge-boundary re-check (re-review CP16-04; D's integration controller calls it on the exact merge
+        tree). The tree declares its third-party dependencies only in `asmh.deps.json`. Every entry must be covered,
+        with the same name, version and sha256, by a product-scope admission of this project that is current now
+        (`current`). A tree that declares dependencies any other way (a manifest of another tool or ecosystem) is
+        refused: unsupported ecosystems fail closed. Returns the problems; empty means the dependencies may merge."""
+        return merge_dependency_problems(Path(tree), self, subject=subject)
 
     def _root_of(self, ca) -> str:
         with self.engine.store.read() as u:
@@ -360,3 +425,83 @@ class DependencyController:
         if not params.get("name"):
             raise InstallRefused("the admission's policy decision names no root dependency")
         return str(params["name"])
+
+
+# ------------------------------------------------------------------------------------------------ merge boundary
+DEPS_FILE = "asmh.deps.json"
+DEPS_FORMAT = "asmh-deps/1"
+# Dependency declarations of other tools and ecosystems. None is mediated by the controller in phase 1, so a tree that
+# carries one is refused (fail closed) instead of merging dependencies nobody admitted.
+FOREIGN_MANIFESTS = frozenset({
+    "Pipfile", "Pipfile.lock", "poetry.lock", "uv.lock", "pdm.lock", "setup.py", "setup.cfg", "environment.yml",
+    "environment.yaml", "conda-lock.yml", "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock",
+    "pnpm-lock.yaml", "bun.lockb", "go.mod", "go.sum", "Cargo.toml", "Cargo.lock", "Gemfile", "Gemfile.lock",
+    "composer.json", "composer.lock", "pom.xml", "build.gradle", "build.gradle.kts", "packages.config", "mix.exs",
+    "pubspec.yaml", "Podfile", "vcpkg.json", "conanfile.txt", "conanfile.py", "deno.json", "deno.lock"})
+_FOREIGN_RE = re.compile(r"^(requirements|constraints)[^/]*\.(txt|in)$|\.(csproj|fsproj|vbproj)$")
+
+
+def _pyproject_problems(path: Path) -> list[str]:
+    import tomllib
+    try:
+        d = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return [f"{path.name}: unreadable ({e})"]
+    proj, tool = d.get("project") or {}, d.get("tool") or {}
+    out = []
+    if proj.get("dependencies") or proj.get("optional-dependencies") or d.get("dependency-groups"):
+        out.append(f"{path.name} declares dependencies: declare them in {DEPS_FILE} (admitted by the controller)")
+    if (d.get("build-system") or {}).get("requires"):
+        out.append(f"{path.name} [build-system].requires fetches build dependencies outside the controller")
+    if any(k in tool for k in ("poetry", "pdm", "uv", "hatch", "pixi")) and \
+            any((tool.get(k) or {}).get(f) for k in tool for f in ("dependencies", "dev-dependencies", "sources",
+                                                                    "index", "extra-index-url")):
+        out.append(f"{path.name} configures another installer's dependencies or indexes")
+    return out
+
+
+def merge_dependency_problems(tree: Path, ctl: "DependencyController", *, subject: Mapping[str, Any]) -> list[str]:
+    problems: list[str] = []
+    for p in sorted(tree.rglob("*")):
+        rel = p.relative_to(tree)
+        if ".git" in rel.parts or not p.is_file():
+            continue
+        if p.name in FOREIGN_MANIFESTS or _FOREIGN_RE.search(p.name):
+            problems.append(f"{rel}: a dependency manifest the controller does not mediate (unsupported ecosystem "
+                            f"or installer): refused")
+        elif p.name == "pyproject.toml":
+            problems += [f"{rel.parent / q}" if str(rel.parent) != "." else q for q in _pyproject_problems(p)]
+    deps = tree / DEPS_FILE
+    if not deps.is_file():
+        return problems
+    try:
+        doc = json.loads(deps.read_text(encoding="utf-8"))
+        entries = doc["dependencies"]
+        if doc.get("format") != DEPS_FORMAT or not isinstance(entries, list):
+            raise ValueError("format")
+        want = {(_norm(e["name"]), str(e["version"]), str(e["sha256"])) for e in entries}
+        ids = sorted({str(e["admission_id"]) for e in entries})
+        if len(want) != len(entries):
+            raise ValueError("duplicate entries")
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return problems + [f"{DEPS_FILE}: not a {DEPS_FORMAT} document ({e!r})"]
+    covered: set[tuple[str, str, str]] = set()
+    for aid in ids:
+        try:
+            ca = ctl.current(aid, subject=subject)
+        except (PolicyDenied, ValidationError) as e:
+            problems.append(f"admission {aid} is not current: {e}"[:400])
+            continue
+        if ca.scope != "product":
+            problems.append(f"admission {aid} is a {ca.scope} admission: never merged into a product")
+            continue
+        arts = {(a.name, a.version, a.sha256) for a in ca.artifacts}
+        named = {(_norm(e["name"]), str(e["version"]), str(e["sha256"])) for e in entries if e["admission_id"] == aid}
+        if named != arts:
+            problems.append(f"admission {aid}: {DEPS_FILE} must list exactly its closure "
+                            f"(missing {sorted(arts - named)[:5]}, not admitted {sorted(named - arts)[:5]})")
+        covered |= arts & named
+    extra = sorted(want - covered)
+    if extra:
+        problems.append(f"dependencies without a current product admission: {extra[:10]}")
+    return problems

@@ -15,6 +15,11 @@ qualification: the suite id/kind/digest and the executor identity incl. its isol
 EvidenceVerifier's key register and record_signers): DSSE signature, in-toto payload, canonical form byte for byte,
 predicate type, signer authorised for it, the requested artifact schema, K5 validation of the record and the subject
 digests. Any failure raises EvidenceRejected; nothing is read from an unverified envelope.
+
+Project binding (review CP16-05, with B's project-scoped signer): the record's project is its K5 ``project_id``, or
+``bindings.project_id`` for a schema without one (both present must agree). A signing key the register scopes to a
+project (``keys.project(keyid)`` is not None) signs only records of that project; a record of another project, or
+with no project at all, is refused. A key without a project scope (the global controller key) is not restricted here.
 """
 from __future__ import annotations
 
@@ -57,6 +62,27 @@ def sign_typed_record(signing: Any, artifact_schema: str, record: Mapping, bindi
     return signing.sign(SIGNER, canonical_json(typed_statement(artifact_schema, record, bindings)), IN_TOTO_PAYLOAD_TYPE)
 
 
+def record_project(predicate: Mapping) -> str | None:
+    """The project a typed record belongs to (K5 ``project_id``, else ``bindings.project_id``); Conflicting -> raise."""
+    rec = predicate.get("record") if isinstance(predicate.get("record"), dict) else {}
+    b = predicate.get("bindings") if isinstance(predicate.get("bindings"), dict) else {}
+    a, c = rec.get("project_id"), b.get("project_id")
+    if a is not None and c is not None and a != c:
+        raise EvidenceRejected(f"record project {a!r} and bound project {c!r} differ")
+    return a if a is not None else c
+
+
+def _check_project(predicate: Mapping, keyids: Any, verifier: Any) -> None:
+    scope = getattr(verifier.keys, "project", None)     # B's SignerKeyRegister.project(keyid) (CP16-05)
+    if scope is None:
+        return
+    pid = record_project(predicate)
+    for k in keyids:
+        kp = scope(k)
+        if kp is not None and kp != pid:
+            raise EvidenceRejected(f"signing key {k} is scoped to project {kp!r}; the record is of project {pid!r}")
+
+
 def verify_typed_record(envelope: Mapping, verifier: Any, artifact_schema: str) -> tuple[dict, dict, str]:
     """-> (record, bindings, signer identity) of a verified typed record of ``artifact_schema``."""
     try:
@@ -78,6 +104,7 @@ def verify_typed_record(envelope: Mapping, verifier: Any, artifact_schema: str) 
     if not allowed:
         raise EvidenceRejected(f"signer {sorted(identities)} not authorised for {TYPED_RECORD_PREDICATE}")
     p = st.get("predicate") if isinstance(st.get("predicate"), dict) else {}
+    _check_project(p, ver.keyids, verifier)
     if p.get("artifact_schema") != artifact_schema or set(p) != {"artifact_schema", "record", "bindings"}:
         raise EvidenceRejected(f"typed record is not a {artifact_schema}")
     try:
@@ -89,4 +116,4 @@ def verify_typed_record(envelope: Mapping, verifier: Any, artifact_schema: str) 
     return dict(p["record"]), dict(p["bindings"]), sorted(allowed)[0]
 
 
-__all__ = ["TYPED_RECORD_PREDICATE", "sign_typed_record", "typed_statement", "verify_typed_record"]
+__all__ = ["TYPED_RECORD_PREDICATE", "record_project", "sign_typed_record", "typed_statement", "verify_typed_record"]

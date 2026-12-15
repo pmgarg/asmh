@@ -44,7 +44,7 @@ def wheel(wh: Path, name, ver, code, requires=()):
     wh.mkdir(exist_ok=True)
     with zipfile.ZipFile(wh / fn, "w") as z:
         for k, v in files.items():
-            z.writestr(k, v)
+            z.writestr(zipfile.ZipInfo(k, date_time=(2026, 1, 1, 0, 0, 0)), v)   # same bytes, same digest every run
     return wh / fn, "sha256:" + hashlib.sha256((wh / fn).read_bytes()).hexdigest()
 
 
@@ -201,6 +201,15 @@ def test_forged_or_rewritten_admissions_are_refused(world, tmp_path):
         install_admitted(store.record(ca), admissions=other, wheelhouse=wh, target=tmp_path / "t")
     with pytest.raises(InstallRefused, match="no admission"):
         install_admitted("dep_00000000000000000000000009", admissions=store, wheelhouse=wh, target=tmp_path / "t")
+
+
+def test_a_digest_with_a_luhn_valid_digit_run_is_admitted(world):
+    """A's CI flake (2026-12-14, commit 4292901): the telemetry redactor took a Luhn-valid digit run inside a sha256
+    for a card number, so the policy decision's logged parameters no longer matched its params digest and recording
+    the admission was refused (about 1 in 500 random digests). The digest below is one such case."""
+    h = "sha256:3476889916705e0f7a278231aa80431ed4b95c56c9b396829840c87a981aa37b"
+    ca, d = admit(world, [("asmhdemo", "1.0.0", h)])
+    assert d["decision"] == "ALLOW" and world[2].record(ca).startswith("dep_")
 
 
 # ------------------------------------------------------- the agent path: no dependency install outside admission

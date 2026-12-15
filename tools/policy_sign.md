@@ -46,6 +46,20 @@ Each command prints one JSON record, which contains the public key and its keyid
 
 The records are added to `governance/policies/policy-signers.json` through a reviewed governance pull request. That path is protected, so neither this tool nor any builder writes it. Add `--role owner` to the owner's own key if it will also sign owner authorizations (for example, enabling waivers).
 
+## Before signing: reproduce the bundle digest yourself
+
+Each signer can check the digest they are about to sign without running any ASMH code:
+
+```sh
+git clone https://github.com/pmgarg/asmh && cd asmh && git checkout <reviewed commit>
+sh tools/bundle_digest.sh asmh/policy/bundles/base
+```
+
+It prints `sha256:<hex>`. That value must equal the digest in the review and the one `policy_sign.py` shows before it
+signs; for bundle 1.0.0-phase1.3 it is `sha256:e0d2f4645ce794b8880c3dd4069ad5ee39208b7b09f786479ce1253892c0f115`.
+The script uses only `sh`, `find`, `sort` and `sha256sum` (or `shasum -a 256` on macOS); its header states the
+canonical form it computes.
+
 ## 2. Author signs (author's machine)
 
 ```sh

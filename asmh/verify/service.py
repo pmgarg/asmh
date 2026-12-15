@@ -47,6 +47,7 @@ from asmh.core.api import Conflict, PolicyDenied, ValidationError, record_digest
 from asmh.schemas import k5
 from asmh.verify import isolation as ISO
 from asmh.verify import mutation as MU
+from asmh.verify import product_deps as PD
 from asmh.verify.policy import in_domain, policy_threshold
 
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
@@ -621,6 +622,10 @@ class VerifierService:
     executor: Executor
     store: object                   # asmh.verify.protected_store.ProtectedTestStore
     workdir: Path = field(default_factory=lambda: Path(tempfile.mkdtemp(prefix="asmh-verify-")))
+    # review CP16-04: B's DependencyController.install for the candidate's asmh.deps.json (None: a candidate that
+    # declares dependencies fails the build step; one that declares none is unaffected)
+    dependencies: Any = None
+    _deps: Any = field(default=None, repr=False)
 
     def verify(self, *, repo: Path, commit: str, plan: VerificationPlan, builder: Mapping,
                candidate_run: str | None, verifying_run: str, impact_report: Mapping | None = None,
@@ -642,25 +647,37 @@ class VerifierService:
         levels = select_levels(task_kind=plan.task_kind, risk_class=plan.risk_class, has_criteria=bool(plan.criteria),
                                security_relevant=plan.security_relevant)
         results: list[CheckResult] = []
-        # clean rebuild from source (FR-VR-15)
-        b = self.executor.build(_copy(fc, base / "build"), list(plan.build_command), plan.timeout_s)
-        build_ok = not b.timed_out and b.exit_code == 0
-        results.append(CheckResult(1, "build", "PASS" if build_ok else "FAIL",
-                                   None if build_ok else ("TIMEOUT" if b.timed_out else "BUILD_ERROR"),
-                                   b.log_tail[-300:]))
+        try:   # admitted product dependencies, installed by B's controller outside the candidate (CP16-04)
+            deps = PD.install_declared(fc.root, fc.files, self.dependencies, base / "deps",
+                                       subject=dict(PD.INSTALL_SUBJECT, task_id=plan.task_id))
+        except ValidationError as e:
+            deps = None
+            results.append(CheckResult(1, "build", "FAIL", PD.FAILURE, str(e)[-300:]))
+        if deps is not None and deps.admissions:
+            plan = replace(plan, pythonpath=tuple(plan.pythonpath) + deps.pythonpath)
+        me = replace(self, _deps=deps)     # per verification: a shared service holds no run state
+        if deps is None:
+            build_ok = False
+        else:
+            # clean rebuild from source (FR-VR-15)
+            b = me.executor.build(me._ws(fc, base / "build"), list(plan.build_command), plan.timeout_s)
+            build_ok = not b.timed_out and b.exit_code == 0
+            results.append(CheckResult(1, "build", "PASS" if build_ok else "FAIL",
+                                       None if build_ok else ("TIMEOUT" if b.timed_out else "BUILD_ERROR"),
+                                       b.log_tail[-300:]))
         all_tests = [p for p in fc.files if Path(p).name.startswith("test_") and p.endswith(".py")]
         reg = select_regression(impact_report, all_tests, test_components or {}, candidate_commit=commit)
         if 1 in levels and build_ok:
             for t in reg.tests:
                 src = (fc.root / t).read_text(errors="replace")
-                res = self.executor.pytest(_copy(fc, base / f"l1-{len(results)}"), [t], list(plan.pythonpath),
+                res = me.executor.pytest(me._ws(fc, base / f"l1-{len(results)}"), [t], list(plan.pythonpath),
                                            plan.timeout_s)
                 o, fcls, d = _suite_outcome(res, declared_tests(src))
                 results.append(CheckResult(1, t, o, fcls, d))
         if 2 in levels:
-            results += self._level2(fc, base, plan, build_ok, set(protected_handles))
+            results += me._level2(fc, base, plan, build_ok, set(protected_handles))
         if 3 in levels:
-            results += self._level3(fc, base, plan, build_ok, set(protected_handles))
+            results += me._level3(fc, base, plan, build_ok, set(protected_handles))
         for lv in levels:
             if lv == 4:
                 # C13.4 level 4 needs a calibrated semantic judge: capability calibrated_judge is available from phase 4
@@ -681,6 +698,13 @@ class VerifierService:
         outs = {r.outcome for r in results}
         outcome = "FAIL" if outs & {"FAIL", "ERROR"} else "UNVERIFIABLE" if "UNVERIFIABLE" in outs else "PASS"
         return VerificationRun(fc, levels, reg, tuple(results), gaps, ident, outcome)
+
+    def _ws(self, fc: FrozenCandidate, to: Path) -> Path:
+        """A fresh workspace for one isolated step: the frozen candidate plus the controller-installed dependencies."""
+        ws = _copy(fc, to)
+        if self._deps is not None:
+            self._deps.place(ws)
+        return ws
 
     def _level3(self, fc, base, plan, build_ok, handles) -> list[CheckResult]:
         """Level 3: mutation testing of the tier 2 (protected) suite. Every in-process run holds ONE criterion's protected
@@ -707,7 +731,7 @@ class VerifierService:
         def run(crit: str, files: Mapping[str, bytes], mutant=None) -> str:
             nonlocal n
             n += 1
-            ws = _copy(fc, base / f"l3-{n}")                                  # fresh environment per run
+            ws = self._ws(fc, base / f"l3-{n}")                                  # fresh environment per run
             if mutant is not None:
                 (ws / mutant.path).write_text(mutant.source)
             prot = base / f"prot-l3-{n}"
@@ -777,14 +801,14 @@ class VerifierService:
                         out.append(CheckResult(2, h, "UNVERIFIABLE", "NOT_RUN", "black-box test but the task declares no "
                                                "test interface (service command)", rec["obligation_id"], crit))
                         continue
-                    res = self.executor.blackbox(_copy(fc, base / f"l2-{h}"), list(plan.service_command),
+                    res = self.executor.blackbox(self._ws(fc, base / f"l2-{h}"), list(plan.service_command),
                                                  plan.service_port, prot, [f"/protected/test_{h}.py"], plan.timeout_s)
                     src = body.decode(errors="replace")
                     o, fcls, d = _suite_outcome(res, declared_tests(src),
                                                 expected=expected_test_ids(f"test_{h}", src) or frozenset())
                     out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_blackbox"))
                     continue
-                res = self.executor.pytest(_copy(fc, base / f"l2-{h}"), [f"/protected/test_{h}.py",
+                res = self.executor.pytest(self._ws(fc, base / f"l2-{h}"), [f"/protected/test_{h}.py",
                                                                           f"/protected/test_zcanary_{nonce}.py"],
                                            list(plan.pythonpath), plan.timeout_s, protected=prot)
                 src = body.decode(errors="replace")

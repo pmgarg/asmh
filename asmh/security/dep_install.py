@@ -46,6 +46,9 @@ _EXACT = re.compile(r"^(?:[0-9]+!)?(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))*(?:(
                     r"(?:\.post(?:0|[1-9][0-9]*))?(?:\.dev(?:0|[1-9][0-9]*))?$")
 _REQ_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 ADMISSION_RECORD = "dependency_admission"
+REVOCATION_RECORD = "dependency_admission_revocation"
+SCOPES = ("product", "scratch_experiment")
+REVOKERS = frozenset({"owner", "security_approver"})
 ADMISSION_ACTOR = {"id": "asmh-dependency-admission", "kind": "service"}
 
 
@@ -87,9 +90,12 @@ class ClosureAdmission:
     policy_decision_id: str
     view_digest: str = ""
     approvals: tuple[tuple[str, str], ...] = ()
+    # Re-review CP16-04 (A-R3-4): what the admission is for, product or scratch_experiment. A scratch admission
+    # never installs into a product and never passes the merge-boundary check.
+    scope: str = "product"
 
     def body(self) -> dict[str, Any]:
-        return {"project_id": self.project_id, "decision": self.decision,
+        return {"project_id": self.project_id, "decision": self.decision, "scope": self.scope,
                 "artifacts": [a.as_dict() for a in self.artifacts], "rules": list(self.rules),
                 "admission_policy_digest": self.admission_policy_digest,
                 "policy_decision_id": self.policy_decision_id, "view_digest": self.view_digest,
@@ -110,12 +116,12 @@ class ClosureAdmission:
                                                                        "source")}) for a in d["artifacts"]),
                    tuple(str(r) for r in d["rules"]), str(d["admission_policy_digest"]),
                    str(d["policy_decision_id"]), str(d["view_digest"]),
-                   tuple((str(k), str(i)) for k, i in d["approvals"]))
+                   tuple((str(k), str(i)) for k, i in d["approvals"]), str(d["scope"]))
 
 
 def bind_closure(resolved: Sequence[Mapping[str, Any]], admissions: Sequence[Any], *, project_id: str,
                  admission_policy: Mapping[str, Any], policy_decision_id: str, view_digest: str = "",
-                 approvals: Sequence[tuple[str, str]] = ()) -> ClosureAdmission:
+                 approvals: Sequence[tuple[str, str]] = (), scope: str = "product") -> ClosureAdmission:
     """Bind admit_closure's decisions to the exact resolved closure they were made for. Each decision must be about
     that entry's exact artifact (ecosystem, name, version, sha256, source). The closure takes the worst decision."""
     if not resolved or len(resolved) != len(admissions):
@@ -133,8 +139,10 @@ def bind_closure(resolved: Sequence[Mapping[str, Any]], admissions: Sequence[Any
         raise ValidationError("a closure holds one version of each distribution")
     decs = {a.decision for a in admissions}
     worst = "DENY" if "DENY" in decs else "ASK" if "ASK" in decs else "ALLOW"
+    if scope not in SCOPES:
+        raise ValidationError(f"admission scope is one of {SCOPES}")
     return ClosureAdmission(project_id, worst, tuple(arts), tuple(rules), record_digest(dict(admission_policy)),
-                            policy_decision_id, view_digest, tuple((str(k), str(i)) for k, i in approvals))
+                            policy_decision_id, view_digest, tuple((str(k), str(i)) for k, i in approvals), scope)
 
 
 ADMIT_SCOPE = ("dep.admit", "dependency-closure")      # (action, target) of an ASK closure's approval; params = view
@@ -239,7 +247,10 @@ class EngineDependencyAdmissions:
         bundle = None if ev is None else ev.payload.get("bundle_digest")
         return record_digest({"policy_bundle_digest": bundle})
 
-    def record(self, ca: ClosureAdmission, *, view: Mapping[str, Any] | None = None) -> str:
+    def record(self, ca: ClosureAdmission, *, view: Mapping[str, Any] | None = None,
+               evidence: Mapping[str, Any] | None = None, requester: Mapping[str, Any] | None = None) -> str:
+        """`requester`: the K6 subject whose dep.add was decided at admission; install and the merge boundary
+        re-enforce dep.add for this recorded subject, never for whoever calls them."""
         if ca.project_id != self.project_id:
             raise InstallRefused("admission for another project")
         if ca.decision not in ("ALLOW", "ASK"):
@@ -251,12 +262,25 @@ class EngineDependencyAdmissions:
             why = self._authority(u, ca)
         if why:
             raise InstallRefused(f"admission refused: {why}")
+        if ca.scope not in SCOPES:
+            raise InstallRefused(f"admission scope {ca.scope!r} is not one of {SCOPES}")
         aid = new_id("dep")
         self.engine.put_record(ADMISSION_RECORD, aid, {**ca.body(), "digest": ca.digest,
-                                                       **({"view": dict(view)} if view is not None else {})},
+                                                       **({"view": dict(view)} if view is not None else {}),
+                                                       **({"evidence": dict(evidence)} if evidence else {}),
+                                                       **({"requester": dict(requester)} if requester else {})},
                                project_id=self.project_id, actor=dict(ADMISSION_ACTOR),
                                idempotency_key=f"admit:{ca.digest}")
         return aid
+
+    def requester(self, admission_id: str) -> dict[str, Any]:
+        """The subject recorded at admission (after `load` established the record's authority)."""
+        self.load(admission_id)
+        with self.engine.store.read() as u:
+            req = u.projections.get(f"record:{ADMISSION_RECORD}", admission_id).data.get("requester")
+        if not req:
+            raise InstallRefused(f"admission {admission_id} records no requester: its dep.add cannot be re-checked")
+        return thaw(req)
 
     def load(self, admission_id: str) -> ClosureAdmission:
         with self.engine.store.read() as u:
@@ -277,11 +301,34 @@ class EngineDependencyAdmissions:
                 raise InstallRefused(f"admission {admission_id} was not written by the admission service")
             if ca.project_id != self.project_id or data.get("project_id") != self.project_id:
                 raise InstallRefused("admission for another project")
+            rv = u.projections.get(f"record:{REVOCATION_RECORD}", admission_id)
+            if rv is not None:
+                raise InstallRefused(f"admission {admission_id} was revoked: {rv.data.get('reason')}")
             why = self._authority(u, ca)
         if why:
             raise InstallRefused(f"admission {admission_id}: {why}")
         _locked_checks(ca.artifacts)
         return ca
+
+
+    def revoke(self, admission_id: str, *, reason: str, by: Mapping[str, Any]) -> None:
+        """Revoke an admission for good (a separate immutable record; the admission itself is never rewritten).
+        `by`: a human owner or security_approver, or the admission service itself (a policy or fact change)."""
+        kind, role = str(by.get("kind") or ""), str(by.get("role") or "")
+        if not ((kind == "human" and role in REVOKERS) or dict(by) == ADMISSION_ACTOR):
+            raise PolicyDenied("an admission is revoked by an owner or security approver, or the admission service")
+        if not str(reason).strip():
+            raise ValidationError("a revocation states its reason")
+        with self.engine.store.read() as u:
+            p = u.projections.get(f"record:{ADMISSION_RECORD}", admission_id)
+            if p is None or p.data.get("project_id") != self.project_id:
+                raise InstallRefused(f"no admission {admission_id} in project {self.project_id}")
+        self.engine.put_record(REVOCATION_RECORD, admission_id,
+                               {"admission_id": admission_id, "reason": str(reason)[:500],
+                                "revoked_by": {"id": str(by.get("id")), "kind": kind, "role": role},
+                                "revoked_at": self.clock().strftime("%Y-%m-%dT%H:%M:%SZ")},
+                               project_id=self.project_id, actor=dict(ADMISSION_ACTOR),
+                               idempotency_key=f"revoke:{admission_id}", expected_version=0)
 
 
 @dataclass(frozen=True)

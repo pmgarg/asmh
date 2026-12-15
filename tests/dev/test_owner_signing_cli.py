@@ -148,77 +148,133 @@ CAND = {"commit": "a1" * 20, "tree": "b2" * 20}
 QENV = "sha256:" + "e" * 64
 
 
-def _run(conclusion="success", commit=CAND["commit"], path=".github/workflows/kvm-verify-executor.yml", rid=42):
+def _run(conclusion="success", commit=CAND["commit"], path=".github/workflows/qualify-slice.yml", rid=42):
     return {"id": rid, "html_url": f"https://github.com/pmgarg/asmh/actions/runs/{rid}", "status": "completed",
-            "conclusion": conclusion, "head_sha": commit, "path": path, "repository": {"full_name": "pmgarg/asmh"}}
+            "conclusion": conclusion, "head_sha": commit, "path": path, "repository": {"full_name": "pmgarg/asmh"},
+            "event": "workflow_dispatch", "run_attempt": 1}
 
 
-def _item():
+def _protocol():
+    """The shipped protocol: SLICE-1's benchmark-environment item has a registered producer and predicate."""
     from asmh.evals.protocol import qualification_items
     p = load_protocol()
     s = p["slices"][0]
     return p, s["id"], qualification_items(s)[0]
 
 
-def _cli_evidence(env, run, name="ev.json", cred="svc.cred", **over):
-    p, sid, item = _item()
-    (env["tmp"] / "run.json").write_text(json.dumps(run))
-    out = env["tmp"] / name
-    args = {"--credential-file": str(env["tmp"] / cred), "--protocol": str(PROTOCOL_YAML), "--slice": sid,
-            "--item": item, "--run-json": str(env["tmp"] / "run.json"), "--candidate-commit": CAND["commit"],
-            "--candidate-tree": CAND["tree"], "--environment-digest": QENV, "--out": str(out), **over}
-    rc = reviewer_cli.main(["qualification-evidence"] + [x for kv in args.items() for x in kv])
-    return rc, out, (p, sid, item)
+def _archive(report: dict) -> tuple[bytes, dict]:
+    import hashlib
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("qualification-report.json", json.dumps(report))
+    data = buf.getvalue()
+    from asmh.evals.protocol import qualification_artifact_name
+    return data, {"id": 9, "digest": "sha256:" + hashlib.sha256(data).hexdigest(), "workflow_run": {"id": 42},
+                  "name": qualification_artifact_name(report.get("slice_id"), report.get("item")), "expired": False}
 
 
-@pytest.mark.parametrize("conclusion, result", [("success", "PASS"), ("failure", "FAIL"), ("cancelled", "FAIL")])
-def test_the_evaluation_service_generates_qualification_evidence_from_the_observed_run(env, conclusion, result):
-    """Re-review CP15-03: the CLI derives the result from the workflow run itself (no verdict argument exists),
-    signs it with the EVALUATION_SERVICE key, and exactly that record resolves for the candidate and environment."""
+def _report(arms_env=QENV, **over):
+    from asmh.evals.protocol import QUALIFICATION_REPORT_FORMAT, _slice_arms, slice_configuration_digest
+    from tests.dev.test_vertical_slice_protocol import PREREG, configurations
+    p, sid, item = _protocol()
+    confs = configurations(p, p["slices"][0])
+    rep = {"format": QUALIFICATION_REPORT_FORMAT, "protocol_digest": protocol_digest(p), "slice_id": sid, "item": item,
+           "candidate": CAND, "environment_digest": QENV, "preregistration_digest": PREREG,
+           "configuration_digest": slice_configuration_digest(p, sid, confs),
+           "producer": {"workflow": ".github/workflows/qualify-slice.yml", "job": "qualify", "run_id": 42,
+                        "run_attempt": 1},
+           "observations": {"recomputed_environment_digest": QENV, "preregistered_environment_digest": QENV,
+                            "configurations": confs,
+                            "arm_environments": {a: arms_env for a in _slice_arms(p, p["slices"][0])}}}
+    rep.update(over)
+    return rep
+
+
+def _cli_evidence(env, run=None, report=None, name="ev.json", cred="svc.cred", archive=None, art=None):
+    p, sid, item = _protocol()
+    data, meta = _archive(report or _report())
+    (env["tmp"] / "run.json").write_text(json.dumps(run or _run()))
+    (env["tmp"] / "art.json").write_text(json.dumps(art or meta))
+    (env["tmp"] / "art.zip").write_bytes(archive if archive is not None else data)
+    out, rep_out = env["tmp"] / name, env["tmp"] / ("report-" + name)
+    rc = reviewer_cli.main(["qualification-evidence", "--credential-file", str(env["tmp"] / cred), "--protocol",
+                            str(PROTOCOL_YAML), "--slice", sid, "--item", item, "--run-json",
+                            str(env["tmp"] / "run.json"), "--artifact-json", str(env["tmp"] / "art.json"),
+                            "--artifact-zip", str(env["tmp"] / "art.zip"), "--out", str(out),
+                            "--report-out", str(rep_out)])
+    return rc, out, rep_out, (p, sid, item)
+
+
+@pytest.mark.parametrize("arms_env, result", [(QENV, "PASS"), ("sha256:" + "9" * 64, "FAIL")])
+def test_the_evaluation_service_generates_qualification_evidence_from_the_producer_report(env, arms_env, result):
+    """CP15-03, CP16-02: the CLI reads the item's producer report from the run's artifact archive, derives the result
+    with the item's predicate (no verdict argument exists, a successful run does not decide it), signs it with the
+    EVALUATION_SERVICE key and writes the report; exactly that record resolves for the report's candidate and
+    environment once the report is in the evidence store."""
     from asmh.core.api import record_digest
     from asmh.evals.protocol import _resolves
-    rc, out, (p, sid, item) = _cli_evidence(env, _run(conclusion))
+    rc, out, rep_out, (p, sid, item) = _cli_evidence(env, report=_report(arms_env))
     assert rc == 0
-    rec = json.loads(out.read_text())
-    assert rec["body"]["result"] == result and rec["body"]["source"]["kind"] == "KVM_RUN"
+    rec, rep = json.loads(out.read_text()), json.loads(rep_out.read_text())
+    assert rec["body"]["result"] == result and rec["body"]["source"]["kind"] == "PRODUCER_REPORT"
     ref = record_digest(rec["body"])
-    kw = dict(protocol=protocol_digest(p), slice_id=sid, item=item, candidate=CAND, environment=QENV)
-    assert _resolves({ref: rec}.get, ref, env["trust"], result=result, **kw) == \
+    store = {ref: rec, record_digest(rep): rep}
+    kw = dict(protocol=protocol_digest(p), slice_id=sid, item=item, candidate=CAND, environment=QENV, protocol_doc=p,
+              configuration=rec["body"]["configuration_digest"])
+    assert _resolves(store.get, ref, env["trust"], result=result, **kw) == \
         ("asmh-evaluation-runner", rec["signer"]["key_id"])
     other = "FAIL" if result == "PASS" else "PASS"
-    assert _resolves({ref: rec}.get, ref, env["trust"], result=other, **kw) is None
-    assert _resolves({ref: rec}.get, ref, env["trust"], result=result, **{**kw, "environment": "sha256:" + "f" * 64}) \
-        is None
+    assert _resolves(store.get, ref, env["trust"], result=other, **kw) is None
+    assert _resolves({ref: rec}.get, ref, env["trust"], result=result, **kw) is None          # report not stored
+    assert _resolves(store.get, ref, env["trust"], result=result, **{**kw, "protocol_doc": None}) is None
 
 
-@pytest.mark.parametrize("why, run, over, cred", [
-    ("another commit", _run(commit="c3" * 20), {}, "svc.cred"),
-    ("not completed", {**_run(), "status": "in_progress", "conclusion": None}, {}, "svc.cred"),
-    ("another repository", {**_run(), "repository": {"full_name": "someone/else"}}, {}, "svc.cred"),
-    ("no environment", _run(), {"--environment-digest": "x"}, "svc.cred"),
-    ("owner key", _run(), {}, "owner.cred"),
+@pytest.mark.parametrize("why, kw", [
+    ("another commit", dict(run=_run(commit="c3" * 20))),
+    ("not completed", dict(run={**_run(), "status": "in_progress", "conclusion": None})),
+    ("another repository", dict(run={**_run(), "repository": {"full_name": "someone/else"}})),
+    ("unrelated workflow", dict(run=_run(path=".github/workflows/ci.yml"))),
+    ("archive is not the artifact", dict(archive=b"PK not the archive")),
+    ("artifact of another run", dict(art={**_archive(_report())[1], "workflow_run": {"id": 41}})),
+    ("artifact of another item", dict(art={**_archive(_report())[1], "name": "qualification-report-SLICE-1-x"})),
+    ("failed producer run", dict(run=_run(conclusion="failure"))),
+    ("push-triggered run", dict(run={**_run(), "event": "push"})),
+    ("report of another producer", dict(report=_report(producer={"workflow": ".github/workflows/ci.yml",
+                                                                 "job": "python", "run_id": 42, "run_attempt": 1}))),
+    ("report without preregistration binding", dict(report=_report(preregistration_digest=None))),
+    ("owner key", dict(cred="owner.cred")),
 ])
-def test_qualification_evidence_is_refused_for_anything_but_the_candidates_own_run(env, why, run, over, cred):
-    rc, out, _ = _cli_evidence(env, run, cred=cred, **over)
-    assert rc == 2 and not out.exists(), why
+def test_qualification_evidence_is_refused_for_anything_but_the_items_own_producer_run(env, why, kw):
+    rc, out, rep_out, _ = _cli_evidence(env, **kw)
+    assert rc == 2 and not out.exists() and not rep_out.exists(), why
 
 
-def test_qualification_evidence_reads_the_run_through_gh_api(env, monkeypatch):
-    """--run-id reads GET repos/{repo}/actions/runs/{id} with the evaluation account's gh login; no token is passed."""
+def test_qualification_evidence_reads_the_run_and_artifact_through_gh_api(env, monkeypatch):
+    """--run-id/--artifact-id read the run, the artifact and its archive with the evaluation account's gh login; no
+    token is passed."""
     import subprocess
     calls, real = [], subprocess.run
+    data, meta = _archive(_report())
 
     def fake(argv, *a, **kw):
         if argv[:2] != ["gh", "api"]:
             return real(argv, *a, **kw)                  # ssh-keygen signing
         calls.append(argv)
-        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(_run(rid=77)), stderr="")
+        out = {"repos/pmgarg/asmh/actions/runs/42": json.dumps(_run()),
+               "repos/pmgarg/asmh/actions/artifacts/9": json.dumps(meta),
+               "repos/pmgarg/asmh/actions/artifacts/9/zip": data}[argv[2]]
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="" if isinstance(out, str) else b"")
     monkeypatch.setattr(subprocess, "run", fake)
-    p, sid, item = _item()
+    p, sid, item = _protocol()
     out = env["tmp"] / "gh.json"
     rc = reviewer_cli.main(["qualification-evidence", "--credential-file", str(env["tmp"] / "svc.cred"),
-                            "--protocol", str(PROTOCOL_YAML), "--slice", sid, "--item", item, "--run-id", "77",
-                            "--candidate-commit", CAND["commit"], "--candidate-tree", CAND["tree"],
-                            "--environment-digest", QENV, "--out", str(out)])
-    assert rc == 0 and calls == [["gh", "api", "repos/pmgarg/asmh/actions/runs/77"]]
-    assert json.loads(out.read_text())["body"]["source"]["run_id"] == 77
+                            "--protocol", str(PROTOCOL_YAML), "--slice", sid, "--item", item, "--run-id", "42",
+                            "--artifact-id", "9", "--out", str(out), "--report-out", str(env["tmp"] / "gh-rep.json")])
+    assert rc == 0 and [c[2] for c in calls] == ["repos/pmgarg/asmh/actions/runs/42",
+                                                 "repos/pmgarg/asmh/actions/artifacts/9",
+                                                 "repos/pmgarg/asmh/actions/artifacts/9/zip"]
+    assert json.loads(out.read_text())["body"]["source"]["artifact"] == {"id": 9, "digest": meta["digest"]}
+
+

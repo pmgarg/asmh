@@ -10,13 +10,14 @@ from asmh.evals.admission import (AdmissionAuthority, AdmissionVerifier, ReviewA
 from asmh.evals.runner import (ComparisonSpec, EvalConfiguration, TrialExecutor, TrialResult, preflight,
                                render_markdown, run_comparison, verify_report_digest, UNDIGESTED_KEYS)
 from asmh.evals.trials import HUMAN_COST_PARTS, QA_PREPARATION_METHOD, TrialRegister
-from asmh.evals.results import (Preregistration, ResolvedBatch, execution_body, preregistration_body, register_head_body,
-                                resolve_batch, trial_state, verify_preregistration)
+from asmh.evals.results import (Preregistration, ResolvedBatch, TrialAuthorization, authorize_qualified_trial,
+                                execution_body, preregistration_body, register_head_body, resolve_batch, trial_state,
+                                verify_preregistration)
 from asmh.evals.promotion import SR23_BASELINES, sr23_promotion
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, Interval, PairedComparison, bootstrap_mean_interval,
                               compare_paired, holm, paired_lower_bound_t, qualified_verdict, sign_flip_p, verdict)
 
-__all__ = ["ArmRecord", "SliceQualification", "qualification_problems", "endpoint_table", "pipeline_rates", "ProtocolReview", "analyse", "check_protocol", "load_protocol", "protocol_digest", "run_authorised",
+__all__ = ["TrialAuthorization", "authorize_qualified_trial", "ArmRecord", "SliceQualification", "qualification_problems", "endpoint_table", "pipeline_rates", "ProtocolReview", "analyse", "check_protocol", "load_protocol", "protocol_digest", "run_authorised",
            "total_tasks", "FR_EV_10", "Capability", "CapabilityRegistry", "EvidenceRecord", "EvidenceResolver",
            "ExpectedObligations", "check_exit_report", "expected_obligations", "metric_catalogue",
            "phase_exit_decision", "template", "ACCEPTANCE_MIN_TASKS", "qualified_verdict", "ComparisonSpec", "EvalConfiguration", "TrialExecutor", "TrialResult",

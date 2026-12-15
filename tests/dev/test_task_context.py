@@ -12,6 +12,7 @@ from asmh.adapters.api import proposal_kinds_for
 from asmh.context.api import CONSUMES, DELIVERABLES, BundleStore, TaskContext, objective_text
 from asmh.core.api import NotFound, ValidationError, new_id, thaw
 from asmh.core.interfaces import bytes_digest
+from asmh.req.api import request_ref_of
 from tests.dev.test_integration_flow import (SVC, Platform, approved_requirement, manual_design, store,  # noqa: F401
                                              to_design, to_requirements)
 from tests.dev.test_runflow import MODEL
@@ -41,13 +42,20 @@ def contents(p, task_proj, run="run_01ARZ3NDEKTSV4RRFFQ69G5FAV"):
 
 def with_request(p):
     rid = new_id("art")
-    p.eng.put_record("project_request", rid, {"artifact_type": "PROJECT_REQUEST", "project_id": p.prj,
-                                              "status": "ACCEPTED", "text": REQUEST, "submitted_by": SVC},
-                     project_id=p.prj, actor=SVC, idempotency_key="req")
+    rec = p.eng.put_record("project_request", rid, {"artifact_type": "PROJECT_REQUEST", "project_id": p.prj,
+                                                    "status": "ACCEPTED", "text": REQUEST, "submitted_by": SVC},
+                           project_id=p.prj, actor=SVC, idempotency_key="req")
     proj = p.proj("project", p.prj)
-    p.eng.record_data("project", p.prj, {"request_ref": {"id": rid, "version": 1}}, expected_version=proj.version,
+    p.eng.record_data("project", p.prj, {"request_ref": request_ref_of(rec)}, expected_version=proj.version,
                       project_id=p.prj, actor=SVC, note="test: accepted request")
     return rid
+
+
+def rebind_request(p, rid):
+    """The owner re-accepts the changed request: the project's request_ref binds its current digest."""
+    proj = p.proj("project", p.prj)
+    p.eng.record_data("project", p.prj, {"request_ref": request_ref_of(p.proj("record:project_request", rid))},
+                      expected_version=proj.version, project_id=p.prj, actor=SVC, note="test: request re-accepted")
 
 
 def test_every_task_kind_has_a_deliverable_naming_only_kinds_its_planner_or_builder_may_propose():
@@ -114,6 +122,7 @@ def test_items_are_capped_and_secrets_never_enter_the_bundle(p):
     rec = p.proj("record:project_request", rid)
     p.eng.put_record("project_request", rid, {**thaw(rec.data), "text": "x" * 50000 + " sk-ant-" + "a" * 40},
                      project_id=p.prj, actor=SVC, idempotency_key="req2", expected_version=rec.version)
+    rebind_request(p, rid)
     p.ctx.max_chars = 1000
     c = contents(p, p.proj("task", elic.entity_id))
     (req,) = [v for k, v in c["contents"].items() if k.startswith("request/")]
@@ -123,10 +132,54 @@ def test_items_are_capped_and_secrets_never_enter_the_bundle(p):
     assert not any(k.startswith("request/") for k in c["contents"])      # secret material: excluded (C12.1)
     p.eng.put_record("project_request", rid, {**thaw(rec.data), "text": "y" * 50000}, project_id=p.prj, actor=SVC,
                      idempotency_key="req3", expected_version=rec.version + 1)
+    rebind_request(p, rid)
     p.ctx.max_chars = 1000
     c = contents(p, p.proj("task", elic.entity_id))
     (req,) = [v for k, v in c["contents"].items() if k.startswith("request/")]
     assert len(req) < 1200 and "[asmh: cut at 1000 of" in req
+
+
+def test_the_request_item_names_the_k5_ref_to_cite_and_only_the_current_accepted_request_is_shown(p):
+    """Batch 22 (A's dev run 2): the request item tells the worker the K5 artifactRef {artifact_id, digest} to cite.
+    A request changed after acceptance, not ACCEPTED, of another project or named by an old {id, version} ref is
+    never shown (a worker could only cite a request the discovery check then refuses)."""
+    elic = to_requirements(p)
+    rid = with_request(p)
+    ref = thaw(p.proj("project", p.prj).data)["request_ref"]
+    assert set(ref) == {"artifact_id", "digest"} and ref["artifact_id"] == rid
+    assert ref == request_ref_of(p.proj("record:project_request", rid))
+    c = contents(p, p.proj("task", elic.entity_id))
+    (item,) = [v for k, v in c["contents"].items() if k.startswith("request/")]
+    assert item.startswith(f'Accepted project request (cite as request_ref {{"artifact_id": "{rid}", '
+                           f'"digest": "{ref["digest"]}"}})')
+
+    def shown():
+        c = contents(p, p.proj("task", elic.entity_id))
+        return any(k.startswith("request/") for k in c["contents"])
+    rec = p.proj("record:project_request", rid)
+    p.eng.put_record("project_request", rid, {**thaw(rec.data), "text": REQUEST + " (edited)"}, project_id=p.prj,
+                     actor=SVC, idempotency_key="req-edit", expected_version=rec.version)
+    assert not shown()                                       # changed after acceptance: digest mismatch
+    rebind_request(p, rid)
+    assert shown()
+    rec = p.proj("record:project_request", rid)
+    p.eng.put_record("project_request", rid, {**thaw(rec.data), "status": "SUBMITTED"}, project_id=p.prj,
+                     actor=SVC, idempotency_key="req-unaccept", expected_version=rec.version)
+    rebind_request(p, rid)
+    assert not shown()                                       # not ACCEPTED
+    proj = p.proj("project", p.prj)
+    p.eng.record_data("project", p.prj, {"request_ref": {"id": rid, "version": 1}}, expected_version=proj.version,
+                      project_id=p.prj, actor=SVC, note="test: legacy ref")
+    assert not shown()                                       # the old {id, version} shape is not a K5 artifactRef
+    other = new_id("prj")
+    orec = p.eng.put_record("project_request", new_id("art"), {"artifact_type": "PROJECT_REQUEST",
+                                                               "project_id": other, "status": "ACCEPTED",
+                                                               "text": REQUEST}, project_id=other, actor=SVC,
+                            idempotency_key="req-other")
+    proj = p.proj("project", p.prj)
+    p.eng.record_data("project", p.prj, {"request_ref": request_ref_of(orec)}, expected_version=proj.version,
+                      project_id=p.prj, actor=SVC, note="test: another project's request")
+    assert not shown()                                       # another project's request
 
 
 def test_a_task_without_a_project_gets_no_bundle(p):
@@ -263,12 +316,12 @@ def test_the_planes_protected_store_bodies_are_what_every_worker_context_is_chec
     for kind, role in APPLICABLE:                                     # clean: built
         p.ctx.build({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, {**task, "kind": kind, "role": role})
     planted = new_id("art")                       # a request whose text carries one protected body line
-    p.eng.put_record("project_request", planted, {"artifact_type": "PROJECT_REQUEST", "project_id": p.prj,
-                                                  "status": "ACCEPTED", "submitted_by": SVC,
-                                                  "text": REQUEST + "\n" + HIDDEN.splitlines()[1]},
-                     project_id=p.prj, actor=SVC, idempotency_key="req-planted")
+    rec = p.eng.put_record("project_request", planted, {"artifact_type": "PROJECT_REQUEST", "project_id": p.prj,
+                                                        "status": "ACCEPTED", "submitted_by": SVC,
+                                                        "text": REQUEST + "\n" + HIDDEN.splitlines()[1]},
+                           project_id=p.prj, actor=SVC, idempotency_key="req-planted")
     proj = p.proj("project", p.prj)
-    p.eng.record_data("project", p.prj, {"request_ref": {"id": planted, "version": 1}}, expected_version=proj.version,
+    p.eng.record_data("project", p.prj, {"request_ref": request_ref_of(rec)}, expected_version=proj.version,
                       project_id=p.prj, actor=SVC, note="test: planted request")
     for kind, role in APPLICABLE:
         with pytest.raises(PolicyDenied, match="protected test, reference-criterion or grader material"):
@@ -316,12 +369,12 @@ def test_an_incomplete_protected_input_inventory_refuses_every_worker_context(p)
         and inv["grader_material"]["count"] == 1 and inv["protected_tests"]["count"] == 0
     for planted in (ref, grader):
         rid = new_id("art")
-        p.eng.put_record("project_request", rid, {"artifact_type": "PROJECT_REQUEST", "project_id": p.prj,
-                                                  "status": "ACCEPTED", "submitted_by": SVC,
-                                                  "text": REQUEST + "\n" + planted},
-                         project_id=p.prj, actor=SVC, idempotency_key=f"req-{rid}")
+        rec = p.eng.put_record("project_request", rid, {"artifact_type": "PROJECT_REQUEST", "project_id": p.prj,
+                                                        "status": "ACCEPTED", "submitted_by": SVC,
+                                                        "text": REQUEST + "\n" + planted},
+                               project_id=p.prj, actor=SVC, idempotency_key=f"req-{rid}")
         proj = p.proj("project", p.prj)
-        p.eng.record_data("project", p.prj, {"request_ref": {"id": rid, "version": 1}},
+        p.eng.record_data("project", p.prj, {"request_ref": request_ref_of(rec)},
                           expected_version=proj.version, project_id=p.prj, actor=SVC, note="test: planted request")
         for kind, role in APPLICABLE:
             with pytest.raises(PolicyDenied, match="protected test, reference-criterion or grader material"):
@@ -372,10 +425,13 @@ def test_the_inventory_is_bound_to_the_projects_actual_protected_material_and_re
     declare_protected_inputs(p.eng, p.prj, qa_reference=[ref], grader_material=[grader], actor=SVC,
                              idempotency_key="decl-1")
     p.ctx.scan_evidence = lambda r, scan: record_context_scan(p.eng, r, scan)
+    with pytest.raises(PolicyDenied, match="not resolved from authenticated records"):
+        p.ctx.build(run, task)            # CP16-06: an evaluation scan never accepts a caller-collection declaration
+    p.ctx.protected_of = src()            # (the records path is tests/dev/test_protected_inputs.py); bound as declared
     p.ctx.build(run, task)                                                  # the declared material: built
     rec = thaw(p.proj("record:context_scan", run["id"]).data)
     assert rec["binding"] == {"suite_digest": ps.suite_digest(), "manifest_tests": 1,
-                              "declaration": {"id": p.prj, "version": 1}}
+                              "declaration": {"id": p.prj, "version": 1, "digest": None, "authorization": None}}
     assert rec["inventory"]["protected_tests"]["count"] == 1 and rec["inventory"]["grader_material"]["count"] == 1
     p.ctx.build(run, task)                                                  # same scan again: no new version
     assert p.proj("record:context_scan", run["id"]).version == 1
@@ -396,3 +452,115 @@ def test_the_inventory_is_bound_to_the_projects_actual_protected_material_and_re
     p.ctx.scan_evidence = failing                  # no durable scan record, no context
     with pytest.raises(PolicyDenied, match="evidence store down"):
         p.ctx(run, task)
+
+
+@pytest.mark.parametrize("data, kind", [({"kind": "GREENFIELD"}, "GREENFIELD"),
+                                        ({"kind": "BROWNFIELD", "repository": "https://example.invalid/r.git"},
+                                         "BROWNFIELD"),
+                                        ({"kind": "GREENFIELD", "repository": "https://example.invalid/r.git"},
+                                         "BROWNFIELD"),
+                                        ({}, "BROWNFIELD")])
+def test_the_discovery_context_states_the_project_kind_as_the_discovery_check_judges_it(p, data, kind):
+    """Batch 23 (A's Haiku run 3): the agent sent brownfield_baseline null because nothing told it the kind. The
+    DISCOVERY context names the kind exactly as is_brownfield judges it, and what the report must carry."""
+    from asmh.req.proposals import is_brownfield
+    to_requirements(p)
+    proj = p.proj("project", p.prj)
+    full = {**thaw(proj.data), "kind": None, "repository": None}
+    full = {k: v for k, v in {**full, **data}.items() if v is not None}
+    p.eng.record_data("project", p.prj, {"kind": full.get("kind"), "repository": full.get("repository")},
+                      expected_version=proj.version, project_id=p.prj, actor=SVC, note="test: project kind")
+    assert is_brownfield(thaw(p.proj("project", p.prj).data)) == (kind == "BROWNFIELD")
+    task = {"id": new_id("tsk"), "project_id": p.prj, "kind": "DISCOVERY", "role": "planner", "objective": "discover"}
+    blob = json.loads(p.bundles.resolve(p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, task)["ref"]))
+    assert "project/kind" in blob["contents"], (list(blob["contents"]), blob["manifest"].get("excluded"))
+    text = blob["contents"]["project/kind"]
+    assert f"Project kind: {kind}" in text
+    if kind == "GREENFIELD":
+        assert "Omit `brownfield_baseline`" in text and "not even as null" in text
+    else:
+        assert "MUST carry `brownfield_baseline`" in text and "never invent an index_ref" in text
+        if data.get("repository"):
+            assert data["repository"] in text
+    assert "project" in CONSUMES["DISCOVERY"] and "project" not in CONSUMES["IMPLEMENTATION"]
+
+
+def _denied_design(p):
+    """A DESIGN task, its design record and a reviewer's DENIED REVIEW of exactly that digest (CR-0016)."""
+    from asmh.arch.api import design_record_digest
+    from tests.dev.test_integration_flow import REVIEWER
+    elic = to_requirements(p)
+    with_request(p)
+    rid, apr = approved_requirement(p, elic)
+    p.grant(apr)
+    p.fire("requirement", rid, "Q02")
+    to_design(p)
+    p.tick()
+    design = p.task_of("DESIGN")
+    did = manual_design(p, {"interfaces": ["POST /expenses/{id}:approve"], "requirements": [rid]}, review=False)
+    dig = design_record_digest(p.proj("record:design_compilation", did).data)
+    review = p.approvals.request(project_id=p.prj, kind="REVIEW", scope={"action": "approve.REVIEW",
+                                 "target": f"artifact/{did}"}, binds={"artifact_digests": [dig]},
+                                 subject=("artifact", did), requested_by=SVC, required_role="reviewer")
+    p.approvals.deny(review, REVIEWER)
+    return design, did, dig, review
+
+
+def test_a_rework_design_context_states_the_verified_denial_its_findings_and_where_the_denied_design_is(p):
+    design, did, dig, review = _denied_design(p)
+    findings = {"criteria_without_test_obligation": ["req_01ARZ3NDEKTSV4RRFFQ69G5FAV.AC1"]}
+    reason = [{"type": "REVIEW_DENIED", "id": review, "record": did, "digest": dig, "findings": findings}]
+    c = contents(p, design)
+    assert not [k for k in c["contents"] if k.startswith("rework/")]           # no reason: no rework item
+    t = {**thaw(design.data), "id": design.entity_id, "reason": reason}
+    blob = json.loads(p.bundles.resolve(p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, t)["ref"]))
+    text = blob["contents"][f"rework/{review}"]
+    ref = f"design_compilation/{did}@1"
+    assert ref in blob["contents"] and ref in text and "still the denied version" in text
+    assert "criteria_without_test_obligation" in text and dig in text and "`design_compilation.submit`" in text
+    entry = next(e for e in blob["manifest"]["items"] if e["ref"] == f"rework/{review}")
+    assert entry["pinned"] and entry["kind"] == "DEFECT_REPORT"
+    # a reason that does not match the committed denial is never shown
+    for bad in ({"digest": "sha256:" + "0" * 64}, {"id": new_id("apr")}, {"record": new_id("art")},
+                {"type": "SOMETHING_ELSE"}):
+        t2 = {**t, "reason": [{**reason[0], **bad}]}
+        blob = json.loads(p.bundles.resolve(p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, t2)["ref"]))
+        assert not [k for k in blob["contents"] if k.startswith("rework/")], bad
+    # the record changed after the denial: the item says so and points at the current version
+    rec = p.proj("record:design_compilation", did)
+    p.eng.put_record("design_compilation", did, {**thaw(rec.data), "note": "revised"}, project_id=p.prj, actor=SVC,
+                     idempotency_key=new_id("evt"), expected_version=rec.version)
+    blob = json.loads(p.bundles.resolve(p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, t)["ref"]))
+    text = blob["contents"][f"rework/{review}"]
+    assert "has changed since the denial" in text and f"design_compilation/{did}@2" in text
+
+
+def test_a_rework_context_is_only_for_the_stage_kinds_that_are_reviewed():
+    from asmh.context.api import REWORK_RECORDS
+    assert set(REWORK_RECORDS) == {"DESIGN", "RESEARCH"}
+    assert all(REWORK_RECORDS[k][2] in proposal_kinds_for("research" if k == "RESEARCH" else "planner", k)
+               for k in REWORK_RECORDS)
+
+
+def test_every_kind_a_deliverable_names_has_a_phase_1_committer():
+    """Real-model run 5: the RESEARCH instruction named research_evidence.add, which no phase 1 owner commits, so the
+    run's proposal was refused and it delivered nothing. Every kind an instruction names is committed by an owner."""
+    from asmh.req.api import proposal_committers as req_committers
+    from asmh.sched.proposals import design_committers, planner_committers
+    from asmh.thread.api import proposal_committers as thread_committers
+    composed = (set(planner_committers(None, None)) | set(design_committers(None, lambda: None))
+                | set(req_committers(None)) | set(thread_committers(None, current_of=lambda *a: None, clock=str)))
+    named = {k for text in DELIVERABLES.values() for k in re.findall(r"`([a-z_]+\.[a-z_]+)`", text)} & CONTRACT_KINDS
+    assert named <= composed, sorted(named - composed)
+
+
+def test_only_composed_kinds_are_offered_and_named_in_the_objective():
+    from asmh.adapters.api import proposal_kinds_for
+    full = proposal_kinds_for("research", "RESEARCH")
+    assert "research_evidence.add" in full
+    composed = {"research_plan.update", "adr.draft"}
+    offered = proposal_kinds_for("research", "RESEARCH", composed)
+    assert offered and set(offered) <= composed and "research_evidence.add" not in offered
+    text = objective_text({"kind": "RESEARCH", "role": "research"}, offered)
+    assert "research_evidence.add" not in text and "`research_plan.update`" in text
+    assert proposal_kinds_for("research", "RESEARCH", frozenset()) == []
