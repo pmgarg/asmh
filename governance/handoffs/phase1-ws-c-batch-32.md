@@ -607,3 +607,14 @@ record:verified_baseline), so the planner knows whether the rule applies. A enfo
   failed the same way. Fix: an autouse fixture in tests/dev/test_request_coverage.py sets the port to None via
   monkeypatch for every test; tests that need a reader set it via monkeypatch (restored after). Verified with a reader
   composed before the module runs: 18/18.
+
+## cp17j: wrong-typed untrusted fields are K1 issues, never a crash (STR-02 on realmodel-8)
+
+- A: STR-02 sends `kind` as a list; cp17h's `kind in LAUNCH_OVERLAY_OF` raised TypeError in the run endpoint.
+- Fix: proposal_message_issues treats a non-string kind as no kind (the frozen schema reports it).
+- Sweep of sdk.py, endpoints.py, proposal_tool.py, pi/runtime.py for untrusted values used as keys/set members:
+  proposal_tool.schema_key (non-string -> ValidationError), output_howto / output_field_problems (agent-typed kind;
+  a list/object output value is "not the digest of a file", was unhashable in `v not in uploaded`). endpoints.py and
+  AdapterBase negotiate/start index untrusted bodies only after their K5 check; check_call uses list membership.
+- Tests: tests/dev/test_cr0020_envelope.py +6 (kind list/object/int/null/bool at shim check and endpoint -> 400;
+  agent-typed values in the in-run checks). Composed on realmodel-8 0698293: STR-02 10/10, envelope tests 52/52.

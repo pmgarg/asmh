@@ -144,6 +144,8 @@ def proposal_message_issues(schema: str, message: Any) -> list[dict[str, Any]]:
     message: message_issues."""
     body = message.get("body") if isinstance(message, dict) else None
     kind = message.get("kind") if isinstance(message, dict) else None
+    if not isinstance(kind, str):       # a wrong-typed kind (list, object) is the frozen schema's issue, never a crash
+        kind = None
     if kind in LAUNCH_OVERLAY_OF:
         stripped, found = set_aside_launch(kind, body)
         if not found:

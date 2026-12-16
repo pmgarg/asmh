@@ -182,3 +182,33 @@ def test_the_agent_visible_body_schema_shows_the_overlay_of_a_referenced_artifac
 def test_without_d_overlay_the_body_schema_is_the_frozen_one(sandbox):
     assert PT._ref_overlay("artifacts/design-compilation.schema.json") is None
     assert PT._ref_overlay("artifacts/interface-contract.schema.json") is None
+
+
+@pytest.mark.parametrize("bad", [["design_compilation.submit"], {"k": 1}, 7, None, True])
+def test_a_wrong_typed_kind_is_a_k1_issue_at_the_shim_check_and_the_endpoint_never_a_crash(env, bad):
+    """STR-02 (composed): `kind` sent as a list made `kind in LAUNCH_OVERLAY_OF` raise TypeError inside the run
+    endpoint. Every untrusted field is type-checked before it is used as a key."""
+    v, ep = env["v"], env["ep"]
+    m = dict(run_msg(v, "design_compilation.submit", {"compilation": compilation()}), kind=bad)
+    issues = sdk.proposal_message_issues(_schema(), m)
+    assert issues and any("kind" in (i.get("pointer", "") + i["message"]) for i in issues), issues
+    r = ep.handle("proposals", v.run_id, token=f"tok-{v.run_id}", idempotency_key=m["idempotency_key"], body=m)
+    assert r.status == 400, r.body
+
+
+def test_agent_typed_values_never_crash_the_in_run_checks():
+    with pytest.raises(ValidationError):
+        PT.schema_key(["design_compilation.submit"])
+    assert PT.output_howto(["protected_test.submit"]) is None
+    assert PT.output_field_problems({"k": 1}, {"test": {}}, set()) == []
+    kind = next(iter(PT.OUTPUT_FIELDS))
+    path = PT.OUTPUT_FIELDS[kind][0]
+    for val in (["sha256:" + "0" * 64], {"d": 1}, 5):
+        body: dict = {}
+        node = body
+        for k in path[:-1]:
+            node = node.setdefault(k, {})
+        node[path[-1]] = val
+        (why,) = PT.output_field_problems(kind, body, {"sha256:" + "0" * 64})
+        assert "is not the digest of a file" in why
+    assert PT.check_call(["x"], ["x"], {}, None) and PT.check_call(["x"], {"a": 1}, [], 3)
