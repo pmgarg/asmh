@@ -580,6 +580,54 @@ def project_report(view: Any, project_id: str) -> dict | None:
                            resolutions_of(view, project_id, text, current=RESOLUTION_CURRENT), request_id=rid)
 
 
+def approved_report(view: Any, project_id: str) -> dict | None:
+    """The coverage report over the project's APPROVED (non-derived) requirements only: the specification as approved,
+    which is what the specification gate (P03/P04), DESIGN and P07 build on (run 41: two of nine requirements were
+    approved while the other seven, which carried the HTTP 400, GET /health, $PORT and build.sh statements, stayed
+    DRAFT; the drafted set covered the request, the approved one did not). None when the pass is off. A project with
+    no accepted request gets a report with one UNRESOLVED finding (fail closed: coverage cannot be shown)."""
+    if not REQUEST_COVERAGE:
+        return None
+    got = accepted_request(view, project_id)
+    if got is None:
+        return {"request_id": None, "findings": [{"kind": "UNRESOLVED", "part": "",
+                                                  "message": "UNRESOLVED: the project has no accepted request, so "
+                                                             "request coverage of the approved specification cannot be "
+                                                             "shown"}], "parts": [], "verdict": "FAIL"}
+    rid, text = got
+    everyone = project_requirements(view, project_id)
+    approved_ids = {p.entity_id for p in view.projections("requirement") if p.state == "APPROVED"}
+    approved = [r for r in everyone if r["id"] in approved_ids]
+    asm, ent = report_entries(project_reports(view, project_id))
+    res = resolutions_of(view, project_id, text, current=RESOLUTION_CURRENT)
+    rep = coverage_report(text, approved, asm, ent, res, request_id=rid)
+    stmts = {s_["id"]: s_ for s_ in request_statements(text)}
+    parts = request_parts(text)
+    by_id = {p_["id"]: p_ for p_ in parts}
+    by_stmt: dict[str, list[str]] = {}
+    for p_ in parts:
+        by_stmt.setdefault(p_["statement"], []).append(p_["id"])
+    pending: dict[str, set[str]] = {}
+    for r in everyone:
+        if r["id"] not in approved_ids and _carriers(r):
+            for part in _cited(r.get("source_refs"), by_id, stmts, by_stmt)[0]:
+                pending.setdefault(part, set()).add(str(r["id"]))
+    for f in rep["findings"]:
+        open_refs = sorted(pending.get(f.get("part"), ()))
+        if f["kind"] == "MISSING" and open_refs:
+            f["message"] += (f" (only requirements not yet APPROVED carry it: {', '.join(open_refs)}; they must be "
+                             "submitted and approved, or the owner must resolve the part)")
+            f["pending"] = open_refs
+    return rep
+
+
+def approved_findings(view: Any, project_id: str) -> list[str]:
+    """The findings of approved_report: empty only when every applicable request part is carried by an APPROVED
+    requirement or resolved by the owner (CR-0021 condition 8). Empty when the pass is off."""
+    rep = approved_report(view, project_id)
+    return [f["message"] for f in rep["findings"]] if rep else []
+
+
 def project_findings(view: Any, project_id: str) -> list[str]:
     rep = project_report(view, project_id)
     return [f["message"] for f in rep["findings"]] if rep else []
@@ -625,7 +673,7 @@ def parts_text(request_text: str) -> str:
 
 statements_text = parts_text
 
-__all__ = ["DECISIONS", "FINDING_KINDS", "REQUEST_COVERAGE", "REQUEST_SOURCE_ID", "LOCATOR_KIND",
+__all__ = ["approved_findings", "approved_report", "DECISIONS", "FINDING_KINDS", "REQUEST_COVERAGE", "REQUEST_SOURCE_ID", "LOCATOR_KIND",
            "RESOLUTION_RECORD", "RESOLUTION_SUBJECT", "accepted_request", "accepted_request_text", "coverage_findings",
            "coverage_report", "enabled", "parts_text", "project_findings", "project_report", "project_requirements",
            "report_entries", "report_stale", "request_digest", "request_parts", "request_statements",

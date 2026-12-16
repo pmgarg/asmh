@@ -618,3 +618,26 @@ record:verified_baseline), so the planner knows whether the rule applies. A enfo
   AdapterBase negotiate/start index untrusted bodies only after their K5 check; check_call uses list membership.
 - Tests: tests/dev/test_cr0020_envelope.py +6 (kind list/object/int/null/bool at shim check and endpoint -> 400;
   agent-typed values in the in-run checks). Composed on realmodel-8 0698293: STR-02 10/10, envelope tests 52/52.
+
+## cp17k: request coverage of the APPROVED specification (run 41)
+
+- Run 41 (49893759862): ELICITATION drafted 9 requirements covering the request; the operator submitted and
+  approved 2 (install.sh; scope); P03 fired on "at least one requirement APPROVED" and DESIGN/PLANNING/build ran on
+  them, dropping HTTP 400, GET /health, $PORT and build.sh.
+- (1) Why it passed: coverage (project_report) reads DRAFT+PROPOSED+APPROVED. That is right for what it gates (the
+  ELICITATION agent's drafted set, and the pre-Q01 automated review that every draft carries: if drafts did not
+  count, no first draft could ever PASS and Q01 would deadlock), but nothing gated the APPROVED set: P03/P04's
+  requirement_approved (A) only needs one APPROVED requirement.
+- (2) Why the 2 passed completeness: their review was the set review over all 9 drafts (complete). The other 7 stayed
+  open because A's operator decides once per (requirement, review_binding digest); review_binding binds the
+  requirement content, not the review, so drafts reviewed FAIL early (set incomplete) were never re-decided when the
+  re-reviewed set PASSed. Only the 2 drafts revised late (v9, v12) got a new key. Owner: A (asmh/evals/operator.py
+  submit_specs key should include the attached review's digest).
+- (3) C: asmh.req.api.approved_request_coverage_findings(view, pid) / approved_request_coverage_report: coverage over
+  APPROVED requirements only; a part only open drafts carry is MISSING and names them ("only requirements not yet
+  APPROVED carry it: ..."); owner EXCLUDE resolutions count; no accepted request = UNRESOLVED (fail closed); pass off
+  = []. A wires it into requirement_approved (P03/P04: the spec gate, so DESIGN cannot start on a subset) and P07 /
+  the design committer.
+- Tests: test_request_coverage.py +3 (run 41 subset negative; owner exclusion; fail closed/off), 21/21.
+  test_req_proposals (2) and test_task_context fail before and after: A's test_integration_flow static REVIEW
+  (cr0021-a-fixtures.patch).
