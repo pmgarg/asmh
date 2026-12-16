@@ -58,6 +58,7 @@ def effective_risk(declared: str, project_risk: str | None) -> str:
         raise ValidationError(f"project risk class {project_risk!r} is unknown: no task can be admitted")
     return max(declared, project_risk, key=RISK_ORDER.index)
 from asmh.sched.convergence import RECORD as CAPABILITY_REGISTER
+from asmh.sched.design_stage import current_cli_only_criteria
 from asmh.sched.planning import build_task_errors
 from asmh.sched.project import approved_requirement_refs
 from asmh.sched.scheduler import criterion_requirement, task_kinds
@@ -203,6 +204,7 @@ class PlannerAdmission:
         approved = {r["id"]: r["version"] for r in approved_requirement_refs(view, pid)}
         project = view.projection("project", pid)
         request_ok = project is not None and project.data.get("request_accepted") is True
+        cli_only = current_cli_only_criteria(view, pid)
         project_risk = None if project is None else project.data.get("risk_class")
         if project_risk not in RISK_ORDER:
             errs.append(f"risk: project risk class {project_risk!r} is not a known class (fail closed)")
@@ -210,7 +212,7 @@ class PlannerAdmission:
         if len(set(refs)) != len(refs):
             errs.append("FR-TG-01: duplicate client_ref")
         for a in body["add_tasks"]:
-            errs += self._task_errors(view, a, objectives, approved, request_ok)
+            errs += self._task_errors(view, a, objectives, approved, request_ok, cli_only)
             errs += self._lease_errors(view, pid, a)
         reg = view.projection(f"record:{CAPABILITY_REGISTER}", pid)
         errs += build_task_errors(view, None if reg is None else thaw(reg.data), body["add_tasks"])   # 8. SR-24
@@ -260,7 +262,7 @@ class PlannerAdmission:
                 "created_by": planner.entity_id, "attempt": 0})))
         return [ids[r] for r in refs], items
 
-    def _task_errors(self, view, a, objectives, approved, request_ok) -> list[str]:
+    def _task_errors(self, view, a, objectives, approved, request_ok, cli_only=frozenset()) -> list[str]:
         c, kind, errs = a["client_ref"], a["kind"], []
         if a["objective"] not in objectives:
             errs.append(f"FR-TG-06: {c}: objective {a['objective']!r} is not one of this cycle's objectives")
@@ -292,6 +294,13 @@ class PlannerAdmission:
                 req = view.projection("requirement", rid) if rid in ref_ids else None
                 if req is None or k not in thaw(req.data).get("criteria", []):
                     errs.append(f"AUTH-2: {c}: criterion {k} is not in a linked requirement version")
+            if crit and set(crit) <= cli_only:
+                # CR-0018: these criteria have no protected test; T12 would get an empty expected set (INV-14) and the
+                # task could never pass verification. The product-validation journey verifies them after merge.
+                errs.append(f"CR-0018: {c}: every acceptance criterion {sorted(crit)} is realised only by CLI_COMMAND "
+                            f"interfaces, which the whole-product validation journey verifies, not build-task "
+                            f"verification; give this work to a build task that also carries at least one criterion "
+                            f"verified by a protected test")
         return errs
 
     def _lease_errors(self, view, pid: str, a: Mapping[str, Any]) -> list[str]:

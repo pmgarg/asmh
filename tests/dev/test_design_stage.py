@@ -508,3 +508,11 @@ def test_p07_refuses_a_design_compiled_against_another_requirement_version():
     w.design(good, rid=rid, version=p.version)
     assert g(w.ctx())[0]
 
+
+
+def test_cr0018_cli_only_criteria_are_those_every_realiser_of_which_is_a_cli_command():
+    comp = {"interfaces": [{"id": "IF-API", "kind": "API_OPERATION", "realises": ["R.AC1", "R.AC2"]},
+                           {"id": "IF-INSTALL", "kind": "CLI_COMMAND", "realises": ["R.AC2", "R.AC3"]},
+                           {"id": "IF-BUILD", "kind": "CLI_COMMAND", "realises": ["R.AC3", "R.AC4"]}]}
+    assert DS.cli_only_criteria(comp) == {"R.AC3", "R.AC4"}       # R.AC2 is also served over the API
+    assert DS.cli_only_criteria({}) == set()

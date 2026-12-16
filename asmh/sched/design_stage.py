@@ -113,8 +113,7 @@ def derive_coverage(comp: Mapping[str, Any], approved_criteria: Iterable[str],
     # CR-0018 (owner 2026-12-15 22:17 UTC): a criterion realised only by CLI_COMMAND interfaces (packaging, build and
     # install scripts the service does not expose) is covered by a tier 1 obligation; its controller observation is the
     # mandatory product-validation journey (CR-0017 cli step), never a protected test
-    kind_of = {i["id"]: i.get("kind") for i in ifs}
-    cli_only = {c for c, rs in realisers.items() if rs and all(kind_of.get(r) == "CLI_COMMAND" for r in rs)}
+    cli_only = cli_only_criteria(comp)
 
     def _covers(c, rs):
         rs = set(rs)
@@ -265,6 +264,24 @@ def requirement_version_problems(view, project_id: str, compilation: Mapping[str
     for rid in sorted(set(named) - set(approved)):
         out.append(f"requirement_versions names {rid}, which is not an APPROVED requirement of this project")
     return out
+
+
+def cli_only_criteria(comp: Mapping[str, Any]) -> set[str]:
+    """CR-0018: the criteria a design compilation realises only by CLI_COMMAND interfaces (packaging, build and install
+    scripts the service does not expose). The mandatory product-validation journey observes them; no protected test
+    and no build-task verification (T12) can."""
+    kind_of = {i["id"]: i.get("kind") for i in comp.get("interfaces", []) or ()}
+    realisers: dict[str, set] = {}
+    for i in comp.get("interfaces", []) or ():
+        for c in i.get("realises", []) or ():
+            realisers.setdefault(c, set()).add(i["id"])
+    return {c for c, rs in realisers.items() if rs and all(kind_of.get(r) == "CLI_COMMAND" for r in rs)}
+
+
+def current_cli_only_criteria(view, project_id: str) -> set[str]:
+    """cli_only_criteria of the project's current design compilation (empty without a valid one)."""
+    comp, _ = compilation_of(current_design_record(view, project_id))
+    return cli_only_criteria(comp) if comp else set()
 
 
 def compilation_of(rec) -> tuple[dict | None, str]:
@@ -940,7 +957,8 @@ class DesignStageController:
 
 __all__ = ["ADR", "ADR_ACCEPTANCE", "DesignStageController", "MAX_REWORK", "REWORK_RECORD", "rework_id", "spec_denial", "spec_review_failure", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
            "DESIGN_CONTROLLER", "DesignStagePredicates", "INTERFACE_CONTRACT", "interface_contract_problems",
-           "approved_requirement_versions", "requirement_version_problems",
+           "approved_requirement_versions", "requirement_version_problems", "cli_only_criteria",
+           "current_cli_only_criteria",
            "latest_interface_contracts", "RESEARCH_PLAN", "accept_adr",
            "acceptance_id", "adr_problems", "approved_criteria", "artifact_binds", "checks_id", "compilation_of",
            "content_digest", "derive_coverage", "derive_flow_compat", "granted_on", "put_artifact",
