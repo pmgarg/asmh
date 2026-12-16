@@ -398,7 +398,31 @@ def compilation(p, interfaces=("IF-APPROVE",), kind=None):
                 test_obligations=[dict(ob, id=f"TO-{i[3:]}", interfaces=[i], criteria=crits, tier=2)
                                   for i in interfaces],
                 implementation_order=[{"interfaces": list(interfaces), "layer": "api", "step": 1}])
-    return base
+    return _with_settings(p, base)
+
+
+def _with_settings(p, comp):
+    """CR-0020: a criterion whose text names a startup setting ($PORT when set) is declared in `configuration` and
+    gets its own tier-2 obligation that launches with that setting, as the design rule (A's P07 / committer) demands.
+    A design with no such criterion is returned unchanged."""
+    with p.store.read() as u:
+        texts = {c["id"]: c for r in u.projections.list("requirement")
+                 if r.data.get("project_id") == p.prj and r.state == "APPROVED"
+                 for c in (r.data.get("acceptance_criteria") or ()) if isinstance(c, Mapping) and "id" in c}
+    refs = DS.criterion_setting_refs(texts)
+    if not refs:
+        return comp
+    names = sorted({n for v in refs.values() for n in v})
+    iface = comp["interfaces"][0]["id"]
+    comp = dict(comp, configuration=[{"name": n, "channel": "ENV", "type": "integer", "default": "8080",
+                                      "criteria": sorted(c for c, v in refs.items() if n in v), "sensitive": False}
+                                     for n in names])
+    obs = [dict(o, criteria=[c for c in o["criteria"] if c not in refs]) for o in comp["test_obligations"]]
+    obs = [o for o in obs if o["criteria"]]
+    for c in sorted(refs):
+        obs.append({**comp["test_obligations"][0], "id": f"TO-{iface[3:]}-{c.split('.')[-1]}", "interfaces": [iface],
+                    "criteria": [c], "tier": 2, "launch_settings": sorted(refs[c])})
+    return dict(comp, test_obligations=obs)
 
 
 def protected_tests(p, content):
