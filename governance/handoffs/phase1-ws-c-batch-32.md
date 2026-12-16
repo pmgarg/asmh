@@ -494,3 +494,10 @@ record:verified_baseline), so the planner knows whether the rule applies. A enfo
   other reason type is produced by D's test_jobs at cp44.
 - Note for D: cp44's dispute objective says "no per-test environment variables"; with CR-0020 composed a test may
   request declared launch settings. D's text should say so when the launch overlay is on.
+
+## cp17c: reserved launch names synced with D cp45 (2026-12-16)
+
+- A composed D cp45 daf49c3: asmh.verify.api.RESERVED_LAUNCH_NAMES gained OLDPWD, TERM, TZ and the prefixes gained
+  SSL_, REQUESTS_CA, CURL_CA, GIT_, PIP_. C's RESERVED_LAUNCH_NAMES text now names every one (checked against D's
+  asmh/verify/launch.py at cp45: no name, prefix or marker missing). The sync test now requires every D name
+  literally (no proxy shortcut). test_task_context 59/59.

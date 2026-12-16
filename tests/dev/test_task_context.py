@@ -932,7 +932,7 @@ def test_a_test_authoring_context_carries_its_obligation_interface_and_every_del
     env = json.loads(p.bundles.resolve(p.ctx(run, t)["ref"]))["contents"]["test-environment"]
     assert TEST_LAUNCH_RULE in env and '`launch` = {"settings": {NAME: "value"}}' in env and "BLACK_BOX" in env
     assert "one fresh product instance per distinct configuration" in env and "default launch" in env
-    assert "invalid value" in env and "vacuous" in env and "LD_, PYTHON, ASMH_ or DOCKER_" in env
+    assert "invalid value" in env and "vacuous" in env and "LD_, PYTHON, ASMH_, DOCKER_, SSL_" in env
     p.ctx.launch_configuration = False
     p.ctx.test_environment = lambda task: {"runner": "pytest"}
     with pytest.raises(ValidationError, match="target_env"):
@@ -1127,12 +1127,12 @@ def test_the_launch_setting_texts_name_every_reserved_launch_name_class_of_the_v
     import asmh.verify.api as verify
     from asmh.context.task_context import RESERVED_LAUNCH_NAMES
     words = " ".join(RESERVED_LAUNCH_NAMES)
-    names = getattr(verify, "RESERVED_LAUNCH_NAMES", ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR",
-                                                      "HOSTNAME"))
+    names = getattr(verify, "RESERVED_LAUNCH_NAMES", ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "OLDPWD",
+                                                      "TMPDIR", "HOSTNAME", "TZ", "TERM", "HTTP_PROXY"))
     prefixes = getattr(verify, "RESERVED_LAUNCH_PREFIXES", ("LD_", "PYTHON", "ASMH_", "DOCKER_"))
     markers = getattr(verify, "RESERVED_LAUNCH_MARKERS", ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD",
                                                           "CREDENTIAL"))
-    assert all(n in words or "PROXY" in n.upper() for n in names)
+    assert all(n in words for n in names)
     assert all(x in words for x in (*prefixes, *markers)) and "proxy" in words
     for rule in (STARTUP_SETTINGS_RULE, TEST_LAUNCH_RULE):
         assert all(x in rule for x in (*prefixes, *markers))
