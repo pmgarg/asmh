@@ -529,3 +529,43 @@ record:verified_baseline), so the planner knows whether the rule applies. A enfo
 - cp17e: cp17d (a361f76) broke lint-imports: asmh.context imported asmh.req.coverage directly. That ref was pushed
   because my push loop did not stop on the lint exit code. Fixed: context uses asmh.req.api (accepted_request_text,
   request_coverage_enabled, statements_text). lint-imports 0. Do not compose cp17d.
+
+## cp17f: CR-0021 revision 2, request-to-specification coverage ON (2026-12-16)
+
+- Ask: the owner approved CR-0021 with ten conditions (16:17 UTC). Revision 2 is at gov 9c2ea63. A: build it on
+  cp17e, without composing cp17d, and turn the flag on in the frozen ref.
+- Change (`asmh/req/coverage.py`, REQUEST_COVERAGE = True):
+  - Atomic parts Sn.a.. are split at value-bearing clauses, negated list items, and condition, default and
+    exception markers. Each part's facets are its values (number + unit, $VAR case-sensitive, code, quoted, paths,
+    relative paths, files, methods), whether it is conditional, and its polarity.
+  - Findings: MISSING, CHANGED_VALUE, REVERSED, CONTRADICTION, STALE_CITATION, UNRESOLVED.
+  - An assumption never covers a part.
+  - An ambiguity or conflict naming a part blocks until the owner grants a record:request_resolution ASK approval,
+    bound to the part digest and the request digest. The binds provider is `request_resolution_binds`.
+    `resolutions_of` reads it; its `current` port takes B's ApprovalGuards.owner_resolution_current, set with
+    asmh.req.api.compose_resolution_reader. EXCLUDE gives EXCLUDED_BY_OWNER; CLARIFY still needs a requirement.
+  - The report goes in review["coverage"].
+  - Wiring:
+    - RequirementsService.attach_review: completeness/consistency FAIL, plus the resolution requests (once per record).
+    - records.spec_submit_problems: Q01 is refused while the coverage verdict is not PASS.
+    - records.requirement_binds: adds record_digest(coverage), and returns None when report_stale (request,
+      requirements or resolutions changed) or when the pass is on and the review lacks a report.
+    - stages._draft_set_clean: in-run gate.
+    - TaskContext: `request-statements` item (REQUEST_COVERAGE_RULE + parts with digests and facets), not pinned
+      (the secret scan drops it like the request item).
+- Tests: tests/dev/test_request_coverage.py 22/22 (the owner's list: dropped, changed value/unit, reversed,
+  incomplete compound, misleading matches (non-citing, opposite polarity, assumption only), contradiction, stale
+  citation/report/resolution, OPEN/agent-resolved entry, operator/agent/pending/denied/mismatched grants, composed
+  gate + review + Q01 + binds + context + resolution request once).
+- Composed check (worktree on ws-exit-realmodel d980d29 + this branch): C suites pass. A's and B's fixtures need
+  /mnt/project-files/sdlc-harness/impl/phase1-ws-c/cr0021-a-fixtures.patch:
+  - cite "S1" instead of "2.x";
+  - submit_spec with p.req.current_review(rid) instead of the static REVIEW;
+  - the trial ELICITATION script covers every TRIAL_REQUEST part (7 drafts).
+  With it, 13 trial-conductor tests still stall at P07 because A's compilation fixture expects the one expense
+  criterion. That is A's fixture work.
+- Not in C: B's owner-only grant check (ws-b-policy 8cd5eaa). In A's composition:
+  - map subject type request_resolution to projection record:request_resolution in ControlPlane._project_of;
+  - binds provider request_resolution_binds;
+  - compose_resolution_reader;
+  - CR-0016 routing check.

@@ -57,7 +57,9 @@ _QUOTED = re.compile(r"\"([^\"]{1,200})\"")
 _VAR = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
 _PATH = re.compile(r"(?<![\w/.:])(/[A-Za-z0-9_\-{}<>.]+(?:/[A-Za-z0-9_\-{}<>.]+)*)")
 _FILE = re.compile(r"(?<![\w/.-])([A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+)*\.(?:py|sh|js|mjs|ts|tsx|json|ya?ml|toml|md|txt"
-                   r"|csv|html?|css|sql|go|rs|java|rb|php|c|h|cpp|ini|cfg|env|lock))\b")
+                   r"|csv|html?|css|sql|go|rs|java|rb|php|c|h|cpp|ini|cfg|env|lock|gz|tgz|tar|zip|whl|jar|xml|log|db"
+                   r"|sqlite))\b")
+_REL_PATH = re.compile(r"(?<![\w/.$-])([A-Za-z0-9_.-]+/[A-Za-z0-9_.<>{}-]+(?:/[A-Za-z0-9_.<>{}-]+)*)")
 _METHOD = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b")
 UNITS = ("ms", "milliseconds", "millisecond", "s", "sec", "secs", "seconds", "second", "min", "mins", "minutes",
          "minute", "h", "hours", "hour", "days", "day", "b", "bytes", "kb", "mb", "gb", "kib", "mib", "gib", "%",
@@ -115,8 +117,9 @@ def _number(n: str, unit: str | None) -> str:
 
 
 def statement_values(text: str) -> list[str]:
-    """The explicit values of a text, in order, without duplicates: code spans, quoted strings, $VARIABLES, file
-    names, URL paths (without the query), HTTP methods and numbers with their unit ("5 s", "8080")."""
+    """The explicit values of a text, in order, without duplicates: code spans, quoted strings, $VARIABLES, relative
+    paths (dist/product.tar.gz), file names, URL paths (without the query), HTTP methods and numbers with their unit
+    ("5 s", "8080")."""
     out: list[str] = []
     rest = str(text)
 
@@ -133,6 +136,9 @@ def statement_values(text: str) -> list[str]:
     for m in _VAR.finditer(rest):
         take("$" + m.group(1))
     rest = _VAR.sub(" ", rest)
+    for m in _REL_PATH.finditer(rest):                    # dist/product.tar.gz
+        take(m.group(1).rstrip("."))
+    rest = _REL_PATH.sub(" ", rest)
     for m in _FILE.finditer(rest):
         take(m.group(1))
     rest = _FILE.sub(" ", rest)
