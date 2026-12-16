@@ -222,7 +222,37 @@ def _diagnostics(p, op) -> dict:
     if op is not None:
         out["operator"] = [{"kind": d.kind, "outcome": d.outcome, "reason": d.reason[:300],
                             "failed_checks": {k: v[:200] for k, v in d.checks.items() if v}} for d in op.log][:40]
+    out["product_validation"] = _product_validation(p)
     return out
+
+
+def _product_validation(p) -> dict:
+    """Runs 31 and 34 had a merge refused on a FAIL product-validation session with no reason in the report: each
+    session's stage, verdict, reasons, lifecycle phases and journey verdicts, and each defect ticket's class, where,
+    route and status. No reproduction steps, journey definitions or product evidence bodies."""
+    def cut(x, n=300):
+        return str(x)[:n]
+    sessions, tickets = [], []
+    with p.store.read() as u:
+        for r in u.projections.list("record:product_validation_session"):
+            d = thaw(r.data)
+            if d.get("project_id") != p.prj:
+                continue
+            rec = d.get("record") or {}
+            sessions.append({"order": d.get("order"), "session": rec.get("session"), "stage": rec.get("stage"),
+                             "verdict": rec.get("verdict"), "reasons": [cut(x) for x in (rec.get("reasons") or [])[:10]],
+                             "phases": rec.get("phases"),
+                             "journeys": [{"id": j.get("id"), "verdict": j.get("verdict"), "reason": cut(j.get("reason", ""))}
+                                          for j in rec.get("journeys") or [] if isinstance(j, dict)][:10]})
+        for r in u.projections.list("record:defect_ticket"):
+            d = thaw(r.data)
+            if d.get("project_id") != p.prj:
+                continue
+            rec = d.get("record") or {}
+            tickets.append({"ticket": d.get("ticket_id"), "status": d.get("status"), "stage": rec.get("stage"),
+                            "class": rec.get("class"), "where": cut(rec.get("where"), 200), "route": rec.get("route"),
+                            "mandatory": rec.get("mandatory")})
+    return {"sessions": sorted(sessions, key=lambda x: x["order"] or 0), "defect_tickets": tickets}
 
 
 def _evidence_classes(p, report: dict) -> dict:
