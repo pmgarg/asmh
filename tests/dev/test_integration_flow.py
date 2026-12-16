@@ -352,9 +352,9 @@ def approved_requirement(p, elic, criterion=None):
     task = {**thaw(elic.data), "id": elic.entity_id}
     rid = p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
                              "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [criterion or crit()],
-                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
                              "assumption_ids": []}, idempotency_key="d1")
-    assert p.req.submit_spec(rid, review=REVIEW, elicitation_report=None, idempotency_key="s1") == "PROPOSED"
+    assert p.req.submit_spec(rid, review=p.req.current_review(rid), elicitation_report=None, idempotency_key="s1") == "PROPOSED"
     apr = p.proj("requirement", rid).data["pending_spec_approval"]              # created by B's in-txn effect
     return rid, apr
 
@@ -366,11 +366,11 @@ def approved_new_version(p, rid, statement="A manager can approve or reject a pe
     task = {**thaw(elic.data), "id": elic.entity_id}
     new = p.req.new_version(rid, task, {"title": "Approve expense", "statement": statement, "kind": "FUNCTIONAL",
                                         "priority": "MANDATORY", "acceptance_criteria": [crit()],
-                                        "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                                        "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
                                         "assumption_ids": []}, idempotency_key=f"v-{rid}")
     with pytest.raises(PreconditionFailed):
         p.fire("requirement", rid, "Q04", OWNER)                                # successor not APPROVED yet
-    assert p.req.submit_spec(new, review=REVIEW, elicitation_report=None, idempotency_key=f"s-{new}") == "PROPOSED"
+    assert p.req.submit_spec(new, review=p.req.current_review(new), elicitation_report=None, idempotency_key=f"s-{new}") == "PROPOSED"
     p.grant(p.proj("requirement", new).data["pending_spec_approval"], OWNER)
     p.fire("requirement", new, "Q02")
     return new
@@ -398,7 +398,31 @@ def compilation(p, interfaces=("IF-APPROVE",), kind=None):
                 test_obligations=[dict(ob, id=f"TO-{i[3:]}", interfaces=[i], criteria=crits, tier=2)
                                   for i in interfaces],
                 implementation_order=[{"interfaces": list(interfaces), "layer": "api", "step": 1}])
-    return base
+    return _with_settings(p, base)
+
+
+def _with_settings(p, comp):
+    """CR-0020: a criterion whose text names a startup setting ($PORT when set) is declared in `configuration` and
+    gets its own tier-2 obligation that launches with that setting, as the design rule (A's P07 / committer) demands.
+    A design with no such criterion is returned unchanged."""
+    with p.store.read() as u:
+        texts = {c["id"]: c for r in u.projections.list("requirement")
+                 if r.data.get("project_id") == p.prj and r.state == "APPROVED"
+                 for c in (r.data.get("acceptance_criteria") or ()) if isinstance(c, Mapping) and "id" in c}
+    refs = DS.criterion_setting_refs(texts)
+    if not refs:
+        return comp
+    names = sorted({n for v in refs.values() for n in v})
+    iface = comp["interfaces"][0]["id"]
+    comp = dict(comp, configuration=[{"name": n, "channel": "ENV", "type": "integer", "default": "8080",
+                                      "criteria": sorted(c for c, v in refs.items() if n in v), "sensitive": False}
+                                     for n in names])
+    obs = [dict(o, criteria=[c for c in o["criteria"] if c not in refs]) for o in comp["test_obligations"]]
+    obs = [o for o in obs if o["criteria"]]
+    for c in sorted(refs):
+        obs.append({**comp["test_obligations"][0], "id": f"TO-{iface[3:]}-{c.split('.')[-1]}", "interfaces": [iface],
+                    "criteria": [c], "tier": 2, "launch_settings": sorted(refs[c])})
+    return dict(comp, test_obligations=obs)
 
 
 def protected_tests(p, content):
@@ -1505,7 +1529,7 @@ def test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_co
     elic = p.task_of("ELICITATION").entity_id
     body = {"title": "Approve expense", "statement": "A manager can approve a pending expense.", "kind": "FUNCTIONAL",
             "priority": "MANDATORY", "acceptance_criteria": [crit()],
-            "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}], "assumption_ids": []}
+            "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}], "assumption_ids": []}
     r, _, _ = post(elic, "requirement.draft", body)
     assert r.body["status"] == "ACCEPTED" and r.body["committed"]["entity"] == "requirement", r.body
     assert p.state("requirement", r.body["committed"]["id"]) == "DRAFT"
@@ -1703,7 +1727,7 @@ def test_a_failed_specification_review_gets_bounded_elicitation_rework_then_esca
     for i in range(DSM.MAX_REWORK + 1):
         p.req.draft(task, {"title": f"Approve expense {i}", "statement": "A manager can approve a pending expense.",
                            "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [vague],
-                           "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                           "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
                            "assumption_ids": []}, idempotency_key=f"d{i}")
         p.req.attach_review(p.prj)
         if i == 0:
@@ -1732,7 +1756,7 @@ def test_a_passing_specification_review_gets_no_rework(store, monkeypatch):
     task = {**thaw(elic.data), "id": elic.entity_id}
     p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
                        "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
-                       "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                       "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
                        "assumption_ids": []}, idempotency_key="d1")
     p.req.attach_review(p.prj)
     assert p.cp.design_stage.step(p.prj) == []
@@ -1756,11 +1780,11 @@ def test_a_denied_spec_approval_gets_bounded_elicitation_rework_then_escalates(s
             p.req.revise_draft(rid, task, {"title": "Approve expense",
                                            "statement": f"A manager can approve a pending expense ({i}).",
                                            "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
-                                           "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                                           "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
                                            "assumption_ids": []})
             assert p.proj("requirement", rid).version > cur.version              # the agent revised the same DRAFT
             assert p.cp.design_stage.step(p.prj) == []                           # the old denial no longer binds it
-            assert p.req.submit_spec(rid, review=REVIEW, elicitation_report=None, idempotency_key=f"resubmit-{i}") == "PROPOSED"
+            assert p.req.submit_spec(rid, review=p.req.current_review(rid), elicitation_report=None, idempotency_key=f"resubmit-{i}") == "PROPOSED"
             apr = p.proj("requirement", rid).data["pending_spec_approval"]
         p.approvals.deny(apr, OWNER)
         denials.append(apr)
@@ -2539,7 +2563,9 @@ def _research_plan(p):
 def _planning(p, t):
     """The planner's task graph with its capability list and SR-24 candidates (CR-0013)."""
     refs = thaw(p.task_of("DESIGN").data["requirement_refs"])
-    item = dict(build_item(refs[0]["id"], getattr(p, "task_budget", BUDGET)), requirement_refs=refs)
+    # CR-0019: the first increment's one IMPLEMENTATION task carries every mandatory criterion (CR-0021 trial: 7 drafts)
+    item = dict(build_item(refs[0]["id"], getattr(p, "task_budget", BUDGET)), requirement_refs=refs,
+                acceptance_criteria_refs=sorted(p.criteria()))
     sig = {"importance": 0.9, "severity": 0.0, "dependency_criticality": 0.5, "repair_cost": 0.3,
            "regression_history": 0.0, "budget_fit": 1, "expected_gain": 0.9, "evidence_uncertainty": 0.1}
     return [("task_graph.update", "task", {
@@ -2560,6 +2586,8 @@ def _protected_test(p, t):
                  mode="BLACK_BOX", body=BODY)
     test["requirement"]["version"] = req["version"]
     test["authoring"]["job_task_id"] = t.entity_id
+    if o.get("launch_settings"):          # CR-0020: the obligation's criterion is observed on a launch with the setting
+        test["launch"] = {"settings": {n: "9090" for n in o["launch_settings"]}}
     return [("protected_test.submit", "artifact", {"test": test}, [BODY])]
 
 
@@ -2620,7 +2648,8 @@ class H(http.server.BaseHTTPRequestHandler):
         if u.path == "/add":
             q = urllib.parse.parse_qs(u.query)
             try:
-                return self._send(200, {"result": add(int(q["a"][0]), int(q["b"][0]))})
+                n = add(int(q["a"][0]), int(q["b"][0]))
+                return self._send(200, {"sum": n, "result": n})     # TRIAL_REQUEST's {"sum"}; "result" for BB_TEST
             except (KeyError, ValueError):
                 return self._send(400, {"error": "a and b are integers"})
         return self._send(404, {"error": "not found"})
@@ -2664,6 +2693,11 @@ def trial_manifest(criteria):
 REAL_MODEL_WALL_S = 3600.0
 REAL_MODEL_IDLE_S = 900.0
 REAL_MODEL_HUMAN_WAIT_S = 300.0
+# owner card 2026-12-16 19:51 UTC (run 40) "Review after the run": a real-model run whose spec carries prohibitions
+# writes the source review packet on the runner (asmh.evals.source_review) and ends AWAITING_HUMAN as usual; the person
+# reviews and signs afterwards (tools/reviewer_cli.py source-review). No extra waiting inside the run; a decision file
+# that is already there when the run asks is still honoured.
+SOURCE_REVIEW_WAIT_S = 0.0
 
 
 TRIAL_PRODUCT = {"build_command": ("python", "-m", "compileall", "-q", "."),
@@ -2678,14 +2712,55 @@ def trial_verification_environment() -> dict:
             "host": "candidate", "workspace": "/ws", "read_only": True, "user": "non-root"}
 
 
+def _cite(p, *ids):
+    """CR-0021: request locators for the trial request's parts (asmh.req.api.request_parts / request_statements)."""
+    from asmh.req.api import request_parts, request_statements
+    text = REQUEST_TEXT.get(p.prj) or project_request(p.prj)[1]["text"]
+    d = {x["id"]: x["digest"] for x in request_parts(text)} | {s["id"]: s["digest"] for s in request_statements(text)}
+    return [{"source_id": "request", "kind": "SECTION", "value": i, "excerpt_digest": d[i]} for i in ids]
+
+
+def _gwt(given, when, then):
+    return {"given": given, "when": when, "then": then}
+
+
+def _trial_drafts(p):
+    """CR-0021: the trial ELICITATION covers every part of TRIAL_REQUEST (S1..S7), each value in a criterion, the
+    $PORT condition in a Given, the negatives as prohibitions. A non-trial project's default request is one part."""
+    if REQUEST_TEXT.get(p.prj) != TRIAL_REQUEST["text"]:
+        return [{"title": "Approve expense", "statement": "A manager can approve a pending expense.",
+                 "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
+                 "source_refs": _cite(p, "S1"), "assumption_ids": []}]
+    health = _gwt("the service is ready", "a client sends GET /health", "the response is HTTP 200")
+    rows = [
+        ("Add endpoint", ("S1", "S2.a", "S2.b", "S2.c"),
+         [_gwt("server.py is started", "a client sends GET /add?a=2&b=3 on port 8080",
+               'the response is HTTP 200 with JSON body {"sum": 5}')], ()),
+        ("Port setting", ("S2.d",),
+         [_gwt("server.py is started with $PORT set to 9090", "a client sends GET /add?a=1&b=1 on port 9090",
+               'the response is HTTP 200 with JSON body {"sum": 2}')], ()),
+        ("Bad input", ("S3",),
+         [_gwt("the service is running", "a client sends GET /add?a=x&b=1", "the response is HTTP 400")], ()),
+        ("Health", ("S4", "S7"), [health], ()),
+        ("Build", ("S5.a",),
+         [_gwt("a checkout of the repository root", "build.sh is run there",
+               "dist/product.tar.gz is written and contains server.py")], ()),
+        ("Install", ("S5.b",),
+         [_gwt("the tarball written by build.sh", "`install.sh ARTIFACT TARGET` is run with ARTIFACT that tarball",
+               "TARGET contains server.py")], ()),
+        ("Scope", ("S6",), [health],
+         ("no other endpoints are served", "no persistence: nothing is written to disk",
+          "no authentication is required")),
+    ]
+    return [{"title": t, "statement": f"The service: {t.lower()}.", "kind": "FUNCTIONAL", "priority": "MANDATORY",
+             "acceptance_criteria": c, "prohibitions": list(pro), "source_refs": _cite(p, *ids), "assumption_ids": []}
+            for t, ids, c, pro in rows]
+
+
 TRIAL_SCRIPT = {
     "DISCOVERY": lambda p, t: [("discovery_report.submit", "artifact", discovery_report(p.prj))],
-    "ELICITATION": lambda p, t: [("requirement.draft", "artifact",
-                                  {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
-                                   "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
-                                   "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
-                                   "assumption_ids": []}),
-                                 ("elicitation_report.submit", "artifact", {"report": elicitation_report(p.prj)})],
+    "ELICITATION": lambda p, t: [("requirement.draft", "artifact", d) for d in _trial_drafts(p)]
+                                + [("elicitation_report.submit", "artifact", {"report": elicitation_report(p.prj)})],
     "RESEARCH": lambda p, t: [("research_plan.update", "artifact", _research_plan(p))],
     "DESIGN": lambda p, t: [("design_compilation.submit", "artifact",       # the trial product is an HTTP service
                              {"compilation": compilation(p, kind="API_OPERATION")})],
@@ -2944,12 +3019,43 @@ def _replace_value(v, old, new):
     return new if v == old else v
 
 
+class TrialSourceReviewer:
+    """The human source reviewer of a SCRIPTED trial (CR-0017 part 2): a CR-0021 trial spec carries the request's
+    prohibitions, each checked by a person's judged review of the source; the evaluation operator never decides one
+    (it leaves it open). In a scripted trial the synthetic human reviewer "rita" (DIRECTORY, role reviewer) decides
+    every checklist item PASS through D's HumanJudgedReview.decide, exactly the person's path. Never composed for a
+    real-model run: there an unattended run waits on a real person (AWAITING_HUMAN). Every other approval: `op`."""
+
+    REVIEWER = {"kind": "human", "id": "rita"}
+
+    def __init__(self, p, op):
+        self.p, self.op = p, op
+
+    def decide(self, a):
+        subj = a.get("subject") or {}
+        if a.get("kind") != "REVIEW" or subj.get("type") != "judged_review":
+            return self.op.decide(a)
+        from asmh.verify.api import HumanJudgedReview
+        with self.p.store.read() as u:
+            rec = u.projections.get("record:judged_review", subj.get("id"))
+        items = {i["item"]: "PASS" for i in (rec.data.get("checklist") or ())} if rec is not None else {}
+        HumanJudgedReview(self.p.eng, self.p.cp.approvals, human_roles=OPERATOR_DIRECTORY.human_roles).decide(
+            a["project_id"], subj["id"], dict(self.REVIEWER), items, notes="scripted trial source review")
+        return None                      # decided (granted or denied) by the review itself, not by the conductor
+
+
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
-          host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=False,
-          policy_bundle=None):
+          host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
+          policy_bundle=None, source_review=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
+
+    `dev_qa` (default True): the trial's spec covers every TRIAL_REQUEST part (CR-0021), so it carries the request's
+    mandatory prohibitions, and the owner's CR-0012 amendment 3 decision leaves a project with a mandatory prohibition to
+    a human QA, never to the operator's pre-attested slice registration; the trial's QA identity registers through D's
+    human-QA path (DEVELOPMENT stand-in, labelled). The operator's pre-attested path is tested directly
+    (op.register_manifests tests below). dev_qa=False keeps the operator path (it then leaves the manifest open).
 
     `policy_bundle` ((PolicyTrust, signed bundle dir); instead of `policy_registry`): the plane's own registry, as
     ControlPlane.policy_registry composes it, with the durable high water in this plane's event log, so the bundle's
@@ -2990,7 +3096,11 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     clock = resume["clock"] if resume else Clock()
     work = work or Path(tempfile.mkdtemp())
     runtime = PiRuntime(work, clock, microvm=microvm, real_model=real_model) if pi else None
-    p = Platform(store, clock, directory=OPERATOR_DIRECTORY, operator_rule_current=rule, evidence=evidence,
+    # a composed source review (SourceReviewPort) adds the owner-registered reviewers to the identity directory
+    directory = Directory({**{k: dict(v) for k, v in OPERATOR_DIRECTORY.principals.items()},
+                           **{k: dict(v) for k, v in getattr(source_review, "principals", {}).items()
+                              if k not in OPERATOR_DIRECTORY.principals}}) if source_review else OPERATOR_DIRECTORY
+    p = Platform(store, clock, directory=directory, operator_rule_current=rule, evidence=evidence,
                  current_versions_of=lambda pid, d: versions[0](pid, d),
                  system_evidence=lambda view, pid: sysev[0](view, pid) if sysev else [],
                  **({"policy_engine": _policy_engine(policy_registry, store)} if policy_registry else {}),
@@ -3015,6 +3125,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
         from asmh.verify.api import system_evidence
         sysev.append(system_evidence(evidence_store_of=evidence.store, protected_store_of=p.cp.protected_store_of,
                                      evidence_status=evidence_status, policy_digest_of=lambda pid: POL))
+        p.sysev = sysev                     # run 37: rebound with the product suite once product validation exists
     p.task_budget = runtime.TASK_BUDGET if runtime else BUDGET
     p.registration = registration
     p.authority = trial_authority(proto) if registration else {}        # CP16-03
@@ -3027,7 +3138,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     p.host_factory, p.world = host_factory, world
     p.microvm = microvm
     return _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human,
-                       merges, merge_ports, policy_registry, versions, resume, dev_qa=dev_qa)
+                       merges, merge_ports, policy_registry, versions, resume, dev_qa=dev_qa, source_review=source_review)
 
 
 @pytest.fixture
@@ -3198,7 +3309,7 @@ def _new_trial_project(p, proto, runtime):
 
 
 def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human, merges,
-                merge_ports, policy_registry, versions, resume, dev_qa=False):
+                merge_ports, policy_registry, versions, resume, dev_qa=False, source_review=None):
     from asmh.evals.conductor import Conductor
     from asmh.evals.operator import EvaluationOperator
     from tests.dev.k1_support import POLICY_BUNDLE
@@ -3270,6 +3381,12 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                                            human_roles=OPERATOR_DIRECTORY.human_roles),
                                    publisher=pub)       # run 32 (CR-0018): signed evidence of CLI-only criteria
             p.pv = pv
+            system.product = pv                 # run 37: CLI-only criteria from the merge session of the integrated tree
+            if getattr(p, "sysev", None):       # P12 reads the CLI records only with the product suite in force
+                from asmh.verify.api import system_evidence
+                p.sysev[0] = system_evidence(evidence_store_of=evidence.store, protected_store_of=p.cp.protected_store_of,
+                                             evidence_status=evidence_status, policy_digest_of=lambda pid: POL,
+                                             product_suite_of=pv.product_suite)
             # the product-validation suite is in force only in its own environment (B's suite_environments)
             versions[0] = verification_versions(p.eng, p.cp.protected_store_of, policy_digest_of=lambda pid: POL,
                                                 product_suite_of=pv.product_suite)
@@ -3277,7 +3394,8 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                   current_versions_of=lambda pid, d: versions[0](pid, d), policy_allows=MergePolicy(),
                                   policy_version=lambda: "1.0.0-phase1.1", protected_store_of=p.cp.protected_store_of,
                                   host_of=lambda pid: host, product_validation_of=pv.merge_check,
-                                  **(merge_ports or {}))
+                                  # run 39 (CR-0017): prohibitions are decided by the human judged source review
+                                  **({"constraint_graph_of": pv.prohibition_review} | dict(merge_ports or {})))
             ctl = p.cp.integration_controller(host, checks, project_id=p.prj)
             p.cp.external_operations({"MERGE": p.cp.merge_adapter(host, project_id=p.prj, repo="asmh-product",
                                                                   protected={"main"})})
@@ -3299,8 +3417,14 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                                   for a in integ.work(pid)]
         workers["system"] = lambda pid: [" ".join(str(a.get(k)) for k in ("action", "outcome", "reason") if a.get(k))
                                          for a in system.work(pid, system_job=system_job)]
-    p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else op, launcher=agents[0], workers=workers,
-                            max_rounds=rounds, **(({"poll_s": 5.0, "wall_limit_s": REAL_MODEL_WALL_S, "idle_limit_s": REAL_MODEL_IDLE_S, "human_wait_s": REAL_MODEL_HUMAN_WAIT_S,
+    # the synthetic reviewer never decides for a real run: there the person reviews on the runner (`source_review`:
+    # fn(p, op) -> asmh.evals.source_review.RunnerSourceReviewer) or nobody does (the operator leaves it open)
+    real = getattr(runtime, "real_model", None) is not None
+    reviewer = source_review(p, op) if source_review else op if real else TrialSourceReviewer(p, op)
+    p.source_reviewer = reviewer if source_review else None
+    extra = SOURCE_REVIEW_WAIT_S if p.source_reviewer is not None else 0.0
+    p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else reviewer, launcher=agents[0], workers=workers,
+                            max_rounds=rounds, **(({"poll_s": 5.0, "wall_limit_s": REAL_MODEL_WALL_S + extra, "idle_limit_s": REAL_MODEL_IDLE_S, "human_wait_s": REAL_MODEL_HUMAN_WAIT_S + extra,
                                                      # run 23: the plane's clock moves with the runner's while the
                                                      # conductor waits, so a retry backoff elapses (C03.5)
                                                      "wait": lambda s: (time.sleep(s), p.clock.advance(seconds=s))}
@@ -3314,6 +3438,9 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         if resume:                                         # C02.7 on start of the new process
             p.recovery = p.cp.recovery(relaunch=lambda: agents[0].launch_all(p.prj)).start()
         rec = p.conductor.run()
+    except Exception as exc:          # run 39: the caller's report reads the plane of a trial that crashed mid-loop
+        exc.trial_plane = (p, op)
+        raise
     finally:
         if runtime:
             runtime.close()
@@ -3337,13 +3464,17 @@ def test_trial_without_verification_composed_fails_closed_at_the_increment(store
     evidence. Nothing passes for lack of a component."""
     p, rec, op, agents = trial(store)
     assert not rec.errors and rec.outcome == "STALLED" and rec.final_state == "IMPLEMENTATION"
-    assert [(d.kind, d.outcome) for d in op.log] == [("DISCOVERY", "GRANT"), ("SPEC_SUBMIT", "SUBMIT"), ("SPEC", "GRANT"),
-                                                    ("REVIEW", "GRANT"), ("REVIEW", "GRANT"), ("TEST_REVIEW", "GRANT")]
+    reqs = p.listing("requirement")        # CR-0021: one requirement per group of TRIAL_REQUEST parts (7)
+    reviews = [a for a in p.listing("approval") if a.data.get("kind") == "TEST_REVIEW"]
+    assert [(d.kind, d.outcome) for d in op.log] == ([("DISCOVERY", "GRANT")] + [("SPEC_SUBMIT", "SUBMIT")] * len(reqs)
+                                                    + [("SPEC", "GRANT")] * len(reqs) + [("REVIEW", "GRANT")] * 2
+                                                    + [("TEST_REVIEW", "GRANT")] * len(reviews))
+    assert len(reqs) == 7 and len(reviews) == 2
     assert {t.state for t in p.tasks()} == {"VERIFYING"}
-    (spec,) = [a for a in p.listing("approval") if a.data.get("kind") == "SPEC"]
-    assert spec.state == "GRANTED" and spec.data["approver"] == {"id": "asmh-eval-operator", "kind": "service"}
-    (r,) = p.listing("requirement")
-    assert r.data["spec_submitted_by"] == {"id": "asmh-eval-operator", "kind": "service"}
+    specs = [a for a in p.listing("approval") if a.data.get("kind") == "SPEC"]
+    assert len(specs) == len(reqs) and all(
+        a.state == "GRANTED" and a.data["approver"] == {"id": "asmh-eval-operator", "kind": "service"} for a in specs)
+    assert all(r.data["spec_submitted_by"] == {"id": "asmh-eval-operator", "kind": "service"} for r in reqs)
     p10 = next(b for b in rec.blockers if b.get("transition") == "P10")
     assert [f.split(":")[0] for f in p10["failed"]] == ["increment_tasks_succeeded", "capabilities_verified",
                                                        "trace_report_complete"], p10
@@ -3413,14 +3544,21 @@ def test_trial_conductor_runs_the_whole_loop_to_a_verified_increment(store, evid
                                    "IMPLEMENTATION"), "SUCCEEDED"), kinds
     assert all(st == "ACCEPTED" for _, _, st, _ in agents.acks), agents.acks
     decided = [(d.kind, d.outcome) for d in op.log]
-    assert decided == [("DISCOVERY", "GRANT"), ("SPEC_SUBMIT", "SUBMIT"), ("SPEC", "GRANT"),
-                       ("REGISTER_MANIFEST", "REGISTER"), ("REVIEW", "GRANT"), ("REVIEW", "GRANT"),
-                       ("TEST_REVIEW", "GRANT")], decided
-    (man,) = p.listing("record:runtime_manifest")                # amendment 3: registered, not attested, by the operator
-    assert man.data["registrar"] == {"id": "asmh-eval-operator", "kind": "service"}
-    assert man.data["attestation"]["qa"] == QA_HUMAN and man.data["mappings"][0]["reference_criterion"] == SLICE_REF
-    assert not p.listing("record:obligation_attestation")
+    n = len(p.listing("requirement"))       # CR-0021: the spec covers every TRIAL_REQUEST part (7 requirements)
+    reviews = [a for a in p.listing("approval") if a.data.get("kind") == "TEST_REVIEW"]
+    assert decided == ([("DISCOVERY", "GRANT")] + [("SPEC_SUBMIT", "SUBMIT")] * n + [("SPEC", "GRANT")] * n
+                       + [("REVIEW", "GRANT")] * 2 + [("TEST_REVIEW", "GRANT")] * len(reviews)), decided
+    assert n == 7 and len(reviews) == 2      # one per tier-2 obligation, the PORT-launched one included (CR-0020)
     assert all(not any(d.checks.values()) for d in op.log)
+    # the spec carries the request's prohibitions, so the manifest is a human QA's (CR-0012 A3: never the operator's)
+    # and every prohibition's judged source review is a human reviewer's (CR-0017), none the operator's
+    (man,) = p.listing("record:runtime_manifest")
+    assert "asmh-eval-operator" not in json.dumps(thaw(man.data), default=str)
+    judged = p.listing("record:judged_review")
+    assert judged and all(x.data["status"] == "DECIDED" and x.data["decided_by"] == TrialSourceReviewer.REVIEWER
+                          for x in judged)
+    att = p.listing("record:obligation_attestation")       # the human QA attests; the operator never does
+    assert att and all(x.data["by"] == f"human:{QA_HUMAN['id']}" for x in att)
     fired = [x["action"].split()[-1] for x in rec.actions if x["actor"] == "triggers" and x["action"].startswith("project")]
     assert fired == ["P02", "P03", "P05", "P07", "P10"], fired
     (mr,) = p.listing("record:merge_request")
@@ -3982,7 +4120,9 @@ def test_a_pending_human_approval_survives_a_restart_and_is_answered_once(eviden
                                policy_registry=base_registry, persistent=True,
                                human=lambda op: absent.append(_Absent(op, {"SPEC"})) or absent[-1])
     pending = [x["approval"] for x in rec.pending_human if "approval" in x]
-    assert rec.outcome == "ROUND_LIMIT" and len(pending) == 1 and absent[0].seen, (rec.outcome, rec.pending_human)
+    n = len(p.listing("requirement"))       # CR-0021: one SPEC approval per requirement (7), all waiting
+    assert rec.outcome == "ROUND_LIMIT" and n == 7 and len(pending) == n and absent[0].seen, (rec.outcome,
+                                                                                              rec.pending_human)
     assert p.conductor.no_progress_reason(rec) == "AWAITING_HUMAN"
     carry = carried(p, agents)
     evidence.close()
@@ -3992,7 +4132,7 @@ def test_a_pending_human_approval_survives_a_restart_and_is_answered_once(eviden
     try:
         assert rec.outcome == "DONE" and not rec.errors, (rec.outcome, rec.errors, rec.blockers)
         specs = [a for a in p.listing("approval") if a.data.get("kind") == "SPEC"]
-        assert [a.entity_id for a in specs] == pending and specs[0].state == "GRANTED", specs
+        assert sorted(a.entity_id for a in specs) == sorted(pending) and all(a.state == "GRANTED" for a in specs), specs
         assert ("SPEC", "GRANT") in [(d.kind, d.outcome) for d in op.log]
     finally:
         ev2.close()
@@ -4204,7 +4344,7 @@ def test_operator_acknowledges_only_assumptions_recorded_in_the_elicitation_repo
     task = {"id": new_id("tsk"), "project_id": p.prj, "kind": "ELICITATION", "role": "planner"}
     rid = p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
                              "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
-                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
                              "assumption_ids": []}, idempotency_key="d1")
     p.req.attach_review(p.prj)
     if recorded:
@@ -4656,7 +4796,7 @@ def test_a_pending_spec_submit_reconciles_only_against_its_exact_submission(stor
     task = {**thaw(elic.data), "id": elic.entity_id}
     rid = p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
                              "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
-                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
                              "assumption_ids": []}, idempotency_key="d1")
     p.req.attach_review(p.prj)
     op = EvaluationOperator(store, rc, operator_allowed=p.cp.operator_allowed, record=p.eng.put_record)
@@ -4681,7 +4821,7 @@ def test_a_crash_around_the_spec_submit_never_drops_the_act_from_the_audit(store
     task = {**thaw(elic.data), "id": elic.entity_id}
     rid = p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
                              "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
-                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
                              "assumption_ids": []}, idempotency_key="d1")
     p.req.attach_review(p.prj)
     op = EvaluationOperator(store, rc, operator_allowed=p.cp.operator_allowed, record=p.eng.put_record)

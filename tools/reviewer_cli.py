@@ -50,6 +50,9 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         --wait DIR (the runner's review folder, default ~/asmh-source-reviews): start it when the run starts; it waits
         (up to 90 minutes) for the run's first undecided packet, unpacks source.tar into <packet dir>/source for you
         to read, then asks for the verdicts and writes <packet dir>/decision.json
+  reviewer_cli.py source-review-verify --packet PACKET.json --decision DECISION.json [--register PATH]
+        check a signed source review against its packet and the reviewer register (default
+        governance/reviewers/register.json): prints the reviewer and verdicts; non-zero exit when it does not verify
 
 The credential file path may also come from ASMH_REVIEWER_CREDENTIAL_FILE (a path, never a key).
 """
@@ -307,6 +310,10 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--artifact-json")
     p.add_argument("--artifact-zip")
     p.add_argument("--repository", default="pmgarg/asmh")
+    p = sub.add_parser("source-review-verify")
+    p.add_argument("--packet", required=True)
+    p.add_argument("--decision", required=True)
+    p.add_argument("--register", default=str(ROOT / "governance/reviewers/register.json"))
     p = sub.add_parser("source-review")
     p.add_argument("--credential-file")
     p.add_argument("--packet")
@@ -326,6 +333,13 @@ def main(argv=None, confirm=_tty_confirm) -> int:
                                  signer_key_id=args.key_id, notes=args.notes)
             _write_new(args.out, rec)
             print(f"unsigned record written to {args.out}")
+        elif args.cmd == "source-review-verify":
+            from asmh.evals.source_review import verify_decision
+            body = verify_decision(json.loads(Path(args.decision).read_text(encoding="utf-8")),
+                                   json.loads(Path(args.packet).read_text(encoding="utf-8")),
+                                   ReviewerTrust(ReviewerRegister.load(Path(args.register))))
+            print(json.dumps({"verified": True, "reviewer": body["reviewer"], "items": body["items"],
+                              "record_id": body["record_id"], "reviewed_at": body["reviewed_at"]}, indent=1))
         elif args.cmd == "source-review":
             cred = load_credential(_cred_path(args))
             if args.wait:
