@@ -77,3 +77,17 @@ def test_the_report_shows_the_route_of_every_obligation_of_the_current_design(st
         assert set(o) == {"id", "tier", "level", "trigger", "operators", "interfaces", "criteria", "launch_settings",
                           "route", "unroutable"}
         assert (o["route"] is None) == bool(o["unroutable"])
+
+
+def test_run37_the_report_shows_system_verification_and_the_approved_criteria(store):  # noqa: F811
+    from tests.dev.kvm_real_model_trial import _criteria, _system_verification
+    from tests.dev.test_integration_flow import _manifest_world, crit
+    p = _manifest_world(store, criterion=crit())[0]
+    p.eng.put_record("system_verification", new_id("art"), {
+        "project_id": p.prj, "request_id": "sys-1", "outcome": "UNVERIFIABLE", "candidate": "c" * 40,
+        "criteria": ["R.AC1", "R.AC2"], "evidence": {"x": "evd_1"}, "criteria_without_evidence": ["R.AC2"],
+        "gaps": [], "verified_at": "2026-12-16T00:00:00Z"}, project_id=p.prj, actor=CONTROLLER, idempotency_key="sv1")
+    (s,) = _system_verification(p)
+    assert s["outcome"] == "UNVERIFIABLE" and s["criteria_without_evidence"] == ["R.AC2"] and s["evidence"] == 1
+    texts = _criteria(p)
+    assert texts and all(set(t) == {"id", "given", "when", "then"} for t in texts)
