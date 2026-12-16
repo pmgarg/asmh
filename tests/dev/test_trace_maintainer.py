@@ -247,8 +247,9 @@ def test_a_controller_observed_tier1_record_covers_a_cli_only_criterion(tmp_path
 @pytest.mark.parametrize("claim", [None, "sha256:" + "c" * 64])
 def test_a_record_without_the_launch_configuration_its_obligation_requires_links_nothing(
         tmp_path, producer, verifier, claim):  # noqa: F811
-    """CR-0020: TO-1 is now configured (its tests may set PORT); a record binding no launch configuration counts
-    neither for the criterion nor for the interfaces, whatever the observation claims."""
+    """CR-0020: TO-1 is now configured (its tests may set PORT). When the controller observed the record for a test
+    that required a configuration, a record binding none (a default-launch record) counts neither for the criterion
+    nor for the interfaces; with no configuration named (absent = the default launch) it is TO-1's default case."""
     ev = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=PRJ)
     ev.append_evidence(producer.produce(record()))
     w = World(InMemoryStateStore(), ev, observe=False)
@@ -266,4 +267,7 @@ def test_a_record_without_the_launch_configuration_its_obligation_requires_links
         w = w2
     w.m.step(PRJ)
     r = w.report()
-    assert r["criteria_without_behavioural_evidence"] == [AC1] and r["unimplemented_interfaces"] == ["IF-SUBMIT"]
+    if claim is None:
+        assert r["verdict"] == "COMPLETE", r
+    else:
+        assert r["criteria_without_behavioural_evidence"] == [AC1] and r["unimplemented_interfaces"] == ["IF-SUBMIT"]

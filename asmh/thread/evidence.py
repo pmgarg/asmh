@@ -22,6 +22,7 @@ CURRENT evidence with outcome PASS satisfies a gate item; ERROR and UNVERIFIABLE
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
@@ -46,6 +47,21 @@ def _schema():
     return k5()
 
 
+_LAUNCH_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+def validate_evidence_record(record: Any) -> None:
+    """K5 entities/verification-evidence plus the CR-0020 overlay: an optional top-level
+    `launch_configuration_digest` (^sha256:[0-9a-f]{64}$). The rest of the record is checked against the frozen
+    schema unchanged (D's overlay asmh.verify.api.schema_errors states the same)."""
+    if isinstance(record, Mapping) and LAUNCH_FIELD in record:
+        v = record[LAUNCH_FIELD]
+        if not isinstance(v, str) or not _LAUNCH_DIGEST.match(v):
+            raise ValidationError(f"{LAUNCH_FIELD} must match ^sha256:[0-9a-f]{{64}}$")
+        record = {k: x for k, x in record.items() if k != LAUNCH_FIELD}
+    _schema().validate("entities/verification-evidence.schema.json", record)
+
+
 def evidence_statement(record: Mapping[str, Any]) -> dict[str, Any]:
     subj = record["subject"]
     subjects = [{"name": d, "digest": {"sha256": d.split(":", 1)[1]}} for d in subj["artifact_digests"]]
@@ -61,7 +77,7 @@ class EvidenceProducer:
         self.signer, self.identity = signer, identity
 
     def produce(self, record: Mapping[str, Any]) -> dict[str, Any]:
-        _schema().validate("entities/verification-evidence.schema.json", record)
+        validate_evidence_record(record)
         if record["verifier"]["kind"] == "service" and record["verifier"]["identity"] != CONTROLLER:
             raise ValidationError("service evidence must name verifier identity asmh-verification-controller (K3 s1)")
         payload = canonical_json(evidence_statement(record))
@@ -160,7 +176,7 @@ class EvidenceVerifier:
             raise EvidenceRejected("not a verification-evidence statement")
         rec = st.get("predicate")
         try:
-            _schema().validate("entities/verification-evidence.schema.json", rec)
+            validate_evidence_record(rec)
         except ValidationError as e:
             raise EvidenceRejected(f"record does not validate: {e}") from e
         if st.get("subject") != evidence_statement(rec)["subject"]:
@@ -288,27 +304,29 @@ def launch_problem(record: Mapping[str, Any], named: str | None) -> str | None:
 def obligation_launch_problem(record: Mapping[str, Any], obligation: Mapping[str, Any] | None,
                               observation: Mapping[str, Any] | None) -> str | None:
     """Whether a record counts for an obligation as far as the launch configuration goes. The controller's
-    observation says which configuration the test it ran required (`launch_configuration_digest`).
-    * Unconfigured obligation: the record and the observation (if it names one) are the default launch.
-    * Configured obligation: the observation must name the configuration (missing: not current), it must be the one
-      the obligation pins if it pins one, and the signed record must bind exactly that digest (missing: not current).
-    Unreadable settings count as a mismatch (fail closed)."""
-    claimed = (observation or {}).get(LAUNCH_FIELD)
+    observation says which configuration the test it ran required (`launch_configuration_digest`; absent = the default
+    launch, D's convention for both observation and record), and the signed record must bind exactly that one:
+    * an obligation without launch settings accepts only the default launch;
+    * a configured obligation (launch_settings) accepts the configuration the observation names, the default launch
+      included (its default case), and a pinned obligation only its pinned configuration;
+    * a test that required a configuration is never met by a record without the digest (it is a default-launch
+      record) or with another digest. Unreadable settings count as a mismatch (fail closed)."""
+    claimed = (observation or {}).get(LAUNCH_FIELD) or DEFAULT_LAUNCH
+    got = record.get(LAUNCH_FIELD) or DEFAULT_LAUNCH
     try:
         pinned = named_launch(obligation)
         conf = configured(obligation)
     except AsmhError as e:
         return f"the obligation's launch settings are unreadable ({e})"
-    if not conf:
-        if claimed is not None and claimed != DEFAULT_LAUNCH:
-            return f"observation of launch configuration {claimed} for an obligation without launch settings"
-        return launch_problem(record, None)
-    if claimed is None:
-        return "the observation names no launch configuration for an obligation with launch settings"
+    if not conf and claimed != DEFAULT_LAUNCH:
+        return f"observation of launch configuration {claimed} for an obligation without launch settings"
     if pinned is not None and claimed != pinned:
         return f"observation of launch configuration {claimed}, the obligation pins {pinned}"
-    got = record.get(LAUNCH_FIELD)
     if got != claimed:
+        if claimed == DEFAULT_LAUNCH:
+            return f"evidence of launch configuration {got}, the obligation names the default launch"
+        if record.get(LAUNCH_FIELD) is None:
+            return f"evidence binds no launch configuration, the test required {claimed}"
         return f"evidence binds launch configuration {got}, the observation says {claimed}"
     return None
 
