@@ -353,6 +353,9 @@ def compilation(p, interfaces=("IF-APPROVE",), kind=None):
     its own tier-2 obligation (each realiser covered, SR-01 JOINT), in one implementation step."""
     base = json.loads((ROOT / "asmh/schemas/examples/artifacts/design-compilation/valid-min.json").read_text())
     crits = p.criteria()
+    with p.store.read() as u:        # P07 compares the versions the design binds with the APPROVED versions
+        versions = DS.approved_requirement_versions(ReadView(u), p.prj)
+    base["requirement_versions"] = [{"id": k, "version": v} for k, v in sorted(versions.items())]
     iface, ob = base["interfaces"][0], base["test_obligations"][0]
     if kind:                                 # a read-only operation of the given kind (GET: no durable state)
         iface = dict(iface, kind=kind, semantics=dict(iface["semantics"], operation="GET /add"),
