@@ -1,0 +1,239 @@
+"""The person's source review in an unattended real-model trial (CR-0017 part 2, owner card 2026-12-16).
+
+CR-0017 makes every specification prohibition a critical item of a JUDGED review of the source that, until phase 4
+has a qualified judge, a PERSON decides through D's :class:`asmh.verify.api.HumanJudgedReview`. An evaluation run on
+the self-hosted runner has no person inside the process, so this module carries the person's decision in and out:
+
+* :class:`RunnerSourceReviewer` is the conductor's human port. For an open judged-review REVIEW it writes a review
+  packet (the record's checklist, commit, tree and digests, plus the exact source as ``source.tar``) to a directory on
+  the runner, and leaves the approval open until a signed decision file appears next to it. Every other approval goes
+  to the evaluation operator unchanged.
+* The person reads the source and signs the decision with their OWN registered key on their own account
+  (``tools/reviewer_cli.py source-review``): a verdict for exactly every checklist item, the packet digest, after
+  typing the confirmation phrase. Nothing here holds or makes a key, and nothing decides on anyone's behalf.
+* The reviewer verifies the file against the reviewer register (ACTIVE key of the named identity in a signer role),
+  the packet it answers (same record, snapshot and checklist digests) and the record's current state, and only then
+  calls ``HumanJudgedReview.decide`` with that person as the principal. The reviewer role comes from the register (a
+  trusted owner-registered record), never from the file. A forged, altered, stale or incomplete file is refused and
+  the review stays open (the run ends AWAITING_HUMAN when nobody answers in time).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from asmh.core.api import PolicyDenied, ValidationError, record_digest
+from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, LoadedCredential, ReviewerTrust
+
+PACKET_FORMAT = "asmh-source-review-packet/1"
+DECISION_FORMAT = "asmh-source-review/1"
+SIGNER_ROLES = (INDEPENDENT_VERIFIER, OWNER_APPROVER)   # the owner's own registered keys (no new key ceremony)
+VERDICTS = ("PASS", "FAIL", "UNVERIFIABLE")             # = asmh.verify.judged_review.VERDICTS
+REVIEWER_ROLE = "reviewer"                              # = asmh.verify.judged_review.REVIEW_ROLE
+SUBJECT = "judged_review"
+PACKET_FILE, SOURCE_FILE, DECISION_FILE, REFUSAL_FILE = "packet.json", "source.tar", "decision.json", "refused.txt"
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def make_packet(project_id: str, record_id: str, record: Mapping[str, Any], approval_id: str,
+                source_digest: str) -> dict:
+    """What the person reviews: one judged review record (its checklist and the snapshot it is bound to) and the
+    sha256 of the exported source archive."""
+    return {"format": PACKET_FORMAT, "project_id": str(project_id), "record_id": str(record_id),
+            "check": record.get("check"), "family": record.get("family"),
+            "commit": record.get("commit"), "tree": record.get("tree"),
+            "snapshot_digest": record["snapshot_digest"], "checklist_digest": record["checklist_digest"],
+            "checklist": [dict(i) for i in record.get("checklist") or ()],
+            "criteria": list(record.get("criteria") or ()), "source_archive_sha256": str(source_digest)}
+
+
+def packet_digest(packet: Mapping[str, Any]) -> str:
+    return record_digest(dict(packet))
+
+
+def _items_problem(packet: Mapping[str, Any], items: Mapping[str, Any]) -> str | None:
+    names = [i["item"] for i in packet.get("checklist") or ()]
+    got = {str(k): v for k, v in dict(items or {}).items()}
+    if not names:
+        return "the packet has no checklist"
+    if set(got) != set(names) or any(v not in VERDICTS for v in got.values()):
+        return f"a verdict ({'/'.join(VERDICTS)}) for exactly every checklist item {names} is needed"
+    return None
+
+
+def decision_body(packet: Mapping[str, Any], items: Mapping[str, str], *, identity: str, role: str, key_id: str,
+                  notes: str = "", reviewed_at: str | None = None) -> dict:
+    """The unsigned decision: bound to the packet digest and its record, snapshot and checklist."""
+    if packet.get("format") != PACKET_FORMAT:
+        raise ValidationError("not a source review packet")
+    why = _items_problem(packet, items)
+    if why:
+        raise ValidationError(why)
+    if role not in SIGNER_ROLES:
+        raise PolicyDenied(f"a source review is signed with an owner key in one of {list(SIGNER_ROLES)}, not {role}")
+    return {"format": DECISION_FORMAT, "packet_digest": packet_digest(packet), "project_id": packet["project_id"],
+            "record_id": packet["record_id"], "snapshot_digest": packet["snapshot_digest"],
+            "checklist_digest": packet["checklist_digest"], "items": {str(k): str(v) for k, v in items.items()},
+            "notes": str(notes)[:2000], "reviewer": {"identity": identity, "role": role, "key_id": key_id},
+            "reviewed_at": reviewed_at or _now()}
+
+
+def confirmation_phrase(body: Mapping[str, Any]) -> str:
+    return "REVIEWED " + record_digest(dict(body)).split(":", 1)[1][:16]
+
+
+def sign_decision(body: Mapping[str, Any], credential: LoadedCredential, confirm: Callable[[str], str]) -> dict:
+    """Sign after the person types the exact confirmation phrase shown with the verdicts."""
+    if body.get("format") != DECISION_FORMAT:
+        raise ValidationError("not a source review decision")
+    r = body.get("reviewer") or {}
+    if (r.get("identity"), r.get("role"), r.get("key_id")) != (credential.identity, credential.role, credential.key_id):
+        raise PolicyDenied("the decision names another signer, role or key: not authorised for this credential")
+    if credential.role not in SIGNER_ROLES:
+        raise PolicyDenied(f"a {credential.role} credential cannot sign a source review")
+    phrase = confirmation_phrase(body)
+    lines = [f"Source review of record {body['record_id']} (project {body['project_id']})",
+             f"Snapshot {body['snapshot_digest']}", f"Checklist {body['checklist_digest']}", "Verdicts:"]
+    lines += [f"  {v:13} {k}" for k, v in sorted(body["items"].items())]
+    lines += [f"Signer {credential.identity} ({credential.role}, {credential.key_id})", "",
+              f"Type exactly: {phrase}"]
+    typed = confirm("\n".join(lines) + "\n")
+    if not isinstance(typed, str) or typed.strip() != phrase:
+        raise PolicyDenied("the reviewer did not confirm this exact decision; nothing signed")
+    return {"body": dict(body), "confirmation": {"phrase": phrase, "method": "interactive"},
+            "signature": credential.sign(dict(body))}
+
+
+def verify_decision(decision: Mapping[str, Any], packet: Mapping[str, Any], trust: ReviewerTrust) -> dict:
+    """The decision's body when it is a valid signature, by an ACTIVE owner key in a signer role, over a complete
+    verdict set for exactly this packet. Raises PolicyDenied/ValidationError otherwise."""
+    if not isinstance(decision, Mapping) or not isinstance(decision.get("body"), Mapping):
+        raise ValidationError("not a signed source review decision")
+    body = dict(decision["body"])
+    if body.get("format") != DECISION_FORMAT:
+        raise ValidationError("not a source review decision")
+    if body.get("packet_digest") != packet_digest(packet) or any(
+            body.get(k) != packet.get(k) for k in ("project_id", "record_id", "snapshot_digest", "checklist_digest")):
+        raise PolicyDenied("the decision answers another packet, record, source snapshot or checklist")
+    conf = decision.get("confirmation") or {}
+    if conf.get("phrase") != confirmation_phrase(body):
+        raise PolicyDenied("the decision has no confirmation for its exact content")
+    why = _items_problem(packet, body.get("items") or {})
+    if why:
+        raise ValidationError(why)
+    r = body.get("reviewer") or {}
+    if r.get("role") not in SIGNER_ROLES:
+        raise PolicyDenied(f"a source review is signed with an owner key in one of {list(SIGNER_ROLES)}")
+    trust.verify(str(r.get("identity")), str(r["role"]), str(r.get("key_id")), body, decision.get("signature"),
+                 "source review")
+    return body
+
+
+def reviewer_principals(trust: ReviewerTrust) -> dict[str, dict]:
+    """The people who may decide a source review, for the plane's identity directory: every identity with an ACTIVE
+    owner-registered key in a signer role, as a human with the reviewer role (B's approver checks read the directory)."""
+    return {str(e["identity"]): {"kind": "human", "roles": [REVIEWER_ROLE]} for e in trust.register.entries
+            if e["role"] in SIGNER_ROLES and e["status"] == "ACTIVE"}
+
+
+class SourceReviewPort:
+    """What a trial composes: the reviewer principals for its directory and fn(p, op) -> RunnerSourceReviewer."""
+
+    def __init__(self, review_dir: Path, trust: ReviewerTrust, *, log: Callable[[str], None] = print):
+        self.review_dir, self.trust, self.log = Path(review_dir), trust, log
+        self.principals = reviewer_principals(trust)
+
+    def __call__(self, p: Any, op: Any) -> "RunnerSourceReviewer":
+        return RunnerSourceReviewer(p, op, self.review_dir, self.trust, log=self.log)
+
+
+class RunnerSourceReviewer:
+    """The conductor's human port for a real-model trial on the runner (see the module text). `op`: every approval
+    that is not a judged review of the source. `review_dir`: where packets are written and decisions are read.
+    `trust`: the reviewer register (owner-registered public keys). `repo`: the product repository (bare) that holds
+    the reviewed commit. `log`: one line per packet, refusal and decision (the job log tells the person)."""
+
+    def __init__(self, p: Any, op: Any, review_dir: Path, trust: ReviewerTrust, *, repo: Path | None = None,
+                 log: Callable[[str], None] = print):
+        self.p, self.op, self.dir, self.trust, self.log = p, op, Path(review_dir), trust, log
+        self.repo = Path(repo) if repo is not None else Path(p.product_repo)
+        self.decided: list[dict] = []
+        self.refused: list[dict] = []
+        self._packets: dict[str, dict] = {}     # record id -> the packet this process wrote (never read back from disk)
+
+    def roles(self, identity: str) -> tuple[str, ...]:
+        """The reviewer role of a person with an ACTIVE owner key in the register (trusted record, never the file)."""
+        return (REVIEWER_ROLE,) if any(self.trust.active(identity, r) for r in SIGNER_ROLES) else ()
+
+    def waiting(self) -> list[str]:
+        """Packets written and not yet decided (the person's open work)."""
+        done = {d["record"] for d in self.decided}
+        return sorted(r for r in self._packets if r not in done)
+
+    def decide(self, a: Mapping[str, Any]):
+        subj = a.get("subject") or {}
+        if a.get("kind") != "REVIEW" or subj.get("type") != SUBJECT:
+            return self.op.decide(a)
+        rid, pid = str(subj.get("id")), str(a.get("project_id"))
+        with self.p.store.read() as u:
+            rec = u.projections.get(f"record:{SUBJECT}", rid)
+        if rec is None or rec.data.get("status") == "DECIDED":
+            return None
+        d = self.dir / rid
+        packet = self._packet(d, pid, rid, dict(rec.data), str(a.get("id") or ""))
+        f = d / DECISION_FILE
+        if not f.is_file():
+            return None                     # left open: the conductor waits for the person (AWAITING_HUMAN)
+        try:
+            signed = json.loads(f.read_text(encoding="utf-8"))
+        except ValueError:
+            return None                     # still being written (the CLI renames a complete file into place)
+        try:
+            body = verify_decision(signed, packet, self.trust)
+            who = {"kind": "human", "id": str(body["reviewer"]["identity"])}
+            from asmh.verify.api import HumanJudgedReview
+            HumanJudgedReview(self.p.eng, self.p.cp.approvals, human_roles=self.roles).decide(
+                pid, rid, who, body["items"], notes=body.get("notes", ""))
+        except (PolicyDenied, ValidationError, KeyError, TypeError) as exc:
+            msg = f"{type(exc).__name__}: {exc}"
+            if not self.refused or self.refused[-1] != {"record": rid, "reason": msg}:
+                self.refused.append({"record": rid, "reason": msg})
+                (d / REFUSAL_FILE).write_text(msg + "\n", encoding="utf-8")
+                self.log(f"source review {rid}: decision REFUSED ({msg}); the review stays open")
+            f.rename(d / f"{DECISION_FILE}.refused-{len(self.refused)}")
+            return None
+        self.decided.append({"record": rid, "reviewer": who["id"], "items": dict(body["items"])})
+        self.log(f"source review {rid}: decided by {who['id']} {dict(body['items'])}")
+        return None                         # decided by the person's review itself, not by the conductor
+
+    def _packet(self, d: Path, pid: str, rid: str, rec: Mapping[str, Any], approval: str) -> dict:
+        pf = d / PACKET_FILE
+        known = self._packets.get(rid)
+        if known is not None and known["snapshot_digest"] == rec["snapshot_digest"] \
+                and known["checklist_digest"] == rec["checklist_digest"]:
+            return known
+        d.mkdir(parents=True, exist_ok=True)
+        tar = d / SOURCE_FILE
+        out = subprocess.run(["git", "-C", str(self.repo), "archive", "--format=tar", "-o", str(tar),
+                              str(rec["commit"])], capture_output=True, timeout=120,
+                             env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"})
+        if out.returncode != 0:
+            raise ValidationError(f"cannot export commit {rec.get('commit')}: {out.stderr.decode(errors='replace')[:200]}")
+        packet = make_packet(pid, rid, rec, approval, hashlib.sha256(tar.read_bytes()).hexdigest())
+        pf.write_text(json.dumps(packet, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        self._packets[rid] = packet
+        self.log(f"SOURCE REVIEW NEEDED: {d} (packet {packet_digest(packet)}); review source.tar and sign with "
+                 f"tools/reviewer_cli.py source-review --packet {pf} --credential-file <your key> --out {d / DECISION_FILE}")
+        return packet
+
+
+__all__ = ["DECISION_FORMAT", "PACKET_FORMAT", "RunnerSourceReviewer", "SIGNER_ROLES", "SourceReviewPort",
+           "confirmation_phrase", "decision_body", "make_packet", "packet_digest", "reviewer_principals",
+           "sign_decision", "verify_decision"]

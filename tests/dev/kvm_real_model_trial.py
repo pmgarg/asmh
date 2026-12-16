@@ -35,6 +35,8 @@ from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B'
 from tests.dev.test_integration_flow import evidence  # noqa: F401 (fixture)
 from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
 
+ROOT = Path(__file__).resolve().parents[2]
+
 # The models a dispatch may name (workflow input `model`), with their list prices in USD per million tokens
 # (input, output[, long-prompt input, long-prompt output, long-prompt threshold]). An unknown model is refused.
 PRICES = {
@@ -374,6 +376,25 @@ SERVICE_ONLY_REQUEST = {"text": (
 DEFAULT_REQUEST_VARIANT = "full"
 
 
+def _source_review(report: dict):
+    """CR-0017 part 2 (owner card 2026-12-16): the person reviews the source of a run with prohibitions on this runner.
+    Packets go to $ASMH_SOURCE_REVIEW_DIR (default ~/asmh-source-reviews/<run>); the person signs with their own
+    registered key (tools/reviewer_cli.py source-review --wait); the register is the repository's owner-registered one."""
+    from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
+    from asmh.evals.source_review import SourceReviewPort
+    root = Path(os.environ.get("ASMH_SOURCE_REVIEW_DIR") or Path.home() / "asmh-source-reviews")
+    review_dir = root / f"run-{os.environ.get('GITHUB_RUN_ID') or 'local'}"
+    trust = ReviewerTrust(ReviewerRegister.load(ROOT / "governance/reviewers/register.json"))
+    report["source_review"] = {"dir": f"~/{review_dir.relative_to(Path.home())}" if review_dir.is_relative_to(Path.home())
+                               else str(review_dir), "wait_s": F.SOURCE_REVIEW_WAIT_S}
+
+    def log(line: str) -> None:
+        with open(root / "LOG.txt", "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    root.mkdir(parents=True, exist_ok=True)
+    return SourceReviewPort(review_dir, trust, log=log)
+
+
 def test_one_real_model_composed_trial_in_microvms(evidence, policy_trust, signed_base, tmp_path, pi_image,  # noqa: F811
                                                    monkeypatch):
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
@@ -399,7 +420,7 @@ def test_one_real_model_composed_trial_in_microvms(evidence, policy_trust, signe
                                  policy_bundle=(policy_trust, signed_base), pi=True,
                                  microvm={"artefacts": artefacts, "rootfs": rootfs},
                                  real_model=_real_model(budget, os.environ["ASMH_LEDGER_RUN"], key_file, gateways),
-                                 dev_qa=True)
+                                 dev_qa=True, source_review=_source_review(report))
     except BaseException as exc:         # run 39: a crash inside the trial still reports the spend and the error
         report.update(outcome="CRASHED", exception=f"{type(exc).__name__}: {str(exc)[:1500]}")
         p, op = getattr(exc, "trial_plane", (None, None))      # the plane up to the crash: tasks, diagnostics
@@ -421,6 +442,9 @@ def test_one_real_model_composed_trial_in_microvms(evidence, policy_trust, signe
                       calls=[{"s": round(r.at - t0), "status": r.status, "in": r.input_tokens,
                               "cache_read": r.cache_read_input_tokens, "cache_write": r.cache_creation_input_tokens,
                               "out": r.output_tokens, "usd": round(r.charged_usd, 6)} for r in recs])
+        sr = getattr(p, "source_reviewer", None) if p is not None else None
+        if sr is not None:
+            report["source_review"].update(decided=sr.decided, refused=sr.refused, waiting=sr.waiting())
         if p is not None:
             with p.store.read() as u:
                 tasks = {t.entity_id: {"kind": t.data.get("kind"), "state": t.state}

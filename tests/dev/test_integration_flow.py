@@ -2693,6 +2693,10 @@ def trial_manifest(criteria):
 REAL_MODEL_WALL_S = 3600.0
 REAL_MODEL_IDLE_S = 900.0
 REAL_MODEL_HUMAN_WAIT_S = 300.0
+# owner card 2026-12-16 (run 40): a real-model run whose spec carries prohibitions waits for the person's source review
+# on the runner (asmh.evals.source_review). With a source reviewer composed, the run may wait this much longer for
+# people, and its wall limit grows by the same amount (waiting spends no model money).
+SOURCE_REVIEW_WAIT_S = 1800.0
 
 
 TRIAL_PRODUCT = {"build_command": ("python", "-m", "compileall", "-q", "."),
@@ -3042,7 +3046,7 @@ class TrialSourceReviewer:
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
-          policy_bundle=None):
+          policy_bundle=None, source_review=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3091,7 +3095,11 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     clock = resume["clock"] if resume else Clock()
     work = work or Path(tempfile.mkdtemp())
     runtime = PiRuntime(work, clock, microvm=microvm, real_model=real_model) if pi else None
-    p = Platform(store, clock, directory=OPERATOR_DIRECTORY, operator_rule_current=rule, evidence=evidence,
+    # a composed source review (SourceReviewPort) adds the owner-registered reviewers to the identity directory
+    directory = Directory({**{k: dict(v) for k, v in OPERATOR_DIRECTORY.principals.items()},
+                           **{k: dict(v) for k, v in getattr(source_review, "principals", {}).items()
+                              if k not in OPERATOR_DIRECTORY.principals}}) if source_review else OPERATOR_DIRECTORY
+    p = Platform(store, clock, directory=directory, operator_rule_current=rule, evidence=evidence,
                  current_versions_of=lambda pid, d: versions[0](pid, d),
                  system_evidence=lambda view, pid: sysev[0](view, pid) if sysev else [],
                  **({"policy_engine": _policy_engine(policy_registry, store)} if policy_registry else {}),
@@ -3129,7 +3137,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     p.host_factory, p.world = host_factory, world
     p.microvm = microvm
     return _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human,
-                       merges, merge_ports, policy_registry, versions, resume, dev_qa=dev_qa)
+                       merges, merge_ports, policy_registry, versions, resume, dev_qa=dev_qa, source_review=source_review)
 
 
 @pytest.fixture
@@ -3300,7 +3308,7 @@ def _new_trial_project(p, proto, runtime):
 
 
 def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human, merges,
-                merge_ports, policy_registry, versions, resume, dev_qa=False):
+                merge_ports, policy_registry, versions, resume, dev_qa=False, source_review=None):
     from asmh.evals.conductor import Conductor
     from asmh.evals.operator import EvaluationOperator
     from tests.dev.k1_support import POLICY_BUNDLE
@@ -3408,9 +3416,14 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                                   for a in integ.work(pid)]
         workers["system"] = lambda pid: [" ".join(str(a.get(k)) for k in ("action", "outcome", "reason") if a.get(k))
                                          for a in system.work(pid, system_job=system_job)]
-    reviewer = op if getattr(runtime, "real_model", None) is not None else TrialSourceReviewer(p, op)   # never for a real run
+    # the synthetic reviewer never decides for a real run: there the person reviews on the runner (`source_review`:
+    # fn(p, op) -> asmh.evals.source_review.RunnerSourceReviewer) or nobody does (the operator leaves it open)
+    real = getattr(runtime, "real_model", None) is not None
+    reviewer = source_review(p, op) if source_review else op if real else TrialSourceReviewer(p, op)
+    p.source_reviewer = reviewer if source_review else None
+    extra = SOURCE_REVIEW_WAIT_S if p.source_reviewer is not None else 0.0
     p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else reviewer, launcher=agents[0], workers=workers,
-                            max_rounds=rounds, **(({"poll_s": 5.0, "wall_limit_s": REAL_MODEL_WALL_S, "idle_limit_s": REAL_MODEL_IDLE_S, "human_wait_s": REAL_MODEL_HUMAN_WAIT_S,
+                            max_rounds=rounds, **(({"poll_s": 5.0, "wall_limit_s": REAL_MODEL_WALL_S + extra, "idle_limit_s": REAL_MODEL_IDLE_S, "human_wait_s": REAL_MODEL_HUMAN_WAIT_S + extra,
                                                      # run 23: the plane's clock moves with the runner's while the
                                                      # conductor waits, so a retry backoff elapses (C03.5)
                                                      "wait": lambda s: (time.sleep(s), p.clock.advance(seconds=s))}
