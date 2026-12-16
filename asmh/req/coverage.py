@@ -50,6 +50,11 @@ _METHOD = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b")
 _NUMBER = re.compile(r"(?<![\w.$/<])(\d+(?:\.\d+)?)(?![\w.]*\w)")
 
 
+def enabled() -> bool:
+    """Whether the request coverage check is on (read at call time; the flag is this module's)."""
+    return REQUEST_COVERAGE
+
+
 def _norm(s: str) -> str:
     return _WS.sub(" ", str(s)).strip()
 
@@ -241,5 +246,5 @@ def statements_text(request_text: str) -> str:
     return "\n".join(lines)
 
 
-__all__ = ["REQUEST_COVERAGE", "REQUEST_SOURCE_ID", "LOCATOR_KIND", "acknowledged", "coverage_findings",
+__all__ = ["REQUEST_COVERAGE", "enabled", "REQUEST_SOURCE_ID", "LOCATOR_KIND", "acknowledged", "coverage_findings",
            "accepted_request_text", "project_findings", "request_statements", "statement_digest", "statement_values", "statements_text"]

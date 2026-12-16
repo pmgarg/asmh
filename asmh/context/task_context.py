@@ -696,14 +696,14 @@ class TaskContext:
         """Run 37 (request coverage CR): the accepted request numbered S1..Sn exactly as the coverage check numbers
         it, with each statement's locator and explicit values, and the rule the specification review applies. Only
         while the check is on (asmh.req.coverage.REQUEST_COVERAGE)."""
-        import asmh.req.coverage as cov
         from asmh.core.api import ReadView
-        if not cov.REQUEST_COVERAGE:
+        from asmh.req.api import accepted_request_text, request_coverage_enabled, statements_text
+        if not request_coverage_enabled():
             return []
-        text = cov.accepted_request_text(ReadView(u), pid)
+        text = accepted_request_text(ReadView(u), pid)
         if text is None:
             return []
-        body = (REQUEST_COVERAGE_RULE + "\nStatements of the accepted request:\n" + cov.statements_text(text))
+        body = (REQUEST_COVERAGE_RULE + "\nStatements of the accepted request:\n" + statements_text(text))
         return [CandidateItem("REQUIREMENT", "request-statements", _cap(body, self.max_chars), "SPEC", pinned=True)]
 
     def _project(self, u, pid, pdata, task) -> list[CandidateItem]:

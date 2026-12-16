@@ -526,3 +526,6 @@ record:verified_baseline), so the planner knows whether the rule applies. A enfo
   - design -> tests: test obligations per criterion (D).
   - request -> specification: this change.
   So this was the only unchecked edge.
+- cp17e: cp17d (a361f76) broke lint-imports: asmh.context imported asmh.req.coverage directly. That ref was pushed
+  because my push loop did not stop on the lint exit code. Fixed: context uses asmh.req.api (accepted_request_text,
+  request_coverage_enabled, statements_text). lint-imports 0. Do not compose cp17d.
