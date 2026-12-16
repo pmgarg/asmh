@@ -58,7 +58,9 @@ def effective_risk(declared: str, project_risk: str | None) -> str:
         raise ValidationError(f"project risk class {project_risk!r} is unknown: no task can be admitted")
     return max(declared, project_risk, key=RISK_ORDER.index)
 from asmh.sched.convergence import RECORD as CAPABILITY_REGISTER
-from asmh.sched.design_stage import current_cli_only_criteria
+from asmh.arch.api import current_design_record
+from asmh.sched.design_stage import compilation_of, current_cli_only_criteria
+from asmh.sched.integration.controller import BASELINE_RECORD as VERIFIED_BASELINE
 from asmh.sched.planning import build_task_errors
 from asmh.sched.project import approved_requirement_refs
 from asmh.sched.scheduler import criterion_requirement, task_kinds
@@ -145,6 +147,59 @@ def _policies() -> tuple[str, ...]:
     """Every policy a task may require (K5 task-graph-update `required_policies` enum)."""
     item = k5().schema(BODY_SCHEMA)["properties"]["add_tasks"]["items"]
     return tuple(item["properties"]["required_policies"]["items"]["enum"])
+
+
+def first_increment_errors(view, pid: str, add_tasks, ids: Mapping[str, str], existing: Mapping[str, Any],
+                           live: set[str], edges: list[tuple[str, str]]) -> list[str]:
+    """CR-0019 (owner card 2026-12-16 07:19 UTC, "Complete first build task"; run 31 found it): every merge of a runnable
+    product needs a CURRENT PASS MERGE_CANDIDATE session of the whole product (FR-VR-37/K04: build, install, start and
+    every mandatory journey), so before the project's first merged increment one IMPLEMENTATION task must carry every
+    mandatory criterion (service, build and install together) and every other IMPLEMENTATION task must depend on it,
+    directly or through others. Run 31 split server and packaging into two tasks, and neither could ever merge alone.
+
+    Applies only while no increment has merged (no record:verified_baseline), when the current design has a runtime
+    interface, and to a proposal that adds IMPLEMENTATION tasks. Returns the planner-fixable refusals."""
+    from asmh.verify.api import RUNTIME_INTERFACE_KINDS, requirements_view
+    if not any(a["kind"] == "IMPLEMENTATION" for a in add_tasks):
+        return []
+    if any(p.data.get("project_id") == pid for p in view.projections(f"record:{VERIFIED_BASELINE}")):
+        return []
+    comp, _ = compilation_of(current_design_record(view, pid))
+    if not comp or not any(i.get("kind") in RUNTIME_INTERFACE_KINDS for i in comp.get("interfaces", []) or ()):
+        return []
+    mandatory = set(requirements_view(view, pid).mandatory_criteria)
+    if not mandatory:
+        return []
+    names = {ids[a["client_ref"]]: a["client_ref"] for a in add_tasks}
+    build = {ids[a["client_ref"]]: set(a.get("acceptance_criteria_refs", [])) for a in add_tasks
+             if a["kind"] == "IMPLEMENTATION"}
+    build.update({t: set(thaw(existing[t].data).get("acceptance_criteria_refs", []) or ()) for t in live
+                  if existing[t].data.get("kind") == "IMPLEMENTATION" and existing[t].state != "FAILED_TERMINAL"})
+    deps: dict[str, set] = {}
+    for a, b in edges:
+        deps.setdefault(a, set()).add(b)
+
+    def reaches(t, goal, seen=None):
+        seen = set() if seen is None else seen
+        for d in deps.get(t, ()):
+            if d == goal or (d not in seen and not seen.add(d) and reaches(d, goal, seen)):
+                return True
+        return False
+
+    whole = sorted(t for t, crit in build.items() if mandatory <= crit)
+    why = ("CR-0019: every merge must be a complete, installable product that passes every mandatory journey "
+           "(whole-product validation, FR-VR-37/K04), and nothing has merged yet")
+    if not whole:
+        best = max(build.values(), key=lambda c: len(c & mandatory), default=set())
+        return [f"{why}: one IMPLEMENTATION task must carry every mandatory acceptance criterion {sorted(mandatory)} "
+                f"(service, build and install together) and every other IMPLEMENTATION task must depend on it; no "
+                f"build task does (missing even from the fullest one: {sorted(mandatory - best)})"]
+    loose = {f: sorted(names.get(t, t) for t in build if t != f and not reaches(t, f)) for f in whole}
+    first = min(whole, key=lambda f: (len(loose[f]), f))
+    if not loose[first]:
+        return []
+    return [f"{why}: IMPLEMENTATION task(s) {loose[first]} must depend on {names.get(first, first)!r}, the task that "
+            f"carries the whole product, so that they extend it after it merges"]
 
 
 class _Planned:
@@ -244,6 +299,8 @@ class PlannerAdmission:
         if cyc:
             back = {v: k for k, v in ids.items()}
             errs.append(f"FR-TG-01: dependency cycle through {[back.get(n, n) for n in cyc]}")
+        else:
+            errs += first_increment_errors(view, pid, body["add_tasks"], ids, existing, live, edges)
         if errs:
             raise Rejected(errs)
         items = []
