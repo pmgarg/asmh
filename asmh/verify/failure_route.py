@@ -26,7 +26,9 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import Command, NotFound, PreconditionFailed, ValidationError, thaw
+import hashlib
+
+from asmh.core.api import Command, Conflict, NotFound, PreconditionFailed, ValidationError, new_id, thaw
 from asmh.verify.enforcement import DEFECTS, DefectReportDesk
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.obligations import BUILD_TASK_KINDS, derive_obligations
@@ -113,7 +115,7 @@ def _reverify(engine: Any, p: Any, obs: Mapping, undecided: list[str], clock: Ca
     run; then None (the caller ends the task by T10 as before)."""
     run_id = p.data.get("current_run_id")
     prior = [x for x in thaw(p.data.get("superseded_obligation_sets")) or [] if isinstance(x, Mapping)]
-    n = sum(1 for x in prior if x.get("run_id") == run_id)
+    n = sum(1 for x in prior if x.get("run_id") == run_id and x.get("undecided"))
     if n >= MAX_REVERIFY:
         return None
     entry = dict(thaw(obs), superseded_at=clock(), undecided=list(undecided))
@@ -122,6 +124,87 @@ def _reverify(engine: Any, p: Any, obs: Mapping, undecided: list[str], clock: Ca
                        note=f"verification controller: obligations {undecided} undecided; verify again ({n + 1} of "
                             f"{MAX_REVERIFY})")
     return {"task": p.entity_id, "action": "REVERIFY", "undecided": list(undecided), "attempt": n + 1}
+
+
+DISPUTE_RECORD = "test_dispute"
+DISPUTE_AFTER = 2     # distinct candidates the SAME protected tests failed (assertions only) on before the controller disputes
+TEST_FAILURES = "test_failures"
+_PURPOSE = "failure route: tests that failed on distinct candidates (run 35)"
+
+
+def dispute_id(project_id: str, obligation_id: str) -> str:
+    """Stable art_ id of the ONE dispute an obligation may get in a project (created with expected_version 0)."""
+    h = hashlib.sha256(f"test-dispute\0{project_id}\0{obligation_id}".encode()).digest()
+    return new_id("art", ms=int.from_bytes(h[10:16], "big"), rand=h[:10])
+
+
+def _dispute_tests(engine: Any, p: Any, failed: list[dict], obs: Mapping, store: Any,
+                   clock: Callable[[], str]) -> tuple[Any, list[str]]:
+    """Run 35: a protected test may not be satisfiable in the verification environment (it needed an environment the
+    black-box launch never gives), and every builder attempt then fails it until the task ends FAILED_TERMINAL. The
+    controller records which exact tests (body digests) each obligation failed on, assertions only (TEST_FAILED; never
+    a build error, crash, timeout or a service that never became ready), per candidate. When the SAME tests failed on
+    DISPUTE_AFTER distinct candidates of the task, it disputes them ONCE per obligation per project (record:test_dispute,
+    expected_version 0): the store marks them unusable, so the obligation reads MISSING and the authoring orders rework it
+    (bounded with the denial rework, MAX_REWORK then the owner); the obligation stays mandatory and nothing passes. Failing
+    twice on one candidate never counts twice; a second dispute of the obligation is refused and the failure takes the
+    normal route (defect report to the builder). Returns (task projection, disputed obligation ids)."""
+    if store is None or getattr(store, "project_id", None) != p.data["project_id"]:
+        return p, []
+    pid, run_id, cand = p.data["project_id"], p.data.get("current_run_id"), obs.get("candidate")
+    hist = [dict(x) for x in thaw(p.data.get(TEST_FAILURES)) or [] if isinstance(x, Mapping)]
+    new = []
+    for f in failed:
+        if f["failure_classes"] != ["TEST_FAILED"] or not cand:
+            continue
+        tests = sorted(t["body_digest"] for t in store.usable_tests(CONTROLLER, f["obligation_id"], purpose=_PURPOSE))
+        if tests and not any(h.get("obligation_id") == f["obligation_id"] and h.get("run_id") == run_id for h in hist):
+            new.append({"obligation_id": f["obligation_id"], "tests": tests, "candidate": cand, "run_id": run_id,
+                        "attempt": int(p.data.get("attempt", 0) or 0)})
+    if new:
+        hist += new
+        engine.record_data("task", p.entity_id, {TEST_FAILURES: hist}, expected_version=p.version, project_id=pid,
+                           actor=dict(CONTROLLER), note="verification controller: protected tests failed on the candidate")
+        p = _task(engine, p.entity_id)
+    out = []
+    for f in failed:
+        oid = f["obligation_id"]
+        if f["failure_classes"] != ["TEST_FAILED"]:
+            continue
+        now = next((h["tests"] for h in hist if h.get("obligation_id") == oid and h.get("run_id") == run_id), None)
+        cands = sorted({h["candidate"] for h in hist if h.get("obligation_id") == oid and h.get("tests") == now})
+        if now is None or len(cands) < DISPUTE_AFTER:
+            continue
+        rid = dispute_id(pid, oid)
+        with engine.store.read() as u:
+            if u.projections.get(f"record:{DISPUTE_RECORD}", rid) is not None:
+                continue                                   # one dispute per obligation per project: normal route
+        runs = sorted({h["run_id"] for h in hist if h.get("obligation_id") == oid and h.get("tests") == now})
+        reason = {"type": "FAILED_ON_DISTINCT_CANDIDATES", "dispute": rid, "task": p.entity_id, "candidates": cands,
+                  "runs": runs, "tests": list(now)}
+        handles = store.dispute(CONTROLLER, oid, reason=reason)
+        body = {"id": rid, "obligation_id": oid, "task": p.entity_id, "candidates": cands, "runs": runs,
+                "tests": list(now), "handles": handles, "criteria": list(f["criteria"]), "status": "DISPUTED",
+                "at": clock(), "by": CONTROLLER["id"]}
+        try:
+            engine.put_record(DISPUTE_RECORD, rid, body, project_id=pid, actor=dict(CONTROLLER),
+                              idempotency_key=f"test-dispute:{pid}:{oid}", expected_version=0)
+        except Conflict:
+            continue
+        out.append(oid)
+    return p, out
+
+
+def _set_aside(engine: Any, p: Any, obs: Mapping, disputed: list[str], clock: Callable[[], str]) -> dict:
+    """Every failing obligation's tests are disputed: nothing is reported to the builder and nothing is retried by it.
+    The run's obligation set is set aside so the pending verification request is served again on the same frozen
+    candidate once the obligations have usable (reworked, reviewed) tests again (build_jobs waits until then)."""
+    prior = [x for x in thaw(p.data.get("superseded_obligation_sets")) or [] if isinstance(x, Mapping)]
+    entry = dict(thaw(obs), superseded_at=clock(), disputed=list(disputed))
+    engine.record_data("task", p.entity_id, {"obligation_set": None, "superseded_obligation_sets": prior + [entry]},
+                       expected_version=p.version, project_id=p.data["project_id"], actor=dict(CONTROLLER),
+                       note=f"verification controller: tests of {disputed} disputed; verify again once reworked")
+    return {"task": p.entity_id, "action": "TESTS_DISPUTED", "disputed": list(disputed)}
 
 
 def _t10(engine: Any, p: Any, failure_class: str, why: str, clock: Callable[[], str]) -> dict:
@@ -137,7 +220,7 @@ def _t10(engine: Any, p: Any, failure_class: str, why: str, clock: Callable[[], 
 
 
 def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDesk, clock: Callable[[], str],
-                              refusal: str = "") -> dict:
+                              refusal: str = "", store: Any = None) -> dict:
     p = _task(engine, task_id)
     d = thaw(p.data)
     run_id = d.get("current_run_id")
@@ -159,6 +242,14 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
                 return again
         return _t10(engine, p, "UNRECOVERABLE", "verification refused without a failing obligation of the candidate "
                     f"(missing, unverifiable, unsupported claim or evidence not current): {refusal}", clock)
+    p, _ = _dispute_tests(engine, p, failed, obs, store, clock)
+    # the disputes raised on THIS run (idempotent: a repeated step after a crash finds the committed records)
+    disputed = sorted({r["obligation_id"] for r in _disputed_records(engine, d["project_id"])
+                       if r.get("task") == task_id and run_id in (r.get("runs") or [])})
+    if disputed and all(f["obligation_id"] in disputed for f in failed):
+        return _set_aside(engine, p, obs, disputed, clock)
+    failed = [f for f in failed if f["obligation_id"] not in disputed]
+    d = thaw(p.data)
     attempt = int(d.get("attempt", 0) or 0)
     classes = tuple(sorted({c for f in failed for c in f["failure_classes"]}))
     facts = FailureFacts(task_id, attempt, obs.get("candidate"), classes, run_id)
@@ -217,6 +308,12 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
     return {"task": task_id, "action": "T13", "failure_class": rclass, "obligations": [f["obligation_id"] for f in failed]}
 
 
+def _disputed_records(engine: Any, project_id: str) -> list[dict]:
+    with engine.store.read() as u:
+        return [thaw(r.data) for r in u.projections.list(f"record:{DISPUTE_RECORD}")
+                if r.data.get("project_id") == project_id]
+
+
 class DefectDelivery:
     """Owner of the K2 outbox effect ``defect_report.deliver`` (C13.sanitizer): records the delivery of the task's
     latest defect report (the one T13 was guarded on) for the task's next run. Idempotent per event."""
@@ -264,5 +361,5 @@ def delivered_reports(view: Any, task_id: str) -> list[dict]:
     return sorted(out, key=lambda x: (x.get("report_no") or 0, x.get("id")))
 
 
-__all__ = ["not_ready_observation", "DELIVER_EFFECT", "DELIVER_OWNER", "DELIVERY_RECORD", "DefectDelivery", "REPORT_RECORD", "delivered_reports",
+__all__ = ["DISPUTE_AFTER", "DISPUTE_RECORD", "dispute_id", "not_ready_observation", "DELIVER_EFFECT", "DELIVER_OWNER", "DELIVERY_RECORD", "DefectDelivery", "REPORT_RECORD", "delivered_reports",
            "failed_obligations", "route_failed_verification"]

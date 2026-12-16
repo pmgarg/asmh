@@ -68,6 +68,7 @@ class _Entry:
     reviewed_by: str | None = None          # TEST_REVIEW approval id
     stale: bool = False
     authored_by: dict | None = None         # the authoring job as the committer saw it (task, assurance type, profile)
+    disputed: dict | None = None            # run 35: the controller's dispute (failed on distinct candidates): unusable
 
 
 @dataclass(frozen=True)
@@ -240,6 +241,35 @@ class ProtectedTestStore:
                 out.append(h)
         return sorted(out)
 
+    def dispute(self, principal: Mapping, obligation_id: str, *, reason: Mapping) -> list[str]:
+        """Run 35: the controller disputes the tests of ``obligation_id`` that decide it now (usable for a pass): a test
+        that FAILED on distinct candidates of one build task whose builders could not make it pass may be unsatisfiable
+        in the verification environment. A disputed test is no longer usable (P07, level 2 and 3 never run it) and the
+        obligation reads MISSING, so the controller's authoring orders rework it and the new test needs its own
+        review. Nothing passes: the obligation stays mandatory and its build task waits for a usable test. Returns the
+        disputed handles (empty: nothing usable to dispute)."""
+        self._gate(principal, "dispute", "verification.dispute", obligation_id, {"controller"})
+        out = []
+        for h, e in sorted(self._tests.items()):
+            if e.record.get("obligation_id") == obligation_id and self.usable_for_pass(h):
+                e.disputed = {**{str(k): v for k, v in dict(reason).items()}, "at": self.clock()}
+                out.append(h)
+        return out
+
+    def usable_tests(self, principal: Mapping, obligation_id: str, *, purpose: str) -> list[dict]:
+        """The tests that decide ``obligation_id`` now (usable for a pass), no bodies: handle and body digest, sorted.
+        Controller only (the failure route binds a failure to the exact tests that failed)."""
+        self._gate(principal, "usable_tests", purpose, obligation_id, {"controller"})
+        return [{"handle": h, "body_digest": bytes_digest(e.body)} for h, e in sorted(self._tests.items())
+                if e.record.get("obligation_id") == obligation_id and self.usable_for_pass(h)]
+
+    def disputes(self, principal: Mapping, *, purpose: str) -> list[dict]:
+        """Disputed tests (no bodies): handle, obligation, body digest, requirement, the dispute. Controller only."""
+        self._gate(principal, "disputes", purpose, "*", {"controller"})
+        return [{"handle": h, "obligation_id": e.record.get("obligation_id"), "body_digest": bytes_digest(e.body),
+                 "requirement": dict(e.record["requirement"]), "dispute": dict(e.disputed)}
+                for h, e in sorted(self._tests.items()) if e.disputed is not None]
+
     # ------------------------------------------------------------------ reads
     def _entry(self, handle: str) -> _Entry:
         if handle not in self._tests:
@@ -259,23 +289,24 @@ class ProtectedTestStore:
         """The test files of ONE criterion, copied for one in-process run (C13.1, ISO-2); the exposure is logged."""
         self._gate(principal, "criterion_subset", purpose, criterion, {"controller"})
         return {h: e.body for h, e in sorted(self._tests.items()) if e.record["criterion"] == criterion
-                and e.record["mode"] == "IN_PROCESS"}
+                and e.record["mode"] == "IN_PROCESS" and e.disputed is None}
 
     def blackbox_subset(self, principal: Mapping, criterion: str, *, purpose: str) -> dict[str, bytes]:
         """The BLACK_BOX test files of ONE criterion, for the controller's test driver only (candidate_blackbox: the
         candidate never receives them, it is reached over its test interface); the access is logged."""
         self._gate(principal, "blackbox_subset", purpose, criterion, {"controller"})
         return {h: e.body for h, e in sorted(self._tests.items()) if e.record["criterion"] == criterion
-                and e.record["mode"] == "BLACK_BOX"}
+                and e.record["mode"] == "BLACK_BOX" and e.disputed is None}
 
     def status(self, handle: str) -> str:
         e = self._entry(handle)
-        return "STALE" if e.stale else e.record["status"]
+        return "DISPUTED" if e.disputed is not None else "STALE" if e.stale else e.record["status"]
 
     def usable_for_pass(self, handle: str) -> bool:
         """Counts toward protected_suite_ready (P07) only when current, ACCEPTED and, if critical, reviewed."""
         e = self._entry(handle)
-        return not e.stale and e.record["status"] == "ACCEPTED" and (not e.critical or e.reviewed_by is not None)
+        return not e.stale and e.disputed is None and e.record["status"] == "ACCEPTED" \
+            and (not e.critical or e.reviewed_by is not None)
 
     def obligation_readiness(self, principal: Mapping, *, purpose: str,
                              obligation_ids: Iterable[str] | None = None) -> dict[str, bool]:
@@ -307,7 +338,7 @@ class ProtectedTestStore:
                 continue
             if self.usable_for_pass(h):
                 out[oid] = "READY"
-            elif e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None:
+            elif e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None and e.disputed is None:
                 out[oid] = "AWAITING_TEST_REVIEW"
         return out
 
