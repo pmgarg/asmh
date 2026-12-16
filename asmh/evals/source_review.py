@@ -230,7 +230,8 @@ class RunnerSourceReviewer:
         pf.write_text(json.dumps(packet, indent=1, sort_keys=True) + "\n", encoding="utf-8")
         self._packets[rid] = packet
         self.log(f"SOURCE REVIEW NEEDED: {d} (packet {packet_digest(packet)}); review source.tar and sign with "
-                 f"tools/reviewer_cli.py source-review --packet {pf} --credential-file <your key> --out {d / DECISION_FILE}")
+                 f"tools/reviewer_cli.py source-review --packet {pf} --credential-file <your key> --out {d / DECISION_FILE} "
+                 "(during the run, or after it: tools/reviewer_cli.py source-review-verify checks the signed file)")
         return packet
 
 

@@ -142,6 +142,15 @@ def test_the_cli_signs_a_packet_with_the_persons_verdicts(tmp_path, owner_key):
     out = json.loads((d / "decision.json").read_text())
     assert verify_decision(out, _packet(), trust)["notes"] == "read it"
     assert not (d / "decision.json.partial").exists()
+    # after the run (owner card 2026-12-16 19:51 UTC): anyone can check the signed review against the register
+    reg = tmp_path / "register.json"
+    reg.write_text(json.dumps(trust.register.dump()))
+    assert cli.main(["source-review-verify", "--packet", str(d / "packet.json"), "--decision", str(d / "decision.json"),
+                     "--register", str(reg)]) == 0
+    tampered = tmp_path / "tampered.json"
+    tampered.write_text(json.dumps({**out, "body": {**out["body"], "notes": "changed"}}))
+    assert cli.main(["source-review-verify", "--packet", str(d / "packet.json"), "--decision", str(tampered),
+                     "--register", str(reg)]) != 0
     # a second run never overwrites the person's file
     assert cli.main(["source-review", "--packet", str(d / "packet.json"), "--out", str(d / "decision.json"),
                      "--credential-file", str(cred_file), "--verdict", f"{ITEMS[0]}=PASS",

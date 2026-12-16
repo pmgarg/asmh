@@ -2693,10 +2693,11 @@ def trial_manifest(criteria):
 REAL_MODEL_WALL_S = 3600.0
 REAL_MODEL_IDLE_S = 900.0
 REAL_MODEL_HUMAN_WAIT_S = 300.0
-# owner card 2026-12-16 (run 40): a real-model run whose spec carries prohibitions waits for the person's source review
-# on the runner (asmh.evals.source_review). With a source reviewer composed, the run may wait this much longer for
-# people, and its wall limit grows by the same amount (waiting spends no model money).
-SOURCE_REVIEW_WAIT_S = 1800.0
+# owner card 2026-12-16 19:51 UTC (run 40) "Review after the run": a real-model run whose spec carries prohibitions
+# writes the source review packet on the runner (asmh.evals.source_review) and ends AWAITING_HUMAN as usual; the person
+# reviews and signs afterwards (tools/reviewer_cli.py source-review). No extra waiting inside the run; a decision file
+# that is already there when the run asks is still honoured.
+SOURCE_REVIEW_WAIT_S = 0.0
 
 
 TRIAL_PRODUCT = {"build_command": ("python", "-m", "compileall", "-q", "."),
