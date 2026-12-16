@@ -976,6 +976,7 @@ class ControlPlane:
         ports = {"protected_store_of": self.protected_store_of, "obligation_of": self._obligation,
                  "approved_criteria_of": self._approved_criteria, "critical_of": self._critical,
                  "integration_of": self._integration.get,
+                 "configuration_of": self._configuration,
                  **({"request_test_review": review_request_port(self.approvals, self.protected_store_of)}
                     if self.protected_store_of else {}),
                  **dict(verify_ports or {})}
@@ -1018,6 +1019,14 @@ class ControlPlane:
             if o.get("id") == obligation_id:
                 return o
         return None
+
+    def _configuration(self, project_id: str) -> list | None:
+        """D's configuration_of port (CR-0020): the startup settings the project's CURRENT, valid design compilation
+        declares (None: no valid design or none declared, so only default-launch tests are admitted)."""
+        with self.store.read() as u:
+            content, _ = compilation_of(current_design_record(ReadView(u), project_id))
+        conf = (content or {}).get("configuration")
+        return list(conf) if conf else None
 
     def _critical(self, project_id: str, ref: Mapping[str, Any]) -> bool:
         """D's critical_of port: the requirement's K5 ``critical`` (C sets it for MANDATORY requirements) at the

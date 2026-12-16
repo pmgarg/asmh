@@ -5,6 +5,8 @@ refuse it with the reason (the design author is told in run), instead of the gap
 from __future__ import annotations
 
 from asmh.sched import design_stage as DS
+from tests.dev.test_design_stage import World, preds
+from tests.dev.test_proposals import wd  # noqa: F401
 
 
 def _comp(**over):
@@ -52,3 +54,53 @@ def test_duplicate_settings_settings_without_criteria_and_cli_only_criteria_are_
     probs = " | ".join(DS.configuration_problems(c))
     assert "declares setting PORT twice" in probs and "MODE names no criterion" in probs
     assert "R.AC3 depends on startup setting PREFIX but only CLI_COMMAND" in probs
+def test_p07_refuses_a_design_whose_setting_criterion_has_no_launching_obligation():
+    w = World()
+    g = preds().design_coverage_complete
+    (crit,) = list(w.crit)[:1] or [None]
+    good = w.compilation()
+    bad = dict(good, configuration=[{"name": "PORT", "channel": "ENV", "type": "integer", "default": "8080",
+                                     "criteria": [crit], "sensitive": False}])
+    rid, p = w.design(bad)
+    ok, why = g(w.ctx())
+    assert not ok and "CR-0020" in why and "PORT" in why
+    obls = [dict(o, launch_settings=["PORT"]) for o in good["test_obligations"]]
+    w.design(dict(bad, test_obligations=obls), rid=rid, version=p.version)
+    assert g(w.ctx())[0]
+
+
+def test_the_design_committer_accepts_a_declared_setting_and_refuses_one_no_obligation_launches(wd):  # noqa: F811
+    """In run: the author is told the startup-setting criterion needs a launching obligation; once it has one, the
+    compilation (with D's CR-0020 overlay) is stored and the plane's configuration_of port serves the declaration."""
+    from tests.dev.test_proposals import compilation, errors, live_run, pipeline, proposal
+    run = live_run(wd)
+    p = pipeline(wd)
+    good = compilation(wd.prj, wd)
+    crit = good["test_obligations"][0]["criteria"][0]
+    conf = [{"name": "PORT", "channel": "ENV", "type": "integer", "default": "8080", "criteria": [crit],
+             "sensitive": False}]
+    bad = dict(good, configuration=conf)
+    assert "launch_settings names PORT" in errors(p.accept(run, proposal(run, "design_compilation.submit",
+                                                                          {"compilation": bad})))
+    ok = dict(bad, test_obligations=[dict(o, launch_settings=["PORT"], tier=2) if crit in o.get("criteria", []) else o
+                                     for o in good["test_obligations"]])
+    ack = p.accept(run, proposal(run, "design_compilation.submit", {"compilation": ok}))
+    assert ack["status"] == "ACCEPTED", ack
+    from types import SimpleNamespace
+    from asmh.sched.composition import ControlPlane
+    assert ControlPlane._configuration(SimpleNamespace(store=wd.store), wd.prj) == conf
+
+
+def test_the_envelope_lets_only_the_cr0020_fields_through_to_the_overlay_checking_committers(wd):  # noqa: F811
+    """The frozen proposal envelope would refuse `configuration`, `launch_settings` and a test's `launch` before any
+    CR-0020 rule ran (found composing run 36). Only those fields are set aside for the committers, which validate them
+    against D's overlay; any other unknown field is still a schema refusal."""
+    import copy
+    from tests.dev.test_design_stage import example
+    from tests.dev.test_proposals import errors, live_run, pipeline, proposal
+    run = live_run(wd)
+    p = pipeline(wd)
+    test = copy.deepcopy(example("artifacts", "protected-test"))
+    launched = dict(test, mode="BLACK_BOX", launch={"settings": {"PORT": "18081"}})
+    assert not errors(p.accept(run, proposal(run, "protected_test.submit", {"test": launched}))).startswith("schema:")
+    assert errors(p.accept(run, proposal(run, "protected_test.submit", {"test": dict(test, foo=1)}))).startswith("schema:")

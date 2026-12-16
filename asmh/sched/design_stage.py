@@ -335,7 +335,9 @@ def compilation_of(rec) -> tuple[dict | None, str]:
     content = thaw(rec.data).get("content")
     if not isinstance(content, dict):
         return None, "the design record has no design-compilation content"
-    errs = sorted(e.message for e in k5().validator("artifacts/design-compilation.schema.json").iter_errors(content))
+    # K5 design-compilation with the CR-0020 overlay (startup-setting declarations), D's single validator
+    from asmh.verify.api import validate_design_compilation
+    errs = sorted(validate_design_compilation(content))
     if errs:
         return None, f"the design record is not a K5 design-compilation: {errs[:3]}"
     return content, ""
