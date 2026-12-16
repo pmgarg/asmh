@@ -35,7 +35,7 @@ from tests.dev.test_integration_flow import (
 from tests.dev.test_requirements_composed import body as derive_body
 from tests.dev.test_requirements_composed import design_task
 
-SRC = [{"source_id": "request", "kind": "SECTION", "value": "2.1"}]
+SRC = [{"source_id": "request", "kind": "SECTION", "value": "S1"}]
 
 
 def report(project_id, **over):

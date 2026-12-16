@@ -159,15 +159,21 @@ ADR_RULE = ("An `adr.draft` is accepted (SR-04) only when it has two or more opt
 # Run 37 (request coverage CR, FR-RQ-07 completeness against the request): stated to the elicitation agent with the
 # numbered statements while asmh.req.coverage.REQUEST_COVERAGE is on.
 REQUEST_COVERAGE_RULE = (
-    "Request coverage (specification review, completeness): the accepted request is numbered below S1..Sn. Cite a "
-    "statement in `source_refs` as {\"source_id\": \"request\", \"kind\": \"SECTION\", \"value\": \"S<n>\", "
-    "\"excerpt_digest\": <its excerpt_digest>} (list the request under the report's `sources` with source_id "
-    "\"request\" and its request_ref). The review fails until EVERY statement is cited by a requirement or by an "
-    "assumption, and every explicit value listed under a statement appears in a criterion (given/when/then) or a "
-    "prohibition of a requirement citing it. A statement or value you do not specify (out of scope, or interpreted "
-    "differently) goes in an assumption that cites the statement, names the value in its `statement`, and lists in "
-    "`affects` the MANDATORY requirement it bears on, so the SPEC approver must acknowledge it. Never drop part of "
-    "the request silently.")
+    "Request coverage (CR-0021, part of the specification review): the accepted request is split below into "
+    "statements S1..Sn and atomic parts Sn.a, Sn.b, ... Cite what a requirement carries in its `source_refs` as "
+    "{\"source_id\": \"request\", \"kind\": \"SECTION\", \"value\": \"S<n>.<x>\" (or \"S<n>\" for the whole "
+    "statement), \"excerpt_digest\": <that part's or statement's excerpt_digest>}; list the request under the "
+    "report's `sources` with source_id \"request\". The review and SPEC submit fail until EVERY part is carried by "
+    "citing requirements with every facet: each listed value (number with its unit, $VARIABLE, file, path, method, "
+    "quoted text) in a criterion (given/when/then), a prohibition or an NFR target; a condition or default value in "
+    "the Given/When of the criterion that carries it; a negative part as a prohibition or a criterion whose Then is "
+    "negated. Findings: MISSING, CHANGED_VALUE (another value, e.g. 8081 for 8080, 404 for 400, 5 ms for 5 s), "
+    "REVERSED (opposite polarity), CONTRADICTION (same Given/When, different Then), STALE_CITATION (unknown part or "
+    "wrong digest), UNRESOLVED. An assumption NEVER covers a part. A part you find ambiguous, conflicting or out of "
+    "scope goes in the report as an ambiguity (`affects`: [part id]) or conflict (`between`: [part ids]) with your "
+    "proposed `resolution` (start it with EXCLUDE to propose leaving the part out); it blocks the specification "
+    "until the project OWNER grants that resolution. You cannot resolve it, and neither can the operator. Never "
+    "drop or change part of the request silently.")
 
 # CR-0020 (APPROVED 2026-12-16 12:27 UTC): startup settings declared in the design, requested by a protected black-box
 # test, applied by the verification controller to a fresh instance per configuration. Field names follow D's
@@ -703,7 +709,7 @@ class TaskContext:
         text = accepted_request_text(ReadView(u), pid)
         if text is None:
             return []
-        body = (REQUEST_COVERAGE_RULE + "\nStatements of the accepted request:\n" + statements_text(text))
+        body = (REQUEST_COVERAGE_RULE + "\nStatements and parts of the accepted request:\n" + statements_text(text))
         return [CandidateItem("REQUIREMENT", "request-statements", _cap(body, self.max_chars), "SPEC", pinned=True)]
 
     def _project(self, u, pid, pdata, task) -> list[CandidateItem]:

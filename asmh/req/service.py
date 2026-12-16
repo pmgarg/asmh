@@ -307,18 +307,67 @@ class RequirementsService:
         return review
 
     def _with_request_coverage(self, project_id: str, review: Mapping[str, Any]) -> dict[str, Any]:
-        """Run 37 (request coverage CR): the request coverage findings (asmh.req.coverage) are completeness findings
-        of the automated review, so the set's review FAILs completeness until every request statement and explicit
-        value is carried by a criterion, prohibition or acknowledged assumption (off until the CR is approved)."""
+        """CR-0021: the request coverage report (asmh.req.coverage) joins the automated review: attached as
+        review["coverage"] (so the review digest SPEC approval binds covers it, and requirement_binds binds its own
+        digest and refuses it once stale), its MISSING / STALE_CITATION / UNRESOLVED findings FAIL completeness and
+        its CHANGED_VALUE / REVERSED / CONTRADICTION findings FAIL consistency. An entry of the elicitation report that
+        names a request part with a proposed resolution gets an owner resolution request (record + ASK approval)."""
         from asmh.core.api import ReadView
-        from asmh.req.coverage import project_findings
+        from asmh.req import coverage
         with self.engine.store.read() as u:
-            found = project_findings(ReadView(u), project_id)
+            report = coverage.project_report(ReadView(u), project_id)
         out = thaw(review)
-        if found:
+        if report is None:
+            return out
+        self._request_resolutions(project_id)
+        with self.engine.store.read() as u:
+            report = coverage.project_report(ReadView(u), project_id)
+        out["coverage"] = report
+        kinds = {f["kind"] for f in report["findings"]}
+        if kinds & {"MISSING", "STALE_CITATION", "UNRESOLVED"}:
             out["completeness"] = "FAIL"
-            out["findings"] = list(out.get("findings") or []) + found
+        if kinds & {"CHANGED_VALUE", "REVERSED", "CONTRADICTION"}:
+            out["consistency"] = "FAIL"
+        out["findings"] = list(out.get("findings") or []) + [f["message"] for f in report["findings"]]
         return out
+
+    def _request_resolutions(self, project_id: str) -> list[str]:
+        """CR-0021 section 6: for each elicitation-report ambiguity or conflict that names a request part and carries a
+        proposed resolution (status no longer OPEN), record the resolution bound to the part and request digests and
+        request the owner's ASK approval of it, once per exact record. Only the owner's grant resolves it (B)."""
+        from asmh.core.api import ReadView
+        from asmh.req import coverage
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            got = coverage.accepted_request(view, project_id)
+            if got is None:
+                return []
+            _, entries = coverage.report_entries(coverage.project_reports(view, project_id))
+        rid, text = got
+        parts = coverage.request_parts(text)
+        by_id = {p["id"]: p for p in parts}
+        made = []
+        for e in entries:
+            if e.get("status") == "OPEN" or not str(e.get("resolution") or "").strip():
+                continue
+            for name in e.get("names") or ():
+                for part in ([by_id[name]] if name in by_id else [p for p in parts if p["statement"] == name]):
+                    rec = coverage.resolution_record(project_id=project_id, request_id=rid, request_text=text,
+                                                     part=part, entry=e)
+                    aid = coverage.resolution_id(rec)
+                    with self.engine.store.read() as u:
+                        if u.projections.get(f"record:{coverage.RESOLUTION_RECORD}", aid) is not None:
+                            continue                               # already requested for exactly this record
+                    try:
+                        self.engine.put_record(coverage.RESOLUTION_RECORD, aid, rec, project_id=project_id,
+                                               actor=ACTOR, idempotency_key=f"request-resolution:{aid}",
+                                               expected_version=0)
+                    except Conflict:
+                        continue                                   # already requested for exactly this record
+                    self.approvals.request("ASK", {"type": coverage.RESOLUTION_SUBJECT, "id": aid},
+                                           binds_digest=coverage.resolution_binds_digest(rec), requested_by=ACTOR["id"])
+                    made.append(aid)
+        return made
 
     def submit_discovery(self, task: Mapping[str, Any], body: Mapping[str, Any], *, brownfield: bool) -> str:
         """Record the minimal discovery report on the project and request the DISCOVERY approval bound to its digest

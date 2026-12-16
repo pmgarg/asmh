@@ -25,7 +25,7 @@ OWNER = {"id": "prateek", "kind": "human"}
 ELICIT = {"id": new_id("tsk"), "kind": "ELICITATION", "role": "planner", "project_id": PRJ}
 DISCOVER = {"id": new_id("tsk"), "kind": "DISCOVERY", "role": "planner", "project_id": PRJ}
 DESIGN = {"id": new_id("tsk"), "kind": "DESIGN", "role": "planner", "project_id": PRJ}
-SRC = [{"source_id": "request", "kind": "SECTION", "value": "2.1"}]
+SRC = [{"source_id": "request", "kind": "SECTION", "value": "S1"}]
 
 
 def crit(given="a manager with a pending expense of 120 EUR", when="the manager approves it",
