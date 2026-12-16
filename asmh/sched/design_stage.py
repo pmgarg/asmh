@@ -110,13 +110,18 @@ def derive_coverage(comp: Mapping[str, Any], approved_criteria: Iterable[str],
         o.get("tier") == 2 and c in o.get("criteria", []) and set(o.get("interfaces", [])) & realisers[c] for o in obls))
     decl = {d.get("criterion"): d for d in comp.get("realisation_modes", []) if isinstance(d, dict)}
     t2 = [o for o in obls if o.get("tier") == 2]
+    # CR-0018 (owner 2026-12-15 22:17 UTC): a criterion realised only by CLI_COMMAND interfaces (packaging, build and
+    # install scripts the service does not expose) is covered by a tier 1 obligation; its controller observation is the
+    # mandatory product-validation journey (CR-0017 cli step), never a protected test
+    kind_of = {i["id"]: i.get("kind") for i in ifs}
+    cli_only = {c for c, rs in realisers.items() if rs and all(kind_of.get(r) == "CLI_COMMAND" for r in rs)}
 
     def _covers(c, rs):
         rs = set(rs)
         return any(c in o.get("criteria", []) and rs <= set(o.get("interfaces", []))
                    and (str(o.get("level", "")).strip().upper() in ("CONTRACT", "INTEGRATION", "E2E")
                         or (len(rs) == 1 and set(o.get("interfaces", [])) == rs))
-                   for o in t2)
+                   for o in (obls if c in cli_only else t2))
     resp_gap = []
     for c in sorted(set(approved_criteria) & set(realisers)):
         rs = realisers[c]
@@ -140,7 +145,8 @@ def derive_coverage(comp: Mapping[str, Any], approved_criteria: Iterable[str],
                  | {x for x in order if order.count(x) > 1})
     missing_order = sorted(iid - set(order)) if ifs else []
     d = {"criteria_without_interface": sorted(ac - crit_if),
-         "criteria_without_test_obligation": sorted(ac - crit_t2),
+         "criteria_without_test_obligation": sorted(c for c in ac - crit_t2 if c not in cli_only
+                                                    or not any(c in o.get("criteria", []) for o in obls)),
          "interfaces_without_criterion": sorted(i["id"] for i in ifs if not i.get("realises")),
          "interfaces_without_test": sorted(iid - if_tested),
          "dangling_events": dangling, "order_violations": viol,
@@ -150,6 +156,7 @@ def derive_coverage(comp: Mapping[str, Any], approved_criteria: Iterable[str],
          "criterion_responsibility_uncovered": resp_gap, "dangling_references": dangling_refs,
          "duplicate_ids": dup, "interfaces_missing_from_order": missing_order}
     d["verdict"] = "INCOMPLETE" if any(v for v in d.values()) else "COMPLETE"
+    d["criteria_by_product_validation"] = sorted(ac & cli_only - crit_t2)      # CR-0018: informational, after verdict
     return d
 
 
