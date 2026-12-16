@@ -3385,7 +3385,8 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                   current_versions_of=lambda pid, d: versions[0](pid, d), policy_allows=MergePolicy(),
                                   policy_version=lambda: "1.0.0-phase1.1", protected_store_of=p.cp.protected_store_of,
                                   host_of=lambda pid: host, product_validation_of=pv.merge_check,
-                                  **(merge_ports or {}))
+                                  # run 39 (CR-0017): prohibitions are decided by the human judged source review
+                                  **({"constraint_graph_of": pv.prohibition_review} | dict(merge_ports or {})))
             ctl = p.cp.integration_controller(host, checks, project_id=p.prj)
             p.cp.external_operations({"MERGE": p.cp.merge_adapter(host, project_id=p.prj, repo="asmh-product",
                                                                   protected={"main"})})
