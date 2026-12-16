@@ -231,10 +231,27 @@ class ProductValidation:
         env = digest(dict(self.environment(project_id)))
         if env != session.environment:
             return [], [f"session {session.id} ran in another product-validation environment"]
+        published, why = self._journey_records(
+            session, comp, reqs, ma, env, targets, candidate=candidate, candidate_digest=job["candidate_digest"],
+            details=lambda js: (f"product validation session {session.id} (MERGE_CANDIDATE): mandatory journeys "
+                                f"{js} PASS on the merge tree {session.record['binding']['artifact']} and on the "
+                                f"candidate alone {candidate} (CR-0018)"))
+        ids = [eid for _ob, _crit, eid in published]
+        if published:
+            why += self._observe(task_id, [(ob, eid) for ob, _crit, eid in published], candidate)
+        return ids, why
+
+    def _journey_records(self, session: Session, comp: Mapping, reqs: Mapping[str, int], ma: Any, env: str,
+                         targets: Iterable[str], *, candidate: str, candidate_digest: str,
+                         details: Callable[[list[str]], str]) -> tuple[list[tuple[str, str, str]], list[str]]:
+        """One signed PASS record per (CLI-only obligation, criterion) of ``targets`` whose mandatory journeys that run a
+        declared CLI command and then check its file all PASSED in ``session``: [(obligation, criterion, evidence id)]
+        and the reasons a criterion got none."""
+        cli = cli_only_criteria(comp.get("interfaces"))
         m = ma.manifest
         ran = {j.get("id"): j.get("verdict") for j in session.record.get("journeys") or []}
-        ids, why, published = [], [], []
-        for crit in targets:
+        out, why = [], []
+        for crit in sorted(targets):
             rid = crit.partition(".")[0]
             if rid not in reqs:
                 why.append(f"{crit}: its requirement has no APPROVED version")
@@ -254,17 +271,61 @@ class ProductValidation:
                 why.append(f"{crit}: no CLI-only test obligation covers it in the current design")
                 continue
             for ob in obs:
-                published.append((ob, crit))
-                ids.append(self.publisher.publish_journey(
+                out.append((ob, crit, self.publisher.publish_journey(
                     requirement={"id": rid, "version": reqs[rid], "criterion_id": crit}, candidate=candidate,
-                    candidate_digest=job["candidate_digest"], suite={"suite_id": PRODUCT_SUITE_ID, "digest": ma.digest},
+                    candidate_digest=candidate_digest, suite={"suite_id": PRODUCT_SUITE_ID, "digest": ma.digest},
                     environment_digest=env, obligation_id=ob, logs_digest=session.record["evidence_digest"],
-                    details=(f"product validation session {session.id} (MERGE_CANDIDATE): mandatory journeys "
-                             f"{sorted(j['id'] for j in js)} PASS on the merge tree {session.record['binding']['artifact']} "
-                             f"and on the candidate alone {candidate} (CR-0018)")))
-        if published:
-            why += self._observe(task_id, [(ob, eid) for (ob, _), eid in zip(published, ids)], candidate)
-        return ids, why
+                    details=details(sorted(j["id"] for j in js)))))
+        return out, why
+
+    def publish_system_cli_evidence(self, project_id: str, *, tree: str | None, candidate: str, candidate_digest: str,
+                                    criteria: Iterable[str]) -> tuple[dict[str, str], list[str]]:
+        """Run 37: the CLI-only criteria of a SYSTEM verification of the integrated candidate (the merge commit of the
+        latest verified baseline, whose tree is ``tree``). They have no protected test (CR-0018), so level 2 never
+        observes them; their evidence is the CURRENT MERGE_CANDIDATE session of exactly that tree (same tree, ACTIVE
+        manifest bound to the current requirements, same product-validation environment) in which every mandatory CLI
+        journey of the criterion PASSED. One signed PASS record per (CLI-only obligation, criterion), bound to the
+        integrated candidate and its digest (not to the task's candidate), so the system record and P12 read it against
+        the candidate they verify. Returns ({"<obligation>#<criterion>": evidence id}, reasons a criterion has none);
+        every criterion without a record is a reason (fail closed: the system run is then not PASS)."""
+        targets = sorted(set(criteria))
+        if not targets:
+            return {}, []
+        if self.publisher is None:
+            return {}, [f"{c}: no evidence publisher is composed for product validation" for c in targets]
+        if not tree:
+            return {}, [f"{c}: the integrated candidate has no verified baseline tree (no merge session can cover it)"
+                        for c in targets]
+        req, envmap = self.requirements(project_id), self.environment(project_id)
+        session = self.service(project_id).current(tree, "MERGE_CANDIDATE", req, envmap)
+        if session is None:
+            return {}, [f"{c}: no CURRENT MERGE_CANDIDATE product validation session of tree {tree}" for c in targets]
+        if session.verdict != "PASS":
+            return {}, [f"{c}: session {session.id} of tree {tree} is {session.verdict}" for c in targets]
+
+        def read(v):
+            comp, _why = _compilation(current_design_record(v, project_id))
+            reqs = {p.entity_id: int(p.data.get("version", 1)) for p in v.projections("requirement")
+                    if p.data.get("project_id") == project_id and p.state == "APPROVED" and not p.data.get("stale")}
+            return (thaw(comp) if comp else None), reqs
+        comp, reqs = self._view(read)
+        if comp is None:
+            return {}, ["no current design compilation"]
+        ma = self.registry(project_id).active(req.digest)
+        if ma is None or ma.digest != session.manifest_digest:
+            return {}, [f"session {session.id} is not bound to the ACTIVE manifest"]
+        env = digest(dict(envmap))
+        if env != session.environment:
+            return {}, [f"session {session.id} ran in another product-validation environment"]
+        cli = cli_only_criteria(comp.get("interfaces"))
+        why = [f"{c}: not a CLI-only criterion of the current design" for c in targets if c not in cli]
+        published, more = self._journey_records(
+            session, comp, reqs, ma, env, [c for c in targets if c in cli], candidate=candidate,
+            candidate_digest=candidate_digest,
+            details=lambda js: (f"product validation session {session.id} (MERGE_CANDIDATE) of tree {tree}: mandatory "
+                                f"journeys {js} PASS; system verification of the integrated candidate {candidate} "
+                                "(run 37, CR-0018)"))
+        return {f"{ob}#{crit}": eid for ob, crit, eid in published}, why + more
 
     def _observe(self, task_id: str, pairs: list[tuple[str, str]], candidate: str) -> list[str]:
         """Run 36: the trace maintainer links ``implements`` only from a controller observation of an obligation, so each
