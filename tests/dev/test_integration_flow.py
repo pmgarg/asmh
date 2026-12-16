@@ -3015,10 +3015,16 @@ def _replace_value(v, old, new):
 
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
-          host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=False,
+          host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
           policy_bundle=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
+
+    `dev_qa` (default True): the trial's spec covers every TRIAL_REQUEST part (CR-0021), so it carries the request's
+    mandatory prohibitions, and the owner's CR-0012 amendment 3 decision leaves a project with a mandatory prohibition to
+    a human QA, never to the operator's pre-attested slice registration; the trial's QA identity registers through D's
+    human-QA path (DEVELOPMENT stand-in, labelled). The operator's pre-attested path is tested directly
+    (op.register_manifests tests below). dev_qa=False keeps the operator path (it then leaves the manifest open).
 
     `policy_bundle` ((PolicyTrust, signed bundle dir); instead of `policy_registry`): the plane's own registry, as
     ControlPlane.policy_registry composes it, with the durable high water in this plane's event log, so the bundle's
