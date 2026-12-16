@@ -3015,6 +3015,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
         from asmh.verify.api import system_evidence
         sysev.append(system_evidence(evidence_store_of=evidence.store, protected_store_of=p.cp.protected_store_of,
                                      evidence_status=evidence_status, policy_digest_of=lambda pid: POL))
+        p.sysev = sysev                     # run 37: rebound with the product suite once product validation exists
     p.task_budget = runtime.TASK_BUDGET if runtime else BUDGET
     p.registration = registration
     p.authority = trial_authority(proto) if registration else {}        # CP16-03
@@ -3270,6 +3271,12 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                                            human_roles=OPERATOR_DIRECTORY.human_roles),
                                    publisher=pub)       # run 32 (CR-0018): signed evidence of CLI-only criteria
             p.pv = pv
+            system.product = pv                 # run 37: CLI-only criteria from the merge session of the integrated tree
+            if getattr(p, "sysev", None):       # P12 reads the CLI records only with the product suite in force
+                from asmh.verify.api import system_evidence
+                p.sysev[0] = system_evidence(evidence_store_of=evidence.store, protected_store_of=p.cp.protected_store_of,
+                                             evidence_status=evidence_status, policy_digest_of=lambda pid: POL,
+                                             product_suite_of=pv.product_suite)
             # the product-validation suite is in force only in its own environment (B's suite_environments)
             versions[0] = verification_versions(p.eng, p.cp.protected_store_of, policy_digest_of=lambda pid: POL,
                                                 product_suite_of=pv.product_suite)

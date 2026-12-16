@@ -414,6 +414,47 @@ def _probe_merge_tree_passes():
     return bad
 
 
+def _probe_system_judge():
+    """Run 37: SystemVerification._judge (the system run's outcome) is PASS only by the obligation rule."""
+    from types import SimpleNamespace
+
+    from asmh.verify.service import CheckResult, VerificationRun
+    from asmh.verify.system import SystemVerification
+
+    class Run:
+        def __init__(self, results, outcome="UNVERIFIABLE", gaps=()):
+            self.results, self.outcome, self.gaps = tuple(results), outcome, tuple(gaps)
+            self.candidate = SimpleNamespace(commit="c" * 40, digest="sha256:" + "d" * 64)
+
+        def observations(self, ids):
+            return VerificationRun.observations(self, ids)
+
+    class Product:                                             # names no CLI criterion it was asked for
+        def publish_system_cli_evidence(self, project_id, **kw):
+            return {"TO-P#other": "evd_x"}, []
+    exp = [{"id": "TO-A", "kind": "CRITERION", "ref": "x", "mandatory": True, "requires_controller_observation": True}]
+    build = CheckResult(1, "build", "PASS", None)
+    ok = CheckResult(2, "h", "PASS", None, "", "TO-A", "x", profile="candidate_blackbox")
+    cases = {"no results": (Run([]), exp, (), None), "unknown run outcome, strict rule": (Run([build], "PASSED"), None, (), None),
+             "empty expected, no CLI": (Run([build], "PASS"), [], (), None),
+             "unknown obligation outcome": (Run([build, CheckResult(2, "h", "OK", None, "", "TO-A", "x",
+                                                                    profile="candidate_blackbox")]), exp, (), None),
+             "only another obligation": (Run([build, CheckResult(2, "h", "PASS", None, "", "TO-B", "x",
+                                                                 profile="candidate_blackbox")]), exp, (), None),
+             "CLI criterion, no product validation": (Run([build, ok]), exp, ("y",), None),
+             "CLI criterion, evidence of another": (Run([build, ok]), exp, ("y",), Product())}
+    bad = []
+    for name, (run, e, cli, product) in cases.items():
+        sv = SystemVerification(None, None, None, lambda: "t", product=product)
+        try:
+            if sv._judge("prj_x", run, {"TO-A": "evd_a"}, SimpleNamespace(criteria=("x",)), ("x",) + cli, e, cli, (),
+                         "tree")[0] == "PASS":
+                bad.append(name)
+        except Exception:                                     # an exception is not a positive decision
+            pass
+    return bad
+
+
 def _probe_recovery_allows_retry():
     from asmh.verify.recovery import recovery_allows_retry
 
@@ -610,6 +651,7 @@ PROBES = {
     "verify.protected_store:ProtectedTestStore.usable_for_pass": _probe_usable_for_pass,
     "verify.integration:integration_current": _probe_integration_current,
     "verify.integration:merge_tree_passes": _probe_merge_tree_passes,
+    "verify.system:SystemVerification._judge": _probe_system_judge,
     "verify.recovery:recovery_allows_retry": _probe_recovery_allows_retry,
     "verify.monitor:audit_run": _probe_audit_run,
     "gates.evaluator:evaluate_gate": _probe_gates,
