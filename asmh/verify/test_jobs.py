@@ -62,7 +62,9 @@ def _request_review(approvals: Any, project_id: str, item: Mapping, requested_by
                              scope={"action": "approve.TEST_REVIEW", "target": f"{REVIEW_SUBJECT}/{h}"},
                              binds=review_binds(item), subject=(REVIEW_SUBJECT, h), requested_by=dict(requested_by),
                              required_role=required_role, expires_in_s=REVIEW_EXPIRES_S,
-                             idempotency_key=f"test-review:{h}:{r['id']}@{r['version']}:{item['body_digest']}:{attempt}")
+                             idempotency_key=f"test-review:{h}:{r['id']}@{r['version']}:{item['body_digest']}"
+                                             + (f":{item['launch_configuration_digest']}"
+                                                if item.get("launch_configuration_digest") else "") + f":{attempt}")
 
 
 def protected_test_binds(store_of: Callable[[str], Any]) -> Callable[[Any, str], dict | None]:
@@ -88,9 +90,15 @@ def review_request_port(approvals: Any, store_of: Callable[[str], Any], *, reque
         store = store_of(project_id)
         if store is None:
             raise Unavailable(f"no protected test store for project {project_id} (fail closed)")
-        req = test["requirement"]
-        item = {"handle": handle, "body_digest": test["body"]["content_digest"],
-                "requirement": {"id": req["id"], "version": store.current_requirement_version(req["id"], req["version"])}}
+        # the admitted test as the store holds it now (never the caller's copy): body digest, requirement at the version
+        # in force and, CR-0020 (run 39), a launched test's launch configuration, which review_binding_problems and
+        # review_binds_now require with the body (else every requested review of a launched test is refused)
+        f = store.review_facts(CONTROLLER, handle, purpose="TEST_REVIEW request (FR-VR-06)")
+        if f["body_digest"] != test["body"]["content_digest"]:
+            raise Conflict(f"protected test {handle}: the admitted body is not the submitted one")
+        item = {"handle": handle, "body_digest": f["body_digest"], "requirement": dict(f["requirement"]),
+                **({"launch": f["launch"], "launch_configuration_digest": f["launch_configuration_digest"]}
+                   if f.get("launch_configuration_digest") else {})}
         return _request_review(approvals, project_id, item, requested_by, required_role)
     return request
 
