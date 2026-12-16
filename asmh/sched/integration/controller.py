@@ -206,10 +206,31 @@ class IntegrationController:
         head = self.host.head(proposal["target_branch"])
         if head is None:
             raise ValidationError(f"target branch {proposal['target_branch']!r} does not exist on the host")
+        problems = self.request_problems(proposal)
+        if problems:
+            raise PolicyDenied("merge.request refused: " + "; ".join(problems), issues=problems)
         mr = MergeRequest(new_id("art"), task_id, proposal["commit"], proposal["source_branch"],
                           proposal["target_branch"], head)
         self._put(mr, "request")
         return mr.id
+
+    def request_problems(self, proposal: Mapping) -> list[str]:
+        """Run 29: what ``bring_candidate`` would refuse deterministically, refused when the builder proposes (its run is
+        still live and can fix it) instead of after the task SUCCEEDED. The workspace's own content is checked only at
+        bring_candidate (the controller does not read the builder's workspace here)."""
+        src, tgt, sha = proposal.get("source_branch"), proposal.get("target_branch"), proposal.get("commit")
+        if src == tgt:
+            return [f"the source branch is the target branch {tgt!r}: commit the work on a branch of its own (for "
+                    f"example task/<task id>) and request merging that branch into {tgt!r}"]
+        if not hasattr(self.host, "branch_name_ok"):
+            return []
+        if not self.host.branch_name_ok(src):
+            return [f"{src!r} is not a valid git branch name"]
+        cur = self.host.head(src)
+        if cur is not None and cur != sha:
+            return [f"branch {src!r} already exists on the repository host at {cur[:12]}, not the requested commit "
+                    f"{str(sha)[:12]}: use a new branch name"]
+        return []
 
     # ------------------------------------------------------------------ candidate commit into the host
     def bring_candidate(self, mr_id: str, source: Any) -> dict:
@@ -220,8 +241,10 @@ class IntegrationController:
         if mr is None:
             raise ValidationError(f"unknown merge request {mr_id}")
         try:
-            if mr.source_branch == mr.target_branch:
-                raise PolicyDenied("the source branch of a merge request is never its target branch")
+            problems = self.request_problems({"source_branch": mr.source_branch, "target_branch": mr.target_branch,
+                                              "commit": mr.requested_commit})
+            if problems:
+                raise PolicyDenied(problems[0])
             got = dict(self.host.fetch_commit(source, mr.requested_commit, mr.source_branch))
         except (Conflict, ValidationError, PolicyDenied) as e:
             mr.status, mr.refusal = "REFUSED", [f"candidate commit not brought into the host: {e.detail}"]

@@ -23,9 +23,10 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record
-from asmh.core.api import ReadView, new_id, thaw
+from asmh.core.api import ReadView, Unavailable, new_id, thaw
 from asmh.thread.api import CurrentVersions
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation, expected_obligations
+from asmh.verify.jobs import CONTROLLER
 from asmh.verify.service import VerificationPlan
 from asmh.verify.test_jobs import _compilation
 
@@ -149,6 +150,21 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
         # so level 2 does not look for one and a claim naming it is left to that journey (never a pass here)
         cli_only = cli_only_criteria(comp.get("interfaces"))
         criteria = tuple(c for c in all_criteria if c not in cli_only)
+        # run 29: a protected test is filed under ONE criterion of its obligation; an expected obligation that also covers
+        # a criterion of another task (TO-HEALTH: health + port) has its test filed there, so level 2, which selects
+        # tests by criterion, must also run the obligation's other (served) criteria or the obligation is never observed
+        covers = {o["id"]: tuple(o.get("criteria") or ()) for o in comp.get("test_obligations") or []}
+        criteria += tuple(sorted({c for e in expected or () for c in covers.get(e["id"], ())}
+                                 - set(criteria) - set(cli_only)))
+        tier2 = [e["id"] for e in expected or () if e.get("requires_controller_observation")]
+        if tier2 and hasattr(store, "obligation_status"):
+            st = store.obligation_status(CONTROLLER, purpose=f"level 2 inputs of task {tid}", obligation_ids=tier2)
+            waiting = sorted(o for o in tier2 if st.get(o) != "READY")
+            if waiting:
+                # run 26 item 2: an obligation without a usable protected test is the test side's work (order_missing
+                # orders or reworks it); verifying now would only miss it and end the builder's task
+                raise Unavailable(f"protected tests not ready for obligations {waiting}: "
+                                  f"{ {o: st.get(o, 'MISSING') for o in waiting} }")
         claims = tuple(c for c in claims_of(result, all_criteria) if c["criterion"] not in cli_only)
         plan = VerificationPlan(
             task_id=tid, task_kind=d["kind"], risk_class=d.get("risk_class", "MEDIUM"), criteria=criteria,

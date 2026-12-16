@@ -90,6 +90,35 @@ def not_ready_observation(ref: Mapping, criterion: str, rclass: str, facts: Mapp
     return Observation(ref, criterion, rclass, exception_message=msg, interface=f"candidate:{facts.get('port')}")
 
 
+MAX_REVERIFY = 2      # verifications of one run that may end without a decision on an obligation before T10
+
+
+def undecided_obligations(obs: Mapping) -> list[str]:
+    """Mandatory expected obligations the run did not decide: never observed, or observed only UNVERIFIABLE (the
+    verifier ran no test for it). Neither is a defect of the candidate."""
+    seen = {o.get("obligation_id"): o.get("outcome") for o in obs.get("observed") or [] if isinstance(o, Mapping)}
+    return sorted(e["id"] for e in obs.get("expected") or [] if isinstance(e, Mapping) and e.get("mandatory", True)
+                  and seen.get(e["id"]) in (None, "UNVERIFIABLE"))
+
+
+def _reverify(engine: Any, p: Any, obs: Mapping, undecided: list[str], clock: Callable[[], str]) -> dict | None:
+    """Run 29: a verification that left mandatory obligations undecided (no test ran for them) is the verification
+    side's gap, not the builder's: the run's obligation set is set aside (kept under ``superseded_obligation_sets``)
+    so the pending verification request is served again on the same frozen candidate, at most MAX_REVERIFY times per
+    run; then None (the caller ends the task by T10 as before)."""
+    run_id = p.data.get("current_run_id")
+    prior = [x for x in thaw(p.data.get("superseded_obligation_sets")) or [] if isinstance(x, Mapping)]
+    n = sum(1 for x in prior if x.get("run_id") == run_id)
+    if n >= MAX_REVERIFY:
+        return None
+    entry = dict(thaw(obs), superseded_at=clock(), undecided=list(undecided))
+    engine.record_data("task", p.entity_id, {"obligation_set": None, "superseded_obligation_sets": prior + [entry]},
+                       expected_version=p.version, project_id=p.data["project_id"], actor=dict(CONTROLLER),
+                       note=f"verification controller: obligations {undecided} undecided; verify again ({n + 1} of "
+                            f"{MAX_REVERIFY})")
+    return {"task": p.entity_id, "action": "REVERIFY", "undecided": list(undecided), "attempt": n + 1}
+
+
 def _t10(engine: Any, p: Any, failure_class: str, why: str, clock: Callable[[], str]) -> dict:
     engine.record_data("task", p.entity_id, {"verification_refusal": {
         "by": CONTROLLER["id"], "run_id": p.data.get("current_run_id"), "reason": why[:2000],
@@ -118,6 +147,11 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
         return {"task": task_id, "action": "NONE", "reason": "the verification job of this run was stopped (T19 decides)"}
     failed = failed_obligations(obs)
     if not failed:
+        undecided = undecided_obligations(obs)
+        if undecided:
+            again = _reverify(engine, p, obs, undecided, clock)
+            if again is not None:
+                return again
         return _t10(engine, p, "UNRECOVERABLE", "verification refused without a failing obligation of the candidate "
                     f"(missing, unverifiable, unsupported claim or evidence not current): {refusal}", clock)
     attempt = int(d.get("attempt", 0) or 0)
