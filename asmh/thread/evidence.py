@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import AsmhError, ValidationError, bytes_digest, canonical_json, new_id
+from asmh.core.api import AsmhError, ValidationError, bytes_digest, canonical_json, new_id, record_digest
 from asmh.security.api import (IN_TOTO_PAYLOAD_TYPE, SignerKeyRegister, SigningService, verify_envelope)
 
 STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
@@ -234,8 +234,88 @@ def evidence_status(record: Mapping[str, Any], cur: CurrentVersions, revoked_ids
     return "STALE" if stale_reasons(record, cur) else "CURRENT"
 
 
+# CR-0020: a protected BLACK_BOX test may run against a candidate started with a launch configuration the approved
+# design declares. The observation and the signed record carry `launch_configuration_digest` (record_digest of the
+# applied settings; the digest of {} for the default launch); an obligation names the settings its tests may set
+# (`launch_settings`: names). Evidence for one configuration never satisfies an obligation, a gate or a trace link that
+# names another, and a configured obligation is not met by a record or an observation without the digest.
+LAUNCH_FIELD = "launch_configuration_digest"
+
+
+def launch_configuration_digest(settings: Mapping[str, Any]) -> str:
+    """The digest every party computes for a set of applied launch settings ({} = the default launch)."""
+    if not isinstance(settings, Mapping) or not all(isinstance(k, str) and k for k in settings):
+        raise ValidationError("launch settings must be an object with non-empty string names")
+    return record_digest(dict(settings))
+
+
+DEFAULT_LAUNCH = launch_configuration_digest({})
+
+
+def named_launch(item: Mapping[str, Any] | None) -> str | None:
+    """An exact launch configuration an obligation pins: its `launch_configuration_digest`, else the digest of its
+    `launch.settings`, else None (it pins no exact configuration)."""
+    if not isinstance(item, Mapping):
+        return None
+    if item.get(LAUNCH_FIELD) is not None:
+        return str(item[LAUNCH_FIELD])
+    launch = item.get("launch")
+    if isinstance(launch, Mapping) and launch.get("settings") is not None:
+        return launch_configuration_digest(launch["settings"])
+    return None
+
+
+def configured(item: Mapping[str, Any] | None) -> bool:
+    """Whether an obligation's tests may run with a launch configuration (it names settings or pins one)."""
+    return isinstance(item, Mapping) and (bool(item.get("launch_settings")) or named_launch(item) is not None)
+
+
+def launch_problem(record: Mapping[str, Any], named: str | None) -> str | None:
+    """Why the record's launch configuration is not `named` (None = the default launch only; a record from before
+    CR-0020, which binds none, counts as the default launch). None = it matches."""
+    got = record.get(LAUNCH_FIELD)
+    if named is None or named == DEFAULT_LAUNCH:
+        if got is None or got == DEFAULT_LAUNCH:
+            return None
+        return f"evidence of launch configuration {got}, the obligation names the default launch"
+    if got is None:
+        return f"evidence binds no launch configuration, the obligation names {named}"
+    if got != named:
+        return f"evidence of launch configuration {got}, the obligation names {named}"
+    return None
+
+
+def obligation_launch_problem(record: Mapping[str, Any], obligation: Mapping[str, Any] | None,
+                              observation: Mapping[str, Any] | None) -> str | None:
+    """Whether a record counts for an obligation as far as the launch configuration goes. The controller's
+    observation says which configuration the test it ran required (`launch_configuration_digest`).
+    * Unconfigured obligation: the record and the observation (if it names one) are the default launch.
+    * Configured obligation: the observation must name the configuration (missing: not current), it must be the one
+      the obligation pins if it pins one, and the signed record must bind exactly that digest (missing: not current).
+    Unreadable settings count as a mismatch (fail closed)."""
+    claimed = (observation or {}).get(LAUNCH_FIELD)
+    try:
+        pinned = named_launch(obligation)
+        conf = configured(obligation)
+    except AsmhError as e:
+        return f"the obligation's launch settings are unreadable ({e})"
+    if not conf:
+        if claimed is not None and claimed != DEFAULT_LAUNCH:
+            return f"observation of launch configuration {claimed} for an obligation without launch settings"
+        return launch_problem(record, None)
+    if claimed is None:
+        return "the observation names no launch configuration for an obligation with launch settings"
+    if pinned is not None and claimed != pinned:
+        return f"observation of launch configuration {claimed}, the obligation pins {pinned}"
+    got = record.get(LAUNCH_FIELD)
+    if got != claimed:
+        return f"evidence binds launch configuration {got}, the observation says {claimed}"
+    return None
+
+
 def gate_use_problems(record: Mapping[str, Any], cur: CurrentVersions, revoked_ids: Iterable[str], *,
-                      project_id: str, required_artifacts: Iterable[str]) -> list[str]:
+                      project_id: str, required_artifacts: Iterable[str],
+                      launch_configuration: str | None = None) -> list[str]:
     """Why this evidence cannot be used by a gate now (K3 section 5, owner review A11): it must be this project's,
     CURRENT (not revoked, every bound version the current one), PASS, and cover EVERY artifact digest the gate
     requires (ev.artifact_digests a superset of the gate's digests), not merely be a subset of current artifacts."""
@@ -253,10 +333,13 @@ def gate_use_problems(record: Mapping[str, Any], cur: CurrentVersions, revoked_i
     missing = sorted(need - set(record["subject"]["artifact_digests"]))
     if missing:
         out.append(f"does not cover required artifacts {missing}")
+    lp = launch_problem(record, launch_configuration)
+    if lp:
+        out.append(lp)
     return out
 
 
 def satisfies_gate(record: Mapping[str, Any], cur: CurrentVersions, revoked_ids: Iterable[str], *,
-                   project_id: str, required_artifacts: Iterable[str]) -> bool:
+                   project_id: str, required_artifacts: Iterable[str], launch_configuration: str | None = None) -> bool:
     return not gate_use_problems(record, cur, revoked_ids, project_id=project_id,
-                                 required_artifacts=required_artifacts)
+                                 required_artifacts=required_artifacts, launch_configuration=launch_configuration)
