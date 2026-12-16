@@ -3143,14 +3143,35 @@ def dev_qa_register(pv, pid) -> list[str]:
     manifest is bound to them, the trial's QA identity attests and registers the request-derived manifest through D's
     ordinary human-QA path (K07 attestation, FR-VR-36 registration). Labelled in every report as DEVELOPMENT."""
     req = pv.requirements(pid)
-    if not req.mandatory_criteria or pv.manifest_ready(pid)[0]:
+    # run 33 (49765288788): registered before DESIGN, the manifest knew no interfaces, so it had no CR-0018 install
+    # journey and the CLI-only criteria never got evidence (P10 stalled). The stand-in now registers only against a
+    # current design and registers a new version when the current design's CLI-only criteria are not all named by a
+    # mandatory cli-then-file journey of the ACTIVE manifest (a design compiled after registration).
+    if not req.mandatory_criteria or req.approved_interfaces is None:
         return []
-    m = dev_qa_manifest(req.mandatory_criteria, prohibitions=req.mandatory_prohibitions,
+    from asmh.verify.api import cli_only_criteria
+    cli = set(cli_only_criteria(list(req.approved_interfaces)))
+    ready = pv.manifest_ready(pid)[0]
+    if ready and cli <= _cli_journey_criteria(pv.registry(pid).active(req.digest).manifest):
+        return []
+    m = dev_qa_manifest(sorted(set(req.mandatory_criteria) | cli), prohibitions=req.mandatory_prohibitions,
                         interfaces=req.approved_interfaces)
     reg = pv.registry(pid)
-    reg.attest_obligations(m["checks"], QA_HUMAN)
+    reg.attest_obligations(list(m["checks"]) + list(m.get("journeys") or ()), QA_HUMAN)   # journeys too (CR-0018)
     r = reg.register(m, req, produced_by=QA_HUMAN)
-    return [f"DEVELOPMENT QA stand-in registered runtime manifest {r.id} for {len(req.mandatory_criteria)} criteria"]
+    return [f"DEVELOPMENT QA stand-in registered runtime manifest {r.id} for {len(req.mandatory_criteria)} criteria"
+            + (f" ({len(cli)} CLI-only criteria by the install journey)" if cli else "")
+            + (" (new version: the current design's CLI-only criteria were not covered)" if ready else "")]
+
+
+def _cli_journey_criteria(manifest) -> set:
+    """Criteria named by a mandatory journey that runs a declared cli command and then checks a stored file (CR-0018)."""
+    out = set()
+    for j in manifest.get("journeys") or ():
+        steps = [s.get("do") for s in j.get("steps") or ()]
+        if j.get("mandatory", True) and "cli" in steps and "expect_stored" in steps[steps.index("cli"):]:
+            out.update(j.get("criteria") or ())
+    return out
 
 
 def _new_trial_project(p, proto, runtime):
@@ -4393,6 +4414,10 @@ def test_the_development_qa_stand_in_registers_the_request_derived_manifest_once
     p, op, pv, rid = _manifest_world(store, criterion=crit(then="the expense status is APPROVED and the approver is recorded"))
     assert op.register_manifests(p.prj, pv)[0].startswith("left the runtime manifest")  # inexact: left for a human QA
     assert pv.manifest_ready(p.prj)[0] is False
+    assert dev_qa_register(pv, p.prj) == []             # run 33: nothing before a current design (no interfaces known)
+    to_design(p)
+    p.tick()
+    manual_design(p)
     (msg,) = dev_qa_register(pv, p.prj)
     assert msg.startswith("DEVELOPMENT QA stand-in registered runtime manifest")
     assert pv.manifest_ready(p.prj) == (True, "")
@@ -4404,7 +4429,41 @@ def test_the_development_qa_stand_in_registers_the_request_derived_manifest_once
     assert {c["id"] for c in rec["manifest"]["checks"]} == {"dev-sum", "dev-sum-negative", "dev-missing-parameter",
                                                             "dev-non-integer"}
     atts = p.listing("record:obligation_attestation")
-    assert len(atts) == 4 and {a.data["by"] for a in atts} == {"human:quinn"}
+    journeys = rec["manifest"].get("journeys") or []                 # attested too (CR-0017/CR-0018 journeys)
+    assert len(atts) == 4 + len(journeys) and {a.data["by"] for a in atts} == {"human:quinn"}
+    assert dev_qa_register(pv, p.prj) == []
+
+
+def test_run33_a_design_with_cli_only_criteria_after_registration_gets_a_manifest_with_the_install_journey(store):
+    """Run 33 (49765288788): the stand-in registered its manifest before DESIGN (no interfaces known), so it had no
+    CR-0018 install journey, the CLI-only criteria never got journey evidence and P10 stalled. Now the stand-in waits
+    for a current design, and when the ACTIVE manifest lacks a mandatory cli-then-file journey for a CLI-only criterion
+    of the current design it registers a new version that has one; nothing is registered again once it is covered."""
+    from asmh.arch.api import current_design_record
+    from asmh.core.api import ReadView, new_id, thaw
+    p, op, pv, rid = _manifest_world(store, criterion=crit(then="the expense status is APPROVED and the approver is recorded"))
+    op.register_manifests(p.prj, pv)
+    assert dev_qa_register(pv, p.prj) == []                        # no design yet: nothing registered
+    req = pv.requirements(p.prj)                                   # run 33's early manifest, as the old stand-in made it
+    early = dev_qa_manifest(req.mandatory_criteria, prohibitions=req.mandatory_prohibitions, interfaces=None)
+    assert not _cli_journey_criteria(early)
+    pv.registry(p.prj).attest_obligations(early["checks"], QA_HUMAN)
+    pv.registry(p.prj).register(early, req, produced_by=QA_HUMAN)
+    to_design(p)
+    p.tick()
+    manual_design(p)
+    with p.store.read() as u:
+        rec = current_design_record(ReadView(u), p.prj)
+    content = thaw(rec.data)["content"]
+    content["interfaces"] = [dict(i, kind="CLI_COMMAND", name="install",          # an install script, not served
+                                  signature={"command": "sh install.sh ARTIFACT TARGET"}) for i in content["interfaces"]]
+    p.eng.put_record("design_compilation", rec.entity_id, {"project_id": p.prj, "content": content},
+                     project_id=p.prj, actor=DESIGNER, idempotency_key=new_id("evt"), expected_version=rec.version)
+    assert pv.manifest_ready(p.prj)[0] is True                     # the early manifest is still ACTIVE
+    (msg,) = dev_qa_register(pv, p.prj)
+    assert "CLI-only criteria by the install journey" in msg and "new version" in msg
+    req = pv.requirements(p.prj)
+    assert f"{rid}.AC1" in _cli_journey_criteria(pv.registry(p.prj).active(req.digest).manifest)
     assert dev_qa_register(pv, p.prj) == []
 
 
