@@ -68,11 +68,16 @@ def failed_obligations(obs: Mapping) -> list[dict]:
     return out
 
 
-def _requirement_ref(task: Mapping, criterion: str) -> dict:
+def _requirement_ref(task: Mapping, criterion: str, obs: Mapping | None = None) -> dict:
+    """The requirement version a defect report names: the task's own ref, else the version the run's evidence bound
+    (run 31: the plan may verify a criterion of another APPROVED requirement that an expected obligation covers)."""
     rid = criterion.rsplit(".", 1)[0]
     for r in task.get("requirement_refs") or []:
         if isinstance(r, Mapping) and r.get("id") == rid:
             return {"id": rid, "version": int(r["version"])}
+    bound = (obs or {}).get("requirement_versions") or {}
+    if rid in bound:
+        return {"id": rid, "version": int(bound[rid])}
     raise ValidationError(f"criterion {criterion} belongs to no requirement of the task")
 
 
@@ -177,18 +182,25 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
     defects = thaw(p.data.get(DEFECTS)) or {}
     last = (defects.get("reports") or [{}])[-1]
     if last.get("attempt") != attempt + 1:
-        crit = failed[0]["criteria"][0] if failed[0]["criteria"] else None
+        own = {str(r.get("id")) for r in d.get("requirement_refs") or [] if isinstance(r, Mapping)}
+        # prefer a failing criterion of the task's own requirements for the report
+        crit = next((c for f in failed for c in f["criteria"] if c.rsplit(".", 1)[0] in own),
+                    failed[0]["criteria"][0] if failed[0]["criteria"] else None)
         if crit is None:
             return _t10(engine, p, "UNRECOVERABLE", "a failing obligation names no criterion of the task", clock)
         try:
             # minimal observation: requirement, criterion, failure class. The verifier's detail text names protected
             # tests, so none of it reaches the builder (the sanitizer would degrade it anyway).
             nr = next((f for f in failed if "SERVICE_NOT_READY" in f["failure_classes"] and f.get("facts")), None)
-            if nr is not None:
-                crit = nr["criteria"][0] if nr["criteria"] else crit
-                ob = not_ready_observation(_requirement_ref(d, crit), crit, rclass, nr["facts"])
-            else:
-                ob = Observation(_requirement_ref(d, crit), crit, rclass)
+            try:
+                if nr is not None:
+                    crit = nr["criteria"][0] if nr["criteria"] else crit
+                    ob = not_ready_observation(_requirement_ref(d, crit, obs), crit, rclass, nr["facts"])
+                else:
+                    ob = Observation(_requirement_ref(d, crit, obs), crit, rclass)
+            except ValidationError as e:
+                # run 31: deterministic, so never a ROUTE_ERROR re-tried every round; the task ends with the reason
+                return _t10(engine, p, "UNRECOVERABLE", f"no defect report can be built for the builder: {e}", clock)
             report = desk.deliver(task_id, ob, ProtectedMaterial.build(()))
         except CapReached:
             return {"task": task_id, "action": "T10", "failure_class": "UNRECOVERABLE",

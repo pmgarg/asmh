@@ -13,7 +13,8 @@
   criterion whose id it names; any other claim stays an unsupported-claim gap, which blocks T12), and the product's build and test interface from
   ``product_of(project_id)`` ({build_command, service_command, service_port, pythonpath, timeout_s}: the controller's
   trusted runtime configuration, never the candidate's);
-* requirement_versions: the task's requirement refs; suite: {suite_id, digest} of the project's protected store.
+* requirement_versions: the task's requirement refs, plus the current APPROVED version of the requirement of any criterion
+  the plan adds from an expected obligation (run 31); suite: {suite_id, digest} of the project's protected store.
 
 Returns None (the worker reports WAITING, nothing recorded) while any input is missing: no run result with a commit, no
 repo, no design compilation, no protected store or no product configuration.
@@ -28,6 +29,7 @@ from asmh.thread.api import CurrentVersions
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation, expected_obligations
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.service import VerificationPlan
+from asmh.verify.signed_evidence import criterion_requirement
 from asmh.verify.test_jobs import _compilation
 
 SUITE_ID = "protected"
@@ -139,6 +141,8 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             result = run_result_of(view, d, run_id)
             comp, _why = _compilation(current_design_record(view, d["project_id"]))
             expected = task_expected(view, comp, tid, d) if comp is not None else None
+            approved = {p.entity_id: int(p.data.get("version", 1)) for p in view.projections("requirement")
+                        if p.data.get("project_id") == d["project_id"] and p.state == "APPROVED" and not p.data.get("stale")}
         if not isinstance(result, Mapping) or not result.get("commit") or comp is None:
             return None
         pid = d["project_id"]
@@ -154,8 +158,17 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
         # a criterion of another task (TO-HEALTH: health + port) has its test filed there, so level 2, which selects
         # tests by criterion, must also run the obligation's other (served) criteria or the obligation is never observed
         covers = {o["id"]: tuple(o.get("criteria") or ()) for o in comp.get("test_obligations") or []}
-        criteria += tuple(sorted({c for e in expected or () for c in covers.get(e["id"], ())}
-                                 - set(criteria) - set(cli_only)))
+        extra = sorted({c for e in expected or () for c in covers.get(e["id"], ())} - set(criteria) - set(cli_only))
+        # run 31: evidence binds the version of the requirement its criterion belongs to. The task's refs pin its own
+        # requirements; an added criterion of another requirement binds that requirement's current APPROVED version,
+        # and one whose requirement is not APPROVED (draft, superseded, stale) is never run (fail closed: an obligation
+        # left undecided by it is re-verified, then ends the task with the reason, never an endless wait)
+        versions = {r["id"]: int(r["version"]) for r in d.get("requirement_refs") or []}
+        unapproved = sorted({criterion_requirement(c) for c in extra} - set(versions) - set(approved))
+        extra = [c for c in extra if criterion_requirement(c) not in unapproved]
+        versions.update({criterion_requirement(c): approved[criterion_requirement(c)] for c in extra
+                         if criterion_requirement(c) not in versions})
+        criteria += tuple(extra)
         tier2 = [e["id"] for e in expected or () if e.get("requires_controller_observation")]
         if tier2 and hasattr(store, "obligation_status"):
             st = store.obligation_status(CONTROLLER, purpose=f"level 2 inputs of task {tid}", obligation_ids=tier2)
@@ -176,7 +189,7 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
                 "builder": {"id": d.get("role") or "builder", "kind": "agent_role"},
                 "candidate_run": run_id, "verifying_run": new_id("run"),
                 "expected": expected,
-                "requirement_versions": {r["id"]: int(r["version"]) for r in d.get("requirement_refs") or []},
+                "requirement_versions": versions,
                 "suite": {"suite_id": SUITE_ID, "digest": store.suite_digest()}}
     return job
 
