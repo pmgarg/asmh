@@ -80,3 +80,12 @@ next in committed state. Builder evidence only. The reviewer decides closure.
 
 * No real-model run has yet reached whole-product validation, so the CR-0018 install journey and the CR-0017 human
   source review are exercised only in composed tests.
+
+* The real-model workflow's aggregate budget gate counts the run's own ledger reservation as committed and then
+  asks for the run budget again from what remains (run 29's first dispatch was refused at USD 0). It fails closed;
+  until it is corrected on the governance branch, a run is dispatched with a budget no larger than the remaining cap
+  after its own reservation.
+
+* Merge requests (run 29): source branch == target branch was accepted at submit and refused only when the integration
+  controller brought the candidate in, after the task had SUCCEEDED, with no path back to the builder. D is moving the
+  check in run and adding a bounded path; C adds the branch rule to the builder context.
