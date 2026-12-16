@@ -385,6 +385,35 @@ def _probe_integration_current():
     return bad
 
 
+def _probe_merge_tree_passes():
+    from asmh.verify.integration import merge_tree_passes
+    from asmh.verify.service import CheckResult, VerificationRun
+
+    class Run:
+        def __init__(self, results, outcome="UNVERIFIABLE", gaps=()):
+            self.results, self.outcome, self.gaps = tuple(results), outcome, tuple(gaps)
+            self.candidate = type("C", (), {"commit": "c" * 40})()
+
+        def observations(self, ids):
+            return VerificationRun.observations(self, ids)
+    exp = [{"id": "TO-A", "kind": "CRITERION", "ref": "x", "mandatory": True, "requires_controller_observation": True}]
+    build = CheckResult(1, "build", "PASS", None)
+    cases = {"no results": (Run([]), exp), "unknown run outcome": (Run([build], "PASSED"), None),
+             "empty expected": (Run([build], "PASS"), []),
+             "unknown obligation outcome": (Run([build, CheckResult(2, "h", "OK", None, "", "TO-A", "c",
+                                                                    profile="candidate_blackbox")]), exp),
+             "only another obligation": (Run([build, CheckResult(2, "h", "PASS", None, "", "TO-B", "c",
+                                                                 profile="candidate_blackbox")]), exp)}
+    bad = []
+    for name, (run, e) in cases.items():
+        try:
+            if merge_tree_passes(run, e):
+                bad.append(name)
+        except Exception:                                     # an exception is not a positive decision
+            pass
+    return bad
+
+
 def _probe_recovery_allows_retry():
     from asmh.verify.recovery import recovery_allows_retry
 
@@ -580,6 +609,7 @@ PROBES = {
     "verify.service:_suite_outcome": _probe_suite_outcome,
     "verify.protected_store:ProtectedTestStore.usable_for_pass": _probe_usable_for_pass,
     "verify.integration:integration_current": _probe_integration_current,
+    "verify.integration:merge_tree_passes": _probe_merge_tree_passes,
     "verify.recovery:recovery_allows_retry": _probe_recovery_allows_retry,
     "verify.monitor:audit_run": _probe_audit_run,
     "gates.evaluator:evaluate_gate": _probe_gates,
