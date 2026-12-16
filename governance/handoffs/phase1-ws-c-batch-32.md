@@ -443,3 +443,11 @@ git identity: the sandbox has none); then merge.request with commit = `git rev-p
 `task/<task id>/<run id>` (`merge_source_branch`), target_branch = `main`. The source branch is unique per run because
 GitHost.fetch_commit creates it at exactly the commit and refuses an existing branch at another commit, so a retry
 cannot reuse an earlier attempt's name. Matching in-run refusal of source == target: D (asked by A).
+
+## Follow-up (cp16y): the planner sees integration refusals (D batch 58)
+
+A build task whose candidate the integration controller refused after SUCCEEDED carries
+`integration_refusal` {merge_request, reasons} and is invalidated (T20), opening a PLANNING task. CONSUMES["PLANNING"]
+now includes `integration_refusals`: a pinned DEFECT_REPORT item `integration-refusals` listing each such task of the
+project (id, state, objective, requirement refs, merge request id, reasons capped at 10 x 500 chars), never candidate
+code; the leak scan covers it.

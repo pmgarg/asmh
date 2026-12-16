@@ -249,7 +249,7 @@ CONSUMES: dict[str, tuple[str, ...]] = {
     "DISCOVERY": ("project",),
     "ELICITATION": ("discovery", "requirements_all"),
     "DESIGN": ("discovery", "elicitation", "constraints", "requirements", "research_plan", "design"),
-    "PLANNING": ("constraints", "requirements", "design", "capabilities", "parameters"),
+    "PLANNING": ("constraints", "requirements", "design", "capabilities", "parameters", "integration_refusals"),
     "RESEARCH": ("discovery", "requirements", "research_plan"),
     "IMPLEMENTATION": ("constraints", "task_requirements", "design"),
     "REPAIR": ("constraints", "task_requirements", "design"),
@@ -1076,6 +1076,29 @@ class TaskContext:
         if not served:
             rule = "No runtime of this plane is known to serve any policy: give every task `required_policies: []`."
         return {"required_policies_allowed": allowed, "policies_by_runtime": served, "required_policies_rule": rule}
+
+    def _integration_refusals(self, u, pid, pdata, task) -> list[CandidateItem]:
+        """D batch 58: a build task whose candidate the integration controller refused after the task SUCCEEDED carries
+        `integration_refusal` {merge_request, reasons} and is invalidated (T20), which opens a PLANNING task. The
+        planner sees each such task's objective, state and the controller's reasons (never candidate code; the leak
+        scan covers the item like every other), so it can re-plan the work knowing why."""
+        rows = []
+        for t in sorted(u.projections.list("task"), key=lambda x: x.entity_id):
+            d = t.data
+            ref = d.get("integration_refusal")
+            if d.get("project_id") != pid or not isinstance(ref, Mapping):
+                continue
+            reasons = [str(r)[:500] for r in (ref.get("reasons") or ())][:10]
+            rows.append({"task": t.entity_id, "state": t.state, "objective": d.get("objective"),
+                         "requirement_refs": thaw(d.get("requirement_refs")), "merge_request": ref.get("merge_request"),
+                         "reasons": reasons})
+        if not rows:
+            return []
+        text = ("Build tasks whose verified candidate the integration controller refused to merge (each is "
+                "invalidated; re-plan its work so the refusal cannot recur, e.g. a new task with the same objective "
+                "and requirement references):\n" + json.dumps(rows, indent=1, ensure_ascii=False))
+        return [CandidateItem("DEFECT_REPORT", "integration-refusals", _cap(text, self.max_chars), "SPEC",
+                              pinned=True)]
 
     def _capabilities(self, u, pid, pdata, task) -> list[CandidateItem]:
         """The capability register (SR-24): capabilities and this cycle's selected objectives."""
