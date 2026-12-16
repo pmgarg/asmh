@@ -288,7 +288,7 @@ class ProtectedTestJobs:
             launch_why = self._launch_problems(project_id, it)
             if "GRANTED" in by and launch_why:
                 out.append({"handle": h, "approval": by["GRANTED"], "action": "REFUSED",
-                            "reason": "launch configuration refused (CR-0020): " + "; ".join(launch_why)})
+                            "reason": "test refused at TEST_REVIEW binding: " + "; ".join(launch_why)})
             elif "GRANTED" in by:
                 rid = by["GRANTED"]
                 d = next(d for r, _, d in mine if r == rid)
@@ -334,7 +334,7 @@ class ProtectedTestJobs:
         if comp is None:
             return [why] if item.get("launch") else []
         ob = next((o for o in comp.get("test_obligations") or () if o.get("id") == item.get("obligation_id")), None)
-        rec = {"mode": "BLACK_BOX", "criterion": item.get("criterion"), **({"launch": item["launch"]}
+        rec = {"mode": item.get("mode") or "BLACK_BOX", "criterion": item.get("criterion"), **({"launch": item["launch"]}
                                                                           if item.get("launch") else {})}
         if ob is not None and item.get("criterion") is None:
             rec["criterion"] = next(iter(ob.get("criteria") or ()), None)

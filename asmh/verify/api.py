@@ -188,3 +188,11 @@ __all__ += ["DEFAULT_LAUNCH", "OVERLAY_KEYS", "RESERVED_LAUNCH_MARKERS", "RESERV
             "RESERVED_LAUNCH_PREFIXES", "declaration_problems", "launch_configuration_digest", "launch_problems",
             "launch_settings", "overlay_schemas", "reserved_launch_name", "schema_errors", "validate_design_compilation",
             "validate_protected_test", "value_problem", "DISPUTE_RECORD", "dispute_id"]
+
+# verifier capability register (A's capability-gap review): obligation -> route or the missing capability
+from asmh.verify.capabilities import (BLACK_BOX_TEST, CAPABILITIES, HUMAN_REVIEW, IN_PROCESS_TEST,  # noqa: E402
+                                      PRODUCT_JOURNEY, design_routes, obligation_route, register,
+                                      route_problem_for_test, unroutable)
+
+__all__ += ["BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "design_routes",
+            "obligation_route", "register", "route_problem_for_test", "unroutable"]

@@ -416,6 +416,7 @@ class ProtectedTestStore:
             if e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None:
                 r = e.record["requirement"]
                 out.append({"handle": h, "obligation_id": e.record.get("obligation_id"), "criterion": e.record["criterion"],
+                            "mode": e.record.get("mode"),
                             "body_digest": bytes_digest(e.body),
                             "requirement": {"id": r["id"], "version": self.current_requirement_version(r["id"], r["version"])},
                             **({"launch": {"settings": LAUNCH.launch_settings(e.record)},
