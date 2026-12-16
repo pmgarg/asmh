@@ -182,6 +182,9 @@ def cli_step_errors(journey: Mapping, manifest) -> list[str]:
     for s in journey.get("steps") or []:
         if not isinstance(s, dict):
             continue
+        if s.get("do") == "device":
+            E.append(f"FR-VR-36: journey {jid} has a device step; the product sandbox has no device adapter in phase 1, so "
+                     "the journey could never pass (W4-D2): refused at registration")
         if s.get("do") == "cli" and s.get("command") not in cmds:
             E.append(f"FR-VR-36 (CR-0017): journey {jid} runs CLI command {s.get('command')!r}, which the manifest does "
                      "not declare in interfaces.cli")
