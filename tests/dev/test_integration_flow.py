@@ -2859,7 +2859,10 @@ class PiRuntime:
                         repo_of=lambda pid: p.product_repo,
                         # C4: this harness holds no hidden grader material, and the trial's QA reference criterion
                         # is matched exactly to the requirement the agents already hold (amendment 3)
-                        qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [])
+                        qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [],
+                        # CR-0020: D's launch configuration is composed, so agents are told how to declare startup
+                        # settings, request a launch in a test and read settings when built (C cp17a)
+                        launch_configuration=True)
 
     # ---------------------------------------------------------------- the conductor's launcher port
     def launch_all(self, pid):
