@@ -34,8 +34,9 @@ CAP_ADD = {"candidate_in_process": {"SETUID", "SETGID"}}
 USERS = {"candidate_in_process": "0:0"}                       # the trusted runner drops the candidate side to 10001
 DEFAULT_USER = "10001:10001"
 ENV_ALLOWED = frozenset({"PYTHONHASHSEED", "PYTHONDONTWRITEBYTECODE", "PYTEST_DISABLE_PLUGIN_AUTOLOAD", "TZ", "HOME",
-                         "ASMH_TARGET_HOST", "ASMH_TARGET_PORT", "ASMH_TARGET", "ASMH_READY_S"})
-ENV_DRIVER_ONLY = frozenset({"ASMH_TARGET_HOST", "ASMH_TARGET_PORT", "ASMH_TARGET", "ASMH_READY_S"})
+                         "ASMH_TARGET_HOST", "ASMH_TARGET_PORT", "ASMH_TARGET", "ASMH_READY_S", "ASMH_TARGET_PORTS"})
+ENV_DRIVER_ONLY = frozenset({"ASMH_TARGET_HOST", "ASMH_TARGET_PORT", "ASMH_TARGET", "ASMH_READY_S",
+                             "ASMH_TARGET_PORTS"})
 FORBIDDEN_FLAGS = ("--privileged", "--pid", "--uts", "--userns", "--device", "--volumes-from", "--mount",
                    "--add-host", "--dns", "--link", "--publish", "-p", "--publish-all", "-P", "--security-opt=seccomp",
                    "--cgroupns", "--gpus", "--runtime", "--sysctl", "--group-add", "--env-file=")
@@ -84,8 +85,11 @@ def parse_run(argv: list[str] | tuple[str, ...]) -> RunSpec:
     raise PolicyDenied("docker run without an image")
 
 
-def problems(argv, profile: str, *, internal_networks: frozenset[str] | set[str] = frozenset()) -> list[str]:
-    """Every way the argv departs from the profile (empty = conforms)."""
+def problems(argv, profile: str, *, internal_networks: frozenset[str] | set[str] = frozenset(),
+             launch_names: frozenset[str] | set[str] = frozenset()) -> list[str]:
+    """Every way the argv departs from the profile (empty = conforms). `launch_names` (CR-0020): the startup settings
+    the controller validated for this candidate launch; allowed only in candidate_blackbox, never a reserved name or a
+    variable the profile sets itself."""
     if profile not in PROFILES:
         return [f"unknown isolation profile {profile!r}"]
     try:
@@ -136,6 +140,9 @@ def problems(argv, profile: str, *, internal_networks: frozenset[str] | set[str]
         name = (v or "").split("=", 1)[0]
         if "=" not in (v or ""):
             p.append(f"environment variable {name!r} inherited from the host")
+        elif name in launch_names and profile == "candidate_blackbox" and name not in ENV_ALLOWED \
+                and _reserved(name) is None:
+            continue
         elif name not in ENV_ALLOWED or (name in ENV_DRIVER_ONLY and profile != "blackbox_driver"):
             p.append(f"environment variable {name!r} not allowed for {profile}")
     seen: dict[str, str] = {}
@@ -168,8 +175,13 @@ def problems(argv, profile: str, *, internal_networks: frozenset[str] | set[str]
     return p
 
 
-def enforce(argv, profile: str, *, internal_networks=frozenset()) -> None:
+def _reserved(name: str) -> str | None:
+    from asmh.verify.launch import reserved_launch_name
+    return reserved_launch_name(name, ENV_ALLOWED)
+
+
+def enforce(argv, profile: str, *, internal_networks=frozenset(), launch_names=frozenset()) -> None:
     """Refuse (PolicyDenied) a container whose argv departs from its profile. Called before every docker run."""
-    p = problems(argv, profile, internal_networks=internal_networks)
+    p = problems(argv, profile, internal_networks=internal_networks, launch_names=launch_names)
     if p:
         raise PolicyDenied(f"isolation profile {profile} violated: " + "; ".join(p))

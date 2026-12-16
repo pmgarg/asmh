@@ -1,0 +1,294 @@
+"""CR-0020 (APPROVED 2026-12-16 12:27 UTC): test-specific product launch configuration for black-box verification.
+
+A design may declare startup settings (``configuration``); a test obligation names the settings its tests launch the
+candidate with (``launch_settings``); a protected BLACK_BOX test may carry ``launch: {"settings": {NAME: "value"}}``. The
+trusted verification controller checks the test against the APPROVED design when it is submitted, when its TEST_REVIEW
+is bound and again when it launches the candidate, and starts a fresh, isolated candidate instance with exactly those
+settings as environment variables for that test (each black-box test already gets its own container and network). The
+executable, command line, user, mounts, network, image and policies come only from the controller's sandbox profile.
+
+Contract shapes (K5 overlays derived here from the frozen schemas; a document without the new fields validates against
+both):
+
+* design-compilation ``configuration``: ``[{name, channel: "ENV", type: "string"|"integer"|"boolean", pattern?, enum?,
+  range? {min, max} (integer), default (string) XOR required: true, criteria [criterion ids, >= 1], interfaces?,
+  sensitive: false}]``; test obligation ``launch_settings``: ``[names]``.
+* protected-test ``launch``: ``{"settings": {NAME: "value"}}`` (values are strings; BLACK_BOX only).
+* The declared constraint bounds the values a TEST may pass; a specification that needs an invalid-value case declares
+  the setting so that the value is in its constraint (for example type string with an enum).
+
+Rules (refusals name the reason):
+
+* Every name in a test's settings is declared by the design, is not reserved (:func:`reserved_launch_name`, also when the
+  design declares it) and its value meets the declared constraint; the test's criterion is one the setting names.
+* The test's setting NAMES are exactly its obligation's ``launch_settings``: every test of an obligation launches the same
+  way, so one observation and its signed records bind one configuration (B's ``obligation_launch_problem``); positive,
+  default and invalid cases are separate obligations.
+* ``launch_configuration_digest`` = ``record_digest(settings)`` (``{}`` for the default launch), the same value as B's
+  ``asmh.thread.api.launch_configuration_digest``; the observation and each signed CRITERION record carry it.
+"""
+from __future__ import annotations
+
+import copy
+import re
+from functools import lru_cache
+from typing import Any, Iterable, Mapping
+
+from asmh.core.api import ValidationError, record_digest
+from asmh.schemas import k5
+
+CR = "CR-0020"
+NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+CHANNELS = ("ENV",)
+TYPES = ("string", "integer", "boolean")
+RESERVED_LAUNCH_NAMES = frozenset({"PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "OLDPWD", "TMPDIR", "HOSTNAME",
+                                   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "FTP_PROXY", "TZ", "TERM"})
+RESERVED_LAUNCH_PREFIXES = ("LD_", "PYTHON", "ASMH_", "DOCKER_", "SSL_", "REQUESTS_CA", "CURL_CA", "GIT_", "PIP_")
+RESERVED_LAUNCH_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL")
+MAX_VALUE = 1024
+DEFAULT_LAUNCH = record_digest({})
+
+
+def reserved_launch_name(name: str, sandbox_names: Iterable[str] = ()) -> str | None:
+    """Why `name` may never be a test launch setting (None: it may). Case-insensitive; always refused whatever the
+    design declares. `sandbox_names`: the variables the controller's sandbox profile sets for the launch."""
+    if not isinstance(name, str) or not NAME_RE.match(name):
+        return f"setting name {name!r} is not an upper-case environment name (^[A-Z][A-Z0-9_]{{0,63}}$)"
+    up = name.upper()
+    if up in RESERVED_LAUNCH_NAMES:
+        return f"{name} is reserved (process, user or network environment)"
+    p = next((x for x in RESERVED_LAUNCH_PREFIXES if up.startswith(x)), None)
+    if p:
+        return f"{name} is reserved (prefix {p}: loader, interpreter, harness or tool environment)"
+    m = next((x for x in RESERVED_LAUNCH_MARKERS if x in up), None)
+    if m:
+        return f"{name} is reserved (credential-like name, contains {m}): secrets are never test launch settings"
+    if up in {str(s).upper() for s in sandbox_names}:
+        return f"{name} is set by the controller's sandbox profile"
+    return None
+
+
+def launch_configuration_digest(settings: Mapping[str, str] | None) -> str:
+    return record_digest(dict(settings or {}))
+
+
+# ------------------------------------------------------------------ K5 overlays
+_SETTING = {
+    "type": "object", "additionalProperties": False,
+    "required": ["name", "channel", "type", "criteria", "sensitive"],
+    "properties": {
+        "name": {"type": "string", "pattern": NAME_RE.pattern},
+        "channel": {"type": "string", "enum": list(CHANNELS)},
+        "type": {"type": "string", "enum": list(TYPES)},
+        "pattern": {"type": "string", "minLength": 1, "maxLength": 512},
+        "enum": {"type": "array", "items": {"type": "string", "maxLength": MAX_VALUE}, "minItems": 1, "uniqueItems": True},
+        "range": {"type": "object", "additionalProperties": False, "required": ["min", "max"],
+                  "properties": {"min": {"type": "integer"}, "max": {"type": "integer"}}},
+        "default": {"type": "string", "maxLength": MAX_VALUE},
+        "required": {"const": True},
+        "criteria": {"type": "array", "items": {"$ref": "../common.schema.json#/$defs/criterionId"}, "minItems": 1},
+        "interfaces": {"type": "array", "items": {"type": "string"}},
+        "sensitive": {"const": False},
+        "description": {"type": "string", "maxLength": 2000},
+    },
+    "oneOf": [{"required": ["default"], "not": {"required": ["required"]}},
+              {"required": ["required"], "not": {"required": ["default"]}}],
+}
+_LAUNCH = {"type": "object", "additionalProperties": False, "required": ["settings"],
+           "properties": {"settings": {"type": "object", "minProperties": 1, "maxProperties": 16,
+                                       "propertyNames": {"pattern": NAME_RE.pattern},
+                                       "additionalProperties": {"type": "string", "maxLength": MAX_VALUE}}}}
+
+
+@lru_cache(maxsize=1)
+def overlay_schemas() -> dict[str, dict]:
+    """{overlay key: schema} derived from the frozen K5 schemas (never edited)."""
+    dc = copy.deepcopy(k5().schema("artifacts/design-compilation.schema.json"))
+    dc["$id"] = dc["$id"].replace("design-compilation.schema.json", "design-compilation.cr-0020.schema.json")
+    dc["title"] = f"{dc.get('title', '')} ({CR} overlay)"
+    dc["properties"]["configuration"] = {"type": "array", "items": _SETTING}
+    item = dc["properties"]["test_obligations"]["items"]
+    item["properties"]["launch_settings"] = {"type": "array", "items": {"type": "string", "pattern": NAME_RE.pattern},
+                                             "uniqueItems": True}
+    pt = copy.deepcopy(k5().schema("artifacts/protected-test.schema.json"))
+    pt["$id"] = pt["$id"].replace("protected-test.schema.json", "protected-test.cr-0020.schema.json")
+    pt["title"] = f"{pt.get('title', '')} ({CR} overlay)"
+    pt["properties"]["launch"] = _LAUNCH
+    pt["allOf"] = list(pt.get("allOf", [])) + [{"if": {"required": ["launch"]},
+                                                "then": {"properties": {"mode": {"const": "BLACK_BOX"}}}}]
+    digest = {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+    os_ = copy.deepcopy(k5().schema("artifacts/obligation-set.schema.json"))
+    os_["$id"] = os_["$id"].replace("obligation-set.schema.json", "obligation-set.cr-0020.schema.json")
+    os_["title"] = f"{os_.get('title', '')} ({CR} overlay)"
+    os_["properties"]["expected"]["items"]["properties"]["launch_settings"] = copy.deepcopy(
+        item["properties"]["launch_settings"])
+    os_["properties"]["observed"]["items"]["properties"]["launch_configuration_digest"] = dict(digest)
+    ve = copy.deepcopy(k5().schema("entities/verification-evidence.schema.json"))
+    ve["$id"] = ve["$id"].replace("verification-evidence.schema.json", "verification-evidence.cr-0020.schema.json")
+    ve["title"] = f"{ve.get('title', '')} ({CR} overlay)"
+    ve["properties"]["launch_configuration_digest"] = dict(digest)
+    return {"artifacts/design-compilation.cr-0020.schema.json": dc, "artifacts/protected-test.cr-0020.schema.json": pt,
+            "artifacts/obligation-set.cr-0020.schema.json": os_,
+            "entities/verification-evidence.cr-0020.schema.json": ve}
+
+
+@lru_cache(maxsize=4)
+def _cached(key: str):
+    from jsonschema import Draft202012Validator
+    s = overlay_schemas()[key]
+    Draft202012Validator.check_schema(s)
+    return Draft202012Validator(s, registry=k5().registry)
+
+
+OVERLAY_KEYS = {"design-compilation": "artifacts/design-compilation.cr-0020.schema.json",
+                "protected-test": "artifacts/protected-test.cr-0020.schema.json",
+                "obligation-set": "artifacts/obligation-set.cr-0020.schema.json",
+                "verification-evidence": "entities/verification-evidence.cr-0020.schema.json"}
+
+
+def schema_errors(kind: str, doc: Mapping) -> list[str]:
+    """Errors of `doc` against the CR-0020 overlay of the K5 schema `kind` (design-compilation, protected-test,
+    obligation-set, verification-evidence). A document without the CR-0020 fields gets the frozen schema's errors."""
+    key = OVERLAY_KEYS[kind]
+    return sorted(f"{'/'.join(map(str, e.absolute_path)) or '(root)'}: {e.message}"
+                  for e in _cached(key).iter_errors(dict(doc)))
+
+
+def validate_protected_test(rec: Mapping) -> None:
+    errs = schema_errors("protected-test", rec)
+    if errs:
+        raise ValidationError(f"protected test is not a valid K5 protected-test ({CR} overlay): {errs[:3]}")
+
+
+# ------------------------------------------------------------------ design side
+def value_problem(setting: Mapping, value: Any) -> str | None:
+    """Why `value` is outside the declared constraint of `setting` (None: inside)."""
+    n = setting.get("name")
+    if not isinstance(value, str) or len(value) > MAX_VALUE or "\x00" in value or "\n" in value:
+        return f"{n}: value must be a single-line string of at most {MAX_VALUE} characters"
+    t = setting.get("type")
+    if t == "integer":
+        if not re.fullmatch(r"-?[0-9]{1,18}", value):
+            return f"{n}: {value!r} is not a decimal integer"
+        r = setting.get("range")
+        if isinstance(r, Mapping) and not (int(r["min"]) <= int(value) <= int(r["max"])):
+            return f"{n}: {value} is outside the declared range {r['min']}..{r['max']}"
+    elif t == "boolean":
+        if value not in ("true", "false"):
+            return f"{n}: {value!r} is not true or false"
+    elif t != "string":
+        return f"{n}: unknown declared type {t!r}"
+    enum = setting.get("enum")
+    if enum is not None and value not in enum:
+        return f"{n}: {value!r} is not one of the declared values {list(enum)}"
+    pat = setting.get("pattern")
+    if pat is not None:
+        try:
+            if not re.fullmatch(pat, value):
+                return f"{n}: {value!r} does not match the declared pattern"
+        except re.error:
+            return f"{n}: the declared pattern is not a valid regular expression"
+    return None
+
+
+def declaration_problems(configuration: Iterable[Mapping] | None) -> list[str]:
+    """Semantic checks of a design's declared startup settings beyond the schema: reserved names (refused even if
+    declared), secrets, a default that meets its own constraint, a range only on integers."""
+    out = []
+    for s in configuration or ():
+        if not isinstance(s, Mapping):
+            out.append("configuration entry is not an object")
+            continue
+        n = s.get("name")
+        why = reserved_launch_name(n) if isinstance(n, str) else "configuration entry has no name"
+        if why:
+            out.append(f"configuration: {why}")
+        if s.get("sensitive") is not False:
+            out.append(f"configuration: {n} must be sensitive: false (secrets are never test launch settings)")
+        if s.get("channel") not in CHANNELS:
+            out.append(f"configuration: {n} channel {s.get('channel')!r} is not supported (phase 1: ENV)")
+        if s.get("range") is not None and s.get("type") != "integer":
+            out.append(f"configuration: {n} declares a range but is not an integer")
+        if "default" in s:
+            v = value_problem(s, s["default"])
+            if v:
+                out.append(f"configuration: default of {v}")
+    return out
+
+
+def validate_design_compilation(content: Mapping) -> list[str]:
+    """K5 design-compilation (with the CR-0020 overlay) + the declaration checks. Empty: valid."""
+    return schema_errors("design-compilation", content) + declaration_problems(content.get("configuration"))
+
+
+# ------------------------------------------------------------------ test side
+def launch_settings(rec: Mapping) -> dict[str, str]:
+    """The settings a protected test asks its candidate to be launched with ({} = the default launch)."""
+    launch = rec.get("launch")
+    if launch is None:
+        return {}
+    if not isinstance(launch, Mapping) or not isinstance(launch.get("settings"), Mapping):
+        raise ValidationError("launch must be {\"settings\": {NAME: \"value\"}}")
+    return {str(k): v for k, v in launch["settings"].items()}
+
+
+def launch_problems(rec: Mapping, obligation: Mapping | None, configuration: Iterable[Mapping] | None, *,
+                    sandbox_names: Iterable[str] = ()) -> list[str]:
+    """Why a protected test may not launch the candidate the way it asks (empty: it may). `configuration` is the
+    APPROVED design's declaration list; `obligation` the test's obligation in that design (None: only the setting
+    checks, as at launch time)."""
+    try:
+        settings = launch_settings(rec)
+    except ValidationError as e:
+        return [str(e)]
+    out = []
+    decl = {s.get("name"): s for s in configuration or () if isinstance(s, Mapping)}
+    if settings and rec.get("mode") != "BLACK_BOX":
+        out.append("only a BLACK_BOX test may set launch settings (the controller launches the candidate for it)")
+    for n, v in sorted(settings.items()):
+        why = reserved_launch_name(n, sandbox_names)
+        if why:
+            out.append(why)
+            continue
+        s = decl.get(n)
+        if s is None:
+            out.append(f"{n} is not a startup setting the approved design declares")
+            continue
+        if s.get("sensitive") is not False or s.get("channel") not in CHANNELS:
+            out.append(f"{n} is not a declared non-sensitive ENV setting")
+            continue
+        vp = value_problem(s, v)
+        if vp:
+            out.append(vp)
+        if rec.get("criterion") not in (s.get("criteria") or ()):
+            out.append(f"{n} is declared for criteria {list(s.get('criteria') or ())}, not the test's criterion "
+                       f"{rec.get('criterion')}")
+    if obligation is not None:
+        want = sorted(set(obligation.get("launch_settings") or ()))
+        if sorted(settings) != want:
+            out.append(f"obligation {obligation.get('id')} launches with settings {want or 'none (default launch)'}; "
+                       f"the test sets {sorted(settings) or 'none'}")
+    return out
+
+
+def launch_env(rec: Mapping, configuration: Iterable[Mapping] | None, *, sandbox_names: Iterable[str]) -> dict[str, str]:
+    """The controller's launch-time check: the validated settings to apply, or ValidationError (never applied)."""
+    problems = launch_problems(rec, None, configuration, sandbox_names=sandbox_names)
+    if problems:
+        raise ValidationError("launch configuration refused: " + "; ".join(problems))
+    return launch_settings(rec)
+
+
+def run_launch(obligation_id: str, digests: set) -> str:
+    """The one launch configuration an obligation's results were observed under; mixed configurations never count as
+    either (ValidationError: the controller records no evidence for it, fail closed)."""
+    if len(digests) != 1:
+        raise ValidationError(f"obligation {obligation_id}: results under {len(digests)} launch configurations; "
+                              "every test of an obligation launches the same way (CR-0020)")
+    return next(iter(digests))
+
+
+__all__ = ["run_launch", "CR", "DEFAULT_LAUNCH", "OVERLAY_KEYS", "RESERVED_LAUNCH_MARKERS", "RESERVED_LAUNCH_NAMES", "RESERVED_LAUNCH_PREFIXES",
+           "declaration_problems", "launch_configuration_digest", "launch_env", "launch_problems", "launch_settings",
+           "overlay_schemas", "reserved_launch_name", "schema_errors", "validate_design_compilation",
+           "validate_protected_test", "value_problem"]

@@ -39,8 +39,8 @@ import hashlib
 
 from asmh.core.api import AsmhError, Conflict, ReadView, Unavailable, new_id, record_digest, thaw
 from asmh.policy.api import binds_digest
-from asmh.schemas import k5
 from asmh.verify.failure_route import DISPUTE_RECORD
+from asmh.verify import launch as LAUNCH
 from asmh.verify.jobs import CONTROLLER, order_verification_job
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation
 
@@ -49,8 +49,10 @@ REVIEW_EXPIRES_S = 7 * 86400
 
 
 def review_binds(item: Mapping) -> dict:
-    """What a TEST_REVIEW of an awaiting test must bind (ProtectedTestStore.review_binding_problems checks the same)."""
-    return {"artifact_digests": [item["body_digest"]], "requirement_versions": [dict(item["requirement"])]}
+    """What a TEST_REVIEW of an awaiting test must bind (ProtectedTestStore.review_binding_problems checks the same):
+    the body digest and, for a test with launch settings, their configuration digest (CR-0020)."""
+    extra = [item["launch_configuration_digest"]] if item.get("launch_configuration_digest") else []
+    return {"artifact_digests": [item["body_digest"], *extra], "requirement_versions": [dict(item["requirement"])]}
 
 
 def _request_review(approvals: Any, project_id: str, item: Mapping, requested_by: Mapping, required_role: str,
@@ -129,7 +131,7 @@ def _compilation(rec) -> tuple[dict | None, str]:
     content = thaw(rec.data).get("content")
     if not isinstance(content, dict):
         return None, "the design record has no design-compilation content"
-    errs = sorted(e.message for e in k5().validator("artifacts/design-compilation.schema.json").iter_errors(content))
+    errs = LAUNCH.validate_design_compilation(content)       # K5 + the CR-0020 overlay (startup settings)
     if errs:
         return None, f"the design record is not a K5 design-compilation: {errs[:3]}"
     return content, ""
@@ -283,7 +285,11 @@ class ProtectedTestJobs:
             mine = [(rid, st, d) for rid, st, d in aps if (d.get("subject") or {}).get("id") == h
                     and d.get("binds_digest") == binds_digest(review_binds(it))]
             by = {st: rid for rid, st, d in sorted(mine, key=lambda x: x[2].get("created_at", ""))}
-            if "GRANTED" in by:
+            launch_why = self._launch_problems(project_id, it)
+            if "GRANTED" in by and launch_why:
+                out.append({"handle": h, "approval": by["GRANTED"], "action": "REFUSED",
+                            "reason": "launch configuration refused (CR-0020): " + "; ".join(launch_why)})
+            elif "GRANTED" in by:
                 rid = by["GRANTED"]
                 d = next(d for r, _, d in mine if r == rid)
                 view = {k: v for k, v in d.items() if k != "subject"}
@@ -318,6 +324,21 @@ class ProtectedTestJobs:
                 continue
             out.append(self._after_denial(project_id, it, rid, newer_pending=it.get("obligation_id") in pending))
         return out
+
+    def _launch_problems(self, project_id: str, item: Mapping) -> list[str]:
+        """CR-0020 at TEST_REVIEW binding: the test's launch settings against the CURRENT approved design (a design
+        change after admission may have dropped or narrowed the setting). Default-launch tests: only the obligation's
+        launch_settings must be none."""
+        with self.engine.store.read() as u:
+            comp, why = _compilation(current_design_record(ReadView(u), project_id))
+        if comp is None:
+            return [why] if item.get("launch") else []
+        ob = next((o for o in comp.get("test_obligations") or () if o.get("id") == item.get("obligation_id")), None)
+        rec = {"mode": "BLACK_BOX", "criterion": item.get("criterion"), **({"launch": item["launch"]}
+                                                                          if item.get("launch") else {})}
+        if ob is not None and item.get("criterion") is None:
+            rec["criterion"] = next(iter(ob.get("criteria") or ()), None)
+        return LAUNCH.launch_problems(rec, ob, comp.get("configuration"))
 
     # ------------------------------------------------------------------ bounded rework (CR-0016 revision 2)
     def _after_denial(self, project_id: str, item: Mapping, approval_id: str, *, newer_pending: bool = False) -> dict:
