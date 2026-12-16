@@ -4695,3 +4695,24 @@ def test_a_failed_task_inside_its_retry_backoff_is_a_timed_wait_not_a_stall():
     clock["at"] = now + timedelta(seconds=21)
     assert c.pending_retries() == []
     assert Conductor(cp, "prj_1", human=None, clock=None).clock is not None   # the plane's clock by default
+
+
+def test_run28_a_complete_design_with_cli_only_criteria_gets_no_in_run_coverage_finding(store):
+    """Real-model run 28: C's in-run coverage check renders every non-verdict key of A's derive_coverage as a finding,
+    and CR-0018's informational list sat in that dict, so a COMPLETE design whose packaging criteria are realised only
+    by CLI_COMMAND interfaces (tier 1, verified by the product-validation journey) was refused in run."""
+    from asmh.adapters.stages import _design_coverage
+    p = Platform(store)
+    to_planning(p)
+    comp = compilation(p)
+    comp["interfaces"] = [dict(i, kind="CLI_COMMAND") for i in comp["interfaces"]]
+    comp["test_obligations"] = [dict(o, tier=1) for o in comp["test_obligations"]]
+    with p.store.read() as u:
+        view = ReadView(u)
+        assert DS.derive_coverage(comp, DS.approved_criteria(view, p.prj))["verdict"] == "COMPLETE"
+        assert DS.criteria_by_product_validation(comp, DS.approved_criteria(view, p.prj)) == p.criteria()
+        assert _design_coverage(view, {"project_id": p.prj}, "DESIGN", {"compilation": comp}) == []
+        # the same design without its tier 1 obligation is still refused in run
+        bare = dict(comp, test_obligations=[])
+        assert any("criteria_without_test_obligation" in f
+                   for f in _design_coverage(view, {"project_id": p.prj}, "DESIGN", {"compilation": bare}))
