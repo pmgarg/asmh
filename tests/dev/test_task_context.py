@@ -912,6 +912,16 @@ def test_the_planner_sees_observed_run_spend_per_task_kind_and_the_free_project_
         item = TaskContext(store, bundles=None, model_of=None, gateway_allows=None,
                            proposal_kinds_of=None)._parameters(u, PRJ, {}, {})[0]
     assert "observed_run_spend_by_task_kind" in item.text and "project_budget_remaining" in item.text
+    assert '"first_increment": true' in item.text                    # CR-0019: no verified baseline yet
+    w.eng.put_record("verified_baseline", new_id("art"), {"project_id": PRJ}, project_id=PRJ,
+                     actor={"id": "asmh-integration-controller", "kind": "service"}, idempotency_key="vb")
+    with store.read() as u:
+        item = TaskContext(store, bundles=None, model_of=None, gateway_allows=None,
+                           proposal_kinds_of=None)._parameters(u, PRJ, {}, {})[0]
+    assert '"first_increment": false' in item.text                   # after the first merged increment
+    from asmh.context.task_context import FIRST_INCREMENT_RULE
+    assert FIRST_INCREMENT_RULE in DELIVERABLES["PLANNING"] and "CR-0019" in FIRST_INCREMENT_RULE
+    assert "EVERY acceptance criterion" in FIRST_INCREMENT_RULE and "depends_on" in FIRST_INCREMENT_RULE
 
 
 def _delivered(view, task_id):

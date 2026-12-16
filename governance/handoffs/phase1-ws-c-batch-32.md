@@ -451,3 +451,11 @@ A build task whose candidate the integration controller refused after SUCCEEDED 
 now includes `integration_refusals`: a pinned DEFECT_REPORT item `integration-refusals` listing each such task of the
 project (id, state, objective, requirement refs, merge request id, reasons capped at 10 x 500 chars), never candidate
 code; the leak scan covers it.
+
+## Follow-up (cp16z): CR-0019 (APPROVED 2026-12-16 07:19 UTC), C's part: PLANNING text
+
+`asmh.context.task_context.FIRST_INCREMENT_RULE` is in the PLANNING deliverable text: while the project has no merged
+increment and the design has a runtime interface, exactly one IMPLEMENTATION task carries every acceptance criterion
+(service, build and install together) and every other IMPLEMENTATION task depends on it; never split service and
+packaging into separate first tasks. `project-parameters` carries `first_increment` (true while the project has no
+record:verified_baseline), so the planner knows whether the rule applies. A enforces it at admission (5207b69).
