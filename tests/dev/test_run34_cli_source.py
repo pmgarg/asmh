@@ -6,7 +6,10 @@ install.sh is ("sh: 0: cannot open install.sh"). The product was not at fault.
 * ``{source}`` in a declared argv is the frozen source tree (read-only, the repository the scripts are committed in), so
   a repository script is named ``{source}/install.sh``; the command still runs as the product's runtime user in the
   install target (CR-0017 part 1), and the file check reads the target.
-* A failed cli step's reason carries the command's output, so the session reasons and the defect say why."""
+* A failed cli step's reason carries the command's output, so the session reasons and the defect say why.
+* With the STATE_MODEL oracle the install journey brings, the explorer called GET /add (kind calculate, no entity)
+  "unclassified" and the session would be UNVERIFIABLE; a pure computation on no entity is a read, as in
+  manifest.is_write_op."""
 from __future__ import annotations
 
 import subprocess
@@ -14,7 +17,8 @@ from pathlib import Path
 
 import pytest
 
-from asmh.verify.journeys import ShadowModel, derive_product_verdict, run_journeys
+from asmh.verify import journeys as J
+from asmh.verify.journeys import ShadowModel, derive_product_verdict, effect_of, run_journeys
 from asmh.verify.product_runtime import ProductSandbox
 from asmh.verify.service import freeze
 from tests.dev import test_installer_state as IS
@@ -22,10 +26,20 @@ from tests.dev import test_installer_state as IS
 C1 = IS.C1
 SERVER = '''import json, os
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlparse
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
-        d = json.dumps({"status": "ok"}).encode()
-        self.send_response(200); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        if u.path == "/add":
+            try:
+                code, body = 200, {"sum": int(q["a"][0]) + int(q["b"][0])}
+            except (KeyError, ValueError):
+                code, body = 400, {"error": "a and b must be integers"}
+        else:
+            code, body = 200, {"status": "ok"}
+        d = json.dumps(body).encode()
+        self.send_response(code); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
     def log_message(self, *a): pass
 HTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), H).serve_forever()
 '''
@@ -83,3 +97,27 @@ def test_a_relative_script_runs_in_the_install_target_and_the_reason_says_why(tm
     obs = {"phases": {p: "PASS" for p in ("BUILD", "INSTALL", "START", "READY", "HEALTH", "DEPENDENCIES", "SHUTDOWN")},
            "journeys": js, "checks": [], "exploration": {"completed": True, "trajectory": []}}
     assert any("cannot open install.sh" in r for r in derive_product_verdict(obs, m)["reasons"])
+
+
+def test_a_pure_computation_on_no_entity_is_not_a_write():
+    assert effect_of({"name": "add", "kind": "calculate"}) == "pure"
+    assert effect_of({"name": "add", "kind": "calculate", "entity": "sum"}) is None     # names an entity: unclassified
+    assert effect_of({"name": "x", "kind": "frobnicate"}) is None
+
+
+@IS.needs_grader
+def test_the_stand_in_shaped_session_passes_on_a_conformant_product(tmp_path):
+    """The development QA stand-in's manifest shape (API checks on GET /add, calculate op, STATE_MODEL, install journey)."""
+    m = manifest(["sh", "{source}/install.sh", "{artifact}", "{target}"])
+    m["interfaces"]["api"] = [{"name": "add", "kind": "calculate"}]
+    m["checks"] = [{"id": "dev-sum", "criteria": [C1], "channel": "API", "mandatory": True,
+                    "actions": [{"op": "api", "method": "GET", "path": "/add?a=2&b=3"}],
+                    "oracle": {"type": "EXPECTED_OUTPUT", "field": "body.sum", "expected": 5}},
+                   {"id": "dev-missing", "criteria": [C1], "channel": "API", "mandatory": True,
+                    "actions": [{"op": "api", "method": "GET", "path": "/add?a=2"}],
+                    "oracle": {"type": "EXPECTED_OUTPUT", "field": "code", "expected": 400}}]
+    m["profile"] = dict(m["profile"], category="SERVICE", oracles=["EXPECTED_OUTPUT", "STATE_MODEL"])
+    with ProductSandbox(product(tmp_path), m, {}, packaged=False) as sb:
+        obs = J.validate(m, sb.act, None)
+    v = derive_product_verdict(obs, m)
+    assert v["verdict"] == "PASS", (v, obs["journeys"], obs.get("checks"))
