@@ -249,8 +249,9 @@ SERVICE_ONLY_REQUEST = {"text": (
     "set) and answers GET /add?a=<integer>&b=<integer> with HTTP 200 and the JSON body {\"sum\": a+b}. A request with "
     "a missing or non-integer parameter gets HTTP 400. GET /health answers HTTP 200 once the service is ready. No "
     "other endpoints, no persistence, no authentication. Users: developers who call it from scripts.")}
-# the workflow passes no variant input (protected file): this branch's default until the packaging CR is decided
-DEFAULT_REQUEST_VARIANT = "service-only"
+# the workflow passes no variant input (protected file); CR-0018 decided the packaging conflict (gov 3594671), so the
+# default is the full request again
+DEFAULT_REQUEST_VARIANT = "full"
 
 
 def test_one_real_model_composed_trial_in_microvms(evidence, policy_trust, signed_base, tmp_path, pi_image,  # noqa: F811

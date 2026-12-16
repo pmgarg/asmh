@@ -3091,6 +3091,7 @@ def dev_qa_manifest(criteria, *, prohibitions=(), interfaces=None):
     * part 1: when the APPROVED design keeps durable state (D's K07 rule over `interfaces`, unchanged), the request's
       installer is exercised as a declared cli command (install, restart, the installed server.py is there and reads
       $PORT, as the request requires) under the STATE_MODEL oracle;
+    * CR-0018: the same install journey runs whenever a criterion is realised only through CLI_COMMAND interfaces;
     * part 2: every mandatory specification prohibition is a critical item of one mandatory JUDGED review of the
       source. Its verdict comes only from a HUMAN reviewer through the judged-review approval (D's
       HumanJudgedReview); the stand-in never decides it, so an unattended run waits on a person there."""
@@ -3107,7 +3108,11 @@ def dev_qa_manifest(criteria, *, prohibitions=(), interfaces=None):
                    check("dev-missing-parameter", "/add?a=2", "code", 400),
                    check("dev-non-integer", "/add?a=x&b=3", "code", 400)]
     oracles = ["EXPECTED_OUTPUT"]
-    if design_state(list(interfaces) if interfaces is not None else None) == "STATEFUL":
+    from asmh.verify.api import cli_only_criteria
+    # CR-0018 (owner 2026-12-15 22:17 UTC card "Product validation journey"): packaging/install criteria the approved
+    # design realises only through CLI_COMMAND interfaces are verified by this journey too, stateful design or not
+    if design_state(list(interfaces) if interfaces is not None else None) == "STATEFUL" \
+            or cli_only_criteria(list(interfaces or ())):
         m["interfaces"]["cli"] = [{"name": "install", "argv": ["sh", "install.sh", "{artifact}", "{target}"],
                                    "timeout_s": 120}]
         m["journeys"] = [{"id": "dev-install-restart", "criteria": sorted(criteria), "mandatory": True,
