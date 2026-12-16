@@ -3450,13 +3450,17 @@ def test_trial_without_verification_composed_fails_closed_at_the_increment(store
     evidence. Nothing passes for lack of a component."""
     p, rec, op, agents = trial(store)
     assert not rec.errors and rec.outcome == "STALLED" and rec.final_state == "IMPLEMENTATION"
-    assert [(d.kind, d.outcome) for d in op.log] == [("DISCOVERY", "GRANT"), ("SPEC_SUBMIT", "SUBMIT"), ("SPEC", "GRANT"),
-                                                    ("REVIEW", "GRANT"), ("REVIEW", "GRANT"), ("TEST_REVIEW", "GRANT")]
+    reqs = p.listing("requirement")        # CR-0021: one requirement per group of TRIAL_REQUEST parts (7)
+    reviews = [a for a in p.listing("approval") if a.data.get("kind") == "TEST_REVIEW"]
+    assert [(d.kind, d.outcome) for d in op.log] == ([("DISCOVERY", "GRANT")] + [("SPEC_SUBMIT", "SUBMIT")] * len(reqs)
+                                                    + [("SPEC", "GRANT")] * len(reqs) + [("REVIEW", "GRANT")] * 2
+                                                    + [("TEST_REVIEW", "GRANT")] * len(reviews))
+    assert len(reqs) == 7 and len(reviews) == 2
     assert {t.state for t in p.tasks()} == {"VERIFYING"}
-    (spec,) = [a for a in p.listing("approval") if a.data.get("kind") == "SPEC"]
-    assert spec.state == "GRANTED" and spec.data["approver"] == {"id": "asmh-eval-operator", "kind": "service"}
-    (r,) = p.listing("requirement")
-    assert r.data["spec_submitted_by"] == {"id": "asmh-eval-operator", "kind": "service"}
+    specs = [a for a in p.listing("approval") if a.data.get("kind") == "SPEC"]
+    assert len(specs) == len(reqs) and all(
+        a.state == "GRANTED" and a.data["approver"] == {"id": "asmh-eval-operator", "kind": "service"} for a in specs)
+    assert all(r.data["spec_submitted_by"] == {"id": "asmh-eval-operator", "kind": "service"} for r in reqs)
     p10 = next(b for b in rec.blockers if b.get("transition") == "P10")
     assert [f.split(":")[0] for f in p10["failed"]] == ["increment_tasks_succeeded", "capabilities_verified",
                                                        "trace_report_complete"], p10
@@ -4102,7 +4106,9 @@ def test_a_pending_human_approval_survives_a_restart_and_is_answered_once(eviden
                                policy_registry=base_registry, persistent=True,
                                human=lambda op: absent.append(_Absent(op, {"SPEC"})) or absent[-1])
     pending = [x["approval"] for x in rec.pending_human if "approval" in x]
-    assert rec.outcome == "ROUND_LIMIT" and len(pending) == 1 and absent[0].seen, (rec.outcome, rec.pending_human)
+    n = len(p.listing("requirement"))       # CR-0021: one SPEC approval per requirement (7), all waiting
+    assert rec.outcome == "ROUND_LIMIT" and n == 7 and len(pending) == n and absent[0].seen, (rec.outcome,
+                                                                                              rec.pending_human)
     assert p.conductor.no_progress_reason(rec) == "AWAITING_HUMAN"
     carry = carried(p, agents)
     evidence.close()
@@ -4112,7 +4118,7 @@ def test_a_pending_human_approval_survives_a_restart_and_is_answered_once(eviden
     try:
         assert rec.outcome == "DONE" and not rec.errors, (rec.outcome, rec.errors, rec.blockers)
         specs = [a for a in p.listing("approval") if a.data.get("kind") == "SPEC"]
-        assert [a.entity_id for a in specs] == pending and specs[0].state == "GRANTED", specs
+        assert sorted(a.entity_id for a in specs) == sorted(pending) and all(a.state == "GRANTED" for a in specs), specs
         assert ("SPEC", "GRANT") in [(d.kind, d.outcome) for d in op.log]
     finally:
         ev2.close()
