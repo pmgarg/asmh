@@ -281,6 +281,29 @@ def launch_env(rec: Mapping, configuration: Iterable[Mapping] | None, *, sandbox
     return launch_settings(rec)
 
 
+def port_setting(configuration: Iterable[Mapping] | None, service_port: int, explicit: str | None = None) -> str | None:
+    """Run 38: the declared startup setting that moves the service's listening port, so the controller points the
+    black-box driver (ASMH_TARGET, ASMH_TARGET_PORT) at the port the launched instance was told to use. ``explicit`` is
+    the controller's trusted product configuration (``port_setting``); otherwise the one ENV integer setting the approved
+    design declares with the service port as its default (PORT default "8080" with service port 8080). Only a declared
+    integer ENV setting qualifies; none, or more than one candidate, means the port never moves (the default target)."""
+    ints = [c for c in configuration or () if isinstance(c, Mapping) and c.get("channel") == "ENV"
+            and c.get("type") == "integer" and isinstance(c.get("name"), str)]
+    if explicit is not None:
+        return explicit if any(c["name"] == explicit for c in ints) else None
+    hits = [c["name"] for c in ints if str(c.get("default", "")).strip() == str(int(service_port))]
+    return hits[0] if len(hits) == 1 else None
+
+
+def launch_port(env: Mapping[str, str] | None, configuration: Iterable[Mapping] | None, service_port: int,
+                explicit: str | None = None) -> int:
+    """The port the launched instance serves its test interface on: the applied value of the port setting (validated
+    against its declaration before this is called), else the configured service port."""
+    name = port_setting(configuration, service_port, explicit)
+    v = (env or {}).get(name) if name else None
+    return int(v) if v is not None and str(v).isdigit() and 1 <= int(v) <= 65535 else int(service_port)
+
+
 def run_launch(obligation_id: str, digests: set) -> str:
     """The one launch configuration an obligation's results were observed under; mixed configurations never count as
     either (ValidationError: the controller records no evidence for it, fail closed)."""
@@ -291,6 +314,6 @@ def run_launch(obligation_id: str, digests: set) -> str:
 
 
 __all__ = ["run_launch", "CR", "DEFAULT_LAUNCH", "OVERLAY_KEYS", "RESERVED_LAUNCH_MARKERS", "RESERVED_LAUNCH_NAMES", "RESERVED_LAUNCH_PREFIXES",
-           "declaration_problems", "launch_configuration_digest", "launch_env", "launch_problems", "launch_settings",
+           "declaration_problems", "launch_configuration_digest", "launch_env", "launch_port", "launch_problems", "launch_settings", "port_setting",
            "overlay_schemas", "reserved_launch_name", "schema_errors", "validate_design_compilation",
            "validate_protected_test", "value_problem"]

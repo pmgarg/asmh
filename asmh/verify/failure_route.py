@@ -88,8 +88,11 @@ def not_ready_observation(ref: Mapping, criterion: str, rclass: str, facts: Mapp
     builder-observable facts: how the controller started and probed the service, and the tail of the CANDIDATE's own
     output (the driver never connected, so nothing protected was ever sent to it; the driver's output is not used)."""
     cmd = " ".join(str(x) for x in facts.get("service_command") or [])
+    names = [str(n) for n in facts.get("launch_settings") or ()]
+    # run 38: the setting NAMES the instance was started with (declared in the approved design; values are test inputs)
+    env = (f"with the declared startup settings {names} set" if names else "with no startup setting set")
     msg = (f"service did not accept a TCP connection on port {facts.get('port')} within {facts.get('ready_s')} s; "
-           f"it was started as `{cmd}` in its own sandbox (non-root, read-only workspace, no PORT variable) and "
+           f"it was started as `{cmd}` in its own sandbox (non-root, read-only workspace, {env}) and "
            f"probed from another host as candidate:{facts.get('port')}, so it must listen on 0.0.0.0, not 127.0.0.1")
     log = str(facts.get("candidate_log") or "").strip()
     if log:
