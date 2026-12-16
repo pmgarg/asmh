@@ -173,6 +173,12 @@ def design_compilation(p, kind: str = "API_OPERATION") -> dict[str, Any]:
         crits = DS.approved_criteria(ReadView(u), p.prj)
         rid = sorted(crits)[0].rsplit(".", 1)[0]
         req = u.projections.get("requirement", rid)
+        # A's P07 refuses a compilation whose requirement_versions differ from the APPROVED versions (ws-a-core
+        # be0b545): A's own reader where composed (ws-a-core 63ac443), else the same facts read here
+        reader = getattr(DS, "approved_requirement_versions", None)
+        versions = reader(ReadView(u), p.prj) if reader is not None else {
+            r.entity_id: r.data.get("version", r.version) for r in u.projections.list("requirement")
+            if r.data.get("project_id") == p.prj and r.state == "APPROVED"}
     # each node names a real requirement of the project (the example's placeholder id is refused as dangling)
     base["nodes"] = [dict(n, requirement={**n["requirement"], "id": rid, "version": req.data.get("version", req.version)})
                      for n in base["nodes"]]
@@ -181,6 +187,7 @@ def design_compilation(p, kind: str = "API_OPERATION") -> dict[str, Any]:
         iface = dict(iface, kind=kind, semantics=dict(iface["semantics"], operation="POST /expenses/{id}/approve"),
                      signature={"operation": "POST /expenses/{id}/approve"})
     base.update(project_id=p.prj, interfaces=[iface],
+                requirement_versions=[{"id": k, "version": v} for k, v in sorted(versions.items())],
                 test_obligations=[dict(ob, id="TO-APPROVE", interfaces=["IF-APPROVE"], criteria=crits, tier=2)],
                 implementation_order=[{"interfaces": ["IF-APPROVE"], "layer": "api", "step": 1}])
     return base
