@@ -291,6 +291,12 @@ def design_committers(engine: Any, clock: Callable[[], datetime]) -> dict[str, C
             cur = DS.current_design_record(ReadView(u), ctx.run.project_id)
             errs = DS.requirement_version_problems(ReadView(u), ctx.run.project_id, content)
             errs += DS.setting_reference_problems(ReadView(u), ctx.run.project_id, content)
+            from asmh.req.api import approved_request_coverage_findings
+            uncovered = approved_request_coverage_findings(ReadView(u), ctx.run.project_id)
+        if uncovered:          # run 41: the designer cannot fix the spec; it says why the design must wait (CR-0021)
+            errs.append("the APPROVED specification does not cover the accepted request yet, so no design can be "
+                        "accepted (requirements must be approved or the owner must resolve the part first): "
+                        + "; ".join(uncovered[:8]))
         from asmh.verify.api import validate_design_compilation      # K5 + D's CR-0020 overlay (the envelope skips it)
         errs += validate_design_compilation(content) or DS.configuration_problems(content)
         if errs:                                     # told in run: only the author can fix what the design binds

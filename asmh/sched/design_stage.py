@@ -564,6 +564,10 @@ class DesignStagePredicates:
         crit = approved_criteria(ctx.view, pid)
         if not crit:
             return False, "no APPROVED requirement criteria"
+        from asmh.req.api import approved_request_coverage_findings
+        uncovered = approved_request_coverage_findings(ctx.view, pid)    # run 41: never a design of a subset
+        if uncovered:
+            return False, "request coverage of the APPROVED specification is incomplete (CR-0021): " + "; ".join(uncovered[:8])
         stale = requirement_version_problems(ctx.view, pid, comp)
         if stale:
             return False, "design compiled against other requirement versions: " + "; ".join(stale)

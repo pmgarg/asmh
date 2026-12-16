@@ -208,12 +208,15 @@ class EvaluationOperator:
         out = []
         for p in drafts:
             d = thaw(p.data)
-            key = (p.entity_id, record_digest(d.get("review_binding")))
-            if key in self._acted:
-                continue
             attached = requirements.attached_review(p.entity_id)
             if attached is None:
                 continue                                 # no review on the current version yet: wait, decide nothing
+            # run 41 (49893759862): the set review is re-attached to unchanged drafts once the draft set changes, so a
+            # draft left open on an early FAIL review is decided again on every new attached review (key = content
+            # binding AND review), never only when its own content changes
+            key = (p.entity_id, record_digest(d.get("review_binding")), record_digest(attached))
+            if key in self._acted:
+                continue
             by = d.get("created_by") or {}
             checks = {"automated_review_attached_to_current_version": "", **self._spec_checks(d),
                       "operator_not_author": ("the operator authored the requirement"
@@ -226,16 +229,17 @@ class EvaluationOperator:
             if self.record is None:
                 out.append(f"left {p.entity_id} for a human: no durable decision record composed (fail closed)")
                 continue
-            extra = {"requirement_version": d_version(p), "review_binding_digest": key[1]}
+            extra = {"requirement_version": d_version(p), "review_binding_digest": key[1], "review_digest": key[2]}
+            act = f"{key[0]}:{key[1]}:{key[2].split(':', 1)[-1][:16]}"
             if failed:
-                self._write_act(p.entity_id, project_id, d, extra, key=f"{key[0]}:{key[1]}")
+                self._write_act(p.entity_id, project_id, d, extra, key=act)
                 self.log.append(d)
                 out.append(f"left {p.entity_id} for a human: {sorted(failed)}")
                 continue
-            self._write_act(p.entity_id, project_id, d.pending(), extra, key=f"{key[0]}:{key[1]}")      # N06
+            self._write_act(p.entity_id, project_id, d.pending(), extra, key=act)      # N06
             requirements.submit_attached_spec(p.entity_id, actor=dict(OPERATOR),
                                               idempotency_key=f"operator-spec:{p.entity_id}:{key[1]}")
-            self._write_act(p.entity_id, project_id, d, extra, key=f"{key[0]}:{key[1]}")
+            self._write_act(p.entity_id, project_id, d, extra, key=act)
             self.log.append(d)
             out.append(f"submitted SPEC of {p.entity_id}")
         return out
