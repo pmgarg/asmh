@@ -641,3 +641,24 @@ record:verified_baseline), so the planner knows whether the rule applies. A enfo
 - Tests: test_request_coverage.py +3 (run 41 subset negative; owner exclusion; fail closed/off), 21/21.
   test_req_proposals (2) and test_task_context fail before and after: A's test_integration_flow static REVIEW
   (cr0021-a-fixtures.patch).
+
+## cp17l: long streaming model calls get headers and keep-alive pings (run 42 DESIGN stall)
+
+- Run 42 (49908080832): the 4 calls at s=171-212 (73k cache write, research_plan.update) belong to the RESEARCH run;
+  the DESIGN run (run_01MA0DE62YQ8ZXVGNG80VX79X8) completed no model call in 15 minutes.
+- Hypothesis (code-confirmed path, not observed directly): asmh/adapters/pi/model_channel.serve_model_channel relays
+  the gateway's response whole, and B's gateway returns only after the upstream stream completes, so Pi's client sees
+  no response headers for the whole generation. Pi's Anthropic SDK (DEFAULT_TIMEOUT 600 s, cleared only when fetch
+  resolves on headers; maxRetries 2) aborts a call that generates for more than 10 minutes and retries it; the
+  adapter's per-run gateway lock queues the retry behind the still-running upstream call. A large DESIGN response
+  (compilation + contracts for 23 criteria, max_tokens 64k) can exceed 10 minutes at Sonnet speed. No span: ModelTap
+  and the gateway record a call only when it completes; an aborted one leaves nothing.
+- Fix: a streaming request (`"stream": true`) still unanswered after HEAD_WAIT_S=20 s gets 200 text/event-stream
+  chunked headers at once and an SSE `ping` every PING_S=15 s (skipped by pi-ai's parser and the SDK), then the
+  gateway's event stream as is, or one SSE `error` event {type, message, status} when the gateway answered anything
+  else (pi-ai raises it). Faster answers, refusals (budget/policy answer immediately) and non-streaming calls keep
+  their exact status and bytes. A client gone mid-wait does not break the channel; the gateway still settles.
+- Not fixed here: true token streaming through B's gateway (B's Transport returns whole bodies), which would also
+  make in-flight progress visible.
+- Tests: tests/dev/test_model_channel_keepalive.py (8). Pi/scripted/runflow failures are the pre-existing static
+  REVIEW fixture (same before and after).
