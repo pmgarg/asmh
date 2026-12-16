@@ -477,3 +477,20 @@ record:verified_baseline), so the planner knows whether the rule applies. A enfo
 - Equivalent search: every stage whose output a launch setting touches: DESIGN (declares), PLANNING (no field;
   tasks carry obligations already), TEST_AUTHORING (requests), IMPLEMENTATION/REPAIR (reads). TEST_REVIEW and
   research have no launch input. The verifier capability-gap review asked by the owner is D's/A's (verifier lane).
+
+## cp17b: TEST_DISPUTED rework context (D cp44, run 35) (2026-12-16)
+
+- Ask (D): the test-authoring rework context showed only REVIEW_DENIED reasons; D cp44 101f999 orders one rework
+  TEST_AUTHORING job with reason TEST_DISPUTED after a protected test fails TEST_FAILED on 2 distinct candidates.
+- Change: `TaskContext._test_dispute_rework` (asmh/context/task_context.py). Shown only when D's
+  record:test_dispute (TEST_DISPUTE_RECORD = D's DISPUTE_RECORD) of this project is DISPUTED for the task's
+  obligation, names the reason's handle and body digest, and D's record:test_rework (test_order.rework) names that
+  dispute, handle, digest, this task and attempt. Item rework/<dispute>: dispute, obligation, requirement, count of
+  distinct candidates, criteria, and the rule to author a new test passing in the verification environment. Never
+  the test body, candidate commits or runs. The leak scan covers it like every rework item.
+- Tests: test_task_context 59/59 incl. the new dispute test (each mismatched field, other task/attempt/obligation,
+  dispute no longer DISPUTED => no item; no candidates/runs in text).
+- Equivalent search: reasons that open TEST_AUTHORING jobs are REVIEW_DENIED (cp16g) and TEST_DISPUTED (now); no
+  other reason type is produced by D's test_jobs at cp44.
+- Note for D: cp44's dispute objective says "no per-test environment variables"; with CR-0020 composed a test may
+  request declared launch settings. D's text should say so when the launch overlay is on.

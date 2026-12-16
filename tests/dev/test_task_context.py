@@ -823,6 +823,64 @@ def test_a_test_review_rework_context_shows_the_verified_denial_and_never_the_te
         rework(t)
 
 
+def test_a_disputed_test_rework_context_shows_the_verified_dispute_and_never_the_test(p):
+    """Run 35 (D cp44): a protected test that failed TEST_FAILED on distinct candidates is DISPUTED and one rework
+    TEST_AUTHORING job is ordered with reason TEST_DISPUTED. Its context shows the dispute only when D's
+    record:test_dispute of this project is DISPUTED for that handle, digest and obligation and D's record:test_rework
+    agrees for this task; never the test body, the candidates or their runs."""
+    from asmh.verify.jobs import CONTROLLER, order_verification_job
+    elic = to_requirements(p)
+    with_request(p)
+    rid, apr = approved_requirement(p, elic)
+    p.grant(apr)
+    p.fire("requirement", rid, "Q02")
+    handle, body_digest = "pt_handle_9", "sha256:" + "7" * 64
+    req = {"id": rid, "version": p.proj("requirement", rid).version}
+    cands = ["a" * 40, "b" * 40]
+    did, tid, rec_id = new_id("art"), new_id("tsk"), new_id("art")
+    p.eng.put_record("test_dispute", did, {"id": did, "obligation_id": "TO-1", "task": new_id("tsk"),
+                                           "candidates": cands, "runs": ["run_x", "run_y"], "tests": [body_digest],
+                                           "handles": [handle], "criteria": [f"{rid}.AC1"], "status": "DISPUTED"},
+                     project_id=p.prj, actor=dict(CONTROLLER), idempotency_key="dis-1")
+    findings = {"failed_on_distinct_candidates": 2}
+    p.eng.put_record("test_rework", rec_id, {"id": rec_id, "key": "k", "obligation_id": "TO-1", "handle": handle,
+                                             "dispute": did, "digest": body_digest, "findings": findings,
+                                             "attempt": 1, "status": "REWORK_TASK", "task": tid},
+                     project_id=p.prj, actor=dict(CONTROLLER), idempotency_key="rw-d1")
+    reason = [{"type": "TEST_DISPUTED", "id": did, "record": handle, "digest": body_digest, "requirement": req,
+               "findings": findings}]
+    job = order_verification_job(
+        ordered_by=CONTROLLER, task_id=tid, project_id=p.prj, assurance_type="TEST_AUTHORING",
+        subject_ref={"artifact_id": rid, "digest": "sha256:" + "1" * 64},
+        request_ref={"artifact_id": rid, "digest": "sha256:" + "2" * 64},
+        objective="rework the disputed test", completion_check="protected_test.submit accepted",
+        requirement_refs=[req], risk_class="LOW", budget={"tokens": 1000, "cost_usd": 1.0, "wall_seconds": 60},
+        created_at="2026-12-16T13:00:00Z")
+    t = {**{k: v for k, v in job.items() if k not in ("version", "state")}, "id": tid,
+         "test_order": {"key": "k", "obligation_id": "TO-1", "rework": {"attempt": 1, "record": rec_id, "dispute": did}},
+         "reason": reason}
+    run = {"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}
+
+    def rework(task):
+        c = json.loads(p.bundles.resolve(p.ctx(run, task)["ref"]))
+        return {k: v for k, v in c["contents"].items() if k.startswith("rework/")}
+    (key, text), = rework(t).items()
+    assert key == f"rework/{did}" and "DISPUTED protected test" in text and handle in text and body_digest in text
+    assert rid in text and "TO-1" in text and "2 distinct candidates" in text and f"{rid}.AC1" in text
+    assert "is not shown" in text and "protected_test.submit" in text and "stays mandatory" in text
+    assert not any(c in text for c in cands) and "run_x" not in text
+    for bad in ({"digest": "sha256:" + "6" * 64}, {"record": "pt_other"}, {"id": new_id("art")},
+                {"requirement": None}, {"type": "OTHER"}):
+        assert rework({**t, "reason": [{**reason[0], **bad}]}) == {}, bad
+    assert rework({**t, "test_order": {**t["test_order"], "obligation_id": "TO-2"}}) == {}
+    assert rework({**t, "test_order": {**t["test_order"], "rework": {"attempt": 2, "record": rec_id}}}) == {}
+    assert rework({**t, "id": new_id("tsk")}) == {}                     # the rework record names another task
+    d = p.proj("record:test_dispute", did)
+    p.eng.put_record("test_dispute", did, {**thaw(d.data), "status": "RESOLVED"}, project_id=p.prj,
+                     actor=dict(CONTROLLER), idempotency_key="dis-2", expected_version=d.version)
+    assert rework(t) == {}                                              # no longer DISPUTED: not shown
+
+
 def test_a_test_authoring_context_carries_its_obligation_interface_and_every_delivery_rule(p):
     """Run 11: 22 protected_test.submit were refused because the test author was never told how to hand back the
     test file (outputs/<name> and {{output:<name>}}) or which values the test fields take. The job's context now

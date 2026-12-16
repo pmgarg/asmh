@@ -328,6 +328,7 @@ REWORK_RECORDS: dict[str, tuple[str, str, str]] = {      # kind -> (record type,
 }
 REWORK_APPROVAL = {"DESIGN": "REVIEW", "RESEARCH": "REVIEW", "DISCOVERY": "DISCOVERY",
                    "VERIFICATION_JOB/TEST_AUTHORING": "TEST_REVIEW"}
+TEST_DISPUTE_RECORD = "test_dispute"                  # D's asmh.verify.failure_route.DISPUTE_RECORD (cp44)
 TEST_REVIEW_SUBJECT = "protected_test"                # D's REVIEW_SUBJECT (asmh.verify.test_jobs)
 CAPABILITY_REGISTER = "capability_register"           # A's convergence record (SR-24), one per project
 
@@ -1020,6 +1021,9 @@ class TaskContext:
         rec = u.projections.get("record:test_rework", str(rw.get("record"))) if rw.get("record") else None
         out = []
         for r in task.get("reason") or ():
+            if isinstance(r, Mapping) and r.get("type") == "TEST_DISPUTED" and rec is not None:
+                out += self._test_dispute_rework(u, pid, task, order, rw, rec, r)
+                continue
             if not isinstance(r, Mapping) or r.get("type") != "REVIEW_DENIED" or rec is None:
                 continue
             apr = u.projections.get("approval", str(r.get("id")))
@@ -1050,6 +1054,41 @@ class TaskContext:
             out.append(CandidateItem("DEFECT_REPORT", f"rework/{apr.entity_id}", _cap("\n".join(lines), self.max_chars),
                                      "SPEC", pinned=True))
         return out
+
+    def _test_dispute_rework(self, u, pid: str, task: Mapping[str, Any], order: Mapping[str, Any],
+                             rw: Mapping[str, Any], rec: Any, r: Mapping[str, Any]) -> list[CandidateItem]:
+        """Run 35 (D cp44): a rework TEST_AUTHORING job after the failure route DISPUTED the obligation's protected
+        tests (TEST_FAILED on distinct candidates). The reason {type TEST_DISPUTED, id <dispute>, record <test handle>,
+        digest <body digest>, requirement, findings} is shown only when D's record:test_dispute of this project is
+        DISPUTED, names that handle and digest, and D's record:test_rework named by the task's test_order.rework says
+        the same for THIS task. Shown: the dispute, the obligation, the requirement, the count of distinct candidates
+        and the criteria; never the test body, the candidates or their runs."""
+        dis = u.projections.get(f"record:{TEST_DISPUTE_RECORD}", str(r.get("id")))
+        if dis is None:
+            return []
+        dd, rd = thaw(dis.data), thaw(rec.data)
+        req = r.get("requirement") if isinstance(r.get("requirement"), Mapping) else None
+        if (req is None or dd.get("project_id") != pid or dd.get("status") != "DISPUTED"
+                or dd.get("obligation_id") != order.get("obligation_id")
+                or r.get("record") not in (dd.get("handles") or ()) or r.get("digest") not in (dd.get("tests") or ())
+                or rd.get("project_id") != pid or rd.get("dispute") != dis.entity_id
+                or rd.get("handle") != r.get("record") or rd.get("digest") != r.get("digest")
+                or rd.get("task") != task.get("id") or rd.get("attempt") != rw.get("attempt")):
+            return []
+        n = len(dd.get("candidates") or ())
+        lines = [f"Rework (attempt {rw.get('attempt')}) after a DISPUTED protected test (run 35). Dispute "
+                 f"{dis.entity_id}: the protected test {r.get('record')} (body digest {r.get('digest')}) of obligation "
+                 f"{order.get('obligation_id')} for requirement {req.get('id')} version {req.get('version')} failed "
+                 f"(TEST_FAILED) on {n} distinct candidates of the build task, so it may not be satisfiable in the "
+                 "verification environment. The disputed test itself is protected and is not shown here.",
+                 f"Criteria the new test must check: {_json(list(dd.get('criteria') or ()))}.",
+                 "Author a NEW test of the same criteria that a correct product passes in the verification "
+                 "environment described in your test-environment item: reach the product only at the target "
+                 "address, assert only what the criteria and the interface state, and never depend on a launch "
+                 "setting the approved design does not declare. Submit it with `protected_test.submit`. A test with "
+                 "the same body digest stays disputed. The obligation stays mandatory."]
+        return [CandidateItem("DEFECT_REPORT", f"rework/{dis.entity_id}", _cap("\n".join(lines), self.max_chars),
+                              "SPEC", pinned=True)]
 
     def _spec_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
         """CR-0016 revision 2: an ELICITATION rework task opened because the automated specification review (FR-RQ-07)
