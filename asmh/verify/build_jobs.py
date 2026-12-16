@@ -25,7 +25,7 @@ from typing import Any, Callable, Mapping
 from asmh.arch.api import current_design_record
 from asmh.core.api import ReadView, new_id, thaw
 from asmh.thread.api import CurrentVersions
-from asmh.verify.obligations import expected_obligations
+from asmh.verify.obligations import cli_only_criteria, cli_only_obligation, expected_obligations
 from asmh.verify.service import VerificationPlan
 from asmh.verify.test_jobs import _compilation
 
@@ -108,7 +108,10 @@ def task_expected(view: Any, compilation: Mapping, task_id: str, task: Mapping) 
     behaviour its successors build. When that would leave the task with no obligation at all, nothing is dropped (an
     empty set is never verifiable, INV-14): such a plan has tasks that cannot be verified on their own."""
     criteria = tuple(task.get("acceptance_criteria_refs") or ())
-    full = expected_obligations(compilation, criteria)
+    cli_only = cli_only_criteria(compilation.get("interfaces"))
+    # CR-0018: obligations of CLI-only criteria are satisfied only by the MERGE_CANDIDATE product-validation journey
+    cli_obs = {o["id"] for o in compilation.get("test_obligations") or [] if cli_only_obligation(o, cli_only)}
+    full = [e for e in expected_obligations(compilation, criteria) if e["id"] not in cli_obs]
     later = downstream_criteria(view, task_id, task["project_id"]) - set(criteria)
     if not later:
         return full
@@ -141,12 +144,17 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
         repo, product, store = repo_of(d), product_of(pid), protected_store_of(pid)
         if repo is None or not product or store is None or not product.get("build_command"):
             return None
-        criteria = tuple(d.get("acceptance_criteria_refs") or ())
+        all_criteria = tuple(d.get("acceptance_criteria_refs") or ())
+        # CR-0018: a CLI-only criterion has no protected test; the MERGE_CANDIDATE product-validation journey verifies it,
+        # so level 2 does not look for one and a claim naming it is left to that journey (never a pass here)
+        cli_only = cli_only_criteria(comp.get("interfaces"))
+        criteria = tuple(c for c in all_criteria if c not in cli_only)
+        claims = tuple(c for c in claims_of(result, all_criteria) if c["criterion"] not in cli_only)
         plan = VerificationPlan(
             task_id=tid, task_kind=d["kind"], risk_class=d.get("risk_class", "MEDIUM"), criteria=criteria,
             build_command=tuple(product["build_command"]), pythonpath=tuple(product.get("pythonpath") or (".",)),
             timeout_s=int(product.get("timeout_s", 300)),
-            claims=claims_of(result, criteria),
+            claims=claims,
             service_command=tuple(product.get("service_command") or ()), service_port=int(product.get("service_port", 8080)))
         return {"candidate": result["commit"], "repo": repo, "plan": plan,
                 "builder": {"id": d.get("role") or "builder", "kind": "agent_role"},
