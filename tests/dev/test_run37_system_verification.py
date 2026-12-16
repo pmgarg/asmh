@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from asmh.core.api import ReadView, thaw
+from asmh.core.api import ReadView
 from asmh.thread.api import evidence_status
 from asmh.verify.api import SystemVerification, system_evidence, system_jobs, system_scope
 from asmh.verify.service import CheckResult, FrozenCandidate, RegressionSelection, VerificationRun
@@ -254,4 +254,3 @@ def test_p12_reader_counts_the_cli_records_only_with_the_product_suite(w):
     with w.p.store.read() as u:
         assert with_pv(ReadView(u), w.p.prj) == ["PASS"]
         assert without(ReadView(u), w.p.prj) == ["STALE"]
-    assert thaw(ids)

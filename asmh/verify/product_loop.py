@@ -327,6 +327,28 @@ class ProductValidation:
                                 "(run 37, CR-0018)"))
         return {f"{ob}#{crit}": eid for ob, crit, eid in published}, why + more
 
+    def _observe(self, task_id: str, pairs: list[tuple[str, str]], candidate: str) -> list[str]:
+        """Run 36: the trace maintainer links ``implements`` only from a controller observation of an obligation, so each
+        CLI-only record gets one in the task's obligation set (the set the controller recorded for its run; T12 has
+        already decided, and the entries are of CLI-only obligations, which are never in a build task's expected set).
+        CONTROLLER_OBSERVED PASS of the verified candidate, default launch; idempotent per evidence id. A task without
+        a controller-recorded obligation set gets none (fail closed: no implements link)."""
+        from asmh.verify.jobs import CONTROLLER
+        p = self._view(lambda v: v.projection("task", task_id))
+        os_ = thaw((p.data if p is not None else {}).get("obligation_set"))
+        if not isinstance(os_, dict) or os_.get("by") != CONTROLLER["id"]:
+            return [f"task {task_id} has no obligation set recorded by the verification controller: CLI-only evidence "
+                    "is not observed"]
+        seen = {o.get("evidence_id") for o in os_.get("observed") or [] if isinstance(o, Mapping)}
+        new = [{"obligation_id": ob, "evidence_id": eid, "outcome": "PASS", "current": True,
+                "channel": "CONTROLLER_OBSERVED", "candidate": candidate} for ob, eid in pairs if eid not in seen]
+        if new:
+            os_["observed"] = list(os_.get("observed") or []) + new
+            self.engine.record_data("task", task_id, {"obligation_set": os_}, expected_version=p.version,
+                                    project_id=p.data["project_id"], actor=dict(CONTROLLER),
+                                    note=f"product validation: CLI-only journeys observed for {[o['obligation_id'] for o in new]}")
+        return []
+
     def validate_merge_tree(self, project_id: str, host: Any, *, tree: str, target_revision: str, candidate: str) -> Session:
         """The MERGE_CANDIDATE session of ``tree`` (the tested merge tree of ``target_revision`` and ``candidate``)."""
         svc, req, env = self.service(project_id), self.requirements(project_id), self.environment(project_id)
