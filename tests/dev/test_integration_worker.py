@@ -206,7 +206,7 @@ def test_a_controller_composed_with_merge_checks_refuses_an_unverified_task(b, t
     host = TIC.Repo(tmp_path / "h").host
     ctl = IntegrationController(host, checks(b), engine=b.p.eng, project_id=b.p.prj, open_incident=list().append)
     main = host.head("main")
-    mr = ctl.request(b.task, {"source_branch": "main", "target_branch": "main", "commit": main}, requester=TIC.BUILDER)
+    mr = ctl.request(b.task, {"source_branch": "task/x", "target_branch": "main", "commit": main}, requester=TIC.BUILDER)
     E, _ = ctl.merge_decision(mr)
     assert any("not SUCCEEDED" in e for e in E) and any("frozen" in e for e in E) and any("J03" in e for e in E)
     assert ctl.project_requests().keys() == {mr}
