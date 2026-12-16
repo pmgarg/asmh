@@ -127,6 +127,18 @@ ADR_RULE = ("An `adr.draft` is accepted (SR-04) only when it has two or more opt
             "lists them). If no claim supports a decision, do not submit an ADR: record the design in the design "
             "compilation.")
 
+# CR-0018 (APPROVED 2026-12-15 22:17 UTC): protected tests reach only what the running service exposes over its network
+# interface; a packaging/build/install criterion is declared as below and verified by a controller-observed
+# product-validation journey, never by a protected test.
+CLI_CRITERION_RULE = (
+    "Protected tests (tier 2) reach only what the running service exposes over its network interface. A criterion "
+    "realised only by a script the product ships that the running service does not expose (packaging, build or "
+    "install, e.g. `build.sh`, `install.sh ARTIFACT TARGET`) is declared like this: realise it only with interfaces "
+    "of kind CLI_COMMAND, which the service must not serve, and give it a tier 1 test obligation (no tier 2 "
+    "obligation for it). No protected test is written for it: independent product validation runs the declared "
+    "command and checks what it produces. Never declare a criterion the service serves over the network as "
+    "CLI_COMMAND; it is refused.")
+
 # Real-model run 16 stalled at P07 on interface contracts that differed from the accepted compilation (each needed a
 # REVIEW nothing requests); A's committer refuses them in run (ws-a-cp18p). Stated before the agent submits.
 INTERFACE_RULE = ("Send each `interface_contract.update` only after your `design_compilation.submit` is ACCEPTED, with "
@@ -169,12 +181,14 @@ DELIVERABLES: dict[str, str] = {
               "write product code.\n"
               "The coverage check (SR-01, the same derivation the design review gate uses) refuses a compilation "
               "unless, against the APPROVED criteria in this context: every criterion is realised by an interface "
-              "(`realises`) and has a tier-2 test obligation (`criteria`); every interface realises a criterion and "
+              "(`realises`) and has a tier-2 test obligation (`criteria`; a criterion realised only by CLI_COMMAND "
+              "interfaces has a tier-1 one instead, see below); every interface realises a criterion and "
               "is named by a test obligation; each criterion's tier-2 obligation covers the interfaces that realise "
               "it; every obligation has an executable contract (`contract.assertions`); no event lacks a producer or "
               "consumer; references and ids resolve and are unique; `implementation_order` lists every interface "
               "once and respects `call_edges`; `low_confidence_extractions` is empty; `compilation.project_id` is "
-              "this project; interface `status` is PROPOSED and node `implementation_state` NOT_STARTED.\n" + INTERFACE_RULE
+              "this project; interface `status` is PROPOSED and node `implementation_state` NOT_STARTED.\n"
+              + CLI_CRITERION_RULE + "\n" + INTERFACE_RULE
               + "\n" + ADR_RULE,
     "PLANNING": "Plan the implementation of the approved design. Deliver exactly one `task_graph.update`: "
                 "`objectives` are this cycle's selected objectives from the capability register (at most three), "
@@ -1044,4 +1058,4 @@ class TaskContext:
                            p.state, view)]
 
 
-__all__ = ["ADR_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]
+__all__ = ["ADR_RULE", "CLI_CRITERION_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]
