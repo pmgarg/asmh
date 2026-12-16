@@ -295,3 +295,24 @@ def test_a_configured_obligation_links_once_a_record_from_its_configuration_is_o
     w2.engine.create("task", "tsk_01J00000000000000000000098", project_id=PRJ, actor=SVC, idempotency_key="y", data=t)
     w2.m.step(PRJ)
     assert w2.report()["verdict"] == "COMPLETE"
+
+
+@pytest.mark.parametrize("journey", ["none", "fail", "unobserved"])
+def test_a_cli_interface_without_an_observed_pass_journey_record_gets_no_implements(
+        tmp_path, producer, verifier, journey):  # noqa: F811
+    """CR-0018 CLI-only: IF-LIST (CLI_COMMAND) is implemented only through a PASS journey record the controller
+    observed for its tier 1 obligation; no record, a FAIL record, or a record with no observation gives none."""
+    ev = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=PRJ)
+    ev.append_evidence(producer.produce(record()))
+    w = World(InMemoryStateStore(), ev, criteria=(AC1, AC2))
+    w.design["interfaces"][1] = {"id": "IF-LIST", "kind": "CLI_COMMAND", "realises": [AC2]}
+    w.design["test_obligations"].append({"id": "TO-CLI", "interfaces": ["IF-LIST"], "criteria": [AC2], "tier": 1})
+    if journey != "none":
+        cli = _ev(5, AC2, test_suite={"tier": 1, "suite_id": "protected-ac1", "digest": record()["test_suite"]["digest"]})
+        if journey == "fail":
+            cli["result"] = {"outcome": "FAIL", "details": "0/1", "logs_digest": "sha256:" + "6" * 64, "gaps": []}
+        ev.append_evidence(producer.produce(cli))
+        if journey == "fail":
+            w.observe(cli["id"], "TO-CLI")
+    w.m.step(PRJ)
+    assert "IF-LIST" in w.report()["unimplemented_interfaces"]
