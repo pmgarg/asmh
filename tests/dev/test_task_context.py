@@ -1010,3 +1010,24 @@ def test_a_build_run_is_told_how_independent_verification_runs_its_product(p):
         item(t)
     p.ctx.verification_environment = None
     assert item(t) is None
+
+
+def test_the_planner_sees_why_the_integration_controller_refused_a_verified_build(store):
+    """D batch 58: a build task whose candidate the integration controller refused after it SUCCEEDED carries
+    integration_refusal {merge_request, reasons} and is invalidated (T20), opening a PLANNING task. The planner's
+    context lists each such task of the project with the reasons; tasks without one, or of another project, are not."""
+    from tests.dev.test_budget_ledger import world
+    from tests.dev.test_task_run_machines import PRJ
+    w, _ = world(store)
+    bad = w.task("INVALIDATED", kind="IMPLEMENTATION", objective="approve expenses",
+                 integration_refusal={"merge_request": "art_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                                      "reasons": ["the source branch of a merge request is never its target branch"]})
+    w.task("SUCCEEDED", kind="IMPLEMENTATION", objective="other")
+    ctx = TaskContext(store, bundles=None, model_of=None, gateway_allows=None, proposal_kinds_of=None)
+    with store.read() as u:
+        (item,) = ctx._integration_refusals(u, PRJ, {}, {})
+        assert ctx._integration_refusals(u, "prj_01ARZ3NDEKTSV4RRFFQ69G5FAX", {}, {}) == []
+    assert item.ref == "integration-refusals" and item.pinned and bad in item.text and "INVALIDATED" in item.text
+    assert "art_01ARZ3NDEKTSV4RRFFQ69G5FAV" in item.text and "never its target branch" in item.text
+    assert "approve expenses" in item.text and '"other"' not in item.text
+    assert "integration_refusals" in CONSUMES["PLANNING"]
