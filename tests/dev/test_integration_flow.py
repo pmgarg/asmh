@@ -3233,7 +3233,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
             from asmh.sched.integration.githost import GitHost
             from asmh.sched.integration.worker import IntegrationWorker, merge_checks
             from asmh.thread.api import evidence_status
-            from asmh.verify.api import HumanJudgedReview, ProductValidation
+            from asmh.verify.api import HumanJudgedReview, ProductValidation, verification_versions
             host = (p.host_factory or GitHost)(p.product_repo)
             (p.work / "product").mkdir(parents=True, exist_ok=True)
             # CR-0017 part 2: a JUDGED check (a specification prohibition's source review) is decided by a human
@@ -3242,8 +3242,12 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                    human_roles=OPERATOR_DIRECTORY.human_roles, workdir=p.work / "product",
                                    qa_signers=qa_register,
                                    judge=HumanJudgedReview(p.eng, p.cp.approvals,
-                                                           human_roles=OPERATOR_DIRECTORY.human_roles))
+                                                           human_roles=OPERATOR_DIRECTORY.human_roles),
+                                   publisher=pub)       # run 32 (CR-0018): signed evidence of CLI-only criteria
             p.pv = pv
+            # the product-validation suite is in force only in its own environment (B's suite_environments)
+            versions[0] = verification_versions(p.eng, p.cp.protected_store_of, policy_digest_of=lambda pid: POL,
+                                                product_suite_of=pv.product_suite)
             checks = merge_checks(p.eng, evidence_store_of=evidence.store, evidence_status=evidence_status,
                                   current_versions_of=lambda pid, d: versions[0](pid, d), policy_allows=MergePolicy(),
                                   policy_version=lambda: "1.0.0-phase1.1", protected_store_of=p.cp.protected_store_of,
@@ -3264,6 +3268,9 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
             p.merges = True
             workers["integration"] = lambda pid: [" ".join(str(a.get(k)) for k in ("action", "intent", "reason") if a.get(k))
                                                   + (f" {a['reasons']}" if a.get("reasons") else "")
+                                                  + (f" cli_evidence={a['cli_evidence']}" if a.get("cli_evidence") else "")
+                                                  + (f" cli_evidence_missing={a['cli_evidence_missing']}"
+                                                     if a.get("cli_evidence_missing") else "")
                                                   for a in integ.work(pid)]
         workers["system"] = lambda pid: [" ".join(str(a.get(k)) for k in ("action", "outcome", "reason") if a.get(k))
                                          for a in system.work(pid, system_job=system_job)]
