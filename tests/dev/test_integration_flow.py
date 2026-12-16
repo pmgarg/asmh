@@ -3526,14 +3526,21 @@ def test_trial_conductor_runs_the_whole_loop_to_a_verified_increment(store, evid
                                    "IMPLEMENTATION"), "SUCCEEDED"), kinds
     assert all(st == "ACCEPTED" for _, _, st, _ in agents.acks), agents.acks
     decided = [(d.kind, d.outcome) for d in op.log]
-    assert decided == [("DISCOVERY", "GRANT"), ("SPEC_SUBMIT", "SUBMIT"), ("SPEC", "GRANT"),
-                       ("REGISTER_MANIFEST", "REGISTER"), ("REVIEW", "GRANT"), ("REVIEW", "GRANT"),
-                       ("TEST_REVIEW", "GRANT")], decided
-    (man,) = p.listing("record:runtime_manifest")                # amendment 3: registered, not attested, by the operator
-    assert man.data["registrar"] == {"id": "asmh-eval-operator", "kind": "service"}
-    assert man.data["attestation"]["qa"] == QA_HUMAN and man.data["mappings"][0]["reference_criterion"] == SLICE_REF
-    assert not p.listing("record:obligation_attestation")
+    n = len(p.listing("requirement"))       # CR-0021: the spec covers every TRIAL_REQUEST part (7 requirements)
+    reviews = [a for a in p.listing("approval") if a.data.get("kind") == "TEST_REVIEW"]
+    assert decided == ([("DISCOVERY", "GRANT")] + [("SPEC_SUBMIT", "SUBMIT")] * n + [("SPEC", "GRANT")] * n
+                       + [("REVIEW", "GRANT")] * 2 + [("TEST_REVIEW", "GRANT")] * len(reviews)), decided
+    assert n == 7 and len(reviews) == 2      # one per tier-2 obligation, the PORT-launched one included (CR-0020)
     assert all(not any(d.checks.values()) for d in op.log)
+    # the spec carries the request's prohibitions, so the manifest is a human QA's (CR-0012 A3: never the operator's)
+    # and every prohibition's judged source review is a human reviewer's (CR-0017), none the operator's
+    (man,) = p.listing("record:runtime_manifest")
+    assert "asmh-eval-operator" not in json.dumps(thaw(man.data), default=str)
+    judged = p.listing("record:judged_review")
+    assert judged and all(x.data["status"] == "DECIDED" and x.data["decided_by"] == TrialSourceReviewer.REVIEWER
+                          for x in judged)
+    att = p.listing("record:obligation_attestation")       # the human QA attests; the operator never does
+    assert att and all(x.data["by"] == f"human:{QA_HUMAN['id']}" for x in att)
     fired = [x["action"].split()[-1] for x in rec.actions if x["actor"] == "triggers" and x["action"].startswith("project")]
     assert fired == ["P02", "P03", "P05", "P07", "P10"], fired
     (mr,) = p.listing("record:merge_request")
