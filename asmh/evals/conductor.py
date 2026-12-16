@@ -169,7 +169,7 @@ class Conductor:
                  protected_sources: Mapping[str, Any] | None = None,
                  authorization: Any = None, authority: Callable[[], list[str]] | None = None,
                  protocol_of: Callable[[], Mapping[str, Any]] | None = None, trust_of: Callable[[], Any] | None = None,
-                 execution_of: Callable[[], Mapping[str, Any]] | None = None):
+                 execution_of: Callable[[], Mapping[str, Any]] | None = None, idle_limit_s: float | None = None):
         if jobs is None and callable(getattr(cp, "maintenance", None)):
             jobs = cp.maintenance(project_id)
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
@@ -183,6 +183,11 @@ class Conductor:
         self.provenance = provenance        # project -> {"isolation": ..., "model": ...} read from the run records
         self.stop_states, self.max_rounds, self.wall_limit_s, self.poll_s = stop_states, max_rounds, wall_limit_s, poll_s
         self.wait, self.monotonic = wait, monotonic
+        # owner 2026-12-16: a run that keeps calling the model while nothing moves must not wait for the wall limit.
+        # With live runs and no milestone (project, task or run state, or an ACCEPTED proposal) for idle_limit_s, the
+        # trial ends NO_PROGRESS with its blockers. Committed events alone (budget reservations, refused proposals,
+        # telemetry) are not milestones: an agent looping on refusals produces them without progress.
+        self.idle_limit_s = idle_limit_s
         # A4/E09: the trial's wall limit is anchored on committed state (the project's first event), measured on the
         # plane's clock, so a crash and restart never extends a trial's deadline
         self.clock = clock if clock is not None else getattr(getattr(cp, "clock", None), "dt", None)
@@ -229,6 +234,7 @@ class Conductor:
                 return self._end(rec)
         self._tokens = self._read_tokens(rec)
         rec.progress.clear()
+        last_mark, last_moved = None, self.monotonic()
         while True:
             self._save(rec)
             state = self._project_state()
@@ -259,6 +265,17 @@ class Conductor:
             self._save(rec, round_open=rec.rounds)      # CP15-05: the round is committed as used before any work
             moved = self.round(rec)
             self._save(rec, round_open=None)
+            if self.idle_limit_s is not None:
+                mark = self.milestones()
+                if mark != last_mark:
+                    last_mark, last_moved = mark, self.monotonic()
+                elif self.monotonic() - last_moved > self.idle_limit_s and self.live_runs():
+                    # checked before `moved`: committed events alone (an agent looping on refusals) are not progress
+                    rec.final_state = self._project_state()
+                    rec.outcome = "NO_PROGRESS"
+                    rec.blockers = self.blockers() + [{"live_run": r, "idle_s": round(self.monotonic() - last_moved)}
+                                                      for r in self.live_runs()]
+                    return self._end(rec)
             if moved:
                 rec.pending_human = []
                 continue
@@ -624,6 +641,20 @@ class Conductor:
                           if t.state == "FAILED_RETRYABLE" and t.data.get("project_id") == self.project_id
                           and isinstance((t.data.get("retry_backoff") or {}).get("not_before"), (int, float))
                           and now < float(t.data["retry_backoff"]["not_before"]))
+
+    def milestones(self) -> tuple:
+        """What counts as progress for idle_limit_s: the project's state, its tasks' and runs' states, and how many of
+        its proposals were ACCEPTED."""
+        pid = self.project_id
+        with self.cp.store.read() as u:
+            p = u.projections.get("project", pid)
+            tasks = tuple(sorted((t.entity_id, t.state) for t in u.projections.list("task")
+                                 if t.data.get("project_id") == pid))
+            runs = tuple(sorted((r.entity_id, r.state) for r in u.projections.list("execution_run")
+                                if r.data.get("project_id") == pid))
+            acks = sum(1 for a in u.projections.list("record:proposal_ack")
+                       if a.data.get("project_id") in (None, pid) and a.data.get("status") == "ACCEPTED")
+        return (None if p is None else p.state, tasks, runs, acks)
 
     def live_runs(self) -> list[str]:
         with self.cp.store.read() as u:

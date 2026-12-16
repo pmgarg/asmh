@@ -2659,6 +2659,10 @@ def trial_manifest(criteria):
 # An unattended real-model development run has nobody to answer an escalation or an owner approval: once only a person
 # can move the project, the trial ends AWAITING_HUMAN after this much waiting instead of idling to the wall limit (run
 # 11, 49481603027: all agent work was done ~20 minutes in, then ~75 minutes passed waiting on open ESCALATIONs).
+# owner 2026-12-16 (run 31): a development run that is stuck must not wait 90 minutes. Runs that progressed took up
+# to 37 minutes; a run with live agents and no milestone for 15 minutes ends NO_PROGRESS with its blockers.
+REAL_MODEL_WALL_S = 3600.0
+REAL_MODEL_IDLE_S = 900.0
 REAL_MODEL_HUMAN_WAIT_S = 300.0
 
 
@@ -3264,7 +3268,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         workers["system"] = lambda pid: [" ".join(str(a.get(k)) for k in ("action", "outcome", "reason") if a.get(k))
                                          for a in system.work(pid, system_job=system_job)]
     p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else op, launcher=agents[0], workers=workers,
-                            max_rounds=rounds, **(({"poll_s": 5.0, "wall_limit_s": 5400.0, "human_wait_s": REAL_MODEL_HUMAN_WAIT_S,
+                            max_rounds=rounds, **(({"poll_s": 5.0, "wall_limit_s": REAL_MODEL_WALL_S, "idle_limit_s": REAL_MODEL_IDLE_S, "human_wait_s": REAL_MODEL_HUMAN_WAIT_S,
                                                      # run 23: the plane's clock moves with the runner's while the
                                                      # conductor waits, so a retry backoff elapses (C03.5)
                                                      "wait": lambda s: (time.sleep(s), p.clock.advance(seconds=s))}
@@ -4716,3 +4720,27 @@ def test_run28_a_complete_design_with_cli_only_criteria_gets_no_in_run_coverage_
         bare = dict(comp, test_obligations=[])
         assert any("criteria_without_test_obligation" in f
                    for f in _design_coverage(view, {"project_id": p.prj}, "DESIGN", {"compilation": bare}))
+
+
+def test_a_live_run_that_moves_no_milestone_ends_the_trial_no_progress(store):
+    """Owner 2026-12-16 (run 31): an agent looping on refused proposals commits events (budget reservations,
+    refusals) every round but moves no task, run or project state and gets nothing ACCEPTED. With idle_limit_s the
+    trial ends NO_PROGRESS naming the live run instead of running to the wall limit; without it, it keeps waiting."""
+    from asmh.evals.conductor import Conductor
+    p, _, op, _ = trial(store)
+    t = {"now": 0.0}
+
+    def tick(s):
+        t["now"] += s
+
+    def conductor(**kw):
+        c = Conductor(p.cp, p.prj, **p.authority, human=op, wait=tick, monotonic=lambda: t["now"], poll_s=60.0,
+                      max_rounds=100, wall_limit_s=10 ** 6, **kw)
+        c.round = lambda rec: (tick(60.0), 1)[1]     # a minute per round; events committed (the loop's refusals)
+        c.live_runs = lambda: ["run_looping"]
+        return c
+    rec = conductor(idle_limit_s=900.0).run()
+    assert rec.outcome == "NO_PROGRESS" and {"live_run": "run_looping", "idle_s": 960} in rec.blockers, rec.blockers
+    assert 900 < t["now"] <= 1020
+    t["now"] = 0.0
+    assert conductor().run().outcome == "ROUND_LIMIT"          # without the limit it would wait for the wall limit
