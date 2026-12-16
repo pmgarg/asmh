@@ -710,7 +710,8 @@ class TaskContext:
         if text is None:
             return []
         body = (REQUEST_COVERAGE_RULE + "\nStatements and parts of the accepted request:\n" + statements_text(text))
-        return [CandidateItem("REQUIREMENT", "request-statements", _cap(body, self.max_chars), "SPEC", pinned=True)]
+        # not pinned, like the request item it numbers: a request the secret scan refuses is left out, never shipped
+        return [CandidateItem("REQUIREMENT", "request-statements", _cap(body, self.max_chars), "SPEC")]
 
     def _project(self, u, pid, pdata, task) -> list[CandidateItem]:
         """Batch 23 (A's Haiku run 3): the project kind from committed data, with what it means for the discovery

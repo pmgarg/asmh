@@ -430,14 +430,22 @@ def coverage_findings(request_text: str, requirements: Sequence[Mapping[str, Any
 
 
 # ----------------------------------------------------------------------------------------------- committed state
+def _get(view: Any, entity_type: str, entity_id: str) -> Any:
+    """One projection from a ReadView (projection) or a listing-only view (projections)."""
+    one = getattr(view, "projection", None)
+    if one is not None:
+        return one(entity_type, entity_id)
+    return next((p for p in view.projections(entity_type) if p.entity_id == entity_id), None)
+
+
 def accepted_request(view: Any, project_id: str) -> tuple[str, str] | None:
     """(request record id, text) of the project's current ACCEPTED request (the one its request_ref names)."""
     from asmh.req.intake import accepted_request_problem
-    pj = view.projection("project", project_id)
+    pj = _get(view, "project", project_id)
     if pj is None:
         return None
     ref = dict(pj.data.get("request_ref") or {})
-    rec = view.projection("record:project_request", str(ref.get("artifact_id", ""))) if ref.get("artifact_id") else None
+    rec = _get(view, "record:project_request", str(ref.get("artifact_id", ""))) if ref.get("artifact_id") else None
     if rec is None or accepted_request_problem(project_id, pj.data, rec):
         return None
     text = rec.data.get("text")
@@ -510,7 +518,7 @@ def request_resolution_binds(view: Any, resolution_id: str) -> dict[str, Any] | 
     """Binds provider for subject type request_resolution (A composes it; the owner's ASK approval binds this): the
     digest of the record (part id and digest, request id and digest, entry, decision, text). None (stale: the approval is not current) when the record
     is missing, the project's accepted request changed, or the part's text changed."""
-    p = view.projection(f"record:{RESOLUTION_RECORD}", resolution_id)
+    p = _get(view, f"record:{RESOLUTION_RECORD}", resolution_id)
     if p is None:
         return None
     r = thaw(p.data)
