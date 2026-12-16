@@ -2648,7 +2648,8 @@ class H(http.server.BaseHTTPRequestHandler):
         if u.path == "/add":
             q = urllib.parse.parse_qs(u.query)
             try:
-                return self._send(200, {"result": add(int(q["a"][0]), int(q["b"][0]))})
+                n = add(int(q["a"][0]), int(q["b"][0]))
+                return self._send(200, {"sum": n, "result": n})     # TRIAL_REQUEST's {"sum"}; "result" for BB_TEST
             except (KeyError, ValueError):
                 return self._send(400, {"error": "a and b are integers"})
         return self._send(404, {"error": "not found"})
@@ -3422,6 +3423,9 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         if resume:                                         # C02.7 on start of the new process
             p.recovery = p.cp.recovery(relaunch=lambda: agents[0].launch_all(p.prj)).start()
         rec = p.conductor.run()
+    except Exception as exc:          # run 39: the caller's report reads the plane of a trial that crashed mid-loop
+        exc.trial_plane = (p, op)
+        raise
     finally:
         if runtime:
             runtime.close()
