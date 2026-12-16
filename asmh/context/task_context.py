@@ -156,6 +156,18 @@ ADR_RULE = ("An `adr.draft` is accepted (SR-04) only when it has two or more opt
             "lists them). If no claim supports a decision, do not submit an ADR: record the design in the design "
             "compilation.")
 
+# CR-0019 (APPROVED 2026-12-16 07:19 UTC): every merge is validated as a whole product, so until the first increment has
+# merged, one build task carries the whole product and every other build task depends on it (A refuses otherwise at
+# task_graph.update admission, refusal text "CR-0019:"). Stated before the planner proposes.
+FIRST_INCREMENT_RULE = (
+    "First increment (CR-0019): every merge is validated as a whole working product (service, build and install "
+    "together). So while this project has no merged increment (`project-parameters` shows `first_increment: true`) "
+    "and the design has a runtime interface, exactly one IMPLEMENTATION task must carry EVERY acceptance criterion "
+    "of the approved requirements in its `acceptance_criteria_refs` (with their `requirement_refs`), and every other "
+    "IMPLEMENTATION task must depend on it in `depends_on` (directly or through other tasks). Never split the "
+    "service and its build or install scripts into separate first tasks: neither could merge alone. After the first "
+    "merge, later tasks extend the product as usual.")
+
 # CR-0018 (APPROVED 2026-12-15 22:17 UTC): protected tests reach only what the running service exposes over its network
 # interface; a packaging/build/install criterion is declared as below and verified by a controller-observed
 # product-validation journey, never by a protected test.
@@ -225,7 +237,7 @@ DELIVERABLES: dict[str, str] = {
                 "the approved requirement references of its capability and its dependencies (acyclic). When the "
                 "capability register has no capabilities yet, the same proposal also carries `capabilities` (id, "
                 "name, requirement_refs; never a status) and `planning_cycle.candidates` (objective, class, "
-                "capability, signals) as `proposal_schema` shows. Do not write code.",
+                "capability, signals) as `proposal_schema` shows. Do not write code.\n" + FIRST_INCREMENT_RULE,
     "RESEARCH": "Answer the research question of this task from the context given (you have no workspace). Deliver "
                 "the research plan with `research_plan.update` and keep it current (its subtasks, findings and "
                 "unknowns), and `adr.draft` for a decision the research settles. Use only the proposal kinds listed "
@@ -1052,7 +1064,11 @@ class TaskContext:
         """What a planned task must state and the planner cannot invent: the project's risk class and budget (each
         task's budget is a share of it) and the policies a task may require (K5 task-graph-update)."""
         view = {"project_risk_class": pdata.get("risk_class"), "project_budget": pdata.get("budget"),
-                "planning_task_budget": task.get("budget"), **self._policies_view(),
+                "planning_task_budget": task.get("budget"),
+                # CR-0019: no record:verified_baseline yet = no merged increment (the first-increment rule applies)
+                "first_increment": not any(b.data.get("project_id") == pid
+                                           for b in u.projections.list("record:verified_baseline")),
+                **self._policies_view(),
                 **_spend_view(u, pid, self._profile_of(task))}
         return [self._item("CONSTRAINTS", "project-parameters", "Project parameters for planned tasks", "recorded",
                            view)]
@@ -1111,4 +1127,4 @@ class TaskContext:
                            p.state, view)]
 
 
-__all__ = ["ADR_RULE", "MERGE_TARGET", "merge_source_branch", "CLI_CRITERION_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]
+__all__ = ["ADR_RULE", "FIRST_INCREMENT_RULE", "MERGE_TARGET", "merge_source_branch", "CLI_CRITERION_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]
