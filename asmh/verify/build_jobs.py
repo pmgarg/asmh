@@ -190,6 +190,11 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
                 "candidate_run": run_id, "verifying_run": new_id("run"),
                 "expected": expected,
                 "requirement_versions": versions,
+                # run 32: the criteria each expected obligation's evidence is signed for (all it covers in the approved
+                # design, except CLI-only ones, which only the product-validation journey verifies (CR-0018), and those
+                # of requirements with no APPROVED version)
+                "obligation_criteria": {e["id"]: [c for c in covers.get(e["id"], ()) if c not in cli_only
+                                                  and criterion_requirement(c) in versions] for e in expected or ()},
                 "suite": {"suite_id": SUITE_ID, "digest": store.suite_digest()}}
     return job
 

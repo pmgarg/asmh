@@ -48,7 +48,8 @@ class EvidencePublisher:
     verifier_version: str
 
     def records(self, run: Any, *, requirement_versions: Mapping[str, int], suite: Mapping[str, str],
-                attempt_id: str | None = None) -> list[dict]:
+                attempt_id: str | None = None, obligation_criteria: Mapping[str, Iterable[str]] | None = None
+                ) -> list[dict]:
         """The K5 records for a run (unsigned); `suite` = {"suite_id", "digest"} of the protected suite in force.
         `attempt_id`: the verification attempt this run is (CP18-07): each record's id is then
         attempts.evidence_id_for(attempt_id, obligation). The verification controller always passes it; a record
@@ -75,11 +76,26 @@ class EvidencePublisher:
                                 for r in rs)[:2000]
             gaps = list(run.gaps)
             eid = evidence_id_for(attempt_id, ob) if attempt_id is not None else new_id("evd")
-            out.append({
+            # run 32: the obligation's result is evidence for EVERY criterion it covers in the approved design (passed
+            # in ``obligation_criteria``: the controller's job leaves out CLI-only criteria and requirements without a
+            # version), one CRITERION record each; the test's own criterion keeps the obligation's id and key
+            others = sorted(set((obligation_criteria or {}).get(ob) or ()) - {crit})
+            for c in others:
+                if criterion_requirement(c) not in requirement_versions:
+                    raise ValidationError(f"no current version for requirement {criterion_requirement(c)} (fail closed)")
+            for c, cid in [(crit, eid)] + [(c, evidence_id_for(attempt_id, f"{ob}#{c}") if attempt_id is not None
+                                            else new_id("evd")) for c in others]:
+                creq = criterion_requirement(c)
+                out.append(self._record(cid, run, creq, int(requirement_versions[creq]), c, suite, env, profile, worst,
+                                        details, gaps, ob))
+        return out
+
+    def _record(self, eid, run, req, version, crit, suite, env, profile, worst, details, gaps, ob) -> dict:
+        return {
                 "id": eid, "version": 1, "project_id": self.project_id, "data_class": "EVIDENCE_AUDIT",
                 "created_at": self.clock(), "created_by": {"id": VERIFIER_ID, "kind": "service"},
                 "scope": "CRITERION",
-                "subject": {"requirement": {"id": req, "version": int(requirement_versions[req]), "criterion_id": crit},
+                "subject": {"requirement": {"id": req, "version": version, "criterion_id": crit},
                             "source_commit": run.candidate.commit, "artifact_digests": [run.candidate.digest]},
                 "test_suite": {"tier": 2, "suite_id": suite["suite_id"], "digest": suite["digest"]},
                 "environment_digest": env, "policy_bundle": dict(self.policy_bundle),
@@ -87,15 +103,20 @@ class EvidencePublisher:
                 "execution_profile": profile, "level": 2,
                 "result": {"outcome": worst.outcome, "details": details or worst.outcome,
                            "logs_digest": bytes_digest(details.encode()), "gaps": gaps},
-                "observation": dict(OBSERVATION[profile]), "obligation_id": ob})
-        return out
+                "observation": dict(OBSERVATION[profile]), "obligation_id": ob}
 
     def publish(self, run: Any, *, requirement_versions: Mapping[str, int], suite: Mapping[str, str],
-                attempt_id: str | None = None) -> dict[str, str]:
+                attempt_id: str | None = None, obligation_criteria: Mapping[str, Iterable[str]] | None = None
+                ) -> dict[str, str]:
+        """{key: evidence id}: key = obligation id for the record of its test's own criterion, "<obligation>#<criterion>"
+        for each other criterion it covers (observations read only the obligation keys)."""
         ids = {}
-        for rec in self.records(run, requirement_versions=requirement_versions, suite=suite, attempt_id=attempt_id):
+        for rec in self.records(run, requirement_versions=requirement_versions, suite=suite, attempt_id=attempt_id,
+                                obligation_criteria=obligation_criteria):
             ob = rec["obligation_id"]      # signed with the record (K5 obligation_id; CP17-02 ties attempts to it)
-            ids[ob] = self.store.append_evidence(self.producer.produce(rec))
+            crit = rec["subject"]["requirement"]["criterion_id"]
+            key = ob if ob not in ids else f"{ob}#{crit}"
+            ids[key] = self.store.append_evidence(self.producer.produce(rec))
         return ids
 
 

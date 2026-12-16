@@ -192,7 +192,8 @@ class VerificationController:
 
     def verify_task(self, task_id: str, *, candidate: str, repo: Any, plan: Any, builder: Mapping,
                     candidate_run: str | None, verifying_run: str, expected: Iterable[Mapping],
-                    requirement_versions: Mapping[str, int], suite: Mapping[str, str], **verify_kw) -> Any:
+                    requirement_versions: Mapping[str, int], suite: Mapping[str, str],
+                    obligation_criteria: Mapping[str, Iterable[str]] | None = None, **verify_kw) -> Any:
         p = self._task(task_id)
         if plan.task_id != task_id:
             raise ValidationError("the verification plan is for another task")
@@ -230,14 +231,14 @@ class VerificationController:
             return self._execute(task_id, aid, pid, job, run_id, candidate=candidate, repo=repo, plan=plan,
                                  builder=builder, candidate_run=candidate_run, verifying_run=verifying_run,
                                  expected=expected, requirement_versions=requirement_versions, suite=suite,
-                                 **verify_kw)
+                                 obligation_criteria=obligation_criteria, **verify_kw)
         finally:
             job.done.set()
             with self._lock:
                 self._live.discard(locals().get("aid"))
 
     def _execute(self, task_id, aid, pid, job, run_id, *, candidate, repo, plan, builder, candidate_run,
-                 verifying_run, expected, requirement_versions, suite, **verify_kw) -> Any:
+                 verifying_run, expected, requirement_versions, suite, obligation_criteria=None, **verify_kw) -> Any:
         run, ids = None, None
 
         def abort(reason: str):
@@ -250,7 +251,7 @@ class VerificationController:
             if job.stop.is_set():
                 raise Conflict("verification stopped by the controller: the result is discarded (A02)")
             ids = self.publisher.publish(run, requirement_versions=requirement_versions, suite=suite,
-                                         attempt_id=aid)
+                                         attempt_id=aid, obligation_criteria=obligation_criteria)
             obs = {"by": CONTROLLER["id"], "candidate": run.candidate.commit, "expected": [dict(e) for e in expected],
                    "observed": run.observations(ids), "gaps": list(run.gaps), "run_outcome": run.outcome,
                    "verified_at": self.clock(), "run_id": run_id, "attempt_id": aid,
