@@ -192,6 +192,13 @@ def OWNER_SAYS_CURRENT(view, project_id, resolution_id):
     return True, ""
 
 
+@pytest.fixture(autouse=True)
+def _no_composed_reader(monkeypatch):
+    """RESOLUTION_CURRENT is the composition's module-level port (A's ControlPlane sets it): every test here starts
+    without one and sets its own through monkeypatch, so nothing depends on test order or leaks out."""
+    monkeypatch.setattr(cov, "RESOLUTION_CURRENT", None)
+
+
 def _world(text, entry, *, approver=OWNER, state="GRANTED", digest=None, part_id="S6.a"):
     pid, rid = "prj_X", "art_REQ"
     part = {x["id"]: x for x in request_parts(text)}[part_id]
@@ -230,7 +237,7 @@ def test_an_open_or_agent_resolved_entry_blocks_and_only_an_owner_grant_resolves
     assert coverage_findings(RUN37, reqs(), entries=[clarify], resolutions=res) == []
 
 
-def test_with_no_composed_reader_or_a_reader_that_refuses_no_resolution_counts():
+def test_with_no_composed_reader_or_a_reader_that_refuses_no_resolution_counts(monkeypatch):
     """Who may resolve is B's (ApprovalGuards.owner_resolution_current: owner role, human, unexpired, equal binds;
     B's tests refuse the operator, agents, other roles and the requester). C has no reader of its own: with none
     composed nothing resolves and the finding says so; a reader that refuses resolves nothing either."""
@@ -239,7 +246,7 @@ def test_with_no_composed_reader_or_a_reader_that_refuses_no_resolution_counts()
     assert resolutions_of(view, pid, RUN37) == {}
     assert resolutions_of(view, pid, RUN37, current=lambda v, p_, r: (False, "granted by the operator")) == {}
     assert resolutions_of(view, pid, RUN37, current=OWNER_SAYS_CURRENT)["S6.a"]["record"] == aid
-    assert cov.RESOLUTION_CURRENT is None
+    monkeypatch.setattr(cov, "RESOLUTION_CURRENT", None)     # a ControlPlane built by an earlier test composes one
     (f,) = coverage_findings(RUN37, reqs(), entries=[entry])
     assert f.startswith("UNRESOLVED: S6.a") and "no owner resolution reader composed" in f
 

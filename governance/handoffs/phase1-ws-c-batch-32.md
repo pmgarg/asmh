@@ -598,3 +598,12 @@ record:verified_baseline), so the planner knows whether the rule applies. A enfo
 - Known, not from this change: test_task_context (22) fails on C and on the composed branch because A's
   test_integration_flow.approved_requirement still submits the static REVIEW (CR-0021 fixture patch
   cr0021-a-fixtures.patch not applied yet); identical before and after this change.
+
+## cp17i: request-coverage tests independent of the composed resolution reader
+
+- A (composing cp17h): `test_with_no_composed_reader_or_a_reader_that_refuses_no_resolution_counts` asserted the
+  module port `asmh.req.coverage.RESOLUTION_CURRENT` is None, but an earlier ControlPlane test had composed it.
+- Equivalent search: with a reader composed before the module, `test_composed_owner_resolution_is_requested_once...`
+  failed the same way. Fix: an autouse fixture in tests/dev/test_request_coverage.py sets the port to None via
+  monkeypatch for every test; tests that need a reader set it via monkeypatch (restored after). Verified with a reader
+  composed before the module runs: 18/18.
