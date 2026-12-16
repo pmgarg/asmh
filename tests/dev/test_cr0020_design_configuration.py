@@ -104,3 +104,35 @@ def test_the_envelope_lets_only_the_cr0020_fields_through_to_the_overlay_checkin
     launched = dict(test, mode="BLACK_BOX", launch={"settings": {"PORT": "18081"}})
     assert not errors(p.accept(run, proposal(run, "protected_test.submit", {"test": launched}))).startswith("schema:")
     assert errors(p.accept(run, proposal(run, "protected_test.submit", {"test": dict(test, foo=1)}))).startswith("schema:")
+
+
+def test_criterion_text_names_settings_by_dollar_or_environment_variable_wording():
+    refs = DS.criterion_setting_refs({
+        "R.AC1": {"given": "PORT is set", "when": "GET /health on $PORT", "then": "HTTP 200"},
+        "R.AC2": {"given": "the LOG_LEVEL environment variable is debug", "when": "x", "then": "y"},
+        "R.AC3": {"given": "environment variable `DATA_DIR` names a directory", "when": "x", "then": "${CACHE_TTL} applies"},
+        "R.AC4": {"given": "a missing parameter", "when": "GET /add?a=1", "then": "HTTP 400 and $5 costs nothing"}})
+    assert refs == {"R.AC1": {"PORT"}, "R.AC2": {"LOG_LEVEL"}, "R.AC3": {"DATA_DIR", "CACHE_TTL"}}
+
+
+def test_run36_a_criterion_naming_port_needs_a_declared_setting_before_p07_passes():
+    """Run 36: the criterion said "$PORT when set", the design declared no configuration, and the PORT test passed on
+    the default launch (vacuous). P07 now names the undeclared setting; declaring it (with a launching obligation)
+    passes. Without a declaration that lists the criterion, a declaration of another setting does not help."""
+    from tests.dev.test_design_stage import World, preds
+    w = World()
+    (crit,) = list(w.crit)[:1]
+    w.patch("requirement", w.rid, acceptance_criteria=[{"id": c, "given": "the service runs", "when": "GET /health",
+                                                         "then": "it answers on $PORT when PORT is set" if c == crit
+                                                         else "it answers 200"} for c in w.crit])
+    g = preds().design_coverage_complete
+    good = w.compilation()
+    rid, p = w.design(good)
+    ok, why = g(w.ctx())
+    assert not ok and f"criterion {crit} names startup setting PORT" in why
+    with w.store.read() as u:
+        from asmh.core.api import ReadView
+        assert DS.setting_reference_problems(ReadView(u), w.prj, dict(good, configuration=[
+            {"name": "PORT", "criteria": ["R.OTHER"]}]))
+        assert DS.setting_reference_problems(ReadView(u), w.prj, dict(good, configuration=[
+            {"name": "PORT", "criteria": [crit]}])) == []

@@ -38,6 +38,7 @@ reviewed comparison; their re-derivation from constraint evaluations (J02) arriv
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 
@@ -310,6 +311,47 @@ def configuration_problems(comp: Mapping[str, Any]) -> list[str]:
     return out
 
 
+_SETTING_REFS = (re.compile(r"\$\{?([A-Z][A-Z0-9_]{0,63})\b"),
+                 re.compile(r"\b([A-Z][A-Z0-9_]{1,63})`?\s+environment\s+variable", re.I),
+                 re.compile(r"environment\s+variable\s+`?([A-Z][A-Z0-9_]{1,63})\b", re.I))
+
+
+def criterion_setting_refs(texts: Mapping[str, Mapping[str, Any]]) -> dict[str, set[str]]:
+    """CR-0020: {criterion id: startup-setting names its given/when/then text names}: `$NAME`, `${NAME}`, `NAME
+    environment variable` or `environment variable NAME` (upper-case names only). Deterministic, from the APPROVED text."""
+    out: dict[str, set[str]] = {}
+    for cid, t in texts.items():
+        text = " ".join(str(t.get(k) or "") for k in ("given", "when", "then"))
+        names = {m.group(1) for rx in _SETTING_REFS for m in rx.finditer(text) if m.group(1).isupper()}
+        if names:
+            out[cid] = names
+    return out
+
+
+def setting_reference_problems(view, project_id: str, comp: Mapping[str, Any]) -> list[str]:
+    """CR-0020 (run 36): a design that leaves a setting the APPROVED criterion text names undeclared gets a default-launch
+    test that cannot observe it (run 36's PORT test passed on the default launch). Every setting a criterion's text
+    names must be a `configuration` entry that lists the criterion."""
+    texts: dict[str, Mapping[str, Any]] = {}
+    for r in view.projections("requirement"):
+        d = thaw(r.data)
+        if d.get("project_id") != project_id or r.state != "APPROVED" or d.get("stale"):
+            continue
+        for c in d.get("acceptance_criteria") or ():
+            if isinstance(c, Mapping) and isinstance(c.get("id"), str):
+                texts[c["id"]] = c
+    decl = {e.get("name"): set(e.get("criteria") or ()) for e in comp.get("configuration") or ()
+            if isinstance(e, Mapping)}
+    out = []
+    for cid, names in sorted(criterion_setting_refs(texts).items()):
+        for n in sorted(names):
+            if cid not in decl.get(n, set()):
+                out.append(f"criterion {cid} names startup setting {n}: declare it in the design's configuration "
+                           f"with criteria including {cid}, and give the criterion a tier 2 obligation whose "
+                           f"launch_settings names {n}")
+    return out
+
+
 def cli_only_criteria(comp: Mapping[str, Any]) -> set[str]:
     """CR-0018: the criteria a design compilation realises only by CLI_COMMAND interfaces (packaging, build and install
     scripts the service does not expose). The mandatory product-validation journey observes them; no protected test
@@ -525,7 +567,7 @@ class DesignStagePredicates:
         stale = requirement_version_problems(ctx.view, pid, comp)
         if stale:
             return False, "design compiled against other requirement versions: " + "; ".join(stale)
-        conf = configuration_problems(comp)
+        conf = configuration_problems(comp) + setting_reference_problems(ctx.view, pid, comp)
         if conf:
             return False, "startup settings not verifiable (CR-0020): " + "; ".join(conf)
         alt_ok = self._selected_comparison(ctx.view, pid, rec, comp, crit)[0] is not None
@@ -1006,7 +1048,7 @@ class DesignStageController:
 
 __all__ = ["ADR", "ADR_ACCEPTANCE", "DesignStageController", "MAX_REWORK", "REWORK_RECORD", "rework_id", "spec_denial", "spec_review_failure", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
            "DESIGN_CONTROLLER", "DesignStagePredicates", "INTERFACE_CONTRACT", "interface_contract_problems",
-           "approved_requirement_versions", "requirement_version_problems", "configuration_problems", "cli_only_criteria",
+           "approved_requirement_versions", "requirement_version_problems", "configuration_problems", "setting_reference_problems", "criterion_setting_refs", "cli_only_criteria",
            "current_cli_only_criteria", "criteria_by_product_validation",
            "latest_interface_contracts", "RESEARCH_PLAN", "accept_adr",
            "acceptance_id", "adr_problems", "approved_criteria", "artifact_binds", "checks_id", "compilation_of",

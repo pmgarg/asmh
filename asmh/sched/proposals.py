@@ -290,6 +290,7 @@ def design_committers(engine: Any, clock: Callable[[], datetime]) -> dict[str, C
             from asmh.core.api import ReadView
             cur = DS.current_design_record(ReadView(u), ctx.run.project_id)
             errs = DS.requirement_version_problems(ReadView(u), ctx.run.project_id, content)
+            errs += DS.setting_reference_problems(ReadView(u), ctx.run.project_id, content)
         from asmh.verify.api import validate_design_compilation      # K5 + D's CR-0020 overlay (the envelope skips it)
         errs += validate_design_compilation(content) or DS.configuration_problems(content)
         if errs:                                     # told in run: only the author can fix what the design binds
