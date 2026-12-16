@@ -152,6 +152,10 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "binds_digest == the entity's CURRENT binds digest, no revoked bound evidence"),
     "asmh/policy/approvals.py::find_grant": (
         "AUTHORITY", "PEP ASK grant: scope exactly (action, target, params_digest) and binds_digest == current"),
+    "asmh/policy/approvals.py::owner_resolution_current": (
+        "AUTHORITY", "B's CR-0021 owner resolution of a request part: GRANTED, unexpired, kind ASK, required_role "
+        "owner, subject (request_resolution, id) of this project, approver a human owner, binds_digest == the "
+        "subject's CURRENT binds digest (C's request_resolution_binds: resolution record, request and part digests)"),
     "asmh/sched/composition.py::approval_problems": (
         "AUTHORITY", "A's CR-0010 intake check (composed B currency): the stored record, GRANTED, unexpired, "
         "binds_digest == the subject's CURRENT binds digest, no revoked bound evidence"),
