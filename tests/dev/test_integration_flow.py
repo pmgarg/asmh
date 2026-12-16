@@ -2563,7 +2563,9 @@ def _research_plan(p):
 def _planning(p, t):
     """The planner's task graph with its capability list and SR-24 candidates (CR-0013)."""
     refs = thaw(p.task_of("DESIGN").data["requirement_refs"])
-    item = dict(build_item(refs[0]["id"], getattr(p, "task_budget", BUDGET)), requirement_refs=refs)
+    # CR-0019: the first increment's one IMPLEMENTATION task carries every mandatory criterion (CR-0021 trial: 7 drafts)
+    item = dict(build_item(refs[0]["id"], getattr(p, "task_budget", BUDGET)), requirement_refs=refs,
+                acceptance_criteria_refs=sorted(p.criteria()))
     sig = {"importance": 0.9, "severity": 0.0, "dependency_criticality": 0.5, "repair_cost": 0.3,
            "regression_history": 0.0, "budget_fit": 1, "expected_gain": 0.9, "evidence_uncertainty": 0.1}
     return [("task_graph.update", "task", {
@@ -2584,6 +2586,8 @@ def _protected_test(p, t):
                  mode="BLACK_BOX", body=BODY)
     test["requirement"]["version"] = req["version"]
     test["authoring"]["job_task_id"] = t.entity_id
+    if o.get("launch_settings"):          # CR-0020: the obligation's criterion is observed on a launch with the setting
+        test["launch"] = {"settings": {n: "9090" for n in o["launch_settings"]}}
     return [("protected_test.submit", "artifact", {"test": test}, [BODY])]
 
 
