@@ -459,3 +459,21 @@ increment and the design has a runtime interface, exactly one IMPLEMENTATION tas
 (service, build and install together) and every other IMPLEMENTATION task depends on it; never split service and
 packaging into separate first tasks. `project-parameters` carries `first_increment` (true while the project has no
 record:verified_baseline), so the planner knows whether the rule applies. A enforces it at admission (5207b69).
+
+## cp17a: CR-0020 launch settings, C's text (2026-12-16)
+
+- Ask (A, owner-approved CR-0020 option 1): the DESIGN run declares startup settings; TEST_AUTHORING tests request
+  them; builders read them from the environment. Field names are D's final batch 66 names (relay 12:29 UTC):
+  compilation `configuration[]` {name, channel ENV, type, pattern/enum/range, default XOR required, criteria,
+  interfaces, sensitive false}, obligation `launch_settings`, protected-test `launch.settings` (string values).
+- Change: `asmh/context/task_context.py` LAUNCH_FIELDS (one table for D's names), RESERVED_LAUNCH_NAMES (D's
+  reserved classes in words), STARTUP_SETTINGS_RULE (pinned DESIGN item `startup-settings`), TEST_LAUNCH_RULE (added
+  to the test-environment item), BUILDER_LAUNCH_RULE (added to the verification-environment item).
+  TaskContext(launch_configuration=False) and PiTrial.bind(launch_configuration=) gate all three: until D's
+  overlay and per-configuration launches are composed, no agent is told to write fields K5 would refuse.
+- A: pass `launch_configuration=True` to PiTrial.bind (or TaskContext) once D batch 66 is composed.
+- Tests: test_task_context (57/57) incl. not-composed => no text, composed => each rule, and the reserved-name texts
+  against asmh.verify.api RESERVED_LAUNCH_* when present. pi_greenfield + stage_obligations 52/52.
+- Equivalent search: every stage whose output a launch setting touches: DESIGN (declares), PLANNING (no field;
+  tasks carry obligations already), TEST_AUTHORING (requests), IMPLEMENTATION/REPAIR (reads). TEST_REVIEW and
+  research have no launch input. The verifier capability-gap review asked by the owner is D's/A's (verifier lane).

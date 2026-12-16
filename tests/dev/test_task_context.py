@@ -11,6 +11,7 @@ import pytest
 
 from asmh.adapters.api import proposal_kinds_for
 from asmh.context.api import ADR_RULE, CONSUMES, DELIVERABLES, BundleStore, TaskContext, objective_text
+from asmh.context.task_context import BUILDER_LAUNCH_RULE, STARTUP_SETTINGS_RULE, TEST_LAUNCH_RULE
 from asmh.core.api import NotFound, ValidationError, new_id, thaw
 from asmh.core.interfaces import bytes_digest
 from asmh.req.api import request_ref_of
@@ -118,6 +119,13 @@ def test_design_and_planning_bundles_carry_only_approved_requirements_and_the_de
     assert CLI_CRITERION_RULE in c["contents"]["objective"] and "tier 1" in CLI_CRITERION_RULE
     assert "CLI_COMMAND" in CLI_CRITERION_RULE and "No protected test" in CLI_CRITERION_RULE
     assert [k for k, v in DELIVERABLES.items() if "interface_contract.update" in v] == ["DESIGN"]
+    assert "startup-settings" not in c["contents"]                     # CR-0020 overlay not composed: no item
+    p.ctx.launch_configuration = True
+    rule = contents(p, design)["contents"]["startup-settings"]
+    assert rule == STARTUP_SETTINGS_RULE and "`configuration`" in rule and '`channel`: "ENV"' in rule
+    assert "`criteria`" in rule and "`interfaces`" in rule and "`sensitive`: false" in rule
+    assert "never both" in rule and "`launch_settings`" in rule and "KEY, TOKEN, SECRET" in rule
+    p.ctx.launch_configuration = False
     did = manual_design(p, {"interfaces": ["POST /expenses/{id}:approve"], "requirements": [rid]})
     c = contents(p, p.proj("task", design.entity_id))
     assert any(k.startswith(f"design_compilation/{did}@") for k in c["contents"])
@@ -861,6 +869,13 @@ def test_a_test_authoring_context_carries_its_obligation_interface_and_every_del
     assert 'os.environ["ASMH_TARGET"]' in env and 'int(os.environ["ASMH_TARGET_PORT"])' in env
     assert "Never localhost, 127.0.0.1, a fixed port" in env and "urllib.error.HTTPError" in env
     assert "already up" in env and "standard library only" in env and "pytest" in env
+    assert "launch_settings" not in env                                 # CR-0020 not composed: never told
+    p.ctx.launch_configuration = True                                   # CR-0020: D's overlay composed
+    env = json.loads(p.bundles.resolve(p.ctx(run, t)["ref"]))["contents"]["test-environment"]
+    assert TEST_LAUNCH_RULE in env and '`launch` = {"settings": {NAME: "value"}}' in env and "BLACK_BOX" in env
+    assert "one fresh product instance per distinct configuration" in env and "default launch" in env
+    assert "invalid value" in env and "vacuous" in env and "LD_, PYTHON, ASMH_ or DOCKER_" in env
+    p.ctx.launch_configuration = False
     p.ctx.test_environment = lambda task: {"runner": "pytest"}
     with pytest.raises(ValidationError, match="target_env"):
         p.ctx(run, t)
@@ -1005,6 +1020,11 @@ def test_a_build_run_is_told_how_independent_verification_runs_its_product(p):
     assert "`python -I /ws/server.py`" in text and "READ-ONLY" in text and "http://candidate:8080" in text
     assert "0.0.0.0" in text and "never only on 127.0.0.1 or localhost" in text and "No PORT" in text
     assert "write nothing under /ws" in text and "/tmp" in text and "non-root" in text
+    assert "Startup settings" not in text                               # CR-0020 not composed: never told
+    p.ctx.launch_configuration = True
+    assert BUILDER_LAUNCH_RULE in item(t) and item(t).startswith(text)
+    assert "fresh instance" in item(t) and "declared default when it is unset" in item(t)
+    p.ctx.launch_configuration = False
     assert item({**t, "kind": "REPAIR"}) == text
     # run 29: the merge rule with this run's own source branch, never the target
     c = json.loads(p.bundles.resolve(p.ctx(run, t)["ref"]))["contents"]
@@ -1041,3 +1061,20 @@ def test_the_planner_sees_why_the_integration_controller_refused_a_verified_buil
     assert "art_01ARZ3NDEKTSV4RRFFQ69G5FAV" in item.text and "never its target branch" in item.text
     assert "approve expenses" in item.text and '"other"' not in item.text
     assert "integration_refusals" in CONSUMES["PLANNING"]
+
+
+def test_the_launch_setting_texts_name_every_reserved_launch_name_class_of_the_verifier():
+    """CR-0020: the reserved names the agents are told match D's asmh.verify.api lists, once D's overlay is composed
+    (D batch 66); until then the words in RESERVED_LAUNCH_NAMES are the contract D announced."""
+    import asmh.verify.api as verify
+    from asmh.context.task_context import RESERVED_LAUNCH_NAMES
+    words = " ".join(RESERVED_LAUNCH_NAMES)
+    names = getattr(verify, "RESERVED_LAUNCH_NAMES", ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR",
+                                                      "HOSTNAME"))
+    prefixes = getattr(verify, "RESERVED_LAUNCH_PREFIXES", ("LD_", "PYTHON", "ASMH_", "DOCKER_"))
+    markers = getattr(verify, "RESERVED_LAUNCH_MARKERS", ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD",
+                                                          "CREDENTIAL"))
+    assert all(n in words or "PROXY" in n.upper() for n in names)
+    assert all(x in words for x in (*prefixes, *markers)) and "proxy" in words
+    for rule in (STARTUP_SETTINGS_RULE, TEST_LAUNCH_RULE):
+        assert all(x in rule for x in (*prefixes, *markers))
