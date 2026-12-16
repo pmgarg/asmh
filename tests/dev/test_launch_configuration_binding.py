@@ -1,0 +1,124 @@
+"""CR-0020 (B part): evidence currency includes the launch configuration. A record produced under one launch
+configuration never satisfies an obligation, a gate or a trace link that names another, and a configured obligation
+is not met by a record or an observation without `launch_configuration_digest`.
+
+The signed record schema gains the field through D's K5 overlay; until it does, the guard is exercised here over a
+read-only stand-in for the store's `get` (the signature path itself is covered in test_evidence_guard.py with the real
+store), and the record checks are exercised on the record content they read."""
+from __future__ import annotations
+
+import pytest
+
+from asmh.core.api import ValidationError, record_digest
+from asmh.thread.api import (DEFAULT_LAUNCH, LAUNCH_FIELD, evidence_current_signed, gate_use_problems,
+                             launch_configuration_digest, launch_problem, named_launch)
+from asmh.thread.evidence import obligation_launch_problem
+from tests.dev.test_evidence import ART, COMMIT, CURRENT, PRJ, record
+
+CTRL = "asmh-verification-controller"
+PORT_8081 = launch_configuration_digest({"PORT": "8081"})
+PORT_9000 = launch_configuration_digest({"PORT": "9000"})
+CONFIGURED = {"id": "TO-PORT", "kind": "CRITERION", "launch_settings": ["PORT"]}
+PLAIN = {"id": "TO-1", "kind": "CRITERION"}
+
+
+def rec(launch=None, eid="evd_01J00000000000000000000001"):
+    r = record(id=eid)
+    if launch is not None:
+        r[LAUNCH_FIELD] = launch
+    return r
+
+
+def obs(eid="evd_01J00000000000000000000001", ob="TO-PORT", launch=None):
+    o = {"obligation_id": ob, "evidence_id": eid, "outcome": "PASS", "current": True, "channel": "CONTROLLER_OBSERVED",
+         "candidate": COMMIT}
+    if launch is not None:
+        o[LAUNCH_FIELD] = launch
+    return o
+
+
+def test_the_digest_is_the_record_digest_of_the_applied_settings():
+    assert DEFAULT_LAUNCH == record_digest({}) and PORT_8081 == record_digest({"PORT": "8081"})
+    assert launch_configuration_digest({"B": "1", "A": "2"}) == launch_configuration_digest({"A": "2", "B": "1"})
+    assert PORT_8081 != PORT_9000 != DEFAULT_LAUNCH
+    for bad in (None, ["PORT"], {"": "1"}, {1: "x"}):
+        with pytest.raises(ValidationError):
+            launch_configuration_digest(bad)
+    assert named_launch({"launch": {"settings": {"PORT": "8081"}}}) == PORT_8081
+    assert named_launch({LAUNCH_FIELD: PORT_9000}) == PORT_9000 and named_launch(PLAIN) is None
+
+
+def test_a_configured_obligation_needs_the_configuration_its_test_required():
+    assert obligation_launch_problem(rec(PORT_8081), CONFIGURED, obs(launch=PORT_8081)) is None
+    assert obligation_launch_problem(rec(DEFAULT_LAUNCH), CONFIGURED, obs(launch=DEFAULT_LAUNCH)) is None  # default case
+    # another configuration than the test required
+    assert "observation says" in obligation_launch_problem(rec(PORT_9000), CONFIGURED, obs(launch=PORT_8081))
+    assert "observation says" in obligation_launch_problem(rec(DEFAULT_LAUNCH), CONFIGURED, obs(launch=PORT_8081))
+    # missing on the record or the observation: not current
+    assert "observation says" in obligation_launch_problem(rec(), CONFIGURED, obs(launch=PORT_8081))
+    assert "names no launch configuration" in obligation_launch_problem(rec(PORT_8081), CONFIGURED, obs())
+    assert "names no launch configuration" in obligation_launch_problem(rec(PORT_8081), CONFIGURED, None)
+    # an obligation that pins an exact configuration accepts no other observation
+    pinned = {**CONFIGURED, LAUNCH_FIELD: PORT_8081}
+    assert "pins" in obligation_launch_problem(rec(PORT_9000), pinned, obs(launch=PORT_9000))
+    assert obligation_launch_problem(rec(PORT_8081), {"id": "x", "launch": {"settings": {"PORT": "8081"}}},
+                                     obs(launch=PORT_8081)) is None
+    assert "unreadable" in obligation_launch_problem(rec(PORT_8081), {"id": "x", "launch": {"settings": ["PORT"]}},
+                                                     obs(launch=PORT_8081))
+
+
+def test_an_obligation_without_launch_settings_accepts_only_the_default_launch():
+    assert obligation_launch_problem(rec(), PLAIN, obs(ob="TO-1")) is None                  # before CR-0020
+    assert obligation_launch_problem(rec(DEFAULT_LAUNCH), PLAIN, obs(ob="TO-1", launch=DEFAULT_LAUNCH)) is None
+    assert "default launch" in obligation_launch_problem(rec(PORT_8081), PLAIN, obs(ob="TO-1"))
+    assert "without launch settings" in obligation_launch_problem(rec(PORT_8081), PLAIN,
+                                                                  obs(ob="TO-1", launch=PORT_8081))
+    assert "default launch" in obligation_launch_problem(rec(PORT_8081), None, None)        # no obligation at all
+
+
+class Records:
+    """Read-only stand-in for EvidenceStore.get/revoked_ids (records the schema overlay does not accept yet)."""
+
+    def __init__(self, *records):
+        self.by_id = {r["id"]: r for r in records}
+
+    def get(self, eid):
+        from asmh.core.api import NotFound
+        if eid not in self.by_id:
+            raise NotFound(eid)
+        return self.by_id[eid]
+
+    def revoked_ids(self):
+        return set()
+
+
+def task(observed, expected):
+    return {"kind": "IMPLEMENTATION", "project_id": PRJ,
+            "obligation_set": {"by": CTRL, "candidate": COMMIT, "expected": expected, "observed": observed}}
+
+
+def test_the_t12_guard_checks_the_launch_configuration_per_obligation():
+    good = Records(rec(PORT_8081))
+    assert evidence_current_signed(task([obs(launch=PORT_8081)], [CONFIGURED]), good, CURRENT)[0]
+    ok, why = evidence_current_signed(task([obs(launch=PORT_8081)], [CONFIGURED]), Records(rec(PORT_9000)), CURRENT)
+    assert not ok and "observation says" in why
+    ok, why = evidence_current_signed(task([obs(launch=PORT_8081)], [CONFIGURED]), Records(rec()), CURRENT)
+    assert not ok and "observation says" in why                                     # record without the digest
+    ok, why = evidence_current_signed(task([obs()], [CONFIGURED]), good, CURRENT)
+    assert not ok and "names no launch configuration" in why                        # observation without it
+    ok, why = evidence_current_signed(task([obs(ob="TO-1")], [PLAIN]), good, CURRENT)
+    assert not ok and "default launch" in why                                       # configured record, plain obligation
+    assert evidence_current_signed(task([obs(ob="TO-1")], [PLAIN]), Records(rec()), CURRENT)[0]
+
+
+def test_a_gate_names_its_launch_configuration_and_defaults_to_the_default_launch():
+    kw = {"project_id": PRJ, "required_artifacts": ART}
+    assert gate_use_problems(rec(), CURRENT, (), **kw) == []
+    assert gate_use_problems(rec(DEFAULT_LAUNCH), CURRENT, (), **kw) == []
+    assert any("default launch" in p for p in gate_use_problems(rec(PORT_8081), CURRENT, (), **kw))
+    assert gate_use_problems(rec(PORT_8081), CURRENT, (), launch_configuration=PORT_8081, **kw) == []
+    assert any("names" in p for p in gate_use_problems(rec(PORT_9000), CURRENT, (), launch_configuration=PORT_8081,
+                                                       **kw))
+    assert any("binds no launch" in p for p in gate_use_problems(rec(), CURRENT, (), launch_configuration=PORT_8081,
+                                                                 **kw))
+    assert launch_problem(rec(PORT_8081), PORT_8081) is None

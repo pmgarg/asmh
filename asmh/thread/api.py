@@ -40,3 +40,7 @@ from asmh.thread.trace_maintainer import DERIVER, TraceMaintainer, evidence_node
 __all__ += ["SEMANTIC_FROM_PHASE", "required_levels", "DERIVER", "TraceMaintainer", "evidence_node_versions"]
 from asmh.thread.signed_path import evidence_path_from_client, project_evidence_path, register_file  # noqa: F401,E402
 __all__ += ["evidence_path_from_client", "project_evidence_path", "register_file"]
+from asmh.thread.evidence import (DEFAULT_LAUNCH, LAUNCH_FIELD, launch_configuration_digest,  # noqa: F401,E402
+                                  launch_problem, named_launch)
+
+__all__ += ["DEFAULT_LAUNCH", "LAUNCH_FIELD", "launch_configuration_digest", "launch_problem", "named_launch"]

@@ -156,6 +156,51 @@ ADR_RULE = ("An `adr.draft` is accepted (SR-04) only when it has two or more opt
             "lists them). If no claim supports a decision, do not submit an ADR: record the design in the design "
             "compilation.")
 
+# CR-0020 (APPROVED 2026-12-16 12:27 UTC): startup settings declared in the design, requested by a protected black-box
+# test, applied by the verification controller to a fresh instance per configuration. Field names follow D's
+# overlays; they are kept in this one table.
+LAUNCH_FIELDS = {"design_list": "configuration", "name": "name", "channel": "channel", "type": "type",
+                 "types": "string, integer or boolean", "constraints": "`pattern`, `enum` or `range` {min, max}",
+                 "default": "default", "required": "required", "criteria": "criteria", "interfaces": "interfaces",
+                 "sensitive": "sensitive", "obligation_field": "launch_settings", "test_object": "launch",
+                 "test_settings": "settings"}
+# D's asmh.verify.api RESERVED_LAUNCH_NAMES / _PREFIXES / _MARKERS, in words (D's reserved_launch_name enforces them)
+RESERVED_LAUNCH_NAMES = ("PATH, HOME, USER, LOGNAME, SHELL, PWD, TMPDIR, HOSTNAME", "proxy variables",
+                         "names starting LD_, PYTHON, ASMH_ or DOCKER_",
+                         "names containing KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL",
+                         "anything the sandbox profile sets")
+_F = LAUNCH_FIELDS
+_RESERVED = "; ".join(RESERVED_LAUNCH_NAMES)
+STARTUP_SETTINGS_RULE = (
+    f"Startup settings (CR-0020): declare in the compilation's top-level `{_F['design_list']}` list EVERY startup "
+    "setting a criterion's behaviour depends on (for example the port the service listens on when a variable is "
+    f"set). Each entry: `{_F['name']}` (upper case, ^[A-Z][A-Z0-9_]{{0,63}}$), `{_F['channel']}`: \"ENV\" "
+    f"(environment variable), `{_F['type']}` ({_F['types']}) and, where the requirement constrains the value, "
+    f"{_F['constraints']} (range for integers only); either `{_F['default']}` (a string, the value used when it is "
+    f"not set) or `{_F['required']}`: true, never both; `{_F['criteria']}` (the criterion ids whose behaviour "
+    f"depends on it, at least one); optional `{_F['interfaces']}` (interface ids); `{_F['sensitive']}`: false. "
+    f"Never declare a secret, credential or key as a setting. Reserved names are never settings: {_RESERVED}. "
+    f"Every test obligation for such a criterion lists the setting names in `{_F['obligation_field']}`. A "
+    "criterion about behaviour under an undeclared setting cannot be verified, so the design is incomplete "
+    "without it.")
+TEST_LAUNCH_RULE = (
+    "- Launch settings (CR-0020): when the obligation lists `" + _F["obligation_field"] + "`, the test asks for "
+    f"them in its top-level `{_F['test_object']}` = {{\"{_F['test_settings']}\": {{NAME: \"value\"}}}} (BLACK_BOX "
+    "only) and sets every listed name. Values are strings (an integer as decimal digits, a boolean as \"true\" "
+    "or \"false\"), inside the type, pattern, enum and range the approved design declares in `"
+    f"{_F['design_list']}`. Only declared names; never a reserved name ({_RESERVED}); never a command, user, mount, "
+    "network or credential. No `launch` means the default launch, with none of the settings set. The verification "
+    "controller starts one fresh product instance per distinct configuration and the test still reaches it only "
+    "through the target variables above. Write one test per configuration the specification requires: the "
+    "default launch, a valid non-default value, and an invalid value where the specification says what happens; "
+    "assert what the product actually does under that setting (a test that would pass whatever the setting does "
+    "is refused as vacuous).")
+BUILDER_LAUNCH_RULE = (
+    "- Startup settings (CR-0020): for each test configuration the verifier starts a fresh instance of your product "
+    "with the design's service command plus that configuration's settings as environment variables; the default "
+    f"launch sets none of them. Read each setting the approved design declares (`{_F['design_list']}`) from the "
+    "environment, use its declared default when it is unset, and handle an invalid value as the requirement says.")
+
 # CR-0019 (APPROVED 2026-12-16 07:19 UTC): every merge is validated as a whole product, so until the first increment has
 # merged, one build task carries the whole product and every other build task depends on it (A refuses otherwise at
 # task_graph.update admission, refusal text "CR-0019:"). Stated before the planner proposes.
@@ -283,6 +328,7 @@ REWORK_RECORDS: dict[str, tuple[str, str, str]] = {      # kind -> (record type,
 }
 REWORK_APPROVAL = {"DESIGN": "REVIEW", "RESEARCH": "REVIEW", "DISCOVERY": "DISCOVERY",
                    "VERIFICATION_JOB/TEST_AUTHORING": "TEST_REVIEW"}
+TEST_DISPUTE_RECORD = "test_dispute"                  # D's asmh.verify.failure_route.DISPUTE_RECORD (cp44)
 TEST_REVIEW_SUBJECT = "protected_test"                # D's REVIEW_SUBJECT (asmh.verify.test_jobs)
 CAPABILITY_REGISTER = "capability_register"           # A's convergence record (SR-24), one per project
 
@@ -512,7 +558,8 @@ class TaskContext:
                  policies_served: Callable[[], Mapping[str, Sequence[str]]] | None = None,
                  delivered_reports: Callable[[Any, str], Sequence[Mapping[str, Any]]] | None = None,
                  verification_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
-                 test_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None):
+                 test_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
+                 launch_configuration: bool = False):
         self.store, self.bundles, self.model_of = store, bundles, model_of
         # run 14: runtime name -> policies it serves now (RuntimeCatalogue.served_policies, probe-filtered); a planned
         # task's required_policies are offered from it, never from the static K5 enum
@@ -523,6 +570,9 @@ class TaskContext:
         self.verification_environment = verification_environment
         # run 25: (TEST_AUTHORING task) -> how D's driver runs a black-box test (runner, target env variables)
         self.test_environment = test_environment
+        # CR-0020: True once D's overlays (design `configuration`, protected-test `launch`) and per-configuration
+        # launches are composed; until then no agent is told to use fields its schemas would refuse
+        self.launch_configuration = bool(launch_configuration)
         self.protected_of = protected_of
         self.last_scan: dict[str, Any] | None = None
         # checkpoint 15: `scan_evidence(run, scan)` keeps each run's scan (inventory digests, the store suite digest,
@@ -554,6 +604,9 @@ class TaskContext:
             rework = self._rework(u, pid, kind, task)
             items += rework
             items += self._id_references(u, run, task, role, kind)
+            if kind == "DESIGN" and self.launch_configuration:
+                items.append(CandidateItem("CONSTRAINTS", "startup-settings", STARTUP_SETTINGS_RULE, "SPEC",
+                                           pinned=True))
             if kind in DEFECT_REPORT_KINDS:
                 items += self._verification_environment(task)
                 items.append(_merge_rule(run, task))
@@ -740,6 +793,8 @@ class TaskContext:
             "- Assert a non-2xx response as data, never let it raise: urllib.request raises HTTPError for 4xx/5xx, so "
             "catch urllib.error.HTTPError and read its .code and .read(). An uncaught exception is a CRASH, not a "
             "failed assertion."]
+        if self.launch_configuration:
+            lines.append(TEST_LAUNCH_RULE)
         return [CandidateItem("CONSTRAINTS", "test-environment", "\n".join(lines), "SPEC", pinned=True)]
 
     def _test_order_inputs(self, u, pid: str, order: Mapping[str, Any]) -> tuple[list[CandidateItem], list[dict]]:
@@ -839,6 +894,8 @@ class TaskContext:
             f"- It must write nothing under {ws} (keep any database or state file under /tmp or in memory).",
             "Your own checks against 127.0.0.1 inside this workspace do not show these conditions: start the service "
             "exactly as above (binding 0.0.0.0) when you run it yourself."]
+        if self.launch_configuration:
+            lines.append(BUILDER_LAUNCH_RULE)
         return [CandidateItem("CONSTRAINTS", "verification-environment", "\n".join(lines), "SPEC", pinned=True)]
 
     def _defect_reports(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
@@ -964,6 +1021,9 @@ class TaskContext:
         rec = u.projections.get("record:test_rework", str(rw.get("record"))) if rw.get("record") else None
         out = []
         for r in task.get("reason") or ():
+            if isinstance(r, Mapping) and r.get("type") == "TEST_DISPUTED" and rec is not None:
+                out += self._test_dispute_rework(u, pid, task, order, rw, rec, r)
+                continue
             if not isinstance(r, Mapping) or r.get("type") != "REVIEW_DENIED" or rec is None:
                 continue
             apr = u.projections.get("approval", str(r.get("id")))
@@ -994,6 +1054,41 @@ class TaskContext:
             out.append(CandidateItem("DEFECT_REPORT", f"rework/{apr.entity_id}", _cap("\n".join(lines), self.max_chars),
                                      "SPEC", pinned=True))
         return out
+
+    def _test_dispute_rework(self, u, pid: str, task: Mapping[str, Any], order: Mapping[str, Any],
+                             rw: Mapping[str, Any], rec: Any, r: Mapping[str, Any]) -> list[CandidateItem]:
+        """Run 35 (D cp44): a rework TEST_AUTHORING job after the failure route DISPUTED the obligation's protected
+        tests (TEST_FAILED on distinct candidates). The reason {type TEST_DISPUTED, id <dispute>, record <test handle>,
+        digest <body digest>, requirement, findings} is shown only when D's record:test_dispute of this project is
+        DISPUTED, names that handle and digest, and D's record:test_rework named by the task's test_order.rework says
+        the same for THIS task. Shown: the dispute, the obligation, the requirement, the count of distinct candidates
+        and the criteria; never the test body, the candidates or their runs."""
+        dis = u.projections.get(f"record:{TEST_DISPUTE_RECORD}", str(r.get("id")))
+        if dis is None:
+            return []
+        dd, rd = thaw(dis.data), thaw(rec.data)
+        req = r.get("requirement") if isinstance(r.get("requirement"), Mapping) else None
+        if (req is None or dd.get("project_id") != pid or dd.get("status") != "DISPUTED"
+                or dd.get("obligation_id") != order.get("obligation_id")
+                or r.get("record") not in (dd.get("handles") or ()) or r.get("digest") not in (dd.get("tests") or ())
+                or rd.get("project_id") != pid or rd.get("dispute") != dis.entity_id
+                or rd.get("handle") != r.get("record") or rd.get("digest") != r.get("digest")
+                or rd.get("task") != task.get("id") or rd.get("attempt") != rw.get("attempt")):
+            return []
+        n = len(dd.get("candidates") or ())
+        lines = [f"Rework (attempt {rw.get('attempt')}) after a DISPUTED protected test (run 35). Dispute "
+                 f"{dis.entity_id}: the protected test {r.get('record')} (body digest {r.get('digest')}) of obligation "
+                 f"{order.get('obligation_id')} for requirement {req.get('id')} version {req.get('version')} failed "
+                 f"(TEST_FAILED) on {n} distinct candidates of the build task, so it may not be satisfiable in the "
+                 "verification environment. The disputed test itself is protected and is not shown here.",
+                 f"Criteria the new test must check: {_json(list(dd.get('criteria') or ()))}.",
+                 "Author a NEW test of the same criteria that a correct product passes in the verification "
+                 "environment described in your test-environment item: reach the product only at the target "
+                 "address, assert only what the criteria and the interface state, and never depend on a launch "
+                 "setting the approved design does not declare. Submit it with `protected_test.submit`. A test with "
+                 "the same body digest stays disputed. The obligation stays mandatory."]
+        return [CandidateItem("DEFECT_REPORT", f"rework/{dis.entity_id}", _cap("\n".join(lines), self.max_chars),
+                              "SPEC", pinned=True)]
 
     def _spec_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
         """CR-0016 revision 2: an ELICITATION rework task opened because the automated specification review (FR-RQ-07)
@@ -1127,4 +1222,4 @@ class TaskContext:
                            p.state, view)]
 
 
-__all__ = ["ADR_RULE", "FIRST_INCREMENT_RULE", "MERGE_TARGET", "merge_source_branch", "CLI_CRITERION_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]
+__all__ = ["ADR_RULE", "BUILDER_LAUNCH_RULE", "LAUNCH_FIELDS", "RESERVED_LAUNCH_NAMES", "STARTUP_SETTINGS_RULE", "TEST_LAUNCH_RULE", "FIRST_INCREMENT_RULE", "MERGE_TARGET", "merge_source_branch", "CLI_CRITERION_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]

@@ -40,6 +40,7 @@ import hashlib
 from asmh.core.api import AsmhError, Conflict, ReadView, Unavailable, new_id, record_digest, thaw
 from asmh.policy.api import binds_digest
 from asmh.schemas import k5
+from asmh.verify.failure_route import DISPUTE_RECORD
 from asmh.verify.jobs import CONTROLLER, order_verification_job
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation
 
@@ -187,6 +188,15 @@ class ProtectedTestJobs:
         if store is None:
             return out + [{"action": "NO_STORE", "reason": "no protected test store composed for the project (fail closed)"}]
         status = store.obligation_status(CONTROLLER, purpose=PURPOSE, obligation_ids=[o["id"] for o in tier2])
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            reworks = [thaw(p.data) for p in view.projections(f"record:{REWORK_RECORD}")
+                       if p.data.get("project_id") == project_id]
+            answered = {r.get("dispute") for r in reworks if r.get("dispute")}
+            spent = {r["key"]: r["id"] for r in reworks if r.get("status") == "ESCALATED"}
+            # run 35: a dispute the failure route raised and no rework slot answered yet (one per obligation)
+            disputes = {p.data["obligation_id"]: thaw(p.data) for p in view.projections(f"record:{DISPUTE_RECORD}")
+                        if p.data.get("project_id") == project_id and p.entity_id not in answered}
         for o in tier2:
             oid, st = o["id"], status.get(o["id"], "MISSING")
             if st == "READY":
@@ -202,6 +212,14 @@ class ProtectedTestJobs:
                 continue
             refs, key = self._refs_key(o, reqs, ddig)
             prior = jobs.get(key)
+            if key in spent:                    # the rework bound of this key is spent: the owner decides, no new job
+                out.append({"obligation": oid, "action": "REWORK_ESCALATED", "rework": spent[key],
+                            "reason": "the rework bound of this obligation is spent; the owner's escalation decides"})
+                continue
+            dispute = disputes.get(oid)
+            if dispute is not None and (prior is None or prior.state in ENDED):
+                out.append(self._after_dispute(project_id, rec, ddig, o, refs, key, dispute, reworks))
+                continue
             if prior is not None:
                 ended = prior.state in ENDED
                 out.append({"obligation": oid, "task": prior.entity_id,
@@ -367,6 +385,47 @@ class ProtectedTestJobs:
             return {**base, **self._escalate(project_id, body, item), "rework": rid}
         return {**base, "action": "REWORK_ORDERED", "rework": rid, "task": tid, "attempt": n + 1}
 
+    def _after_dispute(self, project_id: str, rec, ddig: str, oblig: Mapping, refs: list, key: str, dispute: Mapping,
+                       reworks: list) -> dict:
+        """Run 35: the failure route disputed the obligation's tests (the same tests failed on distinct candidates, so
+        they may not be satisfiable in the verification environment). The obligation stays mandatory and reads MISSING;
+        ONE rework TEST_AUTHORING job answers the dispute, taking the next slot of the same bound as a denial rework
+        (MAX_REWORK per order key, then the owner's ESCALATION). The new test is admitted and reviewed like any other."""
+        oid = oblig["id"]
+        base = {"obligation": oid, "dispute": dispute["id"]}
+        mine = [r for r in reworks if r.get("key") == key]
+        spent = next((r for r in mine if r.get("status") == "ESCALATED"), None)
+        item = {"handle": (dispute.get("handles") or [dispute["id"]])[0],
+                "body_digest": (dispute.get("tests") or [""])[0], "requirement": dict(refs[0])}
+        if spent is not None:
+            return {**base, **self._escalate(project_id, spent, item), "rework": spent["id"]}
+        n = len(mine)
+        escalate = n >= MAX_REWORK
+        rid = rework_id(project_id, key, n + 1)
+        tid = None if escalate else rework_task_id(rid)
+        reason = [{"type": "TEST_DISPUTED", "id": dispute["id"], "record": item["handle"], "digest": item["body_digest"],
+                   "requirement": dict(refs[0]), "findings": {"failed_on_distinct_candidates": len(dispute["candidates"])}}]
+        body = {"id": rid, "key": key, "obligation_id": oid, "handle": item["handle"], "dispute": dispute["id"],
+                "digest": item["body_digest"], "findings": dict(reason[0]["findings"]), "attempt": n + 1,
+                "status": "ESCALATED" if escalate else "REWORK_TASK", "task": tid}
+        task_data = None if escalate else self._task_data(project_id, rec, ddig, oblig, refs, key,
+                                                          rework={"attempt": n + 1, "record": rid, "dispute": dispute["id"]},
+                                                          reason=reason)
+        initial = self.engine.k2.machine("task").initial
+
+        def then(ctx) -> None:
+            if task_data is not None:
+                ctx.put_entity("task", tid, initial, {**task_data, "project_id": project_id}, 0)
+
+        try:
+            self.engine.put_record(REWORK_RECORD, rid, body, project_id=project_id, actor=dict(CONTROLLER),
+                                   idempotency_key=f"test-rework:{key}:{n + 1}", expected_version=0, then=then)
+        except Conflict:
+            return {**base, "action": "DISPUTED", "reason": "another step took this rework slot; re-read next step"}
+        if escalate:
+            return {**base, **self._escalate(project_id, body, item), "rework": rid}
+        return {**base, "action": "REWORK_ORDERED", "rework": rid, "task": tid, "attempt": n + 1}
+
     def _escalate(self, project_id: str, body: Mapping, item: Mapping) -> dict:
         """The owner's ESCALATION for an obligation whose rework bound is spent (no task). Requested after the
         ESCALATED record commits; a later step re-requests it only when no ESCALATION names this record."""
@@ -390,7 +449,14 @@ class ProtectedTestJobs:
         oid = obligation["id"]
         objective = (f"author the protected test for obligation {oid} (criteria {list(obligation['criteria'])}) of the "
                      f"current design compilation")
-        if rework is not None:
+        if rework is not None and rework.get("dispute"):
+            objective = (f"rework (attempt {rework['attempt']} of {MAX_REWORK}): the protected test of obligation {oid} "
+                         f"failed on distinct candidates of the build task and is disputed as possibly not satisfiable "
+                         f"in the verification environment. Author a new test of the same criteria that a correct "
+                         f"product passes there: the candidate is started ONCE with the design's service command and a "
+                         f"fixed environment (no per-test environment variables, no restart) and the test reaches it "
+                         f"only at the address in ASMH_TARGET. The obligation stays mandatory (run 35)")
+        elif rework is not None:
             objective = (f"rework (attempt {rework['attempt']} of {MAX_REWORK}): a reviewer DENIED the protected test of "
                          f"obligation {oid}; author a new test that resolves the denial (CR-0016)")
         task = order_verification_job(

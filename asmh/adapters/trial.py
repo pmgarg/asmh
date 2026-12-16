@@ -237,8 +237,8 @@ class PiTrial:
              usage: Callable[[str, Sequence[Any]], Any] | None = None,
              profiles: Any = None,
              verification_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
-             test_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None
-             ) -> "PiTrial":
+             test_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
+             launch_configuration: bool = False) -> "PiTrial":
         from asmh.security.api import sandbox_plan
         self.cp, self.run_identity, self.gateway_for = cp, run_identity, model_gateway_for
         # C6: what answers each run's model calls is recorded from the composed gateway before the run starts
@@ -299,7 +299,8 @@ class PiTrial:
                                    policies_served=self.catalogue.served_policies,   # run 14: what T03 can lease
                                    delivered_reports=_delivered_reports(),          # run 19: D's defect reports
                                    verification_environment=verification_environment,   # run 24: how D runs it
-                                   test_environment=test_environment)               # run 25: how D runs a test
+                                   test_environment=test_environment,               # run 25: how D runs a test
+                                   launch_configuration=launch_configuration)       # CR-0020, once D composes it
         builder = RequestBuilder(cp.store, context=self.context, tools=tools or (lambda t: list(TOOLS)),
                                  middleware=self._middleware_ref, credentials=credentials or (lambda r: "trial-runtime"),
                                  policy_bundle=lambda r: policy_bundle(r.get("id", "")), model=model,

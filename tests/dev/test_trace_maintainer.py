@@ -242,3 +242,28 @@ def test_a_controller_observed_tier1_record_covers_a_cli_only_criterion(tmp_path
     w2.m.step(PRJ)
     r2 = w2.report()
     assert r2["criteria_without_behavioural_evidence"] == [AC2] and r2["unimplemented_interfaces"] == ["IF-LIST"]
+
+
+@pytest.mark.parametrize("claim", [None, "sha256:" + "c" * 64])
+def test_a_record_without_the_launch_configuration_its_obligation_requires_links_nothing(
+        tmp_path, producer, verifier, claim):  # noqa: F811
+    """CR-0020: TO-1 is now configured (its tests may set PORT); a record binding no launch configuration counts
+    neither for the criterion nor for the interfaces, whatever the observation claims."""
+    ev = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=PRJ)
+    ev.append_evidence(producer.produce(record()))
+    w = World(InMemoryStateStore(), ev, observe=False)
+    w.design["test_obligations"][0]["launch_settings"] = ["PORT"]
+    w.observe(record()["id"], "TO-1")
+    if claim is not None:
+        with w.store.transaction() as u:                 # the controller's observation names the configuration
+            t = u.projections.get("task", w._tasks[-1])
+        d = thaw(t.data)
+        d["obligation_set"]["observed"][0]["launch_configuration_digest"] = claim
+        w2 = World(InMemoryStateStore(), ev, observe=False)
+        w2.design = w.design
+        w2.engine.create("task", "tsk_01J00000000000000000000099", project_id=PRJ, actor=SVC, idempotency_key="x",
+                         data=d)
+        w = w2
+    w.m.step(PRJ)
+    r = w.report()
+    assert r["criteria_without_behavioural_evidence"] == [AC1] and r["unimplemented_interfaces"] == ["IF-SUBMIT"]
