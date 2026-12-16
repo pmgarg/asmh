@@ -352,9 +352,9 @@ def approved_requirement(p, elic, criterion=None):
     task = {**thaw(elic.data), "id": elic.entity_id}
     rid = p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
                              "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [criterion or crit()],
-                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
                              "assumption_ids": []}, idempotency_key="d1")
-    assert p.req.submit_spec(rid, review=REVIEW, elicitation_report=None, idempotency_key="s1") == "PROPOSED"
+    assert p.req.submit_spec(rid, review=p.req.current_review(rid), elicitation_report=None, idempotency_key="s1") == "PROPOSED"
     apr = p.proj("requirement", rid).data["pending_spec_approval"]              # created by B's in-txn effect
     return rid, apr
 
@@ -366,11 +366,11 @@ def approved_new_version(p, rid, statement="A manager can approve or reject a pe
     task = {**thaw(elic.data), "id": elic.entity_id}
     new = p.req.new_version(rid, task, {"title": "Approve expense", "statement": statement, "kind": "FUNCTIONAL",
                                         "priority": "MANDATORY", "acceptance_criteria": [crit()],
-                                        "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                                        "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
                                         "assumption_ids": []}, idempotency_key=f"v-{rid}")
     with pytest.raises(PreconditionFailed):
         p.fire("requirement", rid, "Q04", OWNER)                                # successor not APPROVED yet
-    assert p.req.submit_spec(new, review=REVIEW, elicitation_report=None, idempotency_key=f"s-{new}") == "PROPOSED"
+    assert p.req.submit_spec(new, review=p.req.current_review(new), elicitation_report=None, idempotency_key=f"s-{new}") == "PROPOSED"
     p.grant(p.proj("requirement", new).data["pending_spec_approval"], OWNER)
     p.fire("requirement", new, "Q02")
     return new
@@ -1505,7 +1505,7 @@ def test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_co
     elic = p.task_of("ELICITATION").entity_id
     body = {"title": "Approve expense", "statement": "A manager can approve a pending expense.", "kind": "FUNCTIONAL",
             "priority": "MANDATORY", "acceptance_criteria": [crit()],
-            "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}], "assumption_ids": []}
+            "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}], "assumption_ids": []}
     r, _, _ = post(elic, "requirement.draft", body)
     assert r.body["status"] == "ACCEPTED" and r.body["committed"]["entity"] == "requirement", r.body
     assert p.state("requirement", r.body["committed"]["id"]) == "DRAFT"
@@ -1703,7 +1703,7 @@ def test_a_failed_specification_review_gets_bounded_elicitation_rework_then_esca
     for i in range(DSM.MAX_REWORK + 1):
         p.req.draft(task, {"title": f"Approve expense {i}", "statement": "A manager can approve a pending expense.",
                            "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [vague],
-                           "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                           "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
                            "assumption_ids": []}, idempotency_key=f"d{i}")
         p.req.attach_review(p.prj)
         if i == 0:
@@ -1732,7 +1732,7 @@ def test_a_passing_specification_review_gets_no_rework(store, monkeypatch):
     task = {**thaw(elic.data), "id": elic.entity_id}
     p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
                        "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
-                       "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                       "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
                        "assumption_ids": []}, idempotency_key="d1")
     p.req.attach_review(p.prj)
     assert p.cp.design_stage.step(p.prj) == []
@@ -1756,11 +1756,11 @@ def test_a_denied_spec_approval_gets_bounded_elicitation_rework_then_escalates(s
             p.req.revise_draft(rid, task, {"title": "Approve expense",
                                            "statement": f"A manager can approve a pending expense ({i}).",
                                            "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
-                                           "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                                           "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
                                            "assumption_ids": []})
             assert p.proj("requirement", rid).version > cur.version              # the agent revised the same DRAFT
             assert p.cp.design_stage.step(p.prj) == []                           # the old denial no longer binds it
-            assert p.req.submit_spec(rid, review=REVIEW, elicitation_report=None, idempotency_key=f"resubmit-{i}") == "PROPOSED"
+            assert p.req.submit_spec(rid, review=p.req.current_review(rid), elicitation_report=None, idempotency_key=f"resubmit-{i}") == "PROPOSED"
             apr = p.proj("requirement", rid).data["pending_spec_approval"]
         p.approvals.deny(apr, OWNER)
         denials.append(apr)
@@ -2678,14 +2678,55 @@ def trial_verification_environment() -> dict:
             "host": "candidate", "workspace": "/ws", "read_only": True, "user": "non-root"}
 
 
+def _cite(p, *ids):
+    """CR-0021: request locators for the trial request's parts (asmh.req.api.request_parts / request_statements)."""
+    from asmh.req.api import request_parts, request_statements
+    text = REQUEST_TEXT.get(p.prj) or project_request(p.prj)[1]["text"]
+    d = {x["id"]: x["digest"] for x in request_parts(text)} | {s["id"]: s["digest"] for s in request_statements(text)}
+    return [{"source_id": "request", "kind": "SECTION", "value": i, "excerpt_digest": d[i]} for i in ids]
+
+
+def _gwt(given, when, then):
+    return {"given": given, "when": when, "then": then}
+
+
+def _trial_drafts(p):
+    """CR-0021: the trial ELICITATION covers every part of TRIAL_REQUEST (S1..S7), each value in a criterion, the
+    $PORT condition in a Given, the negatives as prohibitions. A non-trial project's default request is one part."""
+    if REQUEST_TEXT.get(p.prj) != TRIAL_REQUEST["text"]:
+        return [{"title": "Approve expense", "statement": "A manager can approve a pending expense.",
+                 "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
+                 "source_refs": _cite(p, "S1"), "assumption_ids": []}]
+    health = _gwt("the service is ready", "a client sends GET /health", "the response is HTTP 200")
+    rows = [
+        ("Add endpoint", ("S1", "S2.a", "S2.b", "S2.c"),
+         [_gwt("server.py is started", "a client sends GET /add?a=2&b=3 on port 8080",
+               'the response is HTTP 200 with JSON body {"sum": 5}')], ()),
+        ("Port setting", ("S2.d",),
+         [_gwt("server.py is started with $PORT set to 9090", "a client sends GET /add?a=1&b=1 on port 9090",
+               'the response is HTTP 200 with JSON body {"sum": 2}')], ()),
+        ("Bad input", ("S3",),
+         [_gwt("the service is running", "a client sends GET /add?a=x&b=1", "the response is HTTP 400")], ()),
+        ("Health", ("S4", "S7"), [health], ()),
+        ("Build", ("S5.a",),
+         [_gwt("a checkout of the repository root", "build.sh is run there",
+               "dist/product.tar.gz is written and contains server.py")], ()),
+        ("Install", ("S5.b",),
+         [_gwt("the tarball written by build.sh", "`install.sh ARTIFACT TARGET` is run with ARTIFACT that tarball",
+               "TARGET contains server.py")], ()),
+        ("Scope", ("S6",), [health],
+         ("no other endpoints are served", "no persistence: nothing is written to disk",
+          "no authentication is required")),
+    ]
+    return [{"title": t, "statement": f"The service: {t.lower()}.", "kind": "FUNCTIONAL", "priority": "MANDATORY",
+             "acceptance_criteria": c, "prohibitions": list(pro), "source_refs": _cite(p, *ids), "assumption_ids": []}
+            for t, ids, c, pro in rows]
+
+
 TRIAL_SCRIPT = {
     "DISCOVERY": lambda p, t: [("discovery_report.submit", "artifact", discovery_report(p.prj))],
-    "ELICITATION": lambda p, t: [("requirement.draft", "artifact",
-                                  {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
-                                   "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
-                                   "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
-                                   "assumption_ids": []}),
-                                 ("elicitation_report.submit", "artifact", {"report": elicitation_report(p.prj)})],
+    "ELICITATION": lambda p, t: [("requirement.draft", "artifact", d) for d in _trial_drafts(p)]
+                                + [("elicitation_report.submit", "artifact", {"report": elicitation_report(p.prj)})],
     "RESEARCH": lambda p, t: [("research_plan.update", "artifact", _research_plan(p))],
     "DESIGN": lambda p, t: [("design_compilation.submit", "artifact",       # the trial product is an HTTP service
                              {"compilation": compilation(p, kind="API_OPERATION")})],
@@ -4211,7 +4252,7 @@ def test_operator_acknowledges_only_assumptions_recorded_in_the_elicitation_repo
     task = {"id": new_id("tsk"), "project_id": p.prj, "kind": "ELICITATION", "role": "planner"}
     rid = p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
                              "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
-                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
                              "assumption_ids": []}, idempotency_key="d1")
     p.req.attach_review(p.prj)
     if recorded:
@@ -4663,7 +4704,7 @@ def test_a_pending_spec_submit_reconciles_only_against_its_exact_submission(stor
     task = {**thaw(elic.data), "id": elic.entity_id}
     rid = p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
                              "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
-                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
                              "assumption_ids": []}, idempotency_key="d1")
     p.req.attach_review(p.prj)
     op = EvaluationOperator(store, rc, operator_allowed=p.cp.operator_allowed, record=p.eng.put_record)
@@ -4688,7 +4729,7 @@ def test_a_crash_around_the_spec_submit_never_drops_the_act_from_the_audit(store
     task = {**thaw(elic.data), "id": elic.entity_id}
     rid = p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
                              "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
-                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
                              "assumption_ids": []}, idempotency_key="d1")
     p.req.attach_review(p.prj)
     op = EvaluationOperator(store, rc, operator_allowed=p.cp.operator_allowed, record=p.eng.put_record)

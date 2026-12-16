@@ -47,7 +47,8 @@ from asmh.adapters.api import (run_checkpointer, IncrementWorkspaces, AdapterMan
 from asmh.policy.api import EngineBundleHighWater, PolicyBundleRegistry
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, PolicyEnforcementPoint, compose_binds,
                              dispatch_by_machine, make_effects, run_permission_decider)
-from asmh.req.api import REQUIREMENT_GUARDS, RequirementsService, requirement_binds
+from asmh.req.api import (REQUIREMENT_GUARDS, RESOLUTION_RECORD, RESOLUTION_SUBJECT, RequirementsService,
+                           compose_resolution_reader, request_resolution_binds, requirement_binds)
 from asmh.req.api import proposal_committers as req_committers
 from asmh.sched.integration.controller import (BASELINE_RECORD, INTEGRATION_CONTROLLER, BaselineSources,
                                                IntegrationController, latest_verified_baseline)
@@ -239,6 +240,7 @@ class ControlPlane:
                               "protected_test": protected_test_binds(                   # D: TEST_REVIEW (FR-VR-06)
                                   lambda pid: self.protected_store_of(pid) if self.protected_store_of else None),
                               "judged_review": judged_review_binds,     # D: human judged review (CR-0017 part 2)
+                              RESOLUTION_SUBJECT: request_resolution_binds,   # C: owner resolution (CR-0021)
                               **dict(self.binds)}
         self.leases = LeaseManager(None, clock=self.clock.ts, ttl=self.lease_ttl)
         self.lifecycle = ProjectLifecycle()
@@ -255,6 +257,9 @@ class ControlPlane:
                                               merge_binding_current=self._merge_binding_current,
                                               policy_engine=self.policy_engine,
                                               decision_context=self._intent_decision_context)
+        # CR-0021: a request part's exclusion, ambiguity or conflict counts as resolved only through B's owner-only
+        # reader (a GRANTED owner ASK decided by a human owner, bound to the current resolution record)
+        compose_resolution_reader(self.approval_guards.owner_resolution_current)
         self._books: dict[str, DiagnosisBook] = {}
         self.owners: dict[str, str] = {}
         guards: dict[str, Callable] = {}
@@ -484,7 +489,8 @@ class ControlPlane:
 
     def _project_of(self, subject: Mapping) -> str:
         with self.store.read() as u:
-            p = u.projections.get(subject["type"], subject["id"])
+            kind = f"record:{RESOLUTION_RECORD}" if subject["type"] == RESOLUTION_SUBJECT else subject["type"]
+            p = u.projections.get(kind, subject["id"])
         pid = None if p is None else p.data.get("project_id")
         if not isinstance(pid, str):
             raise ValidationError(f"{subject['type']} {subject['id']} has no project")

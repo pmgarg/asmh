@@ -18,12 +18,12 @@ def _draft(p):
     task = {**thaw(elic.data), "id": elic.entity_id}
     return p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
                               "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [IF.crit()],
-                              "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.1"}],
+                              "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
                               "assumption_ids": []}, idempotency_key="d1")
 
 
 def _submit(p, rid, key):
-    return p.req.submit_spec(rid, review=IF.REVIEW, elicitation_report=None, idempotency_key=key)
+    return p.req.submit_spec(rid, review=p.req.current_review(rid), elicitation_report=None, idempotency_key=key)
 
 
 def test_a_web_saas_spec_approval_needs_a_current_reviewed_threat_model_on_the_composed_plane():

@@ -36,10 +36,10 @@ def other_requirement(b, *, approve: bool, key="2"):
     t = {**thaw(elic.data), "id": elic.entity_id}
     rid = b.p.req.draft(t, {"title": "Health", "statement": "The service answers GET /health with 200.",
                             "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [IF.crit()],
-                            "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "2.2"}],
+                            "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
                             "assumption_ids": []}, idempotency_key=f"d{key}")
     if approve:
-        assert b.p.req.submit_spec(rid, review=IF.REVIEW, elicitation_report=None, idempotency_key=f"s{key}") == "PROPOSED"
+        assert b.p.req.submit_spec(rid, review=b.p.req.current_review(rid), elicitation_report=None, idempotency_key=f"s{key}") == "PROPOSED"
         b.p.grant(b.p.proj("requirement", rid).data["pending_spec_approval"], IF.OWNER)
         b.p.fire("requirement", rid, "Q02")
         assert b.p.state("requirement", rid) == "APPROVED"
