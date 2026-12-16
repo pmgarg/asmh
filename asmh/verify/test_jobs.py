@@ -474,9 +474,11 @@ class ProtectedTestJobs:
             objective = (f"rework (attempt {rework['attempt']} of {MAX_REWORK}): the protected test of obligation {oid} "
                          f"failed on distinct candidates of the build task and is disputed as possibly not satisfiable "
                          f"in the verification environment. Author a new test of the same criteria that a correct "
-                         f"product passes there: the candidate is started ONCE with the design's service command and a "
-                         f"fixed environment (no per-test environment variables, no restart) and the test reaches it "
-                         f"only at the address in ASMH_TARGET. The obligation stays mandatory (run 35)")
+                         f"product passes there: each test gets its own candidate started ONCE with the design's service "
+                         f"command and the controller's fixed environment (no restart); the only environment a test may "
+                         f"add are startup settings the approved design declares and the obligation names in "
+                         f"launch_settings (test field launch.settings, CR-0020); the test reaches the candidate at "
+                         f"ASMH_TARGET (host ASMH_TARGET_HOST). The obligation stays mandatory (run 35)")
         elif rework is not None:
             objective = (f"rework (attempt {rework['attempt']} of {MAX_REWORK}): a reviewer DENIED the protected test of "
                          f"obligation {oid}; author a new test that resolves the denial (CR-0016)")
