@@ -198,6 +198,13 @@ class CurrentVersions:
     suites: Mapping[str, str] = field(default_factory=dict)                # suite_id -> current digest
     environment_digest: str | None = None
     policy_bundle_digest: str | None = None
+    # K3 section 3: the environment bound by a record must be the one in force for the environment that record's
+    # suite runs in. A suite listed here (for example the product-validation suite, run in the product sandbox) is
+    # current only in its own environment; every other suite only in `environment_digest` (the verifier executor).
+    suite_environments: Mapping[str, str] = field(default_factory=dict)  # suite_id -> environment digest in force
+
+    def environment_for(self, suite_id: str) -> str | None:
+        return self.suite_environments[suite_id] if suite_id in self.suite_environments else self.environment_digest
 
 
 def stale_reasons(record: Mapping[str, Any], cur: CurrentVersions) -> list[str]:
@@ -213,7 +220,8 @@ def stale_reasons(record: Mapping[str, Any], cur: CurrentVersions) -> list[str]:
     ts = record["test_suite"]
     if cur.suites.get(ts["suite_id"]) != ts["digest"]:
         out.append("test_suite")
-    if record["environment_digest"] != cur.environment_digest:
+    env = cur.environment_for(ts["suite_id"])
+    if env is None or record["environment_digest"] != env:
         out.append("environment")
     if record["policy_bundle"]["digest"] != cur.policy_bundle_digest:
         out.append("policy_bundle")
