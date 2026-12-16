@@ -377,7 +377,9 @@ def compilation_of(rec) -> tuple[dict | None, str]:
     content = thaw(rec.data).get("content")
     if not isinstance(content, dict):
         return None, "the design record has no design-compilation content"
-    errs = sorted(e.message for e in k5().validator("artifacts/design-compilation.schema.json").iter_errors(content))
+    # K5 design-compilation with the CR-0020 overlay (startup-setting declarations), D's single validator
+    from asmh.verify.api import validate_design_compilation
+    errs = sorted(validate_design_compilation(content))
     if errs:
         return None, f"the design record is not a K5 design-compilation: {errs[:3]}"
     return content, ""
@@ -562,6 +564,10 @@ class DesignStagePredicates:
         crit = approved_criteria(ctx.view, pid)
         if not crit:
             return False, "no APPROVED requirement criteria"
+        from asmh.req.api import approved_request_coverage_findings
+        uncovered = approved_request_coverage_findings(ctx.view, pid)    # run 41: never a design of a subset
+        if uncovered:
+            return False, "request coverage of the APPROVED specification is incomplete (CR-0021): " + "; ".join(uncovered[:8])
         stale = requirement_version_problems(ctx.view, pid, comp)
         if stale:
             return False, "design compiled against other requirement versions: " + "; ".join(stale)

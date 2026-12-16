@@ -108,6 +108,19 @@ class ProposalPipeline:
             # CR-0013: the planning members are validated against the overlay by the committer (body_problems); the
             # frozen envelope checks everything else of the body.
             env["body"] = {k: v for k, v in env["body"].items() if k not in PLANNING_MEMBERS}
+        # CR-0020: the startup-setting fields (design `configuration`, obligation `launch_settings`, protected-test
+        # `launch`) are validated against D's overlay by the committers (design committer: validate_design_compilation;
+        # protected store: validate_protected_test); the frozen envelope checks everything else of the body.
+        body = env.get("body")
+        if env.get("kind") == "design_compilation.submit" and isinstance(body, dict) \
+                and isinstance(body.get("compilation"), dict):
+            comp = {k: v for k, v in body["compilation"].items() if k != "configuration"}
+            if isinstance(comp.get("test_obligations"), list):
+                comp["test_obligations"] = [{k: v for k, v in o.items() if k != "launch_settings"}
+                                            if isinstance(o, dict) else o for o in comp["test_obligations"]]
+            env["body"] = dict(body, compilation=comp)
+        elif env.get("kind") == "protected_test.submit" and isinstance(body, dict) and isinstance(body.get("test"), dict):
+            env["body"] = dict(body, test={k: v for k, v in body["test"].items() if k != "launch"})
         errs = sorted({f"{'/'.join(map(str, e.absolute_path)) or '(root)'}: {e.message}"
                        for e in self._envelope.iter_errors(env)})
         if errs:
@@ -278,7 +291,14 @@ def design_committers(engine: Any, clock: Callable[[], datetime]) -> dict[str, C
             cur = DS.current_design_record(ReadView(u), ctx.run.project_id)
             errs = DS.requirement_version_problems(ReadView(u), ctx.run.project_id, content)
             errs += DS.setting_reference_problems(ReadView(u), ctx.run.project_id, content)
-        errs += DS.configuration_problems(content)
+            from asmh.req.api import approved_request_coverage_findings
+            uncovered = approved_request_coverage_findings(ReadView(u), ctx.run.project_id)
+        if uncovered:          # run 41: the designer cannot fix the spec; it says why the design must wait (CR-0021)
+            errs.append("the APPROVED specification does not cover the accepted request yet, so no design can be "
+                        "accepted (requirements must be approved or the owner must resolve the part first): "
+                        + "; ".join(uncovered[:8]))
+        from asmh.verify.api import validate_design_compilation      # K5 + D's CR-0020 overlay (the envelope skips it)
+        errs += validate_design_compilation(content) or DS.configuration_problems(content)
         if errs:                                     # told in run: only the author can fix what the design binds
             raise ValidationError("; ".join(errs))
         rid = cur.entity_id if cur is not None else new_id("art")      # one current record per project, versioned
