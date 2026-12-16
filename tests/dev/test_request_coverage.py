@@ -389,3 +389,53 @@ def test_composed_owner_resolution_is_requested_once_and_only_the_owner_grant_ex
     assert {r["id"]: r["status"] for r in review["coverage"]["parts"]}["S2.d"] == "EXCLUDED_BY_OWNER"
     monkeypatch.setattr(cov, "RESOLUTION_CURRENT", lambda view, pid, rid: (False, "granted by the operator"))
     assert p.req.attach_review(p.prj)["coverage"]["verdict"] == "FAIL"
+
+
+def _spec_world(states, text=RUN37):
+    """A project whose accepted request is `text` and whose requirements (reqs()) are in `states` (id -> state)."""
+    pid, rid = "prj_X", "art_REQ"
+    req = proj(rid, "RECORDED", {"project_id": pid, "text": text, "status": "ACCEPTED",
+                                 "artifact_type": "PROJECT_REQUEST"})
+    project = proj(pid, "REQUIREMENTS", {"project_id": pid, "request_ref": request_ref_of(req)})
+    rs = [proj(r["id"], states.get(r["id"], "DRAFT"), {**{k: v for k, v in r.items() if k != "id"}, "project_id": pid})
+          for r in reqs()]
+    return View(project=[project], requirement=rs, **{"record:project_request": [req]}), pid
+
+
+def test_run41_approving_a_subset_that_drops_request_parts_is_incomplete_although_the_drafts_cover_it():
+    """Run 41: nine drafts covered the request; the operator approved two (install.sh, scope) and the project went
+    to DESIGN. The specification gate is over the APPROVED set: what only open drafts carry is MISSING, and the
+    finding names those drafts."""
+    from asmh.req.api import approved_request_coverage_findings, request_coverage_findings
+    view, pid = _spec_world({"req_A": "APPROVED", "req_D": "APPROVED", "req_B": "DRAFT", "req_C": "PROPOSED"})
+    assert request_coverage_findings(view, pid) == []                  # the drafted set covers the request
+    found = approved_request_coverage_findings(view, pid)
+    assert found and all(f.startswith("MISSING: ") for f in found), found
+    assert any("S3" in f and "only requirements not yet APPROVED carry it: req_B" in f for f in found), found
+    assert any("S4" in f and "req_C" in f for f in found), found
+    assert not any(f.split(":")[1].strip().startswith(("S1", "S2", "S5")) for f in found), found
+    # approving the rest completes it; the same request with nothing approved is incomplete everywhere
+    view, pid = _spec_world({r["id"]: "APPROVED" for r in reqs()})
+    assert approved_request_coverage_findings(view, pid) == []
+    view, pid = _spec_world({})
+    assert len(approved_request_coverage_findings(view, pid)) >= len(request_parts(RUN37)) - 1
+
+
+def test_a_part_dropped_from_the_approved_set_counts_once_the_owner_excludes_it(monkeypatch):
+    entry = {"id": "conflict CON-1", "names": ["S3.a"], "status": "RESOLVED", "resolution": "EXCLUDE: later"}
+    view, pid = _spec_world({"req_A": "APPROVED", "req_C": "APPROVED", "req_D": "APPROVED", "req_B": "DRAFT"})
+    assert any("S3" in f for f in cov.approved_findings(view, pid))
+    world, _, aid = _world(RUN37, entry, part_id="S3.a")
+    view.by_type.update({k: v for k, v in world.by_type.items() if k not in ("project", "record:project_request")})
+    view.by_type["record:elicitation_report"] = [proj("art_E", "RECORDED", {"project_id": pid, "report": {
+        "conflicts": [{"id": "CON-1", "between": ["S3.a"], "status": "RESOLVED", "resolution": "EXCLUDE: later"}]}})]
+    monkeypatch.setattr(cov, "RESOLUTION_CURRENT", OWNER_SAYS_CURRENT)
+    assert not any("S3.a" in f for f in cov.approved_findings(view, pid)), cov.approved_findings(view, pid)
+
+
+def test_approved_coverage_fails_closed_without_an_accepted_request_and_is_silent_when_the_pass_is_off(monkeypatch):
+    view = View(project=[proj("prj_X", "REQUIREMENTS", {"project_id": "prj_X"})])
+    (f,) = cov.approved_findings(view, "prj_X")
+    assert f.startswith("UNRESOLVED: the project has no accepted request")
+    monkeypatch.setattr(cov, "REQUEST_COVERAGE", False)
+    assert cov.approved_findings(view, "prj_X") == [] and cov.approved_report(view, "prj_X") is None
