@@ -3013,6 +3013,31 @@ def _replace_value(v, old, new):
     return new if v == old else v
 
 
+class TrialSourceReviewer:
+    """The human source reviewer of a SCRIPTED trial (CR-0017 part 2): a CR-0021 trial spec carries the request's
+    prohibitions, each checked by a person's judged review of the source; the evaluation operator never decides one
+    (it leaves it open). In a scripted trial the synthetic human reviewer "rita" (DIRECTORY, role reviewer) decides
+    every checklist item PASS through D's HumanJudgedReview.decide, exactly the person's path. Never composed for a
+    real-model run: there an unattended run waits on a real person (AWAITING_HUMAN). Every other approval: `op`."""
+
+    REVIEWER = {"kind": "human", "id": "rita"}
+
+    def __init__(self, p, op):
+        self.p, self.op = p, op
+
+    def decide(self, a):
+        subj = a.get("subject") or {}
+        if a.get("kind") != "REVIEW" or subj.get("type") != "judged_review":
+            return self.op.decide(a)
+        from asmh.verify.api import HumanJudgedReview
+        with self.p.store.read() as u:
+            rec = u.projections.get("record:judged_review", subj.get("id"))
+        items = {i["item"]: "PASS" for i in (rec.data.get("checklist") or ())} if rec is not None else {}
+        HumanJudgedReview(self.p.eng, self.p.cp.approvals, human_roles=OPERATOR_DIRECTORY.human_roles).decide(
+            a["project_id"], subj["id"], dict(self.REVIEWER), items, notes="scripted trial source review")
+        return None                      # decided (granted or denied) by the review itself, not by the conductor
+
+
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
@@ -3381,7 +3406,8 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                                   for a in integ.work(pid)]
         workers["system"] = lambda pid: [" ".join(str(a.get(k)) for k in ("action", "outcome", "reason") if a.get(k))
                                          for a in system.work(pid, system_job=system_job)]
-    p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else op, launcher=agents[0], workers=workers,
+    reviewer = op if getattr(runtime, "real_model", None) is not None else TrialSourceReviewer(p, op)   # never for a real run
+    p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else reviewer, launcher=agents[0], workers=workers,
                             max_rounds=rounds, **(({"poll_s": 5.0, "wall_limit_s": REAL_MODEL_WALL_S, "idle_limit_s": REAL_MODEL_IDLE_S, "human_wait_s": REAL_MODEL_HUMAN_WAIT_S,
                                                      # run 23: the plane's clock moves with the runner's while the
                                                      # conductor waits, so a retry backoff elapses (C03.5)

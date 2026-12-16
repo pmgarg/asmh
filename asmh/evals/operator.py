@@ -156,6 +156,12 @@ class EvaluationOperator:
                 return self._leave(a, why)
             if a.get("record_type", "APPROVAL") != "APPROVAL" or self.pairs.get(kind) != a.get("required_role"):
                 return self._leave(a, f"{kind}/{a.get('required_role')} is not an operator decision (CR-0012 item 3)")
+            if kind == "REVIEW" and (a.get("subject") or {}).get("type") != "artifact":
+                # CR-0012 item 3: the operator reviews only research plans and design records. Any other REVIEW (a
+                # CR-0017 judged source review of a prohibition, ...) is a person's: left open, never denied, because
+                # the operator may not decide it either way (B's approver_authorised refuses its grant AND its deny)
+                return self._leave(a, f"a REVIEW of {(a.get('subject') or {}).get('type')} is a human reviewer's, "
+                                      "not an operator decision (CR-0012 item 3)")
             if OPERATOR["id"] == (a.get("created_by") or {}).get("id") or OPERATOR["id"] in (a.get("authors") or []):
                 return self._leave(a, "the operator is the requester or an author (separation of duties)")
             if self.record is None:
