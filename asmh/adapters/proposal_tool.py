@@ -77,6 +77,25 @@ def _overlay(kind: str) -> dict[str, Any] | None:
         return None
 
 
+# Approved-in-flight overlays of a referenced K5 artifact (CR-0020, workstream D's asmh.verify.api.overlay_schemas):
+# frozen key -> overlay key. A body schema that references the frozen artifact shows the overlay instead, so the
+# agent's `proposal_schema` lists the startup-setting fields the control plane accepts.
+REF_OVERLAYS = {"artifacts/design-compilation.schema.json": "artifacts/design-compilation.cr-0020.schema.json",
+                "artifacts/protected-test.schema.json": "artifacts/protected-test.cr-0020.schema.json"}
+
+
+def _ref_overlay(key: str) -> dict[str, Any] | None:
+    """The overlay in force for the referenced K5 artifact `key`, or None (no overlay, or D's module not importable,
+    as in the Pi sandbox; run configs are built on the host)."""
+    if key not in REF_OVERLAYS:
+        return None
+    try:
+        from asmh.verify.api import overlay_schemas
+    except ImportError:
+        return None
+    return overlay_schemas().get(REF_OVERLAYS[key])
+
+
 @lru_cache(maxsize=None)
 def overlay_validator(kind: str):
     """Validator of the overlay in force for `kind` (resolving its references in K5), or None."""
@@ -101,7 +120,7 @@ def _body_schema(kind: str, frozen: bool = False) -> str:
         return schemas.key_for(key), frag
 
     def node_at(key: str, pointer: str) -> Any:
-        node: Any = schemas.schema(key)
+        node: Any = (None if frozen else _ref_overlay(key)) or schemas.schema(key)
         for part in [p for p in pointer.split("/") if p]:
             node = node[part.replace("~1", "/").replace("~0", "~")]
         return node
@@ -224,5 +243,5 @@ def check_call(kinds: list[str], kind: Any, body: Any, target: Any) -> list[str]
     return errs
 
 
-__all__ = ["OUTPUT_FIELDS", "object_from_string", "output_field_problems", "output_howto", "OVERLAYS", "TOOL_NAMES", "overlay_validator", "body_schema", "check_call", "default_target", "envelope_ids", "kinds_for",
+__all__ = ["OUTPUT_FIELDS", "object_from_string", "output_field_problems", "output_howto", "OVERLAYS", "REF_OVERLAYS", "TOOL_NAMES", "overlay_validator", "body_schema", "check_call", "default_target", "envelope_ids", "kinds_for",
            "proposal_config", "schema_key"]
