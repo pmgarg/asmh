@@ -263,8 +263,9 @@ class _Run:
         self.gaps = ()
 
 
-def r(ob_id, launch=None, outcome="PASS"):
-    return CheckResult(2, "t_" + ob_id, outcome, None, "", ob_id, C1, "candidate_blackbox", None, launch)
+def r(ob_id, launch=None, outcome="PASS", settings=None):
+    settings = settings if settings is not None else ({"PORT": "9000"} if launch else None)
+    return CheckResult(2, "t_" + ob_id, outcome, None, "", ob_id, C1, "candidate_blackbox", None, launch, settings)
 
 
 def test_observations_name_the_launch_configuration_and_mixed_ones_are_refused():
@@ -273,7 +274,13 @@ def test_observations_name_the_launch_configuration_and_mixed_ones_are_refused()
                               results=(r("TO-PORT", d9000), r("TO-DEF")), gaps=(), executor={}, outcome="PASS")
     obs = {o["obligation_id"]: o for o in run.observations({"TO-PORT": "evd_1", "TO-DEF": "evd_2"})}
     assert obs["TO-PORT"]["launch_configuration_digest"] == d9000
-    assert "launch_configuration_digest" not in obs["TO-DEF"]                # default launch: shape unchanged
+    assert obs["TO-PORT"]["launch_settings"] == {"PORT": "9000"}          # B's coverage check recomputes the digest
+    assert "launch_configuration_digest" not in obs["TO-DEF"] and "launch_settings" not in obs["TO-DEF"]
+    forged = SVC.VerificationRun(candidate=_Run([]).candidate, levels=(2,), regression=None,
+                                 results=(r("TO-PORT", d9000, settings={"PORT": "9001"}),), gaps=(), executor={},
+                                 outcome="PASS")
+    with pytest.raises(ValidationError):
+        forged.observations({"TO-PORT": "evd_1"})
     mixed = SVC.VerificationRun(candidate=_Run([]).candidate, levels=(2,), regression=None,
                                 results=(r("TO-PORT", d9000), r("TO-PORT")), gaps=(), executor={}, outcome="PASS")
     with pytest.raises(ValidationError):
@@ -379,7 +386,7 @@ def test_run35_criterion_is_verified_and_each_configuration_gets_its_own_instanc
     assert res["TO-MODE"].launch == L.launch_configuration_digest({"MODE": "b"}) and res["TO-DEF"].launch == L.DEFAULT_LAUNCH
     obs = {o["obligation_id"]: o for o in run.observations({"TO-PORT": "e1", "TO-MODE": "e2", "TO-DEF": "e3"})}
     assert obs["TO-PORT"]["launch_configuration_digest"] == res["TO-PORT"].launch
-    assert "launch_configuration_digest" not in obs["TO-DEF"]
+    assert obs["TO-PORT"]["launch_settings"] == {"PORT": "9000"} and "launch_configuration_digest" not in obs["TO-DEF"]
 
 
 @needs_grader

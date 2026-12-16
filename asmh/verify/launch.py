@@ -123,6 +123,8 @@ def overlay_schemas() -> dict[str, dict]:
     os_["properties"]["expected"]["items"]["properties"]["launch_settings"] = copy.deepcopy(
         item["properties"]["launch_settings"])
     os_["properties"]["observed"]["items"]["properties"]["launch_configuration_digest"] = dict(digest)
+    os_["properties"]["observed"]["items"]["properties"]["launch_settings"] = copy.deepcopy(
+        _LAUNCH["properties"]["settings"])
     ve = copy.deepcopy(k5().schema("entities/verification-evidence.schema.json"))
     ve["$id"] = ve["$id"].replace("verification-evidence.schema.json", "verification-evidence.cr-0020.schema.json")
     ve["title"] = f"{ve.get('title', '')} ({CR} overlay)"

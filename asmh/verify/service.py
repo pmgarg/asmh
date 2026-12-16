@@ -505,6 +505,7 @@ class CheckResult:
     profile: str | None = None     # C13.1 execution profile of a level 2 result: candidate_in_process | candidate_blackbox
     facts: Mapping | None = None   # builder-observable facts of a SERVICE_NOT_READY run (no protected material)
     launch: str | None = None      # CR-0020: launch configuration digest the result was observed under (black-box)
+    settings: Mapping | None = None  # CR-0020: the applied launch settings (recompute to `launch`)
 
 
 # LLD C13.1/C13.3: results produced in the candidate's process are CANDIDATE_REPORTED with integrity CANARY_AND_COUNT.
@@ -605,6 +606,7 @@ class VerificationRun:
         per: dict[str, str] = {}
         inproc: set[str] = set()
         launches: dict[str, set] = {}
+        applied: dict[str, dict] = {}
         for r in self.results:
             if r.obligation_id:
                 cur = per.get(r.obligation_id, "PASS")
@@ -612,6 +614,8 @@ class VerificationRun:
                 if r.profile == "candidate_in_process":
                     inproc.add(r.obligation_id)
                 launches.setdefault(r.obligation_id, set()).add(r.launch or LAUNCH.DEFAULT_LAUNCH)
+                if r.launch and r.launch != LAUNCH.DEFAULT_LAUNCH:
+                    applied[r.obligation_id] = dict(r.settings or {})
         out = []
         for o, res in sorted(per.items()):
             if o not in evidence_ids:
@@ -619,9 +623,12 @@ class VerificationRun:
             # CR-0020: the configuration the obligation's tests ran under (one per obligation; admission keeps it so);
             # named only for a non-default launch (no field = the default launch, as before CR-0020)
             launch = LAUNCH.run_launch(o, launches[o])
+            if launch != LAUNCH.DEFAULT_LAUNCH and LAUNCH.launch_configuration_digest(applied.get(o)) != launch:
+                raise ValidationError(f"obligation {o}: applied launch settings do not recompute to their digest")
             out.append({"obligation_id": o, "evidence_id": evidence_ids[o], "outcome": res, "current": True,
                         "channel": "CANDIDATE_REPORTED" if o in inproc else "CONTROLLER_OBSERVED",
-                        **({"launch_configuration_digest": launch} if launch != LAUNCH.DEFAULT_LAUNCH else {}),
+                        **({"launch_configuration_digest": launch, "launch_settings": applied[o]}
+                           if launch != LAUNCH.DEFAULT_LAUNCH else {}),
                         "candidate": self.candidate.commit})
         return out
 
@@ -861,7 +868,7 @@ class VerifierService:
                                  "ready_s": int(getattr(self.executor, "ready_s", DRIVER_READY_S)),
                                  "candidate_log": res.candidate_log[-600:]}
                     out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_blackbox", facts,
-                                           launch))
+                                           launch, dict(env)))
                     continue
                 res = self.executor.pytest(self._ws(fc, base / f"l2-{h}"), [f"/protected/test_{h}.py",
                                                                           f"/protected/test_zcanary_{nonce}.py"],
