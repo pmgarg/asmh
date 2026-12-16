@@ -274,6 +274,42 @@ def requirement_version_problems(view, project_id: str, compilation: Mapping[str
     return out
 
 
+def configuration_problems(comp: Mapping[str, Any]) -> list[str]:
+    """CR-0020: a criterion about behaviour under a startup setting is verified by a protected test that launches the
+    candidate with that setting, so the design must declare the setting (`configuration`) and give the criterion an
+    obligation that names it (`launch_settings`). Refused when: a setting is declared twice or names no criterion; an
+    obligation names an undeclared setting; a declared criterion has no tier 2 obligation naming the setting (one that
+    only CLI_COMMAND interfaces realise has no protected test, so a startup setting on it cannot be observed: refused
+    too, never silently left to the default launch)."""
+    decl: dict[str, Mapping] = {}
+    out: list[str] = []
+    for e in comp.get("configuration") or ():
+        if not isinstance(e, Mapping) or not isinstance(e.get("name"), str):
+            out.append(f"configuration entry {e!r} has no name")
+            continue
+        if e["name"] in decl:
+            out.append(f"configuration declares setting {e['name']} twice")
+        decl[e["name"]] = e
+        if not list(e.get("criteria") or ()):
+            out.append(f"configuration setting {e['name']} names no criterion")
+    obls = [o for o in comp.get("test_obligations") or () if isinstance(o, Mapping)]
+    for o in obls:
+        for n in o.get("launch_settings") or ():
+            if n not in decl:
+                out.append(f"obligation {o.get('id')} names launch setting {n}, which the design's configuration does not declare")
+    cli_only = cli_only_criteria(comp)
+    for n, e in sorted(decl.items()):
+        for c in e.get("criteria") or ():
+            if c in cli_only:
+                out.append(f"criterion {c} depends on startup setting {n} but only CLI_COMMAND interfaces realise it: "
+                           "no protected test can launch it with that setting")
+            elif not any(o.get("tier") == 2 and c in (o.get("criteria") or ()) and n in (o.get("launch_settings") or ())
+                         for o in obls):
+                out.append(f"criterion {c} depends on startup setting {n}: give it a tier 2 test obligation whose "
+                           f"launch_settings names {n}")
+    return out
+
+
 def cli_only_criteria(comp: Mapping[str, Any]) -> set[str]:
     """CR-0018: the criteria a design compilation realises only by CLI_COMMAND interfaces (packaging, build and install
     scripts the service does not expose). The mandatory product-validation journey observes them; no protected test
@@ -487,6 +523,9 @@ class DesignStagePredicates:
         stale = requirement_version_problems(ctx.view, pid, comp)
         if stale:
             return False, "design compiled against other requirement versions: " + "; ".join(stale)
+        conf = configuration_problems(comp)
+        if conf:
+            return False, "startup settings not verifiable (CR-0020): " + "; ".join(conf)
         alt_ok = self._selected_comparison(ctx.view, pid, rec, comp, crit)[0] is not None
         d = derive_coverage(comp, crit, alternatives_approved=alt_ok)
         return d["verdict"] == "COMPLETE", "coverage INCOMPLETE: " + ", ".join(
@@ -965,7 +1004,7 @@ class DesignStageController:
 
 __all__ = ["ADR", "ADR_ACCEPTANCE", "DesignStageController", "MAX_REWORK", "REWORK_RECORD", "rework_id", "spec_denial", "spec_review_failure", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
            "DESIGN_CONTROLLER", "DesignStagePredicates", "INTERFACE_CONTRACT", "interface_contract_problems",
-           "approved_requirement_versions", "requirement_version_problems", "cli_only_criteria",
+           "approved_requirement_versions", "requirement_version_problems", "configuration_problems", "cli_only_criteria",
            "current_cli_only_criteria", "criteria_by_product_validation",
            "latest_interface_contracts", "RESEARCH_PLAN", "accept_adr",
            "acceptance_id", "adr_problems", "approved_criteria", "artifact_binds", "checks_id", "compilation_of",
