@@ -191,6 +191,15 @@ def _diagnostics(p, op) -> dict:
         out["outbox_failures"] = [{"effect": i.effect, "state": i.state, "attempts": i.attempts,
                                    "last_error": str(i.last_error)[:600]}
                                   for i in u.outbox.items() if i.last_error or i.state not in ("DONE",)][:40]
+        # run 30: integration refused J03 with no reason the report could show: each merge request's branches, status,
+        # refusal and the merge-tree verification's outcome and run outcome
+        out["merge_requests"] = [{"task": d.get("task"), "status": d.get("status"), "source_branch": d.get("source_branch"),
+                                  "target_branch": d.get("target_branch"), "refusal": list(d.get("refusal") or [])[:10],
+                                  "integration": None if not d.get("integration") else {
+                                      "outcome": (d["integration"].get("record") or {}).get("outcome"),
+                                      "run_outcome": d["integration"].get("run_outcome")}}
+                                 for d in (thaw(m.data) for m in u.projections.list("record:merge_request"))
+                                 if d.get("project_id", p.prj) == p.prj][:20]
         out["isolation_records"] = sorted(str((r.data or {}).get("status"))
                                           for r in u.projections.list("record:run_isolation"))
     tel = getattr(p, "telemetry", None)
