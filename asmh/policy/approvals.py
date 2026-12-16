@@ -66,8 +66,8 @@ EVALUATION_KEYS = ("protocol_digest", "trial_id", "arm")
 # is ("request_resolution", <record:request_resolution id>) (names agreed with workstream C), decided by a human
 # holding the `owner` role; agents, services, the requester, the evaluation operator (CR-0012 amendment 4 covers
 # assumptions only) and any other role (the security approver included) are refused. Its binds come from C's provider
-# request_resolution_binds: artifact_digests [resolution record digest, request digest, part digest], None when stale,
-# so a changed request, part or resolution makes the decision stale.
+# request_resolution_binds: artifact_digests [digest of the resolution record, which holds request_digest and
+# part_digest], None when the request or the part changed, so a changed request, part or resolution makes it stale.
 OWNER_RESOLUTION_SUBJECTS = frozenset({"request_resolution"})
 OWNER_RESOLUTION_KIND, OWNER_RESOLUTION_ROLE = "ASK", "owner"
 # REVIEW by the operator: only of research plans and design records (CR-0012 item 3), i.e. subject ("artifact", id)
@@ -495,7 +495,7 @@ class ApprovalGuards:
     def owner_resolution_current(self, view: ReadView, project_id: str, resolution_id: str) -> tuple[bool, str]:
         """CR-0021 reader for the coverage check: a GRANTED, unexpired owner ASK approval of
         ("request_resolution", resolution_id) in this project, decided by a human owner, whose binds digest equals
-        the resolution's CURRENT binds (C's provider: resolution record, request and part digests). Else: unresolved."""
+        the resolution's CURRENT binds (C's provider: the resolution record digest, None when stale). Else: unresolved."""
         subject = ("request_resolution", resolution_id)
         current = self.current_digest(view, subject)
         if current is None:
@@ -686,9 +686,9 @@ class ApprovalService:
                 raise ValidationError(f"a {subject[0]} is resolved only by an {OWNER_RESOLUTION_KIND} approval for "
                                       f"the {OWNER_RESOLUTION_ROLE} (CR-0021), not {kind}/{role}")
             if subject[0] in OWNER_RESOLUTION_SUBJECTS and (
-                    len(set((binds or {}).get("artifact_digests") or ())) < 2 or required_acknowledgements):
-                raise ValidationError("a request-part resolution binds at least the request and part digests and "
-                                      "acknowledges no assumptions (CR-0021)")
+                    not (binds or {}).get("artifact_digests") or required_acknowledgements):
+                raise ValidationError("a request-part resolution binds the resolution record digest (which holds the "
+                                      "request and part digests) and acknowledges no assumptions (CR-0021)")
             phase, what = DISABLED["release"]
             if kind in RELEASE_APPROVAL_KINDS and RUNTIME_PHASE < phase:
                 raise PolicyDenied(f"{kind} approvals decide {what}, disabled until phase {phase} (R31)")
