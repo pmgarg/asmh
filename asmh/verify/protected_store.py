@@ -374,10 +374,15 @@ class ProtectedTestStore:
         e = self._entry(handle)
         r = e.record["requirement"]
         cur = {"id": r["id"], "version": self.current_requirement_version(r["id"], r["version"])}
+        launch = _launch_bound(e.record)
         return {"handle": handle, "obligation_id": e.record.get("obligation_id"), "criterion": e.record.get("criterion"),
                 "requirement": cur, "body_digest": bytes_digest(e.body), "critical": e.critical,
                 "status": "STALE" if e.stale else e.record["status"], "reviewed": e.reviewed_by is not None,
-                "binds": {"artifact_digests": [bytes_digest(e.body)], "requirement_versions": [cur]},
+                # CR-0020: a launched test's review binds its launch configuration too (same as review_binds_now)
+                "binds": {"artifact_digests": [bytes_digest(e.body)] + ([launch] if launch else []),
+                          "requirement_versions": [cur]},
+                **({"launch": {"settings": LAUNCH.launch_settings(e.record)}, "launch_configuration_digest": launch}
+                   if launch else {}),
                 "authored_by": dict(e.authored_by) if e.authored_by is not None else None}
 
     def reference(self, handle: str) -> str:
