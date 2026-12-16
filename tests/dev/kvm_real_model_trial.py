@@ -186,6 +186,11 @@ def _diagnostics(p, op) -> dict:
                 "failures": list(obs.get("failures") or [])[:40],
                 "defect_reports": len(d.get("defect_reports") or []) if isinstance(d.get("defect_reports"), list)
                 else d.get("defect_reports")})
+        # run 27: four runs stuck STARTING then EXPIRED with no gateway request and no recorded error. The start
+        # effects' failures live on the outbox rows (last_error, attempts, state): show every row that failed
+        out["outbox_failures"] = [{"effect": i.effect, "state": i.state, "attempts": i.attempts,
+                                   "last_error": str(i.last_error)[:600]}
+                                  for i in u.outbox.items() if i.last_error or i.state not in ("DONE",)][:40]
         out["isolation_records"] = sorted(str((r.data or {}).get("status"))
                                           for r in u.projections.list("record:run_isolation"))
     tel = getattr(p, "telemetry", None)
