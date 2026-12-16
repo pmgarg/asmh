@@ -50,7 +50,7 @@ def kinds_for(role: str, task_kind: str, composed: Collection[str] | None = None
 
 
 def schema_key(kind: str) -> str:
-    if kind not in _contract():
+    if not isinstance(kind, str) or kind not in _contract():
         raise ValidationError(f"unknown proposal kind {kind!r}")
     return "proposals/" + kind.replace(".", "-").replace("_", "-") + ".schema.json"
 
@@ -191,7 +191,7 @@ OUTPUT_FIELDS: dict[str, tuple[tuple[str, ...], ...]] = {"protected_test.submit"
 
 def output_howto(kind: str) -> str | None:
     """The instruction for a kind's output fields (None: it has none)."""
-    fields = OUTPUT_FIELDS.get(kind)
+    fields = OUTPUT_FIELDS.get(kind) if isinstance(kind, str) else None
     if not fields:
         return None
     names = ", ".join("`" + ".".join(f) + "`" for f in fields)
@@ -205,13 +205,13 @@ def output_howto(kind: str) -> str | None:
 def output_field_problems(kind: str, body: Any, uploaded: Collection[str]) -> list[str]:
     """After {{output:<name>}} expansion: each output field must hold the digest of a file this run uploaded."""
     out = []
-    for path in OUTPUT_FIELDS.get(kind, ()):
+    for path in (OUTPUT_FIELDS.get(kind, ()) if isinstance(kind, str) else ()):   # agent-typed: any JSON value
         v: Any = body
         for k in path:
             v = v.get(k) if isinstance(v, Mapping) else None
         if v is None:
             continue                                  # missing: the schema check names it
-        if v not in uploaded:
+        if not isinstance(v, str) or v not in uploaded:          # a list/object is no digest (and unhashable)
             out.append(f"{'.'.join(path)}: {str(v)[:80]!r} is not the digest of a file this run wrote to outputs/. "
                        + (output_howto(kind) or ""))
     return out
