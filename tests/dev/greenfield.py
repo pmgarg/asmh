@@ -137,7 +137,7 @@ def after_elicitation(p) -> list[str]:
     (Q02); P04 -> DESIGN; the DESIGN task is leased."""
     done = []
     for i, r in enumerate(requirements(p, "DRAFT")):
-        p.req.submit_spec(r.entity_id, review=REVIEW, elicitation_report=None, idempotency_key=f"spec-{i}")
+        p.req.submit_spec(r.entity_id, review=p.req.current_review(r.entity_id), elicitation_report=None, idempotency_key=f"spec-{i}")
         apr = p.proj("requirement", r.entity_id).data["pending_spec_approval"]
         p.grant(apr, OWNER)
         p.fire("requirement", r.entity_id, "Q02")

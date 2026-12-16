@@ -248,8 +248,20 @@ def requirement_binds(view: Any, requirement_id: str) -> dict[str, Any] | None:
     d = thaw(p.data)
     if review_binding_problem(d):
         return None
-    return {"requirement_versions": [{"id": d["id"], "version": d["version"]}],
-            "artifact_digests": [spec_binding(d), record_digest(d["review"])]}
+    digests = [spec_binding(d), record_digest(d["review"])]
+    if not d.get("derived_from"):
+        # CR-0021 section 10: the request coverage report is bound by its own digest; a report that no longer
+        # describes the accepted request, the requirements or the owner resolutions makes the approval not current
+        from asmh.req import coverage
+        cov = d["review"].get("coverage")
+        if cov is None:
+            if coverage.enabled() and coverage.accepted_request(view, d["project_id"]) is not None:
+                return None                     # the pass is on: a review without its coverage report binds nothing
+        else:
+            if coverage.report_stale(view, d["project_id"], cov):
+                return None
+            digests.append(record_digest(cov))
+    return {"requirement_versions": [{"id": d["id"], "version": d["version"]}], "artifact_digests": digests}
 
 
 def review_binding_problem(data: Mapping[str, Any]) -> str | None:
@@ -305,6 +317,11 @@ def spec_submit_problems(data: Mapping[str, Any], state: str, review: Mapping[st
         errs.append(f"BLOCKING ambiguity open: {blocking}")
     if d.get("quality_defects"):
         errs.append(f"requirement-quality defects open: {d['quality_defects']}")
+    cov = (review or {}).get("coverage") if isinstance(review, Mapping) else None
+    if isinstance(cov, Mapping) and cov.get("verdict") != "PASS":
+        # CR-0021 section 9: SPEC submit is blocked while request coverage has a finding or an unresolved owner item
+        errs.append("request coverage incomplete (CR-0021): "
+                    + "; ".join(f.get("message", "") for f in (cov.get("findings") or [])[:6]))
     if "derived_from" in d and not d.get("needs_spec_approval"):
         errs.append("derived child within parent scope: settled by REQUIREMENT_REVIEW and Q06, not by Q01")
     return errs

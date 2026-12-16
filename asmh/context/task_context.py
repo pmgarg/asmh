@@ -156,6 +156,25 @@ ADR_RULE = ("An `adr.draft` is accepted (SR-04) only when it has two or more opt
             "lists them). If no claim supports a decision, do not submit an ADR: record the design in the design "
             "compilation.")
 
+# Run 37 (request coverage CR, FR-RQ-07 completeness against the request): stated to the elicitation agent with the
+# numbered statements while asmh.req.coverage.REQUEST_COVERAGE is on.
+REQUEST_COVERAGE_RULE = (
+    "Request coverage (CR-0021, part of the specification review): the accepted request is split below into "
+    "statements S1..Sn and atomic parts Sn.a, Sn.b, ... Cite what a requirement carries in its `source_refs` as "
+    "{\"source_id\": \"request\", \"kind\": \"SECTION\", \"value\": \"S<n>.<x>\" (or \"S<n>\" for the whole "
+    "statement), \"excerpt_digest\": <that part's or statement's excerpt_digest>}; list the request under the "
+    "report's `sources` with source_id \"request\". The review and SPEC submit fail until EVERY part is carried by "
+    "citing requirements with every facet: each listed value (number with its unit, $VARIABLE, file, path, method, "
+    "quoted text) in a criterion (given/when/then), a prohibition or an NFR target; a condition or default value in "
+    "the Given/When of the criterion that carries it; a negative part as a prohibition or a criterion whose Then is "
+    "negated. Findings: MISSING, CHANGED_VALUE (another value, e.g. 8081 for 8080, 404 for 400, 5 ms for 5 s), "
+    "REVERSED (opposite polarity), CONTRADICTION (same Given/When, different Then), STALE_CITATION (unknown part or "
+    "wrong digest), UNRESOLVED. An assumption NEVER covers a part. A part you find ambiguous, conflicting or out of "
+    "scope goes in the report as an ambiguity (`affects`: [part id]) or conflict (`between`: [part ids]) with your "
+    "proposed `resolution` (start it with EXCLUDE to propose leaving the part out); it blocks the specification "
+    "until the project OWNER grants that resolution. You cannot resolve it, and neither can the operator. Never "
+    "drop or change part of the request silently.")
+
 # CR-0020 (APPROVED 2026-12-16 12:27 UTC): startup settings declared in the design, requested by a protected black-box
 # test, applied by the verification controller to a fresh instance per configuration. Field names follow D's
 # overlays; they are kept in this one table.
@@ -605,6 +624,8 @@ class TaskContext:
             rework = self._rework(u, pid, kind, task)
             items += rework
             items += self._id_references(u, run, task, role, kind)
+            if kind == "ELICITATION":
+                items += self._request_statements(u, pid)
             if kind == "DESIGN" and self.launch_configuration:
                 items.append(CandidateItem("CONSTRAINTS", "startup-settings", STARTUP_SETTINGS_RULE, "SPEC",
                                            pinned=True))
@@ -676,6 +697,21 @@ class TaskContext:
                           f"Accepted project request (cite as request_ref {{\"artifact_id\": \"{cite['artifact_id']}\", "
                           f"\"digest\": \"{cite['digest']}\"}})", str(d.get("status", p.state)), d)
         return [item]
+
+    def _request_statements(self, u, pid: str) -> list[CandidateItem]:
+        """Run 37 (request coverage CR): the accepted request numbered S1..Sn exactly as the coverage check numbers
+        it, with each statement's locator and explicit values, and the rule the specification review applies. Only
+        while the check is on (asmh.req.coverage.REQUEST_COVERAGE)."""
+        from asmh.core.api import ReadView
+        from asmh.req.api import accepted_request_text, request_coverage_enabled, statements_text
+        if not request_coverage_enabled():
+            return []
+        text = accepted_request_text(ReadView(u), pid)
+        if text is None:
+            return []
+        body = (REQUEST_COVERAGE_RULE + "\nStatements and parts of the accepted request:\n" + statements_text(text))
+        # not pinned, like the request item it numbers: a request the secret scan refuses is left out, never shipped
+        return [CandidateItem("REQUIREMENT", "request-statements", _cap(body, self.max_chars), "SPEC")]
 
     def _project(self, u, pid, pdata, task) -> list[CandidateItem]:
         """Batch 23 (A's Haiku run 3): the project kind from committed data, with what it means for the discovery
@@ -1223,4 +1259,4 @@ class TaskContext:
                            p.state, view)]
 
 
-__all__ = ["ADR_RULE", "BUILDER_LAUNCH_RULE", "LAUNCH_FIELDS", "RESERVED_LAUNCH_NAMES", "STARTUP_SETTINGS_RULE", "TEST_LAUNCH_RULE", "FIRST_INCREMENT_RULE", "MERGE_TARGET", "merge_source_branch", "CLI_CRITERION_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]
+__all__ = ["ADR_RULE", "REQUEST_COVERAGE_RULE", "BUILDER_LAUNCH_RULE", "LAUNCH_FIELDS", "RESERVED_LAUNCH_NAMES", "STARTUP_SETTINGS_RULE", "TEST_LAUNCH_RULE", "FIRST_INCREMENT_RULE", "MERGE_TARGET", "merge_source_branch", "CLI_CRITERION_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]

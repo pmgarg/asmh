@@ -170,12 +170,15 @@ def _draft_set_clean(view: Any, task: Mapping[str, Any]) -> list[str]:
     through Q01 passed this review (Q01 requires the attached automated review), so the set is judged as it is now:
     remaining DRAFTs are checked against the submitted ones; none left but submitted ones present = clean; neither =
     refused."""
-    from asmh.req.api import added_findings, review_sets
-    drafts, submitted = review_sets(view.projections("requirement"), str(task.get("project_id")))
-    if not drafts:
-        return [] if submitted else \
-            ["the project has no DRAFT requirement: draft each requirement with requirement.draft"]
-    return [f"the specification review finds: {f}" for f in added_findings(submitted, drafts)]
+    from asmh.req.api import added_findings, request_coverage_findings, review_sets
+    pid = str(task.get("project_id"))
+    drafts, submitted = review_sets(view.projections("requirement"), pid)
+    if not drafts and not submitted:
+        return ["the project has no DRAFT requirement: draft each requirement with requirement.draft"]
+    found = added_findings(submitted, drafts) if drafts else []
+    # run 37 (request coverage CR, FR-RQ-07): every request statement and explicit value reaches the specification
+    found += request_coverage_findings(view, pid)
+    return [f"the specification review finds: {f}" for f in found]
 
 
 EXTRA_COMPLETION: dict[str, Callable[[Any, Mapping[str, Any]], list[str]]] = {"draft_set_clean": _draft_set_clean}
