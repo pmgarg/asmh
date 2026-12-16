@@ -331,6 +331,38 @@ def obligation_launch_problem(record: Mapping[str, Any], obligation: Mapping[str
     return None
 
 
+def launch_coverage_problem(obligation: Mapping[str, Any] | None,
+                            pairs: Iterable[tuple[Mapping[str, Any], Mapping[str, Any]]]) -> str | None:
+    """CR-0020, no vacuous pass: a configured obligation is never current on default-launch evidence alone. Among its
+    (signed record, controller observation) pairs there must be one whose record binds a non-default
+    `launch_configuration_digest`, whose observation states the applied settings (`launch_settings` {name: value})
+    that recompute to exactly that digest, and those settings set every name the obligation lists. Default-case
+    records then count as additional evidence. None = covered (or the obligation is not configured)."""
+    try:
+        if not configured(obligation):
+            return None
+        launch = (obligation or {}).get("launch")
+        need = set((obligation or {}).get("launch_settings") or [])
+        if isinstance(launch, Mapping) and isinstance(launch.get("settings"), Mapping):
+            need |= set(launch["settings"])
+    except AsmhError as e:
+        return f"the obligation's launch settings are unreadable ({e})"
+    for rec, o in pairs:
+        got = rec.get(LAUNCH_FIELD)
+        applied = (o or {}).get("launch_settings")
+        if not got or got == DEFAULT_LAUNCH or not isinstance(applied, Mapping):
+            continue
+        try:
+            if launch_configuration_digest(applied) != got:
+                continue
+        except AsmhError:
+            continue
+        if need <= set(applied):
+            return None
+    return (f"obligation {(obligation or {}).get('id')} has launch settings {sorted(need)} and no current evidence from "
+            "a launch configuration that sets them all (default-launch evidence alone never satisfies it)")
+
+
 def gate_use_problems(record: Mapping[str, Any], cur: CurrentVersions, revoked_ids: Iterable[str], *,
                       project_id: str, required_artifacts: Iterable[str],
                       launch_configuration: str | None = None) -> list[str]:

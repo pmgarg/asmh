@@ -249,7 +249,8 @@ def test_a_record_without_the_launch_configuration_its_obligation_requires_links
         tmp_path, producer, verifier, claim):  # noqa: F811
     """CR-0020: TO-1 is now configured (its tests may set PORT). When the controller observed the record for a test
     that required a configuration, a record binding none (a default-launch record) counts neither for the criterion
-    nor for the interfaces; with no configuration named (absent = the default launch) it is TO-1's default case."""
+    nor for the interfaces; with no configuration named (absent = the default launch) it is TO-1's default case, which
+    never counts on its own (no vacuous pass: no record from a configuration setting PORT)."""
     ev = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=PRJ)
     ev.append_evidence(producer.produce(record()))
     w = World(InMemoryStateStore(), ev, observe=False)
@@ -267,7 +268,30 @@ def test_a_record_without_the_launch_configuration_its_obligation_requires_links
         w = w2
     w.m.step(PRJ)
     r = w.report()
-    if claim is None:
-        assert r["verdict"] == "COMPLETE", r
-    else:
-        assert r["criteria_without_behavioural_evidence"] == [AC1] and r["unimplemented_interfaces"] == ["IF-SUBMIT"]
+    assert r["criteria_without_behavioural_evidence"] == [AC1] and r["unimplemented_interfaces"] == ["IF-SUBMIT"]
+
+
+def test_a_configured_obligation_links_once_a_record_from_its_configuration_is_observed(tmp_path, producer, verifier):  # noqa: F811
+    from asmh.thread.api import launch_configuration_digest
+    settings = {"PORT": "8081"}
+    d = launch_configuration_digest(settings)
+    conf = record(id="evd_01J00000000000000000000201")
+    conf["launch_configuration_digest"] = d
+    ev = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=PRJ)
+    ev.append_evidence(producer.produce(record()))                   # the default case
+    ev.append_evidence(producer.produce(conf))
+    w = World(InMemoryStateStore(), ev, observe=False)
+    w.design["test_obligations"][0]["launch_settings"] = ["PORT"]
+    w.observe(record()["id"], "TO-1")
+    w.m.step(PRJ)
+    assert w.report()["verdict"] == "INCOMPLETE"                     # default case alone: no vacuous pass
+    w.observe(conf["id"], "TO-1")
+    with w.store.transaction() as u:
+        t = thaw(u.projections.get("task", w._tasks[-1]).data)
+    t["obligation_set"]["observed"][0].update(launch_configuration_digest=d, launch_settings=settings)
+    w2 = World(InMemoryStateStore(), ev, observe=False)
+    w2.design = w.design
+    w2.observe(record()["id"], "TO-1")
+    w2.engine.create("task", "tsk_01J00000000000000000000098", project_id=PRJ, actor=SVC, idempotency_key="y", data=t)
+    w2.m.step(PRJ)
+    assert w2.report()["verdict"] == "COMPLETE"

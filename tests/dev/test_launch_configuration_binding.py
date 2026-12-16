@@ -29,11 +29,16 @@ def rec(launch=None, eid="evd_01J00000000000000000000001"):
     return r
 
 
-def obs(eid="evd_01J00000000000000000000001", ob="TO-PORT", launch=None):
+SETTINGS = {PORT_8081: {"PORT": "8081"}, PORT_9000: {"PORT": "9000"}}
+
+
+def obs(eid="evd_01J00000000000000000000001", ob="TO-PORT", launch=None, applied=None):
+    """The controller's observation; for a non-default launch it states the applied settings (CR-0020)."""
     o = {"obligation_id": ob, "evidence_id": eid, "outcome": "PASS", "current": True, "channel": "CONTROLLER_OBSERVED",
          "candidate": COMMIT}
     if launch is not None:
         o[LAUNCH_FIELD] = launch
+        o["launch_settings"] = applied if applied is not None else SETTINGS.get(launch, {})
     return o
 
 
@@ -150,3 +155,34 @@ def test_a_malformed_digest_is_refused_at_signing(producer, bad):  # noqa: F811
         producer.produce(r)
     with pytest.raises(ValidationError):                    # nothing else is let through by the overlay
         producer.produce({**rec(PORT_8081), "launch_settings": {"PORT": "8081"}})
+
+
+E2 = "evd_01J00000000000000000000002"
+
+
+def test_a_configured_obligation_is_never_current_on_default_launch_evidence_alone():
+    """A's rule (run 35 must not pass vacuously): default-case records count only beside a configured record that
+    sets every name in launch_settings, with the applied settings recomputing to the signed digest."""
+    default_only = Records(rec(eid=E2))
+    ok, why = evidence_current_signed(task([obs(eid=E2)], [CONFIGURED]), default_only, CURRENT)
+    assert not ok and "default-launch evidence alone" in why
+    both = Records(rec(PORT_8081), rec(eid=E2))
+    assert evidence_current_signed(task([obs(launch=PORT_8081), obs(eid=E2)], [CONFIGURED]), both, CURRENT)[0]
+    # the configured record is there but does not set every listed name
+    two = {**CONFIGURED, "launch_settings": ["PORT", "LOG_LEVEL"]}
+    ok, why = evidence_current_signed(task([obs(launch=PORT_8081), obs(eid=E2)], [two]), both, CURRENT)
+    assert not ok and "LOG_LEVEL" in why
+    full = {"PORT": "8081", "LOG_LEVEL": "debug"}
+    d = launch_configuration_digest(full)
+    assert evidence_current_signed(task([obs(launch=d, applied=full)], [two]), Records(rec(d)), CURRENT)[0]
+    # applied settings that do not recompute to the signed digest, or none stated: not coverage
+    for applied in ({"PORT": "9000"}, {}, None):
+        o = obs(launch=PORT_8081)
+        if applied is None:
+            del o["launch_settings"]
+        else:
+            o["launch_settings"] = applied
+        ok, why = evidence_current_signed(task([o], [CONFIGURED]), Records(rec(PORT_8081)), CURRENT)
+        assert not ok and "default-launch evidence alone" in why
+    # an unconfigured obligation is unaffected
+    assert evidence_current_signed(task([obs(eid=E2, ob="TO-1")], [PLAIN]), default_only, CURRENT)[0]

@@ -44,3 +44,6 @@ from asmh.thread.evidence import (DEFAULT_LAUNCH, LAUNCH_FIELD, launch_configura
                                   launch_problem, named_launch)
 
 __all__ += ["DEFAULT_LAUNCH", "LAUNCH_FIELD", "launch_configuration_digest", "launch_problem", "named_launch"]
+from asmh.thread.evidence import launch_coverage_problem  # noqa: F401,E402
+
+__all__ += ["launch_coverage_problem"]
