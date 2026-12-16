@@ -3120,7 +3120,8 @@ def dev_qa_manifest(criteria, *, prohibitions=(), interfaces=None):
     # design realises only through CLI_COMMAND interfaces are verified by this journey too, stateful design or not
     if design_state(list(interfaces) if interfaces is not None else None) == "STATEFUL" \
             or cli_only_criteria(list(interfaces or ())):
-        m["interfaces"]["cli"] = [{"name": "install", "argv": ["sh", "install.sh", "{artifact}", "{target}"],
+        # run 34: a repository script is named through the frozen source tree (D: the command runs in the target)
+        m["interfaces"]["cli"] = [{"name": "install", "argv": ["sh", "{source}/install.sh", "{artifact}", "{target}"],
                                    "timeout_s": 120}]
         m["journeys"] = [{"id": "dev-install-restart", "criteria": sorted(criteria), "mandatory": True,
                           "steps": [{"do": "cli", "command": "install"}, {"do": "restart"},
@@ -4459,9 +4460,10 @@ def test_run33_a_design_with_cli_only_criteria_after_registration_gets_a_manifes
                                   signature={"command": "sh install.sh ARTIFACT TARGET"}) for i in content["interfaces"]]
     p.eng.put_record("design_compilation", rec.entity_id, {"project_id": p.prj, "content": content},
                      project_id=p.prj, actor=DESIGNER, idempotency_key=new_id("evt"), expected_version=rec.version)
-    assert pv.manifest_ready(p.prj)[0] is True                     # the early manifest is still ACTIVE
+    ok, why = pv.manifest_ready(p.prj)                             # D cp42: ACTIVE but no longer fits the design
+    assert ok is False and "CLI-only criteria" in why, why
     (msg,) = dev_qa_register(pv, p.prj)
-    assert "CLI-only criteria by the install journey" in msg and "new version" in msg
+    assert "CLI-only criteria by the install journey" in msg       # D cp42: the ordinary not-ready path re-registers
     req = pv.requirements(p.prj)
     assert f"{rid}.AC1" in _cli_journey_criteria(pv.registry(p.prj).active(req.digest).manifest)
     assert dev_qa_register(pv, p.prj) == []
