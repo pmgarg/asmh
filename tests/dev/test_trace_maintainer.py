@@ -189,3 +189,56 @@ def test_builder_implements_proposal_is_validated_structurally(w):
          idempotency_key="k"))
     acts = w.m.step(PRJ)
     assert {"action": "validated", "edge": "implements", "link_id": lk["link_id"], "status": "VALIDATED"} in acts
+
+
+def _ev(n, crit, **over):
+    r = record(id=f"evd_01J0000000000000000000010{n}")
+    return record(id=r["id"], subject={**r["subject"], "requirement": {"id": REQ, "version": 2, "criterion_id": crit}},
+                  **over)
+
+
+def test_one_obligation_with_a_record_per_criterion_verifies_every_criterion(tmp_path, producer, verifier):  # noqa: F811
+    """Several records share one obligation, each about its own criterion (D's per-criterion emission)."""
+    ev = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=PRJ)
+    recs = [_ev(1, AC1), _ev(2, AC2)]
+    for r in recs:
+        ev.append_evidence(producer.produce(r))
+    w = World(InMemoryStateStore(), ev, criteria=(AC1, AC2), observe=False)
+    w.design["test_obligations"] = [{"id": "TO-1", "interfaces": ["IF-SUBMIT", "IF-LIST"], "criteria": [AC1, AC2],
+                                     "tier": 2}]
+    for r in recs:
+        w.observe(r["id"], "TO-1")
+    w.m.step(PRJ)
+    r = w.report()
+    assert r["verdict"] == "COMPLETE", r
+    w2 = World(InMemoryStateStore(), ev, criteria=(AC1, AC2), observe=False)
+    w2.design = w.design
+    w2.observe(recs[0]["id"], "TO-1")               # only one record observed: verifies still per record,
+    w2.m.step(PRJ)                                  # implements from the one observation covers both interfaces
+    assert w2.report()["verdict"] == "COMPLETE"
+
+
+def test_a_controller_observed_tier1_record_covers_a_cli_only_criterion(tmp_path, producer, verifier):  # noqa: F811
+    """CR-0018: a CLI-only criterion verified by the product-validation journey, tier 1, at the verified commit."""
+    cli = _ev(3, AC2, test_suite={"tier": 1, "suite_id": "protected-ac1", "digest": record()["test_suite"]["digest"]})
+    ev = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=PRJ)
+    ev.append_evidence(producer.produce(record()))
+    ev.append_evidence(producer.produce(cli))
+    w = World(InMemoryStateStore(), ev, criteria=(AC1, AC2))
+    w.design["interfaces"][1] = {"id": "IF-LIST", "kind": "CLI_COMMAND", "realises": [AC2]}
+    w.design["test_obligations"].append({"id": "TO-CLI", "interfaces": ["IF-LIST"], "criteria": [AC2], "tier": 1})
+    w.observe(cli["id"], "TO-CLI")
+    w.m.step(PRJ)
+    assert w.report()["verdict"] == "COMPLETE"
+    # bound to another commit than the one in force (e.g. a merge commit nobody verified): neither link
+    other = record(id="evd_01J00000000000000000000104", subject={**cli["subject"], "source_commit": "b" * 40},
+                   test_suite=cli["test_suite"])
+    ev2 = EvidenceStore(tmp_path / "ev2.sqlite", verifier, project_id=PRJ)
+    ev2.append_evidence(producer.produce(record()))
+    ev2.append_evidence(producer.produce(other))
+    w2 = World(InMemoryStateStore(), ev2, criteria=(AC1, AC2))
+    w2.design = w.design
+    w2.observe(other["id"], "TO-CLI", candidate="b" * 40)
+    w2.m.step(PRJ)
+    r2 = w2.report()
+    assert r2["criteria_without_behavioural_evidence"] == [AC2] and r2["unimplemented_interfaces"] == ["IF-LIST"]
