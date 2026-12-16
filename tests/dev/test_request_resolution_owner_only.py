@@ -105,10 +105,15 @@ def test_a_resolution_request_of_another_shape_is_refused(w, bad):
         ask(w, **bad)
 
 
-def test_a_resolution_must_bind_at_least_the_request_and_part_digests(w):
-    w.binds["request_resolution"][RES] = {"artifact_digests": [REQUEST_D]}
-    with pytest.raises(ValidationError):
-        ask(w)
+def test_a_resolution_must_bind_its_record_digest(w):
+    for binds in ({"artifact_digests": []}, {}):
+        w.binds["request_resolution"][RES] = binds
+        with pytest.raises(ValidationError):
+            ask(w)
+    w.binds["request_resolution"][RES] = {"artifact_digests": [RECORD_D]}    # C's shape: one digest over the record
+    rid = ask(w)
+    w.svc.grant(rid, H("olivia"), w.svc.record(rid)["binds_digest"])
+    assert resolved(w)[0]
 
 
 @pytest.mark.parametrize("change", ["request", "part", "record", "gone"])
