@@ -32,6 +32,35 @@ PROPOSE = ("Change project state only through proposals: call `proposal_schema` 
            "body valid against it, read the answer, and fix and resend a REJECTED proposal. ")
 
 # What each (task kind) delivers. Kinds named here are the ones proposal-kinds.yaml offers for the stage.
+COMMIT_COMMAND = ("git add -A && git -c user.name=asmh-builder -c user.email=builder@asmh.invalid commit -qm "
+                  "'<what changed>' && git rev-parse HEAD")
+MERGE_TARGET = "main"          # the protected integration branch, the only merge target (D's integration controller)
+
+
+def merge_source_branch(run_id: str, task_id: str) -> str:
+    """The source branch a build run names in its merge.request: the integration host creates it for exactly the
+    requested commit and never moves it, so it is unique per run (a retry's new commit needs a new name)."""
+    return f"task/{task_id}/{run_id}"
+
+
+def _merge_rule(run: Mapping[str, Any], task: Mapping[str, Any]) -> CandidateItem:
+    """Real-model run 29: both builders committed on `main` and sent merge.request with source_branch == target_branch
+    == main, which the integration controller refuses when it brings the candidate in, so nothing merged. The rule
+    with this run's exact branch name, pinned for every build run."""
+    branch = merge_source_branch(str(run.get("id")), str(task.get("id")))
+    text = "\n".join([
+        "How your work reaches the product (the integration controller merges it; you never merge):",
+        f"- Your workspace starts at the verified baseline commit. Never check out, create, reset or commit to "
+        f"`{MERGE_TARGET}` (the protected target branch). Commit on the workspace as it is, or on a branch named "
+        f"`{branch}`, with exactly: `{COMMIT_COMMAND}` (the sandbox has no git identity of its own).",
+        "- Then send one `merge.request` with `commit` = the full SHA from `git rev-parse HEAD`, "
+        f"`source_branch` = `{branch}` and `target_branch` = `{MERGE_TARGET}`. The integration host creates "
+        f"`{branch}` at exactly that commit; a request whose source branch is `{MERGE_TARGET}` (or any branch other "
+        "than this run's) is refused, and nothing merges.",
+        "- A retry of this task is a new run with its own branch name; never reuse an earlier run's branch."])
+    return CandidateItem("CONSTRAINTS", "merge-request-rule", text, "SPEC", pinned=True)
+
+
 DEFECT_REPORT_KINDS = ("IMPLEMENTATION", "REPAIR")   # build tasks D's failure route re-leases with defect reports
 SPEND_DIMENSIONS = ("tokens", "cost_usd", "wall_seconds")      # the K5 task budget's dimensions
 RUN_ENDED = frozenset({"REJECTED", "CANCELLED", "COMPLETED", "FAILED", "EXPIRED", "SUPERSEDED"})   # K2 run terminals
@@ -515,6 +544,7 @@ class TaskContext:
             items += self._id_references(u, run, task, role, kind)
             if kind in DEFECT_REPORT_KINDS:
                 items += self._verification_environment(task)
+                items.append(_merge_rule(run, task))
         # C4: a worker other than the assurance job never sees protected material. A TEST_AUTHORING rework job's
         # denial item (reviewer findings) is scanned too: a finding that quotes the denied protected test refuses it.
         scanned = items if kind != "VERIFICATION_JOB" else rework
@@ -1058,4 +1088,4 @@ class TaskContext:
                            p.state, view)]
 
 
-__all__ = ["ADR_RULE", "CLI_CRITERION_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]
+__all__ = ["ADR_RULE", "MERGE_TARGET", "merge_source_branch", "CLI_CRITERION_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]

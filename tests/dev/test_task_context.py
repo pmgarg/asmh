@@ -996,6 +996,14 @@ def test_a_build_run_is_told_how_independent_verification_runs_its_product(p):
     assert "0.0.0.0" in text and "never only on 127.0.0.1 or localhost" in text and "No PORT" in text
     assert "write nothing under /ws" in text and "/tmp" in text and "non-root" in text
     assert item({**t, "kind": "REPAIR"}) == text
+    # run 29: the merge rule with this run's own source branch, never the target
+    c = json.loads(p.bundles.resolve(p.ctx(run, t)["ref"]))["contents"]
+    rule = c["merge-request-rule"]
+    assert f"`source_branch` = `task/{t['id']}/{run['id']}`" in rule and "`target_branch` = `main`" in rule
+    assert "Never check out, create, reset or commit to `main`" in rule and "git rev-parse HEAD" in rule
+    assert "-c user.name=asmh-builder -c user.email=builder@asmh.invalid commit" in rule
+    assert "merge-request-rule" not in json.loads(p.bundles.resolve(
+        p.ctx(run, {**t, "kind": "PLANNING", "role": "planner"})["ref"]))["contents"]
     assert item({**t, "kind": "PLANNING", "role": "planner"}) is None
     p.ctx.verification_environment = lambda task: {**env, "host": ""}
     with pytest.raises(ValidationError, match="host"):
