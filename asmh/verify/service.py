@@ -586,6 +586,7 @@ class VerificationPlan:
     max_mutants: int = MU.MAX_MUTANTS           # level 3 mutant cap (controller record)
     min_mutation_score: float | None = None     # may only raise the policy minimum
     configuration: tuple[Mapping, ...] = ()     # CR-0020: the APPROVED design's declared startup settings
+    service_port_setting: str | None = None     # run 38: the declared setting that moves service_port (product config)
 
 
 @dataclass(frozen=True)
@@ -856,17 +857,19 @@ class VerifierService:
                         continue
                     launch = LAUNCH.launch_configuration_digest(env)
                     kw = {"launch_env": env} if env else {}
+                    # run 38: a launch that sets the declared port setting moves the test interface; the driver's
+                    # ASMH_TARGET / ASMH_TARGET_PORT name the port this instance was told to serve on
+                    port = LAUNCH.launch_port(env, plan.configuration, plan.service_port, plan.service_port_setting)
                     res = self.executor.blackbox(self._ws(fc, base / f"l2-{h}"), list(plan.service_command),
-                                                 plan.service_port, prot, [f"/protected/test_{h}.py"], plan.timeout_s,
-                                                 **kw)
+                                                 port, prot, [f"/protected/test_{h}.py"], plan.timeout_s, **kw)
                     src = body.decode(errors="replace")
                     o, fcls, d = _suite_outcome(res, declared_tests(src),
                                                 expected=expected_test_ids(f"test_{h}", src) or frozenset())
                     facts = None
                     if fcls == SERVICE_NOT_READY:
-                        facts = {"service_command": list(plan.service_command), "port": int(plan.service_port),
+                        facts = {"service_command": list(plan.service_command), "port": port,
                                  "ready_s": int(getattr(self.executor, "ready_s", DRIVER_READY_S)),
-                                 "candidate_log": res.candidate_log[-600:]}
+                                 "candidate_log": res.candidate_log[-600:], "launch_settings": sorted(env)}
                     out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_blackbox", facts,
                                            launch, dict(env)))
                     continue
