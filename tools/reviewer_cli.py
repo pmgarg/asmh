@@ -41,6 +41,15 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         account's own gh login; no token on the command line); the archive's sha256 must be the artifact's digest
         and hold qualification-report.json. The verdict is the item's registered predicate over the report's
         observations. The report is written to --report-out for the evaluation service's evidence store.
+  reviewer_cli.py source-review (--packet PACKET.json --out DECISION.json | --wait DIR) --credential-file PATH
+        [--verdict "ITEM=PASS" ...] [--notes TEXT]
+        CR-0017 part 2 (owner card 2026-12-16): the person's judged review of the source of a real-model trial on the
+        runner. Read source.tar next to the packet, give PASS, FAIL or UNVERIFIABLE for every checklist item (asked
+        on the terminal when --verdict is not given), type the confirmation phrase, and the decision is signed with
+        your own INDEPENDENT_VERIFIER or OWNER_APPROVER key and written to DECISION.json (the trial reads it there).
+        --wait DIR (the runner's review folder, default ~/asmh-source-reviews): start it when the run starts; it waits
+        (up to 90 minutes) for the run's first undecided packet, unpacks source.tar into <packet dir>/source for you
+        to read, then asks for the verdicts and writes <packet dir>/decision.json
 
 The credential file path may also come from ASMH_REVIEWER_CREDENTIAL_FILE (a path, never a key).
 """
@@ -169,20 +178,10 @@ def _gh_run(repository: str, run_id: int) -> dict:
     return _gh(f"repos/{repository}/actions/runs/{int(run_id)}")
 
 
-REPORT_NAME = "qualification-report.json"
-
-
 def report_from_archive(archive: bytes, artifact: dict) -> dict:
-    """The producer's report from the artifact archive, whose sha256 must be the artifact's digest (CP16-02)."""
-    import hashlib
-    import io
-    import zipfile
-    if "sha256:" + hashlib.sha256(archive).hexdigest() != (artifact or {}).get("digest"):
-        raise PolicyDenied("qualification evidence: the archive is not the artifact GitHub reports (digest differs)")
-    with zipfile.ZipFile(io.BytesIO(archive)) as z:
-        if z.namelist() != [REPORT_NAME]:
-            raise PolicyDenied(f"qualification evidence: the artifact must hold exactly {REPORT_NAME}")
-        return json.loads(z.read(REPORT_NAME).decode("utf-8"))
+    """The producer's report from the artifact archive (asmh.evals.protocol.report_from_archive, CP16-02/CP17-03)."""
+    from asmh.evals.protocol import report_from_archive as read
+    return read(archive, artifact)
 
 
 def qualification_evidence(cred, *, protocol: dict, slice_id: str, item: str, run: dict, artifact: dict,
@@ -193,11 +192,67 @@ def qualification_evidence(cred, *, protocol: dict, slice_id: str, item: str, ru
     if cred.role != EVALUATION_SERVICE:
         raise PolicyDenied(f"{cred.identity} holds {cred.role}, not {EVALUATION_SERVICE}: qualification evidence is "
                            "signed by the evaluation service")
-    report = report_from_archive(archive, artifact)
-    body = qualification_evidence_from_report(protocol, slice_id, item, report=report, run=run, artifact=artifact,
+    body = qualification_evidence_from_report(protocol, slice_id, item, archive=archive, run=run, artifact=artifact,
                                               repository=repository, observed_at=observed_at or _now())
+    report = report_from_archive(archive, artifact)       # the same report the body was derived from
     return ({"format": QUALIFICATION_EVIDENCE_FORMAT, "body": body,
              "signer": {"identity": cred.identity, "key_id": cred.key_id}, "signature": cred.sign(body)}, report)
+
+
+def _ask_verdict(item: str) -> str:
+    if not sys.stdin.isatty():
+        raise PolicyDenied("give --verdict ITEM=VERDICT for every item, or run on an interactive terminal")
+    sys.stderr.write(f"Verdict for: {item}\n  (PASS, FAIL or UNVERIFIABLE) ")
+    sys.stderr.flush()
+    return input("> ").strip().upper()
+
+
+def await_packet(root: Path, *, timeout_s: float = 5400.0, poll_s: float = 5.0, sleep=None, clock=None) -> Path:
+    """The first packet under `root` (any depth) without a decision; its source.tar unpacked next to it."""
+    import tarfile
+    import time
+    sleep, clock = sleep or time.sleep, clock or time.monotonic
+    t0, told = clock(), False
+    while True:
+        open_ = sorted((p for p in root.glob("**/packet.json") if p.with_name("source.tar").is_file()
+                        and "source" not in p.relative_to(root).parts[:-1] and not p.with_name("decision.json").exists()),
+                       key=lambda p: p.stat().st_mtime)
+        if open_:
+            pf = open_[0]
+            src = pf.with_name("source")
+            if not src.exists():
+                with tarfile.open(pf.with_name("source.tar")) as t:
+                    t.extractall(src, filter="data")
+            packet = json.loads(pf.read_text(encoding="utf-8"))
+            sys.stderr.write(f"\nSource review packet {pf}\nCommit {packet.get('commit')}\nSource to read: {src}\n"
+                             "Checklist:\n" + "".join(f"  - {i['item']}{' (critical)' if i.get('critical') else ''}\n"
+                                                    for i in packet.get("checklist") or ()) +
+                             "Read the source, then answer each item.\n")
+            return pf
+        if clock() - t0 > timeout_s:
+            raise ValidationError(f"no source review packet appeared under {root}")
+        if not told:
+            sys.stderr.write(f"waiting for a source review packet under {root} ...\n")
+            told = True
+        sleep(poll_s)
+
+
+def source_review(cred, packet: dict, *, verdicts: list[str], notes: str, confirm, ask=_ask_verdict) -> dict:
+    """The person's signed source review of one packet (see asmh.evals.source_review)."""
+    from asmh.evals.source_review import decision_body, sign_decision
+    given = {}
+    for v in verdicts:
+        item, sep, verdict = v.rpartition("=")
+        if not sep or not item:
+            raise ValidationError(f"--verdict {v!r}: expected ITEM=VERDICT")
+        given[item] = verdict.strip().upper()
+    items = {i["item"]: given[i["item"]] if i["item"] in given else ask(i["item"])
+             for i in packet.get("checklist") or ()}
+    extra = sorted(set(given) - set(items))
+    if extra:
+        raise ValidationError(f"verdicts for items not in the checklist: {extra}")
+    body = decision_body(packet, items, identity=cred.identity, role=cred.role, key_id=cred.key_id, notes=notes)
+    return sign_decision(body, cred, confirm)
 
 
 def main(argv=None, confirm=_tty_confirm) -> int:
@@ -252,6 +307,13 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--artifact-json")
     p.add_argument("--artifact-zip")
     p.add_argument("--repository", default="pmgarg/asmh")
+    p = sub.add_parser("source-review")
+    p.add_argument("--credential-file")
+    p.add_argument("--packet")
+    p.add_argument("--out")
+    p.add_argument("--wait", nargs="?", const=str(Path.home() / "asmh-source-reviews"))
+    p.add_argument("--verdict", action="append", default=[])
+    p.add_argument("--notes", default="")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "provision":
@@ -264,6 +326,20 @@ def main(argv=None, confirm=_tty_confirm) -> int:
                                  signer_key_id=args.key_id, notes=args.notes)
             _write_new(args.out, rec)
             print(f"unsigned record written to {args.out}")
+        elif args.cmd == "source-review":
+            cred = load_credential(_cred_path(args))
+            if args.wait:
+                args.packet = str(await_packet(Path(args.wait)))
+                args.out = str(Path(args.packet).with_name("decision.json"))
+            elif not (args.packet and args.out):
+                raise ValidationError("give --packet and --out, or --wait DIR")
+            signed = source_review(cred, json.loads(Path(args.packet).read_text(encoding="utf-8")),
+                                   verdicts=args.verdict, notes=args.notes, confirm=confirm)
+            if Path(args.out).exists():
+                raise ValidationError(f"{args.out} exists: nothing written")
+            _write_new(args.out + ".partial", signed)        # a running trial reads only the complete file
+            os.rename(args.out + ".partial", args.out)
+            print(f"signed source review written to {args.out}")
         elif args.cmd == "sign":
             cred = load_credential(_cred_path(args))
             rec = json.loads(Path(args.record).read_text(encoding="utf-8"))
