@@ -118,9 +118,9 @@ from asmh.verify.system import SystemVerification, system_evidence, system_faile
 
 __all__ += ["SystemVerification", "system_evidence", "system_failed", "system_jobs"]
 # product validation inside the build loop (durable sessions, merge-tree session; batch 27)
-from asmh.verify.product_loop import RUNTIME_INTERFACE_KINDS, ProductValidation, requirements_view  # noqa: E402
+from asmh.verify.product_loop import PRODUCT_SUITE_ID, RUNTIME_INTERFACE_KINDS, ProductValidation, requirements_view  # noqa: E402
 
-__all__ += ["RUNTIME_INTERFACE_KINDS", "ProductValidation", "requirements_view"]
+__all__ += ["PRODUCT_SUITE_ID", "RUNTIME_INTERFACE_KINDS", "ProductValidation", "requirements_view"]
 # for the integration worker (asmh.sched.integration.worker; batch 27)
 from asmh.verify.enforcement import MONITOR as MONITOR_AUDIT  # noqa: E402
 from asmh.verify.test_jobs import _compilation as design_compilation  # noqa: E402

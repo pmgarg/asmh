@@ -291,13 +291,19 @@ class IntegrationWorker:
             if not ok:
                 return {"action": "WAITING", "reason": why}
             # a non-PASS session makes authorise refuse below (merge_check reads the same persisted session)
-            self.product.validate_merge_tree(project_id, ctl.host, tree=cur.record["tree"],
-                                             target_revision=cur.record["target_revision"], candidate=mr.requested_commit)
+            s = self.product.validate_merge_tree(project_id, ctl.host, tree=cur.record["tree"],
+                                                 target_revision=cur.record["target_revision"],
+                                                 candidate=mr.requested_commit)
+            # run 32 (CR-0018): a PASSing session is the evidence of the task's CLI-only criteria (signed, per criterion)
+            ids, why = self.product.publish_cli_evidence(project_id, s, candidate=mr.requested_commit, task_id=mr.task)
+            note = {k: v for k, v in (("cli_evidence", ids), ("cli_evidence_missing", why)) if v}
+        else:
+            note = {}
         try:
             iid = ctl.authorise(mr_id)
         except PolicyDenied as e:
-            return {"action": "REFUSED", "reasons": list((e.extensions or {}).get("issues") or [str(e)])}
-        return {"action": "AUTHORISED", "intent": iid}
+            return {"action": "REFUSED", "reasons": list((e.extensions or {}).get("issues") or [str(e)]), **note}
+        return {"action": "AUTHORISED", "intent": iid, **note}
 
     def _refused(self, ctl: IntegrationController, project_id: str, mr_id: str, mr, reasons: list) -> dict:
         """Run 29: a merge request whose candidate commit could not be brought into the host after its task SUCCEEDED

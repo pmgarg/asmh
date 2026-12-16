@@ -29,7 +29,7 @@ from asmh.thread.api import CurrentVersions
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation, expected_obligations
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.service import VerificationPlan
-from asmh.verify.signed_evidence import criterion_requirement
+from asmh.verify.signed_evidence import PRODUCT_SUITE_ID, criterion_requirement
 from asmh.verify.test_jobs import _compilation
 
 SUITE_ID = "protected"
@@ -58,7 +58,8 @@ def claims_of(result: Mapping, criteria) -> tuple[dict, ...]:
 
 
 def verification_versions(engine: Any, store_of: Callable[[str], Any], *, policy_digest_of: Callable[[str], str | None],
-                          environment_digest_of: Callable[[], str] | None = None
+                          environment_digest_of: Callable[[], str] | None = None,
+                          product_suite_of: Callable[[str], tuple[str, str] | None] | None = None
                           ) -> Callable[[str, Mapping], CurrentVersions]:
     """B's ``current_versions_of`` port from committed state (no test hook): (project_id, task data) -> CurrentVersions.
 
@@ -69,6 +70,9 @@ def verification_versions(engine: Any, store_of: Callable[[str], Any], *, policy
     * suites: the protected store's digest NOW (a changed suite makes evidence STALE), not the digest the run recorded;
     * environment_digest: ``environment_digest_of()`` (the executor's identity now) when composed, else the digest the
       job recorded; policy_bundle_digest: ``policy_digest_of(project_id)``.
+    * product validation (run 32, CR-0018): ``product_suite_of(project_id)`` -> (ACTIVE manifest digest, product
+      validation environment digest) or None (ProductValidation.product_suite): suite PRODUCT_SUITE_ID at that digest,
+      current only in that environment (B's ``suite_environments``; K3 section 3), never in the verifier's.
     Anything unknown is left out, so B's evidence_status treats it as not current (fail closed)."""
     def versions(project_id: str, task_data: Mapping) -> CurrentVersions:
         d = thaw(task_data) or {}
@@ -79,11 +83,16 @@ def verification_versions(engine: Any, store_of: Callable[[str], Any], *, policy
         mine = job.get("run_id") is not None and job.get("run_id") == d.get("current_run_id")
         store = store_of(project_id)
         env = environment_digest_of() if environment_digest_of is not None else (job.get("environment_digest") if mine else None)
+        suites = {SUITE_ID: store.suite_digest()} if store is not None else {}
+        product = product_suite_of(project_id) if product_suite_of is not None else None
+        extra = {}
+        if product is not None:
+            suites[PRODUCT_SUITE_ID] = product[0]
+            extra["suite_environments"] = {PRODUCT_SUITE_ID: product[1]}
         return CurrentVersions(
             requirements=reqs, source_commit=job.get("candidate") if mine else None,
             artifact_digests=frozenset([job["candidate_digest"]]) if mine and job.get("candidate_digest") else frozenset(),
-            suites={SUITE_ID: store.suite_digest()} if store is not None else {},
-            environment_digest=env, policy_bundle_digest=policy_digest_of(project_id))
+            suites=suites, environment_digest=env, policy_bundle_digest=policy_digest_of(project_id), **extra)
     return versions
 
 
@@ -190,6 +199,11 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
                 "candidate_run": run_id, "verifying_run": new_id("run"),
                 "expected": expected,
                 "requirement_versions": versions,
+                # run 32: the criteria each expected obligation's evidence is signed for (all it covers in the approved
+                # design, except CLI-only ones, which only the product-validation journey verifies (CR-0018), and those
+                # of requirements with no APPROVED version)
+                "obligation_criteria": {e["id"]: [c for c in covers.get(e["id"], ()) if c not in cli_only
+                                                  and criterion_requirement(c) in versions] for e in expected or ()},
                 "suite": {"suite_id": SUITE_ID, "digest": store.suite_digest()}}
     return job
 

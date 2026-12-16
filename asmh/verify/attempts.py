@@ -69,18 +69,22 @@ def evidence_attempt_problems(record: Mapping[str, Any], attempt: Mapping[str, A
     ob = record.get("obligation_id")
     if not isinstance(ob, str) or not ob:
         return out + ["the evidence names no obligation"]
+    # run 32: an obligation's evidence is one record per criterion it covers; the record of the criterion its test is
+    # filed under has the obligation's own key, each other criterion's record the key "<obligation>#<criterion>"
+    crit = ((record.get("subject") or {}).get("requirement") or {}).get("criterion_id")
     try:
-        want = evidence_id_for(str(attempt.get("id")), ob)
+        keys = {k: evidence_id_for(str(attempt.get("id")), k) for k in (ob, *((f"{ob}#{crit}",) if crit else ()))}
     except ValidationError as e:
         return out + [str(e)]
-    if record.get("id") != want:
+    key = next((k for k, v in keys.items() if v == record.get("id")), ob)
+    if record.get("id") != keys[key]:
         out.append(f"evidence {record.get('id')} is not attempt {attempt.get('id')}'s evidence for {ob}")
     src = (record.get("subject") or {}).get("source_commit")
     if not isinstance(src, str) or not COMMIT.match(src) or src != d.get("candidate"):
         out.append(f"evidence source commit {src!r} is not the attempt's candidate {d.get('candidate')!r}")
     if record.get("environment_digest") != d.get("environment_digest"):
         out.append("evidence environment digest is not the attempt's executor identity")
-    if (d.get("evidence_ids") or {}).get(ob) != record.get("id"):
+    if (d.get("evidence_ids") or {}).get(key) != record.get("id"):
         out.append(f"attempt {attempt.get('id')} does not list this evidence for {ob}")
     return out
 
