@@ -9,9 +9,14 @@
   evidence scope: the records are CRITERION scope, one per obligation, bound to the integrated candidate), and records
   ``record:system_verification`` {request, candidate, candidate digest, environment and suite digests, evidence ids per
   obligation, criteria, outcome} as the controller. One record per request: a served request is never run twice.
+  Run 37: the outcome follows the obligation rule (SR-10 over the expected obligations of the in-scope criteria, plus
+  build PASS, no FAIL/ERROR, no gap), as T12 and the merge tree do; CLI-only criteria (CR-0018: no protected test) take
+  their evidence from the CURRENT MERGE_CANDIDATE product-validation session of the integrated tree, signed for the
+  integrated candidate (``product=ProductValidation``); none composed or none current -> UNVERIFIABLE with the reason.
 * :func:`system_jobs` derives the run from committed state: candidate = the latest ``record:verified_baseline`` of the
   project (the merge commit the integration controller reconciled), else the candidate of the latest SUCCEEDED build task's
-  verification job; repo, product configuration and protected store from the same ports as ``build_jobs``.
+  verification job; repo, product configuration and protected store from the same ports as ``build_jobs``; the expected
+  obligations, the CLI-only criteria and the level 2 criteria from the CURRENT design compilation (``system_scope``).
 * :func:`system_evidence` is the reader for A's ``system_evidence_current`` port: ``(view, project_id) -> [outcome, ...]``
   from the LATEST system verification record, each evidence record re-read from B's store and kept as its signed outcome
   only while CURRENT for that candidate (otherwise its status: STALE, REVOKED, NOT_FOUND ...); no record -> [] (the guard
@@ -20,14 +25,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
+from asmh.arch.api import current_design_record
 from asmh.core.api import AsmhError, Conflict, ReadView, new_id, record_digest, thaw
 from asmh.verify.attempts import executor_of, finish_attempt, recover_attempts, start_attempt
 from asmh.verify.build_jobs import SUITE_ID
 from asmh.verify.environments import record_environment
 from asmh.verify.jobs import CONTROLLER
+from asmh.verify.obligations import cli_only_criteria, cli_only_obligation, derive_obligations, expected_obligations
 from asmh.verify.service import VerificationPlan
+from asmh.verify.signed_evidence import PRODUCT_SUITE_ID
+from asmh.verify.test_jobs import _compilation
 
 SYSTEM_RECORD = "system_verification"
 REQUEST_RECORD = "verification_request"
@@ -46,14 +55,43 @@ def in_scope_criteria(view: Any, project_id: str) -> tuple[tuple[str, ...], dict
 
 
 def integrated_candidate(view: Any, project_id: str) -> str | None:
+    return integrated_baseline(view, project_id)[0]
+
+
+def integrated_baseline(view: Any, project_id: str) -> tuple[str | None, str | None]:
+    """(integrated candidate, its verified tree): the latest verified baseline's merge commit and tree; without a
+    baseline, the candidate of the latest SUCCEEDED build task's verification job and no tree."""
     base = [thaw(p.data) for p in view.projections(f"record:{BASELINE_RECORD}") if p.data.get("project_id") == project_id]
     if base:
-        return max(base, key=lambda d: d["sequence"]).get("commit")
+        b = max(base, key=lambda d: d["sequence"])
+        return b.get("commit"), b.get("tree")
     done = [thaw(t.data) for t in view.projections("task") if t.data.get("project_id") == project_id
             and t.state == "SUCCEEDED" and t.data.get("kind") in ("IMPLEMENTATION", "REPAIR")]
     jobs = [d["verification_job"] for d in done if isinstance(d.get("verification_job"), Mapping)
             and d["verification_job"].get("candidate") and d["verification_job"].get("verified_at")]
-    return max(jobs, key=lambda j: j["verified_at"])["candidate"] if jobs else None
+    return (max(jobs, key=lambda j: j["verified_at"])["candidate"] if jobs else None), None
+
+
+def system_scope(compilation: Mapping, criteria: tuple[str, ...]) -> dict:
+    """Run 37: what a system run must show for the in-scope ``criteria`` under the CURRENT design compilation.
+
+    * cli_criteria: CLI-only criteria (CR-0018). They have no protected test, so level 2 never observes them; the
+      product-validation journeys of the integrated tree are their evidence (ProductValidation.publish_system_cli_evidence);
+    * expected: the SR-10 obligation set of the remaining criteria (every covering obligation mandatory, tier 2 needs
+      controller observation), CLI-only obligations left out (same rule as a build task's T12 set);
+    * level2: the criteria level 2 runs: the remaining in-scope criteria (a test is filed under one criterion of its
+      obligation, so every served criterion of an expected obligation is run);
+    * uncovered: in-scope criteria that are neither CLI-only nor covered by any obligation (design incomplete: never PASS);
+    * obligation_criteria: per expected obligation, the in-scope served criteria its evidence is signed for."""
+    cli = cli_only_criteria(compilation.get("interfaces"))
+    cli_obs = {o["id"] for o in compilation.get("test_obligations") or [] if cli_only_obligation(o, cli)}
+    served = tuple(c for c in criteria if c not in cli)
+    expected = [e for e in expected_obligations(compilation, served) if e["id"] not in cli_obs]
+    covers = {o["id"]: tuple(o.get("criteria") or ()) for o in compilation.get("test_obligations") or []}
+    covered = {c for e in expected for c in covers.get(e["id"], ())}
+    return {"cli_criteria": tuple(c for c in criteria if c in cli), "expected": expected, "level2": served,
+            "uncovered": tuple(c for c in served if c not in covered),
+            "obligation_criteria": {e["id"]: [c for c in covers.get(e["id"], ()) if c in served] for e in expected}}
 
 
 def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Callable[[str], Mapping | None],
@@ -64,18 +102,24 @@ def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Calla
         with engine.store.read() as u:
             view = ReadView(u)
             criteria, versions = in_scope_criteria(view, pid)
-            candidate = integrated_candidate(view, pid)
+            candidate, tree = integrated_baseline(view, pid)
             prj = view.projection("project", pid)
+            comp, _why = _compilation(current_design_record(view, pid))
         repo, product, store = repo_of(pid), product_of(pid), protected_store_of(pid)
-        if not criteria or not candidate or repo is None or not product or not product.get("build_command") or store is None:
+        if not criteria or not candidate or repo is None or not product or not product.get("build_command") \
+                or store is None or comp is None:
             return None
+        scope = system_scope(comp, criteria)
         plan = VerificationPlan(
             task_id=request["request_id"], task_kind="SYSTEM", risk_class=(prj.data.get("risk_class") if prj else None) or "MEDIUM",
-            criteria=criteria, build_command=tuple(product["build_command"]),
+            criteria=scope["level2"], build_command=tuple(product["build_command"]),
             pythonpath=tuple(product.get("pythonpath") or (".",)), timeout_s=int(product.get("timeout_s", 300)),
-            service_command=tuple(product.get("service_command") or ()), service_port=int(product.get("service_port", 8080)))
+            service_command=tuple(product.get("service_command") or ()), service_port=int(product.get("service_port", 8080)),
+            configuration=tuple(dict(c) for c in comp.get("configuration") or ()))      # CR-0020 declared settings
         return {"candidate": candidate, "repo": repo, "plan": plan, "requirement_versions": versions,
-                "suite": {"suite_id": SUITE_ID, "digest": store.suite_digest()}}
+                "suite": {"suite_id": SUITE_ID, "digest": store.suite_digest()}, "criteria": criteria, "tree": tree,
+                "expected": scope["expected"], "cli_criteria": scope["cli_criteria"], "uncovered": scope["uncovered"],
+                "obligation_criteria": scope["obligation_criteria"]}
     return job
 
 
@@ -85,6 +129,7 @@ class SystemVerification:
     verifier: Any                 # VerifierService (the controller's)
     publisher: Any                # EvidencePublisher of the project
     clock: Callable[[], str]
+    product: Any = None           # ProductValidation (CLI-only criteria: publish_system_cli_evidence); None = none composed
     _live: set = field(default_factory=set, init=False, repr=False)
 
     def _records(self, view: Any, project_id: str) -> list[dict]:
@@ -105,7 +150,18 @@ class SystemVerification:
         return sorted(out, key=lambda x: (x["enqueued_at"], x["request_id"]))
 
     def verify(self, project_id: str, request_id: str, *, candidate: str, repo: Any, plan: VerificationPlan,
-               requirement_versions: Mapping[str, int], suite: Mapping[str, str]) -> dict:
+               requirement_versions: Mapping[str, int], suite: Mapping[str, str], criteria: Iterable[str] | None = None,
+               expected: Iterable[Mapping] | None = None, cli_criteria: Iterable[str] = (), uncovered: Iterable[str] = (),
+               obligation_criteria: Mapping[str, Iterable[str]] | None = None, tree: str | None = None) -> dict:
+        """Run the system suite on ``candidate`` and record the outcome (run 37: the obligation rule, as T12 and the merge
+        tree apply it, not "a level 2 result for every criterion"):
+
+        PASS only when the clean build PASSED, nothing in the run FAILED or ERRORED, there is no gap, the SR-10 derivation of
+        ``expected`` from this run's controller observations is complete and every mandatory obligation PASSED, no in-scope
+        criterion is ``uncovered``, every CLI-only criterion has signed product-validation evidence of this candidate
+        (``product.publish_system_cli_evidence``), and some evidence was signed. FAIL when a result or an obligation FAILED.
+        Otherwise UNVERIFIABLE, with the reasons recorded (``problems``). Without ``expected`` (an old caller) the whole run
+        must PASS and every criterion needs a level 2 result (the strict rule)."""
         with self.engine.store.read() as u:
             if any(r["request_id"] == request_id for r in self._records(ReadView(u), project_id)):
                 raise Conflict(f"system verification request {request_id} is already served")
@@ -117,7 +173,7 @@ class SystemVerification:
             run = self.verifier.verify(repo=repo, commit=candidate, plan=plan, builder=SYSTEM_BUILDER,
                                        candidate_run=None, verifying_run=new_id("run"))
             ids = self.publisher.publish(run, requirement_versions=requirement_versions, suite=suite,
-                                         attempt_id=aid)
+                                         attempt_id=aid, obligation_criteria=obligation_criteria)
         except BaseException as e:
             finish_attempt(self.engine, project_id, aid, "ABORTED", clock=self.clock, reason=f"{type(e).__name__}: {e}",
                            executor=executor_of(run), evidence_ids=ids)
@@ -127,18 +183,74 @@ class SystemVerification:
         record_environment(self.engine, project_id, dict(run.executor))
         finish_attempt(self.engine, project_id, aid, "EXECUTED", clock=self.clock, executor=dict(run.executor),
                        evidence_ids=ids, outcome=run.outcome)
-        missing = sorted(set(plan.criteria) - {r.criterion for r in run.results if r.level == 2 and r.obligation_id})
+        crit = tuple(criteria) if criteria is not None else tuple(plan.criteria)
+        outcome, problems, cli_ids, missing = self._judge(project_id, run, ids, plan, crit, expected, tuple(cli_criteria),
+                                                          tuple(uncovered), tree)
         data = {"project_id": project_id, "request_id": request_id, "by": CONTROLLER["id"], "candidate": run.candidate.commit,
                 "candidate_digest": run.candidate.digest, "environment_digest": record_digest(dict(run.executor)),
-                "suite": dict(suite), "criteria": list(plan.criteria), "requirement_versions": dict(requirement_versions),
-                "evidence": dict(sorted(ids.items())), "criteria_without_evidence": missing, "gaps": list(run.gaps),
-                "outcome": "PASS" if run.outcome == "PASS" and not missing and ids else
-                           "FAIL" if run.outcome == "FAIL" else "UNVERIFIABLE",
+                "suite": dict(suite), "criteria": list(crit), "level2_criteria": list(plan.criteria),
+                "cli_criteria": sorted(cli_criteria), "requirement_versions": dict(requirement_versions),
+                "expected": sorted(e["id"] for e in expected or ()),
+                "evidence": dict(sorted({**ids, **cli_ids}.items())), "criteria_without_evidence": missing,
+                "gaps": list(run.gaps), "problems": problems, "outcome": outcome,
                 "verified_at": self.clock(), "attempt_id": aid}
         rid = "art_" + request_id.split("_", 1)[-1]
         self.engine.put_record(SYSTEM_RECORD, rid, data, project_id=project_id, actor=dict(CONTROLLER),
                                idempotency_key=f"system:{request_id}")
         return data | {"id": rid}
+
+    def _judge(self, project_id: str, run: Any, ids: Mapping[str, str], plan: VerificationPlan, criteria: tuple,
+               expected: Iterable[Mapping] | None, cli_criteria: tuple, uncovered: tuple, tree: str | None
+               ) -> tuple[str, list[str], dict[str, str], list[str]]:
+        """(outcome, problems, CLI evidence ids, in-scope criteria without supporting evidence). See ``verify``."""
+        failed = sorted({f"{r.check}:{r.criterion or r.obligation_id or ''}" for r in run.results if r.outcome == "FAIL"})
+        if expected is None:                                   # the strict rule (no design scope given)
+            missing = sorted(set(criteria) - {r.criterion for r in run.results if r.level == 2 and r.obligation_id})
+            problems = [f"no level 2 result for {missing}"] if missing else []
+            outcome = ("PASS" if run.outcome == "PASS" and not missing and ids else
+                       "FAIL" if run.outcome == "FAIL" else "UNVERIFIABLE")
+            return outcome, problems + ([] if outcome == "PASS" else [f"run outcome {run.outcome}"]), {}, missing
+        exp = [dict(e) for e in expected]
+        problems = [f"FAILED: {failed}"] if failed else []
+        errors = sorted({f"{r.check}:{r.criterion or r.obligation_id or ''}" for r in run.results if r.outcome == "ERROR"})
+        if errors:
+            problems.append(f"ERROR: {errors}")
+        if run.gaps:
+            problems.append(f"gaps: {list(run.gaps)}")
+        if not any(r.level == 1 and r.check == "build" and r.outcome == "PASS" for r in run.results):
+            problems.append("the clean build did not PASS")
+        if uncovered:
+            problems.append(f"in-scope criteria no test obligation covers (design incomplete): {list(uncovered)}")
+        d = derive_obligations(exp, run.observations({o: ids.get(o, f"system:{o}") for o in
+                                                      {r.obligation_id for r in run.results if r.obligation_id}}))
+        if d.missing:
+            problems.append(f"expected obligations not observed: {list(d.missing)}")
+        if d.failing:
+            problems.append(f"mandatory obligations not PASS: {list(d.failing)}")
+        if not exp and not cli_criteria:
+            problems.append("nothing to verify: no expected obligation and no CLI-only criterion (INV-14)")
+        cli_ids: dict[str, str] = {}
+        cli_missing: list[str] = []
+        if cli_criteria:
+            if self.product is None:
+                why = [f"{c}: no product validation is composed for system verification" for c in cli_criteria]
+            else:
+                cli_ids, why = self.product.publish_system_cli_evidence(
+                    project_id, tree=tree, candidate=run.candidate.commit, candidate_digest=run.candidate.digest,
+                    criteria=cli_criteria)
+            have = {k.partition("#")[2] for k in cli_ids}
+            cli_missing = [c for c in cli_criteria if c not in have]
+            problems += why
+            if cli_missing:
+                problems.append(f"CLI-only criteria without product-validation evidence: {cli_missing}")
+        if not ids and not cli_ids:
+            problems.append("no evidence was signed")
+        observed = {e["id"] for e in exp} - set(d.missing)
+        cover = {c for e in exp if e["id"] in observed for c in str(e.get("ref", "")).split(",") if c}
+        missing = sorted((set(criteria) - set(cli_criteria) - cover) | set(cli_missing))
+        if failed or d.failing:
+            return "FAIL", problems, cli_ids, missing
+        return ("PASS" if not problems else "UNVERIFIABLE"), problems, cli_ids, missing
 
     def recover(self, project_id: str) -> list[str]:
         """ABORT the project's STARTED system attempts that this controller does not run (crash recovery)."""
@@ -168,23 +280,34 @@ def _latest(view: Any, project_id: str) -> dict | None:
 
 
 def system_versions(view: Any, project_id: str, rec: Mapping, store: Any, policy_digest: str | None,
-                    environment_digest: str | None = None):
+                    environment_digest: str | None = None, product_suite: tuple[str, str] | None = None):
+    """CurrentVersions of a system record: the integrated candidate, the requirements, protected suite and policy in force,
+    and (run 37) with ``product_suite`` = (ACTIVE manifest digest, product-validation environment digest) the product
+    validation suite, current only in its own environment (B's suite_environments), for the CLI-only criteria records."""
     from asmh.thread.api import CurrentVersions
     _crit, versions = in_scope_criteria(view, project_id)
+    suites = {SUITE_ID: store.suite_digest()} if store is not None else {}
+    extra = {}
+    if product_suite is not None:
+        suites[PRODUCT_SUITE_ID] = product_suite[0]
+        extra["suite_environments"] = {PRODUCT_SUITE_ID: product_suite[1]}
     return CurrentVersions(requirements=versions, source_commit=rec["candidate"],
-                           artifact_digests=frozenset([rec["candidate_digest"]]),
-                           suites={SUITE_ID: store.suite_digest()} if store is not None else {},
+                           artifact_digests=frozenset([rec["candidate_digest"]]), suites=suites,
                            environment_digest=environment_digest or rec["environment_digest"],
-                           policy_bundle_digest=policy_digest)
+                           policy_bundle_digest=policy_digest, **extra)
 
 
 def system_evidence(*, evidence_store_of: Callable[[str], Any], protected_store_of: Callable[[str], Any],
                     evidence_status: Callable[..., str], policy_digest_of: Callable[[str], str | None],
-                    environment_digest_of: Callable[[], str] | None = None) -> Callable[[Any, str], list[str]]:
+                    environment_digest_of: Callable[[], str] | None = None,
+                    product_suite_of: Callable[[str], tuple[str, str] | None] | None = None
+                    ) -> Callable[[Any, str], list[str]]:
     """Reader for A's ``system_evidence_current`` port: (view, project_id) -> outcomes of the latest system verification.
     Each cited evidence record counts with its signed outcome only while it verifies, is CURRENT (requirements in force,
     the integrated candidate, the protected suite and policy in force) and names that candidate; otherwise its status.
-    A record whose criteria do not cover every in-scope criterion now, or that is not PASS itself, adds its outcome."""
+    A record whose criteria do not cover every in-scope criterion now, or that is not PASS itself, adds its outcome.
+    Run 37: the CLI-only criteria records (suite PRODUCT_SUITE_ID) are current only with ``product_suite_of``
+    (ProductValidation.product_suite) composed; without it they read STALE (fail closed)."""
     def outcomes(view: Any, project_id: str) -> list[str]:
         rec = _latest(view, project_id)
         store = evidence_store_of(project_id)
@@ -195,7 +318,8 @@ def system_evidence(*, evidence_store_of: Callable[[str], Any], protected_store_
         if set(crit) - set(rec["criteria"]):
             out.append("SCOPE_CHANGED")
         cur = system_versions(view, project_id, rec, protected_store_of(project_id), policy_digest_of(project_id),
-                              environment_digest_of() if environment_digest_of else None)
+                              environment_digest_of() if environment_digest_of else None,
+                              product_suite_of(project_id) if product_suite_of is not None else None)
         revoked = store.revoked_ids()
         for eid in rec["evidence"].values():
             try:
@@ -216,6 +340,6 @@ def system_failed(view: Any, project_id: str) -> bool:
     return rec is not None and rec["outcome"] == "FAIL"
 
 
-__all__ = ["SYSTEM_RECORD", "SystemVerification", "in_scope_criteria", "integrated_candidate", "system_evidence",
-           "system_failed", "system_jobs", "system_versions"]
+__all__ = ["SYSTEM_RECORD", "SystemVerification", "in_scope_criteria", "integrated_baseline", "integrated_candidate",
+           "system_evidence", "system_failed", "system_jobs", "system_scope", "system_versions"]
 
