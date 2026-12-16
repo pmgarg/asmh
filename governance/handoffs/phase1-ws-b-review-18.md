@@ -141,3 +141,7 @@ green. Nothing is ACCEPTED.
   phase1/ws-exit-realmodel 6fe0988 (dependency_committers in proposal_pipeline; CI digest step on gov 68b15c0).
 * Consolidated finding register entries for B's 18 earlier findings: candidates/integration/findings/ws-b.json
   (A's tools/finding_register.py format).
+
+## Addendum (2026-12-16): per-suite environment in force (A's ask for CR-0018 CLI-only criteria)
+
+`CurrentVersions.suite_environments {suite_id: environment digest}` (additive). For a suite with an entry, `stale_reasons` compares the record's `environment_digest` with that suite's environment; every other suite still uses `environment_digest` (the verifier executor). Reading: K3 section 3 makes a record CURRENT when "every bound version (... suite, environment ...) is the current one"; the contract defines the environment as the microVM image, lockfile and configuration the record was produced in and names no single global environment, and the product-validation suite is produced in the product sandbox. Nothing is relaxed: a listed suite is CURRENT only in its own environment (the default no longer counts for it), another suite never borrows it, a suite not in force stays STALE(test_suite), and no environment in force stays STALE(environment). The K3 section 5 release check (`== release environment`) is phase 4 and unchanged. Tests: tests/dev/test_evidence.py::test_a_suite_with_its_own_environment_is_current_only_there; trace maintainer cases for per-criterion records and a tier 1 CLI-only record in tests/dev/test_trace_maintainer.py.
