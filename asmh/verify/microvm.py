@@ -519,12 +519,15 @@ class FirecrackerExecutor:
     ready_s = 60 + BOOT_MARGIN_S       # candidate readiness wait of the black-box run (facts of SERVICE_NOT_READY)
 
     def blackbox(self, workspace: Path, service_command: list[str], port: int, protected: Path, targets: list[str],
-                 timeout_s: int) -> ExecResult:
+                 timeout_s: int, launch_env: Mapping[str, str] | None = None) -> ExecResult:
         """Candidate VM (service on vsock TEST_INTERFACE_PORT) + driver VM (protected test, no candidate code), joined
-        only by the host relay. The candidate holds no test file and can open no connection anywhere."""
+        only by the host relay. The candidate holds no test file and can open no connection anywhere.
+        `launch_env` (CR-0020, run 39): the startup settings the controller validated for this test, set in the
+        environment of this (fresh, per-test) candidate VM's service only; `port` is already the port they select."""
         from asmh.verify.service import DRIVER_BOOT
+        env = guest_launch_env(launch_env)
         cand = self._boot("service", {"argv": list(service_command), "port": int(port),
-                                      "vsock_port": TEST_INTERFACE_PORT, "ready_s": 60},
+                                      "vsock_port": TEST_INTERFACE_PORT, "ready_s": 60, **({"env": env} if env else {})},
                           workspace, None, timeout_s + 60, vsock=True)
         relay, drv = None, None
         try:
@@ -576,6 +579,27 @@ class FirecrackerExecutor:
                     pass
             time.sleep(0.3)
         return False
+
+
+# the guest agent's own environment (asmh/verify/guest/verify_agent.py ENV): a launch setting never replaces one
+GUEST_ENV_NAMES = frozenset({"PATH", "PYTHONHASHSEED", "PYTHONDONTWRITEBYTECODE", "PYTEST_DISABLE_PLUGIN_AUTOLOAD", "TZ",
+                             "HOME", "LANG"})
+
+
+def guest_launch_env(launch_env: Mapping[str, str] | None) -> dict[str, str]:
+    """The launch settings for a candidate VM, re-checked on the host as the Docker path does through the isolation
+    profile (CR-0020 condition 3): no reserved or sandbox-owned name, string values on one line; else PolicyDenied."""
+    from asmh.verify import isolation as ISO
+    from asmh.verify import launch as LAUNCH
+    out = {}
+    for k, v in sorted((launch_env or {}).items()):
+        why = LAUNCH.reserved_launch_name(str(k), set(ISO.ENV_ALLOWED) | GUEST_ENV_NAMES)
+        if why:
+            raise PolicyDenied(f"microVM launch setting refused: {why}")
+        if not isinstance(v, str) or any(c in v for c in "\0\r\n"):
+            raise PolicyDenied(f"microVM launch setting {k}: value must be a single-line string")
+        out[str(k)] = v
+    return out
 
 
 def verification_executor(*, artefacts: Path | str | None = None, rootfs: Path | str | None = None,
