@@ -1,0 +1,177 @@
+"""Verifier capability register (phase 1; A's capability-gap review 2026-12-16, after real-model runs 26 and 35).
+
+Every verification route says what it can OBSERVE, and :func:`obligation_route` maps one test obligation of an approved
+design to the route that verifies it, or to the missing capability that no route has. A calls it from P07 and the design
+committer (an obligation no route can observe is refused in run, naming the capability, so the design agent can
+re-express it, else the run escalates VERIFICATION_LIMITATION before planning); the protected-test committer and the
+TEST_REVIEW binding use the same function, so a test needing an unavailable capability is refused when written, not after
+the builder's attempts. Pure and deterministic: data in, (route, None) or (None, reason) out. Nothing is weakened: a
+mandatory obligation without a route is a stop, never a pass.
+
+Routes (the integration code as of CR-0020):
+
+* ``BLACK_BOX_TEST`` (C13.1 candidate_blackbox, CONTROLLER_OBSERVED, tier 1 or 2): a protected pytest file in the
+  controller's driver container calling the candidate over one per-test internal network (HTTP/TCP at ASMH_TARGET). The
+  candidate is the harness's Python service command, started once per test, with only declared launch settings
+  (CR-0020); read-only workspace, /tmp tmpfs, no dependency services, no restart, no view of its disk or logs.
+* ``IN_PROCESS_TEST`` (candidate_in_process, CANDIDATE_REPORTED): pytest inside the candidate's sandbox. Never satisfies
+  an obligation that needs controller observation (tier 2), so it routes tier 1 only.
+* ``PRODUCT_JOURNEY`` (product validation MERGE_CANDIDATE session): QA-attested journeys with api, cli, restart,
+  expect_listed and expect_stored steps; in phase 1 it is the verifying route only for CLI-only criteria (CR-0018).
+* ``HUMAN_REVIEW`` (CR-0017): prohibitions and properties a person judges from the source; not a test obligation route.
+"""
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+from asmh.verify.obligations import cli_only_criteria, served_over_network
+
+BLACK_BOX_TEST, IN_PROCESS_TEST, PRODUCT_JOURNEY, HUMAN_REVIEW = (
+    "BLACK_BOX_TEST", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "HUMAN_REVIEW")
+ALL_OPERATORS = frozenset({"EQUALS", "NOT_EQUALS", "CONTAINS", "MATCHES", "LESS_THAN", "GREATER_THAN",
+                           "WITHIN_TOLERANCE", "RAISES", "EMITS", "STATE_IS"})
+
+CAPABILITIES: dict[str, dict[str, Any]] = {
+    BLACK_BOX_TEST: {
+        "channel": "CONTROLLER_OBSERVED", "tiers": (1, 2),
+        "interface_kinds": frozenset({"API_OPERATION", "DATA_ENTITY", "STATE_MACHINE", "CONFIG_SCHEMA"}),
+        "requires_network_interface": True,
+        "trigger_kinds": frozenset({"CALL"}),
+        "operators": ALL_OPERATORS - {"EMITS", "RAISES"},
+        "launch_settings": True, "restart": False, "stored_files": False, "dependency_services": False,
+        "events": False, "concurrency": False, "runtime_languages": frozenset({"python"}),
+    },
+    IN_PROCESS_TEST: {
+        "channel": "CANDIDATE_REPORTED", "tiers": (1,),
+        "interface_kinds": frozenset({"API_OPERATION", "DATA_ENTITY", "STATE_MACHINE", "NUMERIC_ROUTINE", "LIBRARY_API",
+                                      "CONFIG_SCHEMA", "DATA_PIPELINE_STAGE"}),
+        "requires_network_interface": False,
+        "trigger_kinds": frozenset({"CALL"}),
+        "operators": ALL_OPERATORS - {"EMITS"},
+        "launch_settings": False, "restart": False, "stored_files": True, "dependency_services": False,
+        "events": False, "concurrency": False, "runtime_languages": frozenset({"python"}),
+    },
+    PRODUCT_JOURNEY: {
+        "channel": "CONTROLLER_OBSERVED", "tiers": (2,),
+        "interface_kinds": frozenset({"CLI_COMMAND"}),
+        "requires_network_interface": False,
+        "trigger_kinds": frozenset({"CLI"}),
+        "operators": frozenset({"EQUALS", "CONTAINS", "STATE_IS"}),
+        "launch_settings": False, "restart": True, "stored_files": True, "dependency_services": True,
+        "events": False, "concurrency": False, "runtime_languages": frozenset({"python", "shell"}),
+    },
+    HUMAN_REVIEW: {"channel": "HUMAN", "tiers": (), "interface_kinds": frozenset(), "trigger_kinds": frozenset(),
+                   "operators": frozenset(), "prohibitions": True},
+}
+
+# design interface kinds no phase 1 route observes for a tier-2 obligation, with the capability that is missing
+MISSING_FOR_KIND = {
+    "UI_VIEW": "a browser driver for protected tests (product validation has one for journeys only; phase 2)",
+    "EVENT_MESSAGE": "an event/message bus the verifier can publish to and observe",
+    "PROTOCOL_MESSAGE": "a protocol conformance harness",
+    "HARDWARE_INTERFACE": "hardware, device or simulator access",
+    "JOB": "control of the candidate's clock or scheduler",
+    "LIBRARY_API": "a controller-observed test host for library calls (in-process results are candidate-reported)",
+    "NUMERIC_ROUTINE": "a controller-observed test host for library calls (in-process results are candidate-reported)",
+    "DATA_PIPELINE_STAGE": "a controller-observed pipeline stage runner",
+}
+MISSING_FOR_TRIGGER = {
+    "UI_ACTION": "a browser driver for protected tests (phase 2)",
+    "EVENT": "an event bus the verifier can publish to",
+    "MESSAGE": "a message bus the verifier can publish to",
+    "SCHEDULE": "control of the candidate's clock or scheduler",
+}
+RESTART_WORDS = ("restart", "reboot", "after a crash", "survives", "persist")
+
+
+UNRESOLVED = "names no interface of the design"
+
+
+def _interfaces(obligation: Mapping, compilation: Mapping) -> list[Mapping]:
+    """The design interfaces an obligation names (by id, or by name as some compilations write them)."""
+    want = set(obligation.get("interfaces") or ())
+    return [i for i in compilation.get("interfaces") or () if isinstance(i, Mapping)
+            and (i.get("id") in want or i.get("name") in want)]
+
+
+def obligation_route(obligation: Mapping, compilation: Mapping) -> tuple[str | None, str | None]:
+    """(route, None) for the route that verifies this test obligation of the approved design, or (None, reason) naming
+    the capability no phase 1 route has. Tier-2 obligations need a CONTROLLER_OBSERVED route."""
+    oid = obligation.get("id")
+    tier = obligation.get("tier")
+    crit = list(obligation.get("criteria") or ())
+    contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
+    trig = (contract.get("trigger") or {}).get("kind") if isinstance(contract.get("trigger"), Mapping) else None
+    ops = {a.get("operator") for a in contract.get("assertions") or () if isinstance(a, Mapping)}
+    expected = contract.get("expected") if isinstance(contract.get("expected"), Mapping) else {}
+    ifs = _interfaces(obligation, compilation)
+    kinds = {i.get("kind") for i in ifs}
+    if crit and set(crit) <= cli_only_criteria(compilation.get("interfaces")):
+        return PRODUCT_JOURNEY, None                                     # CR-0018
+    if tier == 1:
+        if trig in MISSING_FOR_TRIGGER:
+            return None, f"{oid}: trigger {trig} needs {MISSING_FOR_TRIGGER[trig]}"
+        return IN_PROCESS_TEST, None
+    if trig in MISSING_FOR_TRIGGER:
+        return None, f"{oid}: trigger {trig} needs {MISSING_FOR_TRIGGER[trig]}"
+    if trig == "CLI":
+        return None, (f"{oid}: a CLI-triggered tier-2 obligation is verified by a product-validation journey only when "
+                      "every criterion it covers is realised only by CLI_COMMAND interfaces (CR-0018)")
+    if not ifs:
+        return None, f"{oid}: {UNRESOLVED} ({list(obligation.get('interfaces') or ())})"
+    served = [i for i in ifs if served_over_network(i)]
+    if not served:
+        missing = sorted({MISSING_FOR_KIND.get(k, f"an observation route for {k} interfaces") for k in kinds - {None}})
+        return None, (f"{oid}: no interface it names is served over the candidate's network interface, so no "
+                      f"controller-observed test can reach it; needs {missing or ['an HTTP/TCP interface']}")
+    bad_ops = sorted(ops - CAPABILITIES[BLACK_BOX_TEST]["operators"] - {None})
+    if bad_ops:
+        return None, f"{oid}: assertion operators {bad_ops} cannot be observed over the network interface"
+    if expected.get("events_emitted"):
+        return None, f"{oid}: expected events_emitted needs an event bus the verifier can observe"
+    if expected.get("side_effects"):
+        return None, (f"{oid}: expected side_effects (files or state outside the HTTP interface) need a product-"
+                      "validation journey (stored-state step) or a controller view of the candidate's disk")
+    text = " ".join(str(x) for x in (contract.get("preconditions") or []) + (contract.get("sequence") or [])).lower()
+    if any(w in text for w in RESTART_WORDS[:3]):
+        return None, f"{oid}: the contract needs a restart of the candidate, which a protected test cannot request"
+    return BLACK_BOX_TEST, None
+
+
+def design_routes(compilation: Mapping) -> dict[str, tuple[str | None, str | None]]:
+    """{obligation id: obligation_route(...)} for every test obligation of a design compilation."""
+    return {o["id"]: obligation_route(o, compilation) for o in compilation.get("test_obligations") or ()
+            if isinstance(o, Mapping) and o.get("id")}
+
+
+def unroutable(compilation: Mapping) -> list[str]:
+    """The reasons of every obligation no route can verify (empty: every obligation has a route)."""
+    return [why for _, (r, why) in sorted(design_routes(compilation).items()) if r is None and why]
+
+
+def route_problem_for_test(test: Mapping, obligation: Mapping, compilation: Mapping) -> str | None:
+    """For protected_test.submit and the TEST_REVIEW binding: why this test cannot be the obligation's verification
+    (None: it can). A BLACK_BOX test for an obligation routed elsewhere, or for one no route verifies, is refused."""
+    route, why = obligation_route(obligation, compilation)
+    if route is None and UNRESOLVED in (why or ""):
+        return None                  # a design defect, refused by the design checks; the test is judged by its mode
+    if route is None:
+        return f"no verification route can observe obligation {obligation.get('id')}: {why}"
+    mode = test.get("mode")
+    if route == PRODUCT_JOURNEY:
+        return (f"obligation {obligation.get('id')} is verified by the product-validation journey (CR-0018); no "
+                "protected test is admitted for it")
+    if route == BLACK_BOX_TEST and mode != "BLACK_BOX":
+        return f"obligation {obligation.get('id')} needs a BLACK_BOX test (controller-observed)"
+    return None
+
+
+def register() -> dict[str, dict[str, Any]]:
+    """The register as data (sets as sorted lists), for reports and A's checks."""
+    return {r: {k: sorted(v) if isinstance(v, (set, frozenset)) else v for k, v in c.items()}
+            for r, c in CAPABILITIES.items()}
+
+
+__all__ = ["UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "MISSING_FOR_KIND",
+           "MISSING_FOR_TRIGGER", "PRODUCT_JOURNEY", "design_routes", "obligation_route", "register",
+           "route_problem_for_test", "unroutable"]

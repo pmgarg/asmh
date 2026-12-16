@@ -22,6 +22,7 @@ from __future__ import annotations
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import NotFound, PolicyDenied, ValidationError, bytes_digest, thaw
+from asmh.verify.capabilities import route_problem_for_test
 from asmh.verify.jobs import TEST_AUTHOR_FORBIDDEN, profile_for
 from asmh.verify.protected_store import CONTROLLER as STORE_CONTROLLER
 
@@ -84,7 +85,8 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
                         integration_of: Callable[[str], Any] | None = None,
                         scorer_of: Callable[[str], Any] | None = None,
                         judge_job_of: Callable[[Mapping], tuple] | None = None,
-                        configuration_of: Callable[[str], Iterable[Mapping] | None] | None = None
+                        configuration_of: Callable[[str], Iterable[Mapping] | None] | None = None,
+                        compilation_of: Callable[[str], Mapping | None] | None = None
                         ) -> dict[str, Callable]:
     """{proposal kind: committer} for the kinds whose ports are all supplied (a kind with a missing port is left out,
     so A's pipeline rejects it as having no committer)."""
@@ -118,6 +120,13 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
             why = mode_problem(test.get("mode"), ob)
             if why:
                 raise PolicyDenied(why)
+            # capability register: a test for an obligation no route verifies (or one the product journey verifies)
+            # is refused when written, with the missing capability named (A's capability-gap review)
+            comp = compilation_of(pid) if compilation_of is not None else None
+            if comp is not None:
+                why = route_problem_for_test(test, ob, comp)
+                if why:
+                    raise PolicyDenied(why)
             if test.get("mode") == "BLACK_BOX":
                 missing = blackbox_target_problem(bytes(content))
                 if missing:
@@ -128,7 +137,8 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
             authored = {"task_id": t.get("id"), "assurance_type": t.get("assurance_type"), "profile": prof["id"],
                         "mounts": sorted(m["store"] for m in prof.get("mounts") or []), "saw_candidate": bool(seen)}
             # CR-0020: the current approved design's declared startup settings (no port: only default-launch tests)
-            conf = configuration_of(pid) if configuration_of is not None else None
+            conf = configuration_of(pid) if configuration_of is not None else \
+                (comp.get("configuration") or [] if comp is not None else None)
             handle = store.admit(STORE_CONTROLLER, test, bytes(content), obligation=ob,
                                  approved_criteria=list(approved_criteria_of(pid)), critical=critical, authored_by=authored,
                                  configuration=None if conf is None else [dict(c) for c in conf])
