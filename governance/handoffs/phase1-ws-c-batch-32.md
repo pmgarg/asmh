@@ -578,3 +578,23 @@ record:verified_baseline), so the planner knows whether the rule applies. A enfo
   - the operator/agent/pending/denied grant cases moved to B's reader tests;
   - test_structural_conformance -k str08 passes. The rest of that file fails the same way with or without this
     change (C branch without A's code).
+
+## cp17h: CR-0020 fields reach the control plane from the sandbox (run 37 / run 39)
+
+- Root cause (run 37, DESIGN run run_01M9ZRSDAHYCPWNK0BB755T9ZX): the shim's frozen K5 check
+  (`asmh.adapters.sdk.proposal_message_issues`, used by the shim and the run endpoint) refused every
+  `design_compilation.submit` that declared `configuration` (NOT_SENT, "'configuration' was unexpected"), so D's
+  overlay and A's committers never saw it. Same defect class for obligation `launch_settings` and protected-test `launch`.
+- Fix: `sdk.set_aside_launch` removes exactly the fields A's `ProposalPipeline._admit` sets aside; the frozen envelope
+  is checked without them, plus D's overlay (`asmh.verify.api.schema_errors`) where it can be imported (run endpoint,
+  host). In the Pi sandbox `asmh.verify.api` is not importable (no `cryptography`), so there only the frozen envelope
+  runs and the endpoint + committers check the fields. Any other unknown field is still refused.
+- Equivalent-defect search: the agent-visible `proposal_schema` (proposal_tool.body_schema) also showed the frozen
+  artifacts; `REF_OVERLAYS` now substitutes D's overlay for referenced design-compilation / protected-test schemas
+  (run configs are built on the host). `check_call` only checks shapes (no schema); CR-0013 path unchanged.
+- Tests: tests/dev/test_cr0020_envelope.py (6, C branch). Composed pin to A's `_admit` + D's real overlay:
+  /mnt/project-files/sdlc-harness/impl/phase1-ws-c/cp17h-composed-test_cr0020_envelope_composed.py (passes on
+  ws-exit-realmodel c853cb6 + C).
+- Known, not from this change: test_task_context (22) fails on C and on the composed branch because A's
+  test_integration_flow.approved_requirement still submits the static REVIEW (CR-0021 fixture patch
+  cr0021-a-fixtures.patch not applied yet); identical before and after this change.
