@@ -195,7 +195,8 @@ def first_increment_errors(view, pid: str, add_tasks, ids: Mapping[str, str], ex
                 f"(service, build and install together) and every other IMPLEMENTATION task must depend on it; no "
                 f"build task does (missing even from the fullest one: {sorted(mandatory - best)})"]
     loose = {f: sorted(names.get(t, t) for t in build if t != f and not reaches(t, f)) for f in whole}
-    first = min(whole, key=lambda f: (len(loose[f]), f))
+    order = sorted(t for t in build if t not in names) + [ids[a["client_ref"]] for a in add_tasks]
+    first = min(whole, key=lambda f: (len(loose[f]), order.index(f)))     # ties: existing first, then proposal order
     if not loose[first]:
         return []
     return [f"{why}: IMPLEMENTATION task(s) {loose[first]} must depend on {names.get(first, first)!r}, the task that "
