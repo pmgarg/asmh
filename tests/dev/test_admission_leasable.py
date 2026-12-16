@@ -95,3 +95,87 @@ def test_cr0018_a_build_task_whose_criteria_are_all_cli_only_is_refused(store): 
     msg = " ".join(exc.value.extensions.get("reasons") or [str(exc.value)])
     assert "CR-0018: impl-1" in msg and f"'{rid}.AC1'" in msg and "protected test" in msg
     assert not [t for t in p.listing("task") if t.data.get("kind") == "IMPLEMENTATION"]      # nothing committed
+
+
+# ------------------------------------------------------------------------------------ CR-0019 (real-model run 31)
+
+def _graph(p, planner, items, adm, key="g1"):
+    return adm.submit(planner.entity_id, planner.data["lease_token"],
+                      {"objectives": ["o1"], "add_tasks": items, "remove_task_ids": []}, idempotency_key=key)
+
+
+def _reasons(exc):
+    return " ".join(exc.value.extensions.get("reasons") or [str(exc.value)])
+
+
+def _builds(p):
+    return [t for t in p.listing("task") if t.data.get("kind") == "IMPLEMENTATION"]
+
+
+def test_cr0019_two_whole_product_build_tasks_with_no_dependency_are_refused_until_one_extends_the_other(store):  # noqa: F811
+    """CR-0019 (owner card 2026-12-16 07:19 UTC): before the first merge every merge tree must be the whole product
+    (FR-VR-37/K04), so two independent build tasks cannot both be first. Depending on the first one is admitted."""
+    p = Platform(store)
+    rid, planner = to_planning(p)
+    adm = PlannerAdmission(p.eng, p.leases)
+    second = dict(build_item(rid), client_ref="impl-2")
+    with pytest.raises(Rejected) as exc:
+        _graph(p, planner, [build_item(rid), second], adm)
+    msg = _reasons(exc)
+    assert "CR-0019" in msg and "must depend on 'impl-1'" in msg and "['impl-2']" in msg
+    assert not _builds(p)                                                                    # nothing committed
+    first, nxt = _graph(p, planner, [build_item(rid), dict(second, depends_on=["impl-1"])], adm, key="g2")
+    assert {t.entity_id for t in _builds(p)} == {first, nxt}
+
+
+def test_cr0019_run31_shape_service_and_packaging_in_separate_tasks_is_refused(store, monkeypatch):  # noqa: F811
+    """Run 31 (49726783522): CAP-1 server.py and CAP-2 build.sh/install.sh were separate build tasks; the server task
+    passed verification but its merge tree had no install.sh (pvs-1 FAIL), and neither task could merge alone. Here
+    the requirement's mandatory criteria are AC1 (service) and AC2 (packaging); each task carries one."""
+    import asmh.verify.api as V
+    p = Platform(store)
+    rid, planner = to_planning(p)
+    real = V.requirements_view
+
+    def two_criteria(view, pid):
+        rv = real(view, pid)
+        return type(rv)(**{**rv.__dict__, "mandatory_criteria": (f"{rid}.AC1", f"{rid}.AC2")})
+    monkeypatch.setattr(V, "requirements_view", two_criteria)
+    adm = PlannerAdmission(p.eng, p.leases)
+    with pytest.raises(Rejected) as exc:
+        _graph(p, planner, [build_item(rid)], adm)
+    msg = _reasons(exc)
+    assert "CR-0019" in msg and "every mandatory acceptance criterion" in msg and f"'{rid}.AC2'" in msg
+    assert not _builds(p)
+
+
+def test_cr0019_after_the_first_merged_increment_build_tasks_are_independent_again(store):  # noqa: F811
+    """Once an increment has merged (a record:verified_baseline exists), main is a complete product and later build
+    tasks extend it independently."""
+    from asmh.core.api import new_id
+    from asmh.sched.integration.controller import BASELINE_RECORD
+    p = Platform(store)
+    rid, planner = to_planning(p)
+    p.eng.put_record(BASELINE_RECORD, new_id("art"), {"project_id": p.prj, "sequence": 1},
+                     project_id=p.prj, actor={"id": "asmh-integration-controller", "kind": "service"},
+                     idempotency_key=new_id("evt"))
+    adm = PlannerAdmission(p.eng, p.leases)
+    assert len(_graph(p, planner, [build_item(rid), dict(build_item(rid), client_ref="impl-2")], adm)) == 2
+
+
+def test_cr0019_a_design_without_a_runtime_interface_is_not_whole_product_validated(store):  # noqa: F811
+    """K04 binds only a runnable product: a design whose interfaces are all library APIs has no merge-time product
+    validation, so the first-increment rule does not apply."""
+    from asmh.arch.api import current_design_record
+    from asmh.core.api import ReadView, new_id, thaw
+    from tests.dev.test_integration_flow import DESIGNER
+    p = Platform(store)
+    rid, planner = to_planning(p)
+    with p.store.read() as u:
+        rec = current_design_record(ReadView(u), p.prj)
+    content = thaw(rec.data)["content"]
+    content["interfaces"] = [dict(i, kind="LIBRARY_API") for i in content["interfaces"]]
+    p.eng.put_record("design_compilation", rec.entity_id, {"project_id": p.prj, "content": content},
+                     project_id=p.prj, actor=DESIGNER, idempotency_key=new_id("evt"), expected_version=rec.version)
+    adm = PlannerAdmission(p.eng, p.leases)
+    assert len(_graph(p, planner, [build_item(rid), dict(build_item(rid), client_ref="impl-2")], adm)) == 2
