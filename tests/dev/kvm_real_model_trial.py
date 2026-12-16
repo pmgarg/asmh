@@ -224,7 +224,39 @@ def _diagnostics(p, op) -> dict:
                             "failed_checks": {k: v[:200] for k, v in d.checks.items() if v}} for d in op.log][:40]
     out["product_validation"] = _product_validation(p)
     out["defect_reports"] = _defect_reports(p)
+    out["design"] = _design(p)
     return out
+
+
+def _design(p) -> dict:
+    """Run 35 / capability register (D batch 67): what the verifier would make of the current design before P07 refuses
+    unroutable obligations. Per obligation: tier, level, trigger kind, assertion operators, interfaces, criteria,
+    launch settings and D's route (or the missing capability); plus the declared startup settings. Report only: the
+    decision to refuse at DESIGN is taken on this evidence. No contract text, test bodies or examples."""
+    from asmh.arch.api import current_design_record
+    from asmh.core.api import ReadView
+    from asmh.sched.design_stage import compilation_of
+    from asmh.verify.api import design_routes
+    with p.store.read() as u:
+        comp, why = compilation_of(current_design_record(ReadView(u), p.prj))
+    if comp is None:
+        return {"problem": why}
+    routes = design_routes(comp)
+    obls = []
+    for o in comp.get("test_obligations") or ():
+        c = o.get("contract") if isinstance(o.get("contract"), dict) else {}
+        route, reason = routes.get(o.get("id"), (None, None))
+        obls.append({"id": o.get("id"), "tier": o.get("tier"), "level": o.get("level"),
+                     "trigger": (c.get("trigger") or {}).get("kind") if isinstance(c.get("trigger"), dict) else None,
+                     "operators": sorted({str(a.get("operator")) for a in c.get("assertions") or ()
+                                          if isinstance(a, dict)}),
+                     "interfaces": list(o.get("interfaces") or ()), "criteria": list(o.get("criteria") or ()),
+                     "launch_settings": list(o.get("launch_settings") or ()), "route": route,
+                     "unroutable": str(reason)[:300] if reason else None})
+    return {"interfaces": [{"id": i.get("id"), "kind": i.get("kind")} for i in comp.get("interfaces") or ()],
+            "configuration": [{k: e.get(k) for k in ("name", "type", "default", "required", "criteria")}
+                              for e in comp.get("configuration") or () if isinstance(e, dict)],
+            "obligations": obls}
 
 
 REPORT_FIELDS = ("task_id", "report_no", "attempt", "criterion_ref", "failure_class", "error_class",

@@ -55,3 +55,25 @@ def test_run35_the_report_shows_what_each_builder_was_told_and_nothing_more(stor
                       "failure_class": "LOCAL_DEFECT", "error_class": "TEST_FAILED", "observed_behaviour": "y" * 600,
                       "interface": "GET /health"}
     assert "secret test text" not in str(out)
+
+
+def test_the_report_shows_each_obligations_route_without_a_design_it_says_why(store):  # noqa: F811
+    from tests.dev.kvm_real_model_trial import _design
+    p = Platform(store)
+    p.prj = p.prj or new_id("prj")
+    assert _design(p) == {"problem": "no design compilation"}
+
+
+def test_the_report_shows_the_route_of_every_obligation_of_the_current_design(store):  # noqa: F811
+    from tests.dev.kvm_real_model_trial import _design
+    from tests.dev.test_integration_flow import _manifest_world, crit, manual_design, to_design
+    p = _manifest_world(store, criterion=crit())[0]
+    to_design(p)
+    p.tick()
+    manual_design(p)
+    d = _design(p)
+    assert d["obligations"] and d["interfaces"] and d["configuration"] == []
+    for o in d["obligations"]:
+        assert set(o) == {"id", "tier", "level", "trigger", "operators", "interfaces", "criteria", "launch_settings",
+                          "route", "unroutable"}
+        assert (o["route"] is None) == bool(o["unroutable"])
