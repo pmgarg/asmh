@@ -70,7 +70,10 @@ class World:
         job = {"by": CONTROLLER["id"], "run_id": t.data["current_run_id"], "candidate": snap.commit,
                "candidate_digest": digest_ or snap.digest, "environment_digest": "sha256:" + "7" * 64,
                "suite": "asmh-protected-tests"}
-        self.p.eng.record_data("task", self.task, {"verification_job": job}, expected_version=t.version,
+        obs = {"by": CONTROLLER["id"], "run_id": t.data["current_run_id"], "candidate": snap.commit, "expected": [],
+               "observed": [], "gaps": []}
+        self.p.eng.record_data("task", self.task, {"verification_job": job, "obligation_set": obs},
+                               expected_version=t.version,
                                project_id=self.p.prj, actor=dict(CONTROLLER), note="test: the controller's job")
 
     def session(self, snap, alone=None):

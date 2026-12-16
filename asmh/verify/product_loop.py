@@ -233,7 +233,7 @@ class ProductValidation:
             return [], [f"session {session.id} ran in another product-validation environment"]
         m = ma.manifest
         ran = {j.get("id"): j.get("verdict") for j in session.record.get("journeys") or []}
-        ids, why = [], []
+        ids, why, published = [], [], []
         for crit in targets:
             rid = crit.partition(".")[0]
             if rid not in reqs:
@@ -254,6 +254,7 @@ class ProductValidation:
                 why.append(f"{crit}: no CLI-only test obligation covers it in the current design")
                 continue
             for ob in obs:
+                published.append((ob, crit))
                 ids.append(self.publisher.publish_journey(
                     requirement={"id": rid, "version": reqs[rid], "criterion_id": crit}, candidate=candidate,
                     candidate_digest=job["candidate_digest"], suite={"suite_id": PRODUCT_SUITE_ID, "digest": ma.digest},
@@ -261,7 +262,31 @@ class ProductValidation:
                     details=(f"product validation session {session.id} (MERGE_CANDIDATE): mandatory journeys "
                              f"{sorted(j['id'] for j in js)} PASS on the merge tree {session.record['binding']['artifact']} "
                              f"and on the candidate alone {candidate} (CR-0018)")))
+        if published:
+            why += self._observe(task_id, [(ob, eid) for (ob, _), eid in zip(published, ids)], candidate)
         return ids, why
+
+    def _observe(self, task_id: str, pairs: list[tuple[str, str]], candidate: str) -> list[str]:
+        """Run 36: the trace maintainer links ``implements`` only from a controller observation of an obligation, so each
+        CLI-only record gets one in the task's obligation set (the set the controller recorded for its run; T12 has
+        already decided, and the entries are of CLI-only obligations, which are never in a build task's expected set).
+        CONTROLLER_OBSERVED PASS of the verified candidate, default launch; idempotent per evidence id. A task without
+        a controller-recorded obligation set gets none (fail closed: no implements link)."""
+        from asmh.verify.jobs import CONTROLLER
+        p = self._view(lambda v: v.projection("task", task_id))
+        os_ = thaw((p.data if p is not None else {}).get("obligation_set"))
+        if not isinstance(os_, dict) or os_.get("by") != CONTROLLER["id"]:
+            return [f"task {task_id} has no obligation set recorded by the verification controller: CLI-only evidence "
+                    "is not observed"]
+        seen = {o.get("evidence_id") for o in os_.get("observed") or [] if isinstance(o, Mapping)}
+        new = [{"obligation_id": ob, "evidence_id": eid, "outcome": "PASS", "current": True,
+                "channel": "CONTROLLER_OBSERVED", "candidate": candidate} for ob, eid in pairs if eid not in seen]
+        if new:
+            os_["observed"] = list(os_.get("observed") or []) + new
+            self.engine.record_data("task", task_id, {"obligation_set": os_}, expected_version=p.version,
+                                    project_id=p.data["project_id"], actor=dict(CONTROLLER),
+                                    note=f"product validation: CLI-only journeys observed for {[o['obligation_id'] for o in new]}")
+        return []
 
     def validate_merge_tree(self, project_id: str, host: Any, *, tree: str, target_revision: str, candidate: str) -> Session:
         """The MERGE_CANDIDATE session of ``tree`` (the tested merge tree of ``target_revision`` and ``candidate``)."""
