@@ -225,7 +225,36 @@ def _diagnostics(p, op) -> dict:
     out["product_validation"] = _product_validation(p)
     out["defect_reports"] = _defect_reports(p)
     out["design"] = _design(p)
+    out["system_verification"] = _system_verification(p)
+    out["criteria"] = _criteria(p)
     return out
+
+
+def _system_verification(p) -> list[dict]:
+    """Run 37: the first run past P10 stalled after "system: VERIFIED UNVERIFIABLE" with no reason in the report. Each
+    system verification record's outcome, candidate, criteria without level 2 evidence and gaps (no evidence bodies)."""
+    out = []
+    with p.store.read() as u:
+        for r in u.projections.list("record:system_verification"):
+            d = thaw(r.data)
+            if d.get("project_id") != p.prj:
+                continue
+            out.append({"request_id": d.get("request_id"), "outcome": d.get("outcome"), "candidate": d.get("candidate"),
+                        "criteria": len(d.get("criteria") or ()), "evidence": len(d.get("evidence") or {}),
+                        "criteria_without_evidence": list(d.get("criteria_without_evidence") or ())[:40],
+                        "gaps": [str(g)[:300] for g in d.get("gaps") or ()][:20], "verified_at": d.get("verified_at")})
+    return out
+
+
+def _criteria(p) -> list[dict]:
+    """Run 37: the request's "$PORT when set" behaviour never reached an approved criterion. The APPROVED criteria texts
+    (from the public trial request, not protected material), so a dropped behaviour is visible in the report."""
+    from asmh.core.api import ReadView
+    from asmh.verify.product_loop import criteria_texts
+    with p.store.read() as u:
+        texts = criteria_texts(ReadView(u), p.prj)
+    return [{"id": cid, **{k: str(t.get(k) or "")[:300] for k in ("given", "when", "then")}}
+            for cid, t in sorted(texts.items())]
 
 
 def _design(p) -> dict:
