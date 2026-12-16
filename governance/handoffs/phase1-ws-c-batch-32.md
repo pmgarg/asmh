@@ -430,3 +430,16 @@ CLI_COMMAND interfaces the service does not serve, with a tier 1 test obligation
 validation runs the declared command); a network-served criterion declared CLI_COMMAND is refused. The SR-01 sentence
 now names the tier-1 exception. C's in-run design_coverage check calls A's derive_coverage, so it follows A's CR-0018
 change with no C edit. TEST_AUTHORING: no change (D routes; no job is ordered for such a criterion).
+
+## Follow-up (cp16x): run 29, builders committed on main and named main as the source branch
+
+Finding (A, run 49712859007): every stage through PLANNING passed and the server build task passed verification, but
+both builders committed on `main` and sent merge.request with source_branch == target_branch == main; the integration
+controller refuses that when it brings the candidate in. Nothing in a build run's context named a branch rule.
+
+Correction: every IMPLEMENTATION/REPAIR run gets a pinned CONSTRAINTS item `merge-request-rule` with this run's exact
+values: never check out/create/reset/commit to `main`; commit with the exact command (`COMMIT_COMMAND`, which carries a
+git identity: the sandbox has none); then merge.request with commit = `git rev-parse HEAD`, source_branch =
+`task/<task id>/<run id>` (`merge_source_branch`), target_branch = `main`. The source branch is unique per run because
+GitHost.fetch_commit creates it at exactly the commit and refuses an existing branch at another commit, so a retry
+cannot reuse an earlier attempt's name. Matching in-run refusal of source == target: D (asked by A).
