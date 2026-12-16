@@ -131,6 +131,7 @@ COMPARATORS = {
     "verify.protected_store:ProtectedTestStore.usable_for_pass": True,
     "verify.integration:integration_current": True,
     "verify.integration:merge_tree_passes": True,
+    "verify.system:SystemVerification._judge": "PASS",
     "verify.recovery:recovery_allows_retry": True,
     "verify.monitor:audit_run": "PASS",
     "verify.mutation:mutation_outcome": "PASS",
