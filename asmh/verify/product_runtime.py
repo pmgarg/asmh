@@ -319,7 +319,9 @@ class ProductSandbox:
     def _cli(self, a) -> dict:
         """CR-0017 part 1: run a CLI command DECLARED in the manifest (interfaces.cli, by name; never argv from the step)
         in the product container, as the product's runtime user, in the install target, under the command's timeout.
-        {artifact} is the installed artifact (or the source tree of a development build), {target} the install target."""
+        {artifact} is the installed artifact (or the source tree of a development build), {target} the install target,
+        {source} the frozen source tree (read-only; a repository script such as install.sh: run 34, a relative
+        "install.sh" resolved in the install target, where no such file is, and the journey failed with exit 2)."""
         from asmh.verify.manifest import CLI_MAX_TIMEOUT_S, cli_command_errors, cli_commands
         if self._product is None:
             return {"status": "DOWN", "error": "no product container"}
@@ -327,7 +329,8 @@ class ProductSandbox:
         if cmd is None or cli_command_errors({"interfaces": {"cli": [cmd]}}):
             return {"status": "FAIL", "error": f"CLI command {a.get('name')!r} is not declared in the manifest"}
         art = "/src" if not self.packaged else f"/artifact/{self.artifact_path.name}" if self.artifact_path else "/src"
-        argv = [x.replace("{artifact}", art).replace("{target}", INSTALL_ROOT) for x in cmd["argv"]]
+        argv = [x.replace("{artifact}", art).replace("{target}", INSTALL_ROOT).replace("{source}", "/src")
+                for x in cmd["argv"]]
         t = min(int(cmd.get("timeout_s", 120)), CLI_MAX_TIMEOUT_S)
         r = _docker("exec", "--user", PRODUCT_USER, "-w", INSTALL_ROOT, self._product, "timeout", "-s", "KILL", str(t),
                     *argv, timeout=t + 30)

@@ -31,7 +31,7 @@ from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical
 from asmh.schemas import k5
 from asmh.verify import oracles as OR
 from asmh.verify.obligations import cli_only_criteria
-from asmh.verify.qa_signers import (QaSignerRegister, template_digest, template_obligations,
+from asmh.verify.qa_signers import (QaSignerRegister, signature_valid, template_digest, template_obligations,
                                     verify_attestation)
 
 MANIFEST_KEYS = ("build", "install", "startup", "dependencies", "readiness", "interfaces", "journeys", "resource_budgets",
@@ -268,6 +268,39 @@ class RequirementsView:
     approved_interfaces: tuple | None = None
 
 
+def binding_errors(m: Mapping, req: RequirementsView, is_attested: Callable[[Mapping], bool]) -> list[str]:
+    """The registration rules that read the requirements and the approved design (not the manifest alone). Checked at
+    registration AND again before every merge against the requirements and design in force then (run 33: a manifest
+    registered before the design existed, or before a requirement was APPROVED, never met them; the requirements digest
+    does not cover the design or a requirement's state): FR-VR-33/36 mandatory coverage, CR-0018 CLI-only journeys, FR-VR-17
+    prohibitions, K07 durable state, and criteria of known requirements only."""
+    E: list[str] = []
+    obl = [j for j in list(m.get("journeys") or []) + list(m.get("checks") or []) if isinstance(j, Mapping)]
+    cov = {c for j in obl if j.get("mandatory", True) and is_attested(j) for c in j.get("criteria") or []}
+    miss = [c for c in req.mandatory_criteria if c not in cov]
+    if miss:
+        E.append(f"FR-VR-33/36: mandatory criteria with no mandatory QA-attested verification obligation: {miss}")
+    E += cli_only_errors(m, req.approved_interfaces, is_attested)
+    crit = {i.get("prohibition") for j in obl if j.get("mandatory", True) and is_attested(j)
+            and (j.get("oracle") or {}).get("type") == "JUDGED"
+            and any(isinstance(a, dict) and a.get("op") == "source" for a in j.get("corroborate") or [])
+            for i in (j.get("oracle") or {}).get("checklist") or [] if isinstance(i, dict) and i.get("critical")}
+    pmiss = [p for p in req.mandatory_prohibitions if p not in crit]
+    if pmiss:
+        E.append(f"FR-VR-17 (P10): specification prohibitions with no critical item in a mandatory code review of the source: {pmiss}")
+    ds = design_state(list(req.approved_interfaces) if req.approved_interfaces is not None else None)
+    if ds == "STATEFUL" and not has_state_model_restart(m):
+        E.append("FR-VR-36 (K07): the approved design keeps durable state, so the profile must use the STATE_MODEL oracle with a "
+                 "mandatory journey that writes, restarts and compares the views with the expected state")
+    elif needs_restart_check(m) and not has_restart_check(m):
+        E.append("FR-VR-36: a product that keeps durable state needs a mandatory obligation that writes, restarts and then observes")
+    for j in obl:
+        bad = [c for c in j.get("criteria") or [] if c not in req.known_criteria]
+        if bad:
+            E.append(f"FR-VR-36: obligation {j.get('id')} names criteria of no known requirement: {bad}")
+    return E
+
+
 @dataclass(frozen=True)
 class RegisteredManifest:
     id: str
@@ -336,6 +369,36 @@ class RuntimeManifestRegistry:
     def attested(self, o: Mapping) -> bool:
         return o.get("source", "QA_AUTHORED") == "QA_AUTHORED" and obligation_digest(dict(o)) in self._attested
 
+    def current_problems(self, req: RequirementsView, *, signers: Any = None) -> list[str]:
+        """Why the ACTIVE manifest bound to ``req`` cannot verify the requirements and design in force NOW (run 33):
+        binding_errors against ``req``. A manifest a QA pre-attested (CR-0012 amendment 3) is read through the criterion
+        mappings recorded at registration (its obligations name reference criteria); a mandatory criterion without one
+        needs a new registration, and its QA signature must still verify with a key that is ACTIVE, for that use, in the
+        QA signer register ``signers`` now (a key revoked after registration no longer vouches for it). No ACTIVE manifest
+        bound to ``req``: one problem."""
+        ma = self.active(req.digest)
+        if ma is None:
+            return ["no ACTIVE runtime manifest bound to the current requirements: QA registers it (FR-VR-36, K04)"]
+        extra = {}
+        if self.engine is not None:
+            with self.engine.store.read() as u:
+                p = u.projections.get("record:runtime_manifest", ma.id)
+            extra = thaw(p.data) if p is not None else {}
+        if extra.get("mappings") is None:
+            return [f"the ACTIVE runtime manifest v{ma.version} no longer fits the current requirements or design: {e}"
+                    for e in binding_errors(ma.manifest, req, self.attested)]
+        cmap = {x.get("criterion"): x.get("reference_criterion") for x in extra["mappings"] if isinstance(x, Mapping)}
+        E = self._signature_problems(extra, signers, ma.version) + [f"mandatory criterion {c} has no QA-attested mapping in the ACTIVE manifest v{ma.version} (CR-0012 A3)"
+             for c in req.mandatory_criteria if c not in cmap]
+        ifaces = None if req.approved_interfaces is None else tuple(
+            dict(i, realises=[cmap.get(c, c) for c in (i.get("realises") or [])]) for i in req.approved_interfaces)
+        mapped = RequirementsView(digest=req.digest, mandatory_criteria=tuple(cmap[c] for c in req.mandatory_criteria if c in cmap),
+                                  known_criteria=frozenset(req.known_criteria) | set(cmap.values()),
+                                  mandatory_prohibitions=req.mandatory_prohibitions, approved_interfaces=ifaces)
+        signed = lambda o: o.get("source", "QA_AUTHORED") == "QA_AUTHORED"  # noqa: E731 - the template was signed whole
+        return E + [f"the ACTIVE runtime manifest v{ma.version} no longer fits the current requirements or design: {e}"
+                    for e in binding_errors(ma.manifest, mapped, signed)]
+
     # ------------------------------------------------------------------ registration
     def problems(self, manifest, req: RequirementsView, *, decided_by: Mapping | None = None, reason: str = "",
                  open_defect_obligations: Iterable[str] = (),
@@ -388,24 +451,7 @@ class RuntimeManifestRegistry:
             E.append("FR-VR-36: every journey and check must be an object")
         if not obl:
             E.append("FR-VR-36: no verification obligation (journey or check)")
-        cov = {c for _, j in obl if j.get("mandatory", True) and is_attested(j) for c in j.get("criteria") or []}
-        miss = [c for c in req.mandatory_criteria if c not in cov]
-        if miss:
-            E.append(f"FR-VR-33/36: mandatory criteria with no mandatory QA-attested verification obligation: {miss}")
-        E += cli_only_errors(m, req.approved_interfaces, is_attested)
-        crit = {i.get("prohibition") for _, j in obl if j.get("mandatory", True) and is_attested(j)
-                and (j.get("oracle") or {}).get("type") == "JUDGED"
-                and any(isinstance(a, dict) and a.get("op") == "source" for a in j.get("corroborate") or [])
-                for i in (j.get("oracle") or {}).get("checklist") or [] if isinstance(i, dict) and i.get("critical")}
-        pmiss = [p for p in req.mandatory_prohibitions if p not in crit]
-        if pmiss:
-            E.append(f"FR-VR-17 (P10): specification prohibitions with no critical item in a mandatory code review of the source: {pmiss}")
-        ds = design_state(list(req.approved_interfaces) if req.approved_interfaces is not None else None)
-        if ds == "STATEFUL" and not has_state_model_restart(m):
-            E.append("FR-VR-36 (K07): the approved design keeps durable state, so the profile must use the STATE_MODEL oracle with a "
-                     "mandatory journey that writes, restarts and compares the views with the expected state")
-        elif needs_restart_check(m) and not has_restart_check(m):
-            E.append("FR-VR-36: a product that keeps durable state needs a mandatory obligation that writes, restarts and then observes")
+        E += binding_errors(m, req, is_attested)
         for j in m["journeys"]:
             if not isinstance(j, dict):
                 continue
@@ -420,10 +466,6 @@ class RuntimeManifestRegistry:
                     t = (s.get("oracle") or {}).get("type")
                     if t not in OR.ORACLE_TYPES or t == "STATE_MODEL" or t not in orc:
                         E.append(f"FR-VR-36: journey {j.get('id')} check oracle {t!r} unknown or not in the profile")
-        for _, j in obl:
-            bad = [c for c in j.get("criteria") or [] if c not in req.known_criteria]
-            if bad:
-                E.append(f"FR-VR-36: obligation {j.get('id')} names criteria of no known requirement: {bad}")
         ids = [j.get("id") for _, j in obl]
         if len(ids) != len(set(ids)):
             E.append("FR-VR-36: obligation ids must be unique across journeys and checks")
@@ -499,6 +541,23 @@ class RuntimeManifestRegistry:
         reg = RegisteredManifest(aid, record, d, "ACTIVE")
         self._versions.append(reg)
         return reg
+
+    @staticmethod
+    def _signature_problems(extra: Mapping, signers: Any, version: int) -> list[str]:
+        att = extra.get("attestation") if isinstance(extra.get("attestation"), Mapping) else {}
+        qa = att.get("qa") if isinstance(att.get("qa"), Mapping) else {}
+        if signers is None:
+            return [f"the ACTIVE runtime manifest v{version} is pre-attested and no QA signer register is composed "
+                    "(fail closed)"]
+        entry = signers.active(qa.get("id"), att.get("key_id"))
+        if entry is None:
+            return [f"the QA key {att.get('key_id')!r} of {qa.get('id')!r} that attested the ACTIVE runtime manifest "
+                    f"v{version} is not ACTIVE in the QA signer register now (revoked or removed)"]
+        if entry.get("use") != att.get("use") or extra.get("attestation_use") != att.get("use"):
+            return [f"the ACTIVE runtime manifest v{version}: attestation use {att.get('use')!r} is not its key's use"]
+        if not signature_valid(entry["public_key"], att.get("body_digest"), att.get("signature")):
+            return [f"the QA signature of the ACTIVE runtime manifest v{version} does not verify"]
+        return []
 
     # ------------------------------------------------------------------ CR-0012 amendment 3: pre-attested per slice
     def register_preattested(self, template: Mapping, preattested: Mapping, req: RequirementsView, *, registrar: Mapping,
