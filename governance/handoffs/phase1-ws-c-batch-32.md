@@ -569,3 +569,12 @@ record:verified_baseline), so the planner knows whether the rule applies. A enfo
   - binds provider request_resolution_binds;
   - compose_resolution_reader;
   - CR-0016 routing check.
+- cp17g: A found STR-08 refuses asmh/req/coverage.py::_owner_granted, an unregistered GRANTED reader that was also
+  weaker than B's (no owner role, no expiry). Removed. resolutions_of now fails closed: with no composed reader
+  (B's ApprovalGuards.owner_resolution_current via compose_resolution_reader) no resolution counts, and the
+  UNRESOLVED finding says "no owner resolution reader composed". New test:
+  test_with_no_composed_reader_or_a_reader_that_refuses_no_resolution_counts.
+  - test_request_coverage 18/18;
+  - the operator/agent/pending/denied grant cases moved to B's reader tests;
+  - test_structural_conformance -k str08 passes. The rest of that file fails the same way with or without this
+    change (C branch without A's code).

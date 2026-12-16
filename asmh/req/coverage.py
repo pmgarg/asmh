@@ -364,8 +364,9 @@ def coverage_report(request_text: str, requirements: Sequence[Mapping[str, Any]]
         res = resolutions.get(pid)
         if blocking[pid]:
             row["status"] = "UNRESOLVED"
+            why = "" if RESOLUTION_CURRENT is not None else "; no owner resolution reader composed"
             find("UNRESOLVED", pid, f"{pid} is named by {', '.join(sorted(set(blocking[pid])))} in the elicitation "
-                 f"report and the owner has not resolved it (only the project owner can): \"{text}\"")
+                 f"report and the owner has not resolved it (only the project owner can{why}): \"{text}\"")
             continue
         if res is not None and res.get("decision") == "EXCLUDE":
             row.update(status="EXCLUDED_BY_OWNER", resolution=res.get("record"))
@@ -540,30 +541,15 @@ def request_resolution_binds(view: Any, resolution_id: str) -> dict[str, Any] | 
     return {"artifact_digests": [resolution_binds_digest(r)]}
 
 
-def _owner_granted(view: Any, project_id: str, resolution_id: str) -> tuple[bool, str]:
-    """C's own reading when no approval reader is composed: a GRANTED ASK approval of this project, subject this
-    record, decided by a human, whose binds digest is that of the current binds (B's binds_digest). B's
-    ApprovalGuards.owner_resolution_current also checks the owner role and expiry; A composes it as `current`."""
-    from asmh.policy.api import binds_digest
-    binds = request_resolution_binds(view, resolution_id)
-    if binds is None:
-        return False, "the resolution is stale"
-    for a in view.projections("approval"):
-        d = thaw(a.data)
-        subj = d.get("subject") or {}
-        if (a.state == "GRANTED" and d.get("kind") == "ASK" and subj == {"type": RESOLUTION_SUBJECT, "id": resolution_id}
-                and d.get("project_id") == project_id and (d.get("approver") or {}).get("kind") == "human"
-                and d.get("binds_digest") == binds_digest(binds)):
-            return True, ""
-    return False, "no current owner grant"
-
-
 def resolutions_of(view: Any, project_id: str, request_text: str, *, current: Any = None) -> dict[str, dict[str, Any]]:
     """part id -> the owner's resolution in force: a record:request_resolution of this project for the current
-    request and part digests whose owner ASK approval is current. `current(view, project_id, resolution_id) ->
-    (ok, why)` is B's ApprovalGuards.owner_resolution_current (owner role, human, unexpired, binds equal); without it
-    C's own reading `_owner_granted` is used. Pending, denied, stale or non-owner decisions resolve nothing."""
-    check = current or _owner_granted
+    request and part digests whose owner ASK approval is current by `current(view, project_id, resolution_id) ->
+    (ok, why)`, which is B's ApprovalGuards.owner_resolution_current (owner role, human, unexpired, binds equal;
+    composed by A through asmh.req.api.compose_resolution_reader). Fail closed: with no reader composed, no
+    resolution counts ("no owner resolution reader composed"), so every named part stays UNRESOLVED."""
+    if current is None:
+        return {}
+    check = current
     parts = {p["id"]: p for p in request_parts(request_text)}
     rdig = request_digest(request_text)
     out: dict[str, dict[str, Any]] = {}

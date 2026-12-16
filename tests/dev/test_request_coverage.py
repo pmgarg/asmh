@@ -187,6 +187,11 @@ def proj(eid, state, data):
     return SimpleNamespace(entity_id=eid, state=state, data=data, version=1)
 
 
+def OWNER_SAYS_CURRENT(view, project_id, resolution_id):
+    """Stands for B's composed reader answering "current" (its own tests decide who may grant)."""
+    return True, ""
+
+
 def _world(text, entry, *, approver=OWNER, state="GRANTED", digest=None, part_id="S6.a"):
     pid, rid = "prj_X", "art_REQ"
     part = {x["id"]: x for x in request_parts(text)}[part_id]
@@ -211,28 +216,32 @@ def test_an_open_or_agent_resolved_entry_blocks_and_only_an_owner_grant_resolves
     agent = {**entry, "status": "RESOLVED", "resolution": "EXCLUDE: $PORT is out of scope for this increment"}
     assert kinds(coverage_findings(RUN37, reqs(add=(LISTEN,)), entries=[agent])) == ["UNRESOLVED"]  # agent alone
     view, pid, aid = _world(RUN37, agent, part_id="S2.d")
-    res = resolutions_of(view, pid, RUN37)
+    assert resolutions_of(view, pid, RUN37) == {}                              # no reader composed: fail closed
+    res = resolutions_of(view, pid, RUN37, current=OWNER_SAYS_CURRENT)
     assert res == {"S2.d": {"decision": "EXCLUDE", "entry": "ambiguity AMB-1", "record": aid,
                             "text": agent["resolution"]}}
     rep = coverage_report(RUN37, reqs(add=(LISTEN,)), entries=[agent], resolutions=res)
     assert rep["verdict"] == "PASS" and {r["id"]: r["status"] for r in rep["parts"]}["S2.d"] == "EXCLUDED_BY_OWNER"
     clarify = {**agent, "resolution": "$PORT means the TCP port; 8080 when unset"}   # a clarification still needs
     view, pid, aid = _world(RUN37, clarify, part_id="S2.d")                          # a requirement carrying it
-    res = resolutions_of(view, pid, RUN37)
+    res = resolutions_of(view, pid, RUN37, current=OWNER_SAYS_CURRENT)
     assert res["S2.d"]["decision"] == "CLARIFY"
     assert kinds(coverage_findings(RUN37, reqs(add=(LISTEN,)), entries=[clarify], resolutions=res)) == ["MISSING"]
     assert coverage_findings(RUN37, reqs(), entries=[clarify], resolutions=res) == []
 
 
-@pytest.mark.parametrize("approver, state, digest", [
-    ({"id": "asmh-eval-operator", "kind": "service"}, "GRANTED", None),          # the evaluation operator
-    ({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV", "kind": "agent_role"}, "GRANTED", None),   # an agent
-    (OWNER, "PENDING", None), (OWNER, "DENIED", None),
-    (OWNER, "GRANTED", "sha256:" + "0" * 64)])                                  # granted, but for other binds
-def test_an_operator_or_agent_or_undecided_or_mismatched_resolution_resolves_nothing(approver, state, digest):
+def test_with_no_composed_reader_or_a_reader_that_refuses_no_resolution_counts():
+    """Who may resolve is B's (ApprovalGuards.owner_resolution_current: owner role, human, unexpired, equal binds;
+    B's tests refuse the operator, agents, other roles and the requester). C has no reader of its own: with none
+    composed nothing resolves and the finding says so; a reader that refuses resolves nothing either."""
     entry = {"id": "conflict CON-1", "names": ["S6.a"], "status": "RESOLVED", "resolution": "EXCLUDE: not a behaviour"}
-    view, pid, aid = _world(RUN37, entry, approver=approver, state=state, digest=digest)
+    view, pid, aid = _world(RUN37, entry)
     assert resolutions_of(view, pid, RUN37) == {}
+    assert resolutions_of(view, pid, RUN37, current=lambda v, p_, r: (False, "granted by the operator")) == {}
+    assert resolutions_of(view, pid, RUN37, current=OWNER_SAYS_CURRENT)["S6.a"]["record"] == aid
+    assert cov.RESOLUTION_CURRENT is None
+    (f,) = coverage_findings(RUN37, reqs(), entries=[entry])
+    assert f.startswith("UNRESOLVED: S6.a") and "no owner resolution reader composed" in f
 
 
 def test_a_composed_resolution_reader_decides_and_a_stale_resolution_resolves_nothing():
@@ -246,7 +255,8 @@ def test_a_composed_resolution_reader_decides_and_a_stale_resolution_resolves_no
     new_req = proj(req.entity_id, "RECORDED", {**req.data, "text": changed})
     view.by_type["record:project_request"] = [new_req]
     view.by_type["project"] = [proj(pid, "REQUIREMENTS", {"project_id": pid, "request_ref": request_ref_of(new_req)})]
-    assert request_resolution_binds(view, aid) is None and resolutions_of(view, pid, changed) == {}
+    assert request_resolution_binds(view, aid) is None
+    assert resolutions_of(view, pid, changed, current=OWNER_SAYS_CURRENT) == {}     # stale: the part digest moved
 
 
 # ------------------------------------------------------------------------------------------------ composed
