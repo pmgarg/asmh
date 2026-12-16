@@ -61,6 +61,15 @@ EVAL_OPERATOR_GRANTS: dict[str, frozenset[str]] = {"DISCOVERY": frozenset({"owne
                                                    "SPEC": frozenset({"owner"}), "REVIEW": frozenset({"reviewer"}),
                                                    "TEST_REVIEW": frozenset({"reviewer"})}   # amendment 2 (10:53 UTC)
 EVALUATION_KEYS = ("protocol_digest", "trial_id", "arm")
+# CR-0021 condition 6 (owner-approved 2026-12-16 16:17 UTC): an ambiguity, conflict or exclusion about a part of the
+# original request is resolved only by the owner. Such a decision is an ASK approval for the `owner` role whose subject
+# is ("request_resolution", <record:request_resolution id>) (names agreed with workstream C), decided by a human
+# holding the `owner` role; agents, services, the requester, the evaluation operator (CR-0012 amendment 4 covers
+# assumptions only) and any other role (the security approver included) are refused. Its binds come from C's provider
+# request_resolution_binds: artifact_digests [resolution record digest, request digest, part digest], None when stale,
+# so a changed request, part or resolution makes the decision stale.
+OWNER_RESOLUTION_SUBJECTS = frozenset({"request_resolution"})
+OWNER_RESOLUTION_KIND, OWNER_RESOLUTION_ROLE = "ASK", "owner"
 # REVIEW by the operator: only of research plans and design records (CR-0012 item 3), i.e. subject ("artifact", id)
 # where id is a record of one of these types in the same project (WS-A design_stage).
 EVAL_OPERATOR_REVIEW_RECORDS = ("research_plan", "design_compilation")
@@ -368,9 +377,29 @@ class ApprovalGuards:
         return True, ""
 
     # -------------------------------------------------------------------------- decisions on a record
+    def owner_resolution_refusal(self, ctx: GuardContext) -> str | None:
+        """CR-0021: why this decider may not decide a request-part resolution (None: the record is no such
+        resolution, or the decider is a human owner deciding it)."""
+        data = thaw(ctx.entity.data)
+        subj = _subject(data)
+        if subj is None or subj[0] not in OWNER_RESOLUTION_SUBJECTS:
+            return None
+        ap = (ctx.command.guard_inputs or {}).get("approver")
+        if ap == EVAL_OPERATOR_ID or self.directory.is_eval_operator(ap):
+            return "the evaluation operator never resolves a request part (CR-0021; CR-0012 amendment 4 covers assumptions only)"
+        if ctx.machine != "approval" or data.get("kind") != OWNER_RESOLUTION_KIND \
+                or data.get("required_role") != OWNER_RESOLUTION_ROLE:
+            return "a request-part resolution is an ASK approval for the owner (CR-0021)"
+        if OWNER_RESOLUTION_ROLE not in self.directory.human_roles(ap):
+            return "only the owner resolves an ambiguity, conflict or exclusion of a request part (CR-0021)"
+        return None
+
     def approver_authorised(self, ctx: GuardContext):
         data = thaw(ctx.entity.data)
         ap = (ctx.command.guard_inputs or {}).get("approver")
+        refused = self.owner_resolution_refusal(ctx)
+        if refused:
+            return False, refused
         if ap == EVAL_OPERATOR_ID:
             return self.operator_allowed(ctx)
         roles = self.directory.human_roles(ap)
@@ -392,6 +421,9 @@ class ApprovalGuards:
         data = thaw(ctx.entity.data)
         ap = (ctx.command.guard_inputs or {}).get("approver")
         actor = ctx.command.actor or {}
+        refused = self.owner_resolution_refusal(ctx)
+        if refused:
+            return False, refused
         if ap == EVAL_OPERATOR_ID:
             return self.operator_allowed(ctx)
         if not self.directory.is_human(ap) or actor.get("id") != ap or actor.get("kind") != "human":
@@ -459,6 +491,24 @@ class ApprovalGuards:
         if revoked_hit:
             return False, f"the {kind} approval binds revoked or unverifiable evidence {sorted(set(revoked_hit))}"
         return False, f"no GRANTED {kind} approval bound to the current digest"
+
+    def owner_resolution_current(self, view: ReadView, project_id: str, resolution_id: str) -> tuple[bool, str]:
+        """CR-0021 reader for the coverage check: a GRANTED, unexpired owner ASK approval of
+        ("request_resolution", resolution_id) in this project, decided by a human owner, whose binds digest equals
+        the resolution's CURRENT binds (C's provider: resolution record, request and part digests). Else: unresolved."""
+        subject = ("request_resolution", resolution_id)
+        current = self.current_digest(view, subject)
+        if current is None:
+            return False, "the request part is unknown or has no binds provider (fail closed)"
+        now = self.clock()
+        for p in view.projections("approval"):
+            d = p.data
+            if (p.state == "GRANTED" and d.get("project_id") == project_id and _subject(d) == subject
+                    and d.get("kind") == OWNER_RESOLUTION_KIND and d.get("required_role") == OWNER_RESOLUTION_ROLE
+                    and d.get("binds_digest") == current and _parse(d["expires_at"]) > now
+                    and OWNER_RESOLUTION_ROLE in self.directory.human_roles((d.get("approver") or {}).get("id"))):
+                return True, ""
+        return False, "no owner resolution bound to the current request, part and resolution digests"
 
     def revoked_bound_evidence(self, data: Mapping[str, Any]) -> list[str]:
         """Evidence ids an approval binds that a signed revocation names (owner review A11: a revocation stops every
@@ -631,6 +681,14 @@ class ApprovalService:
             role = required_role or ("owner" if "owner" in roles else sorted(roles)[0])
             if role not in roles:
                 raise ValidationError(f"{kind} approvals are decided by {sorted(roles)}, not {role}")
+            if subject[0] in OWNER_RESOLUTION_SUBJECTS and (kind != OWNER_RESOLUTION_KIND
+                                                             or role != OWNER_RESOLUTION_ROLE):
+                raise ValidationError(f"a {subject[0]} is resolved only by an {OWNER_RESOLUTION_KIND} approval for "
+                                      f"the {OWNER_RESOLUTION_ROLE} (CR-0021), not {kind}/{role}")
+            if subject[0] in OWNER_RESOLUTION_SUBJECTS and (
+                    len(set((binds or {}).get("artifact_digests") or ())) < 2 or required_acknowledgements):
+                raise ValidationError("a request-part resolution binds at least the request and part digests and "
+                                      "acknowledges no assumptions (CR-0021)")
             phase, what = DISABLED["release"]
             if kind in RELEASE_APPROVAL_KINDS and RUNTIME_PHASE < phase:
                 raise PolicyDenied(f"{kind} approvals decide {what}, disabled until phase {phase} (R31)")
