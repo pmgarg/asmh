@@ -170,15 +170,19 @@ class ProductValidation:
                                                               else None)
 
     def manifest_ready(self, project_id: str) -> tuple[bool, str]:
-        req = self.requirements(project_id)
-        if self.registry(project_id).active(req.digest) is None:
-            return False, ("no ACTIVE runtime manifest bound to the current requirements: QA registers it (FR-VR-36, K04)")
-        return True, ""
+        """An ACTIVE manifest bound to the current requirements that still meets every registration rule over the
+        requirements and design in force now (run 33: registered before the design, it had no CR-0018 journey and the
+        merge was authorised); otherwise (False, why): the worker waits and QA registers a new version."""
+        why = self.registry(project_id).current_problems(self.requirements(project_id), signers=self.qa_signers())
+        return (False, "; ".join(why)) if why else (True, "")
 
     def merge_check(self, project_id: str) -> Callable[[str, str], tuple]:
         def check(task_id: str, tree: str) -> tuple:
-            svc = self.service(project_id)
-            return svc.merge_check(self.requirements(project_id), self.environment(project_id))(task_id, tree)
+            req = self.requirements(project_id)
+            why = self.registry(project_id).current_problems(req, signers=self.qa_signers())
+            if why:
+                return False, "K04: " + "; ".join(why), None
+            return self.service(project_id).merge_check(req, self.environment(project_id))(task_id, tree)
         return check
 
     def current_merge_session(self, project_id: str, tree: str) -> Session | None:
