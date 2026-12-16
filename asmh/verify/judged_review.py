@@ -136,6 +136,14 @@ class HumanJudgedReview:
         return {"review": record_id, "approval": apr, "items": got}
 
     # ------------------------------------------------------------------ reads
+    def live_requests(self, project_id: str | None = None) -> list[str]:
+        """The project's REVIEW approvals of judged reviews that are still REQUESTED (awaiting the human)."""
+        pid = project_id or self.project_id
+        with self.engine.store.read() as u:
+            return sorted(a.entity_id for a in ReadView(u).projections("approval")
+                          if a.data.get("project_id") == pid and a.data.get("kind") == REVIEW_KIND
+                          and (a.data.get("subject") or {}).get("type") == SUBJECT and a.state == "REQUESTED")
+
     def _record(self, rid: str, project_id: str | None = None):
         with self.engine.store.read() as u:
             p = ReadView(u).projection(f"record:{RECORD}", rid)

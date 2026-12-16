@@ -13,7 +13,8 @@ controller's merge decision (at authorisation and again at the I01 claim) reads 
   without it, every dependency manifest the candidate changed against its merge base with the target counts as never
   admitted (fail closed; nothing changed = nothing undeclared);
 * ``constraint_graph``: the port ``constraint_graph_of(task_id, tree)``; without it, a task whose requirements carry
-  prohibitions gets "UNEVALUATED" (refused) and a task with none has no constraint graph (None);
+  prohibitions gets "UNEVALUATED" (refused) and a task with none has no constraint graph (None). Phase 1 composes
+  ``ProductValidation.prohibition_review`` (CR-0017: the human judged source review of this merge tree);
 * ``product_validation``: the port ``product_validation_of(project_id)`` (D's ProductValidationService.merge_check);
   without it the check refuses unless every interface of the CURRENT design is of a kind a running product does not
   expose (library, numeric routine, data entity, state machine, configuration: nothing runnable to validate); a design
@@ -294,6 +295,12 @@ class IntegrationWorker:
             s = self.product.validate_merge_tree(project_id, ctl.host, tree=cur.record["tree"],
                                                  target_revision=cur.record["target_revision"],
                                                  candidate=mr.requested_commit)
+            # run 39 (CR-0017): a session left UNVERIFIABLE by a human source review still REQUESTED waits for the human
+            # (authorise would refuse the request for good); once decided, validate_merge_tree runs the session again
+            pending = self.product.awaiting_review(project_id, s)
+            if pending:
+                return {"action": "WAITING", "reason": f"awaiting the human judged review of the source (approvals "
+                                                       f"{pending}) on merge-tree session {s.id}"}
             # run 32 (CR-0018): a PASSing session is the evidence of the task's CLI-only criteria (signed, per criterion)
             ids, why = self.product.publish_cli_evidence(project_id, s, candidate=mr.requested_commit, task_id=mr.task)
             note = {k: v for k, v in (("cli_evidence", ids), ("cli_evidence_missing", why)) if v}

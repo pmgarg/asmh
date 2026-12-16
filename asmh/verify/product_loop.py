@@ -349,11 +349,68 @@ class ProductValidation:
                                     note=f"product validation: CLI-only journeys observed for {[o['obligation_id'] for o in new]}")
         return []
 
+    def awaiting_review(self, project_id: str, session: Session) -> list[str]:
+        """Run 39: the human judged-review approvals (source review, CR-0017) that ``session`` ended without and that are
+        still REQUESTED: while any is, a non-PASS session waits for the human instead of refusing the merge."""
+        if session.verdict == "PASS" or not session.judged_pending:
+            return []
+        live = getattr(self.judge, "live_requests", None)
+        return sorted(set(session.judged_pending) & set(live(project_id))) if callable(live) else []
+
+    def prohibition_review(self, task_id: str, tree: str) -> str | None:
+        """Phase 1 ``constraint_graph_of(task_id, tree)`` for merge_checks (P13/FR-RQ-09 as CR-0017 decides it until
+        phase 4: a specification prohibition is checked by a human judged review of the source). None when the task's
+        requirements carry no prohibition, or when, for every prohibition, the CURRENT MERGE_CANDIDATE session of exactly
+        this merge tree ran a mandatory JUDGED source review naming it as a critical item and every such check PASSED (the
+        human's verdict is bound to that tree's snapshot by asmh.verify.judged_review). Otherwise the reason: "FAIL: ..."
+        when such a check FAILED or a prohibition has no such check in the ACTIVE manifest, else
+        "AWAITING_HUMAN_REVIEW: ..." (no current session of the tree, or the review undecided)."""
+        def read(v):
+            t = v.projection("task", task_id)
+            if t is None:
+                return None, []
+            d = thaw(t.data)
+            out = []
+            for r in d.get("requirement_refs") or []:
+                p = v.projection("requirement", r.get("id")) if isinstance(r, Mapping) else None
+                if p is not None:
+                    out += [x["id"] for x in p.data.get("prohibitions") or [] if isinstance(x, Mapping) and x.get("id")]
+            return d.get("project_id"), sorted(set(out))
+        pid, prohibitions = self._view(read)
+        if not prohibitions:
+            return None
+        req, env = self.requirements(pid), self.environment(pid)
+        ma = self.registry(pid).active(req.digest)
+        if ma is None:
+            return "AWAITING_HUMAN_REVIEW: no ACTIVE runtime manifest bound to the current requirements (CR-0017)"
+        checks = {p: sorted(str(j.get("id")) for j in list(ma.manifest.get("checks") or []) + list(ma.manifest.get("journeys") or [])
+                            if isinstance(j, Mapping) and j.get("mandatory", True)
+                            and (j.get("oracle") or {}).get("type") == "JUDGED"
+                            and any(isinstance(a, Mapping) and a.get("op") == "source" for a in j.get("corroborate") or [])
+                            and any(isinstance(i, Mapping) and i.get("critical") and i.get("prohibition") == p
+                                    for i in (j.get("oracle") or {}).get("checklist") or []))
+                  for p in prohibitions}
+        none = sorted(p for p, ids in checks.items() if not ids)
+        if none:
+            return f"FAIL: prohibitions {none} have no mandatory judged source review in the ACTIVE manifest (CR-0017)"
+        s = self.service(pid).current(tree, "MERGE_CANDIDATE", req, env)
+        if s is None:
+            return f"AWAITING_HUMAN_REVIEW: no CURRENT MERGE_CANDIDATE session of tree {tree} (CR-0017)"
+        got = {str(c.get("id")): c.get("verdict") for c in s.record.get("checks") or [] if isinstance(c, Mapping)}
+        failed = sorted({i for ids in checks.values() for i in ids if got.get(i) == "FAIL"})
+        if failed:
+            return f"FAIL: judged source reviews {failed} of tree {tree} FAILED (session {s.id}, CR-0017)"
+        open_ = sorted({i for ids in checks.values() for i in ids if got.get(i) != "PASS"})
+        if open_:
+            return (f"AWAITING_HUMAN_REVIEW: judged source reviews {open_} of tree {tree} are not PASS in session {s.id} "
+                    "(a human reviewer decides; CR-0017)")
+        return None
+
     def validate_merge_tree(self, project_id: str, host: Any, *, tree: str, target_revision: str, candidate: str) -> Session:
         """The MERGE_CANDIDATE session of ``tree`` (the tested merge tree of ``target_revision`` and ``candidate``)."""
         svc, req, env = self.service(project_id), self.requirements(project_id), self.environment(project_id)
         s = svc.current(tree, "MERGE_CANDIDATE", req, env)
-        if s is not None:
+        if s is not None and not svc.judged_review_decided(s):     # run 39: a decided source review is read anew
             return s
         mc = host.commit_tree(tree, [target_revision, candidate], f"prospective merge of {candidate[:12]} at "
                               f"{target_revision[:12]} (product validation)\n")
