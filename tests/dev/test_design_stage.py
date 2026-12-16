@@ -89,6 +89,9 @@ class World:
         c["implementation_order"] = [{"interfaces": ["IF-SUBMIT"], "layer": "api", "step": 1}]
         ob = c["test_obligations"][0]
         ob.update(id="TO-1", interfaces=["IF-SUBMIT"], criteria=list(self.crit), tier=2)
+        with self.store.read() as u:          # compiled against the APPROVED requirement versions (P07 compares them)
+            c["requirement_versions"] = [{"id": k, "version": v} for k, v in
+                                         sorted(DS.approved_requirement_versions(ReadView(u), self.prj).items())]
         c.update(over)
         return c
 
@@ -155,8 +158,9 @@ def test_sr01_coverage_matches_the_reference_kernel():
             for alt in (False, True):
                 mine = DS.derive_coverage(copy.deepcopy(c), crit, alternatives_approved=alt)
                 ref = RS.derive_coverage(copy.deepcopy(c), crit, alternatives_approved=alt)
-                assert mine.pop("criteria_by_product_validation") == []      # CR-0018: no CLI_COMMAND realiser here
                 assert mine == ref
+                # every consumer (C's in-run check, P07, rework findings) renders each non-verdict key as a finding
+                assert (mine["verdict"] == "COMPLETE") == (not any(v for k, v in mine.items() if k != "verdict"))
                 verdicts.add(mine["verdict"])
     assert verdicts == {"COMPLETE", "INCOMPLETE"}
 
@@ -178,7 +182,8 @@ def test_cr0018_a_criterion_realised_only_by_cli_commands_is_covered_by_a_tier_1
     c["test_obligations"].append(t1)
     cov = DS.derive_coverage(copy.deepcopy(c), ["C1", "C2"])
     assert cov["verdict"] == "COMPLETE", cov
-    assert cov["criteria_by_product_validation"] == ["C2"]
+    assert not any(v for k, v in cov.items() if k != "verdict"), cov       # run 28: nothing rendered as a finding
+    assert DS.criteria_by_product_validation(c, ["C1", "C2"]) == ["C2"]
     # without any obligation for it, the CLI-only criterion is uncovered
     no_ob = copy.deepcopy(c)
     no_ob["test_obligations"] = [o for o in no_ob["test_obligations"] if o["id"] != "TO-INSTALL"]
@@ -189,7 +194,7 @@ def test_cr0018_a_criterion_realised_only_by_cli_commands_is_covered_by_a_tier_1
     mixed["interfaces"][0]["realises"] = ["C1", "C2"]
     cov = DS.derive_coverage(mixed, ["C1", "C2"])
     assert cov["verdict"] == "INCOMPLETE" and "C2" in cov["criteria_without_test_obligation"], cov
-    assert cov["criteria_by_product_validation"] == []
+    assert DS.criteria_by_product_validation(mixed, ["C1", "C2"]) == []
     # a tier 2 obligation for an API criterion is still required
     no_t2 = copy.deepcopy(c)
     no_t2["test_obligations"][0]["tier"] = 1
@@ -491,3 +496,25 @@ def test_a_contract_is_refused_before_a_compilation_and_for_an_interface_it_does
     errs = DS.interface_contract_problems(w.view(), w.prj, dict(contract, interface=other))
     assert errs and "defines no interface with this id" in errs[0]
 
+
+def test_p07_refuses_a_design_compiled_against_another_requirement_version():
+    """Phase 2 w2 finding: coverage was re-derived from the current criteria, but the versions the design binds were
+    never compared, so a design compiled from an older requirement version could pass P07."""
+    w = World()
+    g = preds().design_coverage_complete
+    good = w.compilation()
+    (ref,) = good["requirement_versions"]
+    rid, p = w.design(dict(good, requirement_versions=[dict(ref, version=ref["version"] + 1)]))
+    ok, why = g(w.ctx())
+    assert not ok and "other requirement versions" in why and rid
+    w.design(good, rid=rid, version=p.version)
+    assert g(w.ctx())[0]
+
+
+
+def test_cr0018_cli_only_criteria_are_those_every_realiser_of_which_is_a_cli_command():
+    comp = {"interfaces": [{"id": "IF-API", "kind": "API_OPERATION", "realises": ["R.AC1", "R.AC2"]},
+                           {"id": "IF-INSTALL", "kind": "CLI_COMMAND", "realises": ["R.AC2", "R.AC3"]},
+                           {"id": "IF-BUILD", "kind": "CLI_COMMAND", "realises": ["R.AC3", "R.AC4"]}]}
+    assert DS.cli_only_criteria(comp) == {"R.AC3", "R.AC4"}       # R.AC2 is also served over the API
+    assert DS.cli_only_criteria({}) == set()

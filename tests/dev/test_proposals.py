@@ -79,9 +79,15 @@ def graph(w, *items):
     return {"objectives": ["o1"], "add_tasks": [w.item(i) for i in items] or [w.item("a")], "remove_task_ids": []}
 
 
-def compilation(pid):
+def compilation(pid, world=None):
+    """The K5 example compilation for `pid`; with the world, compiled against its APPROVED requirement versions."""
     c = json.loads((EX / "artifacts/design-compilation/valid-min.json").read_text())
     c["project_id"] = pid
+    if world is not None:
+        from asmh.core.api import ReadView
+        with world.store.read() as u:
+            c["requirement_versions"] = [{"id": k, "version": v} for k, v in
+                                         sorted(DS.approved_requirement_versions(ReadView(u), pid).items())]
     return c
 
 
@@ -164,7 +170,7 @@ def test_a_revoked_run_a_dead_run_or_a_superseded_lease_token_commits_nothing(w)
 
 def test_a_kind_not_listed_for_the_role_and_task_kind_is_rejected(w):
     run = live_run(w)                                             # planner on a PLANNING task
-    ack = pipeline(w).accept(run, proposal(run, "design_compilation.submit", {"compilation": compilation(w.prj)}))
+    ack = pipeline(w).accept(run, proposal(run, "design_compilation.submit", {"compilation": compilation(w.prj, w)}))
     assert "not permitted for role 'planner' on a PLANNING task" in errors(ack)
 
 
@@ -218,9 +224,9 @@ def test_committers_only_for_kinds_the_contract_lists():
 def test_a_design_compilation_is_one_versioned_record_authored_by_the_run_and_decides_nothing(wd):
     run = live_run(wd)
     p = pipeline(wd)
-    first = p.accept(run, proposal(run, "design_compilation.submit", {"compilation": compilation(wd.prj)}))
+    first = p.accept(run, proposal(run, "design_compilation.submit", {"compilation": compilation(wd.prj, wd)}))
     assert first["status"] == "ACCEPTED" and first["committed"]["entity"] == "record:design_compilation"
-    again = p.accept(run, proposal(run, "design_compilation.submit", {"compilation": compilation(wd.prj)}))
+    again = p.accept(run, proposal(run, "design_compilation.submit", {"compilation": compilation(wd.prj, wd)}))
     assert again["committed"]["id"] == first["committed"]["id"] and again["committed"]["version"] == 2
     rec = wd.proj("record:design_compilation", first["committed"]["id"])
     ev = [e.envelope for e in wd.store.iter_events() if e.envelope["subject"]["id"] == rec.entity_id][-1]
@@ -392,7 +398,7 @@ def test_an_interface_contract_that_differs_from_the_compilation_is_refused_in_r
     definition of their interfaces, so each needed a REVIEW nothing requests. The agent now hears it in run."""
     run = live_run(wd)
     p = pipeline(wd)
-    comp = compilation(wd.prj)
+    comp = compilation(wd.prj, wd)
     contract = json.loads((EX / "artifacts/interface-contract/valid-min.json").read_text())
     contract["project_id"] = wd.prj
     same = comp["interfaces"][0]
@@ -410,3 +416,21 @@ def test_an_interface_contract_that_differs_from_the_compilation_is_refused_in_r
     assert "defines no interface with this id" in msg                                 # not in the compilation
     ack = p.accept(run, proposal(run, "interface_contract.update", {"contract": dict(contract, interface=same)}))
     assert ack["status"] == "ACCEPTED", ack                                           # identical: accepted
+
+
+def test_a_design_compilation_must_bind_exactly_the_approved_requirement_versions(wd):
+    """Phase 2 w2 finding: P07 never compared the versions a design claims to be compiled from. The author is told in
+    run: a missing, older or unapproved requirement version is refused, nothing is stored."""
+    run = live_run(wd)
+    p = pipeline(wd)
+    good = compilation(wd.prj, wd)
+    (ref,) = good["requirement_versions"]
+    for bad, why in ((dict(good, requirement_versions=[dict(ref, version=ref["version"] - 1)]), "the APPROVED version is"),
+                     (dict(good, requirement_versions=[{"id": "req_01J00000000000000000000009", "version": 1}]),
+                      "not an APPROVED requirement"),
+                     (compilation(wd.prj), "omits APPROVED requirement")):
+        assert why in errors(p.accept(run, proposal(run, "design_compilation.submit", {"compilation": bad})))
+    with wd.store.read() as u:
+        assert not list(u.projections.list("record:design_compilation"))
+    assert p.accept(run, proposal(run, "design_compilation.submit", {"compilation": good}))["status"] == "ACCEPTED"
+

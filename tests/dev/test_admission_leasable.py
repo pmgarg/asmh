@@ -71,3 +71,27 @@ def test_a_task_budget_that_cannot_hold_two_worst_case_calls_is_refused_with_the
     (impl,) = _submit(p, planner, build_item(rid, {"tokens": 700000, "cost_usd": 2.0, "wall_seconds": 900}), adm,
                       key="g2")
     assert p.state("task", impl) in ("PENDING", "READY", "LEASED")
+
+
+def test_cr0018_a_build_task_whose_criteria_are_all_cli_only_is_refused(store):  # noqa: F811
+    """CR-0018: a criterion realised only by CLI_COMMAND interfaces has no protected test, so a build task carrying
+    only such criteria would reach T12 with an empty expected set (INV-14) and could never pass verification. The
+    planner is told in run to give that work to a task that also carries a criterion a protected test verifies."""
+    from asmh.arch.api import current_design_record
+    from asmh.core.api import ReadView, new_id, thaw
+    from tests.dev.test_integration_flow import DESIGNER
+
+    p = Platform(store)
+    rid, planner = to_planning(p)
+    with p.store.read() as u:
+        rec = current_design_record(ReadView(u), p.prj)
+    content = thaw(rec.data)["content"]          # the design now realises the criterion by an install command only
+    content["interfaces"] = [dict(i, kind="CLI_COMMAND") for i in content["interfaces"]]
+    p.eng.put_record("design_compilation", rec.entity_id, {"project_id": p.prj, "content": content},
+                     project_id=p.prj, actor=DESIGNER, idempotency_key=new_id("evt"), expected_version=rec.version)
+    adm = PlannerAdmission(p.eng, p.leases)
+    with pytest.raises(Rejected) as exc:
+        _submit(p, planner, build_item(rid), adm)
+    msg = " ".join(exc.value.extensions.get("reasons") or [str(exc.value)])
+    assert "CR-0018: impl-1" in msg and f"'{rid}.AC1'" in msg and "protected test" in msg
+    assert not [t for t in p.listing("task") if t.data.get("kind") == "IMPLEMENTATION"]      # nothing committed

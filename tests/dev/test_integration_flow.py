@@ -387,6 +387,9 @@ def compilation(p, interfaces=("IF-APPROVE",), kind=None):
             req = u.projections.get("requirement", rid)
         base["nodes"] = [dict(n, requirement={**n["requirement"], "id": rid,
                                               "version": req.data.get("version", req.version)}) for n in base["nodes"]]
+    with p.store.read() as u:        # P07 compares the versions the design binds with the APPROVED versions
+        versions = DS.approved_requirement_versions(ReadView(u), p.prj)
+    base["requirement_versions"] = [{"id": k, "version": v} for k, v in sorted(versions.items())]
     iface, ob = base["interfaces"][0], base["test_obligations"][0]
     if kind:                                 # a read-only operation of the given kind (GET: no durable state)
         iface = dict(iface, kind=kind, semantics=dict(iface["semantics"], operation="GET /add"),

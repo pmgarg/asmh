@@ -113,8 +113,7 @@ def derive_coverage(comp: Mapping[str, Any], approved_criteria: Iterable[str],
     # CR-0018 (owner 2026-12-15 22:17 UTC): a criterion realised only by CLI_COMMAND interfaces (packaging, build and
     # install scripts the service does not expose) is covered by a tier 1 obligation; its controller observation is the
     # mandatory product-validation journey (CR-0017 cli step), never a protected test
-    kind_of = {i["id"]: i.get("kind") for i in ifs}
-    cli_only = {c for c, rs in realisers.items() if rs and all(kind_of.get(r) == "CLI_COMMAND" for r in rs)}
+    cli_only = cli_only_criteria(comp)
 
     def _covers(c, rs):
         rs = set(rs)
@@ -156,8 +155,16 @@ def derive_coverage(comp: Mapping[str, Any], approved_criteria: Iterable[str],
          "criterion_responsibility_uncovered": resp_gap, "dangling_references": dangling_refs,
          "duplicate_ids": dup, "interfaces_missing_from_order": missing_order}
     d["verdict"] = "INCOMPLETE" if any(v for v in d.values()) else "COMPLETE"
-    d["criteria_by_product_validation"] = sorted(ac & cli_only - crit_t2)      # CR-0018: informational, after verdict
+    # every key but `verdict` is a finding list (empty when COMPLETE): in-run checks, P07 and rework render them all
     return d
+
+
+def criteria_by_product_validation(comp: Mapping[str, Any], approved_criteria: Iterable[str]) -> list[str]:
+    """CR-0018: the APPROVED criteria of a compilation that no tier 2 obligation covers because only CLI_COMMAND
+    interfaces realise them; the mandatory product-validation journey verifies them. Informational, so it is not a
+    key of derive_coverage (run 28: an informational key there was rendered as a finding and refused the design)."""
+    t2 = {c for o in comp.get("test_obligations", []) or () if o.get("tier") == 2 for c in o.get("criteria", []) or ()}
+    return sorted(set(approved_criteria) & cli_only_criteria(comp) - t2)
 
 
 # ------------------------------------------------------------------------------------------------ SR-04 ADR
@@ -235,6 +242,54 @@ def approved_criteria(view, project_id: str) -> list[str]:
         if d.get("project_id") == project_id and r.state == "APPROVED" and not d.get("stale"):
             out.update(c for c in d.get("criteria") or [] if isinstance(c, str))
     return sorted(out)
+
+
+def approved_requirement_versions(view, project_id: str) -> dict[str, int]:
+    """{requirement id: version} of the project's APPROVED, not stale requirements (the set approved_criteria reads)."""
+    out: dict[str, int] = {}
+    for r in view.projections("requirement"):
+        d = thaw(r.data)
+        if d.get("project_id") == project_id and r.state == "APPROVED" and not d.get("stale"):
+            out[r.entity_id] = int(d.get("version", r.version))
+    return out
+
+
+def requirement_version_problems(view, project_id: str, compilation: Mapping[str, Any]) -> list[str]:
+    """The compilation's `requirement_versions` must be exactly the APPROVED requirement versions it was compiled
+    from (phase 2 w2 finding: P07 re-derived coverage from the current criteria but never compared the versions the
+    design claims to bind, so a design built on an older or unapproved requirement version could pass)."""
+    approved = approved_requirement_versions(view, project_id)
+    named: dict[str, Any] = {}
+    for x in compilation.get("requirement_versions") or ():
+        if isinstance(x, Mapping):
+            named[str(x.get("id"))] = x.get("version")
+    out = []
+    for rid, v in sorted(approved.items()):
+        if rid not in named:
+            out.append(f"requirement_versions omits APPROVED requirement {rid} (version {v})")
+        elif named[rid] != v:
+            out.append(f"requirement_versions names {rid} at version {named[rid]}; the APPROVED version is {v}")
+    for rid in sorted(set(named) - set(approved)):
+        out.append(f"requirement_versions names {rid}, which is not an APPROVED requirement of this project")
+    return out
+
+
+def cli_only_criteria(comp: Mapping[str, Any]) -> set[str]:
+    """CR-0018: the criteria a design compilation realises only by CLI_COMMAND interfaces (packaging, build and install
+    scripts the service does not expose). The mandatory product-validation journey observes them; no protected test
+    and no build-task verification (T12) can."""
+    kind_of = {i["id"]: i.get("kind") for i in comp.get("interfaces", []) or ()}
+    realisers: dict[str, set] = {}
+    for i in comp.get("interfaces", []) or ():
+        for c in i.get("realises", []) or ():
+            realisers.setdefault(c, set()).add(i["id"])
+    return {c for c, rs in realisers.items() if rs and all(kind_of.get(r) == "CLI_COMMAND" for r in rs)}
+
+
+def current_cli_only_criteria(view, project_id: str) -> set[str]:
+    """cli_only_criteria of the project's current design compilation (empty without a valid one)."""
+    comp, _ = compilation_of(current_design_record(view, project_id))
+    return cli_only_criteria(comp) if comp else set()
 
 
 def compilation_of(rec) -> tuple[dict | None, str]:
@@ -429,6 +484,9 @@ class DesignStagePredicates:
         crit = approved_criteria(ctx.view, pid)
         if not crit:
             return False, "no APPROVED requirement criteria"
+        stale = requirement_version_problems(ctx.view, pid, comp)
+        if stale:
+            return False, "design compiled against other requirement versions: " + "; ".join(stale)
         alt_ok = self._selected_comparison(ctx.view, pid, rec, comp, crit)[0] is not None
         d = derive_coverage(comp, crit, alternatives_approved=alt_ok)
         return d["verdict"] == "COMPLETE", "coverage INCOMPLETE: " + ", ".join(
@@ -907,6 +965,8 @@ class DesignStageController:
 
 __all__ = ["ADR", "ADR_ACCEPTANCE", "DesignStageController", "MAX_REWORK", "REWORK_RECORD", "rework_id", "spec_denial", "spec_review_failure", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
            "DESIGN_CONTROLLER", "DesignStagePredicates", "INTERFACE_CONTRACT", "interface_contract_problems",
+           "approved_requirement_versions", "requirement_version_problems", "cli_only_criteria",
+           "current_cli_only_criteria", "criteria_by_product_validation",
            "latest_interface_contracts", "RESEARCH_PLAN", "accept_adr",
            "acceptance_id", "adr_problems", "approved_criteria", "artifact_binds", "checks_id", "compilation_of",
            "content_digest", "derive_coverage", "derive_flow_compat", "granted_on", "put_artifact",
