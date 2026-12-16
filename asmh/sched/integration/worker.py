@@ -282,7 +282,8 @@ class IntegrationWorker:
             iv = verify_merge_tree(ctl.host, self.verifier, project_id=project_id, version=1, created_at=self.clock(),
                                    merge_request=mr_id, task_id=mr.task, candidate=mr.requested_commit,
                                    target_branch=mr.target_branch, plan=job["plan"], builder=job["builder"],
-                                   candidate_run=job.get("candidate_run"), verifying_run=new_id("run"))
+                                   candidate_run=job.get("candidate_run"), verifying_run=new_id("run"),
+                                   expected=job.get("expected"))
             ctl.record_integration(mr_id, iv)
             cur = iv
         if self.product is not None and cur.outcome == "PASS" and self.product.runtime_interfaces(project_id):
