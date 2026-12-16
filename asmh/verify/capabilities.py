@@ -37,7 +37,8 @@ CAPABILITIES: dict[str, dict[str, Any]] = {
         "interface_kinds": frozenset({"API_OPERATION", "DATA_ENTITY", "STATE_MACHINE", "CONFIG_SCHEMA"}),
         "requires_network_interface": True,
         "trigger_kinds": frozenset({"CALL"}),
-        "operators": ALL_OPERATORS - {"EMITS", "RAISES"},
+        # RAISES on a network-served operation = the error response (status/body) the test observes (run 36)
+        "operators": ALL_OPERATORS - {"EMITS"},
         "launch_settings": True, "restart": False, "stored_files": False, "dependency_services": False,
         "events": False, "concurrency": False, "runtime_languages": frozenset({"python"}),
     },

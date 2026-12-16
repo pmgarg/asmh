@@ -89,6 +89,7 @@ def test_the_register_is_plain_data():
     reg = register()
     assert reg[BLACK_BOX_TEST]["launch_settings"] is True and reg[BLACK_BOX_TEST]["restart"] is False
     assert "EMITS" not in reg[BLACK_BOX_TEST]["operators"] and reg[IN_PROCESS_TEST]["tiers"] == (1,)
+    assert "RAISES" in reg[BLACK_BOX_TEST]["operators"]
     assert reg[PRODUCT_JOURNEY]["restart"] is True and reg[PRODUCT_JOURNEY]["stored_files"] is True
 
 
@@ -101,3 +102,10 @@ def test_an_obligation_naming_no_design_interface_is_a_design_defect_not_a_test_
 
 def test_interfaces_may_be_named_by_name():
     assert obligation_route(ob(ifs=("GET /add",)), comp()) == (BLACK_BOX_TEST, None)
+
+
+def test_raises_on_an_http_operation_is_an_observable_error_response():
+    # run 36: TO-HEALTH-REFUSED (tier 2, CALL, RAISES on GET /health) ran and passed as a black-box test
+    assert obligation_route(ob(ops=("RAISES",)), comp()) == (BLACK_BOX_TEST, None)
+    route, why = obligation_route(ob(ops=("RAISES", "EMITS")), comp())
+    assert route is None and "EMITS" in why
