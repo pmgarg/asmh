@@ -325,7 +325,9 @@ def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowMo
                     break
             elif d == "cli":
                 if o.get("status") != "PASS":
-                    ok, why = False, f"step cli {st.get('command')}: {o.get('error') or 'exit ' + str(o.get('exit'))}"
+                    said = " ".join(str(o.get("tail") or "").split())[-300:]     # run 34: say why, not only the code
+                    ok, why = False, (f"step cli {st.get('command')}: {o.get('error') or 'exit ' + str(o.get('exit'))}"
+                                      + (f" ({said})" if said else ""))
                     break
             elif d == "expect_listed":
                 if model is None:
