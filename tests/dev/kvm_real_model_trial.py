@@ -400,6 +400,11 @@ def test_one_real_model_composed_trial_in_microvms(evidence, policy_trust, signe
                                  microvm={"artefacts": artefacts, "rootfs": rootfs},
                                  real_model=_real_model(budget, os.environ["ASMH_LEDGER_RUN"], key_file, gateways),
                                  dev_qa=True)
+    except BaseException as exc:         # run 39: a crash inside the trial still reports the spend and the error
+        report.update(outcome="CRASHED", exception=f"{type(exc).__name__}: {str(exc)[:1500]}")
+        p, op = getattr(exc, "trial_plane", (None, None))      # the plane up to the crash: tasks, diagnostics
+        raise
+    else:
         report.update(outcome=rec.outcome, final_state=rec.final_state, errors=[str(e)[:500] for e in rec.errors],
                       blockers=list(rec.blockers)[:20], rounds=rec.rounds,
                       # run 19 stalled with the build task VERIFYING and only the last round's reports kept: every
@@ -407,8 +412,16 @@ def test_one_real_model_composed_trial_in_microvms(evidence, policy_trust, signe
                       actions=[f"r{a['round']} {a['actor']}: {str(a['action'])[:600]}" for a in rec.actions
                                if a["actor"] not in ("dispatcher", "scheduler", "launcher", "jobs")][-200:])
     finally:
+        # run 39 (49871140087): the trial raised inside F.trial, so `p` was never bound and the report had no spend;
+        # the gateways' settled records exist regardless, so the money and the calls are always reported
+        recs = [r for g in gateways for r in getattr(getattr(g, "gateway", g), "records", [])]
+        t0 = min((r.at for r in recs), default=0.0)       # per call: where the tokens and the money went
+        report.update(model_calls=len(recs), charged_usd=round(sum(r.charged_usd for r in recs), 6),
+                      statuses=sorted({str(r.status) for r in recs}),
+                      calls=[{"s": round(r.at - t0), "status": r.status, "in": r.input_tokens,
+                              "cache_read": r.cache_read_input_tokens, "cache_write": r.cache_creation_input_tokens,
+                              "out": r.output_tokens, "usd": round(r.charged_usd, 6)} for r in recs])
         if p is not None:
-            recs = [r for g in gateways for r in getattr(getattr(g, "gateway", g), "records", [])]
             with p.store.read() as u:
                 tasks = {t.entity_id: {"kind": t.data.get("kind"), "state": t.state}
                          for t in u.projections.list("task") if t.data.get("project_id") == p.prj}
@@ -419,15 +432,9 @@ def test_one_real_model_composed_trial_in_microvms(evidence, policy_trust, signe
             st = trial_state(p.cp, p.prj)
             report.update(tasks=sorted(tasks.values(), key=lambda t: str(t["kind"])), runs=len(runs),
                           model_provenance=st["model_provenance"], isolation=st["isolation"],
-                          model_calls=len(recs), charged_usd=round(sum(r.charged_usd for r in recs), 6),
-                          statuses=sorted({str(r.status) for r in recs}),
                           budget_account_usd=st["model_usd"])
             report.update(_evidence_classes(p, report))
             report["usage"] = _usage(p, [r.entity_id for r in runs])
-            t0 = min((r.at for r in recs), default=0.0)       # per call: where the tokens and the money went
-            report["calls"] = [{"s": round(r.at - t0), "status": r.status, "in": r.input_tokens,
-                                "cache_read": r.cache_read_input_tokens, "cache_write": r.cache_creation_input_tokens,
-                                "out": r.output_tokens, "usd": round(r.charged_usd, 6)} for r in recs]
             report["runs_unrecorded"] = {r.entity_id: r.state for r in runs
                                          if report["model_provenance"].get(r.entity_id) == "UNRECORDED"}
         report_path.parent.mkdir(parents=True, exist_ok=True)
