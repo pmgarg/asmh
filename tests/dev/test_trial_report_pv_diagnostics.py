@@ -34,3 +34,24 @@ def test_the_report_explains_a_failed_merge_session_and_its_ticket(store):  # no
     assert t == {"ticket": "dt-pvs-1-1", "status": "OPEN", "stage": "MERGE_CANDIDATE", "class": "JOURNEY_FAILURE",
                  "where": "dev-install-restart", "route": "IMPLEMENTATION_REPAIR", "mandatory": True}
     assert "secret step" not in str(out)
+
+
+def test_run35_the_report_shows_what_each_builder_was_told_and_nothing_more(store):  # noqa: F811
+    from tests.dev.kvm_real_model_trial import _defect_reports
+    p = Platform(store)
+    p.prj = p.prj or new_id("prj")
+    for n in (2, 1):
+        p.eng.put_record("defect_report", new_id("art"), {
+            "project_id": p.prj, "task_id": "tsk-1", "attempt": n, "report_no": n,
+            "criterion_ref": "req_X.AC2", "failure_class": "LOCAL_DEFECT", "error_class": "TEST_FAILED",
+            "observed_behaviour": "y" * 700, "interface": "GET /health", "test_body": "secret test text"},
+            project_id=p.prj, actor=CONTROLLER, idempotency_key=f"dr{n}")
+    other = new_id("prj")
+    p.eng.put_record("defect_report", new_id("art"), {"project_id": other, "task_id": "tsk-9", "report_no": 1},
+                     project_id=other, actor=CONTROLLER, idempotency_key="dr-other")
+    out = _defect_reports(p)
+    assert [r["report_no"] for r in out] == [1, 2]
+    assert out[0] == {"task_id": "tsk-1", "report_no": 1, "attempt": 1, "criterion_ref": "req_X.AC2",
+                      "failure_class": "LOCAL_DEFECT", "error_class": "TEST_FAILED", "observed_behaviour": "y" * 600,
+                      "interface": "GET /health"}
+    assert "secret test text" not in str(out)

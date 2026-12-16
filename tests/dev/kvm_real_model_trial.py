@@ -223,7 +223,27 @@ def _diagnostics(p, op) -> dict:
         out["operator"] = [{"kind": d.kind, "outcome": d.outcome, "reason": d.reason[:300],
                             "failed_checks": {k: v[:200] for k, v in d.checks.items() if v}} for d in op.log][:40]
     out["product_validation"] = _product_validation(p)
+    out["defect_reports"] = _defect_reports(p)
     return out
+
+
+REPORT_FIELDS = ("task_id", "report_no", "attempt", "criterion_ref", "failure_class", "error_class",
+                 "observed_behaviour", "interface")
+
+
+def _defect_reports(p) -> list[dict]:
+    """Run 35: a build task failed four times on one criterion and every builder said it could not reproduce the
+    failure; the report could not show what the builders were told. Each defect report of the project with exactly the
+    sanitized fields the builder's context shows (K5 defect-report; observed_behaviour is capped at 600 by the schema),
+    oldest first. Nothing else from the record: never test text."""
+    out = []
+    with p.store.read() as u:
+        for r in u.projections.list("record:defect_report"):
+            d = thaw(r.data)
+            if d.get("project_id") != p.prj:
+                continue
+            out.append({k: (str(d[k])[:600] if isinstance(d.get(k), str) else d.get(k)) for k in REPORT_FIELDS})
+    return sorted(out, key=lambda x: (str(x["task_id"]), x["report_no"] or 0))
 
 
 def _product_validation(p) -> dict:
