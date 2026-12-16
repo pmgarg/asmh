@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 
 from asmh.core.api import InMemoryStateStore, thaw
@@ -85,6 +86,32 @@ def documented_profile(model_id: str, price, data_classes) -> dict:
     return profile
 
 
+INFLIGHT: dict = {}          # id -> {"started": epoch s, "max_tokens": n, "path": ...}: calls not settled yet (run 42)
+
+
+def _watch_inflight(gw) -> None:
+    """Run 42 (49908080832) ended NO_PROGRESS in DESIGN 15 minutes after its last SETTLED call: the report could not say
+    whether a model call was still running. The gateway records a call only when it settles, so the harness notes each
+    call's start (time, requested max_tokens) and drops it when it returns; what is left at the end is reported."""
+    if getattr(gw, "_asmh_inflight_watch", False) or not callable(getattr(gw, "handle", None)):
+        return
+    inner = gw.handle
+
+    def handle(path, headers, body):
+        key = object()
+        try:
+            mt = json.loads(body).get("max_tokens")
+        except (ValueError, AttributeError, TypeError):
+            mt = None
+        INFLIGHT[id(key)] = {"started": time.time(), "max_tokens": mt, "path": str(path)}
+        try:
+            return inner(path, headers, body)
+        finally:
+            INFLIGHT.pop(id(key), None)
+    gw.handle = handle
+    gw._asmh_inflight_watch = True
+
+
 def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list) -> dict:
     from asmh.security.gateway import GatewayConfig, Price
     from asmh.security.model_routes import ModelRoute
@@ -98,6 +125,7 @@ def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list) -> 
         def build(req):
             g = gateway_for(req)
             calls.append(g)
+            _watch_inflight(getattr(g, "gateway", g))
             return g
         return build
     return {"route": route, "ledger": ledger, "ledger_run": ledger_run, "tap": tap, "budget_usd": budget,
@@ -437,6 +465,15 @@ def test_one_real_model_composed_trial_in_microvms(evidence, policy_trust, signe
         # the gateways' settled records exist regardless, so the money and the calls are always reported
         recs = [r for g in gateways for r in getattr(getattr(g, "gateway", g), "records", [])]
         t0 = min((r.at for r in recs), default=0.0)       # per call: where the tokens and the money went
+        # run 42 (49908080832): the trial ended NO_PROGRESS while a DESIGN model call was still in flight; a gateway
+        # call is recorded only when it settles, so the reservations still open are reported as the upper bound
+        inflight = sum(float(getattr(getattr(getattr(g, "gateway", g), "budget", None), "reserved", 0.0) or 0.0)
+                       for g in gateways)
+        now = time.time()
+        report.update(inflight_calls=[{"running_s": round(now - c["started"]), "max_tokens": c["max_tokens"],
+                                       "path": c["path"]} for c in list(INFLIGHT.values())])
+        report.update(inflight_reserved_usd=round(inflight, 6),
+                      charged_upper_usd=round(sum(r.charged_usd for r in recs) + inflight, 6))
         report.update(model_calls=len(recs), charged_usd=round(sum(r.charged_usd for r in recs), 6),
                       statuses=sorted({str(r.status) for r in recs}),
                       calls=[{"s": round(r.at - t0), "status": r.status, "in": r.input_tokens,
