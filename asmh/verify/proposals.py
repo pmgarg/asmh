@@ -83,7 +83,9 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
                         request_test_review: Callable[[str, str, Mapping, Mapping], str] | None = None,
                         integration_of: Callable[[str], Any] | None = None,
                         scorer_of: Callable[[str], Any] | None = None,
-                        judge_job_of: Callable[[Mapping], tuple] | None = None) -> dict[str, Callable]:
+                        judge_job_of: Callable[[Mapping], tuple] | None = None,
+                        configuration_of: Callable[[str], Iterable[Mapping] | None] | None = None
+                        ) -> dict[str, Callable]:
     """{proposal kind: committer} for the kinds whose ports are all supplied (a kind with a missing port is left out,
     so A's pipeline rejects it as having no committer)."""
     out: dict[str, Callable] = {}
@@ -125,8 +127,11 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
             seen = sorted({m["store"] for m in prof.get("mounts") or []} & set(TEST_AUTHOR_FORBIDDEN))
             authored = {"task_id": t.get("id"), "assurance_type": t.get("assurance_type"), "profile": prof["id"],
                         "mounts": sorted(m["store"] for m in prof.get("mounts") or []), "saw_candidate": bool(seen)}
+            # CR-0020: the current approved design's declared startup settings (no port: only default-launch tests)
+            conf = configuration_of(pid) if configuration_of is not None else None
             handle = store.admit(STORE_CONTROLLER, test, bytes(content), obligation=ob,
-                                 approved_criteria=list(approved_criteria_of(pid)), critical=critical, authored_by=authored)
+                                 approved_criteria=list(approved_criteria_of(pid)), critical=critical, authored_by=authored,
+                                 configuration=None if conf is None else [dict(c) for c in conf])
             if critical:
                 request_test_review(pid, handle, test, t)
             return {"entity": "protected_test", "id": store.reference(handle), "version": 1}   # K5 id (proposal-ack)

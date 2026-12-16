@@ -46,6 +46,7 @@ from typing import Any, Callable, Iterable, Mapping, Protocol
 from asmh.core.api import Conflict, PolicyDenied, ValidationError, record_digest
 from asmh.schemas import k5
 from asmh.verify import isolation as ISO
+from asmh.verify import launch as LAUNCH
 from asmh.verify import mutation as MU
 from asmh.verify import product_deps as PD
 from asmh.verify.policy import in_domain, policy_threshold
@@ -75,12 +76,14 @@ SERVICE_NOT_READY = "SERVICE_NOT_READY"
 DRIVER_READY_S = 30          # how long the driver probes the candidate's test interface before giving up (exit 3)
 DRIVER_BOOT = ("import os, socket, sys, time\n"
                "h, p = os.environ['ASMH_TARGET_HOST'], int(os.environ['ASMH_TARGET_PORT'])\n"
+               "ps = [p] + [int(x) for x in os.environ.get('ASMH_TARGET_PORTS', '').split(',') if x]\n"
                "end = time.time() + float(os.environ.get('ASMH_READY_S', '30'))\n"
-               "while True:\n"
-               "    try:\n        socket.create_connection((h, p), timeout=1).close(); break\n"
-               "    except OSError:\n"
-               "        if time.time() > end: sys.exit(3)\n"
-               "        time.sleep(0.2)\n"
+               "def up(q):\n"
+               "    try:\n        socket.create_connection((h, q), timeout=1).close(); return True\n"
+               "    except OSError:\n        return False\n"
+               "while not any(up(q) for q in ps):\n"
+               "    if time.time() > end: sys.exit(3)\n"
+               "    time.sleep(0.2)\n"
                "import pytest\nsys.exit(pytest.main(sys.argv[1:]))\n")
 BOOT = ("import sys; sys.path[:0] = [p for p in sys.argv[1].split(':') if p]; import pytest; "
         "sys.exit(pytest.main(sys.argv[2:]))")
@@ -243,7 +246,7 @@ class Executor(Protocol):
     def pytest(self, workspace: Path, targets: list[str], pythonpath: list[str], timeout_s: int,
                protected: Path | None = None) -> ExecResult: ...
     def blackbox(self, workspace: Path, service_command: list[str], port: int, protected: Path, targets: list[str],
-                 timeout_s: int) -> ExecResult: ...
+                 timeout_s: int, launch_env: Mapping[str, str] | None = None) -> ExecResult: ...
     def identity(self) -> dict: ...
 
 
@@ -323,9 +326,11 @@ class DockerExecutor:
                                       + r.stderr.decode(errors="replace")[-300:])
 
     def blackbox(self, workspace: Path, service_command: list[str], port: int, protected: Path, targets: list[str],
-                 timeout_s: int) -> ExecResult:
+                 timeout_s: int, launch_env: Mapping[str, str] | None = None) -> ExecResult:
         """candidate_blackbox: start the candidate's service, drive it with the protected test from a separate driver
-        container over a per-run internal network. The candidate holds no test file and no route anywhere else."""
+        container over a per-run internal network. The candidate holds no test file and no route anywhere else.
+        `launch_env` (CR-0020): the startup settings the controller validated for this test, set as environment
+        variables of this (fresh, per-test) candidate instance only; the profile check refuses any other name."""
         import uuid
         self.identity()
         tag = uuid.uuid4().hex[:12]
@@ -334,12 +339,18 @@ class DockerExecutor:
         out = Path(tempfile.mkdtemp(prefix="asmh-vout-"))
         out.chmod(0o777)
         nets = frozenset({net})
+        # CR-0020: a setting may move the service's port; readiness accepts the default port or any port-shaped
+        # integer value the launch applied (the test itself decides where it must answer: ASMH_TARGET_HOST + port)
+        extra_ports = sorted({int(v) for v in (launch_env or {}).values() if str(v).isdigit()
+                              and 1 <= int(v) <= 65535 and int(v) != int(port)})[:8]
         try:
             cand_cmd = ["docker", "run", "-d", "--name", cand, "--network", net, "--network-alias", "candidate",
                         "--label", "asmh.verify-run=1", *BLACKBOX_FLAGS, "-v", f"{workspace}:/ws:ro", "-w", "/ws",
-                        "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1", self.image, "timeout", "-s", "KILL",
-                        str(timeout_s + 30), *service_command]
-            ISO.enforce(cand_cmd, "candidate_blackbox", internal_networks=nets)
+                        "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
+                        *[x for k, v in sorted((launch_env or {}).items()) for x in ("-e", f"{k}={v}")],
+                        self.image, "timeout", "-s", "KILL", str(timeout_s + 30), *service_command]
+            ISO.enforce(cand_cmd, "candidate_blackbox", internal_networks=nets,
+                        launch_names=frozenset(launch_env or ()))
             subprocess.run(["docker", "network", "create", "--internal", "--label", "asmh.verify-run=1", net],
                            check=True, capture_output=True, env=env, timeout=60)
             subprocess.run(cand_cmd, check=True, capture_output=True, env=env, timeout=60)
@@ -347,6 +358,7 @@ class DockerExecutor:
                    "-v", f"{protected}:/protected:ro", "-v", f"{out}:/out", "-w", "/tmp",
                    "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "ASMH_TARGET_HOST=candidate",
                    "-e", f"ASMH_TARGET_PORT={int(port)}", "-e", f"ASMH_TARGET=http://candidate:{int(port)}",
+                   *(["-e", "ASMH_TARGET_PORTS=" + ",".join(map(str, extra_ports))] if extra_ports else []),
                    self.image, "timeout", "-s", "KILL", str(timeout_s), "python", "-I", "-c", DRIVER_BOOT,
                    "-q", "-p", "no:cacheprovider", "-o", "junit_family=xunit1", "--noconftest", "-c", "/dev/null",
                    "--rootdir", "/protected", "--junitxml=/out/junit.xml", *targets]
@@ -492,6 +504,8 @@ class CheckResult:
     criterion: str | None = None
     profile: str | None = None     # C13.1 execution profile of a level 2 result: candidate_in_process | candidate_blackbox
     facts: Mapping | None = None   # builder-observable facts of a SERVICE_NOT_READY run (no protected material)
+    launch: str | None = None      # CR-0020: launch configuration digest the result was observed under (black-box)
+    settings: Mapping | None = None  # CR-0020: the applied launch settings (recompute to `launch`)
 
 
 # LLD C13.1/C13.3: results produced in the candidate's process are CANDIDATE_REPORTED with integrity CANARY_AND_COUNT.
@@ -571,6 +585,7 @@ class VerificationPlan:
     service_port: int = 8080
     max_mutants: int = MU.MAX_MUTANTS           # level 3 mutant cap (controller record)
     min_mutation_score: float | None = None     # may only raise the policy minimum
+    configuration: tuple[Mapping, ...] = ()     # CR-0020: the APPROVED design's declared startup settings
 
 
 @dataclass(frozen=True)
@@ -590,15 +605,32 @@ class VerificationRun:
         observation); black-box and controller-decided results are CONTROLLER_OBSERVED."""
         per: dict[str, str] = {}
         inproc: set[str] = set()
+        launches: dict[str, set] = {}
+        applied: dict[str, dict] = {}
         for r in self.results:
             if r.obligation_id:
                 cur = per.get(r.obligation_id, "PASS")
                 per[r.obligation_id] = r.outcome if WORST[r.outcome] > WORST[cur] else cur
                 if r.profile == "candidate_in_process":
                     inproc.add(r.obligation_id)
-        return [{"obligation_id": o, "evidence_id": evidence_ids[o], "outcome": out, "current": True,
-                 "channel": "CANDIDATE_REPORTED" if o in inproc else "CONTROLLER_OBSERVED",
-                 "candidate": self.candidate.commit} for o, out in sorted(per.items()) if o in evidence_ids]
+                launches.setdefault(r.obligation_id, set()).add(r.launch or LAUNCH.DEFAULT_LAUNCH)
+                if r.launch and r.launch != LAUNCH.DEFAULT_LAUNCH:
+                    applied[r.obligation_id] = dict(r.settings or {})
+        out = []
+        for o, res in sorted(per.items()):
+            if o not in evidence_ids:
+                continue
+            # CR-0020: the configuration the obligation's tests ran under (one per obligation; admission keeps it so);
+            # named only for a non-default launch (no field = the default launch, as before CR-0020)
+            launch = LAUNCH.run_launch(o, launches[o])
+            if launch != LAUNCH.DEFAULT_LAUNCH and LAUNCH.launch_configuration_digest(applied.get(o)) != launch:
+                raise ValidationError(f"obligation {o}: applied launch settings do not recompute to their digest")
+            out.append({"obligation_id": o, "evidence_id": evidence_ids[o], "outcome": res, "current": True,
+                        "channel": "CANDIDATE_REPORTED" if o in inproc else "CONTROLLER_OBSERVED",
+                        **({"launch_configuration_digest": launch, "launch_settings": applied[o]}
+                           if launch != LAUNCH.DEFAULT_LAUNCH else {}),
+                        "candidate": self.candidate.commit})
+        return out
 
 
 class VerificationStopped(Conflict):
@@ -814,8 +846,19 @@ class VerifierService:
                         out.append(CheckResult(2, h, "UNVERIFIABLE", "NOT_RUN", "black-box test but the task declares no "
                                                "test interface (service command)", rec["obligation_id"], crit))
                         continue
+                    # CR-0020: the controller re-checks the test's launch settings against the approved design's
+                    # declarations and the sandbox profile before it applies them (never trusted from admission alone)
+                    try:
+                        env = LAUNCH.launch_env(rec, plan.configuration, sandbox_names=ISO.ENV_ALLOWED)
+                    except ValidationError as e:
+                        out.append(CheckResult(2, h, "UNVERIFIABLE", "LAUNCH_REFUSED", str(e)[:300],
+                                               rec["obligation_id"], crit, "candidate_blackbox"))
+                        continue
+                    launch = LAUNCH.launch_configuration_digest(env)
+                    kw = {"launch_env": env} if env else {}
                     res = self.executor.blackbox(self._ws(fc, base / f"l2-{h}"), list(plan.service_command),
-                                                 plan.service_port, prot, [f"/protected/test_{h}.py"], plan.timeout_s)
+                                                 plan.service_port, prot, [f"/protected/test_{h}.py"], plan.timeout_s,
+                                                 **kw)
                     src = body.decode(errors="replace")
                     o, fcls, d = _suite_outcome(res, declared_tests(src),
                                                 expected=expected_test_ids(f"test_{h}", src) or frozenset())
@@ -824,7 +867,8 @@ class VerifierService:
                         facts = {"service_command": list(plan.service_command), "port": int(plan.service_port),
                                  "ready_s": int(getattr(self.executor, "ready_s", DRIVER_READY_S)),
                                  "candidate_log": res.candidate_log[-600:]}
-                    out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_blackbox", facts))
+                    out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_blackbox", facts,
+                                           launch, dict(env)))
                     continue
                 res = self.executor.pytest(self._ws(fc, base / f"l2-{h}"), [f"/protected/test_{h}.py",
                                                                           f"/protected/test_zcanary_{nonce}.py"],

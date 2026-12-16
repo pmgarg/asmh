@@ -176,3 +176,15 @@ __all__ += ["BLACKBOX_TARGET_VARS", "blackbox_target_problem", "mode_problem"]
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation, served_over_network  # noqa: E402
 
 __all__ += ["cli_only_criteria", "cli_only_obligation", "served_over_network"]  # CR-0018: for A's SR-01 / P07
+
+# CR-0020: test-specific product launch configuration (design `configuration`, obligation `launch_settings`, test `launch`)
+from asmh.verify.launch import (DEFAULT_LAUNCH, OVERLAY_KEYS, RESERVED_LAUNCH_MARKERS, RESERVED_LAUNCH_NAMES,  # noqa: E402
+                                RESERVED_LAUNCH_PREFIXES, declaration_problems, launch_configuration_digest,
+                                launch_problems, launch_settings, overlay_schemas, reserved_launch_name, schema_errors,
+                                validate_design_compilation, validate_protected_test, value_problem)
+from asmh.verify.failure_route import DISPUTE_RECORD, dispute_id  # noqa: E402
+
+__all__ += ["DEFAULT_LAUNCH", "OVERLAY_KEYS", "RESERVED_LAUNCH_MARKERS", "RESERVED_LAUNCH_NAMES",
+            "RESERVED_LAUNCH_PREFIXES", "declaration_problems", "launch_configuration_digest", "launch_problems",
+            "launch_settings", "overlay_schemas", "reserved_launch_name", "schema_errors", "validate_design_compilation",
+            "validate_protected_test", "value_problem", "DISPUTE_RECORD", "dispute_id"]

@@ -193,7 +193,8 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             build_command=tuple(product["build_command"]), pythonpath=tuple(product.get("pythonpath") or (".",)),
             timeout_s=int(product.get("timeout_s", 300)),
             claims=claims,
-            service_command=tuple(product.get("service_command") or ()), service_port=int(product.get("service_port", 8080)))
+            service_command=tuple(product.get("service_command") or ()), service_port=int(product.get("service_port", 8080)),
+            configuration=tuple(dict(c) for c in comp.get("configuration") or ()))      # CR-0020 declared settings
         return {"candidate": result["commit"], "repo": repo, "plan": plan,
                 "builder": {"id": d.get("role") or "builder", "kind": "agent_role"},
                 "candidate_run": run_id, "verifying_run": new_id("run"),

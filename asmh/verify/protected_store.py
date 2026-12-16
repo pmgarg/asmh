@@ -31,6 +31,7 @@ from typing import Callable, Iterable, Mapping
 from asmh.core.api import (Conflict, NotFound, PolicyDenied, ValidationError, bytes_digest, canonical_json,
                            record_digest)
 from asmh.schemas import k5
+from asmh.verify import launch as LAUNCH
 
 EVAL_OPERATOR = {"id": "asmh-eval-operator", "kind": "service"}     # CR-0012 evaluation operator
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
@@ -83,6 +84,12 @@ class AccessRecord:
     at: str
     prev: str
     hash: str
+
+
+def _launch_bound(record: Mapping) -> str | None:
+    """CR-0020: the launch configuration digest a TEST_REVIEW binds with the body (None: default launch, nothing more)."""
+    settings = LAUNCH.launch_settings(record)
+    return LAUNCH.launch_configuration_digest(settings) if settings else None
 
 
 @dataclass
@@ -148,7 +155,7 @@ class ProtectedTestStore:
     # ------------------------------------------------------------------ writes (controller only)
     def admit(self, principal: Mapping, test: Mapping, body: bytes, *, obligation: Mapping,
               approved_criteria: Iterable[str], critical: bool, purpose: str = "protected_test.submit",
-              authored_by: Mapping | None = None) -> str:
+              authored_by: Mapping | None = None, configuration: Iterable[Mapping] | None = None) -> str:
         """Admit a PROPOSED test. Non-critical tests become ACCEPTED; a critical one stays PROPOSED until a GRANTED
         TEST_REVIEW is recorded (reference kernel commit_protected_test_submit). Returns the opaque handle."""
         self._gate(principal, "admit", purpose, test.get("obligation_id", "?"), {"controller"})
@@ -158,7 +165,19 @@ class ProtectedTestStore:
         problems = sr15_problems(rec, obligation, approved_criteria)
         if problems:
             raise PolicyDenied("protected test refused", issues=problems)
-        k5().validate("artifacts/protected-test.schema.json", rec)
+        LAUNCH.validate_protected_test(rec)
+        # CR-0020: the launch settings the test asks for, against the APPROVED design's declared startup settings and
+        # its obligation's launch_settings (no declaration list supplied: only the default launch is admissible)
+        problems += LAUNCH.launch_problems(rec, obligation, configuration)
+        if LAUNCH.launch_settings(rec) and configuration is None:
+            problems.append("no approved design configuration supplied: a test with launch settings is refused (CR-0020)")
+        mine = LAUNCH.launch_configuration_digest(LAUNCH.launch_settings(rec))
+        other = sorted({LAUNCH.launch_configuration_digest(LAUNCH.launch_settings(e.record))
+                        for h, e in self._tests.items() if e.record.get("obligation_id") == rec.get("obligation_id")
+                        and self.usable_for_pass(h)} - {mine})
+        if other:
+            problems.append(f"the usable tests of obligation {rec.get('obligation_id')} launch with configuration "
+                            f"{other[0]}; every test of an obligation launches the same way (CR-0020)")
         if rec["criterion"].split(".")[0] != rec["requirement"]["id"]:
             problems.append("criterion belongs to another requirement than the test names")
         if rec.get("obligation_id") != obligation.get("id"):
@@ -211,18 +230,22 @@ class ProtectedTestStore:
         req = e.record["requirement"]
         cur_v = self.current_requirement_version(req["id"], req["version"])
         body = bytes_digest(e.body)
+        launch = _launch_bound(e.record)
         b = approval.get("binds")
         if not isinstance(b, Mapping):
             return ["approval has no binds"]
         p = []
         if body not in (b.get("artifact_digests") or []):
             p.append(f"test body {body} is not bound")
+        if launch is not None and launch not in (b.get("artifact_digests") or []):
+            p.append(f"the test's launch configuration {launch} is not bound (CR-0020: reviewed with the body)")
         if {"id": req["id"], "version": cur_v} not in [dict(r) for r in (b.get("requirement_versions") or [])
                                                         if isinstance(r, Mapping)]:
             p.append(f"requirement {req['id']}@{cur_v} is not bound")
         try:
             p += binding_problems(approval, CurrentVersions(requirements={req["id"]: cur_v},
-                                                           artifact_digests=frozenset({body})))
+                                                           artifact_digests=frozenset({body} | ({launch} if launch
+                                                                                                else set()))))
         except (KeyError, TypeError, ValueError) as x:       # malformed binds: refused, never admitted
             p.append(f"malformed binds ({type(x).__name__})")
         return p
@@ -380,7 +403,8 @@ class ProtectedTestStore:
         if e is None or not e.critical:
             return None
         r = e.record["requirement"]
-        return {"artifact_digests": [bytes_digest(e.body)],
+        launch = _launch_bound(e.record)
+        return {"artifact_digests": [bytes_digest(e.body)] + ([launch] if launch else []),
                 "requirement_versions": [{"id": r["id"], "version": self.current_requirement_version(r["id"], r["version"])}]}
 
     def awaiting_review(self, principal: Mapping, *, purpose: str) -> list[dict]:
@@ -391,8 +415,11 @@ class ProtectedTestStore:
         for h, e in sorted(self._tests.items()):
             if e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None:
                 r = e.record["requirement"]
-                out.append({"handle": h, "obligation_id": e.record.get("obligation_id"), "body_digest": bytes_digest(e.body),
-                            "requirement": {"id": r["id"], "version": self.current_requirement_version(r["id"], r["version"])}})
+                out.append({"handle": h, "obligation_id": e.record.get("obligation_id"), "criterion": e.record["criterion"],
+                            "body_digest": bytes_digest(e.body),
+                            "requirement": {"id": r["id"], "version": self.current_requirement_version(r["id"], r["version"])},
+                            **({"launch": {"settings": LAUNCH.launch_settings(e.record)},
+                                "launch_configuration_digest": _launch_bound(e.record)} if _launch_bound(e.record) else {})})
         return out
 
     def suite_digest(self) -> str:

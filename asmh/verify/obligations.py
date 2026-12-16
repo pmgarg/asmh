@@ -20,7 +20,6 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, ValidationError
-from asmh.schemas import k5
 
 CONTROLLER = "CONTROLLER_OBSERVED"
 CANDIDATE = "CANDIDATE_REPORTED"
@@ -72,12 +71,16 @@ def expected_obligations(compilation: Mapping | None, criteria: Iterable[str],
     for o in (compilation or {}).get("test_obligations", []) if compilation else []:
         if set(o.get("criteria", [])) & crit:
             out[o["id"]] = {"id": o["id"], "kind": "CRITERION", "ref": ",".join(sorted(set(o["criteria"]) & crit)),
-                            "mandatory": True, "requires_controller_observation": o.get("tier") == 2}
+                            "mandatory": True, "requires_controller_observation": o.get("tier") == 2,
+                            # CR-0020: the settings its tests launch the candidate with (B's currency check reads it)
+                            **({"launch_settings": sorted(o["launch_settings"])} if o.get("launch_settings") else {})}
     for f in frozen:                       # frozen at lease: kept even if a later compilation drops or weakens them
         cur = out.get(f["id"])
         if cur is None:
             out[f["id"]] = dict(f)
         else:                              # never weaker than either version
+            if f.get("launch_settings") and sorted(f["launch_settings"]) != cur.get("launch_settings"):
+                cur["launch_settings"] = sorted(set(cur.get("launch_settings") or ()) | set(f["launch_settings"]))
             cur["mandatory"] = cur["mandatory"] or bool(f["mandatory"])
             cur["requires_controller_observation"] = (cur["requires_controller_observation"]
                                                       or bool(f["requires_controller_observation"]))
@@ -183,15 +186,23 @@ def build_obligation_set(*, project_id: str, version: int, created_at: str, task
     rec = {"artifact_type": "ObligationSet", "schema_version": "1.0.0-draft.3", "project_id": project_id,
            "version": version, "created_at": created_at, "produced_by": prod, "task_id": task_id,
            "candidate": dict(candidate), "expected": [dict(e) for e in expected],
-           "observed": [{k: v for k, v in o.items() if k != "candidate"} for o in observed],
+           "observed": [{k: v for k, v in o.items() if k not in ("candidate",)} for o in observed],
            "missing": list(d.missing), "complete": d.complete, "mandatory_pass": d.mandatory_pass}
-    k5().validate("artifacts/obligation-set.schema.json", rec)
+    _validate(rec)
     return rec
+
+
+def _validate(rec: Mapping) -> None:
+    """K5 obligation-set with the CR-0020 overlay (expected launch_settings, observed launch_configuration_digest)."""
+    from asmh.verify.launch import schema_errors
+    errs = schema_errors("obligation-set", rec)
+    if errs:
+        raise ValidationError(f"not a valid K5 obligation-set: {errs[:3]}")
 
 
 def check_obligation_set(rec: Mapping, task_kind: str | None = None) -> list[str]:
     """SR-10 on a stored or proposed record: schema, derived fields recomputed, non-empty set for build tasks."""
-    k5().validate("artifacts/obligation-set.schema.json", dict(rec))
+    _validate(dict(rec))
     d = derive_obligations(rec["expected"], rec["observed"])
     e = []
     if task_kind in BUILD_TASK_KINDS and not rec["expected"]:

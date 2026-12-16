@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, ValidationError, bytes_digest, new_id, record_digest
 from asmh.verify.attempts import evidence_id_for
+from asmh.verify.launch import DEFAULT_LAUNCH, run_launch
 from asmh.verify.rubrics import EvidenceFact, HeldEvidence
 
 VERIFIER_ID = "asmh-verification-controller"
@@ -70,6 +71,7 @@ class EvidencePublisher:
             if req not in requirement_versions:
                 raise ValidationError(f"no current version for requirement {req} (fail closed)")
             worst = max(rs, key=lambda r: WORST.get(r.outcome, 3))
+            launch = run_launch(ob, {getattr(r, "launch", None) or DEFAULT_LAUNCH for r in rs})
             profiles = {r.profile or "static" for r in rs}
             profile = "candidate_in_process" if "candidate_in_process" in profiles else \
                 "candidate_blackbox" if "candidate_blackbox" in profiles else "static"
@@ -87,8 +89,11 @@ class EvidencePublisher:
             for c, cid in [(crit, eid)] + [(c, evidence_id_for(attempt_id, f"{ob}#{c}") if attempt_id is not None
                                             else new_id("evd")) for c in others]:
                 creq = criterion_requirement(c)
-                out.append(self._record(cid, run, creq, int(requirement_versions[creq]), c, suite, env, profile, worst,
-                                        details, gaps, ob))
+                rec = self._record(cid, run, creq, int(requirement_versions[creq]), c, suite, env, profile, worst,
+                                   details, gaps, ob)
+                if launch != DEFAULT_LAUNCH:       # CR-0020: binds the exact configuration (absent = default launch)
+                    rec["launch_configuration_digest"] = launch
+                out.append(rec)
         return out
 
     def _record(self, eid, run, req, version, crit, suite, env, profile, worst, details, gaps, ob) -> dict:
