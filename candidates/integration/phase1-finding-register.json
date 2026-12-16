@@ -2834,7 +2834,7 @@
     "asmh/sched/budget.py",
     "asmh/sched/leases.py"
    ],
-   "correction": "fourteen provider-backed runs (Haiku 1-9, Sonnet 5.5 10-14), each stall root-caused and fixed by class: accepted request, completion gate, greenfield kind, rework with findings, DISCOVERY rework, in-run draft findings, assumption acknowledgement (CR-0012 amendment 4), budget suspension checkpoint and lease reaper (run 9), run token caps (run 10), TEST_AUTHORING obligation context and output hand-back (C cp16j, D cp29, run 11), unattended human wait bound (run 11), in-run SR-04 ADR findings (A cp18m, C cp16k, run 12), budget resume needs the refused reservation (A cp18n, run 13), planned tasks must be leasable as planned and the planner is offered only served policies (A cp18o, C cp16l, run 14); QA stand-in follows CR-0017 (installer state, human judged review).",
+   "correction": "fourteen provider-backed runs (Haiku 1-9, Sonnet 5.5 10-14), each stall root-caused and fixed by class: accepted request, completion gate, greenfield kind, rework with findings, DISCOVERY rework, in-run draft findings, assumption acknowledgement (CR-0012 amendment 4), budget suspension checkpoint and lease reaper (run 9), run token caps (run 10), TEST_AUTHORING obligation context and output hand-back (C cp16j, D cp29, run 11), unattended human wait bound (run 11), in-run SR-04 ADR findings (A cp18m, C cp16k, run 12), budget resume needs the refused reservation (A cp18n, run 13), planned tasks must be leasable as planned and the planner is offered only served policies (A cp18o, C cp16l, run 14); QA stand-in follows CR-0017 (installer state, human judged review). Runs 15-28 (self-found sub-findings, table in governance/handoffs/phase1-ws-exit-review-18.md): RM-14 a planned task the runtime could never lease stayed READY (run 14): CORRECTED; RM-15 task budgets that cannot hold a worst-case model call (runs 15, 17, 22): CORRECTED; RM-16 interface contracts that no review could resolve (runs 16, 18): CORRECTED; RM-20 DESIGN tool calls cut at 8,192 output tokens (runs 17, 18, 20): CORRECTED; RM-19 failed independent verification had no K2 path (run 19): CORRECTED; RM-24 builders and test authors were not told how independent verification reaches the service (runs 24, 25): CORRECTED; RM-26 packaging criteria no phase 1 test mode can observe (run 26): CORRECTED; RM-27 zero model calls; runs STARTING -> EXPIRED (run 27): OPEN; RM-28 an informational key in the coverage result refused a COMPLETE design (run 28): CORRECTED; W2-RV P07 never compared the design's requirement versions (phase 2 w2 finding): CORRECTED.",
    "equivalent_search": "CP18-01",
    "history": [
     "CP17:OPEN",
@@ -2843,7 +2843,13 @@
    "id": "CP17-01",
    "limitations": [
     "Open: no real-model run has reached a verified increment (FUNCTIONAL_SDLC) yet. Runs 1-14 are DIAGNOSTIC.",
-    "A task's first lease (T03) is still judged on the first-call floor: a task whose first call cannot fit is refused once (one suspension, one escalation), never in a loop."
+    "A task's first lease (T03) is still judged on the first-call floor: a task whose first call cannot fit is refused once (one suspension, one escalation), never in a loop.",
+    "control-plane-created tasks (stage tasks, TEST_AUTHORING jobs, rework) are not checked against MIN_RUN_CALLS at creation; a too-small configured budget shows as a lease refusal in the stall report, not an in-run finding (equivalent-defect search, class B1)",
+    "C's own register entries carry its tests",
+    "D's register entries carry the T13 tests",
+    "no real-model run has reached product validation yet",
+    "cause unknown",
+    "no real-model run has yet produced an independently verified, merged and product-validated product; run 26 verified the first build task"
    ],
    "negative_tests": [
     "tests/dev/test_integration_flow.py::test_denied_stage_reviews_get_bounded_rework_then_escalate",
@@ -2856,13 +2862,64 @@
     "tests/dev/test_proposals.py::test_an_adr_draft_that_no_later_step_could_accept_is_refused_in_run_with_its_findings",
     "tests/dev/test_admission_leasable.py::test_a_task_requiring_a_policy_no_composed_runtime_serves_is_refused_with_the_served_list",
     "tests/dev/test_admission_leasable.py::test_a_task_whose_budget_cannot_take_a_first_call_is_refused",
-    "tests/dev/test_conductor_lease_blockers.py::test_a_stall_report_names_the_failed_lease_checks_of_a_ready_task"
+    "tests/dev/test_conductor_lease_blockers.py::test_a_stall_report_names_the_failed_lease_checks_of_a_ready_task",
+    "tests/dev/test_admission_leasable.py::test_a_task_budget_that_cannot_hold_two_worst_case_calls_is_refused_with_the_reservation",
+    "tests/dev/test_proposals.py::test_an_interface_contract_that_differs_from_the_compilation_is_refused_in_run",
+    "tests/dev/test_design_stage.py::test_a_contract_is_refused_before_a_compilation_and_for_an_interface_it_does_not_define",
+    "tests/dev/test_admission_leasable.py::test_cr0018_a_build_task_whose_criteria_are_all_cli_only_is_refused",
+    "tests/dev/test_design_stage.py::test_cr0018_a_criterion_realised_only_by_cli_commands_is_covered_by_a_tier_1_obligation",
+    "tests/dev/test_integration_flow.py::test_run28_a_complete_design_with_cli_only_criteria_gets_no_in_run_coverage_finding",
+    "tests/dev/test_design_stage.py::test_p07_refuses_a_design_compiled_against_another_requirement_version",
+    "tests/dev/test_proposals.py::test_a_design_compilation_must_bind_exactly_the_approved_requirement_versions"
    ],
    "owners": [
     "A",
     "C"
    ],
+   "positive_tests": [
+    "tests/dev/test_admission_leasable.py::test_without_a_composed_runtime_only_the_lease_itself_decides",
+    "tests/dev/test_integration_flow.py::test_the_port_gives_the_largest_reservation_of_the_kind_else_of_any_kind_in_the_project",
+    "tests/dev/test_design_stage.py::test_only_the_latest_contract_of_an_interface_is_in_force",
+    "tests/dev/test_integration_flow.py::test_a_failed_task_inside_its_retry_backoff_is_a_timed_wait_not_a_stall",
+    "tests/dev/test_design_stage.py::test_cr0018_cli_only_criteria_are_those_every_realiser_of_which_is_a_cli_command",
+    "tests/dev/test_design_stage.py::test_sr01_coverage_matches_the_reference_kernel"
+   ],
    "production_evidence": [
+    {
+     "kind": "REAL_MODEL",
+     "note": "run 28: 33 calls, not recurred",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49701380954"
+    },
+    {
+     "kind": "REAL_MODEL",
+     "note": "run 26: the server build task passed independent verification on attempt 0 (first agent-written code verified)",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49649101892"
+    },
+    {
+     "kind": "REAL_MODEL",
+     "note": "run 24: T13 -> T14 x4 -> FAILED_TERMINAL + escalation, bounded",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49628190052"
+    },
+    {
+     "kind": "REAL_MODEL",
+     "note": "run 22: DESIGN, PLANNING and 9 TEST_AUTHORING jobs SUCCEEDED",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49612264317"
+    },
+    {
+     "kind": "REAL_MODEL",
+     "note": "run 19: every stage through PLANNING SUCCEEDED",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49591548941"
+    },
+    {
+     "kind": "REAL_MODEL",
+     "note": "run 23: the planned IMPLEMENTATION task ran to merge.request within its budget",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49620859955"
+    },
+    {
+     "kind": "REAL_MODEL",
+     "note": "run 15: the first IMPLEMENTATION task was leased and ran",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49542550040"
+    },
     {
      "kind": "REAL_MODEL",
      "note": "run 14 (Sonnet): every stage through PLANNING SUCCEEDED, 3 IMPLEMENTATION tasks admitted, 6 TEST_AUTHORING jobs SUCCEEDED; the first build task was never leased (likely a required policy the Pi runtime does not serve), STALLED in IMPLEMENTATION; USD 1.1707",

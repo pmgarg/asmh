@@ -55,6 +55,13 @@ next in committed state. Builder evidence only. The reviewer decides closure.
 | PLANNING (run 15) | a build-task budget sized with no evidence of what an agent run costs | **was none: the first build run was suspended BUDGET_EXHAUSTED on its own task budget (project budget mostly unspent), and the report could not say which budget** | **found by run 15, fixed by C (ws-c-cp16m 3d0d513: observed run spend per kind and remaining project budget in the planner's parameters, with the budget rule) and A (5dcaecd: a budget stop reports the task's reason, refused reservation, budget and run account)** |
 | DESIGN (run 16) | an interface_contract.update that differs from the accepted compilation's own definition (an UNDECIDED change needing a REVIEW nothing requests) | **was none: stored, then P07 waited forever (STALLED)** | **found by run 16, fixed by A (ws-a-cp18p 5284425: refused in run with the differing fields; only the latest contract per interface is in force, so a corrected contract supersedes)** |
 | DESIGN (run 17) | a control-plane task budget (USD 1) smaller than one Sonnet run's spend plus its next worst-case call reservation | **suspended BUDGET_EXHAUSTED (correct C03.5 behaviour, owner escalation), project budget mostly unspent** | **found by run 17 through the new budget-stop report; development trial configuration fixed by A (control-plane task budget = 40% of the run budget); planned tasks size from observed spend (C cp16m)** |
+| DESIGN (runs 17, 18, 20) | a design_compilation.submit longer than the runtime's fixed 8,192 output tokens | **was none: Pi cut the tool call, the harness never saw it (NOT_SENT), the run spent its budget retrying** | **found by run 20 (every call exactly 8,192 tokens), fixed by C (ws-c-cp16r: limits from the pinned model profile, bounded by the gateway route; stop_reason and refusals on spans, cp16o/cp16p). Search: the limit is per runtime, so every stage row shared it** |
+| IMPLEMENTATION (run 19) | independent verification FAIL with no K2 transition fired | **was none: the task stayed VERIFYING (STALLED)** | **found by run 19, fixed by D (ws-d-cp31: defect report + T13) and C (cp16q: the builder sees delivered defect reports)** |
+| IMPLEMENTATION (run 23) | a FAILED_RETRYABLE task inside its retry backoff | **the trial conductor reported STALLED (frozen trial clock)** | **found by run 23, fixed by A (conductor pending_retries is a timed wait; the real-model wait advances the platform clock)** |
+| IMPLEMENTATION, TEST_AUTHORING (runs 24, 25) | the service or the protected tests could not reach each other under independent verification (own container, candidate:8080, ASMH_TARGET) | **was none: the agents were never told the verification environment; every attempt failed alike** | **found by runs 24/25, fixed by C (cp16t, cp16u context items composed from the product) and D (SERVICE_NOT_READY with log tail; black-box tests that ignore ASMH_TARGET refused at submit)** |
+| IMPLEMENTATION (run 26) | a packaging criterion no protected-test mode can observe | **design conflict: the task could only end T10** | **owner decision CR-0018; A planner admission now refuses a build task whose criteria are all CLI-only (7bbce14)** |
+| DESIGN (run 28) | a COMPLETE compilation refused in run by an informational key in the coverage result | **was refused: the agent could not correct a design that was right** | **found by run 28, fixed by A (63ac443: derive_coverage holds finding lists only; contract asserted by the differential test; composed test drives C's in-run check). Search: every consumer of derive_coverage (C stages, P07, DESIGN rework findings, operator) renders non-verdict keys; no other producer of a findings dict carries informational keys (operator checks, completion facts, isolation probe reviewed)** |
+
 ## Remaining limitations
 
 * A contract sent BEFORE a revised compilation that redefines its interface is not refused in run (the compilation is
@@ -65,3 +72,11 @@ next in committed state. Builder evidence only. The reviewer decides closure.
 
 * A human denial records no reasons (K5 approval has no reason field), so its rework carries the denial and the
   stage's checks, not free-text findings.
+
+* Control-plane-created tasks (stage tasks under the project's planning budget, TEST_AUTHORING jobs, rework tasks) are
+  not checked against two worst-case call reservations when they are created, as planner tasks are (check 9). A
+  too-small configured budget shows as a lease refusal in the stall report or one budget suspension, not a loop. The
+  real-model trial sets that budget to 40% of the run budget, which holds two Sonnet reservations.
+
+* No real-model run has yet reached whole-product validation, so the CR-0018 install journey and the CR-0017 human
+  source review are exercised only in composed tests.
