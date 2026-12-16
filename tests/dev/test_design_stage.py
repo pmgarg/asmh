@@ -158,8 +158,9 @@ def test_sr01_coverage_matches_the_reference_kernel():
             for alt in (False, True):
                 mine = DS.derive_coverage(copy.deepcopy(c), crit, alternatives_approved=alt)
                 ref = RS.derive_coverage(copy.deepcopy(c), crit, alternatives_approved=alt)
-                assert mine.pop("criteria_by_product_validation") == []      # CR-0018: no CLI_COMMAND realiser here
                 assert mine == ref
+                # every consumer (C's in-run check, P07, rework findings) renders each non-verdict key as a finding
+                assert (mine["verdict"] == "COMPLETE") == (not any(v for k, v in mine.items() if k != "verdict"))
                 verdicts.add(mine["verdict"])
     assert verdicts == {"COMPLETE", "INCOMPLETE"}
 
@@ -181,7 +182,8 @@ def test_cr0018_a_criterion_realised_only_by_cli_commands_is_covered_by_a_tier_1
     c["test_obligations"].append(t1)
     cov = DS.derive_coverage(copy.deepcopy(c), ["C1", "C2"])
     assert cov["verdict"] == "COMPLETE", cov
-    assert cov["criteria_by_product_validation"] == ["C2"]
+    assert not any(v for k, v in cov.items() if k != "verdict"), cov       # run 28: nothing rendered as a finding
+    assert DS.criteria_by_product_validation(c, ["C1", "C2"]) == ["C2"]
     # without any obligation for it, the CLI-only criterion is uncovered
     no_ob = copy.deepcopy(c)
     no_ob["test_obligations"] = [o for o in no_ob["test_obligations"] if o["id"] != "TO-INSTALL"]
@@ -192,7 +194,7 @@ def test_cr0018_a_criterion_realised_only_by_cli_commands_is_covered_by_a_tier_1
     mixed["interfaces"][0]["realises"] = ["C1", "C2"]
     cov = DS.derive_coverage(mixed, ["C1", "C2"])
     assert cov["verdict"] == "INCOMPLETE" and "C2" in cov["criteria_without_test_obligation"], cov
-    assert cov["criteria_by_product_validation"] == []
+    assert DS.criteria_by_product_validation(mixed, ["C1", "C2"]) == []
     # a tier 2 obligation for an API criterion is still required
     no_t2 = copy.deepcopy(c)
     no_t2["test_obligations"][0]["tier"] = 1

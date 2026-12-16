@@ -155,8 +155,16 @@ def derive_coverage(comp: Mapping[str, Any], approved_criteria: Iterable[str],
          "criterion_responsibility_uncovered": resp_gap, "dangling_references": dangling_refs,
          "duplicate_ids": dup, "interfaces_missing_from_order": missing_order}
     d["verdict"] = "INCOMPLETE" if any(v for v in d.values()) else "COMPLETE"
-    d["criteria_by_product_validation"] = sorted(ac & cli_only - crit_t2)      # CR-0018: informational, after verdict
+    # every key but `verdict` is a finding list (empty when COMPLETE): in-run checks, P07 and rework render them all
     return d
+
+
+def criteria_by_product_validation(comp: Mapping[str, Any], approved_criteria: Iterable[str]) -> list[str]:
+    """CR-0018: the APPROVED criteria of a compilation that no tier 2 obligation covers because only CLI_COMMAND
+    interfaces realise them; the mandatory product-validation journey verifies them. Informational, so it is not a
+    key of derive_coverage (run 28: an informational key there was rendered as a finding and refused the design)."""
+    t2 = {c for o in comp.get("test_obligations", []) or () if o.get("tier") == 2 for c in o.get("criteria", []) or ()}
+    return sorted(set(approved_criteria) & cli_only_criteria(comp) - t2)
 
 
 # ------------------------------------------------------------------------------------------------ SR-04 ADR
@@ -958,7 +966,7 @@ class DesignStageController:
 __all__ = ["ADR", "ADR_ACCEPTANCE", "DesignStageController", "MAX_REWORK", "REWORK_RECORD", "rework_id", "spec_denial", "spec_review_failure", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
            "DESIGN_CONTROLLER", "DesignStagePredicates", "INTERFACE_CONTRACT", "interface_contract_problems",
            "approved_requirement_versions", "requirement_version_problems", "cli_only_criteria",
-           "current_cli_only_criteria",
+           "current_cli_only_criteria", "criteria_by_product_validation",
            "latest_interface_contracts", "RESEARCH_PLAN", "accept_adr",
            "acceptance_id", "adr_problems", "approved_criteria", "artifact_binds", "checks_id", "compilation_of",
            "content_digest", "derive_coverage", "derive_flow_compat", "granted_on", "put_artifact",
