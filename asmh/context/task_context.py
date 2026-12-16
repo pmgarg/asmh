@@ -156,6 +156,19 @@ ADR_RULE = ("An `adr.draft` is accepted (SR-04) only when it has two or more opt
             "lists them). If no claim supports a decision, do not submit an ADR: record the design in the design "
             "compilation.")
 
+# Run 37 (request coverage CR, FR-RQ-07 completeness against the request): stated to the elicitation agent with the
+# numbered statements while asmh.req.coverage.REQUEST_COVERAGE is on.
+REQUEST_COVERAGE_RULE = (
+    "Request coverage (specification review, completeness): the accepted request is numbered below S1..Sn. Cite a "
+    "statement in `source_refs` as {\"source_id\": \"request\", \"kind\": \"SECTION\", \"value\": \"S<n>\", "
+    "\"excerpt_digest\": <its excerpt_digest>} (list the request under the report's `sources` with source_id "
+    "\"request\" and its request_ref). The review fails until EVERY statement is cited by a requirement or by an "
+    "assumption, and every explicit value listed under a statement appears in a criterion (given/when/then) or a "
+    "prohibition of a requirement citing it. A statement or value you do not specify (out of scope, or interpreted "
+    "differently) goes in an assumption that cites the statement, names the value in its `statement`, and lists in "
+    "`affects` the MANDATORY requirement it bears on, so the SPEC approver must acknowledge it. Never drop part of "
+    "the request silently.")
+
 # CR-0020 (APPROVED 2026-12-16 12:27 UTC): startup settings declared in the design, requested by a protected black-box
 # test, applied by the verification controller to a fresh instance per configuration. Field names follow D's
 # overlays; they are kept in this one table.
@@ -605,6 +618,8 @@ class TaskContext:
             rework = self._rework(u, pid, kind, task)
             items += rework
             items += self._id_references(u, run, task, role, kind)
+            if kind == "ELICITATION":
+                items += self._request_statements(u, pid)
             if kind == "DESIGN" and self.launch_configuration:
                 items.append(CandidateItem("CONSTRAINTS", "startup-settings", STARTUP_SETTINGS_RULE, "SPEC",
                                            pinned=True))
@@ -676,6 +691,20 @@ class TaskContext:
                           f"Accepted project request (cite as request_ref {{\"artifact_id\": \"{cite['artifact_id']}\", "
                           f"\"digest\": \"{cite['digest']}\"}})", str(d.get("status", p.state)), d)
         return [item]
+
+    def _request_statements(self, u, pid: str) -> list[CandidateItem]:
+        """Run 37 (request coverage CR): the accepted request numbered S1..Sn exactly as the coverage check numbers
+        it, with each statement's locator and explicit values, and the rule the specification review applies. Only
+        while the check is on (asmh.req.coverage.REQUEST_COVERAGE)."""
+        import asmh.req.coverage as cov
+        from asmh.core.api import ReadView
+        if not cov.REQUEST_COVERAGE:
+            return []
+        text = cov.accepted_request_text(ReadView(u), pid)
+        if text is None:
+            return []
+        body = (REQUEST_COVERAGE_RULE + "\nStatements of the accepted request:\n" + cov.statements_text(text))
+        return [CandidateItem("REQUIREMENT", "request-statements", _cap(body, self.max_chars), "SPEC", pinned=True)]
 
     def _project(self, u, pid, pdata, task) -> list[CandidateItem]:
         """Batch 23 (A's Haiku run 3): the project kind from committed data, with what it means for the discovery
@@ -1223,4 +1252,4 @@ class TaskContext:
                            p.state, view)]
 
 
-__all__ = ["ADR_RULE", "BUILDER_LAUNCH_RULE", "LAUNCH_FIELDS", "RESERVED_LAUNCH_NAMES", "STARTUP_SETTINGS_RULE", "TEST_LAUNCH_RULE", "FIRST_INCREMENT_RULE", "MERGE_TARGET", "merge_source_branch", "CLI_CRITERION_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]
+__all__ = ["ADR_RULE", "REQUEST_COVERAGE_RULE", "BUILDER_LAUNCH_RULE", "LAUNCH_FIELDS", "RESERVED_LAUNCH_NAMES", "STARTUP_SETTINGS_RULE", "TEST_LAUNCH_RULE", "FIRST_INCREMENT_RULE", "MERGE_TARGET", "merge_source_branch", "CLI_CRITERION_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]

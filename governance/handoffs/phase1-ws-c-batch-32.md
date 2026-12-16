@@ -501,3 +501,28 @@ record:verified_baseline), so the planner knows whether the rule applies. A enfo
   SSL_, REQUESTS_CA, CURL_CA, GIT_, PIP_. C's RESERVED_LAUNCH_NAMES text now names every one (checked against D's
   asmh/verify/launch.py at cp45: no name, prefix or marker missing). The sync test now requires every D name
   literally (no proxy shortcut). test_task_context 59/59.
+
+## cp17d: request coverage check, gated off pending a CR (run 37) (2026-12-16)
+
+- Finding (A, run 37 49835531835): the request's "(or $PORT when set)" reached no criterion and the spec was
+  approved. There was no request-to-specification check (FR-RQ-08 checks only requirement -> source).
+- Change: new `asmh/req/coverage.py`: request_statements (S1..Sn), statement_values (explicit tokens),
+  coverage_findings and project_findings over committed state. The findings are completeness findings in
+  RequirementsService.attach_review (`_with_request_coverage`) and in the ELICITATION completion gate
+  (stages._draft_set_clean, which now also checks a set with only submitted requirements). TaskContext gives the
+  ELICITATION agent a pinned `request-statements` item (REQUEST_COVERAGE_RULE + numbered statements, digests, values).
+  Everything is gated by `asmh.req.coverage.REQUEST_COVERAGE = False` until the owner approves the CR. Draft:
+  /mnt/project-files/sdlc-harness/impl/phase1-ws-c/CR-request-coverage-draft.md.
+- Exclusions: an assumption covers a statement or value only if a SPEC approval must acknowledge it (CONFIRMED, or
+  UNVALIDATED with `affects` naming a MANDATORY requirement).
+- Tests: tests/dev/test_request_coverage.py (8): run 37 shape refused, cited statement missing a value refused,
+  uncited refused, assumption only with acknowledgement, stale/unknown citations, composed gate + attached review +
+  context with the flag on and off. Related suites: request_coverage + task_context + stage_obligations +
+  pi_greenfield + test_req_* 213/213. Local test_integration_flow (A's stale copy) shows the same 4 failures with and
+  without this change.
+- Equivalent search: other places a stage output can drop an upstream input silently:
+  - discovery -> request: the DISCOVERY approval is human.
+  - specification -> design: SR-01 coverage, strict at P07.
+  - design -> tests: test obligations per criterion (D).
+  - request -> specification: this change.
+  So this was the only unchecked edge.

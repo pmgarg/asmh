@@ -299,11 +299,26 @@ class RequirementsService:
         if not drafts:
             return None
         review, _ = review_rounds([thaw(p.data) for p in drafts], thaw(report) if report else None, max_rounds=0)
+        review = self._with_request_coverage(project_id, review)
         for p in drafts:
             self._put("requirement", p.entity_id, {"review": review, "review_set": [d.entity_id for d in drafts],
                                                    "review_binding": records.spec_binding(p.data)},
                       "automated specification review attached (FR-RQ-07)")
         return review
+
+    def _with_request_coverage(self, project_id: str, review: Mapping[str, Any]) -> dict[str, Any]:
+        """Run 37 (request coverage CR): the request coverage findings (asmh.req.coverage) are completeness findings
+        of the automated review, so the set's review FAILs completeness until every request statement and explicit
+        value is carried by a criterion, prohibition or acknowledged assumption (off until the CR is approved)."""
+        from asmh.core.api import ReadView
+        from asmh.req.coverage import project_findings
+        with self.engine.store.read() as u:
+            found = project_findings(ReadView(u), project_id)
+        out = thaw(review)
+        if found:
+            out["completeness"] = "FAIL"
+            out["findings"] = list(out.get("findings") or []) + found
+        return out
 
     def submit_discovery(self, task: Mapping[str, Any], body: Mapping[str, Any], *, brownfield: bool) -> str:
         """Record the minimal discovery report on the project and request the DISCOVERY approval bound to its digest

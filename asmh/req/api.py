@@ -16,11 +16,13 @@ from asmh.req.records import (REQUIREMENT_GUARDS, adds_behaviour, blocking_open,
                               spec_grant_problems, spec_submit_problems, unvalidated_assumptions)
 from asmh.req.review import (CHARACTERISTICS_29148, STAKEHOLDER_CLASSES, apply_quality_review, check_set,
                              quality_items, review_rounds, stakeholder_map_digest, stakeholder_map_problems)
+from asmh.req.coverage import (REQUEST_COVERAGE, coverage_findings, project_findings as request_coverage_findings,
+                                request_statements, statement_values, statements_text)
 from asmh.req.service import ApprovalPort, JobPort, RequirementsService
 from asmh.req.proposals import (SUBMITTED_STATES, added_findings, draft_review_problems, is_brownfield,
                                 proposal_committers, review_sets, revisable_draft)
 
-__all__ = ["SUBMITTED_STATES", "added_findings", "review_sets", "draft_review_problems", "revisable_draft", "accepted_request_problem", "request_ref_for", "request_ref_of", "answer_consultation", "consultation_record", "discovery_problems", "discovery_submission",
+__all__ = ["REQUEST_COVERAGE", "coverage_findings", "request_coverage_findings", "request_statements", "statement_values", "statements_text", "SUBMITTED_STATES", "added_findings", "review_sets", "draft_review_problems", "revisable_draft", "accepted_request_problem", "request_ref_for", "request_ref_of", "answer_consultation", "consultation_record", "discovery_problems", "discovery_submission",
            "criterion_ids", "lint_criteria", "lint_criterion", "REQUIREMENT_GUARDS", "adds_behaviour",
            "blocking_open", "check_proposer", "clarification", "entity_problems", "entity_view", "new_version",
            "record_scope_review", "report_assumptions", "requirement_derive", "requirement_draft",
