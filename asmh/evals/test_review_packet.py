@@ -32,6 +32,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
+from asmh.evals.review_files import DECISION_SETTLE_S, move_aside, refuse_aside, write_json_atomic, write_text_atomic
 from asmh.evals.reviewers import LoadedCredential, ReviewerTrust
 from asmh.evals.source_review import SIGNER_ROLES
 
@@ -312,7 +313,6 @@ QUALIFICATION_SUBJECT = "protected_test_qualification"      # B's TEST_REVIEW_QU
 REVIEW_EXPIRES_S = 30 * 86400                                # the person may answer days later (CP19-01 durable wait)
 PACKET_FILE, DECISION_FILE, REFUSAL_FILE = "test-review-packet.json", "test-review-decision.json", "refused.txt"
 GENERATION_RECORD = "qualification_review"     # record:qualification_review <project>: the generation in force (CP20-01)
-DECISION_SETTLE_S = 5.0     # a decision file that is still not complete JSON this long after its last change: refused
 
 
 def _held_name(digest: str) -> str:
@@ -320,37 +320,10 @@ def _held_name(digest: str) -> str:
     return f"packet-{digest.split(':', 1)[-1][:32]}.json"
 
 
-def _write_text_atomic(path: Any, text: str) -> None:
-    """Write text so a reader sees the old file or the whole new one, durably (tmp + fsync + rename + dir fsync).
-    The temporary name is unique per writer (process id and random part), so two processes writing the same file
-    (e.g. two refusals of one generation, cold review 2 P2-9) never write into each other's temporary file."""
-    import os
-    import secrets
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")
-    try:
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-    fd = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
-def _write_atomic(path: Any, data: Mapping[str, Any]) -> None:
-    """Write JSON so a reader sees the old file or the whole new one, durably (:func:`_write_text_atomic`)."""
-    import json
-    _write_text_atomic(path, json.dumps(dict(data), indent=1, sort_keys=True) + "\n")
+# cold review CP21 P2-9: the durable writer and the moved-aside names are shared with the source review port
+# (asmh.evals.review_files; the equivalent-defect search found the same defect there)
+_write_text_atomic = write_text_atomic
+_write_atomic = write_json_atomic
 
 
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
@@ -965,30 +938,14 @@ class QualificationTestReview:
     def _aside(self, f: Any, raw: bytes, kind: str) -> Any:
         """Move the decision file aside under a durable unique name (UTC time and the digest of its bytes, never a
         per-process counter: a restarted process never overwrites an earlier one). Returns the new path, or None when
-        the file was replaced or removed meanwhile (the new one is read at the next ask)."""
-        import hashlib
-        import os
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        base = f"{DECISION_FILE}.{kind}-{stamp}-{hashlib.sha256(raw).hexdigest()[:16]}"
-        dest, i = f.with_name(base), 1
-        while dest.exists():
-            dest, i = f.with_name(f"{base}-{i}"), i + 1
-        try:
-            if f.read_bytes() != raw:
-                return None
-            os.rename(f, dest)
-        except FileNotFoundError:
-            return None
-        return dest
+        the file was replaced or removed meanwhile (the new one is read at the next ask). :func:`review_files.move_aside`."""
+        return move_aside(f, raw, kind)
 
     def _refuse(self, pid: str, gen: Mapping[str, Any], f: Any, raw: bytes, msg: str) -> None:
         self.refused.append({"project": pid, "generation": gen["generation"], "reason": msg})
-        dest = self._aside(f, raw, "refused")
         # cold review 2 P2-9 residual: the refusal the person reads is written atomically and durably, like every
         # other file of the review (a crash never leaves a half-written or empty refusal in place of the last one)
-        _write_text_atomic(f.parent / REFUSAL_FILE, msg + "\n")
-        if dest is not None:
-            _write_text_atomic(dest.with_name(dest.name + ".reason.txt"), msg + "\n")
+        dest = refuse_aside(f, raw, msg, f.parent / REFUSAL_FILE)
         self.log(f"qualification test review of {pid}: decision REFUSED ({msg}); the review stays open"
                  + (f" (moved to {dest.name})" if dest is not None else ""))
 
