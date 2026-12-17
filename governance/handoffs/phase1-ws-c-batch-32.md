@@ -761,3 +761,11 @@ Limitations: A's trial helpers still bind a fixed `model=`; until they bind `rou
 - Defect (B's composed test): v2's request-coverage report was taken while v1 was still APPROVED, so Q04 (v1 -> SUPERSEDED) changed the judged set and v2's own SPEC approval went STALE at the same Q04. The owner would have to approve every new version twice.
 - asmh/req/coverage.py project_requirements leaves out a version that a live (DRAFT/PROPOSED/APPROVED) successor supersedes, so the judged set is the spec as it will be after Q04. approved_report passes replaced_by=("APPROVED",), so a merely drafted v2 does not remove an approved v1 from the approved-set gate (P03/P04/P07). A WITHDRAWN successor replaces nothing.
 - Test: test_request_coverage::test_a_pending_successor_replaces_its_predecessor_in_the_judged_set_so_its_report_survives_q04. Requirement and integration suites: 476 passed on realmodel + C.
+
+## cp17v: every plane routes model calls through the routing table (checkpoint 20, A's zero-cost check, Dec 17)
+
+Search on phase1/ws-exit-integration 29f0e14 for planes binding a fixed model: A's helpers already bind routing=. C's still did: tests/dev/test_runflow.RunPlatform (and so test_pi_composed.PiPlatform and tools/pi_smoke.py, a real-model path), test_scripted_agent._trial, test_cr0014_workdir, test_pi_trial.
+- RunPlatform always composes RoutedModels + routing_gate (default tests/dev/test_runflow.pinned_routing: one pin per K5 task kind, accepted as deployed); its RunLauncher always writes the routed model on the ExecutionRun. The scripted-agent, CR-0014 and Pi-trial planes bind routing=pinned_routing(served=<gateway prices>).
+- PiTrial(evaluation=True).bind refuses model= (PolicyDenied): an evaluation trial cannot bypass the table.
+- The only fixed model port left is a RequestBuilder unit test (test_runtime_boundary, restart checkpoint), not a plane.
+- Tests on 29f0e14 + this change: 176 + 234 passed (runtime, Pi, scripted, crash drill, production runner, recovery, greenfield, context strategy, trial results).

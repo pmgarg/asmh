@@ -247,3 +247,12 @@ def test_pi_trial_takes_exactly_one_model_port(tmp_path):
         with pytest.raises(ValidationError, match="exactly one of model= .* and routing="):
             t.bind(object(), model_gateway_for=lambda r: None, run_identity=None, policy_bundle=lambda r: None,
                    profile_document={}, gateway_allows=lambda dc: True, state_dirs=(), **kw)
+
+
+def test_an_evaluation_trial_refuses_a_fixed_model_port(tmp_path):
+    from asmh.adapters.api import PiTrial
+    t = PiTrial.__new__(PiTrial)                  # only the binding check runs: no runtime is built
+    t.evaluation = True
+    with pytest.raises(PolicyDenied, match="never a fixed model="):
+        t.bind(object(), model_gateway_for=lambda r: None, run_identity=None, policy_bundle=lambda r: None,
+               model=lambda task: (MODEL, PROFILE), profile_document={}, gateway_allows=lambda dc: True, state_dirs=())
