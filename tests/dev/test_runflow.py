@@ -17,7 +17,7 @@ from asmh.adapters.api import AdapterManager
 from asmh.adapters.conformance import ProbeLedger, ProbeRecord
 from asmh.adapters.endpoints import RunEndpoints
 from asmh.adapters.api import (EngineRunDirectory, EngineRunSink, LoopCheckedDecider, RequestBuilder, RunLauncher,
-                               RESULT_RECORD, RuntimeCatalogue, RuntimeGuards, TrajectoryRecorder, record_run_context,
+                               RESULT_RECORD, RuntimeCatalogue, RuntimeGuards, TrajectoryRecorder, record_run_context, chain_started,
                                run_checkpointer, run_context_of, run_result_of)
 from asmh.context.api import RunLoopMonitor
 from asmh.adapters.wiring import EngineRuns, register_runtime_effects
@@ -66,7 +66,7 @@ class RunPlatform(Platform):
 
     def __init__(self, store, clock, workspace=None, *, probes_for=None, adapter=None, tools=None, middleware=None,
                  context=None, telemetry=None, sandbox=None, evidence=None, workspace_port=None, pipeline=None,
-                 policy=None):
+                 policy=None, routing=None):
         self.store, self.clock, self.jobs = store, clock, Jobs()
         self.evidence = evidence
         cp_kw = ({} if evidence is None else
@@ -92,17 +92,20 @@ class RunPlatform(Platform):
         self._ws_port = (workspace_port(self) if workspace_port is not None
                          else lambda t: {"ref": "wt/1", "mode": "rw"})
         self.sandbox = sandbox(self) if sandbox is not None else Sandbox(self.adapter)
+        # S1.6.5: `routing(self)` -> (model port, started hook) composes the routing table in place of the fixed model
+        model_port, route_started = routing(self) if routing is not None else ((lambda t: (MODEL, PROFILE)), None)
         builder = RequestBuilder(store, context=context or (lambda r, t: {"ref": "bundle/1", "digest": BUNDLE_DIGEST}),
                                  tools=tools, middleware=middleware,
                                  credentials=lambda r: "cred-handle-1", policy_bundle=lambda r: POLICY_BUNDLE,
-                                 model=lambda t: (MODEL, PROFILE),
+                                 model=model_port,
                                  workspace=self._ws_port, clock=self.clock_dt,
-                                 started=record_run_context(self.eng))
+                                 started=chain_started(route_started, record_run_context(self.eng)))
         self.manager = AdapterManager(adapters=self.catalogue.adapters,
                                       runs=EngineRuns(store=store, engine=self.eng, request_builder=builder),
                                       sandbox=self.sandbox, probes=self.probes)
         register_runtime_effects(self.cp.dispatcher, self.manager, store)
-        self.launcher = RunLauncher(self.eng, self.catalogue)
+        self.launcher = RunLauncher(self.eng, self.catalogue,
+                                    routed=model_port if routing is not None else None)
         self.tokens: dict[str, str] = {}
         self.trajectory = TrajectoryRecorder(self.eng)
         self.sink = EngineRunSink(self.eng, pipeline=pipeline(self) if pipeline is not None else BuilderDeliverableOnly(),

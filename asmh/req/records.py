@@ -255,6 +255,9 @@ def spec_approval_request(data: Mapping[str, Any], assumptions: Mapping[str, Map
             "must_acknowledge": unvalidated_assumptions(d, assumptions)}
 
 
+NOT_CURRENT = ("SUPERSEDED", "WITHDRAWN")       # requirement states that bind no approval (FR-GT-05)
+
+
 def requirement_binds(view: Any, requirement_id: str) -> dict[str, Any] | None:
     """Binds provider for subject type `requirement` (WS-B make_effects / ApprovalGuards): a SPEC approval binds the
     requirement version, the digest of its content and clarifications (spec_binding) and the digest of the automated
@@ -264,9 +267,12 @@ def requirement_binds(view: Any, requirement_id: str) -> dict[str, Any] | None:
     Checkpoint 13 C5: this provider runs inside EVERY Q01 transaction (B's approval.request(SPEC) effect), whatever
     path issued the command (the service, the API, the evaluation operator or a direct engine transition). With no
     review, or a review made for other content or another version, it returns None: the effect raises and Q01 does
-    not commit, and an existing SPEC approval stops being current."""
+    not commit, and an existing SPEC approval stops being current.
+
+    FR-GT-05: a SUPERSEDED or WITHDRAWN requirement binds nothing, so its SPEC approval goes STALE when B's A04
+    re-checks subjects (a new version is a new entity, so v1's own content never changes)."""
     p = view.projection("requirement", requirement_id)
-    if p is None:
+    if p is None or p.state in NOT_CURRENT:
         return None
     d = thaw(p.data)
     if review_binding_problem(d):

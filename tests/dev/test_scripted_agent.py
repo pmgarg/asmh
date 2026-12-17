@@ -67,7 +67,7 @@ def trial(tmp_path, pi_image):  # noqa: F811
     yield from _trial(tmp_path, lambda store: AllowAll())
 
 
-def _trial(tmp_path, policy_of, context_config=None, usage_of=None, profiles=None):
+def _trial(tmp_path, policy_of, context_config=None, usage_of=None, profiles=None, routing=None):
     clock = Clock()
     store = InMemoryStateStore(clock=clock.dt)
     (tmp_path / "model").mkdir()
@@ -97,7 +97,8 @@ def _trial(tmp_path, policy_of, context_config=None, usage_of=None, profiles=Non
                transports={ROUTE.name: unix_transport(tmp_path / "model" / "model.sock")},
                requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"}))),
            run_identity=p.cp.run_identity(RUN_KEYS, "k1"), policy=policy_of(store), policy_bundle=lambda r: POLICY_BUNDLE,
-           model=lambda task: (MODEL, PROFILE), profile_document=PROFILE_DOC, gateway_allows=lambda dc: True,
+           **({"routing": routing} if routing is not None else {"model": lambda task: (MODEL, PROFILE)}),
+           profile_document=PROFILE_DOC, gateway_allows=lambda dc: True,
            state_dirs=(str(tmp_path / "state"),),
            pipeline=ProposalPipeline(store, committers=cs, decide=AllowStandIn(), clock=lambda: clock.at),
            repo_of=lambda pid: bare,
@@ -232,3 +233,102 @@ def test_write_and_edit_run_through_b_s_real_decider_on_the_signed_base_bundle(d
         {"path": "app/approve.py", "old": "'APPROVED'", "new": "'APPROVED_BY_MANAGER'"},
         {"path": "app/approve.py", "old": "def approve(expense):", "new": "def approve(expense):  # manager approval"}]
     assert t.confinement_of(run) == {"workspace_root": "/workspace"}
+
+
+# ------------------------------------------------------------------ S1.6.5 + S1.6.8 on the composed runtime path
+def _routed(tmp_path):
+    """The trial with the routing table as its model port and the C05.2 profile store composed (A's
+    runtime_path(profiles=)): what a production trial binds instead of a fixed model."""
+    from asmh.router.api import ModelProfiles
+    from tests.dev.test_integration_flow import scripted_profile
+    profiles = ModelProfiles({PROFILE: scripted_profile()})
+    pin = {"provider": MODEL["provider"], "model_id": MODEL["model_id"], "model_version": MODEL["model_version"],
+           "model_profile": {"ref": PROFILE, "digest": profiles.digest(PROFILE)}, "params": {}}
+    table = {"entries": {"IMPLEMENTATION": pin}, "data_class_providers": {"SOURCE_CODE": [MODEL["provider"]]},
+             "eval_report_ref": "sha256:" + "0" * 64}
+    routing = {"table": table, "data_classes_of": lambda task: ["SOURCE_CODE"], "accepted": table,
+               "reports": lambda ref: None, "verify_report": lambda r: False,
+               "served": lambda prov, mid: mid in ROUTE.gateway.prices}
+    return _trial(tmp_path, lambda store: AllowAll(), profiles=profiles, routing=routing), table
+
+
+def test_a_routed_run_starts_on_the_table_s_pinned_model_and_profile_on_the_composed_path(tmp_path, pi_image):  # noqa: F811
+    gen, table = _routed(tmp_path)
+    t, p, agent, merges = next(gen)
+    try:
+        rid, impl = to_implementation(p, budget=BUDGET)
+        p.tick()
+        run = p.proj("task", impl).data["current_run_id"]
+        t.launcher.launch(run)
+        p.cp.dispatcher.drain()
+        assert wait_for(lambda: p.state("execution_run", run) in ("COMPLETED", "FAILED"), timeout=150), \
+            _debug(p, agent, run, impl)
+        assert p.state("execution_run", run) == "COMPLETED", agent.tool_results(impl)
+        r = thaw(p.proj("execution_run", run).data)          # AT-FR-MR-01: on the ExecutionRun, before start
+        assert r["model"] == MODEL and r["model_profile"]["artifact_id"] == PROFILE
+        with p.store.read() as u:
+            route = thaw(u.projections.get("record:run_route", run).data)
+            pinned = thaw(u.projections.get("record:model_routing", p.prj).data)
+        assert route["model"] == MODEL and route["table_digest"] == t.routed.digest == pinned["digest"]
+    finally:
+        next(gen, None)
+
+
+def test_a_task_needing_a_feature_the_pinned_profile_lacks_is_refused_at_negotiation(tmp_path, pi_image):  # noqa: F811
+    """AT-FR-MR-04 on the composed path: the routed model's pinned profile (TEXT input only) lacks IMAGES, so K1
+    negotiation fails and no runtime process is started."""
+    gen, _ = _routed(tmp_path)
+    t, p, agent, merges = next(gen)
+    try:
+        rid, impl = to_implementation(p, budget=BUDGET)
+        task = p.proj("task", impl)
+        p.eng.record_data("task", impl, {"required_model_features": ["IMAGES"]}, expected_version=task.version,
+                          project_id=p.prj, actor={"id": "asmh-planner-test", "kind": "service"},
+                          note="test: the task needs image input")
+        p.tick()
+        run = p.proj("task", impl).data["current_run_id"]
+        t.launcher.launch(run)
+        p.cp.dispatcher.drain()
+        assert p.state("execution_run", run) == "REJECTED" and not t.live()     # K1 negotiation.fail
+        assert not agent.requests                             # no model call was made
+    finally:
+        next(gen, None)
+
+
+# ----------------------------------------------------------- {{ack}}: a propose's ack used by a later action
+def test_a_propose_ack_and_its_fields_expand_in_later_actions():
+    a = ScriptedAgent.__new__(ScriptedAgent)
+    acts = [("dependency.add", None, {"name": "x"}), ("write", "f.txt", "{{ack:status}} {{ack:errors}} [{{ack}}]"),
+            ("other.kind", None, {"ref": "{{ack:run_id}}"}), ("text", "{{ack:status}}")]
+    ack = '{\n "run_id": "run_01", "status": "ACCEPTED", "errors": [], "committed": {"id": "art_9"}\n}'
+    w = a._turn(acts, 1, {"toolu_s0": "[asmh: loop warning]\n" + ack})        # a preamble line before the JSON
+    assert w["tools"][0]["input"]["content"] == f"ACCEPTED [] [[asmh: loop warning]\n{ack}]"
+    assert a._turn(acts, 2, {"toolu_s0": ack})["tools"][0]["input"]["body"] == {"ref": "run_01"}
+    nested = a._turn([acts[0], ("text", "{{ack:committed.id}} {{ack:committed}}")], 1, {"toolu_s0": ack})
+    assert nested == {"text": 'art_9 {"id":"art_9"}'}
+    later = {"toolu_s0": ack, "toolu_s2": '{"run_id": "run_01", "status": "REJECTED", "errors": ["no"]}'}
+    assert a._turn(acts, 3, later) == {"text": "REJECTED"}                    # the latest propose wins
+    plain = a._turn(acts, 1, {"toolu_s0": "[asmh: proposal not delivered: X]"})
+    assert plain["tools"][0]["input"]["content"] == "{{ack:status}} {{ack:errors}} [[asmh: proposal not delivered: X]]"
+
+
+def test_a_real_run_writes_its_own_proposal_ack_into_the_workspace(trial):
+    """On the real runtime path: a builder proposes, then writes the ack's status into a file and reads it back."""
+    t, p, agent, merges = trial
+    rid, impl = to_implementation(p, budget=BUDGET)
+    agent.plan = lambda kind, task_id: [
+        ("write", "app/approve.py", APP), ("commit", "approve"),
+        ("merge.request", None, {"source_branch": f"task/{task_id}", "target_branch": "main", "commit": "{{commit}}"}),
+        ("write", "ack.txt", "status={{ack:status}} id={{ack:committed.id}}"), ("shell", "cat ack.txt"),
+        ("text", "ack {{shell}}")]
+    p.tick()
+    run = p.proj("task", impl).data["current_run_id"]
+    t.launcher.launch(run)
+    p.cp.dispatcher.drain()
+    assert wait_for(lambda: p.state("execution_run", run) in ("COMPLETED", "FAILED"), timeout=150), \
+        _debug(p, agent, run, impl)
+    with p.store.read() as u:
+        result = run_result_of(ReadView(u), thaw(u.projections.get("task", impl).data), run)
+    # the proposal-ack the pipeline returned: {proposal_id, status, committed {entity, id, version}}
+    assert result is not None and f"ack status=ACCEPTED id=art_{run[4:]}" in result["final_message"], \
+        agent.tool_results(impl)

@@ -14,7 +14,11 @@ named in the runtime's prompt: "for one <KIND> task (<task id>)"). Each action i
     ("shell", command)                the `shell` tool; its output (exit line removed) becomes {{shell}}
     ("commit", message)               `git add -A`, commit and `git rev-parse HEAD` via `shell`; HEAD becomes {{commit}}
     (kind, target, body)              `propose` (target may be None); every string in body/target is expanded:
-                                      {{shell}} and {{commit}} are taken from the earlier tool results of THIS run
+                                      {{shell}} and {{commit}} are taken from the earlier tool results of THIS run.
+                                      Its tool result (the K1 proposal-ack) becomes {{ack}}; when that text is, or
+                                      holds, a JSON object, {{ack:<field>}} is its field, nested ones dotted
+                                      ({{ack:committed.id}}; a non-string value as compact JSON). Like {{shell}}, the latest propose wins, and later
+                                      write/edit/shell/propose/text actions are expanded with it
     ("output", name, content)         the `write` tool on `outputs/<name>` (a run without a writable workspace,
                                       CR-0014); a body names it as {{output:<name>}}, which the RUNTIME replaces
                                       by the uploaded output's digest
@@ -111,6 +115,42 @@ def _expand(value: Any, env: dict[str, str]) -> Any:
     return value
 
 
+ACTIONS = frozenset({"write", "edit", "view", "shell", "commit", "output", "claim", "tool", "text"})
+
+
+def _json_object(text: str) -> dict[str, Any] | None:
+    """The JSON object `text` is, or the first one it holds (a tool result may carry preamble lines)."""
+    try:
+        v = json.loads(text)
+        return v if isinstance(v, dict) else None
+    except ValueError:
+        pass
+    dec = json.JSONDecoder()
+    for i, ch in enumerate(text):
+        if ch == "{":
+            try:
+                v, _ = dec.raw_decode(text, i)
+            except ValueError:
+                continue
+            if isinstance(v, dict):
+                return v
+    return None
+
+
+def _ack_env(out: str) -> dict[str, str]:
+    env = {"ack": out.strip()}
+    obj = _json_object(out)
+
+    def put(prefix: str, v: Any) -> None:
+        env[f"ack:{prefix}"] = v if isinstance(v, str) else json.dumps(v, separators=(",", ":"), sort_keys=True)
+        if isinstance(v, dict):
+            for k, x in v.items():
+                put(f"{prefix}.{k}", x)
+    for k, v in (obj or {}).items():
+        put(str(k), v)
+    return env
+
+
 def _quote(s: str) -> str:
     return "'" + s.replace("'", "'\"'\"'") + "'"
 
@@ -183,6 +223,9 @@ class ScriptedAgent:
                 shas = SHA_RE.findall(out)
                 if shas:
                     env["commit"] = shas[-1]
+            elif actions[i][0] not in ACTIONS:          # a propose: its ack replaces the previous one's fields
+                env = {k: v for k, v in env.items() if k != "ack" and not k.startswith("ack:")}
+                env.update(_ack_env(out))
         if n >= len(actions):
             return {"text": "done" + claims}
         a = actions[n]
