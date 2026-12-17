@@ -114,3 +114,6 @@ from asmh.security.arm_sessions import (ArmSession, ArmSessionPolicy, ArmSession
                                         arm_session_permissions, arm_session_problems)
 
 __all__ += ["ArmSession", "ArmSessionPolicy", "ArmSessions", "arm_session_permissions", "arm_session_problems"]
+from asmh.security.secrets import SECRET_LOCATIONS, secret_locations  # noqa: F401,E402
+
+__all__ += ["SECRET_LOCATIONS", "secret_locations"]
