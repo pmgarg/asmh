@@ -44,7 +44,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, Unavailable, new_id, thaw
-from asmh.sched.integration.controller import (DEPENDENCY_MANIFESTS, DEPS_FILE, INTEGRATION_CONTROLLER,
+from asmh.sched.integration.controller import (DEPENDENCY_MANIFESTS, MergeNotReady, DEPS_FILE, INTEGRATION_CONTROLLER,
                                                IntegrationController, MergeChecks, is_dependency_manifest)
 from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
 from asmh.verify.api import MONITOR_AUDIT as MONITOR
@@ -319,9 +319,11 @@ class IntegrationWorker:
                                                    "reconciled yet (merge policy: reconcile first)", **note}
         try:
             iid = ctl.authorise(mr_id)
+        except MergeNotReady as e:
+            return {"action": "WAITING", "reason": "; ".join((e.extensions or {}).get("issues") or [str(e)]), **note}
         except PolicyDenied as e:
-            # A's cp21 review: an authorisation refusal is final for this request (REFUSED), so the SUCCEEDED task goes
-            # back to planning with the reasons, like a refused candidate fetch (bounded, then the owner decides)
+            # A's cp21 review: an authorisation refusal is final for this request (REFUSED: a reason inherent to the
+            # candidate, N3-07), so the SUCCEEDED task goes back to planning with the reasons, like a refused candidate fetch (bounded, then the owner decides)
             return {**self._refused(ctl, project_id, mr_id, mr,
                                     list((e.extensions or {}).get("issues") or [str(e)])), **note}
         return {"action": "AUTHORISED", "intent": iid, **note}

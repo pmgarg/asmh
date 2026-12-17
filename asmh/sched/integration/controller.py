@@ -126,6 +126,36 @@ OPEN_INTENT_STATES = frozenset({"INTENDED", "EXECUTING", "UNKNOWN", "MISMATCH"})
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"           # git's empty tree (sha1)
 
 
+# Cold review N3-07: which merge_decision reasons are inherent to the candidate (the task must go back to planning: a new
+# candidate is needed) and which wait for something outside it (a human review, the target or an intent to settle, the
+# re-integration the worker redoes, evidence or policy currency). Matched on the reason's own wording, in order; a
+# reason no rule names is a WAIT (fail closed: nothing merges, nothing is rebuilt; the worker reports it every round).
+PLAN, WAIT = "PLAN", "WAIT"
+_REASON_KINDS: tuple[tuple[str, str], ...] = (
+    (r"^requested commit is not the frozen, verified candidate", PLAN),
+    (r"^verification evidence incomplete or failing .*FAIL", PLAN),
+    (r"^C19\.5/P17: the candidate imports packages never admitted", PLAN),
+    (r"^C19\.5/FR-RL-01: dependencies of the merge tree are not admitted", PLAN),
+    (r"^C19\.5/FR-RL-01: .* declares dependencies but no dependency controller", WAIT),
+    (r"^J03: integration verification of the merge tree is (FAIL|CONFLICT|ERROR)", PLAN),
+    (r"^P13/FR-RQ-09: constraint graph over the merge tree is FAIL", PLAN),
+    (r"^FR-VR-37/K04: merge-tree session .* is FAIL", PLAN),
+    (r"^C13\.2/G22: current evidence of the candidate is not PASS", PLAN),
+)
+
+
+class MergeNotReady(PolicyDenied):
+    """Not authorised YET (N3-07): every reason is a WAIT; the merge request stays AWAITING_VERIFICATION."""
+
+
+def refusal_kind(reason: str) -> str:
+    """PLAN (inherent to the candidate: back to planning) or WAIT (see _REASON_KINDS)."""
+    for pat, kind in _REASON_KINDS:
+        if re.search(pat, str(reason)):
+            return kind
+    return WAIT
+
+
 @dataclass(frozen=True)
 class BaselineSources:
     """What a verified baseline needs beyond the merge itself (composed by A): the project's config digest, the capability
@@ -366,13 +396,18 @@ class IntegrationController:
                    and p.data.get("target") == target and p.data.get("origin") != mine)
 
     def authorise(self, mr_id: str) -> str:
-        """The trusted controller's authorisation; returns the MERGE intent id."""
+        """The trusted controller's authorisation; returns the MERGE intent id. Refused for good (REFUSED,
+        PolicyDenied) only when a reason is inherent to the candidate (refusal_kind PLAN); otherwise MergeNotReady (a PolicyDenied)
+        with the reasons and the request stays AWAITING_VERIFICATION (N3-07)."""
         mr = self._get(mr_id)
         if mr is None:
             raise ValidationError(f"unknown merge request {mr_id}")
         if mr.status == "AUTHORISED":
             raise Conflict(f"merge request {mr_id} is already authorised ({mr.intent})")
         E, bind = self.merge_decision(mr_id)
+        if E and all(refusal_kind(e) == WAIT for e in E):
+            # N3-07: nothing inherent to the candidate: the request stays open and the worker waits
+            raise MergeNotReady("merge not authorised yet", issues=E)
         if E:
             mr.status, mr.refusal = "REFUSED", E
             self._put(mr, "refused")

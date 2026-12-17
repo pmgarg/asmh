@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import pytest
 
+from dataclasses import replace
+
 from asmh.core.api import PolicyDenied, thaw
 from asmh.thread.api import sign_revocation
 from tests.dev import test_integration_controller as TIC
@@ -72,13 +74,11 @@ def test_an_open_intent_on_the_target_is_a_wait_not_a_refusal(m):  # noqa: F811
 
 
 @needs_grader
-def test_an_authorisation_refusal_returns_the_task_to_planning_with_the_reasons(m):  # noqa: F811
-    store = m.b.evidence.store(m.b.p.prj)
-    for rec in store.all_evidence():                            # the candidate's evidence is revoked
-        store.append_revocation(sign_revocation(m.b.evidence.producer.signer, "asmh-verification-controller",
-                                                rec["id"], "VERIFIER_DEFECT", dict(OWNER_SEC)))
+def test_an_authorisation_refusal_inherent_to_the_candidate_returns_the_task_to_planning(m):  # noqa: F811
+    m.ctl.checks = replace(m.ctl.checks, undeclared_dependencies=lambda t: ["leftpad"])
     (a,) = m.round()
     assert a["action"] == "RETURNED_TO_PLANNING" and a["transition"] == "T20", a
+    assert any("never admitted" in r for r in a["reasons"])
     assert m.ctl.requests[m.mr].status == "REFUSED" and m.ctl.requests[m.mr].intent is None
     t = m.b.p.proj("task", m.b.task)
     ref = thaw(t.data["integration_refusal"])
