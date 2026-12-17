@@ -681,3 +681,10 @@ record:verified_baseline), so the planner knows whether the rule applies. A enfo
 - Composed note for A: on realmodel db96723 + C, test_cr0020_design_configuration (4) fail with cp17k's fail-closed
   "no accepted request" from approved_request_coverage_findings: those fixtures have no accepted request. Same
   before and after cp17m.
+
+## cp17n: TEST_DISK_RULE states CR-0022 owner conditions 1 and 2
+
+- Owner conditions (gov 247b45a): the disk check proves only the final working-directory state after shutdown,
+  compared with the start; never "nothing was written" during the run, never attempted writes, nothing outside the
+  working directory. TEST_DISK_RULE says so and tells the test author to report (not submit a test claiming) a
+  criterion about transient/attempted writes or other paths. Test pins the wording.

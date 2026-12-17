@@ -230,7 +230,12 @@ TEST_DISK_RULE = (
     "other effect fails. The verification controller starts the product with that working directory, stops it "
     "after your test, lists the directory and compares; your test never sees the product's disk, so it asserts "
     "only what the service answers, never files. A test for such an obligation without `disk` is refused at "
-    "submit.")
+    "submit. What `disk` proves (owner conditions 1 and 2 of CR-0022): only the FINAL state of the working "
+    "directory, compared with its start, after the product has stopped; never that nothing was written during the "
+    "run (a file written and deleted again leaves no trace), never an attempted write, and nothing outside the "
+    "working directory. Never describe the test as proving more. A criterion about transient or attempted writes, "
+    "or about files anywhere else, is not covered by `disk`: say so in your final message instead of submitting a "
+    "test that claims it.")
 BUILDER_LAUNCH_RULE = (
     "- Startup settings (CR-0020): for each test configuration the verifier starts a fresh instance of your product "
     "with the design's service command plus that configuration's settings as environment variables; the default "

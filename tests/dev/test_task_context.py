@@ -1154,3 +1154,6 @@ def test_the_disk_rule_names_exactly_the_cr0022_fields_and_the_no_files_shape():
     assert '"allow_other": false' in rule and "expected.side_effects" in rule and "BLACK_BOX only" in rule
     assert '"created": [], "changed": [] and "removed": []' in rule and "refused at submit" in rule
     assert "never files" in rule
+    # owner conditions 1 and 2: final state of the working directory only, never "nothing was ever written"
+    assert "only the FINAL state of the working directory" in rule and "never an attempted write" in rule
+    assert "nothing outside the working directory" in rule and "transient or attempted writes" in rule
