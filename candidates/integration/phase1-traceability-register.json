@@ -9,10 +9,10 @@
  },
  "evidence_readiness": {
   "COMPONENT_ONLY": 4,
-  "COMPOSED_EVIDENCED": 54,
+  "COMPOSED_EVIDENCED": 52,
   "EXECUTION_EVIDENCED": 19,
   "NO_EVIDENCE": 2,
-  "OPEN_INTEGRATION": 26
+  "OPEN_INTEGRATION": 28
  },
  "rows": [
   {
@@ -3225,8 +3225,7 @@
    "production_path": [
     "tests/dev/test_model_routing.py::test_a_routing_change_with_a_covering_report_is_recorded_with_its_previous_table",
     "tests/dev/test_model_routing.py::test_a_run_starts_on_the_routed_model_and_its_route_is_recorded_before_it_runs",
-    "tests/dev/test_scripted_agent.py::test_a_routed_run_starts_on_the_table_s_pinned_model_and_profile_on_the_composed_path",
-    "tests/dev/test_trial_runtime.py::test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_ins"
+    "tests/dev/test_scripted_agent.py::test_a_routed_run_starts_on_the_table_s_pinned_model_and_profile_on_the_composed_path"
    ],
    "tests": [
     "tests/dev/test_router.py::test_route_returns_the_pinned_model_and_run_fields",
@@ -3248,10 +3247,13 @@
     "commit": "67aeb9bf1d853d9656ba973f2a6051fd36f8f4fd",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48957489844"
    },
-   "open_integration": [],
+   "open_integration": [
+    "A's real-model and production trial helpers (tests/dev/test_integration_flow.py PiRuntime.bind, tests/dev/kvm_real_model_trial.py) still bind model=<fixed model, profile>; they must bind routing={table, data_classes_of, accepted, reports, verify_report, served} for the production trial path to consult the table"
+   ],
    "limitations": "The routing table is on the composed run path when the trial binds routing= (C's composed tests); A's trial helpers still bind a fixed model, so real-model runs to date did not consult it. A refused start leaves the run STARTING with the outbox start effect failing (the existing refusal path for any start-build error); no model call is made. FR-MR-02 escalation (alternatives after repeated failures) is phase 5 and not wired.",
    "class": "CANDIDATE_READY",
    "class_reasons": [
+    "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
    "evidence_kinds": {
@@ -3271,11 +3273,10 @@
     "COMPOSED": [
      "tests/dev/test_model_routing.py::test_a_routing_change_with_a_covering_report_is_recorded_with_its_previous_table",
      "tests/dev/test_model_routing.py::test_a_run_starts_on_the_routed_model_and_its_route_is_recorded_before_it_runs",
-     "tests/dev/test_scripted_agent.py::test_a_routed_run_starts_on_the_table_s_pinned_model_and_profile_on_the_composed_path",
-     "tests/dev/test_trial_runtime.py::test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_ins"
+     "tests/dev/test_scripted_agent.py::test_a_routed_run_starts_on_the_table_s_pinned_model_and_profile_on_the_composed_path"
     ]
    },
-   "evidence_readiness": "COMPOSED_EVIDENCED"
+   "evidence_readiness": "OPEN_INTEGRATION"
   },
   {
    "story": "S1.6.6",
@@ -4509,9 +4510,7 @@
     "asmh/verify/judged_review.py",
     "asmh/sched/integration/plane.py"
    ],
-   "production_path": [
-    "['tests/dev/test_production_runner.py::test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_own_project', 'tests/dev/test_production_runner.py::test_a_trial_without_its_own_complete_verification_plane_launches_nothing', 'tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12']"
-   ],
+   "production_path": [],
    "tests": [
     "tests/dev/test_verify_mutation.py::test_strong_suite_passes_level_3_and_level_4_routes_to_human_review",
     "tests/dev/test_verify_mutation.py::test_weak_suite_below_threshold_blocks_pass",
@@ -4528,7 +4527,9 @@
    "candidate": {
     "branch": "phase1/ws-d-batch-17"
    },
-   "open_integration": [],
+   "open_integration": [
+    "compose verification_plane (semantic_review) in the production runner and apply batch-89-a-owned-tests.patch"
+   ],
    "limitations": null,
    "class": "INCOMPLETE",
    "class_reasons": [
@@ -4545,12 +4546,9 @@
      "tests/dev/test_verify_mutation.py::test_suite_failing_on_the_original_is_unverifiable_not_a_kill_count",
      "tests/dev/test_verify_mutation.py::test_weak_suite_below_threshold_blocks_pass",
      "tests/dev/test_verify_service.py::test_level_3_runs_one_criterion_per_fresh_environment_and_aggregates"
-    ],
-    "COMPOSED": [
-     "['tests/dev/test_production_runner.py::test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_own_project', 'tests/dev/test_production_runner.py::test_a_trial_without_its_own_complete_verification_plane_launches_nothing', 'tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12']"
     ]
    },
-   "evidence_readiness": "COMPOSED_EVIDENCED"
+   "evidence_readiness": "OPEN_INTEGRATION"
   },
   {
    "story": "S1.9.7",
