@@ -137,61 +137,98 @@ def _interfaces(obligation: Mapping, compilation: Mapping) -> list[Mapping]:
             and (i.get("id") in want or i.get("name") in want)]
 
 
-def obligation_route(obligation: Mapping, compilation: Mapping) -> tuple[str | None, str | None]:
-    """(route, None) for the route that verifies this test obligation of the approved design, or (None, reason) naming
-    the capability no phase 1 route has. Tier-2 obligations need a CONTROLLER_OBSERVED route."""
+def _texts(contract: Mapping, keys: tuple[str, ...]) -> str:
+    return " ".join(str(x) for k in keys for x in (contract.get(k) or ())).lower()
+
+
+# CP20-03: what each route can observe of an obligation's expected results (K5 contract.expected keys). A journey
+# observes the CLI's exit status and the files it wrote (CR-0017/CR-0018), never its output text or an error it raises.
+OBSERVES = {BLACK_BOX_TEST: frozenset({"outputs", "state_changes", "side_effects", "errors"}),
+            IN_PROCESS_TEST: frozenset({"outputs", "state_changes", "errors"}),
+            PRODUCT_JOURNEY: frozenset({"state_changes", "side_effects"})}
+_REMOVAL_WORDS = ("delet", "remov", "no file", "no other file", "nothing else", "unchanged", "not modif", "not chang",
+                  "only file", "no new file", "rename", "move")
+
+
+def route_needs(route: str, obligation: Mapping, compilation: Mapping) -> str | None:
+    """CP20-03: why ``route`` cannot verify everything this obligation needs (None: it can). Every route is checked
+    against every need, whatever chose it: the trigger, each assertion operator, each expected-result kind (outputs,
+    state changes, events, errors), each declared side effect, a restart of the candidate, and the register's own
+    limits. A supported interface type never hides an unsupported observation."""
+    oid = obligation.get("id")
+    cap = CAPABILITIES[route]
+    contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
+    trig = (contract.get("trigger") or {}).get("kind") if isinstance(contract.get("trigger"), Mapping) else None
+    if trig in MISSING_FOR_TRIGGER:
+        return f"{oid}: trigger {trig} needs {MISSING_FOR_TRIGGER[trig]}"
+    if trig == "CLI" and route == BLACK_BOX_TEST:
+        return (f"{oid}: a CLI-triggered obligation is verified by a product-validation journey only when every "
+                "criterion it covers is realised only by CLI_COMMAND interfaces (CR-0018)")
+    ops = {a.get("operator") for a in contract.get("assertions") or () if isinstance(a, Mapping)} - {None}
+    bad_ops = sorted(ops - cap["operators"])
+    if bad_ops:
+        where = {BLACK_BOX_TEST: "over the network interface", IN_PROCESS_TEST: "by an in-process test",
+                 PRODUCT_JOURNEY: "by a product-validation journey (CLI exit status and written files)"}[route]
+        return f"{oid}: assertion operators {bad_ops} cannot be observed {where}"
+    expected = contract.get("expected") if isinstance(contract.get("expected"), Mapping) else {}
+    if expected.get("events_emitted"):
+        return f"{oid}: expected events_emitted needs an event bus the verifier can observe"
+    unseen = sorted(k for k in ("outputs", "state_changes", "errors", "side_effects")
+                    if expected.get(k) and k not in OBSERVES[route])
+    if unseen:
+        return f"{oid}: the {route} route cannot observe the expected {unseen}"
+    se = side_effect_problems(obligation)
+    if se:
+        return f"{oid}: " + "; ".join(se)
+    if route == PRODUCT_JOURNEY:
+        gone = [e for e in side_effects(obligation) if any(w in e.lower() for w in _REMOVAL_WORDS)]
+        if gone:
+            return (f"{oid}: side effects {[e[:80] for e in gone]} need the controller's before/after view of the "
+                    "working directory; a journey only checks that named files exist with the expected content")
+    restart = _texts(contract, ("preconditions", "sequence", "fixtures", "cleanup"))
+    if not cap.get("restart") and any(w in restart for w in RESTART_WORDS[:3]):
+        return f"{oid}: the contract needs a restart of the candidate, which the {route} route cannot request"
+    return register_limit(obligation, compilation, route)
+
+
+def _choose(obligation: Mapping, compilation: Mapping) -> tuple[str | None, str | None]:
+    """The route the obligation's interfaces and tier select, before its needs are checked (route_needs)."""
     oid = obligation.get("id")
     tier = obligation.get("tier")
     crit = list(obligation.get("criteria") or ())
-    contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
-    trig = (contract.get("trigger") or {}).get("kind") if isinstance(contract.get("trigger"), Mapping) else None
-    ops = {a.get("operator") for a in contract.get("assertions") or () if isinstance(a, Mapping)}
-    expected = contract.get("expected") if isinstance(contract.get("expected"), Mapping) else {}
     ifs = _interfaces(obligation, compilation)
     kinds = {i.get("kind") for i in ifs}
     if crit and set(crit) <= cli_only_criteria(compilation.get("interfaces")):
         return PRODUCT_JOURNEY, None                                     # CR-0018
-    # CP19-03: every declared side effect needs a supported route of its own; only working-directory file effects are
-    # observed (the BLACK_BOX disk view, CR-0022), so any other effect is a capability gap whatever the tier
-    se = side_effect_problems(obligation)
-    if se:
-        return None, f"{oid}: " + "; ".join(se)
     if tier == 1 and side_effects(obligation):
         if not any(served_over_network(i) for i in ifs):
             return None, (f"{oid}: its side effects are observed only by the controller's disk view of a BLACK_BOX "
                           "test, and no interface it names is served over the candidate's network interface")
-        why = register_limit(obligation, compilation, BLACK_BOX_TEST)
-        return (None, why) if why else (BLACK_BOX_TEST, None)            # an in-process test cannot observe the disk
+        return BLACK_BOX_TEST, None                                      # an in-process test cannot observe the disk
     if tier == 1:
-        if trig in MISSING_FOR_TRIGGER:
-            return None, f"{oid}: trigger {trig} needs {MISSING_FOR_TRIGGER[trig]}"
-        why = register_limit(obligation, compilation, IN_PROCESS_TEST)
-        return (None, why) if why else (IN_PROCESS_TEST, None)
+        return IN_PROCESS_TEST, None
+    contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
+    trig = (contract.get("trigger") or {}).get("kind") if isinstance(contract.get("trigger"), Mapping) else None
     if trig in MISSING_FOR_TRIGGER:
         return None, f"{oid}: trigger {trig} needs {MISSING_FOR_TRIGGER[trig]}"
-    if trig == "CLI":
-        return None, (f"{oid}: a CLI-triggered tier-2 obligation is verified by a product-validation journey only when "
-                      "every criterion it covers is realised only by CLI_COMMAND interfaces (CR-0018)")
     if not ifs:
         return None, f"{oid}: {UNRESOLVED} ({list(obligation.get('interfaces') or ())})"
-    served = [i for i in ifs if served_over_network(i)]
-    if not served:
+    if not any(served_over_network(i) for i in ifs):
         missing = sorted({MISSING_FOR_KIND.get(k, f"an observation route for {k} interfaces") for k in kinds - {None}})
         return None, (f"{oid}: no interface it names is served over the candidate's network interface, so no "
                       f"controller-observed test can reach it; needs {missing or ['an HTTP/TCP interface']}")
-    bad_ops = sorted(ops - CAPABILITIES[BLACK_BOX_TEST]["operators"] - {None})
-    if bad_ops:
-        return None, f"{oid}: assertion operators {bad_ops} cannot be observed over the network interface"
-    if expected.get("events_emitted"):
-        return None, f"{oid}: expected events_emitted needs an event bus the verifier can observe"
-    # CR-0022: expected side_effects are observed by the controller's view of the candidate's working directory; the
-    # test must declare which paths may change (route_problem_for_test), the human TEST_REVIEW judges that it captures
-    # the side effect
-    text = " ".join(str(x) for x in (contract.get("preconditions") or []) + (contract.get("sequence") or [])).lower()
-    if any(w in text for w in RESTART_WORDS[:3]):
-        return None, f"{oid}: the contract needs a restart of the candidate, which a protected test cannot request"
-    why = register_limit(obligation, compilation, BLACK_BOX_TEST)
-    return (None, why) if why else (BLACK_BOX_TEST, None)
+    return BLACK_BOX_TEST, None
+
+
+def obligation_route(obligation: Mapping, compilation: Mapping) -> tuple[str | None, str | None]:
+    """(route, None) for the route that verifies this test obligation of the approved design, or (None, reason) naming
+    the capability no phase 1 route has. Tier-2 obligations need a CONTROLLER_OBSERVED route. CP20-03: the chosen route
+    is then checked against every need of the obligation (route_needs); no route returns early."""
+    route, why = _choose(obligation, compilation)
+    if route is None:
+        return None, why
+    why = route_needs(route, obligation, compilation)
+    return (None, why) if why else (route, None)
 
 
 def design_routes(compilation: Mapping) -> dict[str, tuple[str | None, str | None]]:
@@ -233,4 +270,4 @@ def register() -> dict[str, dict[str, Any]]:
 
 __all__ = ["UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "MISSING_FOR_KIND",
            "MISSING_FOR_TRIGGER", "PRODUCT_JOURNEY", "design_routes", "obligation_route", "register",
-           "register_limit", "route_problem_for_test", "unroutable"]
+           "register_limit", "route_needs", "route_problem_for_test", "unroutable"]

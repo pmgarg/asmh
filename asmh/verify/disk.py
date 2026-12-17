@@ -112,6 +112,11 @@ _REL_PATH = re.compile(r"(?<![/~\w])(?:[\w*<>{}.-]+/)+[\w*<>{}.-]+|(?<![/~\w])[\
                        r"xml|md|ini|toml|cfg|out|dat)\b")
 
 
+_ESCAPES = re.compile(r"(?:^|[\s'\"(/=:])\.\.(?:/|\\|[\s'\")]|$)")
+_OUTSIDE_WORDS = ("parent directory", "parent folder", "sibling directory", "above the working", "outside its directory",
+                  "outside the product directory")
+
+
 def side_effect_class(text: str) -> str:
     """The class of one declared side effect (``SIDE_EFFECT_CLASSES``). WORKING_DIRECTORY needs the effect to name the
     working directory or a relative file path, and no word of another class (a "data.db" in the working directory is a
@@ -122,6 +127,8 @@ def side_effect_class(text: str) -> str:
             return cls
     wd = any(w in t for w in _WD_WORDS) or bool(_REL_PATH.search(t))
     absolute = bool(re.search(r"(?:^|\s)(?:/|~)[\w.]", t))
+    if _ESCAPES.search(t) or any(w in t for w in _OUTSIDE_WORDS):      # CP20-03: a relative path that leaves the dir
+        return "BROAD_PERSISTENCE"
     if wd and not absolute and not any(w in t for w in ("anywhere", "outside the working", "system-wide")):
         return "WORKING_DIRECTORY"
     if any(w in t for w in _SE_WORDS["BROAD_PERSISTENCE"]) or absolute:

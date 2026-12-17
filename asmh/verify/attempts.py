@@ -104,8 +104,9 @@ def start_attempt(engine: Any, project_id: str, *, subject: Mapping[str, str], r
 
 def finish_attempt(engine: Any, project_id: str, attempt_id: str, status: str, *, clock: Callable[[], str],
                    reason: str | None = None, executor: Mapping | None = None, evidence_ids: Any = None,
-                   outcome: str | None = None) -> dict:
-    """The one terminal version of a STARTED attempt (Conflict if it already has one)."""
+                   outcome: str | None = None, tests: Mapping[str, Any] | None = None) -> dict:
+    """The one terminal version of a STARTED attempt (Conflict if it already has one). ``tests`` (CP20-04,
+    :func:`attempt_tests`): per obligation, the protected tests the run executed for it (handle, body digest, outcome)."""
     if status not in TERMINAL:
         raise ValidationError(f"terminal attempt status is one of {TERMINAL}")
     if status == "EXECUTED" and (executor is None or outcome is None or evidence_ids is None):
@@ -130,9 +131,52 @@ def finish_attempt(engine: Any, project_id: str, attempt_id: str, status: str, *
         data["evidence_ids"] = {str(k): str(v) for k, v in dict(evidence_ids).items()}
     if outcome is not None:
         data["outcome"] = outcome
+    if tests is not None:
+        data["tests"] = {str(k): [dict(t) for t in v] for k, v in sorted(dict(tests).items())}
     engine.put_record(RECORD, attempt_id, data, project_id=project_id, actor=dict(CONTROLLER),
                       idempotency_key=f"attempt:{attempt_id}:{status}", expected_version=1)
     return data
+
+
+def attempt_tests(run: Any) -> dict[str, list[dict]]:
+    """CP20-04: {obligation id: [{handle, test_digest, outcome}]} of the level 2 protected-test results of ``run`` (the
+    exact test bodies the verifier executed for each obligation; a result without a body digest is not listed)."""
+    out: dict[str, list[dict]] = {}
+    for r in getattr(run, "results", None) or ():
+        if r.level == 2 and r.obligation_id and getattr(r, "test_digest", None):
+            out.setdefault(r.obligation_id, []).append({"handle": r.check, "test_digest": r.test_digest,
+                                                        "outcome": r.outcome})
+    return {k: sorted(v, key=lambda t: (t["handle"], t["test_digest"])) for k, v in sorted(out.items())}
+
+
+def evidence_tests(engine: Any, project_id: str, record: Mapping[str, Any]) -> dict:
+    """CP20-04 (EXIT's replay authority): the exact protected tests behind one (verified) signed evidence record.
+
+    The chain: signed evidence id = evidence_id_for(attempt, obligation) and its source commit, environment and
+    obligation match the attempt (``evidence_attempt_problems``); the attempt (controller-written, hash-chained event
+    log) lists under ``tests`` the handle and body digest of every protected test that ran for that obligation. Returns
+    {attempt_id, obligation_id, tests [{handle, test_digest, outcome}], suite {suite_id, digest} (the signed record's),
+    problems}. Any problem (no attempt lists the evidence, a broken chain, an attempt recorded before CP20-04 without
+    ``tests``, no test for the obligation) means the binding is UNCONFIRMED; it is never inferred from the obligation."""
+    eid, ob = record.get("id"), record.get("obligation_id")
+    out = {"attempt_id": None, "obligation_id": ob, "tests": [], "suite": dict(record.get("test_suite") or {}),
+           "problems": []}
+    mine = [a for a in attempts_of(engine, project_id)
+            if eid in ((a.get("data") or {}).get("evidence_ids") or {}).values()]
+    if len(mine) != 1:
+        out["problems"].append(f"evidence {eid} is listed by {len(mine)} verification attempts (exactly one needed)")
+        return out
+    a = mine[0]
+    out["attempt_id"] = a["id"]
+    out["problems"] += evidence_attempt_problems(record, a)
+    tests = (a.get("data") or {}).get("tests")
+    if not isinstance(tests, Mapping):
+        out["problems"].append(f"attempt {a['id']} records no executed tests (recorded before CP20-04): unconfirmed")
+        return out
+    out["tests"] = [dict(t) for t in tests.get(ob) or ()]
+    if not out["tests"]:
+        out["problems"].append(f"attempt {a['id']} ran no protected test for obligation {ob}")
+    return out
 
 
 def executor_of(run: Any) -> dict | None:
@@ -243,5 +287,5 @@ def recover_attempts(engine: Any, project_id: str, *, kind: str, live: set[str] 
     return done
 
 
-__all__ = ["RECORD", "RESTART_REASON", "TERMINAL", "attempts_of", "finish_attempt", "job_attempt_problems",
-           "recover_attempts", "start_attempt"]
+__all__ = ["RECORD", "RESTART_REASON", "TERMINAL", "attempt_tests", "attempts_of", "evidence_tests", "finish_attempt",
+           "job_attempt_problems", "recover_attempts", "start_attempt"]
