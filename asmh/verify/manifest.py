@@ -30,6 +30,13 @@ from typing import Any, Callable, Iterable, Mapping
 from asmh.core.api import PolicyDenied, ValidationError, bytes_digest, canonical_json, new_id, record_digest, thaw
 from asmh.schemas import k5
 from asmh.verify import oracles as OR
+
+# A's capability inventory (CR-0022 owner direction): oracles phase 1 cannot judge are refused at registration, as G4
+# refuses timing obligations - latencies in the shared product sandbox are not calibrated, so a bound is noise.
+UNCALIBRATED_ORACLES = {
+    "TEMPORAL": "timing in the product sandbox is not calibrated, so a time bound or ordering-in-time cannot be judged",
+    "PERFORMANCE": "latency and throughput in the product sandbox are not calibrated, so a performance bound cannot be judged",
+}
 from asmh.verify.obligations import cli_only_criteria
 from asmh.verify.qa_signers import (QaSignerRegister, signature_valid, template_digest, template_obligations,
                                     verify_attestation)
@@ -421,6 +428,12 @@ class RuntimeManifestRegistry:
             E.append(f"FR-VR-36: profile adapters {ad} must be non-empty and known ({OR.CHANNELS})")
         if any(o not in OR.ORACLE_TYPES for o in orc):
             E.append(f"FR-VR-36: profile oracles {orc} must be known ({OR.ORACLE_TYPES})")
+        used = set(orc) | {((x.get("oracle") or {}).get("type")) for x in m.get("checks") or [] if isinstance(x, dict)} | {
+            ((s.get("oracle") or {}).get("type")) for j in m.get("journeys") or [] if isinstance(j, dict)
+            for s in j.get("steps") or [] if isinstance(s, dict)}
+        for o in sorted(t for t in used if t in UNCALIBRATED_ORACLES):
+            E.append(f"FR-VR-36 (CR-0022 inventory): the {o} oracle is refused in phase 1: {UNCALIBRATED_ORACLES[o]}; "
+                     "state the criterion without a time or latency bound, or leave it to human review")
         if not isinstance(m["journeys"], list) or not isinstance(m["checks"], list) or not isinstance(m["dependencies"], list) \
                 or not isinstance(m["interfaces"], dict):
             return E + ["FR-VR-36: journeys, checks and dependencies are lists and interfaces an object"], None
