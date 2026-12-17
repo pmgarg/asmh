@@ -73,6 +73,10 @@ OWNER_RESOLUTION_KIND, OWNER_RESOLUTION_ROLE = "ASK", "owner"
 # REVIEW by the operator: only of research plans and design records (CR-0012 item 3), i.e. subject ("artifact", id)
 # where id is a record of one of these types in the same project (WS-A design_stage).
 EVAL_OPERATOR_REVIEW_RECORDS = ("research_plan", "design_compilation")
+# CR-0024: a TEST_REVIEW is AUTOMATED_RULE (the CR-0012 operator, development only) or HUMAN; qualification and
+# acceptance use only HUMAN reviews bound to the candidate evidence shown (subject type of D's protected tests)
+TEST_REVIEW_SUBJECT = "protected_test"
+TEST_REVIEW_HUMAN, TEST_REVIEW_AUTOMATED = "HUMAN", "AUTOMATED_RULE"
 OPERATOR_SCHEMA_FILE = "approval.cr-0012.schema.json"   # byte copy of governance/change-requests/CR-0012.approval-operator.schema.json
 BIND_KEYS = ("requirement_versions", "artifact_digests", "evidence_ids", "policy_bundle_digest")
 INTERNAL_KEYS = ("subject", "authors", "reviewers", "required_acknowledgements", "origin_event")
@@ -509,6 +513,56 @@ class ApprovalGuards:
                     and OWNER_RESOLUTION_ROLE in self.directory.human_roles((d.get("approver") or {}).get("id"))):
                 return True, ""
         return False, "no owner resolution bound to the current request, part and resolution digests"
+
+    # ---------------------------------------------------------------- CR-0024 test review strength (qualification)
+    def test_review_semantic(self, data: Mapping[str, Any]) -> str | None:
+        """How a decided TEST_REVIEW reviewed the test's meaning (CR-0024 C1): AUTOMATED_RULE when the CR-0012
+        evaluation operator decided it (or the record says so), HUMAN when a registered human holding a TEST_REVIEW
+        role decided it, None otherwise (unknown decider: neither label is claimed)."""
+        ap = (data.get("approver") or {}).get("id")
+        if (ap == EVAL_OPERATOR_ID or self.directory.is_eval_operator(ap)
+                or data.get("semantic_review") == TEST_REVIEW_AUTOMATED):
+            return TEST_REVIEW_AUTOMATED
+        if self.directory.human_roles(ap) & APPROVER_ROLES["TEST_REVIEW"]:
+            return TEST_REVIEW_HUMAN
+        return None
+
+    def qualifying_test_review(self, view: ReadView, project_id: str, handle: str, *,
+                               evidence_ids: Iterable[str]) -> tuple[bool, str]:
+        """CR-0024 C2/C8 reader for qualification and acceptance: the protected test `handle` counts only with a
+        GRANTED, unexpired TEST_REVIEW in this project decided by a HUMAN reviewer (never the CR-0012 operator, whose
+        AUTOMATED_RULE reviews are development-only), whose binds digest equals the test's CURRENT binds (body digest,
+        requirement version and, for a qualification packet, the candidate evidence the reviewer was shown), whose
+        bound `evidence_ids` include every candidate evidence id the qualification uses, none of them revoked.
+        Anything else, or nothing to compare (no evidence named, no binds provider), refuses (fail closed)."""
+        need = sorted(set(evidence_ids or ()))
+        if not need:
+            return False, "no candidate evidence named for the qualification (fail closed)"
+        subject = (TEST_REVIEW_SUBJECT, handle)
+        current = self.current_digest(view, subject)
+        if current is None:
+            return False, "the protected test is unknown or has no binds provider (fail closed)"
+        now = self.clock()
+        why: list[str] = []
+        for p in view.projections("approval"):
+            d = thaw(p.data)
+            if not (p.state == "GRANTED" and d.get("project_id") == project_id and _subject(d) == subject
+                    and d.get("kind") == "TEST_REVIEW"):
+                continue
+            aid = p.entity_id
+            if _parse(d["expires_at"]) <= now:
+                why.append(f"{aid}: expired")
+            elif (sem := self.test_review_semantic(d)) != TEST_REVIEW_HUMAN:
+                why.append(f"{aid}: {sem or 'unknown'} test review (development only, never qualifying)")
+            elif d.get("binds_digest") != current or binds_digest(d.get("binds") or {}) != d.get("binds_digest"):
+                why.append(f"{aid}: binds a superseded test, requirement or evidence set")
+            elif missing := sorted(set(need) - set((d.get("binds") or {}).get("evidence_ids") or ())):
+                why.append(f"{aid}: was not shown candidate evidence {missing}")
+            elif revoked := self.revoked_bound_evidence(d):
+                why.append(f"{aid}: binds revoked or unverifiable evidence {revoked}")
+            else:
+                return True, ""
+        return False, "no qualifying human TEST_REVIEW" + (": " + "; ".join(why) if why else "")
 
     def revoked_bound_evidence(self, data: Mapping[str, Any]) -> list[str]:
         """Evidence ids an approval binds that a signed revocation names (owner review A11: a revocation stops every

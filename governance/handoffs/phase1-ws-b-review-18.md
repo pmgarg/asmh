@@ -164,3 +164,44 @@ Names agreed with C: subject ("request_resolution", <record:request_resolution i
 * SPEC binds (condition 9): C adds record_digest(coverage report) to `requirement_binds` artifact_digests. The approval service needs nothing more: the binds digest changes, so the grant is refused and approval_current(SPEC) turns false. The test shows both, and also the provider returning None.
 
 Tests: tests/dev/test_request_resolution_owner_only.py (43). The approval, eval-operator, requirement and policy suites pass (866).
+
+Revision (same day, C's provider in ws-c-cp17f 21b5e43): `request_resolution_binds` returns `{"artifact_digests": [<one digest over the resolution record>]}`; the record itself holds the request and part digests. `request()` now requires a non-empty `artifact_digests` (was: at least two). 52d0aae, frozen as phase1/ws-b-cp40; CI https://github.com/pmgarg/asmh/actions/runs/49853082867 green (second attempt; the first failed in the runner-image apt step only). Ledger 7bf5a98: S1.4.3, S1.5.4, S1.10.2, S1.12.1, S1.12.2 CANDIDATE_READY at 52d0aae; none ACCEPTED.
+
+## Addendum (2026-12-17): CR-0022 B part, disk expectation and disk observation in evidence currency
+
+Owner-approved 02:17 UTC (gov ec8e3b1). Field names from D (phase1/ws-d-batch-75): a protected BLACK_BOX test may carry `disk` {scope, start, created/changed/removed [glob], allow_other}; `disk_expectation_digest` = record_digest(disk); the controller's observation adds `disk_observation` {created, changed, removed: [{path, type, size, sha256}]} and `disk_observation_digest` = record_digest(disk_observation); the signed CRITERION record binds both digests.
+
+* `validate_evidence_record` (overlay) accepts the two optional digests (^sha256:[0-9a-f]{64}$); nothing else, so the diff itself never enters the signed record.
+* `obligation_disk_problem(record, observation)`: record and observation bind the same two digests (both absent = no disk check), never one without the other, and the observation's `disk_observation` recomputes to the digest (unreadable = not current).
+* `disk_coverage_problem(obligation, pairs)`: an obligation that declares side effects (`contract.expected.side_effects` in the design, or `side_effects` on its obligation-set expected[] entry) is never current without one pair whose test had a disk expectation and whose observation passes the rule above. Records of its other tests then count as additional evidence.
+* Applied in the T12 guard `evidence_current_signed` (per observation, then per obligation), in the trace maintainer (verifies/implements links), and in `gate_use_problems(disk_expectation=)` (a gate naming an expectation needs that digest and a disk observation).
+* Exports in asmh.thread.api: DISK_EXPECTATION_FIELD, DISK_OBSERVATION_FIELD, disk_observation_digest, obligation_disk_problem, disk_coverage_problem, side_effect_obligation.
+
+Tests: tests/dev/test_disk_observation_binding.py (15, signed store included) and tests/dev/test_trace_maintainer.py::test_a_side_effect_obligation_links_only_through_a_controller_disk_record. D: if the T12 expected[] entries do not carry the obligation's side effects, copy `side_effects` from the design contract onto them (as with `launch_settings`); otherwise the guard cannot know an obligation is side-effecting and only the trace maintainer (which reads the design) enforces coverage.
+
+Revision (same day, owner conditions 7 and 8, D's names from phase1/ws-d-batch-75 37c7ffb, asmh/verify/disk.py): `disk_observation` is D's per-obligation object {evidence_id, candidate, obligation_id, disk_expectation_digest, complete, tests: [{observes, source, test_digest, start_digest, end_digest, created, changed, removed, complete, problems}]}. The signed record also binds `disk_snapshots` [{test_digest, start_digest, end_digest}]. Signing accepts the shape, including an empty list, so an incomplete observation still gives a signed FAIL/UNVERIFIABLE record. `obligation_disk_problem` now also refuses, so the evidence is never current, when:
+  * the observation's evidence_id is not the record's id (another verification attempt);
+  * its obligation_id is not the observation's;
+  * its candidate is not the record's source_commit;
+  * its expectation digest differs;
+  * `complete` is not true, or any test is not complete;
+  * any test's source is not one of the two trusted listers (docker_maintenance_container, microvm_guest_agent);
+  * any test's `observes` is not final_state;
+  * any test lacks a test, start or end digest;
+  * the record's disk_snapshots are empty, malformed or not exactly the observed (test, start, end) digests;
+  * the record has disk_snapshots but there is no disk observation.
+Secondary `<ob>#<crit>` records have no observation of their own. Like CR-0020 launch records, they link nothing on their own when they bind disk fields. Tests: tests/dev/test_disk_observation_binding.py (32: per-condition negatives, cross-attempt and cross-candidate substitution, snapshot mismatch, incomplete and untrusted observations, signed store); trace maintainer case updated.
+
+## Addendum (2026-12-17): CR-0024 B part (owner-approved 02:37 UTC, gov cb497b6)
+
+* `ApprovalGuards.test_review_semantic(approval)`: AUTOMATED_RULE when the CR-0012 evaluation operator decided the TEST_REVIEW (or the record says `semantic_review: AUTOMATED_RULE`), HUMAN when a registered human holding a TEST_REVIEW role decided it, None otherwise (no label is claimed for an unknown decider). For A's report labels (C1).
+* `ApprovalGuards.qualifying_test_review(view, project_id, handle, *, evidence_ids)` -> (ok, reason): the reader for qualification and acceptance (C2, C8). It accepts only a GRANTED, unexpired TEST_REVIEW of ("protected_test", handle) in this project, with these conditions:
+  * the review is HUMAN;
+  * its binds digest equals the test's CURRENT binds (body digest, requirement version, and the candidate evidence the reviewer was shown);
+  * its bound `evidence_ids` include every candidate evidence id the qualification uses;
+  * none of those ids is revoked.
+  It fails closed when no evidence is named, the test is unknown, or there is no binds provider. Operator reviews stay valid for development runs and are never upgraded.
+* Constants in asmh.policy.api: TEST_REVIEW_SUBJECT ("protected_test"), TEST_REVIEW_HUMAN, TEST_REVIEW_AUTOMATED.
+* For the qualification packet, D's protected_test binds provider (or a qualification variant A composes) must add `evidence_ids` (the candidate evidence shown) beside the body digest and requirement version, so a human review binds them. A development-time human review without evidence does not qualify.
+
+Tests: tests/dev/test_test_review_qualification.py (15). STR-08 needs A's GRANTED_USES entry for asmh/policy/approvals.py::qualifying_test_review.

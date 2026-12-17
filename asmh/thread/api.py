@@ -47,3 +47,10 @@ __all__ += ["DEFAULT_LAUNCH", "LAUNCH_FIELD", "launch_configuration_digest", "la
 from asmh.thread.evidence import launch_coverage_problem  # noqa: F401,E402
 
 __all__ += ["launch_coverage_problem"]
+
+# CR-0022: disk expectation / disk observation binding (controller-observed side effects)
+from asmh.thread.evidence import (DISK_EXPECTATION_FIELD, DISK_OBSERVATION_FIELD,  # noqa: F401,E402
+                                  disk_coverage_problem, disk_observation_digest, obligation_disk_problem,
+                                  side_effect_obligation)
+__all__ += ["DISK_EXPECTATION_FIELD", "DISK_OBSERVATION_FIELD", "disk_coverage_problem", "disk_observation_digest",
+            "obligation_disk_problem", "side_effect_obligation"]

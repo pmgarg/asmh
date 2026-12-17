@@ -25,7 +25,8 @@ from __future__ import annotations
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import RUNTIME_PHASE, ReadView, record_digest, thaw
-from asmh.thread.evidence import CurrentVersions, evidence_status, launch_coverage_problem, obligation_launch_problem
+from asmh.thread.evidence import (CurrentVersions, disk_coverage_problem, evidence_status, launch_coverage_problem,
+                                  obligation_disk_problem, obligation_launch_problem)
 from asmh.thread.proposals import derived_id
 from asmh.thread.trace import RECORD, VALIDATOR_ID, TraceGraph
 from asmh.thread.trace_report import approved_criteria
@@ -144,7 +145,7 @@ class TraceMaintainer:
             for r in live:
                 o = observed.get((r["id"], r["subject"]["source_commit"]))
                 ob_ = obls.get((o or {}).get("obligation_id"))
-                if o is not None and not obligation_launch_problem(r, ob_, o):
+                if o is not None and not obligation_launch_problem(r, ob_, o) and not obligation_disk_problem(r, o):
                     pairs.setdefault((o["obligation_id"], r["subject"]["source_commit"]), []).append((r, o))
             # verifies + implements: from signed, CURRENT, PASS evidence
             for rec in evidence:
@@ -159,9 +160,11 @@ class TraceMaintainer:
                 ob = obls.get((observation or {}).get("obligation_id"))
                 # CR-0020: a record counts only under the launch configuration its observed obligation requires
                 # (no observation: the default launch only)
-                if obligation_launch_problem(rec, ob, observation) or (
-                        observation is not None and launch_coverage_problem(
-                            ob, pairs.get((observation["obligation_id"], commit), []))):
+                # CR-0022: and agrees with the controller's disk check; a side-effect obligation needs a disk record
+                key = ((observation or {}).get("obligation_id"), commit)
+                if obligation_launch_problem(rec, ob, observation) or obligation_disk_problem(rec, observation) or (
+                        observation is not None and (launch_coverage_problem(ob, pairs.get(key, []))
+                                                     or disk_coverage_problem(ob, pairs.get(key, [])))):
                     continue
                 if crit in criteria and crit_v.get(crit):
                     want.append((_link(pid, "verifies", ("EVIDENCE", rec["id"], ev_v),

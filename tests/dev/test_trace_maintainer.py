@@ -316,3 +316,49 @@ def test_a_cli_interface_without_an_observed_pass_journey_record_gets_no_impleme
             w.observe(cli["id"], "TO-CLI")
     w.m.step(PRJ)
     assert "IF-LIST" in w.report()["unimplemented_interfaces"]
+
+
+def test_a_side_effect_obligation_links_only_through_a_controller_disk_record(tmp_path, producer, verifier):  # noqa: F811
+    """CR-0022: TO-1's contract declares side effects. A record of a test without a disk expectation never links on
+    its own; a record whose test had a disk expectation and whose observation's disk_observation recomputes to the
+    signed digest links criterion and interface; a tampered diff links nothing."""
+    from asmh.core.api import record_digest
+    from asmh.thread.api import disk_observation_digest
+    exp = record_digest({"scope": "working_directory", "start": "empty", "created": ["out/*"]})
+    t1 = {"observes": "final_state", "source": "microvm_guest_agent", "test_digest": "sha256:" + "1" * 64,
+          "start_digest": "sha256:" + "2" * 64, "end_digest": "sha256:" + "3" * 64,
+          "created": [{"path": "out/a.json", "type": "file", "size": 2, "sha256": "ab" * 32}], "changed": [],
+          "removed": [], "complete": True, "problems": []}
+    disk = record(id="evd_01J00000000000000000000301")
+    diff = {"evidence_id": disk["id"], "candidate": disk["subject"]["source_commit"], "obligation_id": "TO-1",
+            "disk_expectation_digest": exp, "complete": True, "tests": [t1]}
+    got = disk_observation_digest(diff)
+    disk.update(disk_expectation_digest=exp, disk_observation_digest=got,
+                disk_snapshots=[{k: t1[k] for k in ("test_digest", "start_digest", "end_digest")}])
+    ev = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=PRJ)
+    ev.append_evidence(producer.produce(record()))
+    ev.append_evidence(producer.produce(disk))
+
+    def world(observation_diff):
+        w = World(InMemoryStateStore(), ev, observe=False)
+        w.design["test_obligations"][0].setdefault("contract", {}).setdefault("expected", {})["side_effects"] = \
+            ["writes out/a.json"]
+        w.observe(record()["id"], "TO-1")
+        if observation_diff is not None:
+            w.observe(disk["id"], "TO-1")
+            with w.store.transaction() as u:
+                t = thaw(u.projections.get("task", w._tasks[-1]).data)
+            t["obligation_set"]["observed"][0].update(disk_expectation_digest=exp, disk_observation_digest=got,
+                                                      disk_observation=observation_diff)
+            w2 = World(InMemoryStateStore(), ev, observe=False)
+            w2.design = w.design
+            w2.observe(record()["id"], "TO-1")
+            w2.engine.create("task", "tsk_01J00000000000000000000097", project_id=PRJ, actor=SVC,
+                             idempotency_key="z", data=t)
+            w = w2
+        w.m.step(PRJ)
+        return w.report()
+    r = world(None)
+    assert r["verdict"] == "INCOMPLETE" and r["unimplemented_interfaces"] == ["IF-SUBMIT"]
+    assert world(diff)["verdict"] == "COMPLETE"
+    assert world({**diff, "complete": False})["unimplemented_interfaces"] == ["IF-SUBMIT"]     # tampered/incomplete
