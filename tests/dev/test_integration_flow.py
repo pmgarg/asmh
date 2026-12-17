@@ -3013,7 +3013,9 @@ class PiRuntime:
                                              transports={},
                                              requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})),
                                              ledger_path=rm.get("ledger_path"),
-                                             reservation_purpose=rm.get("reservation_purpose"))
+                                             reservation_purpose=rm.get("reservation_purpose"),
+                                             # N2-02: the generation's one cumulative gateway cap (its allowance)
+                                             process_budget=rm.get("process_budget"))
             if rm.get("tap"):
                 gateway = rm["tap"](gateway)
         # C05.2 model-profile store (S1.6.8) and the usage-record producer priced from it (S1.14.4)
