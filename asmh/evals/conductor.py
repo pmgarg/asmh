@@ -589,9 +589,10 @@ class Conductor:
             bookkeeping = 2 * sum(1 for v in ran.values() if v == "RAN" or str(v).startswith("FAILED"))
         if callable(getattr(self.cp, "checkpoint_live_runs", None)):
             # FR-CP-04: live runs are checkpointed during RUNNING. Bookkeeping, not progress: a stuck run checkpointed
-            # every interval must still be classified as stuck
+            # every interval must still be classified as stuck. A refusal carries its reason (real-model run 46 logged
+            # "CHECKPOINT_REFUSED <run> interval" 200 times without saying the run's lease had expired)
             before = self._seq()
-            self._turn(rec, "checkpoints", lambda: [" ".join(str(a.get(k)) for k in ("action", "run", "why")
+            self._turn(rec, "checkpoints", lambda: [" ".join(str(a.get(k)) for k in ("action", "run", "why", "reason")
                                                              if a.get(k)) for a in self.cp.checkpoint_live_runs(pid)])
             bookkeeping += self._seq() - before
         moved = max(0, self._seq() - seq0 - bookkeeping)
