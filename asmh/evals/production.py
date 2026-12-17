@@ -107,6 +107,9 @@ def observed_execution(*, runtime: Any, config_digest: str, candidate_of: Callab
     return of
 
 
+PLANE_WORKERS = frozenset({"verification", "system", "integration"})
+
+
 class QualifiedTrialRunner:
     """Runs the registered trials of one preregistered batch on one composed control plane (`cp`) and evaluation
     runtime, along the path in the module docstring.
@@ -124,7 +127,10 @@ class QualifiedTrialRunner:
     and `human_minutes_of(project_id)` the measured per-trial costs; `protected_roots_of()` the deployment's
     protected-root inventory (asmh.evals.protected_roots.load of the evaluator deployment's own file, CP18-05). It is
     required: its digest must be the one the slice qualification's store probe covered (checked before the start
-    line and at every protected boundary), and every agent run's exposure is checked against all of its roots."""
+    line and at every protected boundary), and every agent run's exposure is checked against all of its roots.
+    `verification_plane_of(project_id) -> VerificationPlane` composes D's production verification and integration plane
+    (asmh.sched.integration.plane.verification_plane) for the trial's own project, which exists only once run() has
+    created it; its workers (verification, system, integration) are the trial's only verification path (CP19-07)."""
 
     def __init__(self, *, cp: Any, runtime: Any, register: Any, review: Any, qualifications: Mapping[str, Any],
                  preregistration: Any, protocol_of: Callable[[], Mapping[str, Any]], trust_of: Callable[[], Any],
@@ -136,7 +142,7 @@ class QualifiedTrialRunner:
                  sign: Callable[[str, Mapping[str, Any]], Mapping[str, Any]], service: str,
                  costs_of: Callable[[str], Mapping[str, float]], human_minutes_of: Callable[[str], Mapping[str, float]],
                  human: Any, protected_roots_of: Callable[[], Mapping[str, Any]],
-                 test_review: Any = None, clock: Callable[[], datetime] | None = None, **conductor_kw: Any):
+                 test_review: Any = None, verification_plane_of: Callable[[str], Any] | None = None, clock: Callable[[], datetime] | None = None, **conductor_kw: Any):
         if not getattr(runtime, "evaluation", False) or not getattr(runtime, "require_qualification", False):
             raise PolicyDenied("a registered trial runs only on an evaluation runtime that requires its composed "
                                "qualification (CP15-01, C1)")
@@ -151,6 +157,16 @@ class QualifiedTrialRunner:
             raise PolicyDenied("a registered trial runs only with the human test-review qualification path composed "
                                "(CP19-05)")
         self.test_review = test_review
+        # CP19-07 (S1.9.1/S1.17.1/S1.18.1/S1.18.4): verification, system verification and merge run on D's production
+        # plane composed for this trial's project, never on caller-supplied stand-ins
+        if not callable(verification_plane_of):
+            raise PolicyDenied("a registered trial runs only with the production verification plane composed for its "
+                               "project (verification_plane_of, CP19-07)")
+        shadow = sorted(PLANE_WORKERS & set(dict(conductor_kw.get("workers") or {})))
+        if shadow:
+            raise PolicyDenied(f"workers {shadow} belong to the trial's verification plane; a caller may not supply "
+                               f"them (CP19-07)")
+        self.verification_plane_of = verification_plane_of
         self.cp, self.runtime, self.register = cp, runtime, register
         self.review, self.qualifications, self.pre = review, dict(qualifications), preregistration
         self.protocol_of, self.trust_of = protocol_of, trust_of
@@ -223,7 +239,8 @@ class QualifiedTrialRunner:
                 execution_of = self._observed(a, lambda: project_budget_usd(self.cp, pid))
                 kw = dict(self.conductor_kw)
                 self.test_review.inner = self.human                       # every other approval: the runner's human
-                workers = {**dict(kw.pop("workers", None) or {}), "qualification test review": self.test_review.step}
+                workers = {**dict(kw.pop("workers", None) or {}), **self._plane_workers(pid),
+                           "qualification test review": self.test_review.step}
                 conductor = Conductor(self.cp, pid, human=self.test_review, launcher=self.runtime,
                                       protected_sources=self.protected_sources(pid), authorization=a,
                                       protocol_of=self.protocol_of, trust_of=self.trust_of, execution_of=execution_of,
@@ -236,6 +253,20 @@ class QualifiedTrialRunner:
                 record = self._finish(a, self.pre.entry(trial_id), registration, pid, rec, execution_of())
             self.register.finish(trial_id, execution=record)
             return record
+
+    def _plane_workers(self, pid: str) -> dict[str, Callable[[str], Any]]:
+        """The conductor workers of D's verification plane composed for the trial project ``pid`` (CP19-07). The plane
+        must be this project's and must compose merges: a trial's product is complete only once merged and validated."""
+        plane = self.verification_plane_of(pid)
+        if plane is None or getattr(plane, "project_id", None) != pid:
+            raise PolicyDenied(f"the verification plane composed for trial project {pid} is not that project's "
+                               f"(CP19-07)")
+        workers = dict(plane.workers())
+        missing = sorted(PLANE_WORKERS - set(workers))
+        if missing:
+            raise PolicyDenied(f"the verification plane of {pid} lacks workers {missing}: a registered trial needs "
+                               f"verification, system verification and merges composed (CP19-07)")
+        return {k: workers[k] for k in sorted(PLANE_WORKERS)}
 
     @contextmanager
     def _trial_lock(self, trial_id: str):
@@ -409,5 +440,5 @@ class QualifiedTrialRunner:
         return head
 
 
-__all__ = ["INFRASTRUCTURE_OUTCOMES", "WAITING_OUTCOMES", "QualifiedTrialRunner", "harness_candidate", "observed_execution",
+__all__ = ["INFRASTRUCTURE_OUTCOMES", "WAITING_OUTCOMES", "PLANE_WORKERS", "QualifiedTrialRunner", "harness_candidate", "observed_execution",
            "project_budget_usd", "REQUIRED_ISOLATION", "OUTCOMES_DONE"]

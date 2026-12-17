@@ -65,6 +65,8 @@ class World:
                                                           "criteria": {c: "PASS" for c in CRITERIA}})
         self.mechanisms = mechanisms(p, self.pre.slices, plane=self.cp)
         self.test_review = TestReviewPort()
+        self.planes = []                          # (project, plane) the runner composed
+        self.plane_of = self._plane
         self.runner = self._runner()
 
     def restart(self):
@@ -86,7 +88,13 @@ class World:
             grader=self._grade, sign=lambda fmt, body: _sign(SERVICE, R.EVALUATION_SERVICE, fmt, body),
             service=SERVICE, costs_of=lambda pid: {"infra_usd": 0.25}, human_minutes_of=lambda pid: {
                 "approval_review": 1.0, "fallback_qa": 0.0}, human=None, protected_roots_of=lambda: self.roots,
-            test_review=self.test_review, max_rounds=3, wait=lambda s: None)
+            test_review=self.test_review, verification_plane_of=lambda pid: self.plane_of(pid), max_rounds=3,
+            wait=lambda s: None)
+
+    def _plane(self, pid):
+        plane = PlaneStandIn(pid)
+        self.planes.append((pid, plane))
+        return plane
 
     def _grade(self, task, cand, suite):
         self.graded.append((task, cand))
@@ -100,6 +108,17 @@ class World:
                                              "arm": a.arm, "registration": registration}})
         self.created.append(pid)
         return pid
+
+
+class PlaneStandIn:
+    """Stands for D's VerificationPlane of one project (asmh.sched.integration.plane; composed for real in
+    tests/dev/test_verification_plane.py and the trial harness): its workers record the projects they are run for."""
+
+    def __init__(self, pid, names=("verification", "system", "integration")):
+        self.project_id, self.names, self.ran = pid, names, []
+
+    def workers(self):
+        return {n: (lambda pid, n=n: self.ran.append((n, pid)) or []) for n in self.names}
 
 
 class TestReviewPort:
@@ -718,3 +737,58 @@ def test_the_runner_composes_the_qualification_port_as_human_worker_and_gate(p, 
     assert seen["human"] is w.test_review and w.test_review.inner is None      # the runner's own human: none here
     assert seen["workers"]["qualification test review"] == w.test_review.step
     assert seen["qualification"] == w.test_review.problems
+
+
+def test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_own_project(p, conducted,
+                                                                                           monkeypatch):
+    """CP19-07 (S1.9.1/S1.17.1/S1.18.1/S1.18.4): the runner composes D's verification plane for the trial project it
+    created, and the plane's verification, system and integration workers are the conductor's workers."""
+    w = World(p)
+    seen = {}
+    real = Conductor.__init__
+
+    def capture(self, cp, pid, **kw):
+        seen.update(kw)
+        real(self, cp, pid, **kw)
+    monkeypatch.setattr(Conductor, "__init__", capture)
+    w.runner.run(_f(w)["trial_id"])
+    assert [pid for pid, _ in w.planes] == w.created                      # composed once, for the trial's project
+    pid, plane = w.planes[0]
+    for name in P.PLANE_WORKERS:
+        seen["workers"][name](pid)
+    assert sorted(n for n, _ in plane.ran) == sorted(P.PLANE_WORKERS) and {q for _, q in plane.ran} == {pid}
+
+
+@pytest.mark.parametrize("bad, why", [
+    (lambda pid: None, "not that project's"),
+    (lambda pid: PlaneStandIn("prj_other"), "not that project's"),
+    (lambda pid: PlaneStandIn(pid, names=("verification", "system")), "lacks workers \\['integration'\\]"),
+])
+def test_a_trial_without_its_own_complete_verification_plane_launches_nothing(p, conducted, bad, why):
+    """Negative: a plane of another project, or one without merges composed, never runs a trial; nothing launches."""
+    w = World(p)
+    w.plane_of = bad
+    with pytest.raises(PolicyDenied, match=why):
+        w.runner.run(_f(w)["trial_id"])
+    assert w.runtime.launches == 0 and w.reg.entries[_f(w)["trial_id"]].outcome is None
+
+
+def test_the_runner_cannot_be_composed_without_the_plane_or_with_stand_in_verification_workers(p):
+    """Negative: no plane port, or a caller's own verification/system/integration worker, is refused at composition."""
+    w = World(p)
+    with pytest.raises(PolicyDenied, match="verification plane"):
+        P.QualifiedTrialRunner(**{**_kw(w), "verification_plane_of": None})
+    for name in sorted(P.PLANE_WORKERS):
+        with pytest.raises(PolicyDenied, match="belong to the trial's verification plane"):
+            P.QualifiedTrialRunner(**_kw(w), workers={name: lambda pid: []})
+
+
+def _kw(w):
+    review, quals = authority(w.p)
+    return dict(cp=w.cp, runtime=w.runtime, register=w.reg, review=review, qualifications=quals,
+                preregistration=w.pre, protocol_of=lambda: w.p, trust_of=trust, candidate_of=dict,
+                environment_digest_of=str, mechanism_of=w.mechanisms.get, secret_paths_of=list,
+                create_project=w.create, protected_sources=dict, grader=w._grade, sign=lambda f, b: {},
+                service=SERVICE, costs_of=dict, human_minutes_of=dict, human=None,
+                protected_roots_of=lambda: w.roots, test_review=w.test_review,
+                verification_plane_of=lambda pid: PlaneStandIn(pid))
