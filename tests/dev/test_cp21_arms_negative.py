@@ -17,6 +17,7 @@ from asmh.evals.arm_mechanisms import (BestOfN, MinimalHoH, SequentialRefinement
 from asmh.evals.arm_runner import (NO_SESSION_IDENTITY, ArmSessionIdentity, MechanismContext, SessionRun,
                                    SharedControls, allocation_problems)
 from asmh.evals.arms import ArmMechanism
+from asmh.security.api import ScriptedTransport
 from tests.dev.cp21_arms_world import BAD, F_BUDGET, GOOD, HIDDEN_CHECK, SECRET, World, tool, write
 from tests.dev.test_integration_flow import RUN_KEYS
 
@@ -652,7 +653,7 @@ def test_a_transport_or_provider_error_is_an_infrastructure_failure_even_for_a_n
             return 200, "application/json", b"<html>not json</html>"
         return w.provider(path, headers, body)
     w.provider.plan = good
-    w.controls.transports["scripted"] = transport
+    w.controls.transports["scripted"] = ScriptedTransport(transport)
     r = w.run("B", SpecDrivenAgent())
     infra(w, r, error_class, composed=SpecDrivenAgent())
     assert [s["outcome"] for s in r["sessions"]] == ["COMPLETED", "MODEL_ERROR"]   # the plan phase never continued

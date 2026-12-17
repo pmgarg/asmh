@@ -365,6 +365,7 @@ class StageRun(Env):
     def __init__(self, tmp_path, script, *, budget_usd=None):
         super().__init__(tmp_path, script)
         from asmh.adapters.pi.model_channel import unix_transport
+        from asmh.security.api import ScriptedTransport
         from asmh.security.model_routes import RoutedGateway, RunRequirements
         from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN
         model, budget = paid_model()
@@ -378,7 +379,8 @@ class StageRun(Env):
 
         def gateway_for(request):
             g = RoutedGateway(LEDGER_RUN, RunRequirements(frozenset({"SOURCE_CODE"})), (route,), ledger,
-                              {"public": unix_transport(sockdir / "model.sock")}, run_budget=self.budget,
+                              {"public": ScriptedTransport(unix_transport(sockdir / "model.sock"))},
+                              run_budget=self.budget,
                               run_id=request["run_id"])
             inner = g.handle
 

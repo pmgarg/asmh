@@ -9,8 +9,9 @@ import pytest
 from asmh.core.interfaces import PolicyDenied, ValidationError
 from asmh.security.api import RESERVATION_TRIAL
 from asmh.security.gateway import GatewayConfig, Price
-from asmh.security.model_routes import (ModelRoute, RoutedGateway, RunRequirements, aggregate_cover, choose_route,
-                                        redact_request, reservation_cover)
+from asmh.security import model_routes
+from asmh.security.model_routes import (ModelRoute, RoutedGateway, RunRequirements, choose_route, redact_request,
+                                        reservation_cover)
 
 RUN = "https://github.com/pmgarg/asmh/actions/runs/1"
 PUBLIC = ModelRoute("public", GatewayConfig("api.anthropic.com", {"claude-haiku-5-5": Price(1.0, 5.0)}, 1.0,
@@ -24,12 +25,20 @@ LEDGER = {"cap_usd": 75, "entries": [{"run": RUN, "purpose": "t", "workstream": 
 
 
 class Upstream:
+    """A scripted model: declares itself unpaid (cold review 2 N2-09)."""
+    paid = False
+
     def __init__(self):
         self.calls = []
 
     def __call__(self, path, headers, body):
         self.calls.append((path, headers, body))
         return 200, "application/json", json.dumps({"usage": {"input_tokens": 10, "output_tokens": 5}}).encode()
+
+
+class Provider(Upstream):
+    """Shaped like a real upstream (tools/pipeline_baseline.py _Upstream): declares nothing, so it is paid."""
+    paid = None
 
 
 def req(model, text="hello"):
@@ -83,17 +92,21 @@ def test_reserved_harness_addresses_pass_and_a_redacted_body_is_not_inflated():
         (req("claude-haiku-5-5", "only builder@asmh.invalid here"), 0)
 
 
-def test_aggregate_budget_must_cover_the_run():
-    aggregate_cover(LEDGER, RUN, 2.0)
-    for ledger, budget in ((LEDGER, 2.5), ({"entries": []}, 0.1),
-                           ({"entries": [{**LEDGER["entries"][0], "usd": 0.4}]}, 0.1),
-                           ({"entries": [LEDGER["entries"][0], LEDGER["entries"][0]]}, 0.1)):
-        with pytest.raises(PolicyDenied):
-            aggregate_cover(ledger, RUN, budget)
-    big = ModelRoute("public", GatewayConfig("api.anthropic.com", {"claude-haiku-5-5": Price(1.0, 5.0)}, 5.0,
-                                             lambda: "k"), PUBLIC.data_classes, "US", True, 30)
-    with pytest.raises(PolicyDenied, match="exceeds its aggregate reservation"):
-        RoutedGateway(RUN, RunRequirements(frozenset({"SPEC"})), (big,), LEDGER)
+def test_aggregate_budget_must_cover_the_run_by_the_one_rule(tmp_path):
+    """Cold review 2 N2-17: there is no second, weaker cover rule (the construction-time `aggregate_cover` on the
+    caller's mapping is gone); a paid route's budget is covered only by reservation_rules.evaluate on the composed
+    ledger file, before the first call, and nothing is forwarded otherwise."""
+    assert not hasattr(model_routes, "aggregate_cover")
+    import asmh.security.api as api
+    assert "aggregate_cover" not in api.__all__ and not hasattr(api, "aggregate_cover")
+    g, up, _ = _paid(tmp_path, [_real(reserved_usd=2.0)], budget=5.0)
+    with pytest.raises(PolicyDenied, match=r"^\[OVER_RESERVATION\]"):
+        g.handle("/v1/messages", {}, req("claude-haiku-5-5"))
+    for entries, code in (([], "UNKNOWN"), ([_real(usd=0.4)], "CLOSED"), ([_real(), _real()], "LEDGER_LINT")):
+        g, up, _ = _paid(tmp_path, entries, budget=0.1)
+        with pytest.raises(PolicyDenied, match=rf"^\[{code}\]"):
+            g.handle("/v1/messages", {}, req("claude-haiku-5-5"))
+        assert not up.calls
 
 
 def test_inner_budget_still_refuses_beyond_the_run_cap():
@@ -130,7 +143,7 @@ def _paid(tmp_path, entries, run=REAL, budget=1.0, purpose=RESERVATION_TRIAL):
                                                lambda: "k"), PUBLIC.data_classes, "US", True, 30)
     g = RoutedGateway(run, RunRequirements(frozenset({"SOURCE_CODE"})), (route,), {"entries": [_real(run=run)]},
                       ledger_path=path, reservation_purpose=purpose)
-    up = Upstream()
+    up = Provider()
     g.gateway.transport = up
     return g, up, path
 
@@ -143,10 +156,18 @@ def test_a_paid_route_forwards_only_under_its_exact_open_real_model_reservation(
     with pytest.raises(PolicyDenied, match="is closed"):
         g.handle("/v1/messages", {}, req("claude-haiku-5-5"))
     assert len(up.calls) == 1
-    # an injected transport (scripted model, test double) is not a paid path
+    # an injected transport that DECLARES itself scripted (paid = False) is not a paid path ...
     s = RoutedGateway(RUN, RunRequirements(frozenset({"SOURCE_CODE"})), (PUBLIC,), LEDGER, {"public": Upstream()},
                       ledger_path=tmp_path / "missing.json")
     assert not s.paid() and s.handle("/v1/messages", {}, req("claude-haiku-5-5"))[0] == 200
+    # ... an undeclared one is (cold review 2 N2-09): the reservation is checked and nothing is forwarded without it
+    real = Provider()
+    s = RoutedGateway(RUN, RunRequirements(frozenset({"SOURCE_CODE"})), (PUBLIC,), LEDGER, {"public": real},
+                      ledger_path=tmp_path / "missing.json", reservation_purpose=RESERVATION_TRIAL)
+    assert s.paid()
+    with pytest.raises(PolicyDenied, match=r"^\[LEDGER\]"):
+        s.handle("/v1/messages", {}, req("claude-haiku-5-5"))
+    assert not real.calls
 
 
 @pytest.mark.parametrize("entries, match", [

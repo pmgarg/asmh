@@ -1163,7 +1163,7 @@ def test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port(st
     PiAdapter model_gateway_for port) is B's RoutedGateway on A's BudgetControl. A call within the task budget is
     forwarded and settled with the reported usage; a call whose maximum exceeds what is left is refused with 429
     before it reaches the model (task stays RUNNING without a checkpoint, SUSPENDED by T07 with one)."""
-    from asmh.security.api import RunRequirements
+    from asmh.security.api import RunRequirements, ScriptedTransport
     from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, ROUTE
 
     ws = _workspace(tmp_path)
@@ -1178,7 +1178,7 @@ def test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port(st
         forwarded.append(json.loads(body))
         return 200, "application/json", json.dumps({"usage": {"input_tokens": 20, "output_tokens": 10}}).encode()
     gateway_for = p.cp.model_gateway_for(ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
-                                         transports={"public": upstream},
+                                         transports={"public": ScriptedTransport(upstream)},
                                          requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
     gw = gateway_for({"run_id": run})
     assert gw.run_budget is p.cp.budget and gw.run_id == run
@@ -2996,6 +2996,7 @@ class PiRuntime:
     def bind(self, p, ids, pipeline, script):
         from asmh.adapters.api import ScriptedAgent
         from asmh.adapters.pi.model_channel import unix_transport
+        from asmh.security.api import ScriptedTransport
         from asmh.security.api import RunRequirements
         from tests.dev.k1_support import POLICY_BUNDLE
         from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, PROFILE, ROUTE
@@ -3006,7 +3007,7 @@ class PiRuntime:
         if rm is None:
             self.agent = ScriptedAgent(self.sock, lambda kind, task_id: self.plans.get(task_id, [("text", "no plan")]))
             gateway = p.cp.model_gateway_for(ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
-                                             transports={ROUTE.name: unix_transport(self.sock)},
+                                             transports={ROUTE.name: ScriptedTransport(unix_transport(self.sock))},
                                              requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
         else:
             gateway = p.cp.model_gateway_for(ledger_run=rm["ledger_run"], ledger=rm["ledger"], routes=(rm["route"],),

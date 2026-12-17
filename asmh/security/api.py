@@ -55,12 +55,17 @@ from asmh.security.signer_server import (SignerKms, SignerServer, load_key, prov
 __all__ += ["SignerKms", "SignerServer", "load_key", "provision_keys", "sign_via_socket"]
 from asmh.security.gateway import (Budget, GatewayConfig, ModelGateway, PinnedHTTPS, Price,  # noqa: F401,E402
                                    Transport, UsageRecord)
-from asmh.security.model_routes import (ModelRoute, RoutedGateway, RunRequirements, aggregate_cover,  # noqa: F401,E402
-                                        choose_route, load_ledger, redact_request, reservation_cover)
+from asmh.security.model_routes import (ModelRoute, RoutedGateway, RunRequirements,  # noqa: F401,E402
+                                        ScriptedTransport, choose_route, load_ledger, redact_request,
+                                        reservation_cover, transport_paid)
 
 __all__ += ["Budget", "GatewayConfig", "ModelGateway", "PinnedHTTPS", "Price", "Transport", "UsageRecord",
-            "ModelRoute", "RoutedGateway", "RunRequirements", "aggregate_cover", "choose_route", "load_ledger",
-            "redact_request", "reservation_cover"]
+            "ModelRoute", "RoutedGateway", "RunRequirements", "ScriptedTransport", "choose_route", "load_ledger",
+            "redact_request", "reservation_cover", "transport_paid"]
+# cold review 2 N2-10: the runner-local consumed-reservation registry (runtime single use, every purpose)
+from asmh.security.reservation_registry import claim as claim_reservation  # noqa: F401,E402
+
+__all__ += ["claim_reservation"]
 # cold review cp21 P1-2: the one implementation of the reservation rules (tool and gateway), purposes per composition
 from asmh.security.reservation_rules import (BENCHMARK as RESERVATION_BENCHMARK,  # noqa: F401,E402
                                              SMOKE as RESERVATION_SMOKE, TRIAL as RESERVATION_TRIAL,

@@ -10,7 +10,7 @@ from asmh.adapters.api import MODEL_RECORD, model_provenance_of, record_model_pr
 from asmh.adapters.pi.adapter import model_provenance
 from asmh.adapters.pi.model_channel import unix_transport
 from asmh.core.api import Conflict, InMemoryStateStore, NotFound, ReadView, TransitionEngine
-from asmh.security.api import RoutedGateway, RunRequirements
+from asmh.security.api import RoutedGateway, RunRequirements, ScriptedTransport
 from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, ROUTE
 
 SVC = {"id": "fx", "kind": "service"}
@@ -24,7 +24,8 @@ def test_the_provider_path_is_provider_and_any_other_transport_is_a_test_double(
     real = model_provenance(gateway({}), "claude-haiku-5-5")
     assert real["model_source"] == "PROVIDER" and real["route"] == ROUTE.name and real["model_id"] == "claude-haiku-5-5"
     assert real["upstream"].startswith(ROUTE.gateway.upstream_host + ":")
-    double = model_provenance(gateway({ROUTE.name: unix_transport(tmp_path / "model.sock")}), "claude-haiku-5-5")
+    double = model_provenance(gateway({ROUTE.name: ScriptedTransport(unix_transport(tmp_path / "model.sock"))}),
+                              "claude-haiku-5-5")
     assert double["model_source"] == "TEST_DOUBLE" and double["transport"].startswith("unix_transport")
     assert model_provenance(object())["model_source"] == "TEST_DOUBLE"         # no gateway: never PROVIDER
 

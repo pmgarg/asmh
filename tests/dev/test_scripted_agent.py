@@ -14,7 +14,7 @@ from asmh.adapters.pi.model_channel import unix_transport
 from asmh.core.api import InMemoryStateStore, ReadView, thaw
 from asmh.req.api import proposal_committers
 from asmh.sched.proposals import Committed, ProposalPipeline, planner_committers
-from asmh.security.api import RunRequirements
+from asmh.security.api import RunRequirements, ScriptedTransport
 from tests.dev.greenfield import AllowStandIn
 from tests.dev.k1_support import POLICY_BUNDLE
 from tests.dev.test_integration_flow import (DIRECTORY, RUN_KEYS, UNOWNED_EFFECTS, UNOWNED_GUARDS,
@@ -94,7 +94,7 @@ def _trial(tmp_path, policy_of, context_config=None, usage_of=None, profiles=Non
     cs["merge.request"] = merge_request
     t.bind(p.cp, model_gateway_for=p.cp.model_gateway_for(
                ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
-               transports={ROUTE.name: unix_transport(tmp_path / "model" / "model.sock")},
+               transports={ROUTE.name: ScriptedTransport(unix_transport(tmp_path / "model" / "model.sock"))},
                requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"}))),
            run_identity=p.cp.run_identity(RUN_KEYS, "k1"), policy=policy_of(store), policy_bundle=lambda r: POLICY_BUNDLE,
            routing=routing if routing is not None else pinned_routing(profiles=profiles,
