@@ -418,7 +418,9 @@ def main(argv=None, confirm=_tty_confirm) -> int:
                                  verdicts=args.verdict, notes=args.notes, confirm=confirm)
             if Path(args.out).exists():
                 raise ValidationError(f"{args.out} exists: nothing written")
-            _write_new(args.out, signed)
+            # a running trial reads only the complete file (it refuses a file at this name that stays malformed)
+            _write_new(args.out + ".partial", signed)
+            os.rename(args.out + ".partial", args.out)
             print(f"signed test review written to {args.out}")
         elif args.cmd == "sign":
             cred = load_credential(_cred_path(args))
