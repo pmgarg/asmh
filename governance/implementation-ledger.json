@@ -5785,7 +5785,13 @@
        "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12",
        "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_with_a_weak_suite_is_refused_at_t12_on_level_3_never_passed_silently"
       ]
-     }
+     },
+     "exercised": [
+      "tests/dev/test_production_runner.py::test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_own_project",
+      "tests/dev/test_production_runner.py::test_a_trial_without_its_own_complete_verification_plane_launches_nothing",
+      "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12"
+     ],
+     "how": "CP19-07 (A/EXIT, Dec 17): QualifiedTrialRunner(verification_plane_of=) composes verification_plane for the trial project it creates; the plane's verification/system/integration workers are the only verification path (caller stand-ins refused); batch-91 cumulative A patch applied"
     }
    ]
   },
