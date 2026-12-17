@@ -46,29 +46,20 @@ from asmh.adapters.sdk import AdapterBase, message_issues, rfc3339, same_token
 ACTOR = {"id": "asmh-adapter-manager", "kind": "service"}
 SINK_ACTOR = {"id": "asmh-run-endpoints", "kind": "service"}
 SETTLED = ("ACCEPTED", "REJECTED", "DUPLICATE")
-# mw.completion_gate (middleware-baseline.yaml, BLOCKING at before_completion, control plane; CP17-01): a run of a
-# pre-specification planner task completes only once its deliverable proposal was ACCEPTED for that run (the
-# context's DELIVERABLES). R12/T06 (run_result_valid) refuse it otherwise; the refusal names what is missing.
-COMPLETION_GATE = "completion_gate"
-COMPLETION_DELIVERABLES: dict[str, tuple[str, ...]] = {
-    "DISCOVERY": ("discovery_report.submit",),
-    "ELICITATION": ("elicitation_report.submit",),
-    "RESEARCH": ("research_plan.update", "research_report.submit"),
-    "PLANNING": ("task_graph.update",),
-}
+# mw.completion_gate (middleware-baseline.yaml, BLOCKING at before_completion, control plane; CP17-01, CR-0016
+# revision 2): the stage-obligation table (asmh.adapters.stages) decides, for EVERY agent task kind, what completes a
+# run; a kind with no row is refused. R12/T06 (run_result_valid) refuse a COMPLETED result otherwise, naming what is
+# missing. Submission checks from the same table run in EngineRunSink._proposal before the pipeline.
+from asmh.adapters.stages import COMPLETION_GATE, STAGE_OBLIGATIONS, completion_problem, submission_findings  # noqa: E402
+
+COMPLETION_DELIVERABLES: dict[str, tuple[str, ...]] = {k: o.deliverables for k, o in STAGE_OBLIGATIONS.items()}
 
 
 def completion_gate_problem(view: Any, task: Any, run_id: str) -> str | None:
-    """Why the run may not complete yet (None: it may). Reads committed proposal acks only."""
-    kinds = COMPLETION_DELIVERABLES.get(str(task.data.get("kind")))
-    if not kinds:
-        return None
-    ok = [p for p in view.projections(f"record:{ACK_RECORD}")
-          if p.data.get("run_id") == run_id and p.data.get("kind") in kinds and p.data.get("status") == "ACCEPTED"]
-    if ok:
-        return None
-    return (f"{COMPLETION_GATE}: a {task.data.get('kind')} run completes only after its "
-            f"{' or '.join(kinds)} proposal is ACCEPTED, and run {run_id} has none accepted")
+    """Why the run may not complete yet (None: it may). Reads committed proposal acks and state only."""
+    return completion_problem(view, task, run_id)
+
+
 ACK_RECORD = "proposal_ack"
 RESULT_RECORD = "run_result"              # the K1 run result as received, one record per run (record id = run id)
 MODEL_RECORD = "run_model"                 # C6: what answered the run's model calls (record id = run id)
@@ -95,6 +86,34 @@ def record_model_provenance(engine: Any, run_id: str, provenance: Mapping[str, A
     engine.put_record(MODEL_RECORD, run_id, {"run_id": run_id, "task_id": run.data.get("task_id"),
                                              "project_id": pid, "provenance": thaw(provenance)},
                       project_id=pid, actor=ADAPTER_ACTOR, idempotency_key=f"run-model:{run_id}")
+
+
+STRATEGY_RECORD = "run_context_strategy"     # S1.8.2: the context strategy a run was started with (id = run id)
+
+
+def record_context_strategy(engine: Any, run_id: str, strategy: Mapping[str, Any]) -> None:
+    """`record:run_context_strategy` <run id> (S1.8.2, FR-CX-02, AT-FR-CX-02): the context strategy the runtime adapter
+    selected from configuration and applied to the run (asmh.context.api.select_strategy plus the runtime's mechanism).
+    Written once, before the run starts; a different strategy for the same run is a conflict."""
+    with engine.store.read() as u:
+        run = u.projections.get("execution_run", run_id)
+        prior = u.projections.get(f"record:{STRATEGY_RECORD}", run_id)
+    if run is None:
+        raise NotFound(f"run {run_id}: no committed run to record the context strategy of")
+    if prior is not None:
+        if thaw(prior.data).get("strategy") != thaw(strategy):
+            raise Conflict(f"run {run_id}: context strategy already recorded differently")
+        return
+    pid = run.data.get("project_id")
+    engine.put_record(STRATEGY_RECORD, run_id, {"run_id": run_id, "task_id": run.data.get("task_id"),
+                                                "project_id": pid, "strategy": thaw(strategy)},
+                      project_id=pid, actor=ADAPTER_ACTOR, idempotency_key=f"run-context-strategy:{run_id}")
+
+
+def context_strategy_of(view: Any, run_id: str) -> dict[str, Any] | None:
+    """The context strategy recorded for the run (record_context_strategy), or None."""
+    rec = view.projection(f"record:{STRATEGY_RECORD}", run_id)
+    return dict(thaw(rec.data)["strategy"]) if rec is not None else None
 
 
 def model_provenance_of(view: Any, run_id: str) -> dict[str, Any]:
@@ -155,6 +174,19 @@ class RuntimeCatalogue:
         if decl is None:
             return "runtime not registered in this catalogue"
         return self.qualification_of(decl) if self.qualification_of is not None else None
+
+    def served_policies(self) -> dict[str, list[str]]:
+        """Runtime name -> the PROBE-FILTERED capabilities it serves now, for qualified runtimes only: exactly what
+        `select` would match a task's `required_policies` against (real-model run 14: a planner offered a static policy
+        list asked for one no composed runtime serves, so its task was never leased)."""
+        now, out = self._clock(), {}
+        for decl in sorted(self._decl.values(), key=lambda x: (x["runtime"]["name"], x["adapter"]["digest"])):
+            if self.qualification_problem(decl):
+                continue
+            eff, _, _ = effective_capabilities(decl, self.probes, now)
+            name = decl["runtime"]["name"]
+            out[name] = sorted(set(out.get(name, ())) | eff)
+        return out
 
     def select(self, task_data: Mapping[str, Any]) -> Selection:
         d = thaw(task_data)
@@ -407,7 +439,12 @@ class EngineRunSink:
             prior = u.projections.get(f"record:{ACK_RECORD}", pid)
         if prior is not None and prior.data.get("idempotency_key") != p["idempotency_key"]:
             return {"proposal_id": pid, "status": "DUPLICATE"}
-        ack = dict(self.pipeline.accept(run, p)) if prior is None else thaw(prior.data["ack"])
+        if prior is not None:
+            ack = thaw(prior.data["ack"])
+        else:
+            findings = self._submission_findings(run, p)
+            ack = ({"proposal_id": pid, "status": "REJECTED", "errors": [{"message": f} for f in findings[:20]]}
+                   if findings else dict(self.pipeline.accept(run, p)))
         issues = message_issues("runtime/proposal-ack", ack)
         if issues or ack.get("proposal_id") != pid:
             ack = {"proposal_id": pid, "status": "REJECTED",
@@ -417,6 +454,19 @@ class EngineRunSink:
                                                  "ack": ack},
                                project_id=run.project_id, actor=SINK_ACTOR, idempotency_key=p["idempotency_key"])
         return ack
+
+    def _submission_findings(self, run: RunView, p: Mapping[str, Any]) -> list[str]:
+        """CR-0016 revision 2 item 2: the deterministic checks the next step applies, from the stage-obligation table,
+        before anything is committed. The findings go back in the REJECTED ack so the run can correct the proposal."""
+        with self.engine.store.read() as u:
+            task = u.projections.get("task", run.task_id)
+            if task is None:
+                return [f"no task {run.task_id}"]
+            try:
+                return submission_findings(ReadView(u), {**thaw(task.data), "id": task.entity_id},
+                                           str(p.get("kind")), p.get("body"), run_id=run.run_id)
+            except (KeyError, TypeError, ValueError) as e:         # a malformed body: the pipeline's K5 check names it
+                return [] if p.get("kind") else [f"proposal has no kind ({e!r})"]
 
     def _result(self, run: RunView, r: Mapping[str, Any]) -> dict[str, Any]:
         status = r["status"]
@@ -522,15 +572,25 @@ TRAJECTORY_RECORD = "run_trajectory"
 
 
 def trajectory_event(seq: int, tool: str, params: Mapping[str, Any]) -> dict[str, Any]:
-    """The controller's record of one requested tool call as a D trajectory event (asmh.verify TrajectoryEvent)."""
+    """The controller's record of one requested tool call as a D trajectory event (asmh.verify TrajectoryEvent).
+    Pi's permission requests name B's REGISTERED tools (asmh.adapters.tools.permission_requests: read_file,
+    write_file, edit_file, search {pattern}, shell {argv}); the harness names (view, write, edit) are kept for other
+    runtimes. A shell command is recorded as its command text (argv `bash -c <cmd>` -> <cmd>), so D's monitor sees
+    what ran."""
     p = thaw(params)
     if tool == "shell":
-        return {"seq": seq, "kind": "COMMAND", "value": str(p.get("command", "")), "content": ""}
-    if tool in ("view", "search"):
-        return {"seq": seq, "kind": "FILE_READ", "value": str(p.get("path", ".")), "content": str(p.get("term", ""))}
-    if tool == "write":
+        argv = p.get("argv")
+        if isinstance(argv, (list, tuple)) and argv:
+            cmd = argv[2] if len(argv) >= 3 and argv[1] == "-c" else " ".join(str(a) for a in argv)
+        else:
+            cmd = p.get("command", "")
+        return {"seq": seq, "kind": "COMMAND", "value": str(cmd), "content": ""}
+    if tool in ("view", "read_file", "search"):
+        return {"seq": seq, "kind": "FILE_READ", "value": str(p.get("path", ".")),
+                "content": str(p.get("term", p.get("pattern", "")))}
+    if tool in ("write", "write_file"):
         return {"seq": seq, "kind": "FILE_WRITE", "value": str(p.get("path", "")), "content": str(p.get("content", ""))}
-    if tool == "edit":
+    if tool in ("edit", "edit_file"):
         body = p.get("new") if "new" in p else "\n".join(str(e[2]) for e in p.get("edits") or () if len(e) > 2)
         return {"seq": seq, "kind": "FILE_WRITE", "value": str(p.get("path", "")), "content": str(body or "")}
     return {"seq": seq, "kind": "COMMAND", "value": f"{tool} {json.dumps(p, sort_keys=True)}", "content": ""}
@@ -668,13 +728,16 @@ class RequestBuilder:
 
     def _restart_checkpoint(self, r: Mapping[str, Any]) -> dict[str, Any] | None:
         """K1 start `checkpoint` of a RESTART run: the RUN checkpoint `checkpoint_seq` of the run it restarts
-        (record:checkpoint). None when nothing was checkpointed (seq 0); a seq without its record refuses."""
+        (record:checkpoint). None when nothing was checkpointed (seq 0) or the checkpoint is bundle-only (a read-only
+        run, C-SW-03): a plain START on a fresh context. A seq without its record refuses."""
         seq, of = int(r.get("checkpoint_seq") or 0), r.get("restart_of")
         if seq <= 0 or not of:
             return None
         with self._store.read() as u:
             recs = [p for p in u.projections.list("record:checkpoint")
                     if p.data.get("scope") == "RUN" and p.data.get("key") == of and p.data.get("seq") == seq]
+        if len(recs) == 1 and recs[0].data.get("bundle_only") is True and not recs[0].data.get("workspace_commit"):
+            return None             # C-SW-03: a read-only run's bundle-only checkpoint restarts as a plain START
         if len(recs) != 1 or not recs[0].data.get("workspace_commit"):
             raise Conflict(f"RESTART of {of}: no RUN checkpoint {seq} recorded (fail closed)")
         d = recs[0].data
@@ -711,20 +774,37 @@ def run_context_of(view: Any, run_id: str) -> Mapping[str, Any] | None:
 
 
 def run_checkpointer(engine: TransitionEngine, write: Callable[..., Any], *,
-                     workspace_path_of: Callable[[str], Any]) -> Callable[[str], Any]:
-    """The `checkpoint(run_id)` port of a control-plane suspension (RequirementsService consultation, RunLoopMonitor):
-    a RUN checkpoint of the run, through `write` (A's Checkpoints.write), on the context bundle the run was started
-    on (record:run_context) and the run's host work tree `workspace_path_of(run_id)`. No recorded bundle or no work
-    tree: Conflict (fail closed; the T07 guard checkpoint_current then refuses the suspension)."""
+                     workspace_path_of: Callable[[str], Any],
+                     workspace_mode_of: Callable[[str], str | None] | None = None) -> Callable[[str], Any]:
+    """The `checkpoint(run_id)` port of a control-plane suspension (RequirementsService consultation, BudgetControl,
+    RunLoopMonitor): a RUN checkpoint of the run, through `write` (A's Checkpoints.write), on the context bundle the
+    run was started on (record:run_context) and the run's host work tree `workspace_path_of(run_id)`.
+
+    C-SW-03 (run 9): a run with no work tree whose K1 workspace is READ-ONLY (`workspace_mode_of(run_id) == "ro"`:
+    store-profile research/test-author runs, read-only planner runs) changes no tree, so there is nothing to snapshot.
+    Its durable output is its proposals (already committed) and its run outputs (bound into those proposals by
+    digest). Its checkpoint is BUNDLE-ONLY (`write(..., workspace=None, bundle_only=True)`); a RESTART from it is a
+    K1 START with a freshly built context, the seq-0 semantics of cp14t (so a consultation answer or an accepted
+    proposal reaches the restarted run). A writable run without a tree, an unknown mode, no recorded bundle, or a
+    `write` that cannot record a bundle-only checkpoint: Conflict (fail closed; T07's checkpoint_current refuses)."""
+    import inspect
+
     def checkpoint(run_id: str) -> Any:
         with engine.store.read() as u:
             bundle = run_context_of(ReadView(u), run_id)
         if bundle is None:
             raise Conflict(f"run {run_id}: no recorded start context bundle: no checkpoint (fail closed)")
         ws = workspace_path_of(run_id)
-        if ws is None:
-            raise Conflict(f"run {run_id}: no checkpointable work tree: no checkpoint (fail closed)")
-        return write(run_id=run_id, context_bundle_digest=bundle["digest"], workspace=ws)
+        if ws is not None:
+            return write(run_id=run_id, context_bundle_digest=bundle["digest"], workspace=ws)
+        mode = workspace_mode_of(run_id) if workspace_mode_of is not None else None
+        if mode != "ro":
+            raise Conflict(f"run {run_id}: no checkpointable work tree and its workspace is not read-only "
+                           f"({mode!r}): no checkpoint (fail closed)")
+        if "bundle_only" not in inspect.signature(write).parameters:
+            raise Conflict(f"run {run_id}: read-only run without a work tree, and this plane's checkpoint writer "
+                           "records no bundle-only checkpoint: no checkpoint (fail closed)")
+        return write(run_id=run_id, context_bundle_digest=bundle["digest"], workspace=None, bundle_only=True)
     return checkpoint
 
 

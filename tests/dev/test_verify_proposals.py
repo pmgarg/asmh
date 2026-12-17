@@ -28,7 +28,8 @@ class Ports:
 
     def committers(self, **over):
         kw = dict(protected_store_of=lambda pid: self.store if pid == PS.PROJECT else None,
-                  obligation_of=lambda pid, oid: PS.obligation() if oid == "TO-SUBMIT" else None,
+                  # tier 1: these tests submit IN_PROCESS tests (a tier 2 obligation needs a BLACK_BOX test, run 26)
+                  obligation_of=lambda pid, oid: dict(PS.obligation(), tier=1) if oid == "TO-SUBMIT" else None,
                   approved_criteria_of=lambda pid: [PS.CRIT, PS.CRIT2, PS.CRIT_B],
                   critical_of=lambda pid, req: self.critical,
                   test_body_of=lambda c, digest: c.run.outputs.get(digest),

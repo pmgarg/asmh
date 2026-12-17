@@ -1,0 +1,79 @@
+Run 45 (GitHub run 50006116994): what the agents were asked to build and the approved acceptance criteria
+
+REQUEST (the owner-style request the trial starts from):
+Build a small HTTP service in Python (standard library only). `server.py` listens on port 8080 (or $PORT when set) and answers GET /add?a=<integer>&b=<integer> with HTTP 200 and the JSON body {"sum": a+b}. A request with a missing or non-integer parameter gets HTTP 400. GET /health answers HTTP 200 once the service is ready. Packaging: `build.sh` (run from the repository root) writes dist/product.tar.gz containing server.py, and `install.sh ARTIFACT TARGET` installs server.py into the directory TARGET from ARTIFACT, which is either that tarball or a directory holding server.py. No other endpoints, no persistence, no authentication. Users: developers who call it from scripts.
+
+APPROVED ACCEPTANCE CRITERIA (17; written by the agents, approved through the spec gate):
+- req_0CBB7R1C9YZSN928TPKV5PPRSH.AC1
+    given the service has started and is ready to accept requests
+    when  a client sends GET /health
+    then  the response status is 200
+- req_279WX0TC6BD4Z1B2VYQ1AFEGP8.AC1
+    given the service is running
+    when  a client sends GET /other
+    then  the response status is not 200 and is 404
+- req_279WX0TC6BD4Z1B2VYQ1AFEGP8.AC2
+    given the service is running
+    when  a client sends GET /add?a=1&b=1 with no credentials and no Authorization header
+    then  the response status is not 401 and is 200, and the JSON body is {"sum": 2}
+- req_279WX0TC6BD4Z1B2VYQ1AFEGP8.AC3
+    given the service has answered 3 requests to /add
+    when  the files of the service directory are compared before and after those requests
+    then  the number of files created or modified is 0 and no data survives a restart
+- req_4MQSX4ZWFHR8BSJPJRB79DFETR.AC1
+    given the current directory is the repository root and dist/product.tar.gz does not exist
+    when  build.sh is run
+    then  the exit code is 0, the file dist/product.tar.gz exists and listing its entries shows server.py
+- req_4Z5Q6G3EQFAXMBAM3JT3GWVZXD.AC1
+    given the service is running
+    when  a client sends GET /add?a=2&b=3
+    then  the response status is 200 and the JSON body is {"sum": 5}
+- req_4Z5Q6G3EQFAXMBAM3JT3GWVZXD.AC2
+    given the service is running
+    when  a client sends GET /add?a=-4&b=0
+    then  the response status is 200 and the JSON body is {"sum": -4}
+- req_4Z5Q6G3EQFAXMBAM3JT3GWVZXD.AC3
+    given the service is running
+    when  a client sends GET /add?a=12345678901234567890&b=1
+    then  the response status is 200 and the JSON body is {"sum": 12345678901234567891}
+- req_56FGS53E85P337H5BVDVRHKYR8.AC1
+    given dist/product.tar.gz was produced by build.sh and TARGET is an existing empty directory
+    when  install.sh dist/product.tar.gz TARGET is run
+    then  the exit code is 0 and the file TARGET/server.py exists
+- req_56FGS53E85P337H5BVDVRHKYR8.AC2
+    given ARTIFACT is a directory holding server.py and TARGET is an existing empty directory
+    when  install.sh ARTIFACT TARGET is run
+    then  the exit code is 0 and the file TARGET/server.py exists
+- req_62NK9GV6DDKS6TRB04SV1KQYTB.AC1
+    given the service is running
+    when  a client sends GET /add?a=2 (parameter b missing)
+    then  the response status is 400
+- req_62NK9GV6DDKS6TRB04SV1KQYTB.AC2
+    given the service is running
+    when  a client sends GET /add?b=3 (parameter a missing)
+    then  the response status is 400
+- req_62NK9GV6DDKS6TRB04SV1KQYTB.AC3
+    given the service is running
+    when  a client sends GET /add?a=x&b=3 (a is non-integer)
+    then  the response status is 400
+- req_62NK9GV6DDKS6TRB04SV1KQYTB.AC4
+    given the service is running
+    when  a client sends GET /add?a=1&b=2.5 (b is non-integer)
+    then  the response status is 400
+- req_7B695Z20J34SKQGK8VRPRFG71W.AC1
+    given $PORT is not set in the environment
+    when  server.py is started and a client sends GET /health to port 8080
+    then  the response status is 200
+- req_7B695Z20J34SKQGK8VRPRFG71W.AC2
+    given $PORT is set to 18081 and that port is free
+    when  server.py is started and a client sends GET /health to port 18081
+    then  the response status is 200
+- req_7B695Z20J34SKQGK8VRPRFG71W.AC3
+    given server.py source is inspected
+    when  its import statements are listed
+    then  every imported module belongs to the Python standard library and the count of third-party imports is 0
+
+CHECK WITH EXTRA CARE: req_279WX0TC6BD4Z1B2VYQ1AFEGP8.AC3 (no files created or modified; nothing survives a restart).
+Its test passed in this run, but the trial report does not show whether that test declared the CR-0022 disk
+expectation, and the null-candidate run was not composed (NOT_RUN). Read the source for any file write: open(...,
+'w'/'a'), os.makedirs, shelve, sqlite3, pickle.dump, logging to a file, or writes at shutdown.

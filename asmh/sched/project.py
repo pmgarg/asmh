@@ -106,7 +106,14 @@ class ProjectLifecycle:
 
     @staticmethod
     def requirement_approved(ctx: GuardContext):
-        return bool(approved_requirement_refs(ctx.view, ctx.entity.entity_id)), "no APPROVED requirement"
+        if not approved_requirement_refs(ctx.view, ctx.entity.entity_id):
+            return False, "no APPROVED requirement"
+        # run 41 (49893759862) / CR-0021 condition 8: one APPROVED requirement used to let the project leave
+        # ELICITATION while drafts carrying request statements were still open; the APPROVED set alone must cover the
+        # accepted request (or the owner resolved the part) before DESIGN starts
+        from asmh.req.api import approved_request_coverage_findings
+        found = approved_request_coverage_findings(ctx.view, ctx.entity.entity_id)
+        return not found, "request coverage of the APPROVED specification is incomplete (CR-0021): " + "; ".join(found[:8])
 
     @staticmethod
     def increment_tasks_succeeded(ctx: GuardContext):

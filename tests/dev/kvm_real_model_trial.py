@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 
 from asmh.core.api import InMemoryStateStore, thaw
@@ -35,6 +36,8 @@ from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B'
 from tests.dev.test_integration_flow import evidence  # noqa: F401 (fixture)
 from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
 
+ROOT = Path(__file__).resolve().parents[2]
+
 # The models a dispatch may name (workflow input `model`), with their list prices in USD per million tokens
 # (input, output[, long-prompt input, long-prompt output, long-prompt threshold]). An unknown model is refused.
 PRICES = {
@@ -42,14 +45,78 @@ PRICES = {
     "claude-sonnet-5-5": (2.00, 10.00),
     "claude-opus-5-5": (4.00, 20.00),
 }
+# cache reads as a fraction of input (provider model pages, read 2026-12-15): 5% on Sonnet/Opus 5.5, else 10%
+CACHE_READ = {"claude-sonnet-5-5": 0.05, "claude-opus-5-5": 0.05}
 MODEL_ID = os.environ.get("ASMH_MODEL_ID") or "claude-haiku-5-5"
 assert MODEL_ID in PRICES, f"unknown model {MODEL_ID!r}: add its list price to PRICES first"
+
+# C05.2 model profiles of the dispatchable models: limits and features as the provider documents them
+# (platform.claude.com/docs/en/models/<model>/overview, read 2026-12-15), never invented. Pricing is NOT taken from
+# here: the profile is priced exactly as B's gateway charges (gateway_pricing), so usage records reconcile with the
+# ledger. read_price_ratio is the documented cache-read ratio (5% on Sonnet/Opus 5.5, as B's gateway charges
+# via Price.cache_read_factor).
+DOCUMENTED = {
+    "claude-haiku-5-5": {"context_window": 1_000_000, "max_output_tokens": 128_000, "read_price_ratio": 0.10},
+    "claude-sonnet-5-5": {"context_window": 1_000_000, "max_output_tokens": 128_000, "read_price_ratio": 0.05},
+    "claude-opus-5-5": {"context_window": 1_000_000, "max_output_tokens": 128_000, "read_price_ratio": 0.05},
+}
+assert set(DOCUMENTED) == set(PRICES)
+
+
+def documented_profile(model_id: str, price, data_classes) -> dict:
+    """The K5 model profile (validated) of a dispatchable model: provider-documented limits, gateway pricing."""
+    from asmh.router.api import gateway_pricing, validate_profile
+    doc = DOCUMENTED[model_id]
+    profile = {
+        "artifact_type": "ModelProfile", "schema_version": "1.0.0-draft.3",
+        "project_id": "tsk_01J00000000000000000000000", "version": 1, "created_at": "2026-12-15T00:00:00.000Z",
+        "produced_by": {"principal": {"id": "asmh-integration-owner", "kind": "service"}},
+        "provider": "anthropic", "model_id": model_id, "model_version": model_id,
+        "context_window": doc["context_window"], "max_output_tokens": doc["max_output_tokens"],
+        "streaming": "TEXT_AND_TOOL_DELTAS", "tool_call_format": "ANTHROPIC_BLOCKS", "parallel_tool_calls": True,
+        "reasoning": {"supported": True, "control": "EFFORT_LEVEL", "levels": ["low", "medium", "high", "xhigh", "max"]},
+        "prompt_caching": {"supported": True, "mode": "EXPLICIT_BREAKPOINTS", "min_tokens": 512, "ttl_seconds": 300,
+                           "read_price_ratio": doc["read_price_ratio"]},
+        "inputs": ["TEXT", "IMAGE"], "structured_output": True, "cancellation": "STREAM_ABORT",
+        "token_counting": "PROVIDER_REPORTED", "data_class_permissions": sorted(data_classes),
+        "pricing": gateway_pricing(price),
+        "conformance_probe_ref": f"documented:platform.claude.com/docs/en/models/{model_id}",
+    }
+    validate_profile(profile)
+    return profile
+
+
+INFLIGHT: dict = {}          # id -> {"started": epoch s, "max_tokens": n, "path": ...}: calls not settled yet (run 42)
+
+
+def _watch_inflight(gw) -> None:
+    """Run 42 (49908080832) ended NO_PROGRESS in DESIGN 15 minutes after its last SETTLED call: the report could not say
+    whether a model call was still running. The gateway records a call only when it settles, so the harness notes each
+    call's start (time, requested max_tokens) and drops it when it returns; what is left at the end is reported."""
+    if getattr(gw, "_asmh_inflight_watch", False) or not callable(getattr(gw, "handle", None)):
+        return
+    inner = gw.handle
+
+    def handle(path, headers, body):
+        key = object()
+        try:
+            mt = json.loads(body).get("max_tokens")
+        except (ValueError, AttributeError, TypeError):
+            mt = None
+        INFLIGHT[id(key)] = {"started": time.time(), "max_tokens": mt, "path": str(path)}
+        try:
+            return inner(path, headers, body)
+        finally:
+            INFLIGHT.pop(id(key), None)
+    gw.handle = handle
+    gw._asmh_inflight_watch = True
 
 
 def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list) -> dict:
     from asmh.security.gateway import GatewayConfig, Price
     from asmh.security.model_routes import ModelRoute
-    route = ModelRoute("anthropic", GatewayConfig("api.anthropic.com", {MODEL_ID: Price(*PRICES[MODEL_ID])}, budget,
+    route = ModelRoute("anthropic", GatewayConfig("api.anthropic.com", {MODEL_ID: Price(*PRICES[MODEL_ID], **({"cache_read_factor": CACHE_READ[MODEL_ID]}
+                                                                    if MODEL_ID in CACHE_READ else {}))}, budget,
                                                   lambda: key_file.read_text().strip()),
                        frozenset({"SOURCE_CODE", "SPEC", "PROMPT_TRACE", "TEST_DATA", "PROJECT_MEMORY"}), "US", True, 30)
     ledger = json.loads((Path(__file__).resolve().parents[2] / "governance/budget/model-spend.json").read_text())
@@ -58,10 +125,27 @@ def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list) -> 
         def build(req):
             g = gateway_for(req)
             calls.append(g)
+            _watch_inflight(getattr(g, "gateway", g))
             return g
         return build
     return {"route": route, "ledger": ledger, "ledger_run": ledger_run, "tap": tap, "budget_usd": budget,
-            "model_id": MODEL_ID}
+            "model_id": MODEL_ID,
+            "profile": documented_profile(MODEL_ID, route.gateway.prices[MODEL_ID], route.data_classes)}
+
+
+def _usage(p, run_ids) -> dict:
+    """S1.14.4 on the real run: per-run usage records (priced from the pinned profile) against the ledger's settled
+    model spend (AT-FR-EV-11, 1%). Reported, not asserted: a reconciliation problem is a finding, not a crash."""
+    from asmh.api.api import reconcile_run, usage_records_of
+    from tests.dev.test_integration_flow import ReadViewOf
+    out = {"records": 0, "problems": []}
+    with p.store.read() as u:
+        view = ReadViewOf(u)
+        for rid in run_ids:
+            out["records"] += len(usage_records_of(view, rid))
+            rec = reconcile_run(view, rid)
+            out["problems"] += [f"{rid}: {x}" for x in rec.problems]
+    return out
 
 
 def _settle_isolation(p, timeout_s: float = 120.0) -> None:
@@ -101,12 +185,211 @@ def _diagnostics(p, op) -> dict:
                 continue
             out["proposal_acks"].append({k: (str(v)[:400] if not isinstance(v, (int, float, bool)) else v)
                                          for k, v in d.items() if k not in ("body",)})
+        kinds = {t.entity_id: t.data.get("kind") for t in u.projections.list("task")}
+        # every tool call each run requested on the permission path (B2), in order: what a run spent its turns on
+        out["trajectories"] = []
+        for r in u.projections.list("record:run_trajectory"):
+            d = thaw(r.data)
+            ev = list(d.get("events") or ())
+            out["trajectories"].append({"task_kind": kinds.get(d.get("task_id")), "run_id": d.get("run_id"),
+                                        "calls": len(ev), "events": [f"{e.get('kind')} {str(e.get('value'))[:160]}"
+                                                                     for e in ev[-60:]]})
+        out["verification"] = {kind: [f"{r.entity_id} {r.state or ''} {json.dumps(thaw(r.data), default=str)[:600]}"
+                                      for r in u.projections.list(f"record:{kind}")][:30]
+                               for kind in ("verification_request", "verification_job")}
+        # run 24: a build task failed verification four times and the report could not say why. Per build task:
+        # the controller's obligation outcomes and failure classes (no detail text: it names protected tests),
+        # the run outcome and gaps, the refusal and the failure class that routed it
+        out["build_tasks"] = []
+        for t in u.projections.list("task"):
+            d = thaw(t.data)
+            if d.get("project_id") != p.prj or d.get("kind") not in ("IMPLEMENTATION", "REPAIR"):
+                continue
+            obs = d.get("obligation_set") or {}
+            out["build_tasks"].append({
+                "task": t.entity_id, "state": t.state, "attempt": d.get("attempt"),
+                "last_failure": d.get("last_failure"), "last_failure_class": d.get("last_failure_class"),
+                "verification_refusal": d.get("verification_refusal"),
+                "run_outcome": obs.get("run_outcome"), "gaps": [str(g)[:300] for g in obs.get("gaps") or []][:20],
+                "observed": [{k: o.get(k) for k in ("obligation_id", "outcome", "level")}
+                             for o in obs.get("observed") or [] if isinstance(o, dict)][:40],
+                "failures": list(obs.get("failures") or [])[:40],
+                "defect_reports": len(d.get("defect_reports") or []) if isinstance(d.get("defect_reports"), list)
+                else d.get("defect_reports")})
+        # run 27: four runs stuck STARTING then EXPIRED with no gateway request and no recorded error. The start
+        # effects' failures live on the outbox rows (last_error, attempts, state): show every row that failed
+        out["outbox_failures"] = [{"effect": i.effect, "state": i.state, "attempts": i.attempts,
+                                   "last_error": str(i.last_error)[:600]}
+                                  for i in u.outbox.items() if i.last_error or i.state not in ("DONE",)][:40]
+        # run 30: integration refused J03 with no reason the report could show: each merge request's branches, status,
+        # refusal and the merge-tree verification's outcome and run outcome
+        out["merge_requests"] = [{"task": d.get("task"), "status": d.get("status"), "source_branch": d.get("source_branch"),
+                                  "target_branch": d.get("target_branch"), "refusal": list(d.get("refusal") or [])[:10],
+                                  "integration": None if not d.get("integration") else {
+                                      "outcome": (d["integration"].get("record") or {}).get("outcome"),
+                                      "run_outcome": d["integration"].get("run_outcome")}}
+                                 for d in (thaw(m.data) for m in u.projections.list("record:merge_request"))
+                                 if d.get("project_id", p.prj) == p.prj][:20]
         out["isolation_records"] = sorted(str((r.data or {}).get("status"))
                                           for r in u.projections.list("record:run_isolation"))
+    tel = getattr(p, "telemetry", None)
+    if tel is not None:                 # the runtime's own tool spans: also the proposal tools, which skip B2
+        by_run: dict = {}
+        for sp in list(tel.spans):
+            a = sp.attributes
+            if sp.name == "asmh.tool":
+                by_run.setdefault(a.get("asmh.run_id"), []).append(
+                    f"{a.get('asmh.tool.name')} exit={a.get('asmh.tool.exit_code')} bytes={a.get('asmh.tool.output_bytes')}"
+                    + (f" {a.get('asmh.tool.proposal_kind')} {a.get('asmh.tool.proposal_status')}"
+                       if a.get("asmh.tool.proposal_kind") else "")
+                    + (" body_was_string" if a.get("asmh.tool.body_was_string") else "")
+                    + (f" refusal={str(a.get('asmh.tool.refusal'))[:600]}" if a.get("asmh.tool.refusal") else ""))
+            elif sp.name == "gen_ai.client":
+                by_run.setdefault(a.get("asmh.run_id"), []).append(
+                    f"model in={a.get('gen_ai.usage.input_tokens')} cache_read={a.get('asmh.usage.cache_read_tokens')} "
+                    f"out={a.get('gen_ai.usage.output_tokens')}")
+        out["tool_spans"] = {rid: {"calls": len(v), "last": v[-60:]} for rid, v in by_run.items()}
     if op is not None:
         out["operator"] = [{"kind": d.kind, "outcome": d.outcome, "reason": d.reason[:300],
                             "failed_checks": {k: v[:200] for k, v in d.checks.items() if v}} for d in op.log][:40]
+    out["product_validation"] = _product_validation(p)
+    out["defect_reports"] = _defect_reports(p)
+    out["design"] = _design(p)
+    out["system_verification"] = _system_verification(p)
+    out["criteria"] = _criteria(p)
+    out["protected_tests"] = _protected_tests(p)
     return out
+
+
+def _protected_tests(p) -> dict:
+    """CR-0024 C1 (owner 2026-12-17): every protected test of the run, whether a human reviewed it semantically, and
+    the verification controller's deterministic analysis and null-candidate results (no bodies). A development run's
+    TEST_REVIEW is the CR-0012 operator's rule (AUTOMATED_RULE): its results are DEVELOPMENT evidence only and never
+    satisfy qualification or acceptance (C2)."""
+    from asmh.verify.api import CONTROLLER
+    store = p.cp.protected_store_of(p.prj) if getattr(p.cp, "protected_store_of", None) else None
+    if store is None:
+        return {"tests": [], "without_human_semantic_review": [], "note": "no protected test store"}
+    rows = []
+    for t in store.inventory(CONTROLLER, purpose="real-model trial report (CR-0024 C1)"):
+        f = store.review_facts(CONTROLLER, t["handle"], purpose="real-model trial report (CR-0024 C1)")
+        a, v = f.get("analysis") or {}, f.get("vacuity") or {}
+        rows.append({"obligation": f.get("obligation_id"), "criterion": f.get("criterion"), "status": f.get("status"),
+                     "semantic_review": f.get("semantic_review") or "NOT_REVIEWED",
+                     "analysis_ok": a.get("ok") if a else None,
+                     "analysis_failed": {k: str((c or {}).get("detail"))[:200] for k, c in (a.get("checks") or {}).items()
+                                         if isinstance(c, dict) and c.get("ok") is False},
+                     "vacuity": v.get("status") or "NOT_RUN"})
+    return {"tests": rows,
+            "without_human_semantic_review": [f"{r['obligation']} ({r['criterion']}): {r['semantic_review']}"
+                                              for r in rows if r["semantic_review"] != "HUMAN"],
+            "note": "CR-0024: tests without a HUMAN semantic review are development evidence only; never qualifying"}
+
+
+def _system_verification(p) -> list[dict]:
+    """Run 37: the first run past P10 stalled after "system: VERIFIED UNVERIFIABLE" with no reason in the report. Each
+    system verification record's outcome, candidate, criteria without level 2 evidence and gaps (no evidence bodies)."""
+    out = []
+    with p.store.read() as u:
+        for r in u.projections.list("record:system_verification"):
+            d = thaw(r.data)
+            if d.get("project_id") != p.prj:
+                continue
+            out.append({"request_id": d.get("request_id"), "outcome": d.get("outcome"), "candidate": d.get("candidate"),
+                        "criteria": len(d.get("criteria") or ()), "evidence": len(d.get("evidence") or {}),
+                        "criteria_without_evidence": list(d.get("criteria_without_evidence") or ())[:40],
+                        "gaps": [str(g)[:300] for g in d.get("gaps") or ()][:20], "verified_at": d.get("verified_at")})
+    return out
+
+
+def _criteria(p) -> list[dict]:
+    """Run 37: the request's "$PORT when set" behaviour never reached an approved criterion. The APPROVED criteria texts
+    (from the public trial request, not protected material), so a dropped behaviour is visible in the report."""
+    from asmh.core.api import ReadView
+    from asmh.verify.product_loop import criteria_texts
+    with p.store.read() as u:
+        texts = criteria_texts(ReadView(u), p.prj)
+    return [{"id": cid, **{k: str(t.get(k) or "")[:300] for k in ("given", "when", "then")}}
+            for cid, t in sorted(texts.items())]
+
+
+def _design(p) -> dict:
+    """Run 35 / capability register (D batch 67): what the verifier would make of the current design before P07 refuses
+    unroutable obligations. Per obligation: tier, level, trigger kind, assertion operators, interfaces, criteria,
+    launch settings and D's route (or the missing capability); plus the declared startup settings. Report only: the
+    decision to refuse at DESIGN is taken on this evidence. No contract text, test bodies or examples."""
+    from asmh.arch.api import current_design_record
+    from asmh.core.api import ReadView
+    from asmh.sched.design_stage import compilation_of
+    from asmh.verify.api import design_routes
+    with p.store.read() as u:
+        comp, why = compilation_of(current_design_record(ReadView(u), p.prj))
+    if comp is None:
+        return {"problem": why}
+    routes = design_routes(comp)
+    obls = []
+    for o in comp.get("test_obligations") or ():
+        c = o.get("contract") if isinstance(o.get("contract"), dict) else {}
+        route, reason = routes.get(o.get("id"), (None, None))
+        obls.append({"id": o.get("id"), "tier": o.get("tier"), "level": o.get("level"),
+                     "trigger": (c.get("trigger") or {}).get("kind") if isinstance(c.get("trigger"), dict) else None,
+                     "operators": sorted({str(a.get("operator")) for a in c.get("assertions") or ()
+                                          if isinstance(a, dict)}),
+                     "interfaces": list(o.get("interfaces") or ()), "criteria": list(o.get("criteria") or ()),
+                     "launch_settings": list(o.get("launch_settings") or ()), "route": route,
+                     "unroutable": str(reason)[:300] if reason else None})
+    return {"interfaces": [{"id": i.get("id"), "kind": i.get("kind")} for i in comp.get("interfaces") or ()],
+            "configuration": [{k: e.get(k) for k in ("name", "type", "default", "required", "criteria")}
+                              for e in comp.get("configuration") or () if isinstance(e, dict)],
+            "obligations": obls}
+
+
+REPORT_FIELDS = ("task_id", "report_no", "attempt", "criterion_ref", "failure_class", "error_class",
+                 "observed_behaviour", "interface")
+
+
+def _defect_reports(p) -> list[dict]:
+    """Run 35: a build task failed four times on one criterion and every builder said it could not reproduce the
+    failure; the report could not show what the builders were told. Each defect report of the project with exactly the
+    sanitized fields the builder's context shows (K5 defect-report; observed_behaviour is capped at 600 by the schema),
+    oldest first. Nothing else from the record: never test text."""
+    out = []
+    with p.store.read() as u:
+        for r in u.projections.list("record:defect_report"):
+            d = thaw(r.data)
+            if d.get("project_id") != p.prj:
+                continue
+            out.append({k: (str(d[k])[:600] if isinstance(d.get(k), str) else d.get(k)) for k in REPORT_FIELDS})
+    return sorted(out, key=lambda x: (str(x["task_id"]), x["report_no"] or 0))
+
+
+def _product_validation(p) -> dict:
+    """Runs 31 and 34 had a merge refused on a FAIL product-validation session with no reason in the report: each
+    session's stage, verdict, reasons, lifecycle phases and journey verdicts, and each defect ticket's class, where,
+    route and status. No reproduction steps, journey definitions or product evidence bodies."""
+    def cut(x, n=300):
+        return str(x)[:n]
+    sessions, tickets = [], []
+    with p.store.read() as u:
+        for r in u.projections.list("record:product_validation_session"):
+            d = thaw(r.data)
+            if d.get("project_id") != p.prj:
+                continue
+            rec = d.get("record") or {}
+            sessions.append({"order": d.get("order"), "session": rec.get("session"), "stage": rec.get("stage"),
+                             "verdict": rec.get("verdict"), "reasons": [cut(x) for x in (rec.get("reasons") or [])[:10]],
+                             "phases": rec.get("phases"),
+                             "journeys": [{"id": j.get("id"), "verdict": j.get("verdict"), "reason": cut(j.get("reason", ""))}
+                                          for j in rec.get("journeys") or [] if isinstance(j, dict)][:10]})
+        for r in u.projections.list("record:defect_ticket"):
+            d = thaw(r.data)
+            if d.get("project_id") != p.prj:
+                continue
+            rec = d.get("record") or {}
+            tickets.append({"ticket": d.get("ticket_id"), "status": d.get("status"), "stage": rec.get("stage"),
+                            "class": rec.get("class"), "where": cut(rec.get("where"), 200), "route": rec.get("route"),
+                            "mandatory": rec.get("mandatory")})
+    return {"sessions": sorted(sessions, key=lambda x: x["order"] or 0), "defect_tickets": tickets}
 
 
 def _evidence_classes(p, report: dict) -> dict:
@@ -129,9 +412,51 @@ def _evidence_classes(p, report: dict) -> dict:
                                    "merge_intents": merges}}
 
 
-def test_one_real_model_composed_trial_in_microvms(evidence, base_registry, tmp_path, pi_image):  # noqa: F811
+NOT_STARTED = {"REQUESTED", "NEGOTIATING", "STARTING", "REJECTED"}      # K2 run states before R04 (runtime.start_ack)
+
+
+# Run 26 (49649101892): the service task passed independent verification, but the packaging criteria (build.sh,
+# install.sh) need a tier 2 protected-test obligation (SR-01) that no phase 1 test mode can observe (D: BLACK_BOX only
+# reaches the running service; IN_PROCESS evidence is CANDIDATE_REPORTED). Until the owner decides that conflict (CR
+# draft), a development run may use the same request without its packaging sentence, to exercise integration and
+# product validation. Every report names the variant; the default stays the full TRIAL_REQUEST.
+SERVICE_ONLY_REQUEST = {"text": (
+    "Build a small HTTP service in Python (standard library only). `server.py` listens on port 8080 (or $PORT when "
+    "set) and answers GET /add?a=<integer>&b=<integer> with HTTP 200 and the JSON body {\"sum\": a+b}. A request with "
+    "a missing or non-integer parameter gets HTTP 400. GET /health answers HTTP 200 once the service is ready. No "
+    "other endpoints, no persistence, no authentication. Users: developers who call it from scripts.")}
+# the workflow passes no variant input (protected file); CR-0018 decided the packaging conflict (gov 3594671), so the
+# default is the full request again
+DEFAULT_REQUEST_VARIANT = "full"
+
+
+def _source_review(report: dict):
+    """CR-0017 part 2 (owner card 2026-12-16): the person reviews the source of a run with prohibitions on this runner.
+    Packets go to $ASMH_SOURCE_REVIEW_DIR (default ~/asmh-source-reviews/<run>); the person signs with their own
+    registered key (tools/reviewer_cli.py source-review --wait); the register is the repository's owner-registered one."""
+    from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
+    from asmh.evals.source_review import SourceReviewPort
+    root = Path(os.environ.get("ASMH_SOURCE_REVIEW_DIR") or Path.home() / "asmh-source-reviews")
+    review_dir = root / f"run-{os.environ.get('GITHUB_RUN_ID') or 'local'}"
+    trust = ReviewerTrust(ReviewerRegister.load(ROOT / "governance/reviewers/register.json"))
+    report["source_review"] = {"dir": f"~/{review_dir.relative_to(Path.home())}" if review_dir.is_relative_to(Path.home())
+                               else str(review_dir), "wait_s": F.SOURCE_REVIEW_WAIT_S}
+
+    def log(line: str) -> None:
+        with open(root / "LOG.txt", "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    root.mkdir(parents=True, exist_ok=True)
+    return SourceReviewPort(review_dir, trust, log=log)
+
+
+def test_one_real_model_composed_trial_in_microvms(evidence, policy_trust, signed_base, tmp_path, pi_image,  # noqa: F811
+                                                   monkeypatch):
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
-    assert 0 < budget <= 5.0, "a development run stays under the owner's USD 5 no-approval limit"
+    variant = os.environ.get("ASMH_REQUEST_VARIANT", DEFAULT_REQUEST_VARIANT)
+    assert variant in ("full", "service-only"), variant
+    if variant == "service-only":
+        monkeypatch.setattr(F, "TRIAL_REQUEST", SERVICE_ONLY_REQUEST)
+    assert 0 < budget <= 10.0, "a development run stays within the owner's USD 10 per-run approval (2026-12-15 14:02 UTC)"
     key_file = Path(os.environ.get("ASMH_MODEL_KEY_FILE", Path.home() / ".config/asmh/anthropic-api-key"))
     assert key_file.is_file(), "the model key lives only on the self-hosted runner"
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
@@ -139,21 +464,51 @@ def test_one_real_model_composed_trial_in_microvms(evidence, base_registry, tmp_
     report: dict = {"format": "asmh-real-model-trial/1", "commit": os.environ.get("GITHUB_SHA"), "model": MODEL_ID,
                     "budget_usd": budget, "ledger_run": os.environ["ASMH_LEDGER_RUN"],
                     "qualification": "DEVELOPMENT (not qualified: no preregistration, authorization or held-out grading)",
-                    "qa_manifest": "DEVELOPMENT QA stand-in: request-derived checks, every check names every criterion"}
+                    "qa_manifest": "DEVELOPMENT QA stand-in: request-derived checks; each check names only the criteria it observes (RM-44)",
+                    "request_variant": variant, "request": F.TRIAL_REQUEST["text"]}
     gateways: list = []
     work = Path(tempfile.mkdtemp(prefix="asmh-rm-"))     # short: every AF_UNIX socket path stays <= 107 bytes
     p = op = None
     try:
         p, rec, op, rt = F.trial(InMemoryStateStore(), evidence=evidence, rounds=1500, work=work / "w", merges=True,
-                                 policy_registry=base_registry, pi=True,
+                                 policy_bundle=(policy_trust, signed_base), pi=True,
                                  microvm={"artefacts": artefacts, "rootfs": rootfs},
                                  real_model=_real_model(budget, os.environ["ASMH_LEDGER_RUN"], key_file, gateways),
-                                 dev_qa=True)
+                                 dev_qa=True, source_review=_source_review(report))
+    except BaseException as exc:         # run 39: a crash inside the trial still reports the spend and the error
+        report.update(outcome="CRASHED", exception=f"{type(exc).__name__}: {str(exc)[:1500]}")
+        p, op = getattr(exc, "trial_plane", (None, None))      # the plane up to the crash: tasks, diagnostics
+        raise
+    else:
         report.update(outcome=rec.outcome, final_state=rec.final_state, errors=[str(e)[:500] for e in rec.errors],
-                      blockers=list(rec.blockers)[:20], rounds=rec.rounds)
+                      blockers=list(rec.blockers)[:20], rounds=rec.rounds,
+                      # run 19 stalled with the build task VERIFYING and only the last round's reports kept: every
+                      # report of the workers and triggers, in order (what verification said when it ran)
+                      actions=[f"r{a['round']} {a['actor']}: {str(a['action'])[:600]}" for a in rec.actions
+                               if a["actor"] not in ("dispatcher", "scheduler", "launcher", "jobs")][-200:])
     finally:
+        # run 39 (49871140087): the trial raised inside F.trial, so `p` was never bound and the report had no spend;
+        # the gateways' settled records exist regardless, so the money and the calls are always reported
+        recs = [r for g in gateways for r in getattr(getattr(g, "gateway", g), "records", [])]
+        t0 = min((r.at for r in recs), default=0.0)       # per call: where the tokens and the money went
+        # run 42 (49908080832): the trial ended NO_PROGRESS while a DESIGN model call was still in flight; a gateway
+        # call is recorded only when it settles, so the reservations still open are reported as the upper bound
+        inflight = sum(float(getattr(getattr(getattr(g, "gateway", g), "budget", None), "reserved", 0.0) or 0.0)
+                       for g in gateways)
+        now = time.time()
+        report.update(inflight_calls=[{"running_s": round(now - c["started"]), "max_tokens": c["max_tokens"],
+                                       "path": c["path"]} for c in list(INFLIGHT.values())])
+        report.update(inflight_reserved_usd=round(inflight, 6),
+                      charged_upper_usd=round(sum(r.charged_usd for r in recs) + inflight, 6))
+        report.update(model_calls=len(recs), charged_usd=round(sum(r.charged_usd for r in recs), 6),
+                      statuses=sorted({str(r.status) for r in recs}),
+                      calls=[{"s": round(r.at - t0), "status": r.status, "in": r.input_tokens,
+                              "cache_read": r.cache_read_input_tokens, "cache_write": r.cache_creation_input_tokens,
+                              "out": r.output_tokens, "usd": round(r.charged_usd, 6)} for r in recs])
+        sr = getattr(p, "source_reviewer", None) if p is not None else None
+        if sr is not None:
+            report["source_review"].update(decided=sr.decided, refused=sr.refused, waiting=sr.waiting())
         if p is not None:
-            recs = [r for g in gateways for r in getattr(getattr(g, "gateway", g), "records", [])]
             with p.store.read() as u:
                 tasks = {t.entity_id: {"kind": t.data.get("kind"), "state": t.state}
                          for t in u.projections.list("task") if t.data.get("project_id") == p.prj}
@@ -164,14 +519,33 @@ def test_one_real_model_composed_trial_in_microvms(evidence, base_registry, tmp_
             st = trial_state(p.cp, p.prj)
             report.update(tasks=sorted(tasks.values(), key=lambda t: str(t["kind"])), runs=len(runs),
                           model_provenance=st["model_provenance"], isolation=st["isolation"],
-                          model_calls=len(recs), charged_usd=round(sum(r.charged_usd for r in recs), 6),
-                          statuses=sorted({str(r.status) for r in recs}),
                           budget_account_usd=st["model_usd"])
             report.update(_evidence_classes(p, report))
+            report["usage"] = _usage(p, [r.entity_id for r in runs])
+            report["runs_unrecorded"] = {r.entity_id: r.state for r in runs
+                                         if report["model_provenance"].get(r.entity_id) == "UNRECORDED"}
+            # owner 2026-12-17 07:31 UTC: keep what the real agents produced, privately on the runner, so every check
+            # can be replayed over it at no model cost before credit is spent (asmh.evals.run_archive; never uploaded)
+            try:
+                from asmh.evals.run_archive import write_archive
+                from asmh.verify.api import CONTROLLER
+                root = Path(os.environ.get("ASMH_RUN_ARCHIVE") or Path.home() / "asmh-run-archive")
+                of = getattr(p.cp, "protected_store_of", None)
+                arch = write_archive(root, os.environ.get("GITHUB_RUN_ID", "local"), p.store, p.prj,
+                                     of(p.prj) if of is not None else None, CONTROLLER)
+                report["run_archive"] = f"~/{arch.relative_to(Path.home())}" if arch.is_relative_to(Path.home()) \
+                    else arch.name
+            except Exception as exc:          # the archive never hides the run's own outcome or spend
+                report["run_archive"] = f"NOT WRITTEN: {type(exc).__name__}: {str(exc)[:300]}"
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     assert report["model_calls"] > 0, report
-    assert set(report["model_provenance"].values()) == {"PROVIDER"}, report["model_provenance"]
+    # the adapter records a run's provenance when it starts the run, before any model call (asmh/adapters/pi/adapter.py):
+    # only a run the trial ended before it started may lack it (run 13: the DESIGN run requested as the wall limit hit)
+    unrecorded = report["runs_unrecorded"]
+    assert set(report["model_provenance"].values()) <= {"PROVIDER", "UNRECORDED"}, report["model_provenance"]
+    assert set(unrecorded.values()) <= NOT_STARTED, unrecorded
+    assert "PROVIDER" in report["model_provenance"].values(), report["model_provenance"]
     assert report["charged_usd"] <= budget, report["charged_usd"]
     assert "MICROVM" in report["isolation"] and not any(i.startswith(("CONTAINER", "UNAUTH")) and "run:" in i
                                                          for i in report["isolation"]), report["isolation"]

@@ -5,7 +5,7 @@ state only, what the worker needs to do its task and nothing else:
 
 * the OBJECTIVE (pinned): the task's own objective and completion check, and for its (role, task kind) what to
   deliver and as which proposal kinds (DISCOVERY: one discovery_report.submit; ELICITATION: requirement.draft per
-  requirement, constraint.add, then one elicitation_report.submit; DESIGN: one design_compilation.submit with
+  requirement, then one elicitation_report.submit; DESIGN: one design_compilation.submit with
   interface contracts and ADRs; PLANNING: one task_graph.update; ...);
 * the project's accepted request (record:project_request, the one the project's request_ref names);
 * the prior stages' artifacts that the task kind consumes (discovery report, elicitation reports, constraints,
@@ -32,29 +32,312 @@ PROPOSE = ("Change project state only through proposals: call `proposal_schema` 
            "body valid against it, read the answer, and fix and resend a REJECTED proposal. ")
 
 # What each (task kind) delivers. Kinds named here are the ones proposal-kinds.yaml offers for the stage.
+COMMIT_COMMAND = ("git add -A && git -c user.name=asmh-builder -c user.email=builder@asmh.invalid commit -qm "
+                  "'<what changed>' && git rev-parse HEAD")
+MERGE_TARGET = "main"          # the protected integration branch, the only merge target (D's integration controller)
+
+
+def merge_source_branch(run_id: str, task_id: str) -> str:
+    """The source branch a build run names in its merge.request: the integration host creates it for exactly the
+    requested commit and never moves it, so it is unique per run (a retry's new commit needs a new name)."""
+    return f"task/{task_id}/{run_id}"
+
+
+def _merge_rule(run: Mapping[str, Any], task: Mapping[str, Any]) -> CandidateItem:
+    """Real-model run 29: both builders committed on `main` and sent merge.request with source_branch == target_branch
+    == main, which the integration controller refuses when it brings the candidate in, so nothing merged. The rule
+    with this run's exact branch name, pinned for every build run."""
+    branch = merge_source_branch(str(run.get("id")), str(task.get("id")))
+    text = "\n".join([
+        "How your work reaches the product (the integration controller merges it; you never merge):",
+        f"- Your workspace starts at the verified baseline commit. Never check out, create, reset or commit to "
+        f"`{MERGE_TARGET}` (the protected target branch). Commit on the workspace as it is, or on a branch named "
+        f"`{branch}`, with exactly: `{COMMIT_COMMAND}` (the sandbox has no git identity of its own).",
+        "- Then send one `merge.request` with `commit` = the full SHA from `git rev-parse HEAD`, "
+        f"`source_branch` = `{branch}` and `target_branch` = `{MERGE_TARGET}`. The integration host creates "
+        f"`{branch}` at exactly that commit; a request whose source branch is `{MERGE_TARGET}` (or any branch other "
+        "than this run's) is refused, and nothing merges.",
+        "- A retry of this task is a new run with its own branch name; never reuse an earlier run's branch."])
+    return CandidateItem("CONSTRAINTS", "merge-request-rule", text, "SPEC", pinned=True)
+
+
+DEFECT_REPORT_KINDS = ("IMPLEMENTATION", "REPAIR")   # build tasks D's failure route re-leases with defect reports
+SPEND_DIMENSIONS = ("tokens", "cost_usd", "wall_seconds")      # the K5 task budget's dimensions
+RUN_ENDED = frozenset({"REJECTED", "CANCELLED", "COMPLETED", "FAILED", "EXPIRED", "SUPERSEDED"})   # K2 run terminals
+
+
+def _spend_view(u: Any, pid: str, profile: Any = None) -> dict[str, Any]:
+    """Real-model run 15: the planner sized an IMPLEMENTATION task's budget with no evidence and the run was suspended
+    BUDGET_EXHAUSTED after USD 1.08 of the project's 4. Evidence from the budget ledger itself (record:budget_account,
+    the accounts the gateway reserves against): per task kind, this project's agent runs with their spend (count, max
+    and total per dimension, how many ended), and the project budget still free (limit - spent - reserved)."""
+    accounts = [thaw(p.data) for p in u.projections.list("record:budget_account") if p.data.get("project_id") == pid]
+    per_kind: dict[str, dict[str, Any]] = {}
+    for a in accounts:
+        if a.get("kind") != "run":
+            continue
+        run = u.projections.get("execution_run", str(a.get("owner_id")))
+        t = None if run is None else u.projections.get("task", str(run.data.get("task_id")))
+        kind = "UNKNOWN" if t is None else str(t.data.get("kind"))
+        k = per_kind.setdefault(kind, {"runs": 0, "runs_ended": 0, "max": {d: 0 for d in SPEND_DIMENSIONS},
+                                       "total": {d: 0 for d in SPEND_DIMENSIONS}})
+        k["runs"] += 1
+        k["runs_ended"] += int(run is not None and run.state in RUN_ENDED)
+        for d in SPEND_DIMENSIONS:
+            used = (a.get("spent") or {}).get(d, 0) + (a.get("reserved") or {}).get(d, 0)
+            k["max"][d] = max(k["max"][d], used)
+            k["total"][d] = round(k["total"][d] + used, 6)
+    proj = next((a for a in accounts if a.get("kind") == "project" and a.get("owner_id") == pid), None)
+    free = None if proj is None else {
+        d: round(proj["limits"][d] - proj["spent"].get(d, 0) - proj["reserved"].get(d, 0), 6)
+        for d in SPEND_DIMENSIONS if d in (proj.get("limits") or {})}
+    return {"observed_run_spend_by_task_kind": dict(sorted(per_kind.items())),
+            "project_budget_remaining": free,
+            "model_call_reservation": _reservation_view(u, pid, profile),
+            "task_budget_rule": ("Each task's budget is what ONE run of it may spend (every model call resends the "
+                                 "context, so an agent run uses many times its context size in tokens). Before EVERY "
+                                 "model call the gateway reserves that call's worst case (`model_call_reservation`) "
+                                 "and refuses the call when the reservation does not fit the task's remaining budget, "
+                                 "even when actual spend so far is small. So each task's budget must be at least the "
+                                 "expected spend of its kind (the largest observed run of a comparable kind above) "
+                                 "PLUS at least one `model_call_reservation` of its kind (`largest` when its kind has "
+                                 "no calls yet), in tokens and in cost_usd. Keep the sum of the added tasks' budgets "
+                                 "within `project_budget_remaining`. A run that reaches its task budget is suspended "
+                                 "BUDGET_EXHAUSTED.")}
+
+
+def _reservation_view(u: Any, pid: str, profile: Any) -> dict[str, Any]:
+    """Real-model run 22: a build task budgeted at USD 0.80 was suspended before its second call because one call's
+    worst-case reservation (48K input + 64,000 output tokens = USD 0.76) did not fit. Evidence: the gateway's own
+    reservations in this project (record:budget_reservation `maximum`, purpose model), the largest per task kind and
+    overall, plus the profile's prices and output limit and the gateway's formula, for kinds with no call yet."""
+    by_kind: dict[str, dict[str, Any]] = {}
+    for r in u.projections.list("record:budget_reservation"):
+        d = r.data
+        if d.get("project_id") != pid or d.get("purpose") != "model":
+            continue
+        t = u.projections.get("task", str(d.get("task_id")))
+        kind = "UNKNOWN" if t is None else str(t.data.get("kind"))
+        m = d.get("maximum") or {}
+        k = by_kind.setdefault(kind, {"calls": 0, "tokens": 0, "cost_usd": 0.0})
+        k["calls"] += 1
+        k["tokens"] = max(k["tokens"], m.get("tokens", 0))
+        k["cost_usd"] = round(max(k["cost_usd"], m.get("cost_usd", 0)), 6)
+    largest = max(({"task_kind": kd, "tokens": v["tokens"], "cost_usd": v["cost_usd"]} for kd, v in by_kind.items()),
+                  key=lambda x: (x["cost_usd"], x["tokens"]), default=None)
+    prof = profile if isinstance(profile, Mapping) else {}
+    price = prof.get("pricing") if isinstance(prof.get("pricing"), Mapping) else {}
+    out: dict[str, Any] = {"by_task_kind": dict(sorted(by_kind.items())), "largest": largest,
+                           "how_the_gateway_reserves": (
+                               "per call: tokens = request size + 4096 + max_tokens; cost_usd = (request size + 4096) "
+                               "x input price x 1.25 + max_tokens x output price (per million tokens); a run's request "
+                               "grows with its context, so later calls reserve more")}
+    if isinstance(prof.get("max_output_tokens"), int) and price.get("input_per_mtok") is not None:
+        mo, pin, pout = prof["max_output_tokens"], float(price["input_per_mtok"]), float(price["output_per_mtok"])
+        out["profile"] = {"max_output_tokens": mo, "input_per_mtok": pin, "output_per_mtok": pout,
+                          "note": "the gateway route may lower max_tokens below the profile's; observed reservations "
+                                  "above carry the effective value"}
+        if largest is None:      # no call yet: the floor (empty context) at the profile's output limit
+            out["largest"] = {"task_kind": None, "tokens": 4096 + mo,
+                              "cost_usd": round((4096 * pin * 1.25 + mo * pout) / 1e6, 6),
+                              "note": "no call observed in this project: the minimum (empty context)"}
+    return out
+
+
+# K5 task-graph-update add_tasks[].required_policies enum (a served capability outside it is never offered)
+TASK_POLICIES = ("egress_control", "secret_isolation", "tool_policy_hook", "fs_confinement", "subprocess_containment",
+                 "resume", "cancel", "telemetry", "subagent_inheritance", "private_model_route")
+
+# SR-04 as A's adr.draft committer applies it in run (ws-a-cp18m adr_submission_problems; real-model run 12 stalled at
+# P07 on two ADRs no later step could accept). Stated before the agent submits, for every kind that may draft an ADR.
+ADR_RULE = ("An `adr.draft` is accepted (SR-04) only when it has two or more options with distinct names, its "
+            "`choice` is one of them, `evidence_refs` name stored artifact versions of this project, and its options "
+            "cite research claims (`CLM-<n>`) from this project's claim ledgers (the context item `id-references` "
+            "lists them). If no claim supports a decision, do not submit an ADR: record the design in the design "
+            "compilation.")
+
+# Run 37 (request coverage CR, FR-RQ-07 completeness against the request): stated to the elicitation agent with the
+# numbered statements while asmh.req.coverage.REQUEST_COVERAGE is on.
+REQUEST_COVERAGE_RULE = (
+    "Request coverage (CR-0021, part of the specification review): the accepted request is split below into "
+    "statements S1..Sn and atomic parts Sn.a, Sn.b, ... Cite what a requirement carries in its `source_refs` as "
+    "{\"source_id\": \"request\", \"kind\": \"SECTION\", \"value\": \"S<n>.<x>\" (or \"S<n>\" for the whole "
+    "statement), \"excerpt_digest\": <that part's or statement's excerpt_digest>}; list the request under the "
+    "report's `sources` with source_id \"request\". The review and SPEC submit fail until EVERY part is carried by "
+    "citing requirements with every facet: each listed value (number with its unit, $VARIABLE, file, path, method, "
+    "quoted text) in a criterion (given/when/then), a prohibition or an NFR target; a condition or default value in "
+    "the Given/When of the criterion that carries it; a negative part as a prohibition or a criterion whose Then is "
+    "negated. Findings: MISSING, CHANGED_VALUE (another value, e.g. 8081 for 8080, 404 for 400, 5 ms for 5 s), "
+    "REVERSED (opposite polarity), CONTRADICTION (same Given/When, different Then), STALE_CITATION (unknown part or "
+    "wrong digest), UNRESOLVED. An assumption NEVER covers a part. A part you find ambiguous, conflicting or out of "
+    "scope goes in the report as an ambiguity (`affects`: [part id]) or conflict (`between`: [part ids]) with your "
+    "proposed `resolution` (start it with EXCLUDE to propose leaving the part out); it blocks the specification "
+    "until the project OWNER grants that resolution. You cannot resolve it, and neither can the operator. Never "
+    "drop or change part of the request silently.")
+
+# CR-0020 (APPROVED 2026-12-16 12:27 UTC): startup settings declared in the design, requested by a protected black-box
+# test, applied by the verification controller to a fresh instance per configuration. Field names follow D's
+# overlays; they are kept in this one table.
+LAUNCH_FIELDS = {"design_list": "configuration", "name": "name", "channel": "channel", "type": "type",
+                 "types": "string, integer or boolean", "constraints": "`pattern`, `enum` or `range` {min, max}",
+                 "default": "default", "required": "required", "criteria": "criteria", "interfaces": "interfaces",
+                 "sensitive": "sensitive", "obligation_field": "launch_settings", "test_object": "launch",
+                 "test_settings": "settings"}
+# D's asmh.verify.api RESERVED_LAUNCH_NAMES / _PREFIXES / _MARKERS, in words (D's reserved_launch_name enforces them)
+RESERVED_LAUNCH_NAMES = ("PATH, HOME, USER, LOGNAME, SHELL, PWD, OLDPWD, TMPDIR, HOSTNAME, TZ, TERM",
+                         "proxy variables (HTTP_PROXY, HTTPS_PROXY, NO_PROXY, ALL_PROXY, FTP_PROXY)",
+                         "names starting LD_, PYTHON, ASMH_, DOCKER_, SSL_, REQUESTS_CA, CURL_CA, GIT_ or PIP_",
+                         "names containing KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL",
+                         "anything the sandbox profile sets")
+_F = LAUNCH_FIELDS
+_RESERVED = "; ".join(RESERVED_LAUNCH_NAMES)
+STARTUP_SETTINGS_RULE = (
+    f"Startup settings (CR-0020): declare in the compilation's top-level `{_F['design_list']}` list EVERY startup "
+    "setting a criterion's behaviour depends on (for example the port the service listens on when a variable is "
+    f"set). Each entry: `{_F['name']}` (upper case, ^[A-Z][A-Z0-9_]{{0,63}}$), `{_F['channel']}`: \"ENV\" "
+    f"(environment variable), `{_F['type']}` ({_F['types']}) and, where the requirement constrains the value, "
+    f"{_F['constraints']} (range for integers only); either `{_F['default']}` (a string, the value used when it is "
+    f"not set) or `{_F['required']}`: true, never both; `{_F['criteria']}` (the criterion ids whose behaviour "
+    f"depends on it, at least one); optional `{_F['interfaces']}` (interface ids); `{_F['sensitive']}`: false. "
+    f"Never declare a secret, credential or key as a setting. Reserved names are never settings: {_RESERVED}. "
+    f"Every test obligation for such a criterion lists the setting names in `{_F['obligation_field']}`. A "
+    "criterion about behaviour under an undeclared setting cannot be verified, so the design is incomplete "
+    "without it.")
+TEST_LAUNCH_RULE = (
+    "- Launch settings (CR-0020): when the obligation lists `" + _F["obligation_field"] + "`, the test asks for "
+    f"them in its top-level `{_F['test_object']}` = {{\"{_F['test_settings']}\": {{NAME: \"value\"}}}} (BLACK_BOX "
+    "only) and sets every listed name. Values are strings (an integer as decimal digits, a boolean as \"true\" "
+    "or \"false\"), inside the type, pattern, enum and range the approved design declares in `"
+    f"{_F['design_list']}`. Only declared names; never a reserved name ({_RESERVED}); never a command, user, mount, "
+    "network or credential. No `launch` means the default launch, with none of the settings set. The verification "
+    "controller starts one fresh product instance per distinct configuration and the test still reaches it only "
+    "through the target variables above. Write one test per configuration the specification requires: the "
+    "default launch, a valid non-default value, and an invalid value where the specification says what happens; "
+    "assert what the product actually does under that setting (a test that would pass whatever the setting does "
+    "is refused as vacuous).")
+# CR-0022 (owner 2026-12-17 02:17 UTC): a file effect of the product (e.g. "the working directory contains 0 new
+# files") is observed by the verification controller, never by the test: the test declares it in `disk` (D's overlay).
+DISK_FIELDS = {"test_object": "disk", "scope": "working_directory", "starts": ("empty", "candidate"),
+               "lists": ("created", "changed", "removed"), "allow_other": "allow_other"}
+TEST_DISK_RULE = (
+    "- File effects (CR-0022): when the obligation's contract declares `expected.side_effects` (files the product "
+    "creates, changes or removes, or that it writes none), the test MUST carry a top-level `disk` = {\"scope\": "
+    "\"working_directory\", \"start\": \"empty\" or \"candidate\", \"created\": [path globs], \"changed\": "
+    "[path globs], \"removed\": [path globs], \"allow_other\": false} (BLACK_BOX only) stating exactly the file "
+    "effect the criterion states, nothing more and nothing less: \"no files are written\" is \"start\": \"empty\" "
+    "with \"created\": [], \"changed\": [] and \"removed\": []; \"start\": \"candidate\" only when the criterion "
+    "says the product starts from its own files. Every listed glob must appear; with \"allow_other\": false any "
+    "other effect fails. The verification controller starts the product with that working directory, stops it "
+    "after your test, lists the directory and compares; your test never sees the product's disk, so it asserts "
+    "only what the service answers, never files. A test for such an obligation without `disk` is refused at "
+    "submit. What `disk` proves (owner conditions 1 and 2 of CR-0022): only the FINAL state of the working "
+    "directory, compared with its start, after the product has stopped; never that nothing was written during the "
+    "run (a file written and deleted again leaves no trace), never an attempted write, and nothing outside the "
+    "working directory. Never describe the test as proving more. A criterion about transient or attempted writes, "
+    "or about files anywhere else, is not covered by `disk`: say so in your final message instead of submitting a "
+    "test that claims it.")
+BUILDER_LAUNCH_RULE = (
+    "- Startup settings (CR-0020): for each test configuration the verifier starts a fresh instance of your product "
+    "with the design's service command plus that configuration's settings as environment variables; the default "
+    f"launch sets none of them. Read each setting the approved design declares (`{_F['design_list']}`) from the "
+    "environment, use its declared default when it is unset, and handle an invalid value as the requirement says.")
+
+# CR-0019 (APPROVED 2026-12-16 07:19 UTC): every merge is validated as a whole product, so until the first increment has
+# merged, one build task carries the whole product and every other build task depends on it (A refuses otherwise at
+# task_graph.update admission, refusal text "CR-0019:"). Stated before the planner proposes.
+FIRST_INCREMENT_RULE = (
+    "First increment (CR-0019): every merge is validated as a whole working product (service, build and install "
+    "together). So while this project has no merged increment (`project-parameters` shows `first_increment: true`) "
+    "and the design has a runtime interface, exactly one IMPLEMENTATION task must carry EVERY acceptance criterion "
+    "of the approved requirements in its `acceptance_criteria_refs` (with their `requirement_refs`), and every other "
+    "IMPLEMENTATION task must depend on it in `depends_on` (directly or through other tasks). Never split the "
+    "service and its build or install scripts into separate first tasks: neither could merge alone. After the first "
+    "merge, later tasks extend the product as usual.")
+
+# CR-0018 (APPROVED 2026-12-15 22:17 UTC): protected tests reach only what the running service exposes over its network
+# interface; a packaging/build/install criterion is declared as below and verified by a controller-observed
+# product-validation journey, never by a protected test.
+CLI_CRITERION_RULE = (
+    "Protected tests (tier 2) reach only what the running service exposes over its network interface. A criterion "
+    "realised only by a script the product ships that the running service does not expose (packaging, build or "
+    "install, e.g. `build.sh`, `install.sh ARTIFACT TARGET`) is declared like this: realise it only with interfaces "
+    "of kind CLI_COMMAND, which the service must not serve, and give it a tier 1 test obligation (no tier 2 "
+    "obligation for it). No protected test is written for it: independent product validation runs the declared "
+    "command and checks what it produces. Never declare a criterion the service serves over the network as "
+    "CLI_COMMAND; it is refused.")
+
+# Real-model run 16 stalled at P07 on interface contracts that differed from the accepted compilation (each needed a
+# REVIEW nothing requests); A's committer refuses them in run (ws-a-cp18p). Stated before the agent submits.
+INTERFACE_RULE = ("Send each `interface_contract.update` only after your `design_compilation.submit` is ACCEPTED, with "
+                  "`contract.interface` copied exactly from that compilation's interface object of the same id (every "
+                  "field unchanged). A contract whose interface differs from the compilation is refused; to change an "
+                  "interface, first submit a revised `design_compilation.submit`, then its contracts.")
+
 DELIVERABLES: dict[str, str] = {
     "DISCOVERY": "Study the accepted request (and, for an existing product, the workspace). Deliver exactly one "
-                 "`discovery_report.submit` proposal: the report states the problem, users, scope, open questions and "
-                 "risks, and binds the request it read (request_ref). Do not write code.",
+                 "`discovery_report.submit` proposal: the report states the problem, stakeholders, users, journeys, "
+                 "scope, success metrics, feasibility (risks go in its notes), assumptions and open questions, and "
+                 "binds the request it read (request_ref). Use only the report fields `proposal_schema` "
+                 "shows (no other top-level field). The discovery approval checks that the report has at least one "
+                 "journey whose `persona` is one of the report's `users[].persona`, and at least one "
+                 "`requirement_seeds` entry whose `journey_ids` and `metric_ids` name the report's own journeys and "
+                 "success metrics; a report without them is denied. Do not write code.",
     "ELICITATION": "Turn the request and the discovery report into requirements. Send one `requirement.draft` per "
-                   "requirement, each with testable acceptance criteria, `constraint.add` for every constraint the "
-                   "request imposes, `consultation.request` only for a question that blocks you, and finally exactly "
-                   "one `elicitation_report.submit` that lists what you drafted. Do not write code.",
+                   "requirement, each with testable acceptance criteria, `consultation.request` only for a question "
+                   "that blocks you, and finally exactly "
+                   "one `elicitation_report.submit` that lists what you drafted. Do not write code.\n"
+                   "The automated specification review refuses a draft (the answer lists its findings) unless: every "
+                   "criterion has a Given, a When and a Then; each Then names an observable outcome (a returned or "
+                   "stored value, a status, a number or a quoted value; not 'works', 'correctly' or 'as expected'); "
+                   "no clause or statement uses a vague word ('fast', 'secure', 'simple', 'many', ...) without a "
+                   "number; a NON_FUNCTIONAL draft has `quality_characteristic` and `target`; no two drafts share a "
+                   "Given/When with a different Then.\n"
+                   "To revise one of your DRAFT requirements, send `requirement.draft` again with the SAME title: it "
+                   "replaces that draft's content (a PROPOSED or APPROVED requirement is never changed this way).\n"
+                   "Every draft cites `source_refs` or `assumption_ids`. An assumption id (ASM-n) must already be "
+                   "recorded under `assumptions` in an `elicitation_report.submit` you sent earlier in this task, "
+                   "so record assumptions in a first report before you cite them. The review also fails while the "
+                   "final report has an OPEN BLOCKING or MAJOR ambiguity, an OPEN conflict or an UNANSWERED question.\n"
+                   "Do not send `constraint.add`: phase 1 refuses it (CR-0023), because no phase 1 check evaluates "
+                   "a recorded constraint before merge. Write every rule the request imposes on the product as an "
+                   "acceptance criterion of a requirement (an observable Given/When/Then, verified by a protected "
+                   "test or the product journey) or as an entry of that requirement's `prohibitions` (checked by "
+                   "the owner's source review), citing the request part in its `source_refs`. If a "
+                   "`constraint.add` was refused, its refusal names the refused constraint's id: rewrite it ONCE "
+                   "as such a requirement keeping its exact values, units, conditions and polarity, and add "
+                   "{\"source_id\": \"refused-constraint\", \"kind\": \"SECTION\", \"value\": <that id>} to its "
+                   "`source_refs`; a rewrite that changes its meaning goes to the owner instead (CR-0024).",
     "DESIGN": "Design the product for the approved requirements. Deliver exactly one `design_compilation.submit` "
               "for this project, `interface_contract.update` for each interface it defines, `adr.draft` for each "
-              "architecture decision, and `requirement.derive` only for a requirement the design must add. Do not "
-              "write product code.",
+              "architecture decision that research claims support, and `requirement.derive` only for a requirement the design must add. Do not "
+              "write product code.\n"
+              "The coverage check (SR-01, the same derivation the design review gate uses) refuses a compilation "
+              "unless, against the APPROVED criteria in this context: every criterion is realised by an interface "
+              "(`realises`) and has a tier-2 test obligation (`criteria`; a criterion realised only by CLI_COMMAND "
+              "interfaces has a tier-1 one instead, see below); every interface realises a criterion and "
+              "is named by a test obligation; each criterion's tier-2 obligation covers the interfaces that realise "
+              "it; every obligation has an executable contract (`contract.assertions`); no event lacks a producer or "
+              "consumer; references and ids resolve and are unique; `implementation_order` lists every interface "
+              "once and respects `call_edges`; `low_confidence_extractions` is empty; `compilation.project_id` is "
+              "this project; interface `status` is PROPOSED and node `implementation_state` NOT_STARTED.\n"
+              + CLI_CRITERION_RULE + "\n" + INTERFACE_RULE
+              + "\n" + ADR_RULE,
     "PLANNING": "Plan the implementation of the approved design. Deliver exactly one `task_graph.update`: "
                 "`objectives` are this cycle's selected objectives from the capability register (at most three), "
                 "and each added task (kind IMPLEMENTATION, role builder) names one of them, a completion check, "
                 "the approved requirement references of its capability and its dependencies (acyclic). When the "
                 "capability register has no capabilities yet, the same proposal also carries `capabilities` (id, "
                 "name, requirement_refs; never a status) and `planning_cycle.candidates` (objective, class, "
-                "capability, signals) as `proposal_schema` shows. Do not write code.",
+                "capability, signals) as `proposal_schema` shows. Do not write code.\n" + FIRST_INCREMENT_RULE,
     "RESEARCH": "Answer the research question of this task from the context given (you have no workspace). Deliver "
                 "the research plan with `research_plan.update` and keep it current (its subtasks, findings and "
                 "unknowns), and `adr.draft` for a decision the research settles. Use only the proposal kinds listed "
-                "below. Do not write code.",
+                "below. Do not write code.\n"
+                "The plan check (LLD C09.2) refuses a plan unless: `plan.project_id` is this project; the subtasks "
+                "form a DAG whose `depends_on` name existing subtasks and never a subtask at the same `depth`; every "
+                "`depth` is at most 3; there is exactly one SYNTHESIS subtask, at the greatest depth; every subtask's "
+                "`addresses` names unknowns or rubric item ids; `outcome` is IN_PROGRESS (the controller derives "
+                "it).\n" + ADR_RULE,
     "IMPLEMENTATION": "Implement the objective in the workspace so that the completion check and the acceptance "
                       "criteria of the named requirements hold; run the visible tests. The harness commits your "
                       "changes when you stop.",
@@ -69,7 +352,7 @@ CONSUMES: dict[str, tuple[str, ...]] = {
     "DISCOVERY": ("project",),
     "ELICITATION": ("discovery", "requirements_all"),
     "DESIGN": ("discovery", "elicitation", "constraints", "requirements", "research_plan", "design"),
-    "PLANNING": ("constraints", "requirements", "design", "capabilities", "parameters"),
+    "PLANNING": ("constraints", "requirements", "design", "capabilities", "parameters", "integration_refusals"),
     "RESEARCH": ("discovery", "requirements", "research_plan"),
     "IMPLEMENTATION": ("constraints", "task_requirements", "design"),
     "REPAIR": ("constraints", "task_requirements", "design"),
@@ -82,7 +365,17 @@ DESIGN_RECORDS = ("design_compilation", "interface_contract", "architecture_deci
 REWORK_RECORDS: dict[str, tuple[str, str, str]] = {      # kind -> (record type, item ref prefix, proposal kind)
     "DESIGN": ("design_compilation", "design_compilation/{id}@{version}", "design_compilation.submit"),
     "RESEARCH": ("research_plan", "research-plan/{id}", "research_plan.update"),
+    # amendment 1: the DISCOVERY approval of the project's discovery_report (the record is the project, the
+    # digest its discovery_report_digest; the denied report is the context item "discovery-report")
+    "DISCOVERY": ("project", "discovery-report", "discovery_report.submit"),
+    # CR-0016 rev 2 (D cp27): a DENIED TEST_REVIEW of a protected test; the record is D's controller-written
+    # record:test_rework named by the task's test_order.rework. The denied test body is protected and never shown.
+    "VERIFICATION_JOB/TEST_AUTHORING": ("test_rework", "", "protected_test.submit"),
 }
+REWORK_APPROVAL = {"DESIGN": "REVIEW", "RESEARCH": "REVIEW", "DISCOVERY": "DISCOVERY",
+                   "VERIFICATION_JOB/TEST_AUTHORING": "TEST_REVIEW"}
+TEST_DISPUTE_RECORD = "test_dispute"                  # D's asmh.verify.failure_route.DISPUTE_RECORD (cp44)
+TEST_REVIEW_SUBJECT = "protected_test"                # D's REVIEW_SUBJECT (asmh.verify.test_jobs)
 CAPABILITY_REGISTER = "capability_register"           # A's convergence record (SR-24), one per project
 
 
@@ -293,6 +586,8 @@ def objective_text(task: Mapping[str, Any], proposal_kinds: Sequence[str]) -> st
              "What to deliver: " + DELIVERABLES.get(str(kind), "Meet the objective.")]
     if proposal_kinds:
         lines += ["", PROPOSE + "Kinds you may propose: " + ", ".join(proposal_kinds) + "."]
+    from asmh.adapters.api import instruction_lines          # the stage-obligation table (CR-0016 revision 2)
+    lines += [""] + instruction_lines(task)
     return "\n".join(lines)
 
 
@@ -305,8 +600,27 @@ class TaskContext:
                  gateway_allows: Callable[[str], bool], proposal_kinds_of: Callable[[str, str], Sequence[str]],
                  canaries: Sequence[str] = (), max_item_chars: int = 12000,
                  protected_of: Callable[[str], Sequence[str | bytes]] | None = None,
-                 scan_evidence: Callable[[Mapping[str, Any], Mapping[str, Any]], Any] | None = None):
+                 scan_evidence: Callable[[Mapping[str, Any], Mapping[str, Any]], Any] | None = None,
+                 policies_served: Callable[[], Mapping[str, Sequence[str]]] | None = None,
+                 delivered_reports: Callable[[Any, str], Sequence[Mapping[str, Any]]] | None = None,
+                 verification_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
+                 test_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
+                 launch_configuration: bool = False, candidate_disk: bool = False):
         self.store, self.bundles, self.model_of = store, bundles, model_of
+        # run 14: runtime name -> policies it serves now (RuntimeCatalogue.served_policies, probe-filtered); a planned
+        # task's required_policies are offered from it, never from the static K5 enum
+        self.policies_served = policies_served
+        # run 19: (view, task id) -> defect reports delivered to the task (D's asmh.verify.api.delivered_reports)
+        self.delivered_reports = delivered_reports
+        # run 24: (task) -> how independent verification runs the product (the verifier's own product mapping)
+        self.verification_environment = verification_environment
+        # run 25: (TEST_AUTHORING task) -> how D's driver runs a black-box test (runner, target env variables)
+        self.test_environment = test_environment
+        # CR-0020: True once D's overlays (design `configuration`, protected-test `launch`) and per-configuration
+        # launches are composed; until then no agent is told to use fields its schemas would refuse
+        self.launch_configuration = bool(launch_configuration)
+        # CR-0022: True once D's protected-test `disk` overlay and the controller's disk observation are composed
+        self.candidate_disk = bool(candidate_disk)
         self.protected_of = protected_of
         self.last_scan: dict[str, Any] | None = None
         # checkpoint 15: `scan_evidence(run, scan)` keeps each run's scan (inventory digests, the store suite digest,
@@ -335,9 +649,22 @@ class TaskContext:
                 items += self._request(u, pdata)
             for part in CONSUMES.get(kind, ()):
                 items += getattr(self, f"_{part}")(u, pid, pdata, task)
-            items += self._rework(u, pid, kind, task)
-        if kind != "VERIFICATION_JOB":     # C4: a worker other than the assurance job never sees protected material
-            self._refuse_leaks(pid, items)
+            rework = self._rework(u, pid, kind, task)
+            items += rework
+            items += self._id_references(u, run, task, role, kind)
+            if kind == "ELICITATION":
+                items += self._request_statements(u, pid)
+            if kind == "DESIGN" and self.launch_configuration:
+                items.append(CandidateItem("CONSTRAINTS", "startup-settings", STARTUP_SETTINGS_RULE, "SPEC",
+                                           pinned=True))
+            if kind in DEFECT_REPORT_KINDS:
+                items += self._verification_environment(task)
+                items.append(_merge_rule(run, task))
+        # C4: a worker other than the assurance job never sees protected material. A TEST_AUTHORING rework job's
+        # denial item (reviewer findings) is scanned too: a finding that quotes the denied protected test refuses it.
+        scanned = items if kind != "VERIFICATION_JOB" else rework
+        if scanned:
+            self._refuse_leaks(pid, scanned)
             if self.scan_evidence is not None:
                 self.scan_evidence(run, dict(self.last_scan or {}))
         model, profile = self.model_of(task)
@@ -398,6 +725,21 @@ class TaskContext:
                           f"Accepted project request (cite as request_ref {{\"artifact_id\": \"{cite['artifact_id']}\", "
                           f"\"digest\": \"{cite['digest']}\"}})", str(d.get("status", p.state)), d)
         return [item]
+
+    def _request_statements(self, u, pid: str) -> list[CandidateItem]:
+        """Run 37 (request coverage CR): the accepted request numbered S1..Sn exactly as the coverage check numbers
+        it, with each statement's locator and explicit values, and the rule the specification review applies. Only
+        while the check is on (asmh.req.coverage.REQUEST_COVERAGE)."""
+        from asmh.core.api import ReadView
+        from asmh.req.api import accepted_request_text, request_coverage_enabled, statements_text
+        if not request_coverage_enabled():
+            return []
+        text = accepted_request_text(ReadView(u), pid)
+        if text is None:
+            return []
+        body = (REQUEST_COVERAGE_RULE + "\nStatements and parts of the accepted request:\n" + statements_text(text))
+        # not pinned, like the request item it numbers: a request the secret scan refuses is left out, never shipped
+        return [CandidateItem("REQUIREMENT", "request-statements", _cap(body, self.max_chars), "SPEC")]
 
     def _project(self, u, pid, pdata, task) -> list[CandidateItem]:
         """Batch 23 (A's Haiku run 3): the project kind from committed data, with what it means for the discovery
@@ -472,10 +814,107 @@ class TaskContext:
                 else [p for p in self._project_requirements(u, pid) if p.state == "APPROVED"])
         if any(p is None or p.data.get("project_id") != pid for p in reqs):
             raise NotFound("verification job names requirements that do not exist in its project")
-        assurance_inputs_bundle(str(task.get("assurance_type")), [
-            {"kind": "REQUIREMENT_VERSION", "ref": f"{p.entity_id}@{p.data.get('version')}", "state": p.state,
-             "digest": record_digest({k: v for k, v in thaw(p.data).items() if k != "project_id"})} for p in reqs])
-        return self._requirement_items(reqs)
+        inputs = [{"kind": "REQUIREMENT_VERSION", "ref": f"{p.entity_id}@{p.data.get('version')}", "state": p.state,
+                   "digest": record_digest({k: v for k, v in thaw(p.data).items() if k != "project_id"})} for p in reqs]
+        extra: list[CandidateItem] = []
+        order = task.get("test_order")
+        if task.get("assurance_type") == "TEST_AUTHORING" and isinstance(order, Mapping):
+            ob_items, ob_inputs = self._test_order_inputs(u, pid, order)
+            inputs += ob_inputs
+            extra += ob_items
+        allowed = assurance_inputs_bundle(str(task.get("assurance_type")), inputs)
+        if isinstance(order, Mapping) and task.get("assurance_type") == "TEST_AUTHORING":
+            extra.append(self._test_authoring_howto(u, pid, task, order, reqs, record_digest(allowed)))
+        if task.get("assurance_type") == "TEST_AUTHORING":
+            extra += self._test_environment(task)
+        return self._requirement_items(reqs) + extra
+
+    def _test_environment(self, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """Real-model run 25 (the mirror of run 24): a black-box test that reaches the service at localhost or a fixed
+        port fails or crashes in D's driver, which runs it in a separate container and names the service only through
+        environment variables. Environment facts from the driver's own mapping (never test content), pinned for every
+        test-authoring job; a mapping without the facts the statement needs is refused rather than shown half."""
+        if self.test_environment is None:
+            return []
+        env = self.test_environment(task)
+        if env is None:
+            return []
+        missing = [k for k in ("runner", "target_env") if not env.get(k)]
+        if missing:
+            raise ValidationError(f"test environment lacks {missing}: the test author would be told half of how "
+                                  "its test is run")
+        target = env["target_env"]
+        parts = [f'os.environ["{target}"] (the base URL, e.g. http://<host>:<port>)']
+        if env.get("host_env") and env.get("port_env"):
+            parts.append(f'os.environ["{env["host_env"]}"] and int(os.environ["{env["port_env"]}"])')
+        lines = [
+            "How a BLACK_BOX protected test is run (environment facts, not test content):",
+            f"- It runs under {env['runner']} in a separate driver container that holds no candidate code, with a "
+            "read-only filesystem (only /tmp is writable) and no network except the service under test.",
+            "- It reaches the service ONLY through " + " or ".join(parts) + ". Never localhost, 127.0.0.1, a fixed "
+            "port or a PORT variable: the service runs on another host.",
+            "- The service is already up when the test starts; do not start it, and do not import candidate code.",
+            f"- Libraries: {env.get('libraries') or 'the Python standard library only'}.",
+            "- Assert a non-2xx response as data, never let it raise: urllib.request raises HTTPError for 4xx/5xx, so "
+            "catch urllib.error.HTTPError and read its .code and .read(). An uncaught exception is a CRASH, not a "
+            "failed assertion."]
+        if self.launch_configuration:
+            lines.append(TEST_LAUNCH_RULE)
+        if self.candidate_disk:
+            lines.append(TEST_DISK_RULE)
+        return [CandidateItem("CONSTRAINTS", "test-environment", "\n".join(lines), "SPEC", pinned=True)]
+
+    def _test_order_inputs(self, u, pid: str, order: Mapping[str, Any]) -> tuple[list[CandidateItem], list[dict]]:
+        """Run 11: a test author needs the obligation it tests and the interfaces it names (AUTH-4 allow-list kinds
+        TEST_OBLIGATION and INTERFACE_CONTRACT), from the design record its order names, at the digest it was ordered
+        on. A changed or missing design record gives no obligation item (the job is stale; D re-orders it)."""
+        from asmh.arch.api import design_record_digest
+        from asmh.core.interfaces import record_digest
+        from asmh.sched.api import compilation_of
+        rec = u.projections.get("record:design_compilation", str(order.get("design_record")))
+        if rec is None or rec.data.get("project_id") != pid or design_record_digest(rec.data) != order.get("design_digest"):
+            return [], []
+        comp, _ = compilation_of(rec)
+        if not isinstance(comp, Mapping):
+            return [], []
+        ob = next((o for o in comp.get("test_obligations") or () if o.get("id") == order.get("obligation_id")), None)
+        if ob is None:
+            return [], []
+        ifs = [i for i in comp.get("interfaces") or () if i.get("id") in set(ob.get("interfaces") or ())]
+        items = [self._item("ACCEPTANCE_CRITERIA", f"test-obligation/{ob['id']}", f"Test obligation {ob['id']}",
+                            "ORDERED", ob)]
+        items += [self._item("INTERFACE_CONTRACT", f"interface/{i['id']}", f"Interface {i['id']}", "DESIGNED", i)
+                  for i in ifs]
+        inputs = [{"kind": "TEST_OBLIGATION", "ref": f"{rec.entity_id}#{ob['id']}", "digest": record_digest(dict(ob))}]
+        inputs += [{"kind": "INTERFACE_CONTRACT", "ref": f"{rec.entity_id}#{i['id']}", "digest": record_digest(dict(i))}
+                   for i in ifs]
+        return items, inputs
+
+    def _test_authoring_howto(self, u, pid: str, task: Mapping[str, Any], order: Mapping[str, Any], reqs: list,
+                              inputs_digest: str) -> CandidateItem:
+        """Run 11 (the cp15e lesson: the instruction names every rule the run is judged by): how a TEST_AUTHORING job
+        delivers its test, with the exact values of this job."""
+        from asmh.adapters.api import output_howto
+        crit = list(order.get("criteria") or ())
+        req_of = {p.entity_id: {"id": p.entity_id, "version": p.data.get("version")} for p in reqs}
+        lines = [
+            "How to deliver this protected test (each rule is checked; a refusal names what to fix):",
+            f"1. Write the test file. {output_howto('protected_test.submit')}",
+            "2. Send exactly one `protected_test.submit` with body {\"test\": {...}} (see `proposal_schema`):",
+            f"   - test.project_id = {pid}; test.obligation_id = {order.get('obligation_id')}",
+            f"   - test.criterion = one of {crit} (each an APPROVED criterion of this obligation); test.requirement = "
+            f"the requirement that criterion belongs to, as {{id, version}}: {list(req_of.values())}",
+            f"   - test.interface = the interface tested, one of {list(order.get('interfaces') or ())}; test.mode = "
+            "BLACK_BOX or IN_PROCESS",
+            "   - test.contract has preconditions, trigger, expected, assertions (at least one; WITHIN_TOLERANCE needs "
+            "a tolerance) and cleanup; a NEGATIVE obligation needs contract.polarity NEGATIVE",
+            "   - test.body = {language, entry (the test function or file entry point), content_digest = "
+            "\"{{output:<name>}}\"}",
+            f"   - test.authoring = {{job_task_id: {task.get('id')}, inputs_digest: {inputs_digest}, "
+            "saw_candidate: false}; test.status = PROPOSED (or omit it)",
+            "3. You never see candidate code or other protected tests; write the test from the requirement, the "
+            "obligation and the interface only."]
+        return CandidateItem("REMINDER", "test-authoring", _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True)
 
     def _research_plan(self, u, pid, pdata, task) -> list[CandidateItem]:
         return [self._item("RESEARCH_NOTE", f"research-plan/{p.entity_id}", "Research plan", p.state,
@@ -491,12 +930,93 @@ class TaskContext:
         return out
 
 
+    def _verification_environment(self, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """Real-model run 24: a builder's server bound 127.0.0.1 and passed its own checks, but D's verifier starts the
+        product in another container and reaches it over an internal network, so every obligation failed four times.
+        Environment facts from the same product mapping the verifier uses (never test content), pinned for every build
+        run. A mapping without the facts the statement needs is refused rather than shown half."""
+        if self.verification_environment is None:
+            return []
+        env = self.verification_environment(task)
+        if env is None:
+            return []
+        need = ("service_command", "service_port", "host", "workspace")
+        missing = [k for k in need if env.get(k) in (None, "", [])]
+        if missing:
+            raise ValidationError(f"verification environment lacks {missing}: the builder would be told half of how "
+                                  "its product is run")
+        cmd = env["service_command"]
+        cmd = " ".join(cmd) if isinstance(cmd, (list, tuple)) else str(cmd)
+        ws, port, host = env["workspace"], env["service_port"], env["host"]
+        ro = env.get("read_only", True)
+        lines = [
+            "How independent verification runs your product (environment facts, not test content):",
+            f"- It is started as `{cmd}` with working directory {ws}"
+            + (", where your workspace is mounted READ-ONLY" if ro else "") + ".",
+            f"- It runs as a {env.get('user') or 'non-root'} user, with a read-only root filesystem; only /tmp is "
+            "writable. No PORT (or other configuration) variable is set.",
+            f"- The protected tests reach it from ANOTHER host on an internal network at http://{host}:{port}. So the "
+            f"service must listen on all interfaces (0.0.0.0) on port {port}, never only on 127.0.0.1 or localhost, "
+            "and must be ready to accept connections soon after it starts.",
+            f"- It must write nothing under {ws} (keep any database or state file under /tmp or in memory).",
+            "Your own checks against 127.0.0.1 inside this workspace do not show these conditions: start the service "
+            "exactly as above (binding 0.0.0.0) when you run it yourself."]
+        if self.launch_configuration:
+            lines.append(BUILDER_LAUNCH_RULE)
+        return [CandidateItem("CONSTRAINTS", "verification-environment", "\n".join(lines), "SPEC", pinned=True)]
+
+    def _defect_reports(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """Real-model run 19: a build task whose candidate failed verification is re-leased (T13/T14) with D's
+        sanitized defect reports delivered to it (asmh.verify.api.delivered_reports: requirement, criterion, failure
+        class, failing criteria; never test text). The next run sees them, pinned, with the criteria's own text; a
+        report of another project or task is not shown. The leak scan covers these items like every other."""
+        if self.delivered_reports is None or not task.get("id"):
+            return []
+        from asmh.core.api import ReadView
+        reports = [r for r in self.delivered_reports(ReadView(u), str(task["id"]))
+                   if r.get("project_id") == pid and r.get("task_id") == task["id"]]
+        if not reports:
+            return []
+        texts = {}
+        for p in u.projections.list("requirement"):
+            if p.data.get("project_id") == pid:
+                for c in list(p.data.get("acceptance_criteria") or ()) + list(p.data.get("criteria") or ()):
+                    if isinstance(c, Mapping) and c.get("id") not in texts and (c.get("then") or c.get("text")):
+                        texts[c.get("id")] = (f"given {c.get('given')}, when {c.get('when')}, then {c.get('then')}"
+                                              if c.get("then") else c.get("text"))
+        lines = [f"Independent verification refused your previous candidate of this task ({len(reports)} defect "
+                 "report(s), oldest first). Change the implementation so that every failing criterion below holds, "
+                 "keep every other criterion holding, and run the visible tests. The protected acceptance tests that "
+                 "found these defects are not visible to you and are never shown: work from the criteria."]
+        failing: set[str] = set()
+        for r in reports:
+            crit = r.get("criterion_ref")
+            failing |= {c for c in (r.get("failing_criteria") or [crit]) if c}
+            line = (f"- report {r.get('report_no')} (attempt {r.get('attempt')}): criterion {crit} of requirement "
+                    f"{(r.get('requirement_ref') or {}).get('id')} v{(r.get('requirement_ref') or {}).get('version')}"
+                    f", failure class {r.get('failure_class')}")
+            for k in ("error_class", "interface", "observed_behaviour"):
+                if r.get(k):
+                    line += f"; {k.replace('_', ' ')}: {r[k]}"
+            lines.append(line)
+        lines.append("Failing criteria:")
+        lines += [f"- {c}: {texts.get(c) or '(see the requirement items)'}" for c in sorted(failing)]
+        key = str(reports[-1].get("id"))[-16:]
+        return [CandidateItem("DEFECT_REPORT", f"defects/{key}", _cap("\n".join(lines), self.max_chars), "SPEC",
+                              pinned=True)]
+
     def _rework(self, u, pid: str, kind: str, task: Mapping[str, Any]) -> list[CandidateItem]:
-        """CR-0016: the denial a rework task answers, verified against committed state (the DENIED REVIEW approval of
-        exactly that digest of a record of this project), with the coverage findings and the ref of the item that
-        holds the denied record's content (CONSUMES already carries it once). A reason that does not verify is not
-        shown: a worker never revises against a denial that is not on record."""
+        """CR-0016: the denial a rework task answers, verified against committed state (the DENIED approval of the
+        stage's kind, of exactly that digest, of a record of this project), with the findings and the ref of the item
+        that holds the denied content (CONSUMES already carries it once). A reason that does not verify is not shown:
+        a worker never revises against a denial that is not on record."""
         from asmh.core.interfaces import record_digest
+        if kind == "ELICITATION":
+            return self._spec_rework(u, pid, task) + self._spec_denied_rework(u, pid, task)
+        if kind == "VERIFICATION_JOB" and task.get("assurance_type") == "TEST_AUTHORING":
+            return self._test_review_rework(u, pid, task)
+        if kind in DEFECT_REPORT_KINDS:
+            return self._defect_reports(u, pid, task)
         if kind not in REWORK_RECORDS:
             return []
         rtype, ref_fmt, proposal = REWORK_RECORDS[kind]
@@ -505,26 +1025,201 @@ class TaskContext:
             if not isinstance(r, Mapping) or r.get("type") != "REVIEW_DENIED":
                 continue
             apr = u.projections.get("approval", str(r.get("id")))
-            rec = u.projections.get(f"record:{rtype}", str(r.get("record")))
-            if apr is None or rec is None or apr.state != "DENIED" or rec.data.get("project_id") != pid:
+            if rtype == "project":
+                rec = u.projections.get("project", pid) if r.get("record") == pid else None
+            else:
+                rec = u.projections.get(f"record:{rtype}", str(r.get("record")))
+            if apr is None or rec is None or apr.state != "DENIED" \
+                    or (rtype != "project" and rec.data.get("project_id") != pid):
                 continue
             ad = thaw(apr.data)
-            if (ad.get("kind") != "REVIEW" or ad.get("project_id") != pid
+            if (ad.get("kind") != REWORK_APPROVAL[kind] or ad.get("project_id") != pid
                     or (ad.get("subject") or {}).get("id") != rec.entity_id
                     or r.get("digest") not in ((ad.get("binds") or {}).get("artifact_digests") or ())):
                 continue
-            current = record_digest({k: v for k, v in thaw(rec.data).items() if k != "project_id"})
+            if rtype == "project":
+                current = rec.data.get("discovery_report_digest")
+                what = "discovery report"
+            else:
+                current = record_digest({k: v for k, v in thaw(rec.data).items() if k != "project_id"})
+                what = rtype.replace("_", " ")
             ref = ref_fmt.format(id=rec.entity_id, version=rec.version)
+            findings = r.get("findings") or {}
+            lines = [f"Rework after a DENIED {REWORK_APPROVAL[kind]} approval (CR-0016). Approval {apr.entity_id} DENIED "
+                     f"the {what} {'of this project' if rtype == 'project' else rec.entity_id} at digest "
+                     f"{r.get('digest')}.",
+                     (f"Its content is the context item {ref}; it is still the denied version."
+                      if current == r.get("digest")
+                      else f"Its current content (item {ref}) has changed since the denial (now {current}).")]
+            if findings:
+                lines += ["Findings of the independent check (each must be resolved):", _json(findings)]
+            else:
+                lines += ["The approval records no reasons. Check the report against every approval check in "
+                          "'What to deliver' above."]
+            lines.append(f"Revise that {what} and resubmit it with `{proposal}`. Do not start over, and do not "
+                         "resubmit the denied content unchanged: a denial of a digest stands.")
+            out.append(CandidateItem("DEFECT_REPORT", f"rework/{apr.entity_id}",
+                                     _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True))
+            if rtype == "project" and not any(i.ref == ref for i in out):   # DISCOVERY does not CONSUME its report
+                out += self._discovery(u, pid, dict(rec.data), task)
+        return out
+
+    def _id_references(self, u, run: Mapping[str, Any], task: Mapping[str, Any], role: str,
+                       kind: str) -> list[CandidateItem]:
+        """Real-model run 9: what every id field of the offered proposal kinds must hold, with the ids the run may
+        cite now (or that there are none, so the field is omitted or left empty). The same rule is checked on submit
+        (asmh.adapters.id_refs.id_findings), whose refusal names the allowed ids."""
+        from asmh.adapters.api import id_reference_text
+        from asmh.core.api import ReadView
+        text = id_reference_text(ReadView(u), task, str(run.get("id") or run.get("run_id") or ""),
+                                 list(self.kinds_of(role, kind)))
+        return [CandidateItem("REMINDER", "id-references", _cap(text, self.max_chars), "SPEC", pinned=True)] \
+            if text else []
+
+    def _test_review_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """CR-0016 rev 2 (D cp27): a rework TEST_AUTHORING job after a DENIED TEST_REVIEW. The reason {type
+        REVIEW_DENIED, id <approval>, record <test handle>, digest <body digest>, requirement, findings} is shown only
+        when the approval is a DENIED TEST_REVIEW of this project whose subject is that handle and whose binds hold that
+        digest and requirement, AND D's controller record:test_rework named by the task's test_order.rework says the
+        same for THIS task. Only the denial, the requirement and the findings are shown: never the test body."""
+        from asmh.core.interfaces import record_digest
+        order = task.get("test_order") or {}
+        rw = order.get("rework") or {}
+        rec = u.projections.get("record:test_rework", str(rw.get("record"))) if rw.get("record") else None
+        out = []
+        for r in task.get("reason") or ():
+            if isinstance(r, Mapping) and r.get("type") == "TEST_DISPUTED" and rec is not None:
+                out += self._test_dispute_rework(u, pid, task, order, rw, rec, r)
+                continue
+            if not isinstance(r, Mapping) or r.get("type") != "REVIEW_DENIED" or rec is None:
+                continue
+            apr = u.projections.get("approval", str(r.get("id")))
+            if apr is None or apr.state != "DENIED":
+                continue
+            ad, rd = thaw(apr.data), thaw(rec.data)
+            binds = ad.get("binds") or {}
+            req = r.get("requirement") if isinstance(r.get("requirement"), Mapping) else None
+            if (ad.get("kind") != "TEST_REVIEW" or ad.get("project_id") != pid
+                    or (ad.get("subject") or {}) != {"type": TEST_REVIEW_SUBJECT, "id": r.get("record")}
+                    or r.get("digest") not in (binds.get("artifact_digests") or ())
+                    or req is None or record_digest(dict(req)) not in
+                    {record_digest(dict(x)) for x in binds.get("requirement_versions") or () if isinstance(x, Mapping)}
+                    or rd.get("project_id") != pid or rd.get("handle") != r.get("record")
+                    or rd.get("approval") != apr.entity_id or rd.get("digest") != r.get("digest")
+                    or rd.get("task") != task.get("id") or rd.get("attempt") != rw.get("attempt")):
+                continue
+            findings = rd.get("findings") or {}
+            lines = [f"Rework (attempt {rw.get('attempt')}) after a DENIED TEST_REVIEW (CR-0016). Approval "
+                     f"{apr.entity_id} DENIED the protected test {r.get('record')} (body digest {r.get('digest')}) of "
+                     f"obligation {order.get('obligation_id')} for requirement {req.get('id')} version "
+                     f"{req.get('version')}. The denied test itself is protected and is not shown here."]
+            lines += (["Findings recorded with the denial (each must be resolved):", _json(findings)] if findings
+                      else ["The reviewer recorded no reasons. Check the new test against the criteria and the "
+                            "obligation in your inputs."])
+            lines.append("Author a NEW test for the same obligation and submit it with `protected_test.submit`. A test "
+                         "with the same body digest stays denied.")
+            out.append(CandidateItem("DEFECT_REPORT", f"rework/{apr.entity_id}", _cap("\n".join(lines), self.max_chars),
+                                     "SPEC", pinned=True))
+        return out
+
+    def _test_dispute_rework(self, u, pid: str, task: Mapping[str, Any], order: Mapping[str, Any],
+                             rw: Mapping[str, Any], rec: Any, r: Mapping[str, Any]) -> list[CandidateItem]:
+        """Run 35 (D cp44): a rework TEST_AUTHORING job after the failure route DISPUTED the obligation's protected
+        tests (TEST_FAILED on distinct candidates). The reason {type TEST_DISPUTED, id <dispute>, record <test handle>,
+        digest <body digest>, requirement, findings} is shown only when D's record:test_dispute of this project is
+        DISPUTED, names that handle and digest, and D's record:test_rework named by the task's test_order.rework says
+        the same for THIS task. Shown: the dispute, the obligation, the requirement, the count of distinct candidates
+        and the criteria; never the test body, the candidates or their runs."""
+        dis = u.projections.get(f"record:{TEST_DISPUTE_RECORD}", str(r.get("id")))
+        if dis is None:
+            return []
+        dd, rd = thaw(dis.data), thaw(rec.data)
+        req = r.get("requirement") if isinstance(r.get("requirement"), Mapping) else None
+        if (req is None or dd.get("project_id") != pid or dd.get("status") != "DISPUTED"
+                or dd.get("obligation_id") != order.get("obligation_id")
+                or r.get("record") not in (dd.get("handles") or ()) or r.get("digest") not in (dd.get("tests") or ())
+                or rd.get("project_id") != pid or rd.get("dispute") != dis.entity_id
+                or rd.get("handle") != r.get("record") or rd.get("digest") != r.get("digest")
+                or rd.get("task") != task.get("id") or rd.get("attempt") != rw.get("attempt")):
+            return []
+        n = len(dd.get("candidates") or ())
+        lines = [f"Rework (attempt {rw.get('attempt')}) after a DISPUTED protected test (run 35). Dispute "
+                 f"{dis.entity_id}: the protected test {r.get('record')} (body digest {r.get('digest')}) of obligation "
+                 f"{order.get('obligation_id')} for requirement {req.get('id')} version {req.get('version')} failed "
+                 f"(TEST_FAILED) on {n} distinct candidates of the build task, so it may not be satisfiable in the "
+                 "verification environment. The disputed test itself is protected and is not shown here.",
+                 f"Criteria the new test must check: {_json(list(dd.get('criteria') or ()))}.",
+                 "Author a NEW test of the same criteria that a correct product passes in the verification "
+                 "environment described in your test-environment item: reach the product only at the target "
+                 "address, assert only what the criteria and the interface state, and never depend on a launch "
+                 "setting the approved design does not declare. Submit it with `protected_test.submit`. A test with "
+                 "the same body digest stays disputed. The obligation stays mandatory."]
+        return [CandidateItem("DEFECT_REPORT", f"rework/{dis.entity_id}", _cap("\n".join(lines), self.max_chars),
+                              "SPEC", pinned=True)]
+
+    def _spec_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """CR-0016 revision 2: an ELICITATION rework task opened because the automated specification review (FR-RQ-07)
+        of the project's DRAFT set failed. The reason {type SPEC_REVIEW_FAILED, record <project>, digest, findings} is
+        verified by recomputing A's spec_review_failure from committed state (same digest); otherwise not shown."""
+        import asmh.sched.api as sched
+        from asmh.core.api import ReadView
+        failure_of = getattr(sched, "spec_review_failure", None)
+        out = []
+        for r in task.get("reason") or ():
+            if not isinstance(r, Mapping) or r.get("type") != "SPEC_REVIEW_FAILED" or r.get("record") != pid \
+                    or failure_of is None:
+                continue
+            now = failure_of(ReadView(u), pid)
+            if now is None or now[0] != r.get("digest"):
+                continue
+            verdicts, findings = now[1].get("verdicts") or {}, list(now[1].get("findings") or [])
+            drafts = sorted((p for p in u.projections.list("requirement") if p.data.get("project_id") == pid
+                             and p.state == "DRAFT" and not p.data.get("derived_from")), key=lambda p: p.entity_id)
+            named = [f"{p.entity_id} \"{p.data.get('title')}\"" for p in drafts
+                     if any(p.entity_id in f for f in findings)]
             text = "\n".join([
-                f"Rework after a DENIED review (CR-0016). The independent review {apr.entity_id} DENIED {rtype} "
-                f"{rec.entity_id} at digest {r.get('digest')}.",
-                (f"Its content is the context item {ref}; it is still the denied version." if current == r.get("digest")
-                 else f"Its current content (item {ref}) has changed since the denial (now {current})."),
-                "Findings of the independent check (each must be resolved):", _json(r.get("findings") or {}),
-                f"Revise that {rtype.replace('_', ' ')} to resolve every finding and resubmit it with `{proposal}`. "
-                "Do not start over, and do not resubmit the denied content unchanged: a denial of a digest stands."])
-            out.append(CandidateItem("DEFECT_REPORT", f"rework/{apr.entity_id}", _cap(text, self.max_chars), "SPEC",
-                                     pinned=True))
+                "Rework after a FAILED automated specification review (FR-RQ-07, CR-0016). The review of the "
+                f"project's DRAFT requirement set (digest {r.get('digest')}) is not PASS: {_json(verdicts)}",
+                "Findings (each must be resolved):", _json(findings),
+                "Drafts to revise: " + (", ".join(named) if named else "see the findings") + ".",
+                "Revise a draft by sending `requirement.draft` again with the SAME title: it replaces that DRAFT's "
+                "content. Resolve report findings (open ambiguities, conflicts, unanswered questions) with "
+                "`consultation.request` and a new `elicitation_report.submit`. Do not resubmit unchanged content."])
+            out.append(CandidateItem("DEFECT_REPORT", f"rework/spec-review/{str(r.get('digest'))[-16:]}",
+                                     _cap(text, self.max_chars), "SPEC", pinned=True))
+        return out
+
+    def _spec_denied_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """CR-0016 revision 2 item 3: an ELICITATION rework task opened because SPEC approvals of the project's
+        requirements were DENIED (Q03 returned them to DRAFT). The reason {type SPEC_DENIED, record <project>, digest,
+        findings} is verified by recomputing A's spec_denial from committed state (same digest); otherwise not shown.
+        The item names each denied requirement, its approval and the failed checks the deciding service recorded."""
+        import asmh.sched.api as sched
+        from asmh.core.api import ReadView
+        denial_of = getattr(sched, "spec_denial", None)
+        out = []
+        for r in task.get("reason") or ():
+            if not isinstance(r, Mapping) or r.get("type") != "SPEC_DENIED" or r.get("record") != pid \
+                    or denial_of is None:
+                continue
+            now = denial_of(ReadView(u), pid)
+            if now is None or now[0] != r.get("digest"):
+                continue
+            lines = ["Rework after DENIED SPEC approvals (CR-0016). These requirements were returned to DRAFT; each "
+                     "must be revised before it is submitted again:"]
+            for rid, f in sorted(now[1].items()):
+                req = u.projections.get("requirement", rid)
+                title = req.data.get("title") if req is not None else None
+                checks = f.get("checks") or {}
+                lines.append(f"- {rid} \"{title}\" (approval {f.get('approval')} DENIED)"
+                             + (": failed checks " + _json(checks) if checks
+                                else ": the approver recorded no reasons; check it against every rule in 'What to "
+                                     "deliver' above"))
+            lines += ["Revise each one by sending `requirement.draft` again with the SAME title: it replaces that "
+                      "DRAFT's content. Do not resubmit unchanged content: a denial of that content stands. Then "
+                      "submit a new `elicitation_report.submit`."]
+            out.append(CandidateItem("DEFECT_REPORT", f"rework/spec-denied/{str(r.get('digest'))[-16:]}",
+                                     _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True))
         return out
 
     def _parameters(self, u, pid, pdata, task) -> list[CandidateItem]:
@@ -532,10 +1227,56 @@ class TaskContext:
         task's budget is a share of it) and the policies a task may require (K5 task-graph-update)."""
         view = {"project_risk_class": pdata.get("risk_class"), "project_budget": pdata.get("budget"),
                 "planning_task_budget": task.get("budget"),
-                "required_policies_allowed": ["egress_control", "secret_isolation", "tool_policy_hook",
-                                              "fs_confinement", "subprocess_containment", "telemetry"]}
+                # CR-0019: no record:verified_baseline yet = no merged increment (the first-increment rule applies)
+                "first_increment": not any(b.data.get("project_id") == pid
+                                           for b in u.projections.list("record:verified_baseline")),
+                **self._policies_view(),
+                **_spend_view(u, pid, self._profile_of(task))}
         return [self._item("CONSTRAINTS", "project-parameters", "Project parameters for planned tasks", "recorded",
                            view)]
+
+    def _profile_of(self, task: Mapping[str, Any]) -> Any:
+        try:
+            return self.model_of(task)[1] if self.model_of is not None else None
+        except (LookupError, TypeError, ValueError):   # the profile only adds the formula's figures; observed reservations stand
+            return None
+
+    def _policies_view(self) -> dict[str, Any]:
+        """The policies a planned task may require: only those one composed, qualified runtime serves now (T03 leases
+        a task only on a runtime whose probe-filtered capabilities cover all of them). With no catalogue composed
+        nothing is known to be served, so the planner is told to require none."""
+        served = {n: [p for p in ps if p in TASK_POLICIES] for n, ps in
+                  (self.policies_served() if self.policies_served is not None else {}).items()}
+        allowed = sorted({p for ps in served.values() for p in ps})
+        rule = ("A task is leased only on one runtime that serves every policy in its `required_policies`: choose "
+                "them from one runtime's list below, and leave the list empty when the task needs none. A policy "
+                "no runtime serves leaves the task READY forever.")
+        if not served:
+            rule = "No runtime of this plane is known to serve any policy: give every task `required_policies: []`."
+        return {"required_policies_allowed": allowed, "policies_by_runtime": served, "required_policies_rule": rule}
+
+    def _integration_refusals(self, u, pid, pdata, task) -> list[CandidateItem]:
+        """D batch 58: a build task whose candidate the integration controller refused after the task SUCCEEDED carries
+        `integration_refusal` {merge_request, reasons} and is invalidated (T20), which opens a PLANNING task. The
+        planner sees each such task's objective, state and the controller's reasons (never candidate code; the leak
+        scan covers the item like every other), so it can re-plan the work knowing why."""
+        rows = []
+        for t in sorted(u.projections.list("task"), key=lambda x: x.entity_id):
+            d = t.data
+            ref = d.get("integration_refusal")
+            if d.get("project_id") != pid or not isinstance(ref, Mapping):
+                continue
+            reasons = [str(r)[:500] for r in (ref.get("reasons") or ())][:10]
+            rows.append({"task": t.entity_id, "state": t.state, "objective": d.get("objective"),
+                         "requirement_refs": thaw(d.get("requirement_refs")), "merge_request": ref.get("merge_request"),
+                         "reasons": reasons})
+        if not rows:
+            return []
+        text = ("Build tasks whose verified candidate the integration controller refused to merge (each is "
+                "invalidated; re-plan its work so the refusal cannot recur, e.g. a new task with the same objective "
+                "and requirement references):\n" + json.dumps(rows, indent=1, ensure_ascii=False))
+        return [CandidateItem("DEFECT_REPORT", "integration-refusals", _cap(text, self.max_chars), "SPEC",
+                              pinned=True)]
 
     def _capabilities(self, u, pid, pdata, task) -> list[CandidateItem]:
         """The capability register (SR-24): capabilities and this cycle's selected objectives."""
@@ -548,4 +1289,4 @@ class TaskContext:
                            p.state, view)]
 
 
-__all__ = ["CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TaskContext", "objective_text", "protected_leaks"]
+__all__ = ["ADR_RULE", "REQUEST_COVERAGE_RULE", "BUILDER_LAUNCH_RULE", "LAUNCH_FIELDS", "RESERVED_LAUNCH_NAMES", "STARTUP_SETTINGS_RULE", "TEST_LAUNCH_RULE", "DISK_FIELDS", "TEST_DISK_RULE", "FIRST_INCREMENT_RULE", "MERGE_TARGET", "merge_source_branch", "CLI_CRITERION_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]

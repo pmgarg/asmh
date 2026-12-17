@@ -22,6 +22,16 @@ from asmh.policy.api import binds_digest
 from asmh.sched import design_stage as DS
 from asmh.sched import schema_compat
 
+
+@pytest.fixture(autouse=True)
+def _no_request_in_these_fixtures(monkeypatch):
+    """These unit fixtures build projects without an accepted request, so CR-0021's approved-set coverage (P03/P04,
+    P07, the design committer) would fail closed on every one. They test the other rules with the coverage pass off;
+    tests/dev/test_run41_approved_coverage.py and the scripted trials test the gates with it on."""
+    import asmh.req.coverage as cov
+    monkeypatch.setattr(cov, "REQUEST_COVERAGE", False)
+
+
 ROOT = Path(__file__).resolve().parents[2]
 EX = ROOT / "asmh/schemas/examples"
 K2 = k2()
@@ -85,10 +95,16 @@ class World:
     def compilation(self, **over):
         c = copy.deepcopy(example("artifacts", "design-compilation"))
         c["project_id"] = self.prj
-        c["interfaces"][0].update(id="IF-SUBMIT", realises=list(self.crit))
+        # routable (CR-0022 condition 12, D's capability register): an HTTP operation called by the test; the K5
+        # example's EVENT trigger on a UI_VIEW has no verifier route and P07 escalates it as a capability gap
+        c["interfaces"][0].update(id="IF-SUBMIT", realises=list(self.crit), signature={"operation": "POST /submit"})
         c["implementation_order"] = [{"interfaces": ["IF-SUBMIT"], "layer": "api", "step": 1}]
         ob = c["test_obligations"][0]
         ob.update(id="TO-1", interfaces=["IF-SUBMIT"], criteria=list(self.crit), tier=2)
+        ob["contract"] = dict(ob["contract"], trigger={"kind": "CALL", "ref": "POST /submit"})
+        with self.store.read() as u:          # compiled against the APPROVED requirement versions (P07 compares them)
+            c["requirement_versions"] = [{"id": k, "version": v} for k, v in
+                                         sorted(DS.approved_requirement_versions(ReadView(u), self.prj).items())]
         c.update(over)
         return c
 
@@ -156,8 +172,46 @@ def test_sr01_coverage_matches_the_reference_kernel():
                 mine = DS.derive_coverage(copy.deepcopy(c), crit, alternatives_approved=alt)
                 ref = RS.derive_coverage(copy.deepcopy(c), crit, alternatives_approved=alt)
                 assert mine == ref
+                # every consumer (C's in-run check, P07, rework findings) renders each non-verdict key as a finding
+                assert (mine["verdict"] == "COMPLETE") == (not any(v for k, v in mine.items() if k != "verdict"))
                 verdicts.add(mine["verdict"])
     assert verdicts == {"COMPLETE", "INCOMPLETE"}
+
+
+def test_cr0018_a_criterion_realised_only_by_cli_commands_is_covered_by_a_tier_1_obligation():
+    """CR-0018 (owner 2026-12-15 22:17 UTC): packaging, build and install criteria (realised only by CLI_COMMAND
+    interfaces) are covered for SR-01 by a tier 1 obligation and verified by the product-validation journey; every
+    other criterion still needs tier 2; a CLI-only criterion with no obligation at all stays uncovered."""
+    w = World()
+    c = w.compilation()
+    api = c["interfaces"][0]
+    api["realises"] = ["C1"]
+    c["test_obligations"][0]["criteria"] = ["C1"]
+    cli = dict(copy.deepcopy(api), id="IF-INSTALL", kind="CLI_COMMAND", realises=["C2"])
+    c["interfaces"].append(cli)
+    c["implementation_order"].append({"interfaces": ["IF-INSTALL"], "layer": "packaging", "step": 2})
+    t1 = dict(copy.deepcopy(c["test_obligations"][0]), id="TO-INSTALL", tier=1, criteria=["C2"],
+              interfaces=["IF-INSTALL"])
+    c["test_obligations"].append(t1)
+    cov = DS.derive_coverage(copy.deepcopy(c), ["C1", "C2"])
+    assert cov["verdict"] == "COMPLETE", cov
+    assert not any(v for k, v in cov.items() if k != "verdict"), cov       # run 28: nothing rendered as a finding
+    assert DS.criteria_by_product_validation(c, ["C1", "C2"]) == ["C2"]
+    # without any obligation for it, the CLI-only criterion is uncovered
+    no_ob = copy.deepcopy(c)
+    no_ob["test_obligations"] = [o for o in no_ob["test_obligations"] if o["id"] != "TO-INSTALL"]
+    cov = DS.derive_coverage(no_ob, ["C1", "C2"])
+    assert cov["verdict"] == "INCOMPLETE" and "C2" in cov["criteria_without_test_obligation"], cov
+    # a criterion the service also realises (API_OPERATION) is not CLI-only: tier 1 is not enough
+    mixed = copy.deepcopy(c)
+    mixed["interfaces"][0]["realises"] = ["C1", "C2"]
+    cov = DS.derive_coverage(mixed, ["C1", "C2"])
+    assert cov["verdict"] == "INCOMPLETE" and "C2" in cov["criteria_without_test_obligation"], cov
+    assert DS.criteria_by_product_validation(mixed, ["C1", "C2"]) == []
+    # a tier 2 obligation for an API criterion is still required
+    no_t2 = copy.deepcopy(c)
+    no_t2["test_obligations"][0]["tier"] = 1
+    assert "C1" in DS.derive_coverage(no_t2, ["C1", "C2"])["criteria_without_test_obligation"]
 
 
 SCHEMAS = [{}, True, False, {"type": "string"}, {"type": ["string", "null"]}, {"type": "integer", "minimum": 0},
@@ -371,6 +425,28 @@ def test_an_interface_redefinition_needs_review_unless_identical():
     assert g(w.ctx())[0]
 
 
+def test_only_the_latest_contract_of_an_interface_is_in_force():
+    w = World()
+    g = preds().interface_reviews_resolved
+    w.design(w.compilation())
+    contract = copy.deepcopy(example("artifacts", "interface-contract"))
+    contract["project_id"] = w.prj
+    same = w.compilation()["interfaces"][0]
+    changed = dict(copy.deepcopy(same), signature={"key0": "y"})
+    c = DS.put_artifact(w.engine, DS.INTERFACE_CONTRACT, dict(contract, interface=changed), project_id=w.prj,
+                        actor=EXPERT, idempotency_key="c")
+    ok, why = g(w.ctx())
+    assert not ok and c.entity_id in why
+    assert DS.interface_contract_problems(w.view(), w.prj, dict(contract, interface=changed))
+    assert not DS.interface_contract_problems(w.view(), w.prj, dict(contract, interface=same))
+    DS.put_artifact(w.engine, DS.INTERFACE_CONTRACT, dict(contract, interface=same), project_id=w.prj, actor=EXPERT,
+                    idempotency_key="s")                      # the corrected contract supersedes the changed one
+    assert g(w.ctx())[0]
+    DS.put_artifact(w.engine, DS.INTERFACE_CONTRACT, dict(contract, interface=changed), project_id=w.prj, actor=EXPERT,
+                    idempotency_key="c2")                     # a later change is in force again and needs its review
+    assert not g(w.ctx())[0]
+
+
 def comparison(w, alternatives, selected=None):
     cmp_ = copy.deepcopy(example("artifacts", "architecture-comparison"))
     cmp_.update(project_id=w.prj, alternatives=alternatives)
@@ -417,3 +493,41 @@ def test_architecture_selection_is_rederived_for_medium_risk_and_reviewed():
     w.patch("requirement", w.rid, criteria=w.crit + [f"{w.rid}.AC3"])        # a new criterion nobody realises
     ok, why = g(w.ctx())
     assert not ok and "NO_ELIGIBLE_ALTERNATIVE" in why
+
+
+def test_a_contract_is_refused_before_a_compilation_and_for_an_interface_it_does_not_define():
+    """Real-model run 49580153320: the DESIGN agent's contracts were accepted while no compilation existed."""
+    w = World()
+    contract = copy.deepcopy(example("artifacts", "interface-contract"))
+    contract["project_id"] = w.prj
+    iface = w.compilation()["interfaces"][0]
+    errs = DS.interface_contract_problems(w.view(), w.prj, dict(contract, interface=iface))
+    assert errs and "no design compilation" in errs[0]
+    w.design(w.compilation())
+    assert not DS.interface_contract_problems(w.view(), w.prj, dict(contract, interface=iface))
+    other = dict(copy.deepcopy(iface), id="IF-NOT-IN-THE-COMPILATION")
+    errs = DS.interface_contract_problems(w.view(), w.prj, dict(contract, interface=other))
+    assert errs and "defines no interface with this id" in errs[0]
+
+
+def test_p07_refuses_a_design_compiled_against_another_requirement_version():
+    """Phase 2 w2 finding: coverage was re-derived from the current criteria, but the versions the design binds were
+    never compared, so a design compiled from an older requirement version could pass P07."""
+    w = World()
+    g = preds().design_coverage_complete
+    good = w.compilation()
+    (ref,) = good["requirement_versions"]
+    rid, p = w.design(dict(good, requirement_versions=[dict(ref, version=ref["version"] + 1)]))
+    ok, why = g(w.ctx())
+    assert not ok and "other requirement versions" in why and rid
+    w.design(good, rid=rid, version=p.version)
+    assert g(w.ctx())[0]
+
+
+
+def test_cr0018_cli_only_criteria_are_those_every_realiser_of_which_is_a_cli_command():
+    comp = {"interfaces": [{"id": "IF-API", "kind": "API_OPERATION", "realises": ["R.AC1", "R.AC2"]},
+                           {"id": "IF-INSTALL", "kind": "CLI_COMMAND", "realises": ["R.AC2", "R.AC3"]},
+                           {"id": "IF-BUILD", "kind": "CLI_COMMAND", "realises": ["R.AC3", "R.AC4"]}]}
+    assert DS.cli_only_criteria(comp) == {"R.AC3", "R.AC4"}       # R.AC2 is also served over the API
+    assert DS.cli_only_criteria({}) == set()

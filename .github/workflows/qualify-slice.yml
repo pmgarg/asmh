@@ -45,6 +45,7 @@ jobs:
           args=(--slice "$SLICE" --item "$ITEM" --artefacts "$HOME/.cache/asmh-bench"
                 --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$RUNNER_TEMP/qualification"
                 --variants-dir "$HOME/.asmh-evaluator/$SLICE/variants" --builder-root "$RUNNER_TEMP"
+                --protected-roots "$HOME/.asmh-evaluator/$SLICE/protected-roots.json"
                 --builder-root "$GITHUB_WORKSPACE" --preregistration "$PREREG" --image asmh-pi-runtime:dev)
           uv run --frozen python tools/qualify_slice.py "${args[@]}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

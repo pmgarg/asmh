@@ -3,7 +3,7 @@
 A checkpoint captures a run (or a verifying task's verification job) at one point:
 
   {scope RUN|VERIFICATION, run_id, task_id, seq, workspace_commit, workspace_snapshot_digest, context_bundle_digest,
-   budget_snapshot, event_seq, run_version, task_version, adapter_resume_token?, verification?}
+   budget_snapshot, event_seq, run_version, task_version, adapter_resume_token?, verification?, bundle_only?}
 
 * The builder workspace (a Git work tree) is committed to the shadow ref `refs/asmh/checkpoints/<run>/<seq>` with
   Git plumbing and a private index: tracked, modified and untracked files are all captured (the shell side effects a
@@ -136,11 +136,17 @@ class Checkpoints:
 
     def write(self, *, run_id: str | None = None, task_id: str | None = None, context_bundle_digest: str,
               adapter_resume_token: str | None = None, verification: Mapping[str, Any] | None = None,
-              workspace: Path | None = None) -> dict:
+              workspace: Path | None = None, bundle_only: bool = False) -> dict:
         """A RUN checkpoint (run_id; the run's workspace is snapshot) or a VERIFICATION checkpoint (task_id of a
-        VERIFYING task; `verification` = {completed_levels, evidence_ids}). Returns the checkpoint record."""
+        VERIFYING task; `verification` = {completed_levels, evidence_ids}). Returns the checkpoint record.
+        `bundle_only` (RUN scope, C-SW-03): a run whose K1 workspace is read-only changes no tree, and its proposals
+        and outputs are already committed or bound by digest, so its checkpoint is the context bundle alone
+        (workspace_commit None, bundle_only True): a restart from it is a plain START on a fresh context. The caller
+        (C's run_checkpointer) decides it only for read-only workspaces; a tree passed with it is refused."""
         if (run_id is None) == (task_id is None):
             raise ValidationError("a checkpoint is of a run (run_id) or of a verification job (task_id)")
+        if bundle_only and (run_id is None or workspace is not None):
+            raise ValidationError("a bundle-only checkpoint is of a run and snapshots no work tree")
         if not isinstance(context_bundle_digest, str) or not context_bundle_digest.startswith("sha256:"):
             raise ValidationError("context_bundle_digest must be a sha256: digest")
         with self.engine.store.read() as u:
@@ -171,7 +177,11 @@ class Checkpoints:
                                "project_id": task.data.get("project_id"),
                                "context_bundle_digest": context_bundle_digest,
                                "budget_snapshot": thaw(budget) if budget is not None else None}
-        if scope == "RUN":
+        if scope == "RUN" and bundle_only:
+            rec.update(workspace_commit=None, workspace_snapshot_digest=None, workspace=None, bundle_only=True)
+            if adapter_resume_token:
+                rec["adapter_resume_token"] = adapter_resume_token
+        elif scope == "RUN":
             repo = workspace or (self.workspace_of(thaw(run.data)) if self.workspace_of else None)
             if repo is None:
                 raise Conflict(f"no workspace located for run {run_id}: no checkpoint (fail closed)")
@@ -247,7 +257,8 @@ class Checkpoints:
             if task.state != "SUCCEEDED":
                 raise Conflict(f"task {task_id} is {task.state}: only a verified task has a last-good checkpoint")
             cands = [thaw(p.data) for p in view.projections(f"record:{CHECKPOINT}")
-                     if p.data.get("task_id") == task_id and p.data.get("scope") == "RUN"]
+                     if p.data.get("task_id") == task_id and p.data.get("scope") == "RUN"
+                     and not p.data.get("bundle_only")]               # a bundle-only checkpoint has no tree to tag
             run_id = task.data.get("current_run_id")
             cands = [c for c in cands if c["run_id"] == run_id] or cands
             if not cands:
@@ -273,6 +284,8 @@ class Checkpoints:
     def restore(self, checkpoint: Mapping[str, Any], into: Path) -> str:
         """Materialise a RUN checkpoint into an empty directory; refused unless the files match the recorded digest."""
         into = Path(into)
+        if checkpoint.get("bundle_only") or not checkpoint.get("workspace_commit"):
+            raise Conflict("a bundle-only checkpoint has no work tree to restore (its restart is a plain START)")
         if into.exists() and any(into.iterdir()):
             raise Conflict(f"{into} is not empty: restore only into an empty directory")
         into.mkdir(parents=True, exist_ok=True)

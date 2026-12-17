@@ -108,6 +108,20 @@ class ProposalPipeline:
             # CR-0013: the planning members are validated against the overlay by the committer (body_problems); the
             # frozen envelope checks everything else of the body.
             env["body"] = {k: v for k, v in env["body"].items() if k not in PLANNING_MEMBERS}
+        # CR-0020: the startup-setting fields (design `configuration`, obligation `launch_settings`, protected-test
+        # `launch`) are validated against D's overlay by the committers (design committer: validate_design_compilation;
+        # protected store: validate_protected_test); the frozen envelope checks everything else of the body.
+        body = env.get("body")
+        if env.get("kind") == "design_compilation.submit" and isinstance(body, dict) \
+                and isinstance(body.get("compilation"), dict):
+            comp = {k: v for k, v in body["compilation"].items() if k != "configuration"}
+            if isinstance(comp.get("test_obligations"), list):
+                comp["test_obligations"] = [{k: v for k, v in o.items() if k != "launch_settings"}
+                                            if isinstance(o, dict) else o for o in comp["test_obligations"]]
+            env["body"] = dict(body, compilation=comp)
+        elif env.get("kind") == "protected_test.submit" and isinstance(body, dict) and isinstance(body.get("test"), dict):
+            # CR-0022: the protected test's `disk` expectation is D's overlay too (validate_protected_test)
+            env["body"] = dict(body, test={k: v for k, v in body["test"].items() if k not in ("launch", "disk")})
         errs = sorted({f"{'/'.join(map(str, e.absolute_path)) or '(root)'}: {e.message}"
                        for e in self._envelope.iter_errors(env)})
         if errs:
@@ -181,7 +195,9 @@ def _committed(entity: str, proj: Any) -> Committed:
     return Committed(entity, proj.entity_id, int(proj.version))
 
 
-def planner_committers(engine: Any, leases: Any, capabilities: Any = None) -> dict[str, Committer]:
+def planner_committers(engine: Any, leases: Any, capabilities: Any = None, *,
+                       runtime_for_of: Callable[[], Any] | None = None,
+                       call_reservation_of: Callable[[], Any] | None = None) -> dict[str, Committer]:
     """task_graph.update through A's PlannerAdmission (S1.2.4): the admission re-checks the lease and fencing token in
     its own transaction and commits all new tasks or none. The ack names the first new task (or, for a removal-only
     update, the planner task).
@@ -190,7 +206,12 @@ def planner_committers(engine: Any, leases: Any, capabilities: Any = None) -> di
     planning cycle (`planning_cycle`), validated against the CR-0013 overlay. They are committed first, in this order,
     through `capabilities` (A's ProjectCapabilities: statuses are never taken from the planner, SR-17; the selection is
     derived, never taken from the planner, SR-24), then the task graph is admitted against the derived selection.
-    Without a composed `capabilities` a body carrying them is refused (fail closed)."""
+    Without a composed `capabilities` a body carrying them is refused (fail closed).
+
+    `runtime_for_of()`: the plane's current runtime selection (C's catalogue.select(task).runtime, or None while no
+    runtime is composed), read at each submission; admission check 9 refuses a task no composed runtime could lease.
+    `call_reservation_of()`: the plane's per-call reservation port (task -> amounts one model call reserves), read
+    the same way; check 9 refuses a task budget that cannot hold MIN_RUN_CALLS such calls."""
     from asmh.sched.admission import PLANNING_MEMBERS, PlannerAdmission, Rejected, body_problems
     admission = PlannerAdmission(engine, leases)
 
@@ -212,6 +233,8 @@ def planner_committers(engine: Any, leases: Any, capabilities: Any = None) -> di
             if "planning_cycle" in planning:
                 capabilities.plan_cycle(pid, planning["planning_cycle"]["candidates"], actor=actor,
                                         idempotency_key=f"{ctx.idempotency_key}:planning_cycle")
+        admission.runtime_for = runtime_for_of() if runtime_for_of is not None else None
+        admission.call_reservation = call_reservation_of() if call_reservation_of is not None else None
         new = admission.submit(ctx.run.task_id, ctx.proposal["fencing_token"], body,
                                idempotency_key=ctx.idempotency_key)
         tid = new[0] if new else ctx.run.task_id
@@ -237,6 +260,11 @@ def design_committers(engine: Any, clock: Callable[[], datetime]) -> dict[str, C
         return _committed(f"record:{DS.RESEARCH_PLAN}", rec)
 
     def interface_contract(ctx: ProposalContext) -> Committed:
+        with engine.store.read() as u:                      # findings the author alone can fix, told in-run
+            from asmh.core.api import ReadView, ValidationError
+            errs = DS.interface_contract_problems(ReadView(u), ctx.run.project_id, thaw(ctx.body["contract"]))
+        if errs:
+            raise ValidationError("; ".join(errs))
         rec = DS.put_artifact(engine, DS.INTERFACE_CONTRACT, thaw(ctx.body["contract"]), project_id=ctx.run.project_id,
                               actor=agent_of(ctx), idempotency_key=ctx.idempotency_key)
         return _committed(f"record:{DS.INTERFACE_CONTRACT}", rec)
@@ -245,6 +273,11 @@ def design_committers(engine: Any, clock: Callable[[], datetime]) -> dict[str, C
         from asmh.core.api import new_id
         adr = {**thaw(ctx.body), "id": new_id("art"), "version": 1, "project_id": ctx.run.project_id,
                "data_class": "SPEC", "created_at": iso(), "created_by": agent_of(ctx), "status": "PROPOSED"}
+        with engine.store.read() as u:                      # findings the author alone can fix, told in-run
+            from asmh.core.api import ReadView, ValidationError
+            errs = DS.adr_submission_problems(ReadView(u), ctx.run.project_id, adr)
+        if errs:
+            raise ValidationError("; ".join(errs))
         rec = DS.submit_adr(engine, adr, project_id=ctx.run.project_id, actor=agent_of(ctx),
                             idempotency_key=ctx.idempotency_key)
         return _committed(f"record:{DS.ADR}", rec)
@@ -257,6 +290,18 @@ def design_committers(engine: Any, clock: Callable[[], datetime]) -> dict[str, C
         with engine.store.read() as u:
             from asmh.core.api import ReadView
             cur = DS.current_design_record(ReadView(u), ctx.run.project_id)
+            errs = DS.requirement_version_problems(ReadView(u), ctx.run.project_id, content)
+            errs += DS.setting_reference_problems(ReadView(u), ctx.run.project_id, content)
+            from asmh.req.api import approved_request_coverage_findings
+            uncovered = approved_request_coverage_findings(ReadView(u), ctx.run.project_id)
+        if uncovered:          # run 41: the designer cannot fix the spec; it says why the design must wait (CR-0021)
+            errs.append("the APPROVED specification does not cover the accepted request yet, so no design can be "
+                        "accepted (requirements must be approved or the owner must resolve the part first): "
+                        + "; ".join(uncovered[:8]))
+        from asmh.verify.api import validate_design_compilation      # K5 + D's CR-0020 overlay (the envelope skips it)
+        errs += validate_design_compilation(content) or DS.configuration_problems(content)
+        if errs:                                     # told in run: only the author can fix what the design binds
+            raise ValidationError("; ".join(errs))
         rid = cur.entity_id if cur is not None else new_id("art")      # one current record per project, versioned
         rec = engine.put_record("design_compilation", rid, {"project_id": ctx.run.project_id, "content": content,
                                                              "submitted_by": agent_of(ctx)},

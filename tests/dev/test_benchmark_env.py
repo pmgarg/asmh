@@ -351,15 +351,64 @@ def test_trial_guest_config_holds_no_key_and_points_only_at_the_gateway():
                      "--budget-usd", bad])
 
 
+def _body(n: int, **extra) -> bytes:
+    return json.dumps({"model": "m", "max_tokens": 1, "messages": [{"role": "user", "content": "x" * n}], **extra}).encode()
+
+
 def test_long_prompt_tier_priced_by_the_bound_and_by_reported_usage():
     from asmh.security.gateway import Price, actual_usd, worst_case_usd
     p = Price(0.10, 0.50, 0.50, 2.50, 100_000)
-    small, big = b"x" * 50_000, b"x" * 200_000
-    assert worst_case_usd(small, 1000, p) == pytest.approx(((50_000 + 4096) * 0.10 * 1.25 + 1000 * 0.50) / 1e6)
-    assert worst_case_usd(big, 1000, p) == pytest.approx(((200_000 + 4096) * 0.50 * 1.25 + 1000 * 2.50) / 1e6)
+    small, big = _body(50_000), _body(200_000)
+    assert worst_case_usd(small, 1000, p) == pytest.approx(((len(small) + 4096) * 0.10 * 1.25 + 1000 * 0.50) / 1e6)
+    assert worst_case_usd(big, 1000, p) == pytest.approx(((len(big) + 4096) * 0.50 * 1.25 + 1000 * 2.50) / 1e6)
     assert actual_usd({"input_tokens": 90_000, "output_tokens": 10}, p) == pytest.approx((9_000 + 5) / 1e6)
     assert actual_usd({"input_tokens": 60_000, "cache_read_input_tokens": 50_000, "output_tokens": 10}, p) == \
         pytest.approx((65_000 * 0.50 + 10 * 2.50) / 1e6)       # tier by total prompt size, cache reads included
     for bad in ((0.1, 0.5, 0.5, None, 100), (0.1, 0.5, 0.05, 2.5, 100), (0.1, 0.5, 0.5, 2.5, 0)):
         with pytest.raises(ValidationError):
             Price(*bad)
+
+
+def test_cache_read_rate_is_the_models_own():
+    from asmh.security.gateway import Price, actual_usd
+    haiku, sonnet = Price(0.10, 0.50), Price(2.00, 10.00, cache_read_factor=0.05)
+    u = {"input_tokens": 1_000, "cache_read_input_tokens": 100_000, "output_tokens": 0}
+    assert actual_usd(u, haiku) == pytest.approx((1_000 + 100_000 * 0.10) * 0.10 / 1e6)
+    assert actual_usd(u, sonnet) == pytest.approx((1_000 + 100_000 * 0.05) * 2.00 / 1e6)
+    for bad in (0, -0.1, 1.5, True, "0.1"):
+        with pytest.raises(ValidationError):
+            Price(1.0, 2.0, cache_read_factor=bad)
+
+
+def test_one_hour_cache_writes_are_inside_the_bound_and_billed_at_their_rate():
+    from asmh.security.gateway import Price, actual_usd, worst_case_usd, write_factor
+    p = Price(2.00, 10.00, cache_read_factor=0.05)
+    plain = _body(10_000)
+    five = _body(10_000, cache_control={"type": "ephemeral"})
+    hour = _body(10_000, system=[{"type": "text", "text": "s", "cache_control": {"type": "ephemeral", "ttl": "1h"}}])
+    assert write_factor(plain) == write_factor(five) == 1.25
+    assert write_factor(hour) == 2.0
+    assert write_factor(b"not json") == 2.0
+    assert write_factor(_body(1, cache_control="odd")) == 2.0
+    assert worst_case_usd(hour, 100, p) == pytest.approx(((len(hour) + 4096) * 2.00 * 2.0 + 100 * 10.00) / 1e6)
+    # the most a 1-hour request can be billed (every input token written for an hour) is within its reservation
+    most = actual_usd({"input_tokens": 0, "cache_creation_input_tokens": len(hour) + 4096,
+                       "ephemeral_1h_input_tokens": len(hour) + 4096, "output_tokens": 100}, p)
+    assert most <= worst_case_usd(hour, 100, p) + 1e-12
+    split = {"input_tokens": 0, "cache_creation_input_tokens": 3_000, "ephemeral_5m_input_tokens": 1_000,
+             "ephemeral_1h_input_tokens": 2_000, "output_tokens": 0}
+    assert actual_usd(split, p) == pytest.approx((1_000 * 1.25 + 2_000 * 2.0) * 2.00 / 1e6)
+    unsplit = {"input_tokens": 0, "cache_creation_input_tokens": 1_000, "output_tokens": 0}
+    assert actual_usd(unsplit, p) == pytest.approx(1_000 * 2.0 * 2.00 / 1e6)          # unknown TTL: dearest rate
+    assert actual_usd(unsplit, p, unsplit_write_factor=1.25) == pytest.approx(1_000 * 1.25 * 2.00 / 1e6)
+
+
+def test_cache_write_split_parsed_from_json_and_sse():
+    u = {"input_tokens": 5, "output_tokens": 7, "cache_creation_input_tokens": 30,
+         "cache_creation": {"ephemeral_5m_input_tokens": 10, "ephemeral_1h_input_tokens": 20}}
+    want = {"input_tokens": 5, "output_tokens": 7, "cache_creation_input_tokens": 30,
+            "ephemeral_5m_input_tokens": 10, "ephemeral_1h_input_tokens": 20}
+    assert parse_usage("application/json", json.dumps({"usage": u}).encode()) == want
+    sse = ("event: message_start\ndata: " + json.dumps({"type": "message_start", "message": {"usage": u}})
+           + "\n\n").encode()
+    assert parse_usage("text/event-stream", sse) == want

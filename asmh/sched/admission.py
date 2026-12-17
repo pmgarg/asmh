@@ -25,6 +25,11 @@ are recorded as cancel requests right after (the scheduler cancels them with T18
 8. SR-24 (S1.16.6, FR-TG-10, reviewer 3 AT3-05, reviewer 2 A8): IMPLEMENTATION and REPAIR tasks are admitted only
    after a planning cycle derived the priorities (asmh.sched.planning, stored in the capability register); their
    objective must be a derived priority and their criteria must belong to the selected capability.
+9. leasable as planned (real-model run 14): a task whose own fields already fail the lease (T03) is refused here,
+   with findings the planner can fix in the same run, instead of sitting READY forever: its own budget must take the
+   first call (the run part of the T03 budget_reserved check, on a fresh run), and, when a runtime
+   catalogue is composed (`runtime_for`), some composed runtime must serve its `required_policies` (the finding
+   names the policies the composed runtimes serve). T03 still re-checks both in the lease transaction.
 
 Not here: K10 incident repairs (phase 6, R31).
 """
@@ -33,15 +38,17 @@ from __future__ import annotations
 from collections import deque
 from functools import lru_cache
 from importlib import resources
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 import yaml
 
-from asmh.core.api import (Conflict, PolicyDenied, ReadView, TransitionEngine, ValidationError, freeze, new_id,
-                           thaw)
+from asmh.core.api import (BUDGET_DIMENSIONS, Conflict, PolicyDenied, ReadView, TransitionEngine, ValidationError,
+                           budget_amounts, budget_headroom, freeze, new_id, thaw)
 from asmh.schemas import k5
+from asmh.sched.budget import first_call
 from asmh.sched.leases import LeaseManager
 
+MIN_RUN_CALLS = 2          # check 9: a task budget holds at least two worst-case call reservations of its runtime
 RISK_ORDER = ("LOW", "MEDIUM", "HIGH", "CRITICAL")      # K5 common riskClass, ascending (pinned by a test)
 
 
@@ -51,6 +58,9 @@ def effective_risk(declared: str, project_risk: str | None) -> str:
         raise ValidationError(f"project risk class {project_risk!r} is unknown: no task can be admitted")
     return max(declared, project_risk, key=RISK_ORDER.index)
 from asmh.sched.convergence import RECORD as CAPABILITY_REGISTER
+from asmh.arch.api import current_design_record
+from asmh.sched.design_stage import compilation_of, current_cli_only_criteria
+from asmh.sched.integration.controller import BASELINE_RECORD as VERIFIED_BASELINE
 from asmh.sched.planning import build_task_errors
 from asmh.sched.project import approved_requirement_refs
 from asmh.sched.scheduler import criterion_requirement, task_kinds
@@ -132,11 +142,83 @@ def kahn_acyclic(nodes: set[str], edges: list[tuple[str, str]]) -> list[str]:
     return sorted(n for n, d in indeg.items() if d > 0)
 
 
+@lru_cache(maxsize=1)
+def _policies() -> tuple[str, ...]:
+    """Every policy a task may require (K5 task-graph-update `required_policies` enum)."""
+    item = k5().schema(BODY_SCHEMA)["properties"]["add_tasks"]["items"]
+    return tuple(item["properties"]["required_policies"]["items"]["enum"])
+
+
+def first_increment_errors(view, pid: str, add_tasks, ids: Mapping[str, str], existing: Mapping[str, Any],
+                           live: set[str], edges: list[tuple[str, str]]) -> list[str]:
+    """CR-0019 (owner card 2026-12-16 07:19 UTC, "Complete first build task"; run 31 found it): every merge of a runnable
+    product needs a CURRENT PASS MERGE_CANDIDATE session of the whole product (FR-VR-37/K04: build, install, start and
+    every mandatory journey), so before the project's first merged increment one IMPLEMENTATION task must carry every
+    mandatory criterion (service, build and install together) and every other IMPLEMENTATION task must depend on it,
+    directly or through others. Run 31 split server and packaging into two tasks, and neither could ever merge alone.
+
+    Applies only while no increment has merged (no record:verified_baseline), when the current design has a runtime
+    interface, and to a proposal that adds IMPLEMENTATION tasks. Returns the planner-fixable refusals."""
+    from asmh.verify.api import RUNTIME_INTERFACE_KINDS, requirements_view
+    if not any(a["kind"] == "IMPLEMENTATION" for a in add_tasks):
+        return []
+    if any(p.data.get("project_id") == pid for p in view.projections(f"record:{VERIFIED_BASELINE}")):
+        return []
+    comp, _ = compilation_of(current_design_record(view, pid))
+    if not comp or not any(i.get("kind") in RUNTIME_INTERFACE_KINDS for i in comp.get("interfaces", []) or ()):
+        return []
+    mandatory = set(requirements_view(view, pid).mandatory_criteria)
+    if not mandatory:
+        return []
+    names = {ids[a["client_ref"]]: a["client_ref"] for a in add_tasks}
+    build = {ids[a["client_ref"]]: set(a.get("acceptance_criteria_refs", [])) for a in add_tasks
+             if a["kind"] == "IMPLEMENTATION"}
+    build.update({t: set(thaw(existing[t].data).get("acceptance_criteria_refs", []) or ()) for t in live
+                  if existing[t].data.get("kind") == "IMPLEMENTATION" and existing[t].state != "FAILED_TERMINAL"})
+    deps: dict[str, set] = {}
+    for a, b in edges:
+        deps.setdefault(a, set()).add(b)
+
+    def reaches(t, goal, seen=None):
+        seen = set() if seen is None else seen
+        for d in deps.get(t, ()):
+            if d == goal or (d not in seen and not seen.add(d) and reaches(d, goal, seen)):
+                return True
+        return False
+
+    whole = sorted(t for t, crit in build.items() if mandatory <= crit)
+    why = ("CR-0019: every merge must be a complete, installable product that passes every mandatory journey "
+           "(whole-product validation, FR-VR-37/K04), and nothing has merged yet")
+    if not whole:
+        best = max(build.values(), key=lambda c: len(c & mandatory), default=set())
+        return [f"{why}: one IMPLEMENTATION task must carry every mandatory acceptance criterion {sorted(mandatory)} "
+                f"(service, build and install together) and every other IMPLEMENTATION task must depend on it; no "
+                f"build task does (missing even from the fullest one: {sorted(mandatory - best)})"]
+    loose = {f: sorted(names.get(t, t) for t in build if t != f and not reaches(t, f)) for f in whole}
+    order = sorted(t for t in build if t not in names) + [ids[a["client_ref"]] for a in add_tasks]
+    first = min(whole, key=lambda f: (len(loose[f]), order.index(f)))     # ties: existing first, then proposal order
+    if not loose[first]:
+        return []
+    return [f"{why}: IMPLEMENTATION task(s) {loose[first]} must depend on {names.get(first, first)!r}, the task that "
+            f"carries the whole product, so that they extend it after it merges"]
+
+
+class _Planned:
+    """A task as planned (not yet committed), for the T03 checks admission can already decide."""
+
+    def __init__(self, client_ref: str, data: Mapping[str, Any]):
+        self.entity_id, self.data = client_ref, freeze(dict(data))
+
+
 class PlannerAdmission:
-    def __init__(self, engine: TransitionEngine, leases: LeaseManager, *, max_objectives: int = MAX_OBJECTIVES):
+    def __init__(self, engine: TransitionEngine, leases: LeaseManager, *, max_objectives: int = MAX_OBJECTIVES,
+                 runtime_for: Callable[[Mapping[str, Any]], Any] | None = None,
+                 call_reservation: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None):
         if type(max_objectives) is not int or not 1 <= max_objectives <= MAX_OBJECTIVES:
             raise ValidationError("max_objectives is an integer from 1 to 3 (tighten-only)")
         self.engine, self.leases, self.max_objectives = engine, leases, max_objectives
+        self.runtime_for = runtime_for        # C's catalogue.select(task).runtime (None: no runtime composed)
+        self.call_reservation = call_reservation  # task -> what one model call of its run reserves (None: floor only)
         kinds = task_kinds()
         self.pre_spec, self.spec_bound = set(kinds["pre_specification"]), set(kinds["specification_bound"])
 
@@ -178,6 +260,7 @@ class PlannerAdmission:
         approved = {r["id"]: r["version"] for r in approved_requirement_refs(view, pid)}
         project = view.projection("project", pid)
         request_ok = project is not None and project.data.get("request_accepted") is True
+        cli_only = current_cli_only_criteria(view, pid)
         project_risk = None if project is None else project.data.get("risk_class")
         if project_risk not in RISK_ORDER:
             errs.append(f"risk: project risk class {project_risk!r} is not a known class (fail closed)")
@@ -185,7 +268,8 @@ class PlannerAdmission:
         if len(set(refs)) != len(refs):
             errs.append("FR-TG-01: duplicate client_ref")
         for a in body["add_tasks"]:
-            errs += self._task_errors(view, a, objectives, approved, request_ok)
+            errs += self._task_errors(view, a, objectives, approved, request_ok, cli_only)
+            errs += self._lease_errors(view, pid, a)
         reg = view.projection(f"record:{CAPABILITY_REGISTER}", pid)
         errs += build_task_errors(view, None if reg is None else thaw(reg.data), body["add_tasks"])   # 8. SR-24
         existing = {t.entity_id: t for t in view.projections("task") if t.data.get("project_id") == pid}
@@ -216,6 +300,8 @@ class PlannerAdmission:
         if cyc:
             back = {v: k for k, v in ids.items()}
             errs.append(f"FR-TG-01: dependency cycle through {[back.get(n, n) for n in cyc]}")
+        else:
+            errs += first_increment_errors(view, pid, body["add_tasks"], ids, existing, live, edges)
         if errs:
             raise Rejected(errs)
         items = []
@@ -234,7 +320,7 @@ class PlannerAdmission:
                 "created_by": planner.entity_id, "attempt": 0})))
         return [ids[r] for r in refs], items
 
-    def _task_errors(self, view, a, objectives, approved, request_ok) -> list[str]:
+    def _task_errors(self, view, a, objectives, approved, request_ok, cli_only=frozenset()) -> list[str]:
         c, kind, errs = a["client_ref"], a["kind"], []
         if a["objective"] not in objectives:
             errs.append(f"FR-TG-06: {c}: objective {a['objective']!r} is not one of this cycle's objectives")
@@ -266,7 +352,52 @@ class PlannerAdmission:
                 req = view.projection("requirement", rid) if rid in ref_ids else None
                 if req is None or k not in thaw(req.data).get("criteria", []):
                     errs.append(f"AUTH-2: {c}: criterion {k} is not in a linked requirement version")
+            if crit and set(crit) <= cli_only:
+                # CR-0018: these criteria have no protected test; T12 would get an empty expected set (INV-14) and the
+                # task could never pass verification. The product-validation journey verifies them after merge.
+                errs.append(f"CR-0018: {c}: every acceptance criterion {sorted(crit)} is realised only by CLI_COMMAND "
+                            f"interfaces, which the whole-product validation journey verifies, not build-task "
+                            f"verification; give this work to a build task that also carries at least one criterion "
+                            f"verified by a protected test")
         return errs
+
+    def _lease_errors(self, view, pid: str, a: Mapping[str, Any]) -> list[str]:
+        """Check 9: what of the lease (T03) the task's own fields already decide."""
+        c, errs = a["client_ref"], []
+        planned = _Planned(c, {"project_id": pid, "budget": a["budget"]})
+        call = self._call_reservation(pid, a)
+        why = [w for w in budget_headroom(view, planned, call) if not w.startswith("project")]
+        if why:                               # the project's budget is the owner's to raise, not the planner's to fix
+            shown = {d: round(v, 6) for d, v in call.items() if v}
+            errs.append(f"T03 budget_reserved: {c}: its budget {a['budget']} could never be leased ({'; '.join(why)}); "
+                        f"give it a budget that can take its model calls: each call reserves up to "
+                        f"{ {d: round(v / MIN_RUN_CALLS, 6) for d, v in shown.items()} } before it is made, and the "
+                        f"budget must hold at least {shown} ({MIN_RUN_CALLS} calls) on top of what the task is expected "
+                        f"to spend")
+        if self.runtime_for is not None:
+            need = list(a.get("required_policies") or ())
+            if self.runtime_for({"required_policies": need}) is None:
+                served = [x for x in sorted(set(need) | set(_policies()))
+                          if self.runtime_for({"required_policies": [x]}) is not None]
+                errs.append(f"T03 runtime_negotiable: {c}: no composed runtime serves required_policies {need}; the "
+                            f"composed runtimes serve {served}: require only policies from that list")
+        return errs
+
+    def _call_reservation(self, pid: str, a: Mapping[str, Any]) -> dict[str, float]:
+        """What check 9 asks a task budget to hold: the scheduler's first-call floor, raised to MIN_RUN_CALLS times
+        what one model call of the task's run reserves (the composed `call_reservation(task)` port: the gateway
+        reserves the context plus the model's maximum output before every call). Real-model run 49612264317: a build
+        task budget of USD 0.80 could not take its second call (one call reserved USD 0.76 with 64,000 output
+        tokens)."""
+        est = first_call(None)
+        if self.call_reservation is None:
+            return est
+        got = self.call_reservation({"project_id": pid, "kind": a.get("kind"), "role": a.get("role"),
+                                     "required_policies": list(a.get("required_policies") or ())})
+        if got:                               # an agent run makes at least two calls (a tool call, then its answer)
+            per = budget_amounts(got)
+            est = {d: max(est[d], MIN_RUN_CALLS * per[d]) for d in BUDGET_DIMENSIONS}
+        return est
 
     def _request_cancel(self, task_id: str, by: str) -> None:
         for _ in range(3):

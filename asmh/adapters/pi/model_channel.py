@@ -39,8 +39,46 @@ def _read_chunked(rfile) -> bytes:
             raise ValueError("request body too large")
 
 
-def serve_model_channel(sock_path: str | Path, handler: Handler) -> _UnixHTTPServer:
-    """Serve `handler` (the run's model gateway) on a Unix socket; responses are relayed whole."""
+# Run 42: the gateway returns a call's response only once the upstream stream is complete, so a streaming call that
+# generates for longer than the runtime client's time-to-headers limit (Anthropic SDK default: 10 minutes, then up to 2
+# retries, each queued behind the still-running upstream call) was aborted and retried in a loop with nothing settled.
+# A streaming request still unanswered after HEAD_WAIT_S gets its 200 event-stream headers at once and an SSE `ping`
+# event every PING_S (the Anthropic stream's own keep-alive, which clients skip); the gateway's response follows as is,
+# or, when the gateway answers anything but a 200 event stream, as one SSE `error` event carrying its status and type.
+# Refusals (budget, policy) answer before HEAD_WAIT_S, so they keep their HTTP status.
+HEAD_WAIT_S = 20.0
+PING_S = 15.0
+PING = b'event: ping\ndata: {"type": "ping"}\n\n'
+
+
+def wants_stream(body: bytes) -> bool:
+    try:
+        return json.loads(body).get("stream") is True
+    except (ValueError, AttributeError):
+        return False
+
+
+def sse_error(status: int, out: bytes) -> bytes:
+    """The gateway's non-stream answer as one Anthropic SSE error event."""
+    try:
+        err = json.loads(out).get("error") or {}
+    except (ValueError, AttributeError):
+        err = {}
+    if not isinstance(err, dict):
+        err = {}
+    data = {"type": "error", "error": {"type": str(err.get("type") or f"http_{status}"),
+                                       "message": str(err.get("message") or f"gateway status {status}")[:2000],
+                                       "status": status}}
+    return b"event: error\ndata: " + json.dumps(data).encode() + b"\n\n"
+
+
+def serve_model_channel(sock_path: str | Path, handler: Handler, *, head_wait_s: float | None = None,
+                        ping_s: float | None = None) -> _UnixHTTPServer:
+    """Serve `handler` (the run's model gateway) on a Unix socket. A response is relayed whole, except a streaming
+    call still running after `head_wait_s`, which gets its headers and keep-alive pings first (run 42)."""
+    head_wait = HEAD_WAIT_S if head_wait_s is None else head_wait_s
+    ping_every = PING_S if ping_s is None else ping_s
+
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -67,12 +105,45 @@ def serve_model_channel(sock_path: str | Path, handler: Handler) -> _UnixHTTPSer
                 self._reply(413, "application/json",
                             json.dumps({"error": {"type": "request_too_large", "message": str(e)}}).encode())
                 return
-            try:
-                status, ctype, out = handler(self.path, {k: v for k, v in self.headers.items()}, body)
-            except Exception as e:              # a refusal raised by the gateway (policy, inventory): never forwarded
-                status, ctype = 403, "application/json"
-                out = json.dumps({"error": {"type": "gateway_refused", "message": f"{type(e).__name__}: {e}"}}).encode()
-            self._reply(status, ctype, out)
+            headers = {k: v for k, v in self.headers.items()}
+            got: list = []
+            done = threading.Event()
+
+            def call() -> None:
+                try:
+                    got.append(handler(self.path, headers, body))
+                except Exception as e:          # a refusal raised by the gateway (policy, inventory): never forwarded
+                    got.append((403, "application/json", json.dumps({"error": {
+                        "type": "gateway_refused", "message": f"{type(e).__name__}: {e}"}}).encode()))
+                finally:
+                    done.set()
+            if not wants_stream(body):
+                call()
+                self._reply(*got[0])
+                return
+            threading.Thread(target=call, name="asmh-model-call", daemon=True).start()
+            if done.wait(head_wait):
+                self._reply(*got[0])
+                return
+            try:                                # long generation: commit to a 200 event stream, keep it alive
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                while not done.wait(ping_every):
+                    self._chunk(PING)
+                status, ctype, out = got[0]
+                self._chunk(out if status == 200 and "text/event-stream" in (ctype or "") else sse_error(status, out))
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            except OSError:
+                pass                            # the runtime went away; the gateway still settles the call
+            self.close_connection = True
+
+        def _chunk(self, data: bytes) -> None:
+            if data:
+                self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
+                self.wfile.flush()
 
     p = Path(sock_path)
     if p.exists():
@@ -96,4 +167,4 @@ def unix_transport(sock_path: str | Path, *, timeout_s: float = 600.0):
     return send
 
 
-__all__ = ["Handler", "serve_model_channel", "unix_transport"]
+__all__ = ["HEAD_WAIT_S", "PING_S", "Handler", "serve_model_channel", "sse_error", "unix_transport", "wants_stream"]

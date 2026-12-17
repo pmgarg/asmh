@@ -69,6 +69,13 @@ def mediated(tmp_path, pi_image, base_registry):  # noqa: F811
         yield t, p, agent, box["m"]
 
 
+def deliver(task_id):
+    """The builder's deliverable (stage obligations, IMPLEMENTATION row): commit, then merge.request naming it."""
+    return [("commit", "builder work"),
+            ("merge.request", None, {"source_branch": f"task/{task_id}", "target_branch": "main", "commit": "{{commit}}"}),
+            ("text", "done")]
+
+
 def _run(t, p, agent, impl):
     p.tick()
     run = p.proj("task", impl).data["current_run_id"]
@@ -93,7 +100,7 @@ def test_every_tool_call_is_decided_before_it_runs_and_only_allowed_effects_exis
         ("shell", "touch SLOWME.txt"),                             # the answer comes too late: DENY
         ("shell", "touch after-late-answer.txt"),                  # the control plane answers again
         ("requirement.draft", None, {"title": "not offered to a builder"}),
-        ("text", "done")]
+        *deliver(task_id)]
     run, result = _run(t, p, agent, impl)
     assert p.state("execution_run", run) == "COMPLETED", agent.tool_results(impl)
     # ground truth: what the harness committed is exactly the effect of the ALLOWed calls
@@ -102,7 +109,9 @@ def test_every_tool_call_is_decided_before_it_runs_and_only_allowed_effects_exis
     for absent in ("DENYME.txt", "DENYME-shell.txt", "MODIFYME.txt", "redirected.txt", "SLOWME.txt"):
         assert not (ws / absent).exists(), absent
     # every Pi call was asked, in order, under its registered name (the retry and the late one too)
-    assert [(tool, params.get("path") or params.get("argv", [None, None, ""])[2]) for tool, params in med.asked] == [
+    asked = [(tool, params.get("path") or params.get("argv", [None, None, ""])[2]) for tool, params in med.asked]
+    assert asked[-1][0] == "shell" and "commit -q" in asked[-1][1]                  # the builder's commit
+    assert asked[:-1] == [
         ("write_file", "allowed.txt"), ("write_file", "DENYME.txt"), ("shell", "touch DENYME-shell.txt"),
         ("write_file", "DENYME.txt"), ("write_file", "MODIFYME.txt"), ("shell", "touch SLOWME.txt"),
         ("shell", "touch after-late-answer.txt")]
@@ -248,12 +257,12 @@ def test_a_tool_the_run_was_not_offered_never_runs_and_is_never_asked(mediated):
     rid, impl = to_implementation(p, budget=BUDGET)
     agent.plan = lambda kind, task_id: [] if kind != "IMPLEMENTATION" else [
         ("write", "before.txt", "ok\n"), *[("tool", n, a) for n, a in UNOFFERED],
-        ("write", "after.txt", "ok\n"), ("text", "done")]
+        ("write", "after.txt", "ok\n"), *deliver(task_id)]
     run, result = _run(t, p, agent, impl)
     assert p.state("execution_run", run) == "COMPLETED", agent.tool_results(impl)
     assert sorted(result["changed_files"]) == ["after.txt", "before.txt"], result["changed_files"]
     assert [(tool, params.get("path")) for tool, params in med.asked] == [
-        ("write_file", "before.txt"), ("write_file", "after.txt")]
+        ("write_file", "before.txt"), ("write_file", "after.txt"), ("shell", None)]     # the last is the commit
     offered = {x["name"] for x in agent.requests[0]["tools"]}
     assert offered <= {"view", "search", "edit", "write", "shell", "propose", "proposal_schema"}, offered
     assert not offered & {n for n, _ in UNOFFERED}

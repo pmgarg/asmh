@@ -50,6 +50,29 @@ def check_proposer(kind: str, role: str, task_kind: str) -> None:
                            f"(allowed roles {spec['roles']}, task kinds {spec['task_kinds']})")
 
 
+# CR-0023 (owner 2026-12-17 02:35 UTC): a constraint is accepted only when a check of its kind is evaluated before
+# merge. Entries are (check_kind, checker name or None) pairs a later phase registers with its evaluator (capability
+# register); never extended by an agent or operator. Phase 1 evaluates none: D's constraint_graph_of reads only
+# specification prohibitions, and no checker nor the RULE/TEST/LLM_JUDGE/MANUAL check kinds has an evaluator.
+CONSTRAINT_EVALUATORS: frozenset[tuple[str, str | None]] = frozenset()
+CONSTRAINT_REFUSAL = (
+    "constraint.add is refused in phase 1 (CR-0023): no phase 1 check evaluates a recorded constraint before merge, "
+    "so it would be an unverified obligation. State the rule instead as (a) an acceptance criterion of a "
+    "requirement (requirement.draft: Given/When/Then with an observable Then; verified by a protected test or the "
+    "product journey), or (b) an entry of the requirement's `prohibitions` (requirement.draft; verified by the "
+    "owner's source review, CR-0017). Cite the request part in the requirement's source_refs as usual.")
+
+
+def constraint_refusal(body: Any) -> str | None:
+    """Why a constraint.add body is refused (CR-0023), or None when an evaluator for its check is registered."""
+    b = thaw(body) if isinstance(body, Mapping) else {}
+    checker = b.get("checker") if isinstance(b.get("checker"), Mapping) else {}
+    kind, name = b.get("check_kind"), checker.get("name")
+    if (kind, name) in CONSTRAINT_EVALUATORS or (kind, None) in CONSTRAINT_EVALUATORS:
+        return None
+    return CONSTRAINT_REFUSAL
+
+
 def _body(kind: str, body: Mapping[str, Any]) -> dict[str, Any]:
     b = thaw(body)
     issues = k5().issues(f"proposals/{kind.replace('.', '-').replace('_', '-')}.schema.json", b)
@@ -248,8 +271,20 @@ def requirement_binds(view: Any, requirement_id: str) -> dict[str, Any] | None:
     d = thaw(p.data)
     if review_binding_problem(d):
         return None
-    return {"requirement_versions": [{"id": d["id"], "version": d["version"]}],
-            "artifact_digests": [spec_binding(d), record_digest(d["review"])]}
+    digests = [spec_binding(d), record_digest(d["review"])]
+    if not d.get("derived_from"):
+        # CR-0021 section 10: the request coverage report is bound by its own digest; a report that no longer
+        # describes the accepted request, the requirements or the owner resolutions makes the approval not current
+        from asmh.req import coverage
+        cov = d["review"].get("coverage")
+        if cov is None:
+            if coverage.enabled() and coverage.accepted_request(view, d["project_id"]) is not None:
+                return None                     # the pass is on: a review without its coverage report binds nothing
+        else:
+            if coverage.report_stale(view, d["project_id"], cov):
+                return None
+            digests.append(record_digest(cov))
+    return {"requirement_versions": [{"id": d["id"], "version": d["version"]}], "artifact_digests": digests}
 
 
 def review_binding_problem(data: Mapping[str, Any]) -> str | None:
@@ -305,6 +340,11 @@ def spec_submit_problems(data: Mapping[str, Any], state: str, review: Mapping[st
         errs.append(f"BLOCKING ambiguity open: {blocking}")
     if d.get("quality_defects"):
         errs.append(f"requirement-quality defects open: {d['quality_defects']}")
+    cov = (review or {}).get("coverage") if isinstance(review, Mapping) else None
+    if isinstance(cov, Mapping) and cov.get("verdict") != "PASS":
+        # CR-0021 section 9: SPEC submit is blocked while request coverage has a finding or an unresolved owner item
+        errs.append("request coverage incomplete (CR-0021): "
+                    + "; ".join(f.get("message", "") for f in (cov.get("findings") or [])[:6]))
     if "derived_from" in d and not d.get("needs_spec_approval"):
         errs.append("derived child within parent scope: settled by REQUIREMENT_REVIEW and Q06, not by Q01")
     return errs

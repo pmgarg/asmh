@@ -156,6 +156,12 @@ class EvaluationOperator:
                 return self._leave(a, why)
             if a.get("record_type", "APPROVAL") != "APPROVAL" or self.pairs.get(kind) != a.get("required_role"):
                 return self._leave(a, f"{kind}/{a.get('required_role')} is not an operator decision (CR-0012 item 3)")
+            if kind == "REVIEW" and (a.get("subject") or {}).get("type") != "artifact":
+                # CR-0012 item 3: the operator reviews only research plans and design records. Any other REVIEW (a
+                # CR-0017 judged source review of a prohibition, ...) is a person's: left open, never denied, because
+                # the operator may not decide it either way (B's approver_authorised refuses its grant AND its deny)
+                return self._leave(a, f"a REVIEW of {(a.get('subject') or {}).get('type')} is a human reviewer's, "
+                                      "not an operator decision (CR-0012 item 3)")
             if OPERATOR["id"] == (a.get("created_by") or {}).get("id") or OPERATOR["id"] in (a.get("authors") or []):
                 return self._leave(a, "the operator is the requester or an author (separation of duties)")
             if self.record is None:
@@ -166,11 +172,15 @@ class EvaluationOperator:
         failed = {k: v for k, v in checks.items() if v}
         d = OperatorDecision(a["id"], kind, "DENY" if failed else "GRANT", checks, self.digest,
                              "; ".join(f"{k}: {v}" for k, v in failed.items()))
+        acks = tuple(sorted(set(a.get("required_acknowledgements") or ()))) if kind == "SPEC" and not failed else ()
         self._write(a["id"], pid, d, {"required_role": a.get("required_role"), "binds_digest": a.get("binds_digest"),
-                                      "protocol_digest": ev.get("protocol_digest"), "trial_id": ev.get("trial_id")},
+                                      "protocol_digest": ev.get("protocol_digest"), "trial_id": ev.get("trial_id"),
+                                      **({"acknowledged_assumptions": list(acks)} if acks else {}),
+                                      # CR-0024 C1/C2: a rule-based test review is never a human semantic review
+                                      **({"semantic_review": "AUTOMATED_RULE"} if kind == "TEST_REVIEW" else {})},
                     key=f"{a['id']}:{a.get('binds_digest')}", prior=prior)
         self.log.append(d)
-        return HumanDecision(grant=not failed, principal=dict(OPERATOR), reason=d.reason)
+        return HumanDecision(grant=not failed, principal=dict(OPERATOR), reason=d.reason, acknowledged_assumptions=acks)
 
     def _write(self, record_id: str, project_id: str, d: "OperatorDecision", extra: Mapping[str, Any], *, key: str,
                prior: Any = None) -> None:
@@ -200,12 +210,15 @@ class EvaluationOperator:
         out = []
         for p in drafts:
             d = thaw(p.data)
-            key = (p.entity_id, record_digest(d.get("review_binding")))
-            if key in self._acted:
-                continue
             attached = requirements.attached_review(p.entity_id)
             if attached is None:
                 continue                                 # no review on the current version yet: wait, decide nothing
+            # run 41 (49893759862): the set review is re-attached to unchanged drafts once the draft set changes, so a
+            # draft left open on an early FAIL review is decided again on every new attached review (key = content
+            # binding AND review), never only when its own content changes
+            key = (p.entity_id, record_digest(d.get("review_binding")), record_digest(attached))
+            if key in self._acted:
+                continue
             by = d.get("created_by") or {}
             checks = {"automated_review_attached_to_current_version": "", **self._spec_checks(d),
                       "operator_not_author": ("the operator authored the requirement"
@@ -218,16 +231,17 @@ class EvaluationOperator:
             if self.record is None:
                 out.append(f"left {p.entity_id} for a human: no durable decision record composed (fail closed)")
                 continue
-            extra = {"requirement_version": d_version(p), "review_binding_digest": key[1]}
+            extra = {"requirement_version": d_version(p), "review_binding_digest": key[1], "review_digest": key[2]}
+            act = f"{key[0]}:{key[1]}:{key[2].split(':', 1)[-1][:16]}"
             if failed:
-                self._write_act(p.entity_id, project_id, d, extra, key=f"{key[0]}:{key[1]}")
+                self._write_act(p.entity_id, project_id, d, extra, key=act)
                 self.log.append(d)
                 out.append(f"left {p.entity_id} for a human: {sorted(failed)}")
                 continue
-            self._write_act(p.entity_id, project_id, d.pending(), extra, key=f"{key[0]}:{key[1]}")      # N06
+            self._write_act(p.entity_id, project_id, d.pending(), extra, key=act)      # N06
             requirements.submit_attached_spec(p.entity_id, actor=dict(OPERATOR),
                                               idempotency_key=f"operator-spec:{p.entity_id}:{key[1]}")
-            self._write_act(p.entity_id, project_id, d, extra, key=f"{key[0]}:{key[1]}")
+            self._write_act(p.entity_id, project_id, d, extra, key=act)
             self.log.append(d)
             out.append(f"submitted SPEC of {p.entity_id}")
         return out
@@ -366,7 +380,30 @@ class EvaluationOperator:
         req = u.projections.get("requirement", subj.get("id", "")) if subj.get("type") == "requirement" else None
         if req is None or req.data.get("project_id") != project.get("project_id"):
             return {"requirement_review_all_pass": "the SPEC approval is not about a requirement of this project"}
-        return self._spec_checks(thaw(req.data))
+        return {**self._spec_checks(thaw(req.data)),
+                "assumptions_recorded": self._unrecorded_assumptions(u, a, project.get("project_id"))}
+
+    @staticmethod
+    def recorded_assumptions(u, project_id: str) -> set[str]:
+        """UNVALIDATED assumption ids written in this project's committed elicitation reports (record:elicitation_report,
+        K5 elicitation-report `assumptions`)."""
+        out = set()
+        for r in u.projections.list("record:elicitation_report"):
+            d = thaw(r.data)
+            if d.get("project_id") != project_id:
+                continue
+            for x in (d.get("report") or {}).get("assumptions") or ():
+                if isinstance(x, Mapping) and x.get("validation_status") == "UNVALIDATED" and x.get("id"):
+                    out.add(x["id"])
+        return out
+
+    def _unrecorded_assumptions(self, u, a: Mapping[str, Any], project_id: str) -> str:
+        """Owner decision 2026-12-15 (CR-0012 amendment 4): the operator acknowledges, with a SPEC grant, only the
+        UNVALIDATED assumptions recorded in the project's elicitation report; every acknowledged id is listed in its
+        decision record (and so in the owner's audit population). Any other required acknowledgement: no grant."""
+        need = set(a.get("required_acknowledgements") or ())
+        missing = sorted(need - self.recorded_assumptions(u, project_id))
+        return f"assumptions not recorded in an elicitation report of this project: {missing}" if missing else ""
 
     @staticmethod
     def _spec_checks(d: Mapping[str, Any]) -> dict[str, str]:
@@ -405,7 +442,11 @@ class EvaluationOperator:
             "criterion_within_obligation": "" if ob is not None and facts.get("criterion") in (ob.get("criteria") or ())
             else f"criterion {facts.get('criterion')} is not one of the obligation's criteria (SR-15)",
             "authored_without_candidate": "" if facts.get("saw_candidate") is False
-            else "the test's author saw the candidate (or did not say)"}
+            else "the test's author saw the candidate (or did not say)",
+            # version 5, CR-0024 C3-C5: the controller's deterministic results for exactly this body (D only returns
+            # results recorded for the current body digest); missing results never pass
+            "test_analysis_passes": _analysis_problem(facts.get("analysis")),
+            "not_vacuous_on_null_candidates": _vacuity_problem(facts)}
 
     def _review(self, u, a, project: Mapping[str, Any]) -> dict[str, str]:
         subj = a.get("subject") or {}
@@ -435,6 +476,30 @@ class EvaluationOperator:
             "no APPROVED criteria" if not crit else
             "coverage INCOMPLETE: " + ", ".join(k for k, v in cov.items() if v and k != "verdict"))
         return out
+
+
+def _analysis_problem(analysis: Any) -> str:
+    """CR-0024: why the controller's analysis of the test refuses a rule-based grant ("" when it passed)."""
+    if not isinstance(analysis, Mapping):
+        return "no controller analysis of this test body (CR-0024)"
+    if analysis.get("ok") is True:
+        return ""
+    failed = [f"{k}: {(c or {}).get('detail') or 'failed'}" for k, c in (analysis.get("checks") or {}).items()
+              if isinstance(c, Mapping) and c.get("ok") is False]
+    return "; ".join(failed) or "the controller analysis did not pass"
+
+
+def _vacuity_problem(facts: Mapping[str, Any]) -> str:
+    """CR-0024 C4: a test that PASSES the controller's null candidates passes regardless of the candidate's behaviour.
+    A test with a disk expectation (CR-0022) may legitimately pass a null candidate (it writes nothing), so its
+    VACUOUS result is a review-packet flag only. Not run or UNAVAILABLE: not a refusal here, and the trial report
+    lists the test as not checked for vacuity."""
+    v = facts.get("vacuity")
+    if not isinstance(v, Mapping) or v.get("status") != "VACUOUS":
+        return ""
+    if facts.get("disk") or facts.get("disk_expectation_digest"):
+        return ""
+    return str(v.get("detail") or f"the test passes against null candidates {v.get('passed_on')}")
 
 
 def _spec_submit_effects(u: Any, project_id: str) -> list[dict]:

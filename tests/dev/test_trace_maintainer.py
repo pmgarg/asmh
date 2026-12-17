@@ -189,3 +189,176 @@ def test_builder_implements_proposal_is_validated_structurally(w):
          idempotency_key="k"))
     acts = w.m.step(PRJ)
     assert {"action": "validated", "edge": "implements", "link_id": lk["link_id"], "status": "VALIDATED"} in acts
+
+
+def _ev(n, crit, **over):
+    r = record(id=f"evd_01J0000000000000000000010{n}")
+    return record(id=r["id"], subject={**r["subject"], "requirement": {"id": REQ, "version": 2, "criterion_id": crit}},
+                  **over)
+
+
+def test_one_obligation_with_a_record_per_criterion_verifies_every_criterion(tmp_path, producer, verifier):  # noqa: F811
+    """Several records share one obligation, each about its own criterion (D's per-criterion emission)."""
+    ev = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=PRJ)
+    recs = [_ev(1, AC1), _ev(2, AC2)]
+    for r in recs:
+        ev.append_evidence(producer.produce(r))
+    w = World(InMemoryStateStore(), ev, criteria=(AC1, AC2), observe=False)
+    w.design["test_obligations"] = [{"id": "TO-1", "interfaces": ["IF-SUBMIT", "IF-LIST"], "criteria": [AC1, AC2],
+                                     "tier": 2}]
+    for r in recs:
+        w.observe(r["id"], "TO-1")
+    w.m.step(PRJ)
+    r = w.report()
+    assert r["verdict"] == "COMPLETE", r
+    w2 = World(InMemoryStateStore(), ev, criteria=(AC1, AC2), observe=False)
+    w2.design = w.design
+    w2.observe(recs[0]["id"], "TO-1")               # only one record observed: verifies still per record,
+    w2.m.step(PRJ)                                  # implements from the one observation covers both interfaces
+    assert w2.report()["verdict"] == "COMPLETE"
+
+
+def test_a_controller_observed_tier1_record_covers_a_cli_only_criterion(tmp_path, producer, verifier):  # noqa: F811
+    """CR-0018: a CLI-only criterion verified by the product-validation journey, tier 1, at the verified commit."""
+    cli = _ev(3, AC2, test_suite={"tier": 1, "suite_id": "protected-ac1", "digest": record()["test_suite"]["digest"]})
+    ev = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=PRJ)
+    ev.append_evidence(producer.produce(record()))
+    ev.append_evidence(producer.produce(cli))
+    w = World(InMemoryStateStore(), ev, criteria=(AC1, AC2))
+    w.design["interfaces"][1] = {"id": "IF-LIST", "kind": "CLI_COMMAND", "realises": [AC2]}
+    w.design["test_obligations"].append({"id": "TO-CLI", "interfaces": ["IF-LIST"], "criteria": [AC2], "tier": 1})
+    w.observe(cli["id"], "TO-CLI")
+    w.m.step(PRJ)
+    assert w.report()["verdict"] == "COMPLETE"
+    # bound to another commit than the one in force (e.g. a merge commit nobody verified): neither link
+    other = record(id="evd_01J00000000000000000000104", subject={**cli["subject"], "source_commit": "b" * 40},
+                   test_suite=cli["test_suite"])
+    ev2 = EvidenceStore(tmp_path / "ev2.sqlite", verifier, project_id=PRJ)
+    ev2.append_evidence(producer.produce(record()))
+    ev2.append_evidence(producer.produce(other))
+    w2 = World(InMemoryStateStore(), ev2, criteria=(AC1, AC2))
+    w2.design = w.design
+    w2.observe(other["id"], "TO-CLI", candidate="b" * 40)
+    w2.m.step(PRJ)
+    r2 = w2.report()
+    assert r2["criteria_without_behavioural_evidence"] == [AC2] and r2["unimplemented_interfaces"] == ["IF-LIST"]
+
+
+@pytest.mark.parametrize("claim", [None, "sha256:" + "c" * 64])
+def test_a_record_without_the_launch_configuration_its_obligation_requires_links_nothing(
+        tmp_path, producer, verifier, claim):  # noqa: F811
+    """CR-0020: TO-1 is now configured (its tests may set PORT). When the controller observed the record for a test
+    that required a configuration, a record binding none (a default-launch record) counts neither for the criterion
+    nor for the interfaces; with no configuration named (absent = the default launch) it is TO-1's default case, which
+    never counts on its own (no vacuous pass: no record from a configuration setting PORT)."""
+    ev = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=PRJ)
+    ev.append_evidence(producer.produce(record()))
+    w = World(InMemoryStateStore(), ev, observe=False)
+    w.design["test_obligations"][0]["launch_settings"] = ["PORT"]
+    w.observe(record()["id"], "TO-1")
+    if claim is not None:
+        with w.store.transaction() as u:                 # the controller's observation names the configuration
+            t = u.projections.get("task", w._tasks[-1])
+        d = thaw(t.data)
+        d["obligation_set"]["observed"][0]["launch_configuration_digest"] = claim
+        w2 = World(InMemoryStateStore(), ev, observe=False)
+        w2.design = w.design
+        w2.engine.create("task", "tsk_01J00000000000000000000099", project_id=PRJ, actor=SVC, idempotency_key="x",
+                         data=d)
+        w = w2
+    w.m.step(PRJ)
+    r = w.report()
+    assert r["criteria_without_behavioural_evidence"] == [AC1] and r["unimplemented_interfaces"] == ["IF-SUBMIT"]
+
+
+def test_a_configured_obligation_links_once_a_record_from_its_configuration_is_observed(tmp_path, producer, verifier):  # noqa: F811
+    from asmh.thread.api import launch_configuration_digest
+    settings = {"PORT": "8081"}
+    d = launch_configuration_digest(settings)
+    conf = record(id="evd_01J00000000000000000000201")
+    conf["launch_configuration_digest"] = d
+    ev = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=PRJ)
+    ev.append_evidence(producer.produce(record()))                   # the default case
+    ev.append_evidence(producer.produce(conf))
+    w = World(InMemoryStateStore(), ev, observe=False)
+    w.design["test_obligations"][0]["launch_settings"] = ["PORT"]
+    w.observe(record()["id"], "TO-1")
+    w.m.step(PRJ)
+    assert w.report()["verdict"] == "INCOMPLETE"                     # default case alone: no vacuous pass
+    w.observe(conf["id"], "TO-1")
+    with w.store.transaction() as u:
+        t = thaw(u.projections.get("task", w._tasks[-1]).data)
+    t["obligation_set"]["observed"][0].update(launch_configuration_digest=d, launch_settings=settings)
+    w2 = World(InMemoryStateStore(), ev, observe=False)
+    w2.design = w.design
+    w2.observe(record()["id"], "TO-1")
+    w2.engine.create("task", "tsk_01J00000000000000000000098", project_id=PRJ, actor=SVC, idempotency_key="y", data=t)
+    w2.m.step(PRJ)
+    assert w2.report()["verdict"] == "COMPLETE"
+
+
+@pytest.mark.parametrize("journey", ["none", "fail", "unobserved"])
+def test_a_cli_interface_without_an_observed_pass_journey_record_gets_no_implements(
+        tmp_path, producer, verifier, journey):  # noqa: F811
+    """CR-0018 CLI-only: IF-LIST (CLI_COMMAND) is implemented only through a PASS journey record the controller
+    observed for its tier 1 obligation; no record, a FAIL record, or a record with no observation gives none."""
+    ev = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=PRJ)
+    ev.append_evidence(producer.produce(record()))
+    w = World(InMemoryStateStore(), ev, criteria=(AC1, AC2))
+    w.design["interfaces"][1] = {"id": "IF-LIST", "kind": "CLI_COMMAND", "realises": [AC2]}
+    w.design["test_obligations"].append({"id": "TO-CLI", "interfaces": ["IF-LIST"], "criteria": [AC2], "tier": 1})
+    if journey != "none":
+        cli = _ev(5, AC2, test_suite={"tier": 1, "suite_id": "protected-ac1", "digest": record()["test_suite"]["digest"]})
+        if journey == "fail":
+            cli["result"] = {"outcome": "FAIL", "details": "0/1", "logs_digest": "sha256:" + "6" * 64, "gaps": []}
+        ev.append_evidence(producer.produce(cli))
+        if journey == "fail":
+            w.observe(cli["id"], "TO-CLI")
+    w.m.step(PRJ)
+    assert "IF-LIST" in w.report()["unimplemented_interfaces"]
+
+
+def test_a_side_effect_obligation_links_only_through_a_controller_disk_record(tmp_path, producer, verifier):  # noqa: F811
+    """CR-0022: TO-1's contract declares side effects. A record of a test without a disk expectation never links on
+    its own; a record whose test had a disk expectation and whose observation's disk_observation recomputes to the
+    signed digest links criterion and interface; a tampered diff links nothing."""
+    from asmh.core.api import record_digest
+    from asmh.thread.api import disk_observation_digest
+    exp = record_digest({"scope": "working_directory", "start": "empty", "created": ["out/*"]})
+    t1 = {"observes": "final_state", "source": "microvm_guest_agent", "test_digest": "sha256:" + "1" * 64,
+          "start_digest": "sha256:" + "2" * 64, "end_digest": "sha256:" + "3" * 64,
+          "created": [{"path": "out/a.json", "type": "file", "size": 2, "sha256": "ab" * 32}], "changed": [],
+          "removed": [], "complete": True, "problems": []}
+    disk = record(id="evd_01J00000000000000000000301")
+    diff = {"evidence_id": disk["id"], "candidate": disk["subject"]["source_commit"], "obligation_id": "TO-1",
+            "disk_expectation_digest": exp, "complete": True, "tests": [t1]}
+    got = disk_observation_digest(diff)
+    disk.update(disk_expectation_digest=exp, disk_observation_digest=got,
+                disk_snapshots=[{k: t1[k] for k in ("test_digest", "start_digest", "end_digest")}])
+    ev = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=PRJ)
+    ev.append_evidence(producer.produce(record()))
+    ev.append_evidence(producer.produce(disk))
+
+    def world(observation_diff):
+        w = World(InMemoryStateStore(), ev, observe=False)
+        w.design["test_obligations"][0].setdefault("contract", {}).setdefault("expected", {})["side_effects"] = \
+            ["writes out/a.json"]
+        w.observe(record()["id"], "TO-1")
+        if observation_diff is not None:
+            w.observe(disk["id"], "TO-1")
+            with w.store.transaction() as u:
+                t = thaw(u.projections.get("task", w._tasks[-1]).data)
+            t["obligation_set"]["observed"][0].update(disk_expectation_digest=exp, disk_observation_digest=got,
+                                                      disk_observation=observation_diff)
+            w2 = World(InMemoryStateStore(), ev, observe=False)
+            w2.design = w.design
+            w2.observe(record()["id"], "TO-1")
+            w2.engine.create("task", "tsk_01J00000000000000000000097", project_id=PRJ, actor=SVC,
+                             idempotency_key="z", data=t)
+            w = w2
+        w.m.step(PRJ)
+        return w.report()
+    r = world(None)
+    assert r["verdict"] == "INCOMPLETE" and r["unimplemented_interfaces"] == ["IF-SUBMIT"]
+    assert world(diff)["verdict"] == "COMPLETE"
+    assert world({**diff, "complete": False})["unimplemented_interfaces"] == ["IF-SUBMIT"]     # tampered/incomplete

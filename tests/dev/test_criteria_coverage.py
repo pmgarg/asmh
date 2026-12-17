@@ -53,7 +53,7 @@ def test_plain_text_with_apostrophes_is_not_structured():
 def test_registration_refuses_duplicate_trial_texts_end_to_end(tmp_path_factory):
     d = tmp_path_factory.mktemp("qa-keys")
     keys = {n: S._key(d, n) for n in ("qa",)}
-    reg = S.QaSignerRegister([S.register_entry(keys["qa"][1], S.QA_ID, registered_by="owner")])
+    reg = S.QaSignerRegister([S.register_entry(keys["qa"][1], S.QA_ID, use="QUALIFIED", registered_by="owner")])
     t, att = S.Trial(reg), S.attest(keys)
     crit = {"given": "a manager with a pending expense of 120 EUR", "when": "the manager approves it",
             "then": "the expense status is APPROVED and an audit entry is recorded"}

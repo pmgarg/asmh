@@ -10,7 +10,17 @@ The task's obligation set (recorded on the task by the verification controller) 
   foreign-signed evidence is not served);
 * that evidence is CURRENT now (not REVOKED, not STALE against the versions in force: requirement, commit, artifacts,
   suite, environment, policy bundle), is about the candidate under verification, and has the outcome the observation
-  claims.
+  claims;
+* (CR-0020) it was produced under the launch configuration its obligation requires: an expected[] entry without
+  `launch_settings` accepts only the default launch; one with them needs the observation to name the configuration
+  the test required (`launch_configuration_digest`) and the signed record to bind exactly that digest; and a
+  configured obligation is never current on default-launch evidence alone: one of its current records must come
+  from a configuration (applied settings on the observation, recomputing to the signed digest) that sets every
+  name in its launch_settings;
+* (CR-0022) the record and the observation agree on the disk check (`disk_expectation_digest`,
+  `disk_observation_digest`; the observation's disk_observation recomputes to its digest), and an obligation that
+  declares side effects (`contract.expected.side_effects`, or `side_effects` on its expected[] entry) is never
+  current without a record from a test with a disk expectation and a matching controller disk observation.
 
 Anything that cannot be established (no store, unreadable evidence) fails closed with a reason. Observations that do
 not claim to be current, and CANDIDATE_REPORTED ones, are left to the obligation guards (they never satisfy an
@@ -21,7 +31,9 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import AsmhError, thaw
-from asmh.thread.evidence import CONTROLLER, CurrentVersions, evidence_status, stale_reasons
+from asmh.thread.evidence import (CONTROLLER, CurrentVersions, disk_coverage_problem, evidence_status,
+                                  launch_coverage_problem, obligation_disk_problem, obligation_launch_problem,
+                                  stale_reasons)
 
 BUILD_KINDS = ("IMPLEMENTATION", "REPAIR")
 
@@ -41,7 +53,9 @@ def evidence_current_signed(task: Mapping[str, Any], store: Any, current: Curren
         revoked = store.revoked_ids()
     except AsmhError as e:
         return False, f"revocations unreadable: {e}"
+    expected = {e.get("id"): e for e in obs_set.get("expected") or [] if isinstance(e, Mapping)}
     bad: list[str] = []
+    good: dict[Any, list] = {}
     for o in observed:
         if o.get("channel") != "CONTROLLER_OBSERVED" or not o.get("current"):
             continue
@@ -59,6 +73,19 @@ def evidence_current_signed(task: Mapping[str, Any], store: Any, current: Curren
             bad.append(f"{eid}: evidence of another candidate")
         elif rec["result"]["outcome"] != o.get("outcome"):
             bad.append(f"{eid}: observation claims {o.get('outcome')}, signed evidence says {rec['result']['outcome']}")
+        else:
+            lp = (obligation_launch_problem(rec, expected.get(o.get("obligation_id")), o)
+                  or obligation_disk_problem(rec, o))
+            if lp:
+                bad.append(f"{eid}: {lp}")
+            else:
+                good.setdefault(o.get("obligation_id"), []).append((rec, o))
+    for oid in sorted(k for k in {o.get("obligation_id") for o in observed
+                                  if o.get("channel") == "CONTROLLER_OBSERVED" and o.get("current")} if k is not None):
+        for cp in (launch_coverage_problem(expected.get(oid), good.get(oid, [])),
+                   disk_coverage_problem(expected.get(oid), good.get(oid, []))):
+            if cp:
+                bad.append(cp)
     return (not bad), ("; ".join(bad) if bad else "all controller evidence signed and current")
 
 

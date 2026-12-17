@@ -1,0 +1,274 @@
+{
+ "findings": [
+  {
+   "id": "CP12-C1",
+   "title": "Runtime capability conformance qualified on the real runtime and required at the production run boundary",
+   "owners": [
+    "C"
+   ],
+   "root_cause": "RC2: capability conformance was shown by declarations and unit probes, not by the real runtime in the composed plane, and an unqualified runtime could still be selected or started.",
+   "builder_status": "CORRECTED",
+   "correction": "Real probes on the real Pi image (cancel, tool_policy_hook, tool behaviour, no subagent) with a durable ProbeLedger; PiTrial.qualify in the composed plane; require_qualification gates every R01; RuntimeCatalogue(qualification_of=) refuses at T03/R01 and AdapterManager refuses start/resume (cp14j 5138a7e, cp14o c27ce12, cp14p f4b9311, cp14q 199e11f).",
+   "code": [
+    "asmh/adapters/conformance.py",
+    "asmh/adapters/runflow.py",
+    "asmh/adapters/manager.py",
+    "asmh/adapters/api.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_runtime_boundary.py::test_an_unqualified_runtime_is_never_selected_so_t03_holds_the_task",
+    "tests/dev/test_runtime_boundary.py::test_r01_refuses_a_runtime_chosen_earlier_that_is_no_longer_qualified",
+    "tests/dev/test_runtime_boundary.py::test_the_adapter_manager_never_starts_an_unqualified_runtime_whoever_fired_r01",
+    "tests/dev/test_pi_composed_qualification.py::test_an_incomplete_composed_qualification_starts_no_run",
+    "tests/dev/test_pi_qualification.py::test_a_capability_without_its_probe_input_is_recorded_absent"
+   ],
+   "positive_tests": [
+    "tests/dev/test_pi_qualification.py::test_every_declared_capability_of_the_real_pi_image_passes_its_probe",
+    "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_pi_composed_qualification.py::test_the_pi_runtime_is_qualified_through_the_composed_control_plane",
+     "note": "real Pi container, composed control plane"
+    },
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49215506938",
+     "note": "cp14q branch CI, all jobs green"
+    }
+   ],
+   "limitations": "FR-RT-13 subagent probe is a 'no subagent' check: no phase 1 runtime has subagents. Qualification evidence of the microVM runtime comes from A's KVM evaluation runs, not C's branch CI.",
+   "equivalent_search": "Every runtime start path (T03 selection, R01 launch, adapter manager start/resume, PiTrial evaluation) reads the same qualification_of port; qualification_of=None in the evaluation path is refused (C-SW-02 open item noted to A)."
+  },
+  {
+   "id": "CP12-C2",
+   "title": "Unauthorized workspaces are refused by the real start path and the sandbox",
+   "owners": [
+    "C"
+   ],
+   "root_cause": "RC2: workspace confinement was shown by configuration checks, not by a real container start with a hostile K1 workspace.",
+   "builder_status": "CORRECTED",
+   "correction": "K1 start check refuses any workspace the run profile does not allow (CR-0014: adapter AND sandbox enforce store ref + ro independently); hostile workspaces in a real start request start nothing (cp14i e4694bb, cp14d 54b3abc).",
+   "code": [
+    "asmh/adapters/container/stores.py",
+    "asmh/adapters/api.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cr0014_workdir.py::test_an_unauthorised_workspace_in_the_real_start_request_starts_nothing",
+    "tests/dev/test_cr0014_workdir.py::test_the_start_check_refuses_every_workspace_the_profile_does_not_allow",
+    "tests/dev/test_cr0014_workdir.py::test_the_adapter_refuses_before_anything_is_created"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cr0014_workdir.py::test_a_research_run_completes_in_its_read_only_context_store"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cr0014_workdir.py::test_an_unauthorised_workspace_in_the_real_start_request_starts_nothing",
+     "note": "real Pi container through the composed plane"
+    }
+   ],
+   "limitations": "Container isolation in CI; the microVM backend's equivalent checks are B's (MicrovmSandboxBackend) and run on the KVM runner.",
+   "equivalent_search": "All four hostile forms (project workspace, writable store, another zone's store, traversal) and symlinks are tested on the same start path."
+  },
+  {
+   "id": "CP12-C3",
+   "title": "Unauthorized mounts and symlinked store directories fail in a real container",
+   "owners": [
+    "C"
+   ],
+   "root_cause": "RC2: mount plans were checked as data only.",
+   "builder_status": "CORRECTED",
+   "correction": "The store mount is resolved and refused when it is a symlink or outside the store root before any container is created; B's mount_plan_check is enforced by a raising wrapper (cp14i e4694bb).",
+   "code": [
+    "asmh/adapters/container/stores.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cr0014_workdir.py::test_a_symlink_in_the_store_directory_is_refused"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cr0014_workdir.py::test_the_allowed_working_directories_follow_the_trust_zones"
+   ],
+   "production_evidence": [],
+   "limitations": "Shown with the container backend in CI; the microVM mount path is B's.",
+   "equivalent_search": "Same check for every store profile (context_bundle /task, assurance_inputs /assurance)."
+  },
+  {
+   "id": "CP12-C4",
+   "title": "No protected test, reference criterion or grader material in any worker context",
+   "owners": [
+    "C"
+   ],
+   "root_cause": "RC1/RC2: the builder context was checked against caller-supplied collections, and a worker context could be built with no protected-source port.",
+   "builder_status": "CORRECTED",
+   "correction": "TaskContext refuses worker kinds without protected_of; ProtectedSources inventory (protected tests, QA reference criteria, grader material) all required and read from D's store as CONTROLLER; per-run record:context_scan (cp14i, cp14o c27ce12, cp14p f4b9311, cp14q 199e11f).",
+   "code": [
+    "asmh/context/task_context.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_task_context.py::test_a_builder_context_carries_no_protected_test_reference_criterion_or_grader_material",
+    "tests/dev/test_task_context.py::test_no_worker_context_is_built_without_the_protected_source_port",
+    "tests/dev/test_task_context.py::test_an_incomplete_protected_input_inventory_refuses_every_worker_context",
+    "tests/dev/test_task_context.py::test_no_context_reader_reads_a_protected_source"
+   ],
+   "positive_tests": [
+    "tests/dev/test_task_context.py::test_the_planes_protected_store_bodies_are_what_every_worker_context_is_checked_against",
+    "tests/dev/test_task_context.py::test_the_inventory_is_bound_to_the_projects_actual_protected_material_and_recorded_per_run"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_task_context.py::test_the_planes_protected_store_bodies_are_what_every_worker_context_is_checked_against",
+     "note": "D's protected store composed"
+    }
+   ],
+   "limitations": "Leak matching is whole-text plus distinctive lines; a paraphrase of a protected test is not detected.",
+   "equivalent_search": "Every worker kind (builder, research, design, planning, verification) goes through the same objective/context path; test asserts all of them refuse without the port."
+  },
+  {
+   "id": "CP12-C5",
+   "title": "Requirement review bound to the exact requirement version on every Q01 path",
+   "owners": [
+    "C"
+   ],
+   "root_cause": "RC1: Q01 accepted a review passed by the caller without binding it to the current content.",
+   "builder_status": "CORRECTED",
+   "correction": "requirement_binds returns None unless review_binding_problem passes; every Q01 path (submit_spec, submit_attached_spec, direct) binds the review digest via B's approval.request effect (cp14i e4694bb, cp14o c27ce12). Closed by the checkpoint 14 review.",
+   "code": [
+    "asmh/req/service.py",
+    "asmh/req/api.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_requirements.py::test_a_direct_q01_without_the_exact_current_review_never_commits",
+    "tests/dev/test_requirements.py::test_every_service_path_to_q01_refuses_a_review_of_other_content",
+    "tests/dev/test_requirements.py::test_a_review_of_earlier_content_is_refused_after_the_content_changes",
+    "tests/dev/test_requirements.py::test_a_spec_approval_stops_being_current_when_its_review_no_longer_binds"
+   ],
+   "positive_tests": [
+    "tests/dev/test_requirements.py::test_q01_takes_only_the_service_review_of_the_exact_current_version"
+   ],
+   "production_evidence": [],
+   "limitations": "Component and composed-test evidence only (no separate production run); the independent review closed it (checkpoint 14).",
+   "equivalent_search": "All service paths to Q01 enumerated in one test."
+  },
+  {
+   "id": "CP12-C6",
+   "title": "Scripted-model evidence kept apart from real-model evidence",
+   "owners": [
+    "C",
+    "EXIT"
+   ],
+   "root_cause": "RC6: a run result did not record where its model answers came from.",
+   "builder_status": "CORRECTED",
+   "correction": "record:run_model provenance written once per run: PROVIDER only on the gateway's provider transport, TEST_DOUBLE otherwise; pi_smoke requires PROVIDER (cp14i e4694bb, cp14j 5138a7e).",
+   "code": [
+    "asmh/adapters/api.py",
+    "asmh/adapters/pi/runtime.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_model_provenance.py::test_the_provider_path_is_provider_and_any_other_transport_is_a_test_double",
+    "tests/dev/test_model_provenance.py::test_the_record_is_written_once_and_an_unrecorded_run_is_never_a_real_model"
+   ],
+   "positive_tests": [
+    "tests/dev/test_scripted_agent.py::test_a_scripted_builder_runs_on_the_real_runtime_path_and_its_merge_request_names_the_result_commit"
+   ],
+   "production_evidence": [
+    {
+     "kind": "REAL_MODEL",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49144685780",
+     "note": "pi-smoke-4: PROVIDER provenance, 7 calls"
+    }
+   ],
+   "limitations": "",
+   "equivalent_search": "Every model transport goes through B's gateway; only its provider route yields PROVIDER."
+  },
+  {
+   "id": "CP12-P08",
+   "title": "Complete mediation of every real tool and external-action path",
+   "owners": [
+    "C",
+    "B"
+   ],
+   "root_cause": "RC2: mediation was shown for the offered tools only; MODIFY, unoffered tools, late answers and proposal tools were not covered on the real runtime.",
+   "builder_status": "CORRECTED",
+   "correction": "C: every Pi tool call is decided before it runs (late answer = DENY), MODIFY not applicable is refused, unoffered tools never run and are never asked, proposal tools go only to the pipeline (cp14i, cp14p f4b9311). B: MODIFY re-decided on the same snapshot and only the modified action executes.",
+   "code": [
+    "asmh/adapters/pi/runtime.py",
+    "asmh/adapters/tools.py",
+    "asmh/policy/pep.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_run_mediation.py::test_a_tool_the_run_was_not_offered_never_runs_and_is_never_asked",
+    "tests/dev/test_run_mediation.py::test_every_tool_call_is_decided_before_it_runs_and_only_allowed_effects_exist",
+    "tests/dev/test_policy_review12.py::test_p03_pep_refuses_a_modify_that_changes_the_target_without_running_it",
+    "tests/dev/test_policy_review12.py::test_p03_a_modify_is_decided_again_before_it_is_returned"
+   ],
+   "positive_tests": [
+    "tests/dev/test_policy_engine.py::test_modify_executes_only_the_modified_action"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_run_mediation.py::test_every_tool_call_is_decided_before_it_runs_and_only_allowed_effects_exist",
+     "note": "real Pi container, B's real decider on the signed base bundle"
+    }
+   ],
+   "limitations": "Batch 32 found the run trajectory recorded Pi shell requests with an empty command; fixed in cp16b (test_runflow trajectory test). Container isolation in CI.",
+   "equivalent_search": "UNOFFERED inventory covers Pi built-ins, B's registered names and a subagent tool; trajectory mapping checked for every registered tool."
+  },
+  {
+   "id": "CP16-06",
+   "title": "Protected-input declaration resolved from authenticated records",
+   "owners": [
+    "C",
+    "EXIT"
+   ],
+   "root_cause": "RC21: caller-supplied protected-input collections treated as authority.",
+   "builder_status": "CORRECTED",
+   "correction": "declare_protected_inputs_from_records verifies evaluation project, protocol digest, preregistration, held-out corpus digests, QA attestation and D's inventory; frozen once a run exists; context_scan_problems checks every started worker run (cp14v 00763e2). Narrowed by CP17-05.",
+   "code": [
+    "asmh/context/protected_inputs.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_protected_inputs.py::test_missing_substituted_or_unbound_material_is_refused",
+    "tests/dev/test_protected_inputs.py::test_a_project_that_is_not_this_evaluation_is_refused",
+    "tests/dev/test_protected_inputs.py::test_the_declaration_cannot_be_replaced_once_the_trial_has_started",
+    "tests/dev/test_protected_inputs.py::test_an_evaluation_scan_refuses_a_caller_supplied_collection_and_replaced_material",
+    "tests/dev/test_protected_inputs_defect.py::test_an_evaluation_scan_refuses_a_caller_supplied_empty_collection"
+   ],
+   "positive_tests": [
+    "tests/dev/test_protected_inputs.py::test_the_declaration_is_resolved_from_the_authenticated_records_and_bound_to_protocol_and_project"
+   ],
+   "production_evidence": [],
+   "limitations": "Genuine held-out material is outside the repository and owner-held; tests use synthetic records only. The production trial path (CP17-06) is A's.",
+   "equivalent_search": "Same authority rule for the declaration and for every context scan (see CP17-05)."
+  },
+  {
+   "id": "CP17-05",
+   "title": "Protected inputs bound to the exact authorized trial",
+   "owners": [
+    "C"
+   ],
+   "root_cause": "RC21 residual: a declaration and its scans were checked against the latest projection, not the authorization, writer and history.",
+   "builder_status": "CORRECTED",
+   "correction": "Declaration format /3 bound to the TrialAuthorization, write-once; declaration_problems and context_scan_problems read the event history (writer, every version) (cp14z 9fd0c8e). Closed by the checkpoint 18 review.",
+   "code": [
+    "asmh/context/protected_inputs.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_protected_inputs.py::test_two_authorized_batches_under_one_protocol_are_never_mixed",
+    "tests/dev/test_protected_inputs.py::test_an_unverified_or_foreign_authorization_is_refused",
+    "tests/dev/test_protected_inputs.py::test_a_declaration_version_by_another_writer_or_a_second_version_is_not_authoritative",
+    "tests/dev/test_protected_inputs.py::test_every_historical_scan_version_is_checked_not_only_the_latest",
+    "tests/dev/test_protected_inputs.py::test_a_scan_of_a_run_that_is_not_a_worker_run_of_the_project_is_refused"
+   ],
+   "positive_tests": [
+    "tests/dev/test_protected_inputs.py::test_a_registered_execution_needs_the_declaration_bound_to_its_authorization"
+   ],
+   "production_evidence": [],
+   "limitations": "Synthetic records only (no genuine held-out material in builder stores). Component and composed-test evidence only (no separate production run); the independent review closed it (checkpoint 18).",
+   "equivalent_search": "Declaration and scans use the same writer/history rule."
+  }
+ ]
+}

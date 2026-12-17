@@ -48,7 +48,8 @@ from datetime import datetime
 from typing import Any, Callable, Mapping, Protocol
 
 from asmh.context.api import PROTECTED_DECLARATION, declare_protected_inputs_from_records
-from asmh.core.api import TRIAL_RUNNER, AsmhError, Command, Conflict, PolicyDenied, evaluation_of, record_digest, thaw
+from asmh.core.api import (TRIAL_RUNNER, AsmhError, Command, Conflict, PolicyDenied, ReadView, budget_account,
+                           evaluation_of, record_digest, thaw)
 
 CONDUCTOR = {"id": "asmh-trial-conductor", "kind": "service"}
 LIVE_RUN_STATES = frozenset({"REQUESTED", "STARTING", "RUNNING", "RESUMING", "CANCELLING"})
@@ -147,8 +148,10 @@ class Conductor:
     """Drive one project on a composed control plane `cp` (asmh.sched.composition.ControlPlane).
 
     `launcher`: C's RunLauncher over cp.engine (None = no agent runs: the trial can only advance as far as the
-    humans and controllers take it). `human`: the HumanPort answering approvals. `jobs`: cp.maintenance(project_id)
-    or None. `stop_states`: project states that end the trial without a verified increment (the terminal states).
+    humans and controllers take it). `human`: the HumanPort answering approvals. `jobs`: the project's periodic
+    maintenance (lease reaper, approval and waiver expiry, intent reconciliation); None = cp.maintenance(project_id)
+    when the plane composes it (a trial without them left a run with no accepted result RUNNING forever: real-model
+    run 9). `stop_states`: project states that end the trial without a verified increment (the terminal states).
     The trial is DONE when the increment is verified: the project is in VERIFICATION and P12's
     ``system_evidence_current`` holds (CURRENT system-level evidence, all PASS). P12 itself (RELEASE) stays disabled
     until phase 4, so phase 1 ends there. `wait(seconds)` sleeps while runs are live."""
@@ -166,7 +169,9 @@ class Conductor:
                  protected_sources: Mapping[str, Any] | None = None,
                  authorization: Any = None, authority: Callable[[], list[str]] | None = None,
                  protocol_of: Callable[[], Mapping[str, Any]] | None = None, trust_of: Callable[[], Any] | None = None,
-                 execution_of: Callable[[], Mapping[str, Any]] | None = None):
+                 execution_of: Callable[[], Mapping[str, Any]] | None = None, idle_limit_s: float | None = None):
+        if jobs is None and callable(getattr(cp, "maintenance", None)):
+            jobs = cp.maintenance(project_id)
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
         self.workers = dict(workers or {})      # other composed actors with a turn per round (e.g. the verification
         #                                         worker): name -> fn(project_id) -> actions taken (recorded only)
@@ -178,6 +183,11 @@ class Conductor:
         self.provenance = provenance        # project -> {"isolation": ..., "model": ...} read from the run records
         self.stop_states, self.max_rounds, self.wall_limit_s, self.poll_s = stop_states, max_rounds, wall_limit_s, poll_s
         self.wait, self.monotonic = wait, monotonic
+        # owner 2026-12-16: a run that keeps calling the model while nothing moves must not wait for the wall limit.
+        # With live runs and no milestone (project, task or run state, or an ACCEPTED proposal) for idle_limit_s, the
+        # trial ends NO_PROGRESS with its blockers. Committed events alone (budget reservations, refused proposals,
+        # telemetry) are not milestones: an agent looping on refusals produces them without progress.
+        self.idle_limit_s = idle_limit_s
         # A4/E09: the trial's wall limit is anchored on committed state (the project's first event), measured on the
         # plane's clock, so a crash and restart never extends a trial's deadline
         self.clock = clock if clock is not None else getattr(getattr(cp, "clock", None), "dt", None)
@@ -224,6 +234,7 @@ class Conductor:
                 return self._end(rec)
         self._tokens = self._read_tokens(rec)
         rec.progress.clear()
+        last_mark, last_moved = None, self.monotonic()
         while True:
             self._save(rec)
             state = self._project_state()
@@ -254,10 +265,21 @@ class Conductor:
             self._save(rec, round_open=rec.rounds)      # CP15-05: the round is committed as used before any work
             moved = self.round(rec)
             self._save(rec, round_open=None)
+            if self.idle_limit_s is not None:
+                mark = self.milestones()
+                if mark != last_mark:
+                    last_mark, last_moved = mark, self.monotonic()
+                elif self.monotonic() - last_moved > self.idle_limit_s and self.live_runs():
+                    # checked before `moved`: committed events alone (an agent looping on refusals) are not progress
+                    rec.final_state = self._project_state()
+                    rec.outcome = "NO_PROGRESS"
+                    rec.blockers = self.blockers() + [{"live_run": r, "idle_s": round(self.monotonic() - last_moved)}
+                                                      for r in self.live_runs()]
+                    return self._end(rec)
             if moved:
                 rec.pending_human = []
                 continue
-            if self.live_runs():
+            if self.live_runs() or self.pending_retries():   # run 23: a retry backoff is a timed wait, not a stall
                 self.wait(self.poll_s)
                 continue
             rec.final_state = self._project_state()
@@ -274,7 +296,7 @@ class Conductor:
                     self._save(rec, wait_open_at=None)
                     continue
             rec.outcome = why
-            if why == "STALLED":
+            if why in ("STALLED", "BUDGET_EXHAUSTED"):     # run 15: a budget stop said nothing of which budget
                 rec.blockers = self.blockers() + [{"worker": a["actor"], "report": a["action"]} for a in rec.actions
                                                   if a["round"] == rec.rounds and a["actor"] in self.workers]
             return self._end(rec)
@@ -539,10 +561,18 @@ class Conductor:
         for name, fn in self.workers.items():
             self._turn(rec, name, lambda fn=fn: fn(pid))
         self._turn(rec, "human", self._answer_approvals)
+        bookkeeping = 0
         if self.jobs is not None:
-            self._turn(rec, "jobs", lambda: [f"{k} {v}" for k, v in (self.jobs.run_due() or {}).items()
-                                            if v not in ("not_due", "NOT_DUE")])
-        moved = self._seq() - seq0
+            ran: dict[str, str] = {}
+
+            def jobs() -> list[str]:
+                ran.update(self.jobs.run_due() or {})
+                return [f"{k} {v}" for k, v in ran.items() if v not in ("not_due", "NOT_DUE")]
+            self._turn(rec, "jobs", jobs)
+            # a job run writes its own claim and finish records (MaintenanceJobs): not progress by themselves, only
+            # what the job changed (a reaped lease, an expired approval) is
+            bookkeeping = 2 * sum(1 for v in ran.values() if v == "RAN" or str(v).startswith("FAILED"))
+        moved = max(0, self._seq() - seq0 - bookkeeping)
         now = rec.actions[n0:]
         tokens = self._read_tokens(rec)
         changed = sorted(k for k in tokens if tokens[k] != self._tokens.get(k))
@@ -598,6 +628,34 @@ class Conductor:
         return out
 
     # ------------------------------------------------------------------------------------------------ state
+    def pending_retries(self) -> list[str]:
+        """FAILED_RETRYABLE tasks of the project whose retry backoff (the scheduler's committed `retry_backoff`,
+        C03.5) has not elapsed yet on the plane's clock: the scheduler fires T14 once it has, so nothing has stalled.
+        Real-model run 49620859955 was reported STALLED one round after its first build task failed verification
+        (T13), inside that backoff. Without a plane clock there is no backoff to wait for."""
+        if self.clock is None:
+            return []
+        now = self.clock().timestamp()
+        with self.cp.store.read() as u:
+            return sorted(t.entity_id for t in u.projections.list("task")
+                          if t.state == "FAILED_RETRYABLE" and t.data.get("project_id") == self.project_id
+                          and isinstance((t.data.get("retry_backoff") or {}).get("not_before"), (int, float))
+                          and now < float(t.data["retry_backoff"]["not_before"]))
+
+    def milestones(self) -> tuple:
+        """What counts as progress for idle_limit_s: the project's state, its tasks' and runs' states, and how many of
+        its proposals were ACCEPTED."""
+        pid = self.project_id
+        with self.cp.store.read() as u:
+            p = u.projections.get("project", pid)
+            tasks = tuple(sorted((t.entity_id, t.state) for t in u.projections.list("task")
+                                 if t.data.get("project_id") == pid))
+            runs = tuple(sorted((r.entity_id, r.state) for r in u.projections.list("execution_run")
+                                if r.data.get("project_id") == pid))
+            acks = sum(1 for a in u.projections.list("record:proposal_ack")
+                       if a.data.get("project_id") in (None, pid) and a.data.get("status") == "ACCEPTED")
+        return (None if p is None else p.state, tasks, runs, acks)
+
     def live_runs(self) -> list[str]:
         with self.cp.store.read() as u:
             return sorted(r.entity_id for r in u.projections.list("execution_run")
@@ -638,6 +696,17 @@ class Conductor:
             b = {"task": t.entity_id, "kind": t.data.get("kind"), "state": t.state}
             if t.state in ("PENDING", "BLOCKED"):        # why the scheduler does not make it READY (T01 dry run)
                 cmd = Command("task", t.entity_id, "T01", t.version, CONDUCTOR, f"probe:T01:{t.version}", self.project_id)
+                b["failed"] = [str(f) for f in (self.cp.engine.check(cmd) or [])]
+            elif t.state == "SUSPENDED":                  # what suspended it and what it ran out of (run 15)
+                d = thaw(t.data)
+                b.update(reason=d.get("suspension_reason"), need=d.get("suspension_need"), budget=d.get("budget"))
+                run_id = d.get("current_run_id")
+                with self.cp.store.read() as u:
+                    acc = budget_account(ReadView(u), "run", run_id) if isinstance(run_id, str) else None
+                if acc is not None:
+                    b["run_account"] = {k: acc.get(k) for k in ("limits", "spent", "reserved")}
+            elif t.state == "READY":                      # why the scheduler does not lease it (T03 dry run, run 14)
+                cmd = Command("task", t.entity_id, "T03", t.version, CONDUCTOR, f"probe:T03:{t.version}", self.project_id)
                 b["failed"] = [str(f) for f in (self.cp.engine.check(cmd) or [])]
             out.append(b)
         return out

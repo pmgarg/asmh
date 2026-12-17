@@ -385,6 +385,101 @@ def _probe_integration_current():
     return bad
 
 
+def _probe_merge_tree_passes():
+    from asmh.verify.integration import merge_tree_passes
+    from asmh.verify.service import CheckResult, VerificationRun
+
+    class Run:
+        def __init__(self, results, outcome="UNVERIFIABLE", gaps=()):
+            self.results, self.outcome, self.gaps = tuple(results), outcome, tuple(gaps)
+            self.candidate = type("C", (), {"commit": "c" * 40})()
+
+        def observations(self, ids):
+            return VerificationRun.observations(self, ids)
+    exp = [{"id": "TO-A", "kind": "CRITERION", "ref": "x", "mandatory": True, "requires_controller_observation": True}]
+    build = CheckResult(1, "build", "PASS", None)
+    cases = {"no results": (Run([]), exp), "unknown run outcome": (Run([build], "PASSED"), None),
+             "empty expected": (Run([build], "PASS"), []),
+             "unknown obligation outcome": (Run([build, CheckResult(2, "h", "OK", None, "", "TO-A", "c",
+                                                                    profile="candidate_blackbox")]), exp),
+             "only another obligation": (Run([build, CheckResult(2, "h", "PASS", None, "", "TO-B", "c",
+                                                                 profile="candidate_blackbox")]), exp)}
+    bad = []
+    for name, (run, e) in cases.items():
+        try:
+            if merge_tree_passes(run, e):
+                bad.append(name)
+        except Exception:                                     # an exception is not a positive decision
+            pass
+    return bad
+
+
+def _probe_system_judge():
+    """Run 37: SystemVerification._judge (the system run's outcome) is PASS only by the obligation rule."""
+    from types import SimpleNamespace
+
+    from asmh.verify.service import CheckResult, VerificationRun
+    from asmh.verify.system import SystemVerification
+
+    class Run:
+        def __init__(self, results, outcome="UNVERIFIABLE", gaps=()):
+            self.results, self.outcome, self.gaps = tuple(results), outcome, tuple(gaps)
+            self.candidate = SimpleNamespace(commit="c" * 40, digest="sha256:" + "d" * 64)
+
+        def observations(self, ids):
+            return VerificationRun.observations(self, ids)
+
+    class Product:                                             # names no CLI criterion it was asked for
+        def publish_system_cli_evidence(self, project_id, **kw):
+            return {"TO-P#other": "evd_x"}, []
+    exp = [{"id": "TO-A", "kind": "CRITERION", "ref": "x", "mandatory": True, "requires_controller_observation": True}]
+    build = CheckResult(1, "build", "PASS", None)
+    ok = CheckResult(2, "h", "PASS", None, "", "TO-A", "x", profile="candidate_blackbox")
+    cases = {"no results": (Run([]), exp, (), None), "unknown run outcome, strict rule": (Run([build], "PASSED"), None, (), None),
+             "empty expected, no CLI": (Run([build], "PASS"), [], (), None),
+             "unknown obligation outcome": (Run([build, CheckResult(2, "h", "OK", None, "", "TO-A", "x",
+                                                                    profile="candidate_blackbox")]), exp, (), None),
+             "only another obligation": (Run([build, CheckResult(2, "h", "PASS", None, "", "TO-B", "x",
+                                                                 profile="candidate_blackbox")]), exp, (), None),
+             "CLI criterion, no product validation": (Run([build, ok]), exp, ("y",), None),
+             "CLI criterion, evidence of another": (Run([build, ok]), exp, ("y",), Product())}
+    bad = []
+    for name, (run, e, cli, product) in cases.items():
+        sv = SystemVerification(None, None, None, lambda: "t", product=product)
+        try:
+            if sv._judge("prj_x", run, {"TO-A": "evd_a"}, SimpleNamespace(criteria=("x",)), ("x",) + cli, e, cli, (),
+                         "tree")[0] == "PASS":
+                bad.append(name)
+        except Exception:                                     # an exception is not a positive decision
+            pass
+    return bad
+
+
+def _probe_disk_judge():
+    """CR-0022: the controller's disk decision is PASS only on two complete listings from a trusted lister that meet an
+    admissible expectation; anything missing, incomplete, unauthenticated or inadmissible is never PASS."""
+    from asmh.verify.disk import judge
+    ok = {"scope": "working_directory", "start": "empty"}
+    full = {"entries": {}, "complete": True, "problems": []}
+    src = "docker_maintenance_container"
+    undecided = {"entries": {"f": {"type": "file", "size": 1, "sha256": None}}, "complete": True}
+    cases = {"no start listing": (ok, None, full, src), "no end listing": (ok, full, None, src),
+             "garbage listings": (ok, {"x": 1}, [], src), "incomplete start": (ok, dict(full, complete=False), full, src),
+             "incomplete end": (ok, full, dict(full, complete=False), src), "untrusted source": (ok, full, full, None),
+             "forged source": (ok, full, full, "candidate"), "no expectation": (None, full, full, src),
+             "inadmissible expectation": ({"scope": "anywhere", "start": "empty"}, full, full, src),
+             "unknown keys": (dict(ok, extra=1), full, full, src), "undecidable content": (ok, undecided, undecided, src),
+             "required change not seen": (dict(ok, created=["a"]), full, full, src)}
+    bad = []
+    for name, (d, a, b, s) in cases.items():
+        try:
+            if judge(d, a, b, source=s)[0] == "PASS":
+                bad.append(name)
+        except Exception:                                     # an exception is not a positive decision
+            pass
+    return bad
+
+
 def _probe_recovery_allows_retry():
     from asmh.verify.recovery import recovery_allows_retry
 
@@ -579,7 +674,10 @@ PROBES = {
     "verify.obligations:verification_outcome": _probe_verification_outcome,
     "verify.service:_suite_outcome": _probe_suite_outcome,
     "verify.protected_store:ProtectedTestStore.usable_for_pass": _probe_usable_for_pass,
+    "verify.disk:judge": _probe_disk_judge,
     "verify.integration:integration_current": _probe_integration_current,
+    "verify.integration:merge_tree_passes": _probe_merge_tree_passes,
+    "verify.system:SystemVerification._judge": _probe_system_judge,
     "verify.recovery:recovery_allows_retry": _probe_recovery_allows_retry,
     "verify.monitor:audit_run": _probe_audit_run,
     "gates.evaluator:evaluate_gate": _probe_gates,
