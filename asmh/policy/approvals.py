@@ -76,6 +76,9 @@ EVAL_OPERATOR_REVIEW_RECORDS = ("research_plan", "design_compilation")
 # CR-0024: a TEST_REVIEW is AUTOMATED_RULE (the CR-0012 operator, development only) or HUMAN; qualification and
 # acceptance use only HUMAN reviews bound to the candidate evidence shown (subject type of D's protected tests)
 TEST_REVIEW_SUBJECT = "protected_test"
+# the human TEST_REVIEW of a qualification packet (C7/C8) is its own subject (id = the test handle), so development
+# TEST_REVIEW binds of "protected_test" never change; its binds provider adds the candidate evidence shown
+TEST_REVIEW_QUALIFICATION_SUBJECT = "protected_test_qualification"
 TEST_REVIEW_HUMAN, TEST_REVIEW_AUTOMATED = "HUMAN", "AUTOMATED_RULE"
 OPERATOR_SCHEMA_FILE = "approval.cr-0012.schema.json"   # byte copy of governance/change-requests/CR-0012.approval-operator.schema.json
 BIND_KEYS = ("requirement_versions", "artifact_digests", "evidence_ids", "policy_bundle_digest")
@@ -530,7 +533,8 @@ class ApprovalGuards:
     def qualifying_test_review(self, view: ReadView, project_id: str, handle: str, *,
                                evidence_ids: Iterable[str]) -> tuple[bool, str]:
         """CR-0024 C2/C8 reader for qualification and acceptance: the protected test `handle` counts only with a
-        GRANTED, unexpired TEST_REVIEW in this project decided by a HUMAN reviewer (never the CR-0012 operator, whose
+        GRANTED, unexpired TEST_REVIEW of ("protected_test_qualification", handle) in this project decided by a HUMAN
+        reviewer (never the CR-0012 operator, whose
         AUTOMATED_RULE reviews are development-only), whose binds digest equals the test's CURRENT binds (body digest,
         requirement version and, for a qualification packet, the candidate evidence the reviewer was shown), whose
         bound `evidence_ids` include every candidate evidence id the qualification uses, none of them revoked.
@@ -538,7 +542,7 @@ class ApprovalGuards:
         need = sorted(set(evidence_ids or ()))
         if not need:
             return False, "no candidate evidence named for the qualification (fail closed)"
-        subject = (TEST_REVIEW_SUBJECT, handle)
+        subject = (TEST_REVIEW_QUALIFICATION_SUBJECT, handle)
         current = self.current_digest(view, subject)
         if current is None:
             return False, "the protected test is unknown or has no binds provider (fail closed)"
@@ -743,6 +747,11 @@ class ApprovalService:
                     not (binds or {}).get("artifact_digests") or required_acknowledgements):
                 raise ValidationError("a request-part resolution binds the resolution record digest (which holds the "
                                       "request and part digests) and acknowledges no assumptions (CR-0021)")
+            if subject[0] == TEST_REVIEW_QUALIFICATION_SUBJECT and (
+                    kind != "TEST_REVIEW" or not (binds or {}).get("evidence_ids")
+                    or not (binds or {}).get("artifact_digests")):
+                raise ValidationError("a qualification test review is a TEST_REVIEW binding the test body digest and "
+                                      "the candidate evidence shown (CR-0024 C8)")
             phase, what = DISABLED["release"]
             if kind in RELEASE_APPROVAL_KINDS and RUNTIME_PHASE < phase:
                 raise PolicyDenied(f"{kind} approvals decide {what}, disabled until phase {phase} (R31)")

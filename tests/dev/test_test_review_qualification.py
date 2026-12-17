@@ -13,7 +13,9 @@ from __future__ import annotations
 import pytest
 
 from asmh.core.api import ReadView
-from asmh.policy.api import (EVAL_OPERATOR_ID, TEST_REVIEW_AUTOMATED, TEST_REVIEW_HUMAN, TEST_REVIEW_SUBJECT)
+from asmh.core.api import ValidationError
+from asmh.policy.api import (EVAL_OPERATOR_ID, TEST_REVIEW_AUTOMATED, TEST_REVIEW_HUMAN,
+                             TEST_REVIEW_QUALIFICATION_SUBJECT as TEST_REVIEW_SUBJECT)
 from tests.dev.policy_fixtures import PRJ
 from tests.dev.test_approvals import H
 from tests.dev.test_eval_operator import OP, operator_decision, store, world  # noqa: F401
@@ -98,12 +100,32 @@ def test_a_review_bound_to_a_superseded_test_requirement_or_evidence_set_is_refu
     assert not ok and "superseded" in why
 
 
-def test_a_review_not_shown_the_qualification_evidence_is_refused(w):
-    w.binds[TEST_REVIEW_SUBJECT][HANDLE] = binds(evidence=())        # a development-time review: no evidence shown
-    human_grant(w)
+def test_a_qualification_review_must_bind_the_evidence_shown(w):
+    w.binds[TEST_REVIEW_SUBJECT][HANDLE] = binds(evidence=())
+    with pytest.raises(ValidationError):
+        review(w)                                                      # nothing shown: not a qualification review
+    with pytest.raises(ValidationError):
+        w.svc.request(project_id=PRJ, kind="REVIEW", required_role="reviewer", binds=binds(),
+                      scope={"action": "approve.REVIEW", "target": f"{TEST_REVIEW_SUBJECT}/{HANDLE}"},
+                      subject=(TEST_REVIEW_SUBJECT, HANDLE),
+                      requested_by={"id": "asmh-verification-controller", "kind": "service"})
+
+
+def test_a_development_review_of_the_test_never_qualifies(w):
+    """The development TEST_REVIEW is on subject ("protected_test", handle): a human grant there is not a
+    qualification review, whatever it binds."""
+    from asmh.policy.api import TEST_REVIEW_SUBJECT as DEV
+    w.binds[DEV] = {HANDLE: binds(evidence=())}
+    w.g.subject_binds[DEV] = lambda view, sid: w.binds[DEV].get(sid)
+    a = w.svc.request(project_id=PRJ, kind="TEST_REVIEW", required_role="reviewer", binds=w.binds[DEV][HANDLE],
+                      scope={"action": "approve.TEST_REVIEW", "target": f"{DEV}/{HANDLE}"}, subject=(DEV, HANDLE),
+                      requested_by={"id": "asmh-verification-controller", "kind": "service"})
+    w.svc.grant(a, H("quinn"), w.svc.record(a)["binds_digest"])
     ok, why = qualifies(w)
-    assert not ok and "was not shown candidate evidence" in why
-    w.binds[TEST_REVIEW_SUBJECT][HANDLE] = binds()
+    assert not ok and why == "no qualifying human TEST_REVIEW"
+
+
+def test_a_review_not_shown_all_the_qualification_evidence_is_refused(w):
     human_grant(w)
     ok, why = qualifies(w, (EV1, EV2))                                 # the qualification uses more than was shown
     assert not ok and EV2 in why
