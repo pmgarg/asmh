@@ -51,14 +51,17 @@ _LAUNCH_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 
 def validate_evidence_record(record: Any) -> None:
-    """K5 entities/verification-evidence plus the CR-0020 overlay: an optional top-level
-    `launch_configuration_digest` (^sha256:[0-9a-f]{64}$). The rest of the record is checked against the frozen
-    schema unchanged (D's overlay asmh.verify.api.schema_errors states the same)."""
-    if isinstance(record, Mapping) and LAUNCH_FIELD in record:
-        v = record[LAUNCH_FIELD]
-        if not isinstance(v, str) or not _LAUNCH_DIGEST.match(v):
-            raise ValidationError(f"{LAUNCH_FIELD} must match ^sha256:[0-9a-f]{{64}}$")
-        record = {k: x for k, x in record.items() if k != LAUNCH_FIELD}
+    """K5 entities/verification-evidence plus the overlays: optional top-level `launch_configuration_digest`
+    (CR-0020), `disk_expectation_digest` and `disk_observation_digest` (CR-0022), each ^sha256:[0-9a-f]{64}$. The rest
+    of the record is checked against the frozen schema unchanged (D's overlay asmh.verify.api.schema_errors states the
+    same)."""
+    if isinstance(record, Mapping):
+        for field in OVERLAY_FIELDS:
+            if field in record:
+                v = record[field]
+                if not isinstance(v, str) or not _LAUNCH_DIGEST.match(v):
+                    raise ValidationError(f"{field} must match ^sha256:[0-9a-f]{{64}}$")
+        record = {k: x for k, x in record.items() if k not in OVERLAY_FIELDS}
     _schema().validate("entities/verification-evidence.schema.json", record)
 
 
@@ -267,6 +270,78 @@ def launch_configuration_digest(settings: Mapping[str, Any]) -> str:
 
 DEFAULT_LAUNCH = launch_configuration_digest({})
 
+# CR-0022: a protected BLACK_BOX test may declare a structured `disk` expectation; the controller runs it in a fresh
+# writable working directory, diffs that directory after stopping the candidate and records the diff as a
+# CONTROLLER_OBSERVED `disk_observation` {created, changed, removed: [{path, type, size, sha256}]}. The observation
+# and the signed CRITERION record carry `disk_expectation_digest` (record_digest of the test's `disk`) and
+# `disk_observation_digest` (record_digest of the disk_observation). An obligation whose contract declares
+# `expected.side_effects` is never current without such a record.
+DISK_EXPECTATION_FIELD = "disk_expectation_digest"
+DISK_OBSERVATION_FIELD = "disk_observation_digest"
+OVERLAY_FIELDS = (LAUNCH_FIELD, DISK_EXPECTATION_FIELD, DISK_OBSERVATION_FIELD)
+
+
+def side_effect_obligation(item: Mapping[str, Any] | None) -> bool:
+    """Whether an obligation declares side effects: the design's `contract.expected.side_effects`, or the same list
+    carried on the obligation set's expected[] entry (`side_effects`). Non-list values count as declared (fail
+    closed: the stricter rule applies)."""
+    if not isinstance(item, Mapping):
+        return False
+    contract = item.get("contract")
+    expected = contract.get("expected") if isinstance(contract, Mapping) else None
+    for v in ((expected or {}).get("side_effects") if isinstance(expected, Mapping) else None,
+              item.get("side_effects")):
+        if v is not None and (not isinstance(v, (list, tuple)) or len(v) > 0):
+            return True
+    return False
+
+
+def disk_observation_digest(observation: Mapping[str, Any]) -> str:
+    """The digest every party computes for a controller's disk observation (record_digest)."""
+    if not isinstance(observation, Mapping) or not all(
+            isinstance(observation.get(k), (list, tuple)) for k in ("created", "changed", "removed")):
+        raise ValidationError("a disk observation is an object with created, changed and removed lists")
+    return record_digest(dict(observation))
+
+
+def obligation_disk_problem(record: Mapping[str, Any], observation: Mapping[str, Any] | None) -> str | None:
+    """Whether a record and the controller's observation agree on the disk check (CR-0022): both bind the same
+    `disk_expectation_digest` and `disk_observation_digest` (both absent: no disk check), never one without the
+    other, and the observation's `disk_observation` recomputes to the digest. None = they agree."""
+    o = observation or {}
+    for field in (DISK_EXPECTATION_FIELD, DISK_OBSERVATION_FIELD):
+        if record.get(field) != o.get(field):
+            if o.get(field) is None:
+                return f"evidence binds {field} {record.get(field)}, the observation names none"
+            if record.get(field) is None:
+                return f"evidence binds no {field}, the observation names {o.get(field)}"
+            return f"evidence binds {field} {record.get(field)}, the observation says {o.get(field)}"
+    exp, got = o.get(DISK_EXPECTATION_FIELD), o.get(DISK_OBSERVATION_FIELD)
+    if (exp is None) != (got is None):
+        return "a disk expectation without a disk observation, or the reverse"
+    if got is not None:
+        try:
+            if disk_observation_digest(o.get("disk_observation")) != got:
+                return "the observation's disk_observation does not recompute to its digest"
+        except AsmhError as e:
+            return f"the observation's disk_observation is unreadable ({e})"
+    return None
+
+
+def disk_coverage_problem(obligation: Mapping[str, Any] | None,
+                          pairs: Iterable[tuple[Mapping[str, Any], Mapping[str, Any]]]) -> str | None:
+    """CR-0022: a side-effect obligation is never current without one (signed record, observation) pair whose test
+    had a disk expectation and whose observation's disk_observation recomputes to the signed digest. None = covered
+    (or the obligation declares no side effects)."""
+    if not side_effect_obligation(obligation):
+        return None
+    for rec, o in pairs:
+        if (rec.get(DISK_EXPECTATION_FIELD) and rec.get(DISK_OBSERVATION_FIELD)
+                and obligation_disk_problem(rec, o) is None):
+            return None
+    return (f"obligation {(obligation or {}).get('id')} declares side effects and has no current evidence from a test "
+            "with a disk expectation and a matching controller disk observation")
+
 
 def named_launch(item: Mapping[str, Any] | None) -> str | None:
     """An exact launch configuration an obligation pins: its `launch_configuration_digest`, else the digest of its
@@ -365,10 +440,11 @@ def launch_coverage_problem(obligation: Mapping[str, Any] | None,
 
 def gate_use_problems(record: Mapping[str, Any], cur: CurrentVersions, revoked_ids: Iterable[str], *,
                       project_id: str, required_artifacts: Iterable[str],
-                      launch_configuration: str | None = None) -> list[str]:
+                      launch_configuration: str | None = None, disk_expectation: str | None = None) -> list[str]:
     """Why this evidence cannot be used by a gate now (K3 section 5, owner review A11): it must be this project's,
     CURRENT (not revoked, every bound version the current one), PASS, and cover EVERY artifact digest the gate
-    requires (ev.artifact_digests a superset of the gate's digests), not merely be a subset of current artifacts."""
+    requires (ev.artifact_digests a superset of the gate's digests), not merely be a subset of current artifacts.
+    A gate that names a disk expectation (CR-0022) needs a record binding that expectation and a disk observation."""
     out = []
     if record.get("project_id") != project_id:
         out.append("evidence of another project")
@@ -386,10 +462,18 @@ def gate_use_problems(record: Mapping[str, Any], cur: CurrentVersions, revoked_i
     lp = launch_problem(record, launch_configuration)
     if lp:
         out.append(lp)
+    if disk_expectation is not None:
+        if record.get(DISK_EXPECTATION_FIELD) != disk_expectation:
+            out.append(f"evidence binds disk expectation {record.get(DISK_EXPECTATION_FIELD)}, the gate names "
+                       f"{disk_expectation}")
+        elif not record.get(DISK_OBSERVATION_FIELD):
+            out.append("evidence binds no disk observation")
     return out
 
 
 def satisfies_gate(record: Mapping[str, Any], cur: CurrentVersions, revoked_ids: Iterable[str], *,
-                   project_id: str, required_artifacts: Iterable[str], launch_configuration: str | None = None) -> bool:
+                   project_id: str, required_artifacts: Iterable[str], launch_configuration: str | None = None,
+                   disk_expectation: str | None = None) -> bool:
     return not gate_use_problems(record, cur, revoked_ids, project_id=project_id,
-                                 required_artifacts=required_artifacts, launch_configuration=launch_configuration)
+                                 required_artifacts=required_artifacts, launch_configuration=launch_configuration,
+                                 disk_expectation=disk_expectation)

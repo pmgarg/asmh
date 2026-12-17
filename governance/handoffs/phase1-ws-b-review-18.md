@@ -164,3 +164,17 @@ Names agreed with C: subject ("request_resolution", <record:request_resolution i
 * SPEC binds (condition 9): C adds record_digest(coverage report) to `requirement_binds` artifact_digests. The approval service needs nothing more: the binds digest changes, so the grant is refused and approval_current(SPEC) turns false. The test shows both, and also the provider returning None.
 
 Tests: tests/dev/test_request_resolution_owner_only.py (43). The approval, eval-operator, requirement and policy suites pass (866).
+
+Revision (same day, C's provider in ws-c-cp17f 21b5e43): `request_resolution_binds` returns `{"artifact_digests": [<one digest over the resolution record>]}`; the record itself holds the request and part digests. `request()` now requires a non-empty `artifact_digests` (was: at least two). 52d0aae, frozen as phase1/ws-b-cp40; CI https://github.com/pmgarg/asmh/actions/runs/49853082867 green (second attempt; the first failed in the runner-image apt step only). Ledger 7bf5a98: S1.4.3, S1.5.4, S1.10.2, S1.12.1, S1.12.2 CANDIDATE_READY at 52d0aae; none ACCEPTED.
+
+## Addendum (2026-12-17): CR-0022 B part, disk expectation and disk observation in evidence currency
+
+Owner-approved 02:17 UTC (gov ec8e3b1). Field names from D (phase1/ws-d-batch-75): a protected BLACK_BOX test may carry `disk` {scope, start, created/changed/removed [glob], allow_other}; `disk_expectation_digest` = record_digest(disk); the controller's observation adds `disk_observation` {created, changed, removed: [{path, type, size, sha256}]} and `disk_observation_digest` = record_digest(disk_observation); the signed CRITERION record binds both digests.
+
+* `validate_evidence_record` (overlay) accepts the two optional digests (^sha256:[0-9a-f]{64}$); nothing else, so the diff itself never enters the signed record.
+* `obligation_disk_problem(record, observation)`: record and observation bind the same two digests (both absent = no disk check), never one without the other, and the observation's `disk_observation` recomputes to the digest (unreadable = not current).
+* `disk_coverage_problem(obligation, pairs)`: an obligation that declares side effects (`contract.expected.side_effects` in the design, or `side_effects` on its obligation-set expected[] entry) is never current without one pair whose test had a disk expectation and whose observation passes the rule above. Records of its other tests then count as additional evidence.
+* Applied in the T12 guard `evidence_current_signed` (per observation, then per obligation), in the trace maintainer (verifies/implements links), and in `gate_use_problems(disk_expectation=)` (a gate naming an expectation needs that digest and a disk observation).
+* Exports in asmh.thread.api: DISK_EXPECTATION_FIELD, DISK_OBSERVATION_FIELD, disk_observation_digest, obligation_disk_problem, disk_coverage_problem, side_effect_obligation.
+
+Tests: tests/dev/test_disk_observation_binding.py (15, signed store included) and tests/dev/test_trace_maintainer.py::test_a_side_effect_obligation_links_only_through_a_controller_disk_record. D: if the T12 expected[] entries do not carry the obligation's side effects, copy `side_effects` from the design contract onto them (as with `launch_settings`); otherwise the guard cannot know an obligation is side-effecting and only the trace maintainer (which reads the design) enforces coverage.
