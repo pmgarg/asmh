@@ -464,7 +464,7 @@ def test_one_real_model_composed_trial_in_microvms(evidence, policy_trust, signe
     report: dict = {"format": "asmh-real-model-trial/1", "commit": os.environ.get("GITHUB_SHA"), "model": MODEL_ID,
                     "budget_usd": budget, "ledger_run": os.environ["ASMH_LEDGER_RUN"],
                     "qualification": "DEVELOPMENT (not qualified: no preregistration, authorization or held-out grading)",
-                    "qa_manifest": "DEVELOPMENT QA stand-in: request-derived checks, every check names every criterion",
+                    "qa_manifest": "DEVELOPMENT QA stand-in: request-derived checks; each check names only the criteria it observes (RM-44)",
                     "request_variant": variant, "request": F.TRIAL_REQUEST["text"]}
     gateways: list = []
     work = Path(tempfile.mkdtemp(prefix="asmh-rm-"))     # short: every AF_UNIX socket path stays <= 107 bytes
@@ -524,6 +524,19 @@ def test_one_real_model_composed_trial_in_microvms(evidence, policy_trust, signe
             report["usage"] = _usage(p, [r.entity_id for r in runs])
             report["runs_unrecorded"] = {r.entity_id: r.state for r in runs
                                          if report["model_provenance"].get(r.entity_id) == "UNRECORDED"}
+            # owner 2026-12-17 07:31 UTC: keep what the real agents produced, privately on the runner, so every check
+            # can be replayed over it at no model cost before credit is spent (asmh.evals.run_archive; never uploaded)
+            try:
+                from asmh.evals.run_archive import write_archive
+                from asmh.verify.api import CONTROLLER
+                root = Path(os.environ.get("ASMH_RUN_ARCHIVE") or Path.home() / "asmh-run-archive")
+                of = getattr(p.cp, "protected_store_of", None)
+                arch = write_archive(root, os.environ.get("GITHUB_RUN_ID", "local"), p.store, p.prj,
+                                     of(p.prj) if of is not None else None, CONTROLLER)
+                report["run_archive"] = f"~/{arch.relative_to(Path.home())}" if arch.is_relative_to(Path.home()) \
+                    else arch.name
+            except Exception as exc:          # the archive never hides the run's own outcome or spend
+                report["run_archive"] = f"NOT WRITTEN: {type(exc).__name__}: {str(exc)[:300]}"
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
     assert report["model_calls"] > 0, report
