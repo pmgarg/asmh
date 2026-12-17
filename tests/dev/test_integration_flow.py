@@ -2605,12 +2605,16 @@ def _authored_body(p, criterion: str) -> bytes:
              "            return r.status, json.load(r)",
              "    except urllib.error.HTTPError as e:",
              "        return e.code, None", "", "",
+             "def _expect(status, payload, want_status, want):",
+             "    # run 44: real test authors assert through a module helper; the controller's analysis follows it",
+             "    assert status == want_status",
+             "    for k, v in want.items():",
+             "        assert payload[k] == v", "", "",
              "def test_criterion():",
              "    # " + " / ".join(str(crit.get(k)) for k in ("given", "when", "then")),
              "    status, payload = _call(%r)" % req.group(2),
-             "    assert status == %s" % status.group(1)]
-    if body is not None:                   # every member the Then names, with its exact value
-        lines += ["    assert payload[%r] == %r" % (k, v) for k, v in json.loads(body.group(1)).items()]
+             "    _expect(status, payload, %s, %r)" % (status.group(1),
+                                                     json.loads(body.group(1)) if body is not None else {})]
     return ("\n".join(lines) + "\n").encode()
 
 
