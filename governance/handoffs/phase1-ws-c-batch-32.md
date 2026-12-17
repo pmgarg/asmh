@@ -749,3 +749,9 @@ Limitations: A's trial helpers still bind a fixed `model=`; until they bind `rou
 - The ack the runtime returns is the pipeline's {proposal_id, status, committed {entity, id, version}} (or REJECTED with errors).
 - Tests: test_scripted_agent unit (preamble line, nested, latest wins, non-JSON) and a real Pi run that writes {{ack:status}}/{{ack:committed.id}} into its workspace and reads them back (ACCEPTED, the committer's id).
 - Based on cp17q, without the local S1.5.5 commit (waits on B's ToolRegistry export).
+
+## cp17s: a SUPERSEDED or WITHDRAWN requirement binds no approval (B's FR-GT-05 ask, Dec 17)
+
+- asmh/req/records.py requirement_binds returns None when the requirement is SUPERSEDED or WITHDRAWN (NOT_CURRENT). With B's A04 re-check, v1's SPEC approval goes STALE after Q04, although v1's own content never changes (a new version is a new entity).
+- Test: test_requirements::test_a_superseded_version_binds_no_approval_so_its_spec_approval_goes_stale (v1 still binds while v2 is a DRAFT; after v2 approval + Q04 it binds None; v2 binds version 2).
+- Consumers checked: test_requirements, test_req_proposals, test_request_coverage, test_threat_model, test_integration_flow, test_cr0024: 399 passed on realmodel + C (13 skips are runner-image tests, unrelated).
