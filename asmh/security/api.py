@@ -56,11 +56,11 @@ __all__ += ["SignerKms", "SignerServer", "load_key", "provision_keys", "sign_via
 from asmh.security.gateway import (Budget, GatewayConfig, ModelGateway, PinnedHTTPS, Price,  # noqa: F401,E402
                                    Transport, UsageRecord)
 from asmh.security.model_routes import (ModelRoute, RoutedGateway, RunRequirements, aggregate_cover,  # noqa: F401,E402
-                                        choose_route, load_ledger, redact_request)
+                                        choose_route, load_ledger, redact_request, reservation_cover)
 
 __all__ += ["Budget", "GatewayConfig", "ModelGateway", "PinnedHTTPS", "Price", "Transport", "UsageRecord",
             "ModelRoute", "RoutedGateway", "RunRequirements", "aggregate_cover", "choose_route", "load_ledger",
-            "redact_request"]
+            "redact_request", "reservation_cover"]
 from asmh.security.run_effects import (RunCredentials, SandboxBackend, SandboxManager,  # noqa: F401,E402
                                        broker_effects, sandbox_effects, sandbox_plan)
 
