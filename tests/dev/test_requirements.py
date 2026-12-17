@@ -320,6 +320,26 @@ def test_build_tasks_reference_only_approved_versions(env):
         svc.new_version(v2, ELICIT, body(), idempotency_key="v3")
 
 
+def test_a_superseded_version_binds_no_approval_so_its_spec_approval_goes_stale(env):
+    """FR-GT-05 (B's A04): once v2 is approved and v1 SUPERSEDED, v1's binds provider returns None, so v1's SPEC
+    approval can no longer be current; v2 binds its own version."""
+    svc, *_ = env
+    rid = svc.draft(ELICIT, body(), idempotency_key="d")
+    svc.submit_spec(rid, review=GOOD_REVIEW, elicitation_report=None, idempotency_key="s")
+    _approve(svc, rid)
+    assert requirement_binds_of(svc, rid) is not None
+    v2 = svc.new_version(rid, ELICIT, body(statement="A manager can approve or reject a pending expense."),
+                         idempotency_key="v2")
+    assert requirement_binds_of(svc, rid) is not None          # v1 is still the current approved version
+    svc.submit_spec(v2, review=svc.current_review(v2), elicitation_report=None, idempotency_key="s2")
+    _approve(svc, v2)
+    p1 = svc.get("requirement", rid)                             # Q04 as A's replanner fires it (its fan-out)
+    svc.engine.transition(Command("requirement", rid, "Q04", p1.version, {"id": "owner", "kind": "human"}, "q04", PRJ))
+    assert _state(svc, "requirement", rid) == "SUPERSEDED"
+    assert requirement_binds_of(svc, rid) is None
+    assert requirement_binds_of(svc, v2)["requirement_versions"] == [{"id": v2, "version": 2}]
+
+
 # --------------------------------------------------------------------------------------------- derivation (S1.16.9)
 
 def _approved_parent(svc):
