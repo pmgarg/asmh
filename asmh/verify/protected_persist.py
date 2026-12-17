@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS access_log (seq INTEGER PRIMARY KEY, principal TEXT N
 """
 # calls that change nothing and log nothing: no transaction needed
 _PURE = frozenset({"status", "usable_for_pass", "suite_digest", "access_log", "verify_log", "handle_of",
-                   "current_requirement_version", "review_binding_problems", "semantic_review"})
+                   "current_requirement_version", "review_binding_problems", "semantic_review",
+                   "qualification_evidence"})
 
 
 def store_path(root: str | os.PathLike, project_id: str) -> Path:
