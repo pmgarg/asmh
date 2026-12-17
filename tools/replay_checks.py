@@ -26,6 +26,17 @@ the runner's key, or by the owner's one-time step on a runner that already held 
   python tools/replay_checks.py --record-legacy [ARCHIVE_ROOT]          (lists what it would record; writes nothing)
   python tools/replay_checks.py --record-legacy --yes [ARCHIVE_ROOT]    (seals that list; refused if one exists)
 
+Checkpoint 21 cold review 3 N3-03: an edited seal key_id or a deleted / unusable seal key never hides a regression.
+The MAC is verified before the key_id is acted on (an edited key_id is ARCHIVE_INCOMPLETE). Once the runner has sealed
+anything, a seal under another key is FOREIGN_KEY (ARCHIVE_INCOMPLETE, fails) unless the owner retired it, and a
+missing or unusable key is KEY_LOST (fails; the command prints what the owner must do). The owner's retire step lists
+the archives this runner cannot verify (sealed with another key, or with the lost key: then a new key is created) with
+the key_id each claims and its digest, and records them, MACed with the runner's key; they are replayed UNCONFIRMED,
+never PASS, and only while unchanged:
+
+  python tools/replay_checks.py --retire-key [ARCHIVE_ROOT]             (lists what it would retire; writes nothing)
+  python tools/replay_checks.py --retire-key --yes [ARCHIVE_ROOT]       (records that list)
+
   python tools/replay_checks.py [ARCHIVE_ROOT] [--invalidations PATH]
       (defaults: ~/asmh-run-archive, evals/replay/invalidated.json)
 """
@@ -60,8 +71,43 @@ def _record_legacy(root: Path, yes: bool) -> int:
     return 0
 
 
+KEY_LOST_STEPS = ("the owner restores the runner's seal key file from the runner's own backup "
+                  "($ASMH_RUN_ARCHIVE_SEAL_KEY or the runner config directory; the runner's own file, mode 0600, "
+                  "32 bytes). Only if it is lost "
+                  "for good: move any unusable key file aside, run `python tools/replay_checks.py --retire-key "
+                  "[ARCHIVE_ROOT]`, inspect every listed archive, then run it again with --yes (a new key is created; "
+                  "the listed archives are replayed UNCONFIRMED, never PASS)")
+
+
+def _retire_key(root: Path, yes: bool) -> int:
+    """The owner's retirement of archives this runner cannot verify (names, claimed key ids and digests only)."""
+    from asmh.evals.run_archive import SealKeyError, retire_key
+    if not root.is_dir():
+        print(f"RETIRE: NO_ARCHIVE: no run archive at {root.name}")
+        return 2
+    try:
+        r = retire_key(root, write=yes)
+    except SealKeyError as e:
+        print(f"RETIRE: REFUSED: {e}")
+        return 2
+    for name, a in r["archives"].items():
+        print(f"RETIRE: {name} {a['kind']} key_id {a['key_id']} {a['digest']}")
+    n = len(r["archives"])
+    if r["new_key"]:
+        print("RETIRE: the runner's seal key is missing: "
+              + ("a new seal key was created and the record MACed with it" if r["written"]
+                 else "--yes creates a new seal key and MACs the record with it"))
+    if yes:
+        print(f"RETIRE: RETIRED {n} archive(s) this runner cannot verify; they are replayed UNCONFIRMED, never PASS, "
+              "and only while unchanged" if n or r["written"] else "RETIRE: 0 archive(s) to retire (nothing written)")
+    else:
+        print(f"RETIRE: {n} archive(s) would be retired. DRY RUN: inspect each listed archive, then run again with "
+              "--yes")
+    return 0
+
+
 def main(argv=None) -> int:
-    from asmh.evals.run_archive import VACUOUS, public_summary, replay, write_private_report
+    from asmh.evals.run_archive import KEY_LOST, VACUOUS, public_summary, replay, write_private_report
     args = list(sys.argv[1:] if argv is None else argv)
     if "--record-legacy" in args:
         args.remove("--record-legacy")
@@ -69,6 +115,12 @@ def main(argv=None) -> int:
         if yes:
             args.remove("--yes")
         return _record_legacy(Path(args[0]) if args else Path.home() / "asmh-run-archive", yes)
+    if "--retire-key" in args:
+        args.remove("--retire-key")
+        yes = "--yes" in args
+        if yes:
+            args.remove("--yes")
+        return _retire_key(Path(args[0]) if args else Path.home() / "asmh-run-archive", yes)
     inv = ROOT / "evals" / "replay" / "invalidated.json"
     if "--invalidations" in args:
         i = args.index("--invalidations")
@@ -91,6 +143,13 @@ def main(argv=None) -> int:
               + "; ".join(f"{q['archive']}: {q['reason']}" for q in r["quarantined"]))
     if r["restored"]:
         print(f"REPLAY: RESTORED {len(r['restored'])} archive(s) an interrupted replace had moved aside")
+    if r["key"]["status"] == KEY_LOST:
+        print(f"REPLAY: KEY_LOST (blocking): {'; '.join(r['key']['problems'])}. Never UNCONFIRMED: {KEY_LOST_STEPS}")
+    foreign = [x["archive"] for x in r["incomplete"] if "FOREIGN_KEY" in " ".join(x["problems"])]
+    if foreign:
+        print(f"REPLAY: FOREIGN_KEY (blocking): {', '.join(foreign)} sealed with a key this runner does not hold; the "
+              "owner inspects them and, only for archives of a retired runner key, runs `python tools/replay_checks.py "
+              "--retire-key [ARCHIVE_ROOT]` (dry run) then --yes")
     if r["vacuous"]:
         print(f"{VACUOUS}: no archived case can be a regression, so this gate cannot detect a false refusal "
               "(non-blocking)")
@@ -102,6 +161,8 @@ def main(argv=None) -> int:
         why.append(f"{len(r['false_refusals'])} regression(s)")
     if r["incomplete"]:
         why.append(f"{len(r['incomplete'])} incomplete archive(s)")
+    if r["key"]["status"] == KEY_LOST:
+        why.append("seal key KEY_LOST")
     print("REPLAY: FAIL (" + ", ".join(why) + ")")
     return 1
 

@@ -77,15 +77,27 @@ Checkpoint 21 cold review P2-5 (CP20-04 residuals).
   ``~/.config/asmh/run-archive-seal.key``; created 0600 on first archive, refused when it is readable by others, not
   the runner's own, a link, or inside this repository; never printed, never in the archive or a report). The replay
   verifies the seal before it reads a case: a file changed, added or removed, or a MAC that does not verify, is
-  ARCHIVE_INCOMPLETE (blocks; a person inspects it). An archive sealed with another key (``FOREIGN_KEY``), a runner
-  without the key (``KEY_UNAVAILABLE``) or an archive written before the seal (format 3, ``UNSEALED``) is replayed
-  with every case UNCONFIRMED, never PASS. Checkpoint 21 cold review 2 N2-07: a removed or downgraded seal must not
+  ARCHIVE_INCOMPLETE (blocks; a person inspects it). An archive written before the seal (format 3, ``UNSEALED``)
+  and recorded as such, or one sealed with a key the owner retired (``RETIRED_KEY``), is replayed with every case
+  UNCONFIRMED, never PASS. Checkpoint 21 cold review 2 N2-07: a removed or downgraded seal must not
   hide a regression. A format 4 archive without its seal is ARCHIVE_INCOMPLETE (it is sealed before it is renamed
   into place, so this is never a crash). An unsealed archive of an earlier format is accepted while the runner holds
   no seal key; once it holds one, only when the sealed legacy manifest (``legacy-archives.json`` in the archive root,
   MACed with the runner key, written ONCE: by :func:`write_archive` when it creates the runner's key, or by the
   owner's ``replay_checks.py --record-legacy`` on a runner that already held a key) records the archive with its
   present digest; any other unsealed archive is ARCHIVE_INCOMPLETE (blocks), never quarantined or replayed.
+  Checkpoint 21 cold review 3 N3-03: an edited ``key_id`` or a deleted key must not hide a regression either. The MAC
+  is verified before the ``key_id`` is acted on: a seal whose MAC verifies under this runner's key once its key_id is
+  set back to this runner's is MISMATCH. Once the runner has sealed history (a seal or a format 4 archive under a
+  ``run-*`` directory, the legacy manifest, or the retired-keys record), a seal that does not verify under the
+  runner's key and names another key is ``FOREIGN_KEY``, ARCHIVE_INCOMPLETE (blocks), unless the owner's retired-keys
+  record (``retired-seal-keys.json``, MACed with the runner's current key, extended only by the owner's
+  ``replay_checks.py --retire-key`` dry run then ``--yes``) lists that archive under that key_id with its present
+  digest (``RETIRED_KEY``: replayed UNCONFIRMED). A missing or unusable key with sealed history is ``KEY_LOST``: every
+  sealed archive is ARCHIVE_INCOMPLETE, the replay is not ok, and :func:`write_archive` refuses to create a new key
+  over it; the owner restores the key, or (lost for good) runs ``--retire-key`` which creates a new key and records
+  the archives the lost key sealed (and the pre-seal archives its legacy manifest recorded) for the owner to inspect.
+  A fresh runner (no key file, no sealed history) behaves as before the seal.
 * Durable, atomic writes. Every file is written to a temporary name, fsynced, renamed and its directory fsynced. A
   run's archive is assembled in a staging directory (``.staging-run-<run>-<token>``) whose seal is written last (the
   commit point), then renamed into place (an older archive of the run is renamed aside first and removed after). A
@@ -128,10 +140,14 @@ SEAL = "seal.json"
 SEAL_FORMAT = "asmh-run-archive-seal/1"
 SEAL_KEY_ENV = "ASMH_RUN_ARCHIVE_SEAL_KEY"
 SEAL_KEY_BYTES = 32
-SEALED, UNSEALED, KEY_UNAVAILABLE, FOREIGN_KEY, MISMATCH = (
-    "SEALED", "UNSEALED", "KEY_UNAVAILABLE", "FOREIGN_KEY", "MISMATCH")
+SEALED, UNSEALED, KEY_LOST, FOREIGN_KEY, RETIRED_KEY, MISMATCH = (
+    "SEALED", "UNSEALED", "KEY_LOST", "FOREIGN_KEY", "RETIRED_KEY", "MISMATCH")
+SEAL_BLOCKING = (MISMATCH, FOREIGN_KEY, KEY_LOST)    # CP21 cold review 3 N3-03: never replayed, ARCHIVE_INCOMPLETE
 LEGACY_MANIFEST = "legacy-archives.json"           # CP21 N2-07: the sealed allowlist of pre-seal archives
 LEGACY_MANIFEST_FORMAT = "asmh-run-archive-legacy/1"
+RETIRED_KEYS = "retired-seal-keys.json"            # CP21 N3-03: the owner's record of archives of retired keys
+RETIRED_KEYS_FORMAT = "asmh-run-archive-retired/1"
+KEY_HELD, KEY_NONE = "HELD", "NONE"                # runner key states (with KEY_LOST)
 QUARANTINE = "quarantine"
 QUARANTINE_REASON = "QUARANTINED.json"
 STAGING = ".staging-run-"
@@ -200,10 +216,11 @@ def seal_key_path() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "asmh" / "run-archive-seal.key"
 
 
-def _seal_key(*, create: bool) -> tuple[bytes | None, str]:
+def _seal_key(*, create: bool, lost: bool = False) -> tuple[bytes | None, str]:
     """(key, "") or (None, why not). ``create``: a missing key is made (32 random bytes, 0600, parent 0700). Refused:
     a key inside this repository, a link or non-regular file, a file of another user or readable/writable by others, a
-    wrong length. The reason names the setting, never the key or its path."""
+    wrong length. ``lost`` (CP21 N3-03: the runner has sealed history): a missing key is KEY_LOST, never made anew.
+    The reason names the setting, never the key or its path."""
     p = seal_key_path()
     where = f"the run-archive seal key (${SEAL_KEY_ENV} or the runner config directory)"
     try:
@@ -214,6 +231,9 @@ def _seal_key(*, create: bool) -> tuple[bytes | None, str]:
     try:
         st = os.lstat(p)
     except FileNotFoundError:
+        if lost:
+            return None, (f"KEY_LOST: {where} does not exist but this runner has sealed archives; restore the key, "
+                          "or have the owner run replay_checks.py --retire-key")
         if not create:
             return None, f"{where} does not exist on this runner"
         p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -271,9 +291,16 @@ def _seal(d: Path, run: str, key: bytes) -> None:
 
 
 def seal_status(d: Path) -> dict:
-    """{status, problems} of an archive's seal: SEALED (verified with this runner's key), UNSEALED (no seal),
-    KEY_UNAVAILABLE (no usable key here), FOREIGN_KEY (sealed with another key) or MISMATCH (a file changed, added or
-    removed, or the MAC does not verify). Only SEALED lets a case be PASS."""
+    """{status, problems} of an archive's seal: SEALED (verified with this runner's key), UNSEALED (no seal), KEY_LOST
+    (a seal exists, so this runner has sealed history, and its key is missing or unusable), FOREIGN_KEY (the MAC does
+    not verify under this runner's key and the seal names another key), RETIRED_KEY (such an archive that the owner's
+    retired-keys record lists with its present digest) or MISMATCH (a file changed, added or removed, the MAC does not
+    verify under this runner's key_id, or the key_id was edited). Only SEALED lets a case be PASS; MISMATCH,
+    FOREIGN_KEY and KEY_LOST block (:data:`SEAL_BLOCKING`).
+
+    Checkpoint 21 cold review 3 N3-03: the MAC is verified before the key_id is acted on. A seal whose MAC verifies
+    with this runner's key once its key_id is set back to this runner's was written by this runner and then edited:
+    MISMATCH, never FOREIGN_KEY."""
     d = Path(d)
     f = d / SEAL
     if not f.exists():
@@ -286,12 +313,20 @@ def seal_status(d: Path) -> dict:
         return {"status": MISMATCH, "problems": [f"the seal is unreadable ({type(e).__name__})"]}
     key, why = _seal_key(create=False)
     if key is None:
-        return {"status": KEY_UNAVAILABLE, "problems": [f"the seal cannot be verified: {why}"]}
-    if not hmac.compare_digest(str(s.get("key_id")), _key_id(key)):
-        return {"status": FOREIGN_KEY, "problems": ["the archive was sealed with another runner key (unverifiable)"]}
+        return {"status": KEY_LOST, "problems": [f"KEY_LOST: the seal cannot be verified: {why} (this runner has "
+                                                 "sealed archives, so its key is lost: blocking)"]}
+    mine = _key_id(key)
     body = {k: v for k, v in s.items() if k != "mac"}
     if not hmac.compare_digest(str(s.get("mac")), _mac(key, body)):
-        return {"status": MISMATCH, "problems": ["the seal's MAC does not verify (the seal was altered)"]}
+        if not hmac.compare_digest(str(s.get("key_id")), mine) \
+                and hmac.compare_digest(str(s.get("mac")), _mac(key, {**body, "key_id": mine})):
+            return {"status": MISMATCH, "problems": ["the seal's key_id was altered (its MAC verifies with this "
+                                                     "runner's key under this runner's key_id)"]}
+        if hmac.compare_digest(str(s.get("key_id")), mine):
+            return {"status": MISMATCH, "problems": ["the seal's MAC does not verify (the seal was altered)"]}
+        return _foreign(d, s)
+    if not hmac.compare_digest(str(s.get("key_id")), mine):     # a MAC of this key names this key: never reached
+        return {"status": MISMATCH, "problems": ["the seal names another key under this runner's MAC"]}
     out = []
     have, sealed = _files_of(d), s["files"]
     for name in sorted(set(have) | set(sealed)):
@@ -310,14 +345,177 @@ def seal_status(d: Path) -> dict:
     return {"status": MISMATCH if out else SEALED, "problems": out}
 
 
-# ------------------------------------------------------------------- pre-seal archives (CP21 cold review 2 N2-07)
-class LegacyManifestError(ValueError):
-    """The legacy manifest cannot be written (it exists already, or the runner has no usable seal key)."""
+def _foreign(d: Path, s: Mapping) -> dict:
+    """An archive whose seal does not verify under this runner's key and names another key: RETIRED_KEY when the
+    owner's retired-keys record (MACed with this runner's key) lists it under that key_id with its present digest,
+    else FOREIGN_KEY (blocks: this runner has sealed history, so an unverifiable seal is never read as foreign)."""
+    r = retired_keys(Path(d).parent)
+    rec = r["archives"].get(Path(d).name) if r["status"] == "VALID" else None
+    if rec is not None and rec.get("kind") == "sealed" \
+            and hmac.compare_digest(str(rec.get("key_id")), str(s.get("key_id"))) \
+            and hmac.compare_digest(str(rec.get("digest")), _dir_digest(d)):
+        return {"status": RETIRED_KEY, "problems": ["the archive was sealed with a runner key the owner retired "
+                                                    "(unverifiable: replayed UNCONFIRMED)"]}
+    why = ("the archive changed after the owner retired its key" if rec is not None else
+           f"not in the owner's retired-keys record ({'; '.join(r['problems'])})" if r["status"] != "VALID" else
+           "not in the owner's retired-keys record")
+    return {"status": FOREIGN_KEY, "problems": [
+        f"FOREIGN_KEY: the seal does not verify under this runner's key and names another key: {why} (blocking; "
+        "the owner inspects it and runs replay_checks.py --retire-key)"]}
 
 
+# ------------------------------------------------------- runner key state and retired keys (CP21 cold review 3 N3-03)
 def _key_held() -> bool:
     """The runner holds a seal key once its key file exists (usable or not: an unusable key never relaxes a check)."""
     return os.path.lexists(seal_key_path())
+
+
+def sealed_history(root: Path) -> bool:
+    """This runner has sealed something under ``root``: a legacy manifest or retired-keys record exists, or a ``run-*``
+    directory holds a seal or declares the sealed format. Then a missing or unusable key is KEY_LOST (blocks) and an
+    unverifiable seal is FOREIGN_KEY (blocks) unless the owner retired it."""
+    root = Path(root)
+    if os.path.lexists(root / LEGACY_MANIFEST) or os.path.lexists(root / RETIRED_KEYS):
+        return True
+    return any(d.is_dir() and (os.path.lexists(d / SEAL) or _format_of(d) == FORMAT) for d in root.glob("run-*"))
+
+
+def key_state(root: Path) -> dict:
+    """{status, problems} of the runner's seal key for ``root``: HELD (usable), NONE (no key file and no sealed
+    history: a fresh runner, as before the seal) or KEY_LOST (missing or unusable while sealed history exists, or an
+    unusable key file: blocks every replay until the owner restores it or retires it). Never the key or its path."""
+    key, why = _seal_key(create=False)
+    if key is not None:
+        return {"status": KEY_HELD, "problems": []}
+    history = sealed_history(root)
+    if not _key_held() and not history:
+        return {"status": KEY_NONE, "problems": []}
+    if history:
+        return {"status": KEY_LOST, "problems": [f"{why}; this runner has sealed history (sealed archives or its "
+                                                 "legacy manifest), so none of it can be verified and a regression "
+                                                 "could be hidden"]}
+    return {"status": KEY_LOST, "problems": [f"{why}; the key file exists but cannot be used (an archive written now "
+                                             "would be refused)"]}
+
+
+def _dir_digest(d: Path) -> str:
+    """The digest an owner's retirement records: the directory name, every file's digest and the seal's bytes."""
+    f = Path(d) / SEAL
+    seal = "sha256:" + hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() and not f.is_symlink() else None
+    return "sha256:" + hashlib.sha256(_canonical({"name": Path(d).name, "files": _files_of(d),
+                                                  "seal": seal})).hexdigest()
+
+
+def retired_keys(root: Path, key: bytes | None = None) -> dict:
+    """{status, archives, key_id, problems} of the owner's retired-keys record: ABSENT, VALID (its MAC verifies with
+    this runner's key, or ``key``) or INVALID. ``archives``: name -> {key_id, digest, retired_at} of every archive the
+    owner accepted as unverifiable (sealed with a retired key, or pre-seal and recorded by a retired key's manifest).
+    ``key_id``: the key the record claims (unverified when INVALID)."""
+    f = Path(root) / RETIRED_KEYS
+    if not os.path.lexists(f):
+        return {"status": "ABSENT", "archives": {}, "key_id": None, "problems": ["no retired-keys record"]}
+    try:
+        m = json.loads(f.read_text(encoding="utf-8"))
+        if not isinstance(m, dict) or m.get("format") != RETIRED_KEYS_FORMAT \
+                or not isinstance(m.get("archives"), dict) \
+                or not all(isinstance(v, dict) for v in m["archives"].values()):
+            raise ValueError("not a retired-keys record")
+    except (ValueError, OSError) as e:
+        return {"status": "INVALID", "archives": {}, "key_id": None,
+                "problems": [f"the retired-keys record is unreadable ({type(e).__name__})"]}
+    if key is None:
+        key, why = _seal_key(create=False)
+        if key is None:
+            return {"status": "INVALID", "archives": {}, "key_id": m.get("key_id"),
+                    "problems": [f"the retired-keys record cannot be verified: {why}"]}
+    body = {k: v for k, v in m.items() if k != "mac"}
+    if not hmac.compare_digest(str(m.get("key_id")), _key_id(key)) \
+            or not hmac.compare_digest(str(m.get("mac")), _mac(key, body)):
+        return {"status": "INVALID", "archives": {}, "key_id": m.get("key_id"),
+                "problems": ["the retired-keys record's MAC does not verify with this runner's key (altered or "
+                             "foreign)"]}
+    return {"status": "VALID", "archives": {str(k): dict(v) for k, v in m["archives"].items()},
+            "key_id": m.get("key_id"), "problems": []}
+
+
+def _seal_key_id(d: Path) -> Any:
+    try:
+        s = json.loads((Path(d) / SEAL).read_text(encoding="utf-8"))
+        return s.get("key_id") if isinstance(s, dict) else None
+    except (ValueError, OSError):
+        return None
+
+
+def _manifest_claims(root: Path) -> tuple[Any, dict]:
+    """(claimed key_id, archives) of the legacy manifest as written, unverified (for the owner's retire listing)."""
+    try:
+        m = json.loads((Path(root) / LEGACY_MANIFEST).read_text(encoding="utf-8"))
+        return m.get("key_id"), {str(k): str(v) for k, v in (m.get("archives") or {}).items()}
+    except (ValueError, OSError, AttributeError):
+        return None, {}
+
+
+def _retirable(root: Path, key: bytes | None) -> dict[str, dict]:
+    """name -> {key_id, digest, kind} of every ``run-*`` archive the owner may retire under ``key`` (this runner's
+    usable key, or None: a new key replaces a lost one): a sealed archive whose MAC does not verify under ``key`` and
+    that names another key (never one whose seal was edited under this key: MISMATCH), and, while the legacy manifest
+    was MACed by another key (so it can never verify again), every unsealed archive of an earlier format that manifest
+    names with its present digest. A format 4 archive without its seal is never retirable."""
+    root = Path(root)
+    mine = _key_id(key) if key is not None else None
+    man_key, man = _manifest_claims(root)
+    man_foreign = os.path.lexists(root / LEGACY_MANIFEST) and (mine is None or str(man_key) != mine)
+    done = retired_keys(root, key)["archives"] if key is not None else {}
+    out: dict[str, dict] = {}
+    for d in sorted(root.glob("run-*")):
+        if not d.is_dir():
+            continue
+        if os.path.lexists(d / SEAL):
+            st = seal_status(d) if key is not None else {"status": KEY_LOST}
+            if st["status"] in (FOREIGN_KEY, KEY_LOST):
+                out[d.name] = {"key_id": str(_seal_key_id(d)), "digest": _dir_digest(d), "kind": "sealed"}
+        elif man_foreign and _format_of(d) != FORMAT and d.name in man \
+                and hmac.compare_digest(man[d.name], _legacy_digest(d)) \
+                and str((done.get(d.name) or {}).get("digest")) != _dir_digest(d):     # not retired already
+            out[d.name] = {"key_id": None if man_key is None else str(man_key), "digest": _dir_digest(d),
+                           "kind": "pre-seal"}
+    return out
+
+
+def retire_key(root: Path, *, write: bool = False) -> dict:
+    """The owner's step for archives this runner can no longer verify (CP21 cold review 3 N3-03): after a key
+    rotation, or when the runner's key is lost (KEY_LOST) and cannot be restored. Lists every retirable archive
+    (:func:`_retirable`) with the key_id its seal claims and its present digest; with ``write``, records them in the
+    retired-keys record MACed with the runner's key (a lost key is replaced by a new one first) and keeps the entries
+    an earlier, still valid record holds. A recorded archive is replayed UNCONFIRMED, never PASS, and only while its
+    digest is unchanged. Refused while the key file exists but is unusable (fix it, or move it aside if it is lost)."""
+    root = Path(root)
+    key, why = _seal_key(create=False)
+    if key is None and _key_held():
+        raise SealKeyError(f"the runner's seal key is unusable: {why}. Restore it (the runner's own file, mode 0600, "
+                           f"{SEAL_KEY_BYTES} bytes), or move it aside if it is lost, then retire")
+    new_key = key is None
+    archives = _retirable(root, key)
+    out = {"archives": archives, "new_key": new_key, "written": False}
+    if not write or not (archives or new_key):        # a lost key is replaced even when nothing is listed
+        return out
+    if new_key:
+        key, why = _seal_key(create=True)
+        if key is None:
+            raise SealKeyError(why)
+    prev = retired_keys(root, key)
+    entries = dict(prev["archives"]) if prev["status"] == "VALID" else {}
+    at = _now()
+    for name, a in archives.items():
+        entries[name] = {"key_id": a["key_id"], "digest": a["digest"], "kind": a["kind"], "retired_at": at}
+    body = {"format": RETIRED_KEYS_FORMAT, "key_id": _key_id(key), "archives": dict(sorted(entries.items()))}
+    _write(root / RETIRED_KEYS, json.dumps({**body, "mac": _mac(key, body)}, indent=1, sort_keys=True))
+    return {**out, "written": True}
+
+
+# ------------------------------------------------------------------- pre-seal archives (CP21 cold review 2 N2-07)
+class LegacyManifestError(ValueError):
+    """The legacy manifest cannot be written (it exists already, or the runner has no usable seal key)."""
 
 
 def _legacy_digest(d: Path) -> str:
@@ -420,11 +618,18 @@ def _legacy_problems(d: Path) -> list[str]:
     d = Path(d)
     if _format_of(d) == FORMAT:
         return ["a format 4 archive without its seal (removed: an archive is renamed into place only once sealed)"]
-    if not _key_held():
+    if not _key_held() and not sealed_history(d.parent):     # N3-03: a deleted key relaxes nothing
         return []
+    r = retired_keys(d.parent)                   # N3-03: a pre-seal archive of a retired key's manifest
+    rec = r["archives"].get(d.name) if r["status"] == "VALID" else None
+    if rec is not None and rec.get("kind") == "pre-seal":
+        if hmac.compare_digest(str(rec.get("digest")), _dir_digest(d)):
+            return []
+        return ["an unsealed pre-seal archive that changed after the owner retired its key"]
     m = legacy_manifest(d.parent)
     if m["status"] != "VALID":
-        return [f"an unsealed archive while this runner holds a seal key, and {p}" for p in m["problems"]]
+        return [f"an unsealed archive while this runner holds a seal key or has sealed history, and {p}"
+                for p in m["problems"]]
     rec = m["archives"].get(d.name)
     if rec is None:
         return ["an unsealed archive not recorded in the sealed legacy manifest of pre-seal archives (a removed or "
@@ -445,7 +650,8 @@ def write_archive(root: Path, run: str, store: Any, project_id: str, protected: 
     if not _RUN.fullmatch(run):
         raise ValueError("a run archive name is letters, digits, '.', '_' or '-'")
     first_key = not _key_held()
-    key, why = _seal_key(create=True)
+    # N3-03: never a silent new key over archives the lost one sealed (KEY_LOST)
+    key, why = _seal_key(create=True, lost=first_key and sealed_history(Path(root)))
     if key is None:
         raise SealKeyError(why)
     root = _private_dir(Path(root))
@@ -893,7 +1099,7 @@ def archive_problems(d: Path) -> list[str]:
     if missing:
         return [f"missing {', '.join(missing)}"]
     seal = seal_status(d)                # CP21 P2-5: verified before any content is read; a seal is never ignored
-    if seal["status"] == MISMATCH:
+    if seal["status"] in SEAL_BLOCKING:  # N3-03: an unverifiable seal (foreign key, lost key) blocks like a mismatch
         return [f"seal: {p}" for p in seal["problems"]]
     if seal["status"] == UNSEALED:       # CP21 N2-07: a removed or downgraded seal blocks; only staging is uncommitted
         probs = _legacy_problems(d)
@@ -1007,6 +1213,7 @@ def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted
     removed or downgraded is never quarantined: it is ARCHIVE_INCOMPLETE and blocks (CP21 N2-07)."""
     inv = load_invalidations(invalidations)
     rec = recover(root) if recover_interrupted else {"restored": [], "quarantined": []}
+    key = key_state(root)                          # N3-03: KEY_LOST blocks (never every case UNCONFIRMED)
     runs, incomplete = [], []
     for d in sorted(Path(root).glob("run-*")):
         if not d.is_dir():
@@ -1022,7 +1229,8 @@ def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted
     seals: dict[str, int] = {}
     for r in runs:
         seals[r.get("seal") or UNSEALED] = seals.get(r.get("seal") or UNSEALED, 0) + 1
-    return {"archives": len(runs), "tests": len(cases), "ok": not false and not incomplete,
+    return {"archives": len(runs), "tests": len(cases),
+            "ok": not false and not incomplete and key["status"] != KEY_LOST, "key": key,
             "bound_positives": authority["PASS"], "authority": authority, "vacuous": authority["PASS"] == 0,
             "seals": seals, "false_refusals": false, "incomplete": incomplete, "quarantined": rec["quarantined"],
             "restored": rec["restored"], "refusals": [x for r in runs for x in r["refusals"]], "runs": runs}
@@ -1033,6 +1241,7 @@ def public_summary(r: Mapping) -> dict:
     keep = ("run", "handle", "obligation", "criterion", "then", "now", "verified_obligation", "bound_positive",
             "evidence_authority", "classification", "refused_by")
     return {"archives": r["archives"], "tests": r["tests"], "ok": r["ok"], "incomplete": r["incomplete"],
+            "key": dict(r.get("key") or {}),
             "bound_positives": r.get("bound_positives", 0), "authority": r.get("authority") or {},
             "vacuous": r.get("vacuous", True), "seals": r.get("seals") or {},
             "quarantined": list(r.get("quarantined") or ()), "restored": list(r.get("restored") or ()),
@@ -1047,7 +1256,8 @@ def write_private_report(root: Path, r: Mapping) -> Path:
     return f
 
 
-__all__ = ["AUTHORITY", "FORMAT", "LEGACY_FORMATS", "LEGACY_MANIFEST", "INCOMPLETE", "INVALIDATIONS_FORMAT",
-           "SEAL_KEY_ENV", "LegacyManifestError", "SealKeyError", "VACUOUS", "archive_problems", "legacy_manifest",
-           "load", "load_invalidations", "public_summary", "record_legacy", "recover", "replay", "replay_archive",
-           "seal_key_path", "seal_status", "write_archive", "write_private_report"]
+__all__ = ["AUTHORITY", "FORMAT", "KEY_LOST", "LEGACY_FORMATS", "LEGACY_MANIFEST", "INCOMPLETE", "INVALIDATIONS_FORMAT",
+           "RETIRED_KEYS", "SEAL_KEY_ENV", "LegacyManifestError", "SealKeyError", "VACUOUS", "archive_problems",
+           "key_state", "legacy_manifest", "load", "load_invalidations", "public_summary", "record_legacy", "recover",
+           "replay", "replay_archive", "retire_key", "retired_keys", "seal_key_path", "seal_status", "sealed_history",
+           "write_archive", "write_private_report"]

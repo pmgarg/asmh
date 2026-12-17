@@ -4,8 +4,10 @@
    re-verified at replay; it is SEALED instead: seal.json holds the SHA-256 of every other archive file and the run,
    HMACed with a runner-held key (a 0600 file under the runner config directory, path from ASMH_RUN_ARCHIVE_SEAL_KEY,
    never in the repository, an archive, a report or a log). A changed, added or removed file, or an altered seal, is
-   ARCHIVE_INCOMPLETE (blocks); a runner without the key, a foreign key or an unsealed (format 3) archive is replayed
-   with every case UNCONFIRMED: never PASS. This covers the unsigned parts too (attempt projections, D's binding).
+   ARCHIVE_INCOMPLETE (blocks); a recorded unsealed (format 3) archive is replayed with every case UNCONFIRMED: never
+   PASS. This covers the unsigned parts too (attempt projections, D's binding). Cold review 3 N3-03: a runner whose
+   key is missing or unusable (KEY_LOST), an archive under another key (FOREIGN_KEY) or an edited key_id blocks; only
+   archives the owner retired (--retire-key) are replayed UNCONFIRMED.
 2. Durable atomic writes: an interrupted write leaves the old complete archive, or a staging directory / unsealed
    directory that the replay quarantines with its reason (never blocking every later paid run). The crashes here are
    real: a forked child dies with os._exit at the named point.
@@ -18,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import sys
 from pathlib import Path
@@ -129,17 +132,21 @@ def test_a_forged_or_altered_archive_is_archive_incomplete_never_a_bound_positiv
     assert (d / "seal.json").is_file() and not (run.tmp / "archive" / "quarantine").exists()   # a person inspects it
 
 
-def test_without_the_runners_key_or_with_another_key_every_case_is_unconfirmed(run, seal_key, tmp_path):
+def test_without_the_runners_key_or_with_another_key_no_case_is_pass_and_the_archive_blocks(run, seal_key, tmp_path):
+    """Read directly, a case of an archive whose seal this runner cannot verify is never PASS. CP21 cold review 3 N3-03:
+    the archive is no longer replayed all UNCONFIRMED either (that hid its regression): a runner without its key is
+    KEY_LOST and an archive under another key is FOREIGN_KEY, both ARCHIVE_INCOMPLETE (blocking)."""
     run.ev.append_evidence(_evidence(run.producer))
     d = _archive(run, "keyless")
     assert _case(d)["evidence_authority"] == "PASS"
     os.environ[RA.SEAL_KEY_ENV] = str(tmp_path / "no-such-config" / "seal.key")    # a runner without the key
-    assert load(d)["seal"]["status"] == "KEY_UNAVAILABLE" and archive_problems(d) == []
+    assert load(d)["seal"]["status"] == "KEY_LOST" and "KEY_LOST" in " ".join(archive_problems(d))
     c = _case(d)
-    assert c["evidence_authority"] == "UNCONFIRMED" and "archive seal KEY_UNAVAILABLE" in " ".join(c["unbound"])
+    assert c["evidence_authority"] == "UNCONFIRMED" and "archive seal KEY_LOST" in " ".join(c["unbound"])
     assert c["classification"] == "UNCONFIRMED"
     r = replay(run.tmp / "archive")
-    assert r["ok"] and r["bound_positives"] == 0 and r["vacuous"] and r["seals"] == {"KEY_UNAVAILABLE": 1}
+    assert not r["ok"] and r["key"]["status"] == "KEY_LOST" and r["archives"] == 0 and r["bound_positives"] == 0
+    assert [x["archive"] for x in r["incomplete"]] == ["run-keyless"]
     assert not (tmp_path / "no-such-config").exists()               # the replay never creates a key
 
     other = tmp_path / "other-runner" / "seal.key"                  # sealed with another runner's key
@@ -148,9 +155,11 @@ def test_without_the_runners_key_or_with_another_key_every_case_is_unconfirmed(r
     os.write(fd, os.urandom(32))
     os.close(fd)
     os.environ[RA.SEAL_KEY_ENV] = str(other)
-    assert load(d)["seal"]["status"] == "FOREIGN_KEY"
+    assert load(d)["seal"]["status"] == "FOREIGN_KEY" and "FOREIGN_KEY" in " ".join(archive_problems(d))
     c = _case(d)
     assert c["evidence_authority"] == "UNCONFIRMED" and "archive seal FOREIGN_KEY" in " ".join(c["unbound"])
+    r = replay(run.tmp / "archive")
+    assert not r["ok"] and r["key"]["status"] == "HELD" and [x["archive"] for x in r["incomplete"]] == ["run-keyless"]
     os.environ[RA.SEAL_KEY_ENV] = str(seal_key)
     assert _case(d)["evidence_authority"] == "PASS"
 
@@ -178,7 +187,7 @@ def test_an_unusable_seal_key_refuses_the_archive_and_writes_nothing(run, seal_k
         _archive(run, "second")
     assert "mode 0600" in str(e.value) and str(seal_key) not in str(e.value)
     assert sorted(p.name for p in (run.tmp / "archive").iterdir()) == [RA.LEGACY_MANIFEST, "run-first"]
-    assert seal_status(run.tmp / "archive" / "run-first")["status"] == "KEY_UNAVAILABLE"
+    assert seal_status(run.tmp / "archive" / "run-first")["status"] == "KEY_LOST"      # N3-03: blocks
     os.chmod(seal_key, 0o600)
 
     inside = RA._REPO / "run-archive-seal.key"                      # a key path inside the repository
@@ -479,6 +488,223 @@ def test_the_legacy_manifest_is_written_once_by_the_owners_command(run, tmp_path
     key = key_path.read_bytes()
     for form in (key.hex(), str(key_path), key_path.name):
         assert form not in out and form not in (root / RA.LEGACY_MANIFEST).read_text()
+
+
+# ------------------------------- 2c. an edited key_id or a lost key never hides a regression (cold review 3 N3-03)
+def _key_file(path: Path, key: bytes | None = None) -> bytes:
+    """A seal key file as a runner keeps it (0600 under a 0700 directory)."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    key = key if key is not None else os.urandom(32)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.write(fd, key)
+    os.close(fd)
+    return key
+
+
+def _regressed(run, name: str) -> Path:
+    """A sealed archive whose bound positive case is a REGRESSION (the gate blocks it)."""
+    run.ev.append_evidence(_evidence(run.producer))
+    d = _archive(run, name)
+    r = replay(run.tmp / "archive")
+    assert not r["ok"] and [x["handle"] for x in r["false_refusals"]] == [H]
+    return d
+
+
+def _foreign_seal(d: Path, key: bytes) -> None:
+    """Seal an archive again with another runner's key (what a rotation or a copied archive leaves)."""
+    unseal(d)
+    RA._seal(d, json.loads((d / "archive.json").read_text())["run"], key)
+
+
+def _no_secret(out: str, key_path: Path) -> None:
+    if key_path.is_file():
+        key = key_path.read_bytes()
+        assert key.hex() not in out and key.hex().upper() not in out
+    assert str(key_path) not in out and key_path.name not in out
+
+
+def test_an_edited_seal_key_id_is_archive_incomplete_never_unconfirmed(run, seal_key, capsys):
+    """Reviewer probe test_seal_key_id_edited_hides_regression: editing seal.json's key_id made the archive FOREIGN_KEY
+    (checked before the MAC), every case UNCONFIRMED and the gate passed. The MAC is verified first: it verifies with
+    this runner's key under this runner's key_id, so the key_id was altered."""
+    root = run.tmp / "archive"
+    d = _regressed(run, "fk")
+    s = json.loads((d / "seal.json").read_text())
+    s["key_id"] = "sha256:" + "0" * 64
+    (d / "seal.json").write_text(json.dumps(s))
+    assert seal_status(d)["status"] == "MISMATCH"
+    want = "the seal's key_id was altered"
+    assert any(want in p for p in archive_problems(d))
+    _blocked(root, "run-fk", want)
+    assert _replay_checks().main([str(root)]) == 1
+    out = capsys.readouterr().out
+    assert "REPLAY: FAIL" in out and "ARCHIVE_INCOMPLETE" in out
+    _no_secret(out, seal_key)
+
+
+@pytest.mark.parametrize("how", ["another_key", "garbage"])
+def test_an_archive_sealed_with_a_key_this_runner_does_not_hold_blocks(run, tmp_path, how):
+    """Once this runner has sealed anything, an archive whose seal does not verify under this runner's key and that the
+    owner has not recorded as retired is ARCHIVE_INCOMPLETE (FOREIGN_KEY), never replayed UNCONFIRMED."""
+    root = run.tmp / "archive"
+    d = _regressed(run, "foreign")
+    if how == "another_key":
+        _foreign_seal(d, os.urandom(32))
+    else:                                                           # key_id and MAC both replaced: no key needed
+        s = json.loads((d / "seal.json").read_text())
+        s["key_id"], s["mac"] = "f" * 16, "hmac-sha256:" + "e" * 64
+        (d / "seal.json").write_text(json.dumps(s))
+    assert seal_status(d)["status"] == "FOREIGN_KEY"
+    assert load(d)["seal"]["status"] == "FOREIGN_KEY" and _case(d)["evidence_authority"] == "UNCONFIRMED"
+    _blocked(root, "run-foreign", "FOREIGN_KEY")
+
+
+def test_a_deleted_seal_key_is_key_lost_and_blocks(run, seal_key, capsys):
+    """Reviewer probe test_seal_key_removed_hides_regression: deleting the key file made every sealed archive
+    KEY_UNAVAILABLE (replayed UNCONFIRMED) and relaxed the legacy check; the gate passed. With sealed history on the
+    runner a missing key is KEY_LOST: blocking, and the replay says what the owner must do."""
+    root = run.tmp / "archive"
+    d = _regressed(run, "ku")
+    os.unlink(seal_key)
+    assert seal_status(d)["status"] == "KEY_LOST" and "KEY_LOST" in " ".join(archive_problems(d))
+    r = replay(root)
+    assert not r["ok"] and r["key"]["status"] == "KEY_LOST" and r["key"]["problems"]
+    assert [x["archive"] for x in r["incomplete"]] == ["run-ku"] and r["archives"] == 0
+    assert public_summary(r)["key"]["status"] == "KEY_LOST"
+    assert _replay_checks().main([str(root)]) == 1
+    out = capsys.readouterr().out
+    assert "REPLAY: KEY_LOST" in out and "--retire-key" in out and "restore" in out and "REPLAY: FAIL" in out
+    _no_secret(out, seal_key)
+    with pytest.raises(RA.SealKeyError) as e:                       # no silent new key over sealed history
+        _archive(run, "next")
+    assert "KEY_LOST" in str(e.value) and not seal_key.exists() and not (root / "run-next").exists()
+    shutil.rmtree(d)                                                # the legacy manifest alone is sealed history
+    r = replay(root)
+    assert not r["ok"] and r["key"]["status"] == "KEY_LOST" and r["incomplete"] == []
+    assert _replay_checks().main(["--retire-key", "--yes", str(root)]) == 0   # the owner replaces the lost key
+    assert seal_key.is_file() and replay(root)["ok"] and replay(root)["key"]["status"] == "HELD"
+    _no_secret(capsys.readouterr().out, seal_key)
+
+
+@pytest.mark.parametrize("how", ["mode", "length", "link"])
+def test_an_unusable_seal_key_is_key_lost_and_blocks(run, seal_key, tmp_path, capsys, how):
+    root = run.tmp / "archive"
+    d = _regressed(run, "bad")
+    if how == "mode":
+        os.chmod(seal_key, 0o644)
+    elif how == "length":
+        seal_key.write_bytes(seal_key.read_bytes()[:16])
+    else:
+        real = tmp_path / "elsewhere.key"
+        os.rename(seal_key, real)
+        seal_key.symlink_to(real)
+    assert seal_status(d)["status"] == "KEY_LOST"
+    r = replay(root)
+    assert not r["ok"] and r["key"]["status"] == "KEY_LOST" and [x["archive"] for x in r["incomplete"]] == ["run-bad"]
+    rc = _replay_checks()
+    assert rc.main(["--retire-key", "--yes", str(root)]) == 2       # an unusable key is fixed or moved aside first
+    out = capsys.readouterr().out
+    assert "REFUSED" in out and not (root / RA.RETIRED_KEYS).exists()
+    _no_secret(out, seal_key)
+
+
+def test_a_fresh_runner_without_a_key_or_sealed_history_replays_as_before(run, tmp_path):
+    run.ev.append_evidence(_evidence(run.producer))
+    root = run.tmp / "archive"
+    old = _pre_seal_runner(run, tmp_path)
+    (root / RA.LEGACY_MANIFEST).unlink()                            # the scratch key's (this runner had none)
+    r = replay(root)
+    assert r["ok"] and r["key"]["status"] == "NONE" and r["archives"] == 1
+    assert _case(old)["evidence_authority"] == "UNCONFIRMED"
+    _archive(run, "new", evidence_store=None)                       # the first sealed archive creates the key
+    assert Path(os.environ[RA.SEAL_KEY_ENV]).is_file() and replay(root)["key"]["status"] == "HELD"
+
+
+def test_the_owner_retires_a_former_runner_key_for_the_archives_listed_only(run, tmp_path, capsys):
+    """An archive sealed with a key this runner no longer holds is admitted (replayed UNCONFIRMED, never PASS) only
+    once the owner has recorded it, by name and present digest, in the retired-keys record MACed with the current key:
+    dry run first, then --yes. Nothing else claiming that key, and nothing changed after, is admitted."""
+    root = run.tmp / "archive"
+    key_path = Path(os.environ[RA.SEAL_KEY_ENV])
+    d = _regressed(run, "old-key")
+    old_key = os.urandom(32)
+    _foreign_seal(d, old_key)
+    tampered = _archive(run, "mine", evidence_store=None)           # this runner's own (sealed, no positive)
+    _blocked_with(root, {"run-old-key": "FOREIGN_KEY"})
+    rc = _replay_checks()
+    assert rc.main(["--retire-key", str(root)]) == 0                # dry run: lists, writes nothing
+    out = capsys.readouterr().out
+    assert "RETIRE: run-old-key" in out and RA._key_id(old_key) in out and "DRY RUN" in out
+    assert "run-mine" not in out and not (root / RA.RETIRED_KEYS).exists()
+    assert rc.main(["--retire-key", "--yes", str(root)]) == 0
+    out += capsys.readouterr().out
+    assert "RETIRED 1" in out and stat.S_IMODE(os.stat(root / RA.RETIRED_KEYS).st_mode) == 0o600
+    assert set(RA.retired_keys(root)["archives"]) == {"run-old-key"}
+    r = replay(root)
+    assert r["ok"] and r["seals"] == {"RETIRED_KEY": 1, "SEALED": 1} and r["false_refusals"] == []
+    c = _case(d)
+    assert c["evidence_authority"] == "UNCONFIRMED" and "archive seal RETIRED_KEY" in " ".join(c["unbound"])
+
+    s = json.loads((tampered / "seal.json").read_text())           # another archive claims the retired key id
+    s["key_id"] = RA._key_id(old_key)
+    (tampered / "seal.json").write_text(json.dumps(s))
+    _blocked_with(root, {"run-mine": "key_id was altered"})
+    assert rc.main(["--retire-key", str(root)]) == 0                # a tampered seal is never offered for retirement
+    dry = capsys.readouterr().out
+    assert "run-mine" not in dry and "RETIRE: 0" in dry
+    _foreign_seal(tampered, old_key)                                # even sealed with the retired key: not listed
+    _blocked_with(root, {"run-mine": "FOREIGN_KEY"})
+    shutil.rmtree(tampered)
+
+    index = (d / "archive.json").read_bytes()                       # the retired archive changed after it was listed
+    (d / "archive.json").write_text(json.dumps({**json.loads(index), "revoked_evidence": []}))
+    _blocked_with(root, {"run-old-key": "changed after the owner retired"})
+    (d / "archive.json").write_bytes(index)
+    f = root / RA.RETIRED_KEYS                                      # the record altered: admits nothing
+    saved = f.read_bytes()
+    m = json.loads(saved)
+    m["archives"]["run-extra"] = {"key_id": "x", "digest": "sha256:" + "0" * 64}
+    f.write_text(json.dumps(m))
+    assert RA.retired_keys(root)["status"] == "INVALID"
+    _blocked_with(root, {"run-old-key": "retired-keys record"})
+    f.write_bytes(saved)
+    assert replay(root)["ok"]
+    _no_secret(out, key_path)
+
+
+def test_a_lost_key_is_replaced_only_by_the_owners_retire_step(run, seal_key, capsys):
+    """KEY_LOST recovery when the key cannot be restored: the owner's --retire-key lists every archive the lost key
+    sealed (and the pre-seal archives its legacy manifest recorded); --yes creates a new key and records them, MACed
+    with it. They are replayed UNCONFIRMED. A format 4 archive whose seal was removed is never retirable."""
+    root = run.tmp / "archive"
+    d = _regressed(run, "a")
+    old = _archive(run, "old")
+    _strip(old, "asmh-run-archive/3")
+    legacy(old)
+    stripped = _archive(run, "stripped")
+    _strip(stripped)
+    os.unlink(seal_key)
+    r = replay(root)
+    assert not r["ok"] and r["key"]["status"] == "KEY_LOST"
+    rc = _replay_checks()
+    assert rc.main(["--retire-key", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "RETIRE: run-a" in out and "RETIRE: run-old" in out and "run-stripped" not in out
+    assert "new seal key" in out and "DRY RUN" in out and not seal_key.exists()
+    assert rc.main(["--retire-key", "--yes", str(root)]) == 0
+    out += capsys.readouterr().out
+    assert "RETIRED 2" in out and seal_key.is_file() and stat.S_IMODE(os.stat(seal_key).st_mode) == 0o600
+    assert rc.main(["--retire-key", str(root)]) == 0                # nothing is offered twice
+    again = capsys.readouterr().out
+    assert "RETIRE: 0" in again and "run-a" not in again and "run-old" not in again
+    out += again
+    r = replay(root)
+    assert r["key"]["status"] == "HELD" and r["false_refusals"] == []
+    assert [x["archive"] for x in r["incomplete"]] == ["run-stripped"] and not r["ok"]
+    assert _case(d)["evidence_authority"] == "UNCONFIRMED" and _case(old)["evidence_authority"] == "UNCONFIRMED"
+    shutil.rmtree(stripped)
+    assert replay(root)["ok"]
+    _no_secret(out, seal_key)
 
 
 # -------------------------------------------------------------------------- 3. multi-criterion obligation records
