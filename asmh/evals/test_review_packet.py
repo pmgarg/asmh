@@ -314,22 +314,39 @@ def _held_name(digest: str) -> str:
     return f"packet-{digest.split(':', 1)[-1][:32]}.json"
 
 
-def _write_atomic(path: Any, data: Mapping[str, Any]) -> None:
-    """Write JSON so a reader sees the old file or the whole new one, durably (tmp + fsync + rename + dir fsync)."""
-    import json
+def _write_text_atomic(path: Any, text: str) -> None:
+    """Write text so a reader sees the old file or the whole new one, durably (tmp + fsync + rename + dir fsync).
+    The temporary name is unique per writer (process id and random part), so two processes writing the same file
+    (e.g. two refusals of one generation, cold review 2 P2-9) never write into each other's temporary file."""
     import os
+    import secrets
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps(dict(data), indent=1, sort_keys=True) + "\n")
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     fd = os.open(path.parent, os.O_RDONLY)
     try:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def _write_atomic(path: Any, data: Mapping[str, Any]) -> None:
+    """Write JSON so a reader sees the old file or the whole new one, durably (:func:`_write_text_atomic`)."""
+    import json
+    _write_text_atomic(path, json.dumps(dict(data), indent=1, sort_keys=True) + "\n")
+
+
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 
 
@@ -405,12 +422,18 @@ class QualificationTestReview:
       in an earlier generation is asked again in a new one) under optimistic concurrency on the record, so concurrent
       processes leave one open request per test; a changed basis makes a new generation (tests whose committed review
       still qualifies are kept, superseded or duplicate REQUESTED approvals go STALE). Any process that finds an open
-      generation logs QUALIFICATION TEST REVIEW NEEDED once.
+      generation logs QUALIFICATION TEST REVIEW NEEDED once. Cold review 2 N2-04: every step also checks every
+      current critical test of the product OUTSIDE the generation's inventory (kept because its review qualified, or
+      a generation with nothing to review): one whose review stopped qualifying (revoked, expired, stale) makes a new
+      generation of the same product whose packet lists it, so the person is asked and can answer it.
     * ``decide(approval)`` (the conductor's human port; everything else goes to ``inner``): reads the person's signed
       decision from the generation's folder, verifies it against that generation's ORIGINAL packet (its file must
       have the recorded digest; never a rebuild) and the reviewer register, refuses it if the basis changed since,
       and applies it idempotently: every test is checked first; a contradiction refuses the whole decision with
-      nothing decided; approvals already decided the same way are kept, the rest are decided as that person. A
+      nothing decided; approvals already decided the same way are kept, the rest are decided as that person. Each
+      applied answer is bound per test in the generation record (cold review 2 N2-03: decision digest, test, request)
+      before it is committed, and a decision never answers a second request of a test it answered (a partly applied
+      decision whose answered request was revoked, expired or went stale is refused and moved aside). A
       missing file leaves the review open; a refused one (also a file that stays malformed) is moved aside under a
       durable unique name with the reason (the review stays open); one applied in full is recorded and moved aside.
     * ``problems(project_id)`` (the qualification gate): D's problems while the product is not qualifying; the
@@ -558,14 +581,44 @@ class QualificationTestReview:
                             vacuity_executor=self.vacuity_executor, vacuity_port=self.vacuity_port,
                             already_qualifying=qualifying, product=scope)
 
+    def _critical(self, project_id: str) -> dict[str, str]:
+        """Every current (not stale) critical protected test of the project: handle -> obligation id."""
+        store = self.store_of(project_id)
+        out: dict[str, str] = {}
+        for r in store.inventory(CONTROLLER, purpose=PURPOSE):
+            if not r["stale"] and store.review_facts(CONTROLLER, r["handle"], purpose=PURPOSE).get("critical"):
+                out[str(r["handle"])] = str(r["obligation_id"])
+        return out
+
+    def _lapsed(self, project_id: str, gen: Mapping[str, Any], scope: Mapping[str, Any]) -> list[str]:
+        """Cold review 2 N2-04: the current critical tests of the product OUTSIDE the generation's inventory (kept
+        because their review qualified when its packet was built, or a generation with nothing to review) whose review
+        no longer qualifies now (B's qualifying_test_review with the product's current evidence of the obligation:
+        revoked, expired, stale, ...). No step of this generation can ask them (its packet does not list them), so a
+        non-empty answer makes :meth:`step` build a new generation whose packet does."""
+        from asmh.core.api import ReadView
+        ev = dict(scope.get("evidence") or {})
+        inside = set(gen.get("tests") or {})
+        outside = {h: ob for h, ob in self._critical(project_id).items() if h not in inside}
+        out = []
+        with self.cp.store.read() as u:
+            view = ReadView(u)
+            for h, ob in sorted(outside.items()):
+                if not self.cp.approval_guards.qualifying_test_review(view, project_id, h,
+                                                                      evidence_ids=sorted(ev.get(ob) or ()))[0]:
+                    out.append(h)
+        return out
+
     def _new_generation(self, project_id: str, prior: Mapping[str, Any] | None, scope: Mapping[str, Any],
-                        basis: str) -> dict | None:
+                        basis: str, lapsed: Iterable[str] = ()) -> dict | None:
         """Build the packet for a new basis, write it (atomically, fsynced) under its digest in the generation folder,
         commit the generation record (packet digest, basis, the complete approval inventory: per test the canonical
         binds and their digest, and the request that answers it where an open one with exactly those binds exists),
         then give the person the packet (``test-review-packet.json``). A crash before the record leaves no generation
         and no packet the person is given (the next step builds it again); after it, :meth:`step` gives the packet
-        and :meth:`_reconcile` requests whatever is missing."""
+        and :meth:`_reconcile` requests whatever is missing. The record also names the current critical tests kept
+        outside the packet (``kept``: their review qualified now) and the tests whose kept review stopped qualifying
+        and made this generation (``reasked``, cold review 2 N2-04)."""
         n = int(prior["generation"]) + 1 if prior else 1
         try:
             packet = self._build(project_id, scope)
@@ -585,7 +638,9 @@ class QualificationTestReview:
                "evidence": {k: list(v) for k, v in (scope.get("evidence") or {}).items()},
                "packet_digest": packet_digest(packet) if packet else None,
                "suite_digest": packet["suite_digest"] if packet else self.store_of(project_id).suite_digest(),
-               "tests": inventory, "requests": requests, "applied": [], "created_at": _now()}
+               "tests": inventory, "requests": requests, "applied": [], "answered": [],
+               "kept": sorted(set(self._critical(project_id)) - set(inventory)), "reasked": sorted(set(lapsed)),
+               "created_at": _now()}
         if packet is not None:
             _write_atomic(self._gen_dir(project_id, gen) / _held_name(gen["packet_digest"]), packet)
         self.cp.engine.put_record(GENERATION_RECORD, project_id, gen, project_id=project_id, actor=dict(CONTROLLER),
@@ -736,9 +791,18 @@ class QualificationTestReview:
                     self._announce(project_id, held)
                 return []
             gen = self.generation(project_id)
-            if gen is None or gen.get("basis") != basis:
+            # cold review 2 N2-04: reconciled against EVERY current critical test of the product, not only the
+            # generation's inventory: a kept test whose review stopped qualifying (revoked, expired, stale) is asked
+            # in a new generation of the same product, whose packet lists it so the person can answer it
+            lapsed = self._lapsed(project_id, gen, scope) if gen is not None and gen.get("basis") == basis else []
+            if gen is None or gen.get("basis") != basis or lapsed:
+                if lapsed and (key := ("lapsed", project_id, int(gen["generation"]), tuple(lapsed))) \
+                        not in self._announced:
+                    self._announced.add(key)
+                    self.log(f"qualification test review of {project_id}: the review of {lapsed} (kept outside "
+                             f"generation {gen['generation']}) no longer qualifies; a new generation asks it")
                 try:
-                    gen = self._new_generation(project_id, gen, scope, basis)
+                    gen = self._new_generation(project_id, gen, scope, basis, lapsed)
                 except Conflict:                            # another process committed this generation first
                     gen = self.generation(project_id)
                     if gen is None or gen.get("basis") != basis:
@@ -853,9 +917,11 @@ class QualificationTestReview:
     def _refuse(self, pid: str, gen: Mapping[str, Any], f: Any, raw: bytes, msg: str) -> None:
         self.refused.append({"project": pid, "generation": gen["generation"], "reason": msg})
         dest = self._aside(f, raw, "refused")
-        (f.parent / REFUSAL_FILE).write_text(msg + "\n", encoding="utf-8")
+        # cold review 2 P2-9 residual: the refusal the person reads is written atomically and durably, like every
+        # other file of the review (a crash never leaves a half-written or empty refusal in place of the last one)
+        _write_text_atomic(f.parent / REFUSAL_FILE, msg + "\n")
         if dest is not None:
-            dest.with_name(dest.name + ".reason.txt").write_text(msg + "\n", encoding="utf-8")
+            _write_text_atomic(dest.with_name(dest.name + ".reason.txt"), msg + "\n")
         self.log(f"qualification test review of {pid}: decision REFUSED ({msg}); the review stays open"
                  + (f" (moved to {dest.name})" if dest is not None else ""))
 
@@ -878,49 +944,91 @@ class QualificationTestReview:
         decided. Per test the request the generation records for it: decided the same way by this person earlier (a
         resumed batch) is kept; decided otherwise is a contradiction and refuses the whole decision with nothing
         decided; REQUESTED (unexpired) is decided as the verdict says. A test with no open request recorded (lost
-        before it was requested, or revoked, STALE or expired since) is left to the next step's reconciliation and the
-        decision file stays, so the next ask decides it; a decision applied in full before is never applied to such a
-        new request (the person decides it anew). An open duplicate of a test's request (same test and binds, made by
-        a concurrent process) is decided with it. Returns (what this call did, whether every test is decided by it)."""
-        reqs = dict(gen.get("requests") or {})
-        approvals = self._approvals(pid)
-        by_id = {a.entity_id: a for a in approvals}
-        plan, conflict, left = [], [], []
-        for h, t in sorted((gen.get("tests") or {}).items()):
-            verdict = body["items"].get(h)
-            want = {"APPROVE": "GRANTED", "DENY": "DENIED"}.get(verdict)
-            if want is None:
-                raise ValidationError(f"no verdict for {h} in the decision")
-            x = by_id.get(reqs.get(h))
-            if not self._answers(x, h, t):
-                left.append(h)
-                continue
-            if x.state == want and (x.data.get("approver") or {}).get("id") == who["id"]:
-                pass                                        # committed earlier (a resumed batch): kept as it is
-            elif x.state in ("GRANTED", "DENIED"):
-                conflict.append(f"{h}: already {x.state}, the decision says {verdict}")
-                continue
-            elif x.state == "REQUESTED" and not self._expired(x):
-                plan.append((h, x, want))
-            else:
-                left.append(h)
-                continue
-            # an open duplicate of the same question (same test and binds; a concurrent process's) gets the answer too
-            plan += [(h, y, want) for y in self._spares(approvals, h, t, {x.entity_id})]
-        if conflict:
-            raise PolicyDenied("the decision contradicts decisions already committed (nothing applied): "
-                               + "; ".join(conflict))
-        if plan and mine in (gen.get("applied") or ()):
-            raise PolicyDenied("this signed decision was applied in full before; a test requested again since (its "
-                               "approval was revoked, went stale or expired) needs the person's new decision")
-        done: dict[str, str] = {}
-        for h, x, want in plan:
-            if want == "GRANTED":
-                self.cp.approvals.grant(x.entity_id, who, str(x.data.get("binds_digest")))
-            else:
-                self.cp.approvals.deny(x.entity_id, who)
-            done[h] = want
-        return done, not left
+        before it was requested) is left to the next step's reconciliation and the decision file stays, so the next ask
+        decides it; a decision applied in full before is never applied to such a new request (the person decides it
+        anew). An open duplicate of a test's request (same test and binds, made by a concurrent process) is decided
+        with it.
+
+        Cold review 2 N2-03: applied decisions are bound PER TEST. Before a grant or deny is committed (and for a
+        request kept as already decided), (decision digest, test, approval id, verdict) is recorded in the generation
+        record (``answered``; optimistic concurrency on the version read, retried on a concurrent write), so the
+        binding exists whenever the decision does. A decision is applied to a test only through the request it is
+        bound to there: once it answered a test's request, it never answers another request of that test (asked again
+        after a revocation, expiry or STALE), even when the decision as a whole was only partly applied. Such a
+        decision can no longer be completed: it is refused with nothing more decided and moved aside (durable unique
+        name, :meth:`_refuse`), so the person signs a fresh decision. Returns (what this call did, whether every test
+        is decided by it)."""
+        n = gen["generation"]
+        tests = dict(gen.get("tests") or {})
+        for _ in range(8):
+            reqs = dict(gen.get("requests") or {})
+            approvals = self._approvals(pid)
+            by_id = {a.entity_id: a for a in approvals}
+            answered = [dict(e) for e in gen.get("answered") or ()]
+            bound: dict[str, set] = {}
+            for e in answered:
+                if e.get("decision") == mine:
+                    bound.setdefault(str(e.get("handle")), set()).add(str(e.get("approval")))
+            plan, keep, conflict, left, spent = [], [], [], [], []
+            for h, t in sorted(tests.items()):
+                verdict = body["items"].get(h)
+                want = {"APPROVE": "GRANTED", "DENY": "DENIED"}.get(verdict)
+                if want is None:
+                    raise ValidationError(f"no verdict for {h} in the decision")
+                x = by_id.get(reqs.get(h))
+                mine_h = bound.get(h) or set()
+                if mine_h and (x is None or x.entity_id not in mine_h):
+                    spent.append(f"{h}: it answered {sorted(mine_h)}, the test is now asked by "
+                                 f"{x.entity_id if x is not None else 'no request'}")
+                    continue
+                if not self._answers(x, h, t):
+                    left.append(h)
+                    continue
+                if x.state == want and (x.data.get("approver") or {}).get("id") == who["id"]:
+                    keep.append((h, x, want))                   # committed earlier (a resumed batch): kept as it is
+                elif x.state in ("GRANTED", "DENIED"):
+                    conflict.append(f"{h}: already {x.state}, the decision says {verdict}")
+                    continue
+                elif x.state == "REQUESTED" and not self._expired(x):
+                    plan.append((h, x, want))
+                elif mine_h:
+                    spent.append(f"{h}: it answered {x.entity_id}, which is {x.state} now"
+                                 + (" (expired)" if x.state == "REQUESTED" else ""))
+                    continue
+                else:
+                    left.append(h)
+                    continue
+                # an open duplicate of the same question (same test and binds; a concurrent process's) gets the answer
+                plan += [(h, y, want) for y in self._spares(approvals, h, t, {x.entity_id})]
+            if conflict:
+                raise PolicyDenied("the decision contradicts decisions already committed (nothing applied): "
+                                   + "; ".join(conflict))
+            if (plan or spent) and mine in (gen.get("applied") or ()):
+                raise PolicyDenied("this signed decision was applied in full before; a test requested again since (its "
+                                   "approval was revoked, went stale or expired) needs the person's new decision")
+            if spent:
+                raise PolicyDenied("this signed decision already answered a request of a test that has been asked "
+                                   "again since (revoked, expired or STALE): it is never applied to the new request "
+                                   "(nothing applied; a fresh signed decision is needed): " + "; ".join(spent))
+            new = [{"decision": mine, "handle": h, "approval": x.entity_id, "verdict": want}
+                   for h, x, want in keep + plan if x.entity_id not in (bound.get(h) or ())]
+            if new and not self._put_generation(
+                    pid, gen, "answered", answered=sorted(answered + new, key=lambda e: (
+                        str(e.get("decision")), str(e.get("handle")), str(e.get("approval"))))):
+                gen = self.generation(pid)
+                if gen is None or gen["generation"] != n:
+                    raise PolicyDenied(f"generation {n} was superseded while its decision was applied (nothing "
+                                       "applied; the decision answers an earlier packet)")
+                continue                                        # another process wrote the record: check again
+            done: dict[str, str] = {}
+            for h, x, want in plan:
+                if want == "GRANTED":
+                    self.cp.approvals.grant(x.entity_id, who, str(x.data.get("binds_digest")))
+                else:
+                    self.cp.approvals.deny(x.entity_id, who)
+                done[h] = want
+            return done, not left
+        return {}, False                                        # contended: the next ask applies it
 
     def problems(self, project_id: str) -> list[str]:
         """The qualification gate: empty only when the product qualifies (D), the generation in force is for exactly
