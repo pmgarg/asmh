@@ -9,6 +9,12 @@ review in one consolidated packet, the way :mod:`asmh.evals.source_review` carri
   without a HUMAN semantic review it gives the body, the criterion it is filed under (Given/When/Then), the
   requirement at the version in force, the controller's deterministic analysis and null-candidate results, the binds a
   review of the test must carry now, and the candidate evidence ids the qualification would use for it.
+* Checkpoint 20 review CP20-02: the candidate is the complete PRODUCT, never one build task's slice. D's
+  ``product_qualification`` (asmh.verify.api) gives the exact product candidate (the latest verified baseline's merge
+  commit and tree), the complete applicable obligation inventory of the current design and the current authenticated
+  PASS evidence of every obligation from the system verification of that candidate, with a digest of all of it. The
+  packet carries that product (``product`` / ``product_digest``) and each test the evidence of its obligation; no
+  packet is built while D's result is not qualifying.
 * The person reads the packet and signs a verdict (APPROVE or DENY) for exactly every test with their OWN registered
   key (``tools/reviewer_cli.py test-review``), after typing the confirmation phrase. Nothing here holds or makes a key.
 * :func:`verify_decision` checks the signature against the reviewer register (ACTIVE key in a signer role) and that
@@ -83,7 +89,8 @@ def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate:
                  evidence_ids_of: Callable[[str], Iterable[str]],
                  evidence_problems_of: Callable[[str], Callable[[list[str], str], list[str]]],
                  vacuity_executor: Any = None, vacuity_port: int = 8080,
-                 already_qualifying: Callable[[str, list[str]], bool] | None = None) -> dict:
+                 already_qualifying: Callable[[str, list[str]], bool] | None = None,
+                 product: Mapping[str, Any] | None = None) -> dict:
     """One packet for every current critical protected test of the project that has no HUMAN semantic review.
 
     Checkpoint 20 review CP20-01: with ``already_qualifying(handle, evidence_ids)`` the packet holds instead every
@@ -99,14 +106,25 @@ def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate:
     Checkpoint 19 review CP19-02/CP19-05: no packet is built while any of its tests lacks VERIFIED vacuity (D's
     vacuity_verdict). With ``vacuity_executor`` the controller first runs the null candidates for a test with no
     current result; whatever is still not verified (NOT_RUN, UNAVAILABLE, VACUOUS, an invalid INAPPLICABLE) refuses
-    the whole packet with every test's reason, before any evidence is recorded."""
+    the whole packet with every test's reason, before any evidence is recorded.
+
+    Checkpoint 20 review CP20-02: with ``product`` (D's product_qualification result) the packet is for exactly that
+    product: it must be qualifying and name ``candidate``; the packet then carries its digest, tree, inventory and
+    per-obligation evidence (with the tests of each obligation), so the signed decision binds the whole product."""
     from asmh.verify.api import vacuity_verdict
     if not candidate:
         raise ValidationError("a qualification packet names the candidate it is for")
+    if product is not None:
+        if not product.get("qualifying") or product.get("problems"):
+            raise PolicyDenied("no qualification packet for a product that is not qualifying (CP20-02): "
+                               + "; ".join(str(x) for x in product.get("problems") or ["not qualifying"]))
+        if product.get("candidate") != candidate or not product.get("digest"):
+            raise ValidationError("the packet's candidate is not the product candidate (CP20-02)")
     if not callable(evidence_problems_of):
         raise PolicyDenied("no evidence check composed: the packet's evidence cannot be verified (fail closed)")
     tests, unreviewable, unverified = [], [], []
-    for row in store.inventory(controller, purpose=PURPOSE):
+    rows = list(store.inventory(controller, purpose=PURPOSE))
+    for row in rows:
         if row["stale"] or (already_qualifying is None and row.get("semantic_review") == HUMAN):
             continue
         h = row["handle"]
@@ -151,11 +169,36 @@ def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate:
         store.record_qualification_evidence(controller, t["handle"], t["evidence_ids"], candidate=str(candidate),
                                             evidence_problems=evidence_problems_of(t["obligation_id"]),
                                             purpose=PURPOSE)
-    return {"format": PACKET_FORMAT, "project_id": str(project_id), "candidate": str(candidate),
-            "suite_digest": store.suite_digest(), "tests": tests,
-            "checklist": [{"item": t["handle"], "critical": True} for t in tests],
-            # non-critical tests have no TEST_REVIEW path (FR-VR-06); they stay listed as not human-reviewed
-            "not_reviewable": sorted(unreviewable)}
+    out = {"format": PACKET_FORMAT, "project_id": str(project_id), "candidate": str(candidate),
+           "suite_digest": store.suite_digest(), "tests": tests,
+           "checklist": [{"item": t["handle"], "critical": True} for t in tests],
+           # non-critical tests have no TEST_REVIEW path (FR-VR-06); they stay listed as not human-reviewed
+           "not_reviewable": sorted(unreviewable)}
+    if product is not None:
+        if product.get("protected_suite") != out["suite_digest"]:
+            raise PolicyDenied("the protected suite changed since the product was qualified (CP20-02)")
+        out["product_digest"] = str(product["digest"])
+        out["product"] = _product_summary(product, rows)
+    return out
+
+
+def _product_summary(product: Mapping[str, Any], rows: Iterable[Mapping[str, Any]]) -> dict:
+    """What the person is shown of the product (CP20-02): the exact candidate and tree, the system verification, the
+    requirement versions, design, suite and policy in force, and the complete obligation inventory, each obligation with
+    its current evidence and the current protected tests filed under it; the CLI-only criteria with theirs."""
+    ev = dict(product.get("evidence") or {})
+    tests: dict[str, list[str]] = {}
+    for r in rows:
+        if not r["stale"]:
+            tests.setdefault(str(r["obligation_id"]), []).append(str(r["handle"]))
+    return {"digest": product["digest"], "candidate": product["candidate"], "tree": product.get("tree"),
+            "system_verification": product.get("system_verification"),
+            "requirements": dict(product.get("requirements") or {}), "criteria": list(product.get("criteria") or ()),
+            "design": product.get("design"), "protected_suite": product.get("protected_suite"),
+            "policy_bundle_digest": product.get("policy_bundle_digest"),
+            "obligations": [{**dict(o), "evidence_ids": list(ev.get(o["id"]) or ()),
+                             "tests": sorted(tests.get(str(o["id"]), []))} for o in product.get("obligations") or ()],
+            "cli_criteria": {str(c): list(ev.get(f"cli:{c}") or ()) for c in product.get("cli_criteria") or ()}}
 
 
 def packet_digest(packet: Mapping[str, Any]) -> str:
@@ -185,6 +228,7 @@ def decision_body(packet: Mapping[str, Any], items: Mapping[str, str], *, identi
                            f"not {role}")
     return {"format": DECISION_FORMAT, "packet_digest": packet_digest(packet), "project_id": packet["project_id"],
             "candidate": packet["candidate"], "suite_digest": packet["suite_digest"],
+            **({"product_digest": packet["product_digest"]} if packet.get("product_digest") else {}),
             "items": {str(k): str(v) for k, v in items.items()}, "notes": str(notes)[:2000],
             "reviewer": {"identity": identity, "role": role, "key_id": key_id}, "reviewed_at": reviewed_at or _now()}
 
@@ -204,7 +248,9 @@ def sign_decision(body: Mapping[str, Any], credential: LoadedCredential, confirm
         raise PolicyDenied(f"a {credential.role} credential cannot sign a qualification test review")
     phrase = confirmation_phrase(body)
     lines = [f"Qualification test review (project {body['project_id']}, candidate {body['candidate']})",
-             f"Suite {body['suite_digest']}", "Verdicts:"]
+             f"Suite {body['suite_digest']}"]
+    lines += [f"Product {body['product_digest']}"] if body.get("product_digest") else []
+    lines += ["Verdicts:"]
     lines += [f"  {v:8} {k}" for k, v in sorted(body["items"].items())]
     lines += [f"Signer {credential.identity} ({credential.role}, {credential.key_id})", "", f"Type exactly: {phrase}"]
     typed = confirm("\n".join(lines) + "\n")
@@ -223,8 +269,8 @@ def verify_decision(decision: Mapping[str, Any], packet: Mapping[str, Any], trus
     if body.get("format") != DECISION_FORMAT:
         raise ValidationError("not a test review decision")
     if body.get("packet_digest") != packet_digest(packet) or any(
-            body.get(k) != packet.get(k) for k in ("project_id", "candidate", "suite_digest")):
-        raise PolicyDenied("the decision answers another packet, candidate or suite")
+            body.get(k) != packet.get(k) for k in ("project_id", "candidate", "suite_digest", "product_digest")):
+        raise PolicyDenied("the decision answers another packet, candidate, product or suite")
     if (decision.get("confirmation") or {}).get("phrase") != confirmation_phrase(body):
         raise PolicyDenied("the decision has no confirmation for its exact content")
     why = _items_problem(packet, body.get("items") or {})
@@ -272,43 +318,73 @@ def _write_atomic(path: Any, data: Mapping[str, Any]) -> None:
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 
 
-def qualification_candidate(view: Any, project_id: str) -> tuple[str | None, dict[str, list[str]], dict]:
-    """The candidate a qualification reviews and the evidence it uses, from committed state only: the latest
-    SUCCEEDED build task's obligation set (the controller's record of that candidate's verification) -> (candidate
-    commit, {obligation id: [signed evidence ids observed for it]}, the task's data). (None, {}, {}) before any build
-    task succeeded."""
-    best = None
-    for t in view.projections("task"):
-        d = t.data
-        if t.state != "SUCCEEDED" or d.get("project_id") != project_id or d.get("kind") not in ("IMPLEMENTATION",
-                                                                                               "REPAIR"):
-            continue
-        obs = d.get("obligation_set")
-        if not isinstance(obs, Mapping) or not isinstance(obs.get("candidate"), str):
-            continue
-        key = (int(getattr(t, "last_seq", 0) or 0), t.entity_id)       # the latest committed success
-        if best is None or key > best[0]:
-            best = (key, obs, thaw(d))
-    if best is None:
-        return None, {}, {}
-    obs = best[1]
-    ev: dict[str, list[str]] = {}
-    for o in obs.get("observed") or ():
-        if isinstance(o, Mapping) and o.get("evidence_id") and o.get("outcome") == "PASS":
-            ev.setdefault(str(o.get("obligation_id") or "").split("#", 1)[0], []).append(str(o["evidence_id"]))
-    return str(obs["candidate"]), {k: sorted(set(v)) for k, v in ev.items()}, best[2]
+def product_evidence_check(evidence_store: Any, product_of: Callable[[], Mapping[str, Any] | None],
+                           obligation_id: str) -> Callable[[list[str], str], list[str]]:
+    """The ``evidence_problems`` check D's ``record_qualification_evidence`` requires (CP19-05), for the tests of one
+    obligation of the PRODUCT (checkpoint 20 review CP20-02). ``product_of()`` re-reads D's product_qualification now.
+    Every id must be, at the moment it is recorded: current authenticated PASS evidence of this obligation in D's
+    qualifying product result for exactly this candidate (D re-reads it from B's store and keeps it only while it
+    verifies, is CURRENT and PASSED), and, re-read here from B's signed store (verified on read), unrevoked, evidence
+    of exactly this candidate (subject source commit) and of this obligation (a sibling criterion's record
+    ``<obligation>#<criterion>`` counts as the obligation's) with a PASS outcome. No readable store, no product
+    result, or a product that is not qualifying (or of another candidate): every id is a problem (fail closed)."""
+    def problems(ids: list[str], candidate: str) -> list[str]:
+        if evidence_store is None:
+            return ["no evidence store composed for the project (fail closed)"]
+        try:
+            product = product_of()
+        except Exception as e:                       # noqa: BLE001 - an unreadable product fails closed
+            return [f"the product qualification is unreadable ({type(e).__name__}; fail closed)"]
+        if not isinstance(product, Mapping) or not product.get("qualifying"):
+            why = "; ".join(str(x) for x in (product or {}).get("problems") or ()) if isinstance(product, Mapping) \
+                else "none composed"
+            return [f"the product is not qualifying now ({why or 'not qualifying'})"]
+        if product.get("candidate") != candidate:
+            return [f"the product candidate is {product.get('candidate')}, not {candidate}"]
+        current = set((product.get("evidence") or {}).get(obligation_id) or ())
+        try:
+            revoked = set(evidence_store.revoked_ids())
+        except Exception as e:                       # noqa: BLE001 - any unreadable store fails closed
+            return [f"the evidence store's revocations are unreadable ({type(e).__name__}; fail closed)"]
+        out = []
+        for i in ids:
+            try:
+                rec = evidence_store.get(i)
+            except Exception as e:                   # noqa: BLE001 - unknown or unverifiable id
+                out.append(f"{i}: not signed evidence in the store ({type(e).__name__})")
+                continue
+            if not isinstance(rec, Mapping):
+                out.append(f"{i}: not signed evidence in the store")
+            elif i in revoked:
+                out.append(f"{i}: REVOKED")
+            elif (rec.get("subject") or {}).get("source_commit") != candidate:
+                out.append(f"{i}: evidence of another candidate")
+            elif str(rec.get("obligation_id") or "").split("#", 1)[0] != obligation_id:
+                out.append(f"{i}: evidence of another obligation ({rec.get('obligation_id')}, not {obligation_id})")
+            elif (rec.get("result") or {}).get("outcome") != "PASS":
+                out.append(f"{i}: {(rec.get('result') or {}).get('outcome')}")
+            elif i not in current:
+                out.append(f"{i}: not current evidence of obligation {obligation_id} of the product "
+                           f"{product.get('digest')}")
+        return out
+    return problems
 
 
 class QualificationTestReview:
     """CP19-05: the human TEST_REVIEW qualification path, composed on the runner (the source review's pattern).
 
-    * ``step(project_id)`` (a conductor worker): once a build candidate is verified, the controller builds ONE packet
-      for it (:func:`build_packet`: vacuity verified first, the evidence checked against B's store and recorded with
-      each test), writes it to ``review_dir/<project>/gen-<n>/`` and requests one TEST_REVIEW per test on the subject
+    * ``step(project_id)`` (a conductor worker): once the PRODUCT qualifies (checkpoint 20 review CP20-02: D's
+      ``product_qualification`` composed as ``product_qualification(view, project_id)``: the latest verified baseline,
+      the complete obligation inventory of the current design, current authenticated PASS evidence for every obligation
+      from the system verification of that baseline), the controller builds ONE packet for it (:func:`build_packet`:
+      vacuity verified first, each test's obligation evidence checked against D's product result and B's store and
+      recorded with the test), writes it to ``review_dir/<project>/gen-<n>/`` and requests one TEST_REVIEW per test on
+      the subject
       ("protected_test_qualification", handle), bound to exactly what the packet shows. The open approvals keep the
       trial from DONE (no_open_approvals), so the conductor waits for the person (AWAITING_HUMAN), across processes.
     * Checkpoint 20 review CP20-01: the packet is a durable GENERATION (``record:qualification_review <project>``:
-      packet digest, basis = candidate + evidence + suite, and the complete approval inventory). Every step
+      packet digest, basis = D's product digest (candidate, tree, requirements, design, suite, policy, inventory and
+      evidence; CP20-02), and the complete approval inventory). Every step
       reconciles the inventory (a process lost between requests leaves no gap); a changed basis makes a new
       generation (tests whose committed review still qualifies are kept, superseded REQUESTED approvals go STALE).
     * ``decide(approval)`` (the conductor's human port; everything else goes to ``inner``): reads the person's signed
@@ -317,27 +393,32 @@ class QualificationTestReview:
       and applies it idempotently: approvals already decided the same way are kept, the rest are decided as that
       person, a contradiction is refused. A missing file leaves the review open; a refused one is moved aside with
       the reason (the review stays open).
-    * ``problems(project_id)`` (the qualification gate): per current critical test, B's ``qualifying_test_review``
-      with the evidence recorded for its packet; anything but a current HUMAN review of exactly that evidence is a
-      problem (missing, stale, revoked, AUTOMATED_RULE, other evidence)."""
+    * ``problems(project_id)`` (the qualification gate): D's problems while the product is not qualifying; the
+      generation in force must be for the CURRENT product digest; then per current critical test, B's
+      ``qualifying_test_review`` with the CURRENT product evidence of its obligation; anything but a current HUMAN
+      review of exactly that evidence is a problem (missing, stale, revoked, AUTOMATED_RULE, other evidence), so a
+      review granted for an earlier product stops qualifying as soon as the evidence changes."""
 
     reask_open = True       # the conductor asks again every round: a decision signed mid-run is taken
 
     def __init__(self, cp: Any, review_dir: Any, trust: ReviewerTrust, *,
                  criterion_of: Callable[[str, str], Mapping | None],
-                 evidence_status: Callable[[Mapping, Any, Iterable[str]], str], vacuity_executor: Any = None,
-                 vacuity_port: int = 8080, inner: Any = None, log: Callable[[str], None] = print):
-        """``cp``: the control plane (its protected stores, B's evidence stores and current versions, approvals and
-        approval guards are the ones every other reader uses); ``review_dir``: where packets are written and the
-        person's signed decisions are read; ``trust``: the owner's reviewer register; ``criterion_of(project, id)``:
-        the APPROVED criterion; ``evidence_status``: B's evidence status function."""
+                 product_qualification: Callable[[Any, str], Mapping[str, Any]] | None = None,
+                 vacuity_executor: Any = None, vacuity_port: int = 8080, inner: Any = None,
+                 log: Callable[[str], None] = print):
+        """``cp``: the control plane (its protected stores, B's evidence stores, approvals and approval guards are the
+        ones every other reader uses); ``review_dir``: where packets are written and the person's signed decisions are
+        read; ``trust``: the owner's reviewer register; ``criterion_of(project, id)``: the APPROVED criterion;
+        ``product_qualification``: D's ``asmh.verify.api.product_qualification(...)`` composed with the ports of the
+        project's verification plane (``VerificationPlane.product_qualification``; the production runner binds it when
+        it composes the trial's plane). Not composed: no packet and the gate refuses (fail closed)."""
         from pathlib import Path
         from asmh.evals.source_review import reviewer_principals
         self.cp, self.dir, self.trust = cp, Path(review_dir), trust
         # what the deployment's identity directory must hold for B's approver checks (the same as the source review's)
         self.principals = reviewer_principals(trust)
         self.store_of = cp.protected_store_of
-        self.evidence_status, self.criterion_of = evidence_status, criterion_of
+        self.criterion_of, self.product_qualification = criterion_of, product_qualification
         self.vacuity_executor, self.vacuity_port, self.inner, self.log = vacuity_executor, vacuity_port, inner, log
         self.decided: list[dict] = []
         self.refused: list[dict] = []
@@ -363,17 +444,22 @@ class QualificationTestReview:
     def _gen_dir(self, project_id: str, gen: Mapping[str, Any]):
         return self.dir / project_id / f"gen-{int(gen['generation'])}"
 
-    def _basis(self, project_id: str) -> tuple[str | None, dict, dict, str | None]:
-        """What a packet generation is for, from committed state and the store, without side effects: (candidate,
-        {obligation: evidence ids}, task data, basis digest over candidate + evidence + suite)."""
+    def product(self, project_id: str) -> dict | None:
+        """D's product qualification of the project now (CP20-02), or None when none is composed (fail closed)."""
+        if not callable(self.product_qualification):
+            return None
         from asmh.core.api import ReadView
         with self.cp.store.read() as u:
-            candidate, ev, task = qualification_candidate(ReadView(u), project_id)
-        if candidate is None:
-            return None, {}, {}, None
-        store = self.store_of(project_id)
-        basis = record_digest({"candidate": candidate, "evidence": ev, "suite_digest": store.suite_digest()})
-        return candidate, ev, task, basis
+            return thaw(self.product_qualification(ReadView(u), project_id))
+
+    def _basis(self, project_id: str) -> tuple[dict | None, str | None]:
+        """What a packet generation is for, from committed state and the stores, without side effects (CP20-02):
+        (D's product result, basis) where the basis is the product digest while the product is qualifying and None
+        otherwise (no packet for a product that does not qualify)."""
+        scope = self.product(project_id)
+        if scope is None or not scope.get("qualifying") or not scope.get("digest") or not scope.get("candidate"):
+            return scope, None
+        return scope, str(scope["digest"])
 
     def _of_test(self, project_id: str, handle: str, binds_digest: str,
                  states: Iterable[str] = ("REQUESTED", "GRANTED", "DENIED")) -> list:
@@ -382,39 +468,43 @@ class QualificationTestReview:
         return [a for a in self._approvals(project_id, states)
                 if (a.data.get("subject") or {}).get("id") == handle and a.data.get("binds_digest") == binds_digest]
 
-    def _build(self, project_id: str, candidate: str, ev: Mapping[str, list[str]], task: Mapping) -> dict:
+    def _build(self, project_id: str, scope: Mapping[str, Any]) -> dict:
         from asmh.core.api import ReadView
         store = self.store_of(project_id)
         ev_store = self.cp.evidence_store_of(project_id) if self.cp.evidence_store_of else None
-        current = self.cp.current_versions_of(project_id, task) if self.cp.current_versions_of else None
+        ev = dict(scope.get("evidence") or {})
         obligation = {r["handle"]: r["obligation_id"] for r in store.inventory(CONTROLLER, purpose=PURPOSE)}
 
         def qualifying(h: str, ids: list[str]) -> bool:
             with self.cp.store.read() as u:
                 return bool(self.cp.approval_guards.qualifying_test_review(ReadView(u), project_id, h,
                                                                            evidence_ids=ids)[0])
-        return build_packet(store, CONTROLLER, project_id=project_id, candidate=candidate,
+        return build_packet(store, CONTROLLER, project_id=project_id, candidate=str(scope["candidate"]),
                             criterion_of=lambda c: self.criterion_of(project_id, c),
                             evidence_ids_of=lambda h: ev.get(obligation.get(h, ""), []),
-                            evidence_problems_of=lambda ob: evidence_check(ev_store, current, self.evidence_status, ob),
+                            evidence_problems_of=lambda ob: product_evidence_check(
+                                ev_store, lambda: self.product(project_id), ob),
                             vacuity_executor=self.vacuity_executor, vacuity_port=self.vacuity_port,
-                            already_qualifying=qualifying)
+                            already_qualifying=qualifying, product=scope)
 
-    def _new_generation(self, project_id: str, prior: Mapping[str, Any] | None, candidate: str, ev: Mapping,
-                        task: Mapping, basis: str) -> dict | None:
+    def _new_generation(self, project_id: str, prior: Mapping[str, Any] | None, scope: Mapping[str, Any],
+                        basis: str) -> dict | None:
         """Build the packet for a new basis, write it (atomically, fsynced) to its generation folder, then commit the
         generation record: packet digest, basis and the complete approval inventory (per test the canonical binds
         and their digest). A crash before the record leaves no generation (the next step builds it again); after
         it, :meth:`_reconcile` creates whatever approvals are missing."""
         n = int(prior["generation"]) + 1 if prior else 1
         try:
-            packet = self._build(project_id, candidate, ev, task)
+            packet = self._build(project_id, scope)
             tests = {t["handle"]: approval_binds(packet, t["handle"]) for t in packet["tests"]}
         except NothingToReview:
             packet, tests = None, {}
         from asmh.policy.api import binds_digest as _bd, canonical_binds
         inventory = {h: {"binds": canonical_binds(b), "binds_digest": _bd(b)} for h, b in sorted(tests.items())}
-        gen = {"generation": n, "basis": basis, "candidate": candidate, "evidence": {k: list(v) for k, v in ev.items()},
+        gen = {"generation": n, "basis": basis, "product_digest": str(scope["digest"]),
+               "candidate": str(scope["candidate"]), "tree": scope.get("tree"),
+               "system_verification": scope.get("system_verification"),
+               "evidence": {k: list(v) for k, v in (scope.get("evidence") or {}).items()},
                "packet_digest": packet_digest(packet) if packet else None,
                "suite_digest": packet["suite_digest"] if packet else self.store_of(project_id).suite_digest(),
                "tests": inventory, "created_at": _now()}
@@ -447,20 +537,25 @@ class QualificationTestReview:
                          f"{gen['generation']} (STALE)")
         return out
 
+    def _refuse_packet(self, project_id: str, msg: str) -> list[str]:
+        if self.packet_refusals.get(project_id) != msg:
+            self.packet_refusals[project_id] = msg
+            self.log(f"qualification test review of {project_id}: no packet ({msg[:300]})")
+        return []
+
     def step(self, project_id: str) -> list[str]:
-        candidate, ev, task, basis = self._basis(project_id)
-        if candidate is None:
-            return []
+        scope, basis = self._basis(project_id)
+        if scope is None:
+            return self._refuse_packet(project_id, "no product qualification composed (fail closed)")
+        if basis is None:          # CP20-02: no packet while the product does not qualify (D's problems named)
+            return self._refuse_packet(project_id, "the product is not qualifying: "
+                                       + "; ".join(str(x) for x in scope.get("problems") or ["not qualifying"]))
         gen = self.generation(project_id)
         if gen is None or gen.get("basis") != basis:
             try:
-                gen = self._new_generation(project_id, gen, candidate, ev, task, basis)
+                gen = self._new_generation(project_id, gen, scope, basis)
             except (PolicyDenied, ValidationError) as e:
-                msg = f"{type(e).__name__}: {e}"
-                if self.packet_refusals.get(project_id) != msg:
-                    self.packet_refusals[project_id] = msg
-                    self.log(f"qualification test review of {project_id}: no packet ({msg[:300]})")
-                return []
+                return self._refuse_packet(project_id, f"{type(e).__name__}: {e}")
             if gen.get("packet_digest"):
                 d = self._gen_dir(project_id, gen)
                 self.log(f"QUALIFICATION TEST REVIEW NEEDED: {d} (generation {gen['generation']}, packet "
@@ -502,9 +597,10 @@ class QualificationTestReview:
         except ValueError:
             return None                                     # still being written
         try:
-            if self._basis(pid)[3] != gen.get("basis"):
-                raise PolicyDenied(f"generation {gen['generation']} is stale: the candidate, its evidence or the "
-                                   "suite changed since its packet (a new generation is requested)")
+            if self._basis(pid)[1] != gen.get("basis"):
+                raise PolicyDenied(f"generation {gen['generation']} is stale: the product (candidate, requirements, "
+                                   "design, suite, obligations or evidence) changed since its packet or no longer "
+                                   "qualifies (a new generation is requested)")
             packet = self.packet(pid, gen)                  # the ORIGINAL authenticated packet, never a rebuild
             body = verify_decision(signed, packet, self.trust)
             who = {"kind": "human", "id": str(body["reviewer"]["identity"])}
@@ -557,11 +653,23 @@ class QualificationTestReview:
         return done
 
     def problems(self, project_id: str) -> list[str]:
-        """The qualification gate: empty only when every current critical test has a qualifying HUMAN review."""
+        """The qualification gate: empty only when the product qualifies (D), the generation in force is for exactly
+        the current product, and every current critical test has a qualifying HUMAN review of the product's current
+        evidence for its obligation (B)."""
         store = self.store_of(project_id)
         if store is None:
             return ["no protected test store (fail closed)"]
+        scope, basis = self._basis(project_id)
+        if scope is None:
+            return ["no product qualification composed (fail closed)"]
+        if basis is None:
+            return [f"product: {x}" for x in scope.get("problems") or ["not qualifying"]]
+        gen = self.generation(project_id)
+        if gen is None or gen.get("basis") != basis:
+            return [f"no qualification review generation for the current product {basis}"
+                    + (f" (generation {gen['generation']} is for {gen.get('basis')})" if gen else "")]
         from asmh.core.api import ReadView
+        ev = dict(scope.get("evidence") or {})
         out = []
         with self.cp.store.read() as u:
             view = ReadView(u)
@@ -571,7 +679,7 @@ class QualificationTestReview:
                 f = store.review_facts(CONTROLLER, r["handle"], purpose=PURPOSE)
                 if not f.get("critical"):
                     continue
-                ids = store.qualification_evidence(r["handle"]) or []
+                ids = sorted(ev.get(str(r["obligation_id"])) or ())
                 ok, why = self.cp.approval_guards.qualifying_test_review(view, project_id, r["handle"],
                                                                          evidence_ids=ids)
                 if not ok:
@@ -582,4 +690,4 @@ class QualificationTestReview:
 __all__ = ["DECISION_FORMAT", "GENERATION_RECORD", "NothingToReview", "PACKET_FORMAT", "QUALIFICATION_SUBJECT",
            "QualificationTestReview", "VERDICTS",
            "approval_binds", "build_packet", "confirmation_phrase", "decision_body", "evidence_check", "packet_digest",
-           "qualification_candidate", "sign_decision", "verify_decision"]
+           "product_evidence_check", "sign_decision", "verify_decision"]

@@ -3501,6 +3501,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
             candidate_source_of=runtime.candidate_source_of if runtime else None, merge_ports=merge_ports,
             **({"dependencies": install} if install is not None else {}))
         vc, build_job = plane.controller, plane.build_job
+        p.plane = plane                     # CP20-02: a new process's qualification review reads its product reader
         versions[0] = plane.versions
         if getattr(p, "sysev", None):       # P12 reads the CLI records only with the product suite in force
             p.sysev[0] = plane.system_evidence
@@ -3549,6 +3550,8 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
     p.test_reviewer = None
     if test_review is not None:                            # CP19-05: the qualification path, as production composes it
         p.test_reviewer = port = test_review(p, port)
+        if plane is not None:          # CP20-02: as the production runner binds it, D's product reader of this plane
+            p.test_reviewer.product_qualification = plane.product_qualification
         workers["qualification test review"] = p.test_reviewer.step
         qualification = {"qualification": p.test_reviewer.problems}
     p.conductor = Conductor(p.cp, p.prj, human=port, launcher=agents[0], workers=workers, **qualification,
