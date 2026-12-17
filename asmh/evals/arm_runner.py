@@ -38,8 +38,15 @@ enforcement components the ASMH plane composes for arm F, never on copies of the
               route is refused unless the isolation is QUALIFIED and the secret-location inventory is non-empty
               (`SharedControls.paid_route_problems`, cold review 1 P2-6): no money is spent on development isolation.
   feedback    best-of-N selection and refinement feedback run the task definition's ORIGINAL visible test files
-              (TaskSpec.visible_test_files, read from the task's starting tree before any session) over a copy of
-              the session's workspace, never the session's own test files (cold review 1 P2-7).
+              (TaskSpec.visible_test_files, read from the task's starting tree before any session), never the
+              session's own test files (cold review 1 P2-7), in a HARNESS-OWNED directory that holds only those
+              files, the session's copy of the task's product modules (TaskSpec.product_root/product_modules) and the
+              harness's pytest configuration (cold review 2 N2-12): nothing else the session wrote (conftest.py,
+              pytest.ini, tox.ini, setup.cfg, pyproject.toml, pytest.toml, sitecustomize.py, usercustomize.py, .pth
+              files, a module shadowing a test import or the test runner, bytecode) is there; it is ignored and
+              reported. The command runs with a scrubbed environment (`env -i`, PYTHONPATH the product's import root
+              only, PYTHONNOUSERSITE, PYTHONDONTWRITEBYTECODE, `python -s`) and, for pytest, `-p no:cacheprovider
+              --noconftest -c <harness ini> --rootdir <harness dir>`.
   grading     the trial's frozen grader port (the same port QualifiedTrialRunner grades F's verified product with),
               called ONCE, after the mechanism has returned its candidate: no hidden grade exists while any mechanism
               (best-of-N selection included) runs (condition 6).
@@ -70,10 +77,10 @@ was relabelled) or INFRASTRUCTURE_FAILURE (the preregistered outcome name: produ
 results.execution_body infrastructure_failure, protocol analysis.infrastructure_failure_score, never a re-run). Any
 error that is not the agent's own product failing (B's identity refusing or failing to open a session or before a
 decision, the isolation or the workspace copy failing, a record write failing, the gateway refusing the harness's
-request or the transport/provider failing, the grader port or the candidate store failing) stops the trial as an
-INFRASTRUCTURE_FAILURE with its error class: no grading, no candidate, never ELIGIBLE. Every session is closed in a
-finally (INTERRUPTED when it did not end normally) and the trial is always written FINISHED by the same call; only
-the death of the runner process leaves it STARTED (then refused as above).
+request or the transport/provider failing, a provider 429 included: N2-11, the grader port or the candidate store
+failing) stops the trial as an INFRASTRUCTURE_FAILURE with its error class: no grading, no candidate, never ELIGIBLE.
+Every session is closed in a finally (INTERRUPTED when it did not end normally) and the trial is always written
+FINISHED by the same call; only the death of the runner process leaves it STARTED (then refused as above).
 
 Qualification: `qualification_problems()` lists what this composition lacks for a qualified (signed) result; until it
 is empty, and B's arm_session_problems is empty for the trial's sessions, an arm execution is DIAGNOSTIC.
@@ -87,10 +94,13 @@ import errno
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import stat
 import subprocess
+import sys
+import tempfile
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -725,6 +735,7 @@ class _Trial:
         self.mechanism_digest = ""                # the arm's mechanism identity every session is opened with
         self.harness_errors: list[dict[str, Any]] = []   # P1-6: any entry makes the trial an INFRASTRUCTURE_FAILURE
         self.visible_originals: dict[str, bytes] = {}    # P2-7: the task's own visible test files, read at the start
+        self.product: tuple[str, tuple[str, ...]] = ("", ())   # N2-12: the product's import root and module names
 
     def remaining(self) -> float:
         return max(self.spec.budget_usd - self.allocated, 0.0)
@@ -759,6 +770,27 @@ def _error_text(e: BaseException) -> str:
     return f"{type(e).__name__}: {e}"[:2000]
 
 
+def _error_type(body: bytes) -> str | None:
+    """The `error.type` of a JSON error answer (None: not one)."""
+    try:
+        err = json.loads(body).get("error")
+    except (ValueError, AttributeError, TypeError):
+        return None
+    return err.get("type") if isinstance(err, dict) and isinstance(err.get("type"), str) else None
+
+
+def _own_budget_refusal(status: int, body: bytes, records: Sequence[Any]) -> bool:
+    """Cold review 2 N2-11: a 429 is the session's OWN budget exhaustion only when B's ModelGateway refused the call
+    itself at its reservation: exactly one usage record for the call, status 429, a refusal reason, nothing reserved
+    and nothing charged (the call was never forwarded), and the gateway's own `budget_exhausted` answer. A provider's
+    429 (rate limit) is passed through by the gateway as a forwarded call (reserved, no refusal reason): never this."""
+    if status != 429 or len(records) != 1:
+        return False
+    r = records[0]
+    return (r.status == 429 and isinstance(r.refused, str) and bool(r.refused) and r.reserved_usd == 0
+            and r.charged_usd == 0 and _error_type(body) == "budget_exhausted")
+
+
 def _original_files(start: Path, rels: Sequence[str]) -> dict[str, bytes]:
     """P2-7: the task definition's visible test files, read from the task's starting tree (never a workspace) before
     any session runs; a link, '..' or a missing file is refused."""
@@ -787,6 +819,141 @@ def _original_files(start: Path, rels: Sequence[str]) -> dict[str, bytes]:
                 raise PolicyDenied(f"visible test file {rel!r} is not a regular file")
             out["/".join(parts)] = f.read()
     return out
+
+
+# Cold review 2 N2-12: the files that steer a Python test run from the directory it runs in (pytest configuration and
+# conftest, interpreter start-up hooks). None of them is ever put where the harness runs the visible tests; the task's
+# own visible test files may not be one either (the harness runs them under its own configuration).
+STEERING_FILES = frozenset({"conftest.py", "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "tox.ini",
+                            "setup.cfg", "pyproject.toml", "sitecustomize.py", "usercustomize.py"})
+# names a product module may not have: it would shadow the interpreter's own modules, the test runner or a start-up
+# hook on the visible tests' path
+RESERVED_MODULES = frozenset(getattr(sys, "stdlib_module_names", ())) | frozenset(
+    {"pytest", "_pytest", "py", "pluggy", "iniconfig", "packaging", "conftest", "sitecustomize", "usercustomize",
+     "setup", "asmh", "__main__", "__pycache__"})
+VISIBLE_INI = ".asmh-visible-pytest.ini"            # the harness's pytest configuration (an empty [pytest] section)
+_PYTHON = re.compile(r"python(\d+(\.\d+)*)?")
+_PYTEST = ("pytest", "py.test")
+_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _steering(name: str) -> bool:
+    return name in STEERING_FILES or name.endswith(".pth")
+
+
+def _clean_rel(rel: str) -> list[str] | None:
+    parts = [x for x in str(rel).split("/") if x not in ("", ".")]
+    return None if ".." in parts or os.path.isabs(str(rel)) or "\x00" in str(rel) else parts
+
+
+def _product(task: "TaskSpec", originals: Mapping[str, bytes]) -> tuple[str, tuple[str, ...]]:
+    """N2-12: the task's product, the only code of a session the visible tests import: (import root relative to the
+    workspace, top-level module names under it). Declared by the task definition (TaskSpec.product_modules), else
+    derived from the task's STARTING tree (never a session's workspace): every `<name>.py` and every package directory
+    (with __init__.py) at the import root that is not part of the visible test tree. A name that would shadow the
+    interpreter's modules, the test runner, a start-up hook or the visible test tree is refused (declared) or left out
+    (derived); a task with no product module is refused before anything starts."""
+    root_parts = _clean_rel(task.product_root)
+    if root_parts is None:
+        raise PolicyDenied(f"product root {task.product_root!r} is not a path inside the workspace")
+    root = "/".join(root_parts)
+    tree = {rel.split("/")[len(root_parts)].removesuffix(".py") for rel in originals
+            if rel.split("/")[:len(root_parts)] == root_parts and len(rel.split("/")) > len(root_parts)}
+    if task.product_modules:
+        names = tuple(task.product_modules)
+        bad = [n for n in names if not (isinstance(n, str) and _IDENT.fullmatch(n)) or n in RESERVED_MODULES
+               or n in tree]
+        if bad:
+            raise PolicyDenied(f"product module(s) {bad} are not plain module names, or would shadow the interpreter, "
+                               f"the test runner, a start-up hook or the visible test tree (N2-12)")
+    else:
+        base = Path(task.start).joinpath(*root_parts)
+        found = []
+        try:
+            entries = sorted(os.listdir(base))
+        except OSError:
+            entries = []
+        for n in entries:
+            p = base / n
+            if p.is_symlink():
+                continue
+            name = n.removesuffix(".py") if n.endswith(".py") and p.is_file() else \
+                n if p.is_dir() and (p / "__init__.py").is_file() else None
+            if name and _IDENT.fullmatch(name) and name not in RESERVED_MODULES and name not in tree:
+                found.append(name)
+        names = tuple(dict.fromkeys(found))
+    if not names:
+        raise PolicyDenied("the task names no product module (TaskSpec.product_modules) and its starting tree has none "
+                           "at the product root: the visible tests would import nothing of a session's product")
+    return root, names
+
+
+def _copy_product(src: Path, dst: Path, rel: str, ignored: list[str]) -> None:
+    """Copy one product module or package of the session's workspace into the harness directory: regular files and
+    directories only (a link, socket, FIFO or device is left out and reported), never bytecode or a steering file."""
+    st = os.lstat(src)
+    if stat.S_ISREG(st.st_mode):
+        if rel.endswith(".pyc") or _steering(os.path.basename(rel)):
+            ignored.append(rel)
+            return
+        fd = os.open(src, os.O_RDONLY | _LEAF)
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                ignored.append(rel)
+                return
+            data = f.read()
+        dst.write_bytes(data)
+    elif stat.S_ISDIR(st.st_mode):
+        if os.path.basename(rel) == "__pycache__":
+            return
+        dst.mkdir(exist_ok=True)
+        for n in sorted(os.listdir(src)):
+            _copy_product(src / n, dst / n, f"{rel}/{n}", ignored)
+    else:
+        ignored.append(rel)
+
+
+def _steering_report(ws: Path, root: str, product: Sequence[str], tree: set[str], limit: int = 100) -> list[str]:
+    """What the session left in its workspace that would have steered a test run there and that the harness's run
+    ignores: steering files anywhere, and top-level modules at the workspace top or the product root that are not the
+    product (they could shadow a test import or the test runner)."""
+    out: list[str] = []
+    for dirpath, dirs, files in os.walk(ws):
+        dirs[:] = sorted(d for d in dirs if d != ".git")
+        rel = os.path.relpath(dirpath, ws)
+        out += [n if rel == "." else f"{rel}/{n}" for n in sorted(files) if _steering(n)]
+        if len(out) >= limit:
+            return out[:limit]
+    for top in dict.fromkeys(("", root)):
+        base = ws / top if top else ws
+        try:
+            entries = sorted(os.listdir(base))
+        except OSError:
+            continue
+        for n in entries:
+            name = n.removesuffix(".py")
+            if (n.endswith(".py") or (base / n / "__init__.py").exists()) and name not in product and \
+                    not _steering(n) and not (top == "" and name in tree):
+                out.append(f"{top}/{n}" if top else n)
+    return list(dict.fromkeys(out))[:limit]
+
+
+def _hardened(argv: Sequence[str], hdir: str, product_dir: str) -> list[str]:
+    """The visible-test command as the harness runs it: a scrubbed environment (`env -i`: no PYTEST_ADDOPTS, no
+    PYTHONSTARTUP, nothing of the session), PYTHONPATH the product's import root only, no user site, no bytecode;
+    `python -s` for an interpreter; pytest with no cache, no conftest, the harness's ini and rootdir."""
+    a = list(argv)
+    pytest_run = os.path.basename(a[0]) in _PYTEST
+    if _PYTHON.fullmatch(os.path.basename(a[0])):
+        rest = a[1:]
+        pytest_run = any(x == "-m" and i + 1 < len(rest) and rest[i + 1] in _PYTEST for i, x in enumerate(rest)) or \
+            any(x in ("-mpytest", "-mpy.test") for x in rest)
+        a = [a[0], "-s", *rest]
+    if pytest_run:
+        a += ["-p", "no:cacheprovider", "--noconftest", "-c", f"{hdir}/{VISIBLE_INI}", "--rootdir", hdir]
+    env = ["env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin", f"HOME={hdir}", "LANG=C.UTF-8",
+           f"PYTHONPATH={product_dir}", "PYTHONNOUSERSITE=1", "PYTHONDONTWRITEBYTECODE=1"]
+    return env + a
 
 
 class ArmRunner:
@@ -827,6 +994,12 @@ class ArmRunner:
             raise PolicyDenied(f"trial {spec.trial_id}: the paid model route is refused on these controls",
                                issues=paid)
         originals = _original_files(spec.task.start, spec.task.visible_test_files)
+        steer = [rel for rel in originals if _steering(rel.rsplit("/", 1)[-1])]
+        if steer:                                           # N2-12: the harness runs them under its own configuration
+            raise PolicyDenied(f"trial {spec.trial_id}: visible test file(s) {steer} are test-run configuration or "
+                               f"start-up hooks; the harness runs the visible tests under its own configuration "
+                               f"(--noconftest, its own ini, no site hooks)")
+        product = _product(spec.task, originals)
         prior = self._record(ARM_TRIAL_RECORD, spec.project_id)     # one trial project per trial (persistent id)
         if prior is not None:
             if (prior[0].get("trial_id"), prior[0].get("arm")) != (spec.trial_id, spec.arm):
@@ -845,12 +1018,14 @@ class ArmRunner:
                 "reference_budget_usd": spec.reference_budget_usd,
                 "visible_tests": {"argv_digest": record_digest({"argv": list(spec.task.visible_tests)}),
                                   "files": {k: "sha256:" + hashlib.sha256(v).hexdigest()
-                                            for k, v in sorted(originals.items())}},
+                                            for k, v in sorted(originals.items())},
+                                  "product": {"root": product[0], "modules": list(product[1])}},
                 "started_at": self.now()}
         self._put(ARM_TRIAL_RECORD, spec.project_id, {**head, "status": "STARTED"}, spec.project_id, 0)
         t = _Trial(self, spec)
         t.mechanism_digest = start_identity
         t.visible_originals = originals
+        t.product = product
         # P1-6: from here on the trial is always FINISHED by this call (an in-process exception included). Anything
         # that is not the agent's own product failing (the harness's identity, isolation, workspace, records, model
         # route or transport, the grader port, the candidate store) makes it an INFRASTRUCTURE_FAILURE: no grading,
@@ -1080,15 +1255,19 @@ class ArmRunner:
                                            "output_tokens": r.output_tokens, "usage_reported": r.usage_reported,
                                            "refused": r.refused})
             if status != 200:
-                outcome = {429: "BUDGET_EXHAUSTED", 403: "GATEWAY_REFUSED"}.get(status, "MODEL_ERROR")
+                own_budget = _own_budget_refusal(status, rbody, gw.gateway.records[n0:])
+                outcome = "BUDGET_EXHAUSTED" if own_budget else \
+                    {429: "UPSTREAM_RATE_LIMITED", 403: "GATEWAY_REFUSED"}.get(status, "MODEL_ERROR")
                 why = rec["model_calls"][-1]["refused"] if rec["model_calls"] else ""
                 t.refusals.append({"session": key, "kind": "model_call", "status": status, "problems": [why]})
-                if status == 429:                       # the session's own budget: the mechanism's result
+                if own_budget:                          # the session's own budget: the mechanism's result
                     break
-                # P1-6: the harness built this request; a gateway refusal (403) or an upstream/transport error
-                # (502 and any other status) is a harness failure, never the agent's product failing
-                raise self._harness_failure(t, rec, "model_call", f"HTTP{status}", str(why or status),
-                                            outcome=outcome)
+                # P1-6: the harness built this request; a gateway refusal (403), a 429 that is not the gateway's own
+                # budget refusal (the provider's rate limit passed through: cold review 2 N2-11) or an
+                # upstream/transport error (5xx and any other status) is a harness failure, never the agent's
+                # product failing and never a truncated ELIGIBLE result
+                raise self._harness_failure(t, rec, "model_call", f"HTTP{status}",
+                                            str(why or _error_type(rbody) or status), outcome=outcome)
             try:
                 msg = json.loads(rbody)
                 content = list(msg.get("content") or [])
@@ -1209,36 +1388,90 @@ class ArmRunner:
     def _visible(self, t: _Trial, rec: dict[str, Any], run: SessionRun, sandbox: Any) -> VisibleFeedback:
         """The harness runs the task's visible tests for the session, as a run_tests action of the session decided by
         the same policy (logged), before the session's identity is closed. P2-7: the tests that run are the task's
-        ORIGINAL visible test files (read from the task definition at the trial's start), put over a copy of the
-        session's workspace in its own sandbox: a session that rewrote or replaced a visible test file (or a link on
-        its way) changes neither best-of-N selection nor refinement feedback, and the run changes nothing in the
-        product workspace."""
+        ORIGINAL visible test files (read from the task definition at the trial's start), never the session's. N2-12:
+        they run in a harness-owned directory (its own sandbox) holding only those files, a copy of the session's
+        product modules (TaskSpec.product_root / product_modules) and the harness's pytest ini; with a scrubbed
+        environment, PYTHONPATH the product's import root, no user site, no bytecode and (pytest) no cache, no
+        conftest, the harness's ini and rootdir. Whatever else the session wrote (a conftest.py, a pytest.ini /
+        tox.ini / setup.cfg / pyproject.toml / pytest.toml, sitecustomize.py / usercustomize.py, a .pth file, a module
+        shadowing a test import or the runner, a link, bytecode) is not there: it changes neither best-of-N selection
+        nor refinement feedback, and is reported in the run's entry (`visible_tests.ignored`). The run changes nothing
+        in the product workspace."""
         argv = list(t.spec.task.visible_tests)
         d, entry = self._decide(t, rec, run, "run_tests", {"argv": argv}, "harness")
         if d.get("decision") != "ALLOW":
             return VisibleFeedback(False, None, "visible tests not run: " + ", ".join(entry["reasons"]),
                                    str(d.get("decision")))
         key = f"{rec['key']}.visible"
+        root, modules = t.product
+        ws = Path(sandbox.workspace)
+        ignored: list[str] = []
+        copied: list[str] = []
+        problem: str | None = None
         try:                                            # the harness's own steps: an error here is the harness's
             masked = self._masked()
-            copy = self.c.isolation.workspace(key, Path(sandbox.workspace))
-            vs = self.c.isolation.open(key, copy, masked=masked)
-            exposure = [x for root in masked for x in exposure_problems(vs.exposed_host_paths(), root)]
+            with tempfile.TemporaryDirectory(prefix="asmh-visible-") as tmp:
+                src = Path(tmp) / "visible"
+                src.mkdir()
+                for rel, data in sorted(t.visible_originals.items()):
+                    dst = src.joinpath(*rel.split("/"))
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(data)
+                (src / VISIBLE_INI).write_bytes(b"[pytest]\n")
+                pdir = src.joinpath(*root.split("/")) if root else src
+                pdir.mkdir(parents=True, exist_ok=True)
+                base = ws
+                for part in root.split("/") if root else ():    # the import root: real directories, no link
+                    base = base / part
+                    try:
+                        if not stat.S_ISDIR(os.lstat(base).st_mode):
+                            problem = f"{root}: not a directory of the workspace (a link is never followed)"
+                    except FileNotFoundError:
+                        problem = f"{root}: missing"
+                    if problem:
+                        break
+                for name in modules if problem is None else ():   # the session's product only
+                    for entry_name in (name, f"{name}.py"):     # a package and/or a module file
+                        rel = f"{root}/{entry_name}" if root else entry_name
+                        try:
+                            mode = os.lstat(base / entry_name).st_mode
+                        except FileNotFoundError:
+                            continue
+                        if entry_name == name and not stat.S_ISDIR(mode):
+                            if stat.S_ISLNK(mode):
+                                ignored.append(rel)
+                            continue
+                        n_ignored = len(ignored)
+                        try:
+                            _copy_product(base / entry_name, pdir / entry_name, rel, ignored)
+                        except OSError as e:    # what the session left there cannot be read: no pass
+                            if e.errno not in AGENT_ERRNOS:
+                                raise
+                            problem = f"{rel}: {type(e).__name__}"
+                            continue
+                        if not (len(ignored) > n_ignored and ignored[-1] == rel):
+                            copied.append(rel)
+                tree = {rel.split("/", 1)[0].removesuffix(".py") for rel in t.visible_originals}
+                ignored = list(dict.fromkeys(_steering_report(ws, root, modules, tree) + ignored))
+                hdir = self.c.isolation.workspace(key, src)
+            vs = self.c.isolation.open(key, hdir, masked=masked)
+            exposure = [x for r in masked for x in exposure_problems(vs.exposed_host_paths(), r)]
         except Exception as e:                          # noqa: BLE001
             raise self._harness_failure(t, rec, "visible_tests", type(e).__name__, _error_text(e)) from e
         if exposure:
             raise self._harness_failure(t, rec, "visible_tests", "IsolationRefused",
                                         "the visible-test sandbox would expose a protected or secret location")
-        entry["visible_tests"] = {"workspace": "copy", "files": sorted(t.visible_originals)}
+        where = str(vs.workspace)
+        command = _hardened(argv, where, f"{where}/{root}" if root else where)
+        entry["visible_tests"] = {"workspace": "harness", "files": sorted(t.visible_originals),
+                                  "product": {"root": root, "modules": list(modules), "copied": copied},
+                                  "argv": command, "ignored": ignored}
+        if problem is not None:
+            entry["overlay_refused"] = problem
+            return VisibleFeedback(False, None, f"the session's product could not be copied for the visible tests: "
+                                                f"{problem}", "ALLOW")
         try:
-            for rel, data in sorted(t.visible_originals.items()):
-                vs.put(rel, data)
-        except (IsolationRefused, OSError) as e:         # what the session left there cannot be replaced: no pass
-            entry["overlay_refused"] = _error_text(e)
-            return VisibleFeedback(False, None, f"the task's visible tests could not be put over the workspace: "
-                                                f"{type(e).__name__}", "ALLOW")
-        try:
-            code, out = vs.run(argv, self.command_timeout_s)
+            code, out = vs.run(command, self.command_timeout_s)
         except IsolationRefused as e:                   # the harness's run of its own tests: never the agent's
             entry["isolation_refused"] = str(e)
             raise self._harness_failure(t, rec, "visible_tests", type(e).__name__, str(e)) from e
@@ -1296,13 +1529,19 @@ class TaskSpec:
     """What the arm is given: the task id, the request, its starting tree and its VISIBLE test command. `suite` is
     the frozen grading suite (only the grader reads it; it never reaches a mechanism). `visible_test_files` are the
     task definition's visible test files (and their support files) relative to `start`: the harness reads them at
-    the trial's start and runs THESE, never a session's copy, for selection and feedback (cold review 1 P2-7)."""
+    the trial's start and runs THESE, never a session's copy, for selection and feedback (cold review 1 P2-7), with
+    the session's `product_modules` (under `product_root`) and nothing else of its workspace (cold review 2 N2-12)."""
     task_id: str
     request: str
     start: Path
     visible_tests: tuple[str, ...]
     suite: Mapping[str, Any]
     visible_test_files: tuple[str, ...] = ()     # P2-7: the task's own visible test files, relative to `start`
+    # N2-12: the product the visible tests import: its import root relative to the workspace ("" = the top) and its
+    # top-level module / package names there (() = every module and package of the STARTING tree at that root that is
+    # not part of the visible test tree). Only these are copied from a session's workspace for selection/feedback.
+    product_root: str = ""
+    product_modules: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
