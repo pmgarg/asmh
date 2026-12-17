@@ -1,9 +1,13 @@
 """Replay the CURRENT deterministic checks over every archived real-model run, at no model cost (owner 2026-12-17:
 validate the checks on real agent output before spending credit). The real-model workflow runs this before the paid
 trial and stops on a REGRESSION (a check that passed a bound positive case then refuses it now, run 44's class) or an
-INCOMPLETE archive (checkpoint 19 review CP19-04). Prints handles, obligations, classifications and check names only,
-never a test body or an analysis detail (this repository's job logs are public); the full report goes to a 0600 file
-under the private archive root.
+INCOMPLETE / ARCHIVE_INCOMPLETE archive (checkpoint 19 review CP19-04, checkpoint 20 review CP20-04). A case is a bound
+positive (evidence_authority PASS) only when its signed evidence, current (not revoked or invalidated, the run's
+revocation list archived) and bound to the test's obligation, requirement version, candidate and build attempt, is
+bound by D's archived per-test binding (asmh.verify.api.evidence_tests) to this handle with the digest of the archived
+body and outcome PASS; any binding problem is UNCONFIRMED, a differing digest EXCLUDED, never a regression. Prints
+handles, obligations, classifications and check names only, never a test body or an analysis detail (this
+repository's job logs are public); the full report goes to a 0600 file under the private archive root.
 
   python tools/replay_checks.py [ARCHIVE_ROOT] [--invalidations PATH]
       (defaults: ~/asmh-run-archive, evals/replay/invalidated.json)
