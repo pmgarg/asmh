@@ -479,6 +479,44 @@ class Runtime:
         return "; ".join(hits) or None
 
     def run(self) -> int:
+        """The run. Whatever goes wrong inside the runtime itself ends the run FAILED with the reason (`_crashed`),
+        never a silent exit that the control plane learns of only when the run's lease expires (run 46)."""
+        try:
+            return self._run()
+        except RunRevoked:
+            return 3
+        except Exception as e:                        # noqa: BLE001 - every crash is reported, then the run ends
+            return self._crashed(e)
+
+    def _crashed(self, e: BaseException) -> int:
+        import traceback
+        tb = traceback.extract_tb(e.__traceback__)
+        where = f" at {tb[-1].filename.rsplit('/', 1)[-1]}:{tb[-1].lineno} ({tb[-1].name})" if tb else ""
+        detail = f"runtime crashed: {type(e).__name__}: {e}{where}"[:2000]
+        traceback.print_exception(e, file=sys.stderr)
+        self._kill_pi()
+        try:
+            self.span("asmh.error", time.time(), time.time(), {"asmh.error.class": "INFRASTRUCTURE",
+                                                               "asmh.error.detail": detail})
+            self.flush_spans()
+        except Exception:                             # noqa: BLE001 - telemetry must not hide the result below
+            pass
+        try:
+            self.shim.submit_result(status="FAILED", failure={"class": "INFRASTRUCTURE", "detail": detail},
+                                    idempotency_key=f"{self.cfg['run_id']}:result:crash",
+                                    final_message=f"asmh: {detail}",
+                                    usage={"tokens_in": 0, "tokens_out": 0, "cost_usd": 0, "wall_seconds": 0})
+        except Exception as e2:                       # noqa: BLE001 - nothing left to report through
+            print(f"asmh: the crash result could not be delivered: {type(e2).__name__}: {e2}", file=sys.stderr)
+            return 2
+        finally:
+            try:
+                self.shim.stop_heartbeats()
+            except Exception:                         # noqa: BLE001
+                pass
+        return 1
+
+    def _run(self) -> int:
         t0 = time.monotonic()
         agent_dir = Path("/tmp/asmh-pi")
         agent_dir.mkdir(parents=True, exist_ok=True)

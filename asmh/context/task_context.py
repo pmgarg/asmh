@@ -575,7 +575,10 @@ def _cap(text: str, limit: int) -> str:
 
 
 def _json(data: Any) -> str:
-    return json.dumps(data, indent=1, sort_keys=True, ensure_ascii=False, default=str)
+    """Compact JSON of committed data. Projection data is frozen (FrozenDict): it is thawed first, or json.dumps'
+    `default=str` rendered every record as Python `FrozenDict({...})` text (A, run 46: larger prompts, more cost,
+    and not the JSON the agent must send back). `default=str` stays only for scalars JSON has no type for."""
+    return json.dumps(thaw(data), sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
 def objective_text(task: Mapping[str, Any], proposal_kinds: Sequence[str]) -> str:

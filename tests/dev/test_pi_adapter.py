@@ -577,3 +577,46 @@ def test_pi_limits_are_exactly_the_run_model_profile_and_never_guessed():
         PiAdapter.model_limits(SimpleNamespace(model_profile_of=None), {})
     src = (Path(__file__).resolve().parents[2] / "asmh/adapters/pi/runtime.py").read_text()
     assert "8192" not in src and 'self.cfg["max_tokens"]' in src             # no default anywhere in the runtime
+
+
+# ------------------------------------------------------------------ run 46: the prompt never travels as an argument
+def test_the_prompt_goes_to_pi_on_stdin_never_in_argv():
+    from asmh.adapters.pi.runtime import Runtime
+    r = Runtime.__new__(Runtime)
+    r.cfg = {"model_id": "m", "prompt": "x" * 200_000, "tools": ["view"]}
+    argv = r._pi_argv()
+    assert argv[-1] == "-p" and all(len(a) < 4096 for a in argv)         # MAX_ARG_STRLEN is 128 KiB per argument
+    assert r._pi_input() == ("x" * 200_000).encode()
+    assert r._pi_argv("fix it")[-2:] == ["--continue", "-p"] and r._pi_input("fix it") == b"fix it"
+
+
+def test_any_runtime_crash_submits_a_failed_result_instead_of_waiting_for_the_lease():
+    from asmh.adapters.pi.runtime import Runtime
+    sent = []
+
+    class Shim:
+        def submit_result(self, **kw):
+            sent.append(kw)
+            return {"run_id": "run_1", "status": "ACCEPTED"}
+
+        def stop_heartbeats(self):
+            pass
+    r = Runtime.__new__(Runtime)
+    r.cfg, r.shim, r.pi = {"run_id": "run_1"}, Shim(), None
+    r.span = lambda *a, **k: None
+    r.flush_spans = lambda: None
+
+    def boom():
+        raise KeyError("context_window")
+    r._run = boom
+    assert r.run() == 1
+    (res,) = sent
+    assert res["status"] == "FAILED" and res["failure"]["class"] == "INFRASTRUCTURE"
+    assert "runtime crashed: KeyError: 'context_window'" in res["failure"]["detail"]
+    assert res["idempotency_key"] == "run_1:result:crash"
+
+    class Down(Shim):
+        def submit_result(self, **kw):
+            raise OSError("control socket gone")
+    r.shim = Down()
+    assert r.run() == 2                                                   # nothing to report through: exit code 2

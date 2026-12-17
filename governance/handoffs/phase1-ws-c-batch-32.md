@@ -769,3 +769,10 @@ Search on phase1/ws-exit-integration 29f0e14 for planes binding a fixed model: A
 - PiTrial(evaluation=True).bind refuses model= (PolicyDenied): an evaluation trial cannot bypass the table.
 - The only fixed model port left is a RequestBuilder unit test (test_runtime_boundary, restart checkpoint), not a plane.
 - Tests on 29f0e14 + this change: 176 + 234 passed (runtime, Pi, scripted, crash drill, production runner, recovery, greenfield, context strategy, trial results).
+
+## cp17w: run 46 root cause (A) and the two follow-ups (Dec 17)
+
+- First commit: A's patch cp21-run46-pi-runtime-stdin applied byte-identical. Pi's first prompt and the completion feedback go to Pi on stdin; argv carries only flags (Linux refuses one argument >= 128 KiB, E2BIG; run 46's RESEARCH bundle was ~142 KB). A Pi that cannot start ends the run FAILED class ENVIRONMENT with the reason.
+- Follow-up 1 (equivalent defect: any other crash also died silently until lease expiry): Runtime.run wraps the whole run; any exception in the runtime submits FAILED class INFRASTRUCTURE "runtime crashed: <type>: <msg> at <file:line>" (key <run>:result:crash), kills Pi, stops heartbeats; exit 2 if not deliverable.
+- Follow-up 2: task_context._json thaws committed data before json.dumps and renders compact JSON. Before, default=str turned every FrozenDict record into Python `FrozenDict({...})` text: bigger prompts, and not the JSON shape the agent must send back.
+- Tests: test_pi_adapter (prompt never in argv at 200 KB; crash -> FAILED INFRASTRUCTURE; undeliverable -> 2), test_task_context (item bodies parse as JSON, no FrozenDict text in any bundle the contents() helper builds; 3 text assertions updated to compact JSON). Suites on ws-exit-integration 29f0e14 + this: 158 (Pi, context, scripted, greenfield, CR-0014, context strategy, coverage) and 345 (integration flow, trial runtime, stage obligations, CR-0020, CR-0024, rework) passed.
