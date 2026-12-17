@@ -343,13 +343,14 @@ def _design(p) -> dict:
     decision to refuse at DESIGN is taken on this evidence. No contract text, test bodies or examples."""
     from asmh.arch.api import current_design_record
     from asmh.core.api import ReadView
-    from asmh.sched.design_stage import compilation_of
+    from asmh.sched.design_stage import approved_criterion_texts, compilation_of
     from asmh.verify.api import design_routes
     with p.store.read() as u:
         comp, why = compilation_of(current_design_record(ReadView(u), p.prj))
+        texts = approved_criterion_texts(ReadView(u), p.prj)
     if comp is None:
         return {"problem": why}
-    routes = design_routes(comp)
+    routes = design_routes(comp, criteria_texts=texts)      # as P07 routes it (cold review N2-13)
     obls = []
     for o in comp.get("test_obligations") or ():
         c = o.get("contract") if isinstance(o.get("contract"), dict) else {}

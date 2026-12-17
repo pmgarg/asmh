@@ -59,8 +59,8 @@ from asmh.sched.integration.githost import MergeAdapter, SourceTrack
 from asmh.sched.leases import HEARTBEAT, LeaseManager
 from asmh.sched.maintenance import MaintenanceJobs
 from asmh.sched.convergence import ProjectCapabilities
-from asmh.sched.design_stage import (DesignStageController, DesignStagePredicates, approved_criteria, artifact_binds,
-                                    compilation_of)
+from asmh.sched.design_stage import (DesignStageController, DesignStagePredicates, approved_criteria,
+                                    approved_criterion_texts, artifact_binds, compilation_of)
 from asmh.arch.api import current_design_record
 from asmh.sched.proposals import ProposalPipeline, design_committers, planner_committers
 from asmh.sched.trace_nodes import trace_node_versions
@@ -1114,6 +1114,8 @@ class ControlPlane:
                     raise ValidationError(f"proposal kind {kind} offered twice ({offered[kind]}, then {owner})")
                 committers[kind], offered[kind] = fn, owner
         self.proposal_owners = offered
+        if offered.get("protected_test.submit") == "D":
+            committers["protected_test.submit"] = self._criteria_route_check(committers["protected_test.submit"])
 
         def budget_of(view: ReadView, run_id: str) -> float | None:
             acc = budget_account(view, "run", run_id)
@@ -1126,6 +1128,37 @@ class ControlPlane:
 
         return ProposalPipeline(self.store, committers=committers, decide=decide, clock=self.clock.dt,
                                 profiles_of=self.profiles_of, budget_of=budget_of)
+
+    def _criteria_route_check(self, submit: Callable) -> Callable:
+        """Cold review N2-13 at protected_test.submit: D's capability register refuses a route that cannot restart the
+        candidate for an obligation covering a criterion whose APPROVED text needs a restart, but only when it is given
+        the criteria's text (``criteria_texts``), and D's committer reaches it through the compilation_of port alone.
+        So before D's committer runs, A routes the test against the CURRENT design's obligation with the project's
+        APPROVED criteria texts and refuses it, naming the missing capability, when no route can verify it. Everything
+        else (task kind, store, body digest, mode, D's own route check, admission) is still D's committer's."""
+        from asmh.verify.api import route_problem_for_test
+
+        def protected_test_submit(ctx) -> dict:
+            t, b = thaw(getattr(ctx, "task", None)), thaw(getattr(ctx, "body", None))
+            test = b.get("test") if isinstance(b, Mapping) else None
+            pid = t.get("project_id") if isinstance(t, Mapping) else None
+            if (isinstance(test, Mapping) and isinstance(pid, str) and test.get("project_id") == pid
+                    and t.get("kind") == "VERIFICATION_JOB"):
+                comp = self._compilation(pid)
+                ob = next((o for o in (comp or {}).get("test_obligations") or ()
+                           if isinstance(o, Mapping) and o.get("id") == test.get("obligation_id")), None)
+                if ob is not None:
+                    why = route_problem_for_test(test, ob, comp, criteria_texts=self._criteria_texts(pid))
+                    if why:
+                        raise PolicyDenied(why)
+            return submit(ctx)
+        return protected_test_submit
+
+    def _criteria_texts(self, project_id: str) -> dict[str, dict[str, Any]]:
+        """given/when/then of every criterion of the project's APPROVED, non-stale requirements (committed records), for
+        D's capability routing (cold review N2-13)."""
+        with self.store.read() as u:
+            return approved_criterion_texts(ReadView(u), project_id)
 
     def _obligation(self, project_id: str, obligation_id: str) -> Mapping[str, Any] | None:
         """A test obligation of the project's CURRENT, valid design compilation (None: unknown, refused by D)."""

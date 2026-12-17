@@ -65,9 +65,9 @@ def test_an_obligation_naming_no_interface_is_a_design_defect_not_a_capability_g
     w = World()
     c = w.compilation()
     c["test_obligations"][0]["interfaces"] = ["IF-NOWHERE"]
-    assert DS.capability_gaps(c) == []
-    assert DS.capability_gaps(unroutable(w)) and DS.capability_gaps(w.compilation()) == []
-    assert DS.capability_gaps(None) == []
+    assert DS.capability_gaps(c, criteria_texts={}) == []
+    assert DS.capability_gaps(unroutable(w), criteria_texts={}) and DS.capability_gaps(w.compilation(), criteria_texts={}) == []
+    assert DS.capability_gaps(None, criteria_texts={}) == []
 
 
 def test_the_gap_is_escalated_once_per_design_digest_and_no_rework_task_is_opened():
