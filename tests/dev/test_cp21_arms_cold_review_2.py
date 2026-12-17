@@ -23,6 +23,7 @@ from types import SimpleNamespace
 import pytest
 
 from asmh.core.api import PolicyDenied
+from asmh.security.api import ScriptedTransport
 from asmh.evals.arm_mechanisms import BestOfN, SequentialRefinement, SpecDrivenAgent, StandaloneAgent
 from asmh.evals.arm_runner import VISIBLE_INI, TaskSpec, _hardened, _own_budget_refusal
 from tests.dev.cp21_arms_world import BAD, GOOD, World, tool, write
@@ -69,7 +70,7 @@ def _failing_transport(w, status, body, session_prefix):
         if json.loads(req)["system"].rsplit("Session: ", 1)[1].startswith(session_prefix):
             return status, "application/json", body
         return w.provider(path, headers, req)
-    return transport
+    return ScriptedTransport(transport)     # a scripted test double: declared unpaid (cold review 2 N2-09)
 
 
 @pytest.mark.parametrize("body", [RATE_BODY, BUDGET_BODY], ids=["rate_limit_error", "provider_says_budget"])
