@@ -489,6 +489,173 @@
    ],
    "limitations": "C's TaskContext must add a VERIFICATION_JOB/TEST_AUTHORING row to REWORK_RECORDS to show the denial to the agent (asked by A). Not yet exercised in a real-model run. The escalation request follows the committed ESCALATED record (a crash in between is re-requested by the next step).",
    "equivalent_search": "All D 'reported, never again' dead ends in asmh/verify and asmh/sched/integration: test_jobs DENIED (fixed here), JOB_ENDED_TEST_MISSING (a rework job that ends without a test takes the next bounded slot; a first-order job that ends FAILED_TERMINAL escalates via T15), recovery UNKNOWN re-diagnosis (bounded MAX_UNKNOWN_DIAGNOSES then escalates), integration MISMATCH/EVIDENCE_NOT_CURRENT (incident + project hold + escalation). Product-validation defect tickets go back to the builder through T13 (bounded by the defect-report cap)."
+  },
+  {
+   "id": "CP19-07",
+   "title": "The verification and integration plane was composed only in the test harness, not by production code (D part)",
+   "owners": [
+    "A",
+    "D"
+   ],
+   "root_cause": "VerifierService, EvidencePublisher, build_jobs, SystemVerification, ProductValidation, merge_checks and IntegrationWorker were wired together only in tests/dev/test_integration_flow.py (the harness the real-model trial imports); the production ControlPlane offered the ports but nothing composed them.",
+   "builder_status": "CORRECTED",
+   "correction": "asmh/sched/integration/plane.py verification_plane(cp, project_id, ...) composes them from the control plane's ports; missing ports fail closed; the A patch batch-88-a-owned-tests.patch makes IF.Platform use it.",
+   "code": [
+    "asmh/sched/integration/plane.py",
+    "asmh/verify/service.py",
+    "asmh/verify/failure_route.py",
+    "asmh/verify/build_jobs.py",
+    "asmh/verify/flow.py",
+    "asmh/verify/integration.py",
+    "asmh/verify/system.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_verification_plane.py::test_a_missing_port_fails_at_composition",
+    "tests/dev/test_verification_plane.py::test_no_policy_digest_or_no_protected_store_fails_closed",
+    "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_with_a_weak_suite_is_refused_at_t12_on_level_3_never_passed_silently",
+    "tests/dev/test_cp19_s196_levels.py::test_level_4_without_a_review_port_or_project_stays_unverifiable_never_pass",
+    "tests/dev/test_cp19_s196_levels.py::test_a_human_fail_verdict_fails_level_4",
+    "tests/dev/test_cp19_s196_levels.py::test_the_route_waits_only_when_the_open_human_review_is_the_last_open_item"
+   ],
+   "positive_tests": [
+    "tests/dev/test_verification_plane.py::test_the_plane_composes_every_component_on_the_real_control_plane",
+    "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12",
+    "tests/dev/test_cp19_s196_levels.py::test_level_4_asks_one_human_review_bound_to_the_candidate_and_the_verdict_decides"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_integration_flow.py",
+     "note": "whole file 254/0 with IF.Platform on verification_plane (A patch)"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12",
+     "note": "A's composed Platform, B's ApprovalService and signed evidence store, Docker black-box executor"
+    }
+   ],
+   "limitations": "A still has to call verification_plane from the production runner.",
+   "equivalent_search": "grep for every D component constructed outside asmh/: RubricScorer, JudgeRegistry, derive_test_plan and the gate-item producers have no production caller; classified in candidates/integration/ws-d-cp19-reconciliation.md. The same search found selected levels 3 and 4 not reaching T12 (fail open for HIGH/CRITICAL tasks): corrected in batch 89, tests tests/dev/test_cp19_s196_levels.py (see S1.9.6 in the reconciliation doc)."
+  },
+  {
+   "id": "CP19-01",
+   "title": "A failed agent run was never diagnosed, so the task stalled in FAILED_RETRYABLE (D part of A's recovery drill)",
+   "owners": [
+    "A",
+    "D"
+   ],
+   "root_cause": "T14 needs a current diagnosis of the current failure and only the verification failure route wrote last_failure and a diagnosis; an agent run that failed (R13 -> T09, e.g. OUTPUT_INVALID) left none, so T14 and T15 were refused for good.",
+   "builder_status": "CORRECTED",
+   "correction": "asmh.verify.api.diagnose_run_failure(s): records last_failure (source run) and a persisted RULE-label diagnosis (recovery.RUN_FAILURE_LABELS); unlabelled classes are UNKNOWN (one retry, the second escalates); replan and suspension classes keep their own rules; idempotent and crash-safe.",
+   "code": [
+    "asmh/verify/run_failures.py",
+    "asmh/verify/recovery.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp19_run_failure_diagnosis.py::test_an_unlabelled_failure_retries_once_and_the_second_escalates_never_loops",
+    "tests/dev/test_cp19_run_failure_diagnosis.py::test_a_replan_class_is_left_to_t16_and_an_unknown_task_or_state_is_ignored"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp19_run_failure_diagnosis.py::test_a_failed_run_without_a_diagnosis_was_stuck_and_is_retried_once_diagnosed"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp19_run_failure_diagnosis.py::test_a_failed_run_without_a_diagnosis_was_stuck_and_is_retried_once_diagnosed",
+     "note": "C's real runtime path (RunPlatform) and A's composed T14/T15 guards"
+    }
+   ],
+   "limitations": "A composes the worker step in the production conductor.",
+   "equivalent_search": "Every entry into FAILED_RETRYABLE (T09 from a run, T13 from verification) now records a diagnosis; T13 already did."
+  },
+  {
+   "id": "CP19-02",
+   "title": "Vacuity check was not operation-aware: distinct statuses, null modules for in-process tests (D)",
+   "owners": [
+    "D"
+   ],
+   "root_cause": "The CR-0024 null-candidate run covered only black-box null servers and reported one undifferentiated status, so an in-process test or an unavailable executor could read as verified.",
+   "builder_status": "CORRECTED",
+   "correction": "test_analysis /4: null modules for IN_PROCESS tests, disk expectation applied, statuses OK/VACUOUS/UNAVAILABLE/INAPPLICABLE/NOT_RUN, vacuity_verdict as the one rule; store.vacuity_check/vacuity_verified (batch 85).",
+   "code": [
+    "asmh/verify/test_analysis.py",
+    "asmh/verify/protected_store.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp19_02_vacuity.py::test_no_application_response_and_no_disk_writes_is_detected",
+    "tests/dev/test_cp19_02_vacuity.py::test_incorrect_functional_output_with_correct_disk_state_is_detected",
+    "tests/dev/test_cp19_02_vacuity.py::test_an_irrelevant_assertion_is_detected"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp19_02_vacuity.py::test_a_functional_no_persistence_test_is_not_vacuous"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp19_02_vacuity.py::test_the_store_records_the_result_and_answers_the_verdict",
+     "note": "composed TEST_REVIEW path runs it via cp.vacuity_executor (set by verification_plane)"
+    }
+   ],
+   "limitations": "Null candidates are generic HTTP and module shapes; a domain-specific vacuous test can still need human review (CR-0024 qualification packet).",
+   "equivalent_search": "Every reader of the vacuity result goes through vacuity_verdict (operator rule, qualification evidence)."
+  },
+  {
+   "id": "CP19-03",
+   "title": "Side effects other than working-directory files were routed as if verifiable (D)",
+   "owners": [
+    "D"
+   ],
+   "root_cause": "obligation_route treated any side effect as a black-box disk check, so database, network, transient and broad persistence effects got a vacuous or unverifiable route instead of a capability gap.",
+   "builder_status": "CORRECTED",
+   "correction": "disk.side_effect_class (WORKING_DIRECTORY, DATABASE, NETWORK, TRANSIENT, PROCESS_STATE, BROAD_PERSISTENCE, UNCLASSIFIED fails closed); only WORKING_DIRECTORY routes, the rest is a capability gap at every tier (batch 86).",
+   "code": [
+    "asmh/verify/disk.py",
+    "asmh/verify/capabilities.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp19_03_side_effect_routing.py"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp19_03_side_effect_routing.py"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp19_03_side_effect_routing.py",
+     "note": "routing used by the composed design-stage route check"
+    }
+   ],
+   "limitations": "Database and network effects stay capability gaps in phase 1.",
+   "equivalent_search": "Every obligation_route tier checked."
+  },
+  {
+   "id": "CP19-05",
+   "title": "Qualification evidence did not require verified vacuity and checked evidence (D part)",
+   "owners": [
+    "B",
+    "D"
+   ],
+   "root_cause": "store.record_qualification_evidence accepted a packet without a verified vacuity result and without a current-evidence check.",
+   "builder_status": "CORRECTED",
+   "correction": "record_qualification_evidence(..., candidate, evidence_problems) refuses without verified vacuity, without the callback or when it reports problems; the note carries obligation_id (batch 87).",
+   "code": [
+    "asmh/verify/protected_store.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_qualification_evidence.py"
+   ],
+   "positive_tests": [
+    "tests/dev/test_qualification_evidence.py"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_qualification_evidence.py",
+     "note": "B's qualifying_test_review guard"
+    }
+   ],
+   "limitations": "Qualification itself needs the human reviewer (owner).",
+   "equivalent_search": "The only writer of qualification evidence."
   }
  ]
 }
