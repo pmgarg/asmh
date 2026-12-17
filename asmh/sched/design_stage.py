@@ -574,6 +574,10 @@ class DesignStagePredicates:
         conf = configuration_problems(comp) + setting_reference_problems(ctx.view, pid, comp)
         if conf:
             return False, "startup settings not verifiable (CR-0020): " + "; ".join(conf)
+        gaps = capability_gaps(comp)
+        if gaps:     # CR-0022 condition 12: escalated to the owner by the design stage controller, never design rework
+            return False, ("verifier capability gap, escalated to the owner (CR-0022 condition 12): no verification "
+                           "route can observe " + "; ".join(gaps[:8]))
         alt_ok = self._selected_comparison(ctx.view, pid, rec, comp, crit)[0] is not None
         d = derive_coverage(comp, crit, alternatives_approved=alt_ok)
         return d["verdict"] == "COMPLETE", "coverage INCOMPLETE: " + ", ".join(
@@ -747,6 +751,26 @@ def put_artifact(engine, record_type: str, artifact: Mapping[str, Any], *, proje
 
 REWORK_RECORD = "stage_rework"
 MAX_REWORK = 2          # CR-0016 (APPROVED 2026-12-15): rework tasks per stage kind before the stage escalates to the owner
+CAPABILITY_GAP_RECORD = "verifier_capability_gap"   # CR-0022 condition 12: one per (project, design record digest)
+
+
+def capability_gaps(compilation: Mapping[str, Any] | None) -> list[str]:
+    """CR-0022 condition 12 (owner, 2026-12-17): the reasons of every test obligation of the design that NO verifier
+    route can observe (D's capability register), except an obligation naming no interface of the design (a design
+    defect the design checks refuse). Each is a verifier capability gap: the design stage escalates it to the owner and
+    never sends an otherwise correct design into rework for it. Empty: every obligation has a route."""
+    if not compilation:
+        return []
+    from asmh.verify import api as verify_api
+    unresolved = getattr(verify_api, "UNRESOLVED", "names no interface of the design")
+    return [why for _, (route, why) in sorted(verify_api.design_routes(compilation).items())
+            if route is None and why and unresolved not in why]
+
+
+def capability_gap_id(project_id: str, design_digest: str) -> str:
+    """A stable art_ id for the capability-gap record of one design record digest."""
+    return rework_id(project_id, CAPABILITY_GAP_RECORD, design_digest)
+
 
 
 def rework_id(project_id: str, record_id: str, digest: str) -> str:
@@ -851,8 +875,11 @@ class DesignStageController:
 
     It decides nothing a guard decides: P05 and P07 still evaluate their own predicates."""
 
-    def __init__(self, engine, approvals, clock: Callable[[], datetime], *, requested_by: Mapping[str, str] = None):
-        self.engine, self.approvals, self.clock = engine, approvals, clock
+    def __init__(self, engine, approvals, clock: Callable[[], datetime], *, requested_by: Mapping[str, str] = None,
+                 escalate: Callable[[str, Mapping[str, Any]], Any] | None = None):
+        """`escalate(project_id, payload)`: the control plane's owner ESCALATION port (CR-0022 condition 12). Without it
+        a capability gap is still recorded and P07 still refuses (fail closed); only the owner request is missing."""
+        self.engine, self.approvals, self.clock, self.escalate = engine, approvals, clock, escalate
         self.requested_by = dict(requested_by or DESIGN_CONTROLLER)
 
     def step(self, project_id: str) -> list[str]:
@@ -922,6 +949,17 @@ class DesignStageController:
                     if decided:
                         findings = {**findings, "decision_checks": decided}
                 rework.append((kind, rid, dig, ver, apr, findings, cause, self._attempts(view, project_id, kind)))
+            gap = None
+            if design is not None and pstate == "DESIGN":
+                # CR-0022 condition 12: obligations of the current design no verifier route can observe are a
+                # capability gap of the VERIFIER, escalated once per design digest; no rework task is opened for them
+                comp_now, _ = compilation_of(design)
+                gaps = capability_gaps(comp_now)
+                gid = capability_gap_id(project_id, design_digest) if gaps else None
+                if gaps and view.projection(f"record:{CAPABILITY_GAP_RECORD}", gid) is None:
+                    gap = (gid, {"project_id": project_id, "record": design.entity_id, "digest": design_digest,
+                                 "version": design.version, "gaps": gaps, "status": "ESCALATED",
+                                 "cause": "VERIFIER_CAPABILITY_GAP"})
             checks_due = False
             if design is not None and granted_on(view, project_id, "REVIEW", design.entity_id, design_digest, now):
                 prior = view.projection(f"record:{ARCH_CHECKS_RECORD}", checks_id(design.entity_id))
@@ -944,6 +982,8 @@ class DesignStageController:
                 # another controller took this attempt slot first (a duplicate event or a concurrent step): the
                 # next step re-reads committed state, so no second task and no lost escalation
                 continue
+        if gap is not None:
+            done.append(self._capability_gap(project_id, *gap))
         if checks_due:
             register_arch_checks(self.engine, project_id, idempotency_key=f"checks:{design.entity_id}:{design_digest}")
             done.append(f"architecture checks registered {design.entity_id}")
@@ -1041,6 +1081,19 @@ class DesignStageController:
         return (f"stage {kind} escalated: {why} after {n} rework tasks" if escalate
                 else f"rework {kind} task {body_task[0] if body_task else ''} for {why}")
 
+    def _capability_gap(self, project_id: str, gid: str, body: Mapping[str, Any]) -> str:
+        """Record the gap (one per design digest, created with expected_version 0), then ask the owner. A concurrent
+        step that recorded it first wins; the escalation request is idempotent on its payload."""
+        try:
+            self.engine.put_record(CAPABILITY_GAP_RECORD, gid, dict(body), project_id=project_id,
+                                   actor=self.requested_by, idempotency_key=f"capgap:{gid}", expected_version=0)
+        except Conflict:
+            return f"verifier capability gap already recorded {gid}"
+        if self.escalate is not None:
+            self.escalate(project_id, {"reason": "VERIFIER_CAPABILITY_GAP", "record": body["record"],
+                                       "digest": body["digest"], "gaps": list(body["gaps"])})
+        return f"verifier capability gap escalated {body['record']}: {len(body['gaps'])} obligation(s) unroutable"
+
     @staticmethod
     def _author(u, rec) -> str | None:
         """The submitter stamped on the record by the controller (`submitted_by`; never taken from the content)."""
@@ -1050,7 +1103,7 @@ class DesignStageController:
         return None
 
 
-__all__ = ["ADR", "ADR_ACCEPTANCE", "DesignStageController", "MAX_REWORK", "REWORK_RECORD", "rework_id", "spec_denial", "spec_review_failure", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
+__all__ = ["ADR", "ADR_ACCEPTANCE", "CAPABILITY_GAP_RECORD", "DesignStageController", "MAX_REWORK", "capability_gap_id", "capability_gaps", "REWORK_RECORD", "rework_id", "spec_denial", "spec_review_failure", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
            "DESIGN_CONTROLLER", "DesignStagePredicates", "INTERFACE_CONTRACT", "interface_contract_problems",
            "approved_requirement_versions", "requirement_version_problems", "configuration_problems", "setting_reference_problems", "criterion_setting_refs", "cli_only_criteria",
            "current_cli_only_criteria", "criteria_by_product_validation",

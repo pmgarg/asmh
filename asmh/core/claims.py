@@ -156,6 +156,10 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "AUTHORITY", "B's CR-0021 owner resolution of a request part: GRANTED, unexpired, kind ASK, required_role "
         "owner, subject (request_resolution, id) of this project, approver a human owner, binds_digest == the "
         "subject's CURRENT binds digest (C's request_resolution_binds: resolution record, request and part digests)"),
+    "asmh/policy/approvals.py::qualifying_test_review": (
+        "AUTHORITY", "B's CR-0024 qualification reader: GRANTED, unexpired TEST_REVIEW of (protected_test, handle) in "
+        "this project, decided by a HUMAN reviewer (never the CR-0012 operator), binds_digest == the test's CURRENT "
+        "binds, bound evidence_ids include every candidate evidence id used, none revoked"),
     "asmh/sched/composition.py::approval_problems": (
         "AUTHORITY", "A's CR-0010 intake check (composed B currency): the stored record, GRANTED, unexpired, "
         "binds_digest == the subject's CURRENT binds digest, no revoked bound evidence"),
