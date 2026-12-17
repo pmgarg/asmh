@@ -219,11 +219,16 @@ class QualifiedTrialRunner:
         runner at a time per trial (a concurrent start or resume is refused)."""
         e = self.pre.entry(trial_id) or {}
         if arm_kind(self.protocol_of(), str(e.get("arm"))) != ASMH:
-            # CP18-03 (limitation, stated): this runner composes the ASMH mechanism (F and its ablations) only. The
-            # comparison arms' mechanisms (A-E) are not composed for qualified execution yet, so their trials are
-            # refused here rather than run on the wrong mechanism.
-            raise PolicyDenied(f"trial {trial_id}: arm {e.get('arm')} is a comparison arm; its mechanism is not "
-                               f"composed on the production runner (CP18-03)")
+            # CP18-03 / checkpoint 21 (limitation, stated): the comparison arms' mechanisms (A-E) run on
+            # asmh.evals.arm_runner over the shared run controls (owner decision 2026-12-17, CR option 1), but a
+            # qualified, signed comparison-arm execution needs B's session-scoped run identity and B's microVM session
+            # isolation, which are not composed yet: their trials are refused here rather than signed on declared
+            # or partly observed controls.
+            from asmh.evals.arm_runner import MICROVM_SESSION_GAP, SESSION_IDENTITY_GAP
+            raise PolicyDenied(f"trial {trial_id}: arm {e.get('arm')} is a comparison arm; its mechanism runs on the "
+                               f"shared run controls (asmh.evals.arm_runner) but is not composed for qualified "
+                               f"execution on the production runner (CP18-03)",
+                               issues=[SESSION_IDENTITY_GAP, MICROVM_SESSION_GAP])
         # CP19-07 (S1.17.3/S1.17.5): a qualified trial's model calls go only through gateways that enforce the model
         # inventory and the supplier register; otherwise nothing starts (no start line, no project, no spend)
         gaps = list(getattr(self.cp, "model_inventory_problems", lambda: ["the plane reports no model inventory "
