@@ -3472,10 +3472,10 @@
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-b-cp41",
+    "branch": "phase1/ws-b-cp42",
     "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
-    "commit": "3d564e6378843ef3f7fd46ea414b20a92f3bdbd5",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49963904408"
+    "commit": "4d14cbdd602284a5763b4404c165b5edcc2235bb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49985718535"
    },
    "requirements": [
     "FR-POL-05",
