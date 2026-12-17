@@ -2930,12 +2930,16 @@
      "exercised": "tests/dev/test_integration_flow.py::test_requirement_supersession_invalidates_the_build_in_one_transaction"
     },
     "B: approval/waiver dependency_new_version branch exercised with real binds through the fan-out (checkpoint flow)",
-    "D: gate STALE mark as a replanner mark (gates are record:gate_status)"
+    {
+     "item": "D: gate STALE mark as a replanner mark (gates are record:gate_status)",
+     "exercised": "tests/dev/test_gates_stale_composed.py::test_a_superseded_requirement_turns_its_gates_stale_in_the_same_transaction"
+    }
    ],
    "note": "Engine gained EffectContext.transition (nested K2 transition in the same transaction) and put_record(then=) for the four non-machine dependency types.",
    "integrated_tests": [],
    "limitations": [
-    "CP18-08 review: the approval/waiver dependency_new_version branch with real binds and D's gate STALE mark are composed (ControlPlane replanner marks) but have no composed test yet."
+    "CP18-08 review: the approval/waiver dependency_new_version branch with real binds and D's gate STALE mark are composed (ControlPlane replanner marks) but have no composed test yet.",
+    "CP19-07 reconciliation (A): on the composed plane the fan-out offers A04/W05 to every live approval and waiver of the project (asmh/sched/replanner.py _fan_out), but no composed test yet shows an approval whose binds include the changed requirement turning STALE: the approvals a trial holds (DISCOVERY, SPEC of the old version, artifact REVIEWs, project ESCALATION) keep binds the supersession does not change, so they stay GRANTED/REQUESTED (checked 2026-12-17). Open item for B: name the approval kind whose binds carry a requirement version, and the composed test."
    ]
   },
   "S1.2.6": {
@@ -3116,7 +3120,8 @@
     "FR-TG-08"
    ],
    "code_refs": [
-    "asmh/sched/convergence.py"
+    "asmh/sched/convergence.py",
+    "asmh/sched/composition.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_project_capabilities.py::test_define_never_sets_a_status_and_t12_derives_it_from_current_evidence_in_the_same_transaction",
@@ -3132,16 +3137,27 @@
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
    },
    "integration_pending": [
-    "B: criterion_results(view, project_id, criteria) over the signed evidence store (CURRENT PASS/FAIL per criterion) at the composition root",
+    {
+     "item": "B: criterion_results(view, project_id, criteria) over the signed evidence store (CURRENT PASS/FAIL per criterion) at the composition root",
+     "exercised": "tests/dev/test_integration_flow.py::test_a_regressed_capability_is_planned_before_new_growth"
+    },
     {
      "item": "B: escalation path (ApprovalService.request ESCALATION on the project) and on_evidence calls from evidence append/revoke",
      "exercised": "tests/dev/test_integration_flow.py::test_non_converging_project_is_held_with_an_escalation"
     },
-    "Planner (C/A): define() from the admitted capability list; close_cycle() per planning cycle"
+    {
+     "item": "Planner (C/A): define() from the admitted capability list; close_cycle() per planning cycle",
+     "exercised": "tests/dev/test_cp19_convergence_cycles.py::test_each_planning_cycle_closes_the_last_and_a_non_converging_project_is_held"
+    }
    ],
-   "integrated_tests": [],
+   "integrated_tests": [
+    "tests/dev/test_cp19_convergence_cycles.py::test_an_open_cycle_without_cycle_facts_is_refused_never_skipped",
+    "tests/dev/test_cp19_convergence_cycles.py::test_each_planning_cycle_closes_the_last_and_a_non_converging_project_is_held",
+    "tests/dev/test_integration_flow.py::test_a_regressed_capability_is_planned_before_new_growth"
+   ],
    "limitations": [
-    "CP18-08 review: that composed test stubs criterion_results; the store-backed criterion_results and the planner's close_cycle per cycle have no composed test yet."
+    "CP18-08 review: that composed test stubs criterion_results; the store-backed criterion_results and the planner's close_cycle per cycle have no composed test yet.",
+    "CP19-07 reconciliation (A) found MISSING INTEGRATION: no production path called close_cycle, so FR-TG-08 convergence was never evaluated per planning cycle. Fixed: plan_cycle closes the open cycle with ControlPlane._cycle_facts (open defects, spend since the last closed cycle) and refuses without them."
    ]
   },
   "S1.3.1": {
@@ -3169,7 +3185,10 @@
     "tests/dev/test_checkpoints.py::test_a_run_checkpoint_needs_the_current_lease_and_token"
    ],
    "code_refs": [
-    "asmh/core/checkpoints.py"
+    "asmh/core/checkpoints.py",
+    "asmh/sched/composition.py",
+    "asmh/sched/task_effects.py",
+    "asmh/evals/conductor.py"
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
@@ -3183,12 +3202,23 @@
      "item": "A: compose Checkpoints.guards() (checkpoint_current) and the checkpoint.tag_last_good outbox handler in ControlPlane",
      "exercised": "tests/dev/test_integration_flow.py::test_composed_recovery_expires_a_crashed_lease_and_restarts_from_the_checkpoint"
     },
-    "C/B: the runtime path writes a RUN checkpoint at each task transition and every N tool calls (default 20) with the sandbox workspace mount; D: the verification controller writes VERIFICATION checkpoints (completed levels, evidence ids)",
-    "FR-VR-09 regression path: restore last-good and block dependants when a regression is detected (replanner / D's diagnosis)"
+    {
+     "item": "C/B: the runtime path writes a RUN checkpoint at each task transition and every N tool calls (default 20) with the sandbox workspace mount; D: the verification controller writes VERIFICATION checkpoints (completed levels, evidence ids)",
+     "exercised": "tests/dev/test_cp19_live_run_checkpoints.py::test_a_running_run_is_checkpointed_on_entry_on_change_and_at_the_interval"
+    },
+    {
+     "item": "FR-VR-09 regression path: restore last-good and block dependants when a regression is detected (replanner / D's diagnosis)",
+     "exercised": "tests/dev/test_checkpoints.py::test_a_regression_repair_restarts_from_the_last_good_checkpoint"
+    },
+    "D: the verification controller writes VERIFICATION checkpoints (completed levels, evidence ids) during a level run, so a T07-suspended VERIFYING task resumes without re-running finished levels (LLD C02.4); no producer on the production path yet"
    ],
-   "integrated_tests": [],
+   "integrated_tests": [
+    "tests/dev/test_cp19_live_run_checkpoints.py::test_a_refused_checkpoint_is_reported_and_nothing_is_written",
+    "tests/dev/test_cp19_live_run_checkpoints.py::test_a_running_run_is_checkpointed_on_entry_on_change_and_at_the_interval"
+   ],
    "limitations": [
-    "CP18-08 review: RUN checkpoints every N tool calls and D's VERIFICATION checkpoints are not implemented on the runtime and verification paths; FR-VR-09 last-good restore is not wired."
+    "CP18-08 review: RUN checkpoints every N tool calls and D's VERIFICATION checkpoints are not implemented on the runtime and verification paths; FR-VR-09 last-good restore is not wired.",
+    "CP19-07 reconciliation (A) found MISSING INTEGRATION, fixed: RUN checkpoints were written only before a suspension (now ControlPlane.checkpoint_live_runs each conductor round: on entry to RUNNING, on task change, every checkpoint_every_s of plane time, default 300 s; the LLD's 'every N tool calls' is TBC and a time interval is the configurable interval of FR-CP-04), and a REGRESSION repair started fresh (now RESTART from record:last_good). The FR-VR-09 restart is tested on the engine (World), not yet in a composed trial."
    ]
   },
   "S1.3.2": {
@@ -3234,17 +3264,26 @@
      "item": "A: compose RecoveryManager in ControlPlane (leases, dispatcher with every owner's handlers, relaunch = C's RunLauncher.launch_all per project) and run the kill -9 drill against the composed control plane with every owner's real guards",
      "exercised": "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
     },
-    "C: RunLauncher.launch_all is the relaunch port for REQUESTED runs (K2 R14 has no REQUESTED source, so a run that crashed before R01 is only expirable after the launcher negotiates it)",
+    {
+     "item": "C: RunLauncher.launch_all is the relaunch port for REQUESTED runs (K2 R14 has no REQUESTED source, so a run that crashed before R01 is only expirable after the launcher negotiates it)",
+     "exercised": "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
+    },
     {
      "item": "B (C19.broker per K2 effects): outbox handler for credentials.revoke, composed by ControlPlane.credentials(broker); every EXPIRED run in the drill has record:credential_revocation",
      "exercised": "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
     },
-    "B (C19.sandbox_manager per K2 effects): outbox handlers for sandbox.create, sandbox.destroy (B's SandboxManager needs C's SandboxBackend; pinned unowned in the drill)",
+    {
+     "item": "B (C19.sandbox_manager per K2 effects): outbox handlers for sandbox.create, sandbox.destroy (B's SandboxManager needs C's SandboxBackend; pinned unowned in the drill)",
+     "exercised": "tests/dev/test_integration_flow.py::test_sandbox_lifecycle_is_owned_by_b_manager_through_the_outbox"
+    },
     {
      "item": "D (C13.controller): outbox handler for verification.enqueue, registered by ControlPlane.verification()",
      "exercised": "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
     },
-    "C: EngineRuns.fencing_token returns an ended run's token, so runtime.* rows of runs that expired in flight are retried instead of STALE_DROPped (counted in the drill)",
+    {
+     "item": "C: EngineRuns.fencing_token returns an ended run's token, so runtime.* rows of runs that expired in flight are retried instead of STALE_DROPped (counted in the drill)",
+     "exercised": "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
+    },
     {
      "item": "B: broker revocations survive a control-plane restart (RunCredentials.restore re-applies record:credential_revocation, ws-b-policy 57a0b3a); the drill checks a fresh broker refuses every revoked run",
      "exercised": "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
@@ -3252,7 +3291,8 @@
    ],
    "integrated_tests": [],
    "limitations": [
-    "CP18-08 review: C's launch_all relaunch of a run that crashed while REQUESTED is composed (ControlPlane) but the kill -9 drill does not target that window."
+    "CP18-08 review: C's launch_all relaunch of a run that crashed while REQUESTED is composed (ControlPlane) but the kill -9 drill does not target that window.",
+    "CP19-07 reconciliation (A): every pending item was already composed (STALE note): relaunch = C's RunLauncher.relaunch_requested in the composed kill -9 drill, B's SandboxManager owns sandbox.create/destroy through the outbox, C's EngineRuns.fencing_token returns None for an ended run so its queued effects are STALE_DROPped (counted in the drill)."
    ]
   },
   "S1.3.3": {
