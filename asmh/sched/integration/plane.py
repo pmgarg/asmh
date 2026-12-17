@@ -1,0 +1,164 @@
+"""Checkpoint 19 CP19-07 (D): the production composition of the verification and integration plane of one project.
+
+Until now the verifier service, the evidence publisher, the build/system jobs, system verification, product validation,
+the merge checks and the integration worker were wired together only in the test harness
+(tests/dev/test_integration_flow.py), so the production call path of S1.9.1, S1.17.1, S1.18.1 and S1.18.4 existed only
+there. :func:`verification_plane` is that wiring as production code, over a control plane (A's ControlPlane, duck-typed:
+``engine``, ``clock.iso``, ``approvals``, ``protected_store_of``, ``verification``, ``integration_controller``,
+``merge_adapter``, ``external_operations``) and the trusted ports only the composition root has. The test harness and
+EXIT's production runner compose it the same way; conductor workers come from :meth:`VerificationPlane.workers`.
+
+Nothing here decides anything: every decision stays in the component that owns it (verifier, publisher, B's evidence
+guards, merge checks, integration controller, product validation). Every port is required unless marked optional, and a
+missing port fails at composition, never at a gate (fail closed).
+
+One plane per project. The control plane holds one VerificationController (``cp.verification`` registers the K2
+verification.enqueue effect once), so a multi-project plane passes the controller in (``controller=``) and gives each
+project its own verifier through ``verifier_of``.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from asmh.core.api import ValidationError
+from asmh.sched.integration.controller import IntegrationController
+from asmh.sched.integration.worker import IntegrationWorker, merge_checks
+from asmh.verify.api import (EvidencePublisher, HumanJudgedReview, ProductValidation, SystemVerification,
+                             VerifierService, build_jobs, system_evidence, system_jobs, verification_versions)
+
+PLANE_FORMAT = "asmh-verification-plane/1"
+
+
+@dataclass
+class VerificationPlane:
+    """The composed plane of one project (see the module doc). ``workers()`` gives the conductor's per-round workers."""
+    project_id: str
+    verifier: Any
+    publisher: Any
+    controller: Any
+    build_job: Callable[[Mapping], Any]
+    system: Any
+    system_job: Callable[[str, Mapping], Any]
+    product: Any = None
+    versions: Callable[[str, Mapping], Any] | None = None
+    system_evidence: Callable[[Any, str], Any] | None = None
+    checks: Any = None
+    integration: IntegrationController | None = None
+    worker: IntegrationWorker | None = None
+    composed: dict = field(default_factory=dict)
+
+    def workers(self) -> dict[str, Callable[[str], list]]:
+        """{name: fn(project_id) -> actions} for one conductor round: verification of build tasks, system verification
+        and, when merges are composed, the integration worker (merge requests, product validation, merge)."""
+        out: dict[str, Callable[[str], list]] = {
+            "verification": lambda pid: list(self.controller.work(pid, build_job=self.build_job)),
+            "system": lambda pid: list(self.system.work(pid, system_job=self.system_job)),
+        }
+        if self.worker is not None:
+            out["integration"] = lambda pid: list(self.worker.work(pid))
+        return out
+
+
+def _need(**ports: Any) -> None:
+    missing = sorted(k for k, v in ports.items() if v is None)
+    if missing:
+        raise ValidationError(f"verification plane: ports {missing} are required (fail closed)")
+
+
+def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path, evidence_producer: Any,
+                       evidence_store_of: Callable[[str], Any], evidence_status: Callable[..., str],
+                       policy: Mapping[str, str], harness_version: str,
+                       product_of: Callable[[str], Mapping], repo_of: Callable[[Mapping], Any],
+                       run_result_of: Callable[[str], Any], system_repo_of: Callable[[str], Any],
+                       merges: bool = True, host: Any = None, repo_name: str | None = None,
+                       protected_branches: Any = ("main",), policy_allows: Callable[[str, str], bool] | None = None,
+                       human_roles: Callable[[str], Any] | None = None, qa_signers: Callable[[], Any] | None = None,
+                       candidate_source_of: Callable[[str], Any] | None = None,
+                       dependencies: Callable[..., Any] | None = None,
+                       merge_ports: Mapping[str, Any] | None = None, controller: Any = None,
+                       services_of: Callable[[str], Mapping] = lambda _pid: {}) -> VerificationPlane:
+    """Compose the plane of ``project_id`` on ``cp`` (module doc). ``policy`` = {"version", "digest"} of the policy
+    bundle in force (the evidence binds it); ``repo_of(task data)`` the candidate repository of a build task;
+    ``system_repo_of(pid)`` the integrated product repository; ``dependencies`` B's dependency controller install port
+    (CP16-04). With ``merges`` the integration side is composed too: ``host`` (the product repository host),
+    ``repo_name``, ``policy_allows``, ``human_roles`` (B's role records: QA and judged review are human) and
+    ``qa_signers`` (the protected QA signer register) are then required."""
+    _need(executor=executor, workdir=workdir, evidence_producer=evidence_producer, evidence_store_of=evidence_store_of,
+          evidence_status=evidence_status, policy=policy, harness_version=harness_version, product_of=product_of,
+          repo_of=repo_of, run_result_of=run_result_of, system_repo_of=system_repo_of,
+          protected_store_of=getattr(cp, "protected_store_of", None))
+    if not isinstance(project_id, str) or not project_id:
+        raise ValidationError("verification plane: a project id is required")
+    if not policy.get("version") or not policy.get("digest"):
+        raise ValidationError("verification plane: the policy bundle version and digest are required")
+    store_of = cp.protected_store_of
+    store = store_of(project_id)
+    if store is None:
+        raise ValidationError(f"verification plane: no protected test store for project {project_id} (fail closed)")
+    # CP19-02 / A's ask: the composed TEST_REVIEW path runs the null-candidate vacuity check with the same isolated
+    # executor the verifier uses (and on the product's test interface port when the product is configured already)
+    if getattr(cp, "vacuity_executor", None) is None:
+        cp.vacuity_executor = executor
+    prod = product_of(project_id) if product_of is not None else None
+    if isinstance(prod, Mapping) and prod.get("service_port") is not None:
+        cp.vacuity_port = int(prod["service_port"])
+    work = Path(workdir)
+    (work / "verify").mkdir(parents=True, exist_ok=True)
+    # S1.9.6 (checkpoint 19): level 4 falls back to a human semantic review (no calibrated judge before phase 4); with
+    # no human role records there is no reviewer and level 4 stays UNVERIFIABLE (never PASS)
+    semantic = HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles) if human_roles is not None else None
+    verifier = VerifierService(executor, store, work / "verify",
+                               **({"dependencies": dependencies} if dependencies is not None else {}),
+                               semantic_review=semantic)
+    publisher = EvidencePublisher(evidence_producer, evidence_store_of(project_id), project_id, cp.clock.iso,
+                                  {"version": policy["version"], "digest": policy["digest"]}, harness_version)
+    vc = controller if controller is not None else cp.verification(verifier, publisher)
+    if getattr(vc, "checkpoint", None) is None and getattr(cp, "checkpoints", None) is not None:
+        vc.checkpoint = cp.checkpoints.write          # S1.3.1: VERIFICATION checkpoints of verifying tasks
+    build_job = build_jobs(cp.engine, repo_of=repo_of, product_of=product_of, protected_store_of=store_of,
+                           run_result_of=run_result_of)
+    system = SystemVerification(cp.engine, verifier, publisher, cp.clock.iso)
+    system_job = system_jobs(cp.engine, repo_of=system_repo_of, product_of=product_of, protected_store_of=store_of)
+    policy_digest_of = (lambda _pid: policy["digest"])
+    plane = VerificationPlane(project_id, verifier, publisher, vc, build_job, system, system_job,
+                              composed={"format": PLANE_FORMAT, "merges": bool(merges)})
+    plane.versions = verification_versions(cp.engine, store_of, policy_digest_of=policy_digest_of)
+    plane.system_evidence = system_evidence(evidence_store_of=evidence_store_of, protected_store_of=store_of,
+                                            evidence_status=evidence_status, policy_digest_of=policy_digest_of)
+    if not merges:
+        return plane
+    _need(host=host, repo_name=repo_name, policy_allows=policy_allows, human_roles=human_roles, qa_signers=qa_signers)
+    (work / "product").mkdir(parents=True, exist_ok=True)
+    pv = ProductValidation(cp.engine, cp.clock.iso, services_of=services_of, human_roles=human_roles,
+                           workdir=work / "product", qa_signers=qa_signers,
+                           judge=HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles),
+                           publisher=publisher)                          # run 32 (CR-0018) CLI-only criteria evidence
+    system.product = pv                                                  # run 37: CLI-only criteria of the merge tree
+    plane.product = pv
+    # the product-validation suite is in force only in its own environment (B's suite_environments): P12 and the merge
+    # checks read the CLI records with it
+    plane.system_evidence = system_evidence(evidence_store_of=evidence_store_of, protected_store_of=store_of,
+                                            evidence_status=evidence_status, policy_digest_of=policy_digest_of,
+                                            product_suite_of=pv.product_suite)
+    plane.versions = verification_versions(cp.engine, store_of, policy_digest_of=policy_digest_of,
+                                           product_suite_of=pv.product_suite)
+    versions = plane.versions
+    plane.checks = merge_checks(cp.engine, evidence_store_of=evidence_store_of, evidence_status=evidence_status,
+                                current_versions_of=lambda pid, d: versions(pid, d), policy_allows=policy_allows,
+                                policy_version=lambda: policy["version"], protected_store_of=store_of,
+                                host_of=lambda _pid: host, product_validation_of=pv.merge_check,
+                                # run 39 (CR-0017): prohibitions are decided by the human judged source review
+                                **({"constraint_graph_of": pv.prohibition_review} | dict(merge_ports or {})))
+    ctl = cp.integration_controller(host, plane.checks, project_id=project_id)
+    plane.integration = ctl
+    cp.external_operations({"MERGE": cp.merge_adapter(host, project_id=project_id, repo=repo_name,
+                                                      protected=set(protected_branches))})
+    plane.worker = IntegrationWorker(lambda pid: ctl if pid == project_id else None, verifier,
+                                     job_of=lambda t: build_job({"subject": {"id": t}}), clock=cp.clock.iso, product=pv,
+                                     **({"candidate_source_of": candidate_source_of} if candidate_source_of else {}))
+    return plane
+
+
+__all__ = ["PLANE_FORMAT", "VerificationPlane", "verification_plane"]

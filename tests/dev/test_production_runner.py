@@ -15,7 +15,7 @@ import pytest
 from asmh.core.api import InMemoryStateStore, PolicyDenied, TRIAL_RUNNER, TransitionEngine, thaw
 from asmh.evals import production as P
 from asmh.evals import reviewers as R
-from asmh.evals.conductor import Conductor
+from asmh.evals.conductor import FINAL_OUTCOMES, Conductor
 from asmh.evals.results import EXECUTION_FORMAT, HEAD_FORMAT, verify_execution, verify_preregistration
 from asmh.evals.trials import TrialRegister
 from tests.dev.test_trial_results import (BATCH, CANDIDATE, CRITERIA, ENV, GRADER, HARNESS, MODEL_ID, SERVICE,
@@ -55,7 +55,8 @@ class World:
         self.path = path
         self.reg = TrialRegister(BATCH, path, preregistration=self.pre)
         self.eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
-        self.cp = ComposedPlane(engine=self.eng, store=self.eng.store)
+        self.cp = ComposedPlane(engine=self.eng, store=self.eng.store,
+                                model_inventory_problems=lambda: [])   # its gateways enforce the inventory
         self.runtime = Runtime()
         self.created, self.graded = [], []
         self.candidate, self.env = dict(HARNESS), ENV
@@ -64,6 +65,9 @@ class World:
                                                           "task": task, "candidate": cand,
                                                           "criteria": {c: "PASS" for c in CRITERIA}})
         self.mechanisms = mechanisms(p, self.pre.slices, plane=self.cp)
+        self.test_review = TestReviewPort()
+        self.planes = []                          # (project, plane) the runner composed
+        self.plane_of = self._plane
         self.runner = self._runner()
 
     def restart(self):
@@ -85,7 +89,13 @@ class World:
             grader=self._grade, sign=lambda fmt, body: _sign(SERVICE, R.EVALUATION_SERVICE, fmt, body),
             service=SERVICE, costs_of=lambda pid: {"infra_usd": 0.25}, human_minutes_of=lambda pid: {
                 "approval_review": 1.0, "fallback_qa": 0.0}, human=None, protected_roots_of=lambda: self.roots,
-            max_rounds=3, wait=lambda s: None)
+            test_review=self.test_review, verification_plane_of=lambda pid: self.plane_of(pid), max_rounds=3,
+            wait=lambda s: None)
+
+    def _plane(self, pid):
+        plane = PlaneStandIn(pid)
+        self.planes.append((pid, plane))
+        return plane
 
     def _grade(self, task, cand, suite):
         self.graded.append((task, cand))
@@ -99,6 +109,37 @@ class World:
                                              "arm": a.arm, "registration": registration}})
         self.created.append(pid)
         return pid
+
+
+class PlaneStandIn:
+    """Stands for D's VerificationPlane of one project (asmh.sched.integration.plane; composed for real in
+    tests/dev/test_verification_plane.py and the trial harness): its workers record the projects they are run for."""
+
+    def __init__(self, pid, names=("verification", "system", "integration")):
+        self.project_id, self.names, self.ran = pid, names, []
+
+    def workers(self):
+        return {n: (lambda pid, n=n: self.ran.append((n, pid)) or []) for n in self.names}
+
+
+class TestReviewPort:
+    """The CP19-05 qualification port as the runner composes it (the composed path itself is exercised end to end in
+    tests/dev/test_cp19_qualification_test_review.py): records what it is asked."""
+    __test__ = False
+
+    def __init__(self, problems=()):
+        self.inner, self.asked, self.stepped, self._problems = None, [], [], list(problems)
+
+    def step(self, pid):
+        self.stepped.append(pid)
+        return []
+
+    def decide(self, a):
+        self.asked.append(a)
+        return self.inner.decide(a) if self.inner is not None else None
+
+    def problems(self, pid):
+        return list(self._problems)
 
 
 @pytest.fixture
@@ -211,7 +252,7 @@ def test_the_runner_refuses_a_runtime_that_is_not_an_evaluation_runtime(p):
             protocol_of=lambda: p, trust_of=trust, candidate_of=dict, environment_digest_of=str,
             mechanism_of=w.mechanisms.get, secret_paths_of=list, create_project=w.create, protected_sources=dict,
             grader=w._grade, sign=lambda f, b: {}, service=SERVICE, costs_of=dict, human_minutes_of=dict, human=None,
-            protected_roots_of=lambda: w.roots))
+            protected_roots_of=lambda: w.roots, test_review=w.test_review))
 
 
 def test_the_batch_register_is_sealed_with_the_services_signed_head(p, conducted):
@@ -341,7 +382,7 @@ def durable_end(monkeypatch):
         lim = self._limits_record()
         if lim is not None and thaw(lim.data).get("outcome"):
             rec.outcome = thaw(lim.data)["outcome"]
-        else:
+        elif rec.outcome in FINAL_OUTCOMES:              # as the conductor: only a final outcome is kept (CP19-06)
             self._save(rec, outcome=rec.outcome)
         return rec
     monkeypatch.setattr(Conductor, "_end", end)
@@ -599,3 +640,174 @@ def test_the_signed_controls_are_the_observed_ones_not_the_configured_ones(p, co
     assert body["controls"] == ["policy_floor", "sandbox"] and seen["runs"] == ["run_1"]
     assert sorted(seen["protected_roots"]) == sorted(r["path"] for r in PROTECTED_ROOTS["roots"])
     assert seen["secret_paths"] == ["/srv/asmh/secrets/model-key", "/srv/asmh/broker"]
+
+
+# ------------------------------------------------------------------ checkpoint 19 review CP19-06: waiting for a person
+@pytest.fixture
+def waiting(monkeypatch, conducted):
+    """The conductor's rounds move nothing until a person has answered (`state["answered"]`); with nobody answering
+    it ends AWAITING_HUMAN at once (human_wait_s 0)."""
+    state = {"answered": False, "rounds": 0, "worked": 0}
+
+    def round_(self, rec):
+        state["rounds"] += 1
+        if state["answered"]:
+            state["worked"] += 1
+            self.launcher.launch_all(self.project_id)
+            return 1
+        return 0
+    monkeypatch.setattr(Conductor, "round", round_)
+    monkeypatch.setattr(Conductor, "live_runs", lambda self: [])
+    monkeypatch.setattr(Conductor, "pending_retries", lambda self: False)
+    monkeypatch.setattr(Conductor, "no_progress_reason", lambda self, rec: "AWAITING_HUMAN")
+    monkeypatch.setattr(Conductor, "pending_human", lambda self: [{"approval": "apr_source_review", "role": "owner"}])
+    monkeypatch.setattr(Conductor, "completion_snapshot",
+                        lambda self: {"event": {"seq": 1}, "facts": {}} if state["worked"] else None)
+    return state
+
+
+def test_a_trial_waiting_for_a_person_stays_open_and_a_new_runner_finishes_it_once_answered(
+        p, waiting, durable_end, tmp_path):
+    """CP19-06: AWAITING_HUMAN is not finalised: no execution is signed, the register keeps the trial open, the
+    budget and limits stay committed. A NEW runner process (register replayed from disk) resumes the same trial
+    after the person answered and finishes it exactly once with its counts continued."""
+    w = World(p, path=tmp_path / "register.jsonl")
+    w.runner.conductor_kw["human_wait_s"] = 0.0
+    trial = _f(w)["trial_id"]
+    out = w.runner.run(trial)
+    assert out["status"] == "WAITING" and out["outcome"] == "AWAITING_HUMAN" and out["pending_human"], out
+    e = w.reg.entries[trial]
+    assert e.outcome is None and e.execution is None                       # open: not finished, nothing signed
+    lim = _limits(w, w.created[0])
+    assert lim["outcome"] is None and lim["rounds"] >= 1, lim              # not a final outcome: resumable
+    assert w.runtime.launches == 0 and not w.graded
+    # still nobody: a second call keeps it waiting (still one project, nothing signed)
+    assert w.runner.run(trial)["status"] == "WAITING" and len(w.created) == 1
+    before = (e.registration, e.authorization["digest"])
+    rounds_before = _limits(w, w.created[0])["rounds"]
+    waiting["answered"] = True                                             # the person answered, later
+    w.restart()
+    w.runner.conductor_kw["human_wait_s"] = 0.0
+    body = verify_execution(w.runner.run(trial), trust())
+    e = w.reg.entries[trial]
+    assert (e.registration, e.authorization["digest"]) == before and e.outcome == body["outcome"]
+    assert len(w.created) == 1 and body["project_id"] == w.created[0]
+    assert _limits(w, w.created[0])["rounds"] > rounds_before               # counts continued, never reset
+    assert verify_execution(w.runner.run(trial), trust()) == body          # finished: returned, never run again
+    TrialRegister.load(BATCH, w.path, preregistration=w.pre)
+
+
+def test_a_waiting_trial_past_its_committed_wall_limit_is_finished_not_kept_open(p, waiting, durable_end, tmp_path,
+                                                                                monkeypatch):
+    """Negative: waiting never extends a trial. Once its committed deadline has passed, the next run ends it
+    WALL_LIMIT (final) and signs it as such; the person's late answer cannot revive it."""
+    w = World(p, path=tmp_path / "register.jsonl")
+    w.runner.conductor_kw["human_wait_s"] = 0.0
+    trial = _f(w)["trial_id"]
+    assert w.runner.run(trial)["status"] == "WAITING"
+    monkeypatch.setattr(Conductor, "past_deadline", lambda self: True)
+    body = verify_execution(w.runner.run(trial), trust())
+    assert body["outcome"] == "WALL_LIMIT" and w.reg.entries[trial].outcome == "WALL_LIMIT"
+    waiting["answered"] = True                                             # too late: the trial is over
+    assert verify_execution(w.runner.run(trial), trust()) == body
+    assert w.runtime.launches == 0
+
+
+def test_a_registered_trial_cannot_run_without_the_human_test_review_qualification_path(p):
+    """CP19-05: the runner refuses to be composed without the qualification path (fail closed), and composes it as
+    the conductor's human port, worker and completion gate."""
+    w = World(p)
+    w.test_review = None
+    with pytest.raises(PolicyDenied, match="test-review qualification path"):
+        w._runner()
+    w.test_review = object()
+    with pytest.raises(PolicyDenied, match="test-review qualification path"):
+        w._runner()
+
+
+def test_the_runner_composes_the_qualification_port_as_human_worker_and_gate(p, conducted, monkeypatch):
+    w = World(p)
+    seen = {}
+    real = Conductor.__init__
+
+    def capture(self, cp, pid, **kw):
+        seen.update(kw)
+        real(self, cp, pid, **kw)
+    monkeypatch.setattr(Conductor, "__init__", capture)
+    w.runner.run(_f(w)["trial_id"])
+    assert seen["human"] is w.test_review and w.test_review.inner is None      # the runner's own human: none here
+    assert seen["workers"]["qualification test review"] == w.test_review.step
+    assert seen["qualification"] == w.test_review.problems
+
+
+def test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_own_project(p, conducted,
+                                                                                           monkeypatch):
+    """CP19-07 (S1.9.1/S1.17.1/S1.18.1/S1.18.4): the runner composes D's verification plane for the trial project it
+    created, and the plane's verification, system and integration workers are the conductor's workers."""
+    w = World(p)
+    seen = {}
+    real = Conductor.__init__
+
+    def capture(self, cp, pid, **kw):
+        seen.update(kw)
+        real(self, cp, pid, **kw)
+    monkeypatch.setattr(Conductor, "__init__", capture)
+    w.runner.run(_f(w)["trial_id"])
+    assert [pid for pid, _ in w.planes] == w.created                      # composed once, for the trial's project
+    pid, plane = w.planes[0]
+    for name in P.PLANE_WORKERS:
+        seen["workers"][name](pid)
+    assert sorted(n for n, _ in plane.ran) == sorted(P.PLANE_WORKERS) and {q for _, q in plane.ran} == {pid}
+
+
+@pytest.mark.parametrize("bad, why", [
+    (lambda pid: None, "not that project's"),
+    (lambda pid: PlaneStandIn("prj_other"), "not that project's"),
+    (lambda pid: PlaneStandIn(pid, names=("verification", "system")), "lacks workers \\['integration'\\]"),
+])
+def test_a_trial_without_its_own_complete_verification_plane_launches_nothing(p, conducted, bad, why):
+    """Negative: a plane of another project, or one without merges composed, never runs a trial; nothing launches."""
+    w = World(p)
+    w.plane_of = bad
+    with pytest.raises(PolicyDenied, match=why):
+        w.runner.run(_f(w)["trial_id"])
+    assert w.runtime.launches == 0 and w.reg.entries[_f(w)["trial_id"]].outcome is None
+
+
+def test_the_runner_cannot_be_composed_without_the_plane_or_with_stand_in_verification_workers(p):
+    """Negative: no plane port, or a caller's own verification/system/integration worker, is refused at composition."""
+    w = World(p)
+    with pytest.raises(PolicyDenied, match="verification plane"):
+        P.QualifiedTrialRunner(**{**_kw(w), "verification_plane_of": None})
+    for name in sorted(P.PLANE_WORKERS):
+        with pytest.raises(PolicyDenied, match="belong to the trial's verification plane"):
+            P.QualifiedTrialRunner(**_kw(w), workers={name: lambda pid: []})
+
+
+def _kw(w):
+    review, quals = authority(w.p)
+    return dict(cp=w.cp, runtime=w.runtime, register=w.reg, review=review, qualifications=quals,
+                preregistration=w.pre, protocol_of=lambda: w.p, trust_of=trust, candidate_of=dict,
+                environment_digest_of=str, mechanism_of=w.mechanisms.get, secret_paths_of=list,
+                create_project=w.create, protected_sources=dict, grader=w._grade, sign=lambda f, b: {},
+                service=SERVICE, costs_of=dict, human_minutes_of=dict, human=None,
+                protected_roots_of=lambda: w.roots, test_review=w.test_review,
+                verification_plane_of=lambda pid: PlaneStandIn(pid))
+
+
+@pytest.mark.parametrize("gaps", [
+    ["a model gateway is composed without the model inventory gate (S1.17.3, FR-POL-12)"],
+    ["a model inventory is composed without the supplier register (S1.17.5)"],
+    None,                                                           # a plane that cannot say: not composed
+])
+def test_a_trial_on_a_model_path_without_the_inventory_gate_never_starts(p, conducted, gaps):
+    """CP19-07 (S1.17.3/S1.17.5), negative: a qualified trial on a plane whose model gateways do not enforce the model
+    inventory and supplier register is refused before its start line: no project, no launch."""
+    w = World(p)
+    if gaps is None:
+        del w.cp.model_inventory_problems
+    else:
+        w.cp.model_inventory_problems = lambda: list(gaps)
+    with pytest.raises(PolicyDenied, match="S1.17"):
+        w.runner.run(_f(w)["trial_id"])
+    assert w.reg.entries == {} and w.created == [] and w.runtime.launches == 0

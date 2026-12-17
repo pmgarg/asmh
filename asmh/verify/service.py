@@ -51,6 +51,7 @@ from asmh.verify import isolation as ISO
 from asmh.verify import launch as LAUNCH
 from asmh.verify import mutation as MU
 from asmh.verify import product_deps as PD
+from asmh.verify.oracles import judged_verdict
 from asmh.verify.policy import in_domain, policy_threshold
 
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
@@ -660,6 +661,54 @@ class VerificationPlan:
     # same ``obligation_criteria`` the publisher signs "<ob>#<crit>" records with; a criterion its obligation's test is
     # not filed under is judged by that obligation's tests (see _level2)
     obligation_criteria: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # checkpoint 19 section 11 (S1.9.6): the project the task belongs to, which the level 4 human semantic review is
+    # bound to (None: level 4 cannot be reviewed and stays UNVERIFIABLE HUMAN_REVIEW)
+    project_id: str | None = None
+
+
+# ------------------------------------------------------------------ levels 3 to 5 decide PASS (checkpoint 19, S1.9.6)
+LEVEL4_FAMILY = "SEMANTIC_LEVEL_4"
+LEVEL4_PENDING = "HUMAN_REVIEW_PENDING"
+LEVEL_GAP_PREFIX = "required verification level not passed: "
+LEVEL4_AWAITING_PREFIX = LEVEL_GAP_PREFIX + "level 4 semantic UNVERIFIABLE " + LEVEL4_PENDING
+
+
+def level4_check(plan: "VerificationPlan") -> dict:
+    """The level 4 semantic check of a task (LLD C13.4: the running product against intent, one critical item per
+    acceptance criterion). Before phase 4 no judge is calibrated (capability-availability.yaml calibrated_judge,
+    fallback HUMAN_REVIEW: a person scores it and the score is recorded with the reviewer as evidence)."""
+    return {"id": f"level4:{plan.task_id}", "criteria": list(plan.criteria),
+            "oracle": {"family": LEVEL4_FAMILY, "checklist": [
+                {"item": c, "critical": True,
+                 "text": f"the frozen candidate, built and run, meets acceptance criterion {c} as the approved "
+                         "requirement intends (semantic check, not only its tests)"} for c in plan.criteria]}}
+
+
+def level_gaps(results: Iterable["CheckResult"]) -> tuple[str, ...]:
+    """Every selected level decides PASS (C13.4). Level 1 (the rebuild and the candidate's own regression-selected
+    tests, deterministic for every build task), level 3 (a mutation score below the minimum blocks PASS) and levels 4
+    and 5 (required for the tasks that select them) name no obligation, so without this they never reached the
+    obligation set or the signed evidence and T12 ignored them (checkpoint 19: levels 3-5; then level 1, where a
+    failing builder test still reached T12 PASS when the protected tests passed). Each one that is not PASS is an
+    unresolved gap of the run; the text names the level, check and class only. A level 1 check is the rebuild or the
+    path of the candidate's OWN test file (builder-visible); levels 3-5 never name a protected test."""
+    return tuple(f"{LEVEL_GAP_PREFIX}level {r.level} {r.check} {r.outcome}"
+                 + (f" {r.failure_class}" if r.failure_class else "")
+                 for r in results if r.level in (1, 3, 4, 5) and r.outcome != "PASS")
+
+
+def own_test_failures(results: Iterable["CheckResult"]) -> list[dict]:
+    """The level 1 checks the CANDIDATE failed (rebuild or its own tests: FAIL or ERROR), for the failure route, which
+    sends them to repair like a failing obligation (LLD C13.4/C13.10). An UNVERIFIABLE level 1 check is not a candidate
+    failure: it stays a gap and ends the task like any other unverifiable result."""
+    return [{"level": 1, "check": r.check, "outcome": r.outcome, "failure_class": r.failure_class or "TEST_FAILED"}
+            for r in results if r.level == 1 and r.outcome in ("FAIL", "ERROR")]
+
+
+def without_level4(gaps: Iterable[str]) -> tuple[str, ...]:
+    """The gaps that still decide once the task's own T12 has decided level 4 (the merge tree of that candidate and the
+    system verification of the merged baseline do not ask a second human semantic review; every other gap stays)."""
+    return tuple(g for g in gaps if not str(g).startswith(LEVEL_GAP_PREFIX + "level 4 "))
 
 
 @dataclass(frozen=True)
@@ -748,6 +797,9 @@ class VerifierService:
     # review CP16-04: B's DependencyController.install for the candidate's asmh.deps.json (None: a candidate that
     # declares dependencies fails the build step; one that declares none is unaffected)
     dependencies: Any = None
+    # checkpoint 19 section 11 (S1.9.6): level 4 fallback before phase 4, a human semantic review port
+    # (HumanJudgedReview: bind(project_id, snapshot)(check, observations) -> judge result); None = UNVERIFIABLE
+    semantic_review: Any = None
     _deps: Any = field(default=None, repr=False)
 
     def verify(self, *, repo: Path, commit: str, plan: VerificationPlan, builder: Mapping,
@@ -783,7 +835,8 @@ class VerifierService:
             build_ok = False
         else:
             # clean rebuild from source (FR-VR-15)
-            b = me.executor.build(me._ws(fc, base / "build"), list(plan.build_command), plan.timeout_s)
+            b = me.executor.build(me._ws(fc, base / "build"), PD.with_dependencies(plan.build_command, deps),
+                                  plan.timeout_s)
             build_ok = not b.timed_out and b.exit_code == 0
             results.append(CheckResult(1, "build", "PASS" if build_ok else "FAIL",
                                        None if build_ok else ("TIMEOUT" if b.timed_out else "BUILD_ERROR"),
@@ -803,24 +856,40 @@ class VerifierService:
             results += me._level3(fc, base, plan, build_ok, set(protected_handles))
         for lv in levels:
             if lv == 4:
-                # C13.4 level 4 needs a calibrated semantic judge: capability calibrated_judge is available from phase 4
-                # (capability-availability.yaml); until then the item routes to HUMAN_REVIEW and the run stays
-                # UNVERIFIABLE (never PASS) until a human decides (S1.9.8 rubric scoring).
-                results.append(CheckResult(4, "semantic", "UNVERIFIABLE", "HUMAN_REVIEW",
-                                           "no calibrated judge before phase 4: routed to HUMAN_REVIEW"))
+                results.append(me._level4(fc, plan))
             if lv == 5:
                 results.append(CheckResult(5, "level-5", "UNVERIFIABLE", "NOT_RUN",
                                            "release verification is disabled until phase 4"))
         passed = {r.criterion for r in results if r.criterion and r.outcome == "PASS"}
         failed = {r.criterion for r in results if r.criterion and r.outcome != "PASS"}
         gaps = tuple(sorted(f"unsupported claim: {c.get('text', '')!s:.200}" for c in plan.claims
-                            if c.get("criterion") not in passed or c.get("criterion") in failed))
+                            if c.get("criterion") not in passed or c.get("criterion") in failed)) + level_gaps(results)
         problems = snapshot_problems(fc)
         if problems:
             raise ValidationError(problems[0])
         outs = {r.outcome for r in results}
         outcome = "FAIL" if outs & {"FAIL", "ERROR"} else "UNVERIFIABLE" if "UNVERIFIABLE" in outs else "PASS"
         return VerificationRun(fc, levels, reg, tuple(results), gaps, ident, outcome)
+
+    def _level4(self, fc: FrozenCandidate, plan: VerificationPlan) -> CheckResult:
+        """C13.4 level 4. A calibrated semantic judge is a phase 4 capability; its fallback is HUMAN_REVIEW: the
+        composition's ``semantic_review`` (asmh.verify.judged_review.HumanJudgedReview, the same human-decided review as
+        the CR-0017 prohibition check) asks ONE human REVIEW bound to this frozen candidate and checklist, and its
+        decided verdict decides (oracles.judged_verdict: a critical FAIL fails, anything short of PASS is UNVERIFIABLE).
+        Without the port, a project or criteria, the level stays UNVERIFIABLE HUMAN_REVIEW. Never a PASS by default."""
+        if self.semantic_review is None or not plan.project_id or not plan.criteria:
+            return CheckResult(4, "semantic", "UNVERIFIABLE", "HUMAN_REVIEW",
+                               "no calibrated judge before phase 4 and no human semantic review composed")
+        check = level4_check(plan)
+        res = self.semantic_review.bind(plan.project_id, fc)(check, [])
+        outcome, why = judged_verdict(check["oracle"], res)
+        if outcome == "PASS":
+            return CheckResult(4, "semantic", "PASS", None, f"human semantic review {res.get('review')} PASS")
+        if outcome == "FAIL":
+            return CheckResult(4, "semantic", "FAIL", "SEMANTIC_FAIL", why[:300])
+        pending = isinstance(res, Mapping) and not res.get("qualified") and res.get("approval") and res.get("review")
+        return CheckResult(4, "semantic", "UNVERIFIABLE", LEVEL4_PENDING if pending else "HUMAN_REVIEW", why[:300],
+                           facts={"review": str(res["review"]), "approval": str(res["approval"])} if pending else None)
 
     def _ws(self, fc: FrozenCandidate, to: Path) -> Path:
         """A fresh workspace for one isolated step: the frozen candidate plus the controller-installed dependencies."""
@@ -847,9 +916,33 @@ class VerifierService:
             files = {h: b for h, b in sorted(files.items()) if not handles or h in handles}
             if files:
                 suites.append((crit, files))
-        if not suites:
+        # checkpoint 19 (S1.9.6): tier 2 obligations are verified black-box (controller-observed), so their protected
+        # tests must kill mutants too; each runs against the mutated candidate exactly as at level 2
+        blackbox = []
+        if plan.service_command:
+            for crit in plan.criteria:
+                bb = self.store.blackbox_subset(CONTROLLER, crit, purpose=f"level 3 mutation run of task {plan.task_id}")
+                for h, body in sorted(bb.items()):
+                    if not handles or h in handles:
+                        blackbox.append((crit, h, body, self.store.record_of(
+                            CONTROLLER, h, purpose=f"level 3 mutation run of task {plan.task_id}")))
+        if not suites and not blackbox:
             return [CheckResult(3, "mutation", "UNVERIFIABLE", "NOT_RUN", "no protected suite to mutation-test")]
         n = 0
+
+        def run_bb(h: str, body: bytes, rec: Mapping, mutant=None) -> str:
+            nonlocal n
+            n += 1
+            ws = self._ws(fc, base / f"l3-{n}")                                  # fresh environment per run
+            if mutant is not None:
+                (ws / mutant.path).write_text(mutant.source)
+            prot = base / f"prot-l3-{n}"
+            prot.mkdir()
+            (prot / f"test_{h}.py").write_bytes(body)
+            for p in (prot, *prot.iterdir()):
+                p.chmod(0o555 if p.is_dir() else 0o444)
+            got = self._run_blackbox(fc, ws, prot, plan, h, body, rec)
+            return got.outcome if isinstance(got, CheckResult) else got[0]
 
         def run(crit: str, files: Mapping[str, bytes], mutant=None) -> str:
             nonlocal n
@@ -874,6 +967,7 @@ class VerifierService:
             return _canary_outcome(res, declared, nonce, expected)[0]
 
         bad = [crit for crit, files in suites if run(crit, files) != "PASS"]
+        bad += [crit for crit, h, body, rec in blackbox if run_bb(h, body, rec) != "PASS"]
         if bad:
             return [CheckResult(3, "mutation", "UNVERIFIABLE", "NOT_RUN", f"the protected suite of {bad} does not pass on "
                                 "the unmutated candidate; mutation score undefined")]
@@ -888,11 +982,20 @@ class VerifierService:
                     break
                 if o != "PASS":
                     status = "UNVERIFIABLE"
+            if status != "KILLED":
+                for crit, h, body, rec in blackbox:                           # one black-box test per run
+                    o = run_bb(h, body, rec, m)
+                    if o in ("FAIL", "ERROR"):
+                        status = "KILLED"
+                        break
+                    if o != "PASS":
+                        status = "UNVERIFIABLE"
             results.append((m, status))
         r = MU.mutation_outcome(results, threshold)
         return [CheckResult(3, "mutation", r.outcome, r.failure_class,
                             f"{r.detail} (killed {r.killed}, survived {r.survived}, unverifiable {r.unverifiable} of "
-                            f"{r.mutants}; {len(suites)} criteria run separately)")]
+                            f"{r.mutants}; {len(suites)} in-process criteria and {len(blackbox)} black-box tests run "
+                            "separately)")]
 
     def _level2(self, fc, base, plan, build_ok, handles) -> list[CheckResult]:
         """Level 2 per criterion. One protected test per obligation is filed under ONE of its criteria; a criterion of
@@ -936,6 +1039,61 @@ class VerifierService:
                                        None, crit))
         return out
 
+    def _run_blackbox(self, fc, ws: Path, prot: Path, plan: VerificationPlan, h: str, body: bytes, rec: Mapping):
+        """One black-box run of one protected test against the candidate in ``ws`` (level 2, and level 3 on a mutant):
+        (outcome, failure class, detail, launch digest, applied settings, disk expectation digest, disk observation,
+        not-ready facts), or a CheckResult when the controller refuses to run it."""
+        # CR-0020: the controller re-checks the test's launch settings against the approved design's
+        # declarations and the sandbox profile before it applies them (never trusted from admission alone)
+        try:
+            env = LAUNCH.launch_env(rec, plan.configuration, sandbox_names=ISO.ENV_ALLOWED)
+        except ValidationError as e:
+            return CheckResult(2, h, "UNVERIFIABLE", "LAUNCH_REFUSED", str(e)[:300], None, None,
+                               "candidate_blackbox")
+        launch = LAUNCH.launch_configuration_digest(env)
+        kw = {"launch_env": env} if env else {}
+        # CR-0022: a test with a disk expectation gets the controller's view of its working directory
+        disk = rec.get("disk")
+        if disk is not None:
+            why = DISK.disk_expectation_problems(rec)
+            if why:
+                return CheckResult(2, h, "UNVERIFIABLE", "DISK_REFUSED", "; ".join(why)[:300], None, None,
+                                   "candidate_blackbox")
+            kw["disk"] = dict(disk)
+        # run 38: a launch that sets the declared port setting moves the test interface; the driver's
+        # ASMH_TARGET / ASMH_TARGET_PORT name the port this instance was told to serve on
+        port = LAUNCH.launch_port(env, plan.configuration, plan.service_port, plan.service_port_setting)
+        # the disk rewrite (relative candidate paths -> /ws) first: the dependency bootstrap carries the script path
+        svc = DISK.service_command_for(plan.service_command, kw["disk"], ws) if "disk" in kw else list(plan.service_command)
+        res = self.executor.blackbox(ws, PD.with_dependencies(svc, self._deps),
+                                     port, prot, [f"/protected/test_{h}.py"], plan.timeout_s, **kw)
+        src = body.decode(errors="replace")
+        o, fcls, d = _suite_outcome(res, declared_tests(src),
+                                    expected=expected_test_ids(f"test_{h}", src) or frozenset())
+        dd, dobs = None, None
+        if disk is not None:
+            dd = DISK.disk_expectation_digest(rec)
+            lst = res.disk_listing or {}
+            if lst.get("error") or not lst:
+                dv, dwhy, dobs = "UNVERIFIABLE", str(lst.get("error") or f"{DISK.CR}: no listing of the "
+                                                     "working directory"), None
+            else:
+                dv, dwhy, dobs = DISK.judge(disk, lst.get("start"), lst.get("end"), source=lst.get("source"),
+                                            test_digest=bytes_digest(body))
+            # PASS needs the driver's PASS AND the controller's observation; a seen violation is a FAIL
+            if dv == "FAIL" and o in ("PASS", "UNVERIFIABLE"):
+                o, fcls, d = "FAIL", "TEST_FAILED", dwhy
+            elif dv == "FAIL":
+                d = f"{d}; {dwhy}"[:2000]
+            elif dv == "UNVERIFIABLE" and o == "PASS":
+                o, fcls, d = "UNVERIFIABLE", "DISK_UNOBSERVED", dwhy
+        facts = None
+        if fcls == SERVICE_NOT_READY:
+            facts = {"service_command": list(plan.service_command), "port": port,
+                     "ready_s": int(getattr(self.executor, "ready_s", DRIVER_READY_S)),
+                     "candidate_log": res.candidate_log[-600:], "launch_settings": sorted(env)}
+        return o, fcls, d, launch, env, dd, dobs, facts
+
     def _level2_criterion(self, fc, base, plan, build_ok, handles, crit, *, only: str | None = None) -> list[CheckResult]:
         out: list[CheckResult] = []
         files = self.store.criterion_subset(CONTROLLER, crit, purpose=f"level 2 run of task {plan.task_id}")
@@ -963,55 +1121,11 @@ class VerifierService:
                     out.append(CheckResult(2, h, "UNVERIFIABLE", "NOT_RUN", "black-box test but the task declares no "
                                            "test interface (service command)", rec["obligation_id"], crit))
                     continue
-                # CR-0020: the controller re-checks the test's launch settings against the approved design's
-                # declarations and the sandbox profile before it applies them (never trusted from admission alone)
-                try:
-                    env = LAUNCH.launch_env(rec, plan.configuration, sandbox_names=ISO.ENV_ALLOWED)
-                except ValidationError as e:
-                    out.append(CheckResult(2, h, "UNVERIFIABLE", "LAUNCH_REFUSED", str(e)[:300],
-                                           rec["obligation_id"], crit, "candidate_blackbox"))
+                got = self._run_blackbox(fc, self._ws(fc, base / f"l2-{h}"), prot, plan, h, body, rec)
+                if isinstance(got, CheckResult):
+                    out.append(replace(got, obligation_id=rec["obligation_id"], criterion=crit))
                     continue
-                launch = LAUNCH.launch_configuration_digest(env)
-                kw = {"launch_env": env} if env else {}
-                # CR-0022: a test with a disk expectation gets the controller's view of its working directory
-                disk = rec.get("disk")
-                if disk is not None:
-                    why = DISK.disk_expectation_problems(rec)
-                    if why:
-                        out.append(CheckResult(2, h, "UNVERIFIABLE", "DISK_REFUSED", "; ".join(why)[:300],
-                                               rec["obligation_id"], crit, "candidate_blackbox"))
-                        continue
-                    kw["disk"] = dict(disk)
-                # run 38: a launch that sets the declared port setting moves the test interface; the driver's
-                # ASMH_TARGET / ASMH_TARGET_PORT name the port this instance was told to serve on
-                port = LAUNCH.launch_port(env, plan.configuration, plan.service_port, plan.service_port_setting)
-                res = self.executor.blackbox(self._ws(fc, base / f"l2-{h}"), list(plan.service_command),
-                                             port, prot, [f"/protected/test_{h}.py"], plan.timeout_s, **kw)
-                src = body.decode(errors="replace")
-                o, fcls, d = _suite_outcome(res, declared_tests(src),
-                                            expected=expected_test_ids(f"test_{h}", src) or frozenset())
-                dd, dobs = None, None
-                if disk is not None:
-                    dd = DISK.disk_expectation_digest(rec)
-                    lst = res.disk_listing or {}
-                    if lst.get("error") or not lst:
-                        dv, dwhy, dobs = "UNVERIFIABLE", str(lst.get("error") or f"{DISK.CR}: no listing of the "
-                                                             "working directory"), None
-                    else:
-                        dv, dwhy, dobs = DISK.judge(disk, lst.get("start"), lst.get("end"), source=lst.get("source"),
-                                                    test_digest=bytes_digest(body))
-                    # PASS needs the driver's PASS AND the controller's observation; a seen violation is a FAIL
-                    if dv == "FAIL" and o in ("PASS", "UNVERIFIABLE"):
-                        o, fcls, d = "FAIL", "TEST_FAILED", dwhy
-                    elif dv == "FAIL":
-                        d = f"{d}; {dwhy}"[:2000]
-                    elif dv == "UNVERIFIABLE" and o == "PASS":
-                        o, fcls, d = "UNVERIFIABLE", "DISK_UNOBSERVED", dwhy
-                facts = None
-                if fcls == SERVICE_NOT_READY:
-                    facts = {"service_command": list(plan.service_command), "port": port,
-                             "ready_s": int(getattr(self.executor, "ready_s", DRIVER_READY_S)),
-                             "candidate_log": res.candidate_log[-600:], "launch_settings": sorted(env)}
+                o, fcls, d, launch, env, dd, dobs, facts = got
                 out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_blackbox", facts,
                                        launch, dict(env), dd, dobs))
                 continue

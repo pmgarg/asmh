@@ -5,7 +5,11 @@ FR-VR-04; real-model run 19: a refused T12 left the task VERIFYING for good).
 for the task's current run, on the obligation set the controller recorded for that run (never on caller data):
 
 1. The controller's own record decides whether the CANDIDATE failed: a mandatory expected obligation observed FAIL
-   (``failures`` carries the verifier's failure classes per obligation: TEST_FAILED, BUILD_ERROR, CRASH, TIMEOUT ...).
+   (``failures`` carries the verifier's failure classes per obligation: TEST_FAILED, BUILD_ERROR, CRASH, TIMEOUT ...),
+   else a level 1 check it observed FAIL (``own_test_failures``: the clean rebuild or one of the candidate's own
+   regression-selected tests; LLD C13.4 makes level 1 deterministic for every build task, so a failing builder test is
+   a candidate failure even when every protected test passed). Its defect report names the task's own first criterion
+   and the failing own test files (the builder's files, nothing protected).
 2. Candidate failure: the failure is diagnosed by rule labels (DiagnosisBook, persisted on the task, bound to the failure
    key task + attempt + candidate + observed classes) and ``last_failure`` / ``last_failure_class`` are recorded, which
    A's T14-T16 guards read. A repairable recovery class (LOCAL_DEFECT, REGRESSION) gets ONE sanitized defect report
@@ -34,6 +38,7 @@ from asmh.verify.jobs import CONTROLLER
 from asmh.verify.obligations import BUILD_TASK_KINDS, derive_obligations
 from asmh.verify.recovery import DiagnosisBook, FailureFacts
 from asmh.verify.sanitizer import CapReached, Observation, ProtectedMaterial
+from asmh.verify.service import LEVEL4_AWAITING_PREFIX
 
 DELIVER_EFFECT, DELIVER_OWNER = "defect_report.deliver", "C13.sanitizer"
 REPORT_RECORD, DELIVERY_RECORD = "defect_report", "defect_report_delivery"
@@ -210,6 +215,33 @@ def _set_aside(engine: Any, p: Any, obs: Mapping, disputed: list[str], clock: Ca
     return {"task": p.entity_id, "action": "TESTS_DISPUTED", "disputed": list(disputed)}
 
 
+def awaiting_semantic_review(obs: Mapping) -> list[dict] | None:
+    """Checkpoint 19 (S1.9.6): the run's ONLY open item is a level 4 human semantic review still being asked (every
+    expected obligation decided, nothing failed, every gap a level 4 awaiting gap): the reviews it waits for, else None.
+    Waiting is not a defect of the candidate, so it is neither reported to the builder nor ended by T10."""
+    waiting = [dict(w) for w in obs.get("awaiting_review") or [] if isinstance(w, Mapping)
+               and w.get("review") and w.get("approval")]
+    gaps = [str(g) for g in obs.get("gaps") or []]
+    if not waiting or not gaps or undecided_obligations(obs) or failed_obligations(obs):
+        return None
+    if not all(g.startswith(LEVEL4_AWAITING_PREFIX) for g in gaps):
+        return None
+    return waiting
+
+
+def _await_review(engine: Any, p: Any, obs: Mapping, waiting: list[dict], clock: Callable[[], str]) -> dict:
+    """Set the run's obligation set aside while the human semantic review is open; build_jobs serves the pending
+    verification request again on the same frozen candidate once every awaited approval is decided (or lapsed), and
+    the decided review then decides level 4."""
+    prior = [x for x in thaw(p.data.get("superseded_obligation_sets")) or [] if isinstance(x, Mapping)]
+    entry = dict(thaw(obs), superseded_at=clock(), awaiting_review=list(waiting))
+    engine.record_data("task", p.entity_id, {"obligation_set": None, "superseded_obligation_sets": prior + [entry]},
+                       expected_version=p.version, project_id=p.data["project_id"], actor=dict(CONTROLLER),
+                       note="verification controller: level 4 awaits a human semantic review; verify again once decided")
+    return {"task": p.entity_id, "action": "AWAITING_HUMAN_REVIEW",
+            "approvals": [w["approval"] for w in waiting], "reviews": [w["review"] for w in waiting]}
+
+
 def _t10(engine: Any, p: Any, failure_class: str, why: str, clock: Callable[[], str]) -> dict:
     engine.record_data("task", p.entity_id, {"verification_refusal": {
         "by": CONTROLLER["id"], "run_id": p.data.get("current_run_id"), "reason": why[:2000],
@@ -238,6 +270,12 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
         return {"task": task_id, "action": "NONE", "reason": "the verification job of this run was stopped (T19 decides)"}
     failed = failed_obligations(obs)
     if not failed:
+        own = own_tests_failed(obs)
+        if own:     # level 1 (LLD C13.4): a failing rebuild or own test is a candidate failure, repaired like one
+            return _repair(engine, p, obs, [], own, desk=desk, clock=clock)
+        waiting = awaiting_semantic_review(obs)
+        if waiting is not None:
+            return _await_review(engine, p, obs, waiting, clock)
         undecided = undecided_obligations(obs)
         if undecided:
             again = _reverify(engine, p, obs, undecided, clock)
@@ -252,9 +290,32 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
     if disputed and all(f["obligation_id"] in disputed for f in failed):
         return _set_aside(engine, p, obs, disputed, clock)
     failed = [f for f in failed if f["obligation_id"] not in disputed]
+    return _repair(engine, p, obs, failed, [], desk=desk, clock=clock)
+
+
+def own_tests_failed(obs: Mapping) -> list[dict]:
+    """The level 1 checks (rebuild, the candidate's own tests) the controller observed the candidate FAIL on this run."""
+    return [dict(f) for f in obs.get("own_test_failures") or [] if isinstance(f, Mapping) and f.get("level") == 1
+            and f.get("outcome") in ("FAIL", "ERROR") and f.get("check")]
+
+
+def _own_criterion(d: Mapping) -> str | None:
+    """The criterion a level 1 defect report names: the task's own first acceptance criterion (the builder's own tests
+    have no criterion of their own; the report says which own test failed)."""
+    crits = sorted(str(c) for c in d.get("acceptance_criteria_refs") or [] if c)
+    return crits[0] if crits else None
+
+
+def _repair(engine: Any, p: Any, obs: Mapping, failed: list[dict], own: list[dict], *, desk: DefectReportDesk,
+            clock: Callable[[], str]) -> dict:
+    """Diagnose the candidate's failure (failing obligations, else failing level 1 checks), record ``last_failure``
+    and, for a repairable diagnosis, deliver ONE sanitized defect report and fire T13; anything else T10."""
+    task_id = p.entity_id
     d = thaw(p.data)
+    run_id = d.get("current_run_id")
     attempt = int(d.get("attempt", 0) or 0)
-    classes = tuple(sorted({c for f in failed for c in f["failure_classes"]}))
+    classes = tuple(sorted({c for f in failed for c in f["failure_classes"]} if failed
+                           else {str(f["failure_class"]) for f in own}))
     facts = FailureFacts(task_id, attempt, obs.get("candidate"), classes, run_id)
     book = DiagnosisBook(project_id=d["project_id"], clock=clock, engine=engine)
     diag = book.current_for(facts) or book.record(facts)
@@ -264,10 +325,12 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
         engine.record_data("task", task_id, {
             "last_failure": {"attempt": attempt, "candidate": obs.get("candidate"), "observed": list(classes),
                              "run_id": run_id, "key": facts.key, "source": "verification",
-                             "obligations": [f["obligation_id"] for f in failed]},
+                             "obligations": [f["obligation_id"] for f in failed],
+                             **({} if failed else {"own_tests": sorted({f["check"] for f in own})})},
             "last_failure_class": rclass if rclass != "UNKNOWN" else "UNKNOWN"},
             expected_version=p.version, project_id=d["project_id"], actor=dict(CONTROLLER),
-            note=f"verification controller: candidate failed {len(failed)} obligation(s), {rclass}")
+            note=(f"verification controller: candidate failed {len(failed)} obligation(s), {rclass}" if failed else
+                  f"verification controller: candidate failed {len(own)} of its own level 1 check(s), {rclass}"))
         p = _task(engine, task_id)
     if rclass not in REPAIRABLE_CLASSES or diag.action not in ("REPAIR", "RETRY"):
         fc = "POLICY" if rclass == "POLICY" else "INFRA_LIMIT" if rclass in INFRA_CLASSES else "UNRECOVERABLE"
@@ -276,10 +339,10 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
     defects = thaw(p.data.get(DEFECTS)) or {}
     last = (defects.get("reports") or [{}])[-1]
     if last.get("attempt") != attempt + 1:
-        own = {str(r.get("id")) for r in d.get("requirement_refs") or [] if isinstance(r, Mapping)}
+        mine = {str(r.get("id")) for r in d.get("requirement_refs") or [] if isinstance(r, Mapping)}
         # prefer a failing criterion of the task's own requirements for the report
-        crit = next((c for f in failed for c in f["criteria"] if c.rsplit(".", 1)[0] in own),
-                    failed[0]["criteria"][0] if failed[0]["criteria"] else None)
+        crit = (next((c for f in failed for c in f["criteria"] if c.rsplit(".", 1)[0] in mine),
+                     failed[0]["criteria"][0] if failed[0]["criteria"] else None) if failed else _own_criterion(d))
         if crit is None:
             return _t10(engine, p, "UNRECOVERABLE", "a failing obligation names no criterion of the task", clock)
         try:
@@ -290,8 +353,13 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
                 if nr is not None:
                     crit = nr["criteria"][0] if nr["criteria"] else crit
                     ob = not_ready_observation(_requirement_ref(d, crit, obs), crit, rclass, nr["facts"])
-                else:
+                elif failed:
                     ob = Observation(_requirement_ref(d, crit, obs), crit, rclass)
+                else:
+                    # the builder's OWN failing tests (its files, nothing protected): which ones and how they failed
+                    ob = Observation(_requirement_ref(d, crit, obs), crit, rclass, exception_message="own test(s) "
+                                     "failed in the clean rebuild: " + ", ".join(
+                                         f"{f['check']} {f['outcome']} {f['failure_class']}" for f in own[:5]))
             except ValidationError as e:
                 # run 31: deterministic, so never a ROUTE_ERROR re-tried every round; the task ends with the reason
                 return _t10(engine, p, "UNRECOVERABLE", f"no defect report can be built for the builder: {e}", clock)
@@ -300,7 +368,8 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
             return {"task": task_id, "action": "T10", "failure_class": "UNRECOVERABLE",
                     "reason": "defect report cap reached (escalated)"}
         engine.put_record(REPORT_RECORD, report["id"], dict(report, failing_criteria=sorted(
-            {c for f in failed for c in f["criteria"]})), project_id=d["project_id"], actor=dict(CONTROLLER),
+            {c for f in failed for c in f["criteria"]}), **({} if failed else {"own_tests": sorted(
+                {f["check"] for f in own})})), project_id=d["project_id"], actor=dict(CONTROLLER),
             idempotency_key=f"defect_report:{report['id']}")
         p = _task(engine, task_id)
     try:
@@ -308,7 +377,8 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
                                   f"T13:{task_id}:{run_id}", d["project_id"], guard_inputs={"failure_class": rclass}))
     except PreconditionFailed as e:
         return {"task": task_id, "action": "T13_REFUSED", "reason": str(e), "failed": thaw(e.extensions.get("failed"))}
-    return {"task": task_id, "action": "T13", "failure_class": rclass, "obligations": [f["obligation_id"] for f in failed]}
+    return {"task": task_id, "action": "T13", "failure_class": rclass, "obligations": [f["obligation_id"] for f in failed],
+            **({} if failed else {"own_tests": sorted({f["check"] for f in own})})}
 
 
 def _disputed_records(engine: Any, project_id: str) -> list[dict]:

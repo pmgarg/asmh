@@ -7,6 +7,14 @@ purpose="product")``, which re-establishes the admission's current authority and
 closure from the controller's wheelhouse), on the controller's host, into a directory outside the candidate. Every
 step's workspace then gets a copy of those directories under ``.asmh-deps/<n>`` and they join the test pythonpath.
 
+The rebuild and the black-box service get them too (B's section 9 scenario; before, only the candidate's own tests and
+in-process protected tests saw them, so a service importing an admitted package failed level 2 on every executor):
+``with_dependencies(argv, deps)`` rewrites the step's command, executor-independently (the workspace is ``/ws`` in the
+container and in the microVM guest alike). A Python command keeps every interpreter option the product gave (``-I``
+included, which ignores PYTHONPATH) and runs its script or module through a fixed bootstrap that only puts the admitted
+directories first on ``sys.path``, keeping the interpreter's own rule for the script directory; any other command gets
+``PYTHONPATH`` through ``env``. No admission: the command is unchanged.
+
 Fail closed: a declaration without an installer composed, an unreadable declaration, a refused install, or a candidate
 that ships its own ``.asmh-deps`` is a FAIL of the build step (class INSTALL_FAILED), so no level runs. The
 verifier microVM and the product build sandbox have no network either way.
@@ -78,6 +86,59 @@ class InstalledDependencies:
 
 NONE = InstalledDependencies(Path("/nonexistent"), (), ())
 
+GUEST_ROOT = "/ws"                                  # the step's workspace inside every executor
+# interpreter options that take a separate argument (python --help)
+_ARG_OPTIONS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
+# run the product's script / module exactly as the interpreter would, with the admitted directories first on sys.path.
+# argv[1] = JSON {paths, kind: script|module, target, safe_path}; argv[2:] = the product's own arguments.
+DEPS_BOOT = (
+    "import json, os, runpy, sys\n"
+    "c = json.loads(sys.argv[1])\n"
+    # -c prepended '' unless -P/-I (safe_path): replace it by what the original command would have prepended
+    "own = [] if c['safe_path'] else [os.path.dirname(os.path.abspath(c['target'])) if c['kind'] == 'script' "
+    "else os.getcwd()]\n"
+    "if not c['safe_path']:\n"
+    "    del sys.path[0]\n"
+    "sys.path[:0] = list(c['paths']) + own\n"
+    "sys.argv = [c['target']] + sys.argv[2:]\n"
+    "(runpy.run_path(c['target'], run_name='__main__') if c['kind'] == 'script' else "
+    "runpy.run_module(c['target'], run_name='__main__', alter_sys=True))\n")
+
+
+def _is_python(word: str) -> bool:
+    name = os.path.basename(word)
+    return name == "python" or (name.startswith("python3") and all(ch.isdigit() or ch == "." for ch in name[7:]))
+
+
+def with_dependencies(argv: list[str] | tuple[str, ...], deps: "InstalledDependencies | None") -> list[str]:
+    """The step command with the admitted dependencies importable (see the module docstring). Unchanged without any."""
+    argv = list(argv)
+    if deps is None or not deps.admissions or not argv:
+        return argv
+    paths = [f"{GUEST_ROOT}/{p}" for p in deps.pythonpath]
+    if not _is_python(argv[0]):
+        return ["env", "PYTHONPATH=" + ":".join(paths), *argv]
+    opts, i = [], 1
+    while i < len(argv) and argv[i].startswith("-") and argv[i] not in ("-", "-c", "-m"):
+        opts.append(argv[i])
+        if argv[i] in _ARG_OPTIONS and i + 1 < len(argv):
+            opts.append(argv[i + 1])
+            i += 1
+        i += 1
+    if i >= len(argv) or argv[i] in ("-", "-c"):
+        # an inline program or stdin: nothing to bootstrap, the environment carries the path (not with -I/-E)
+        return ["env", "PYTHONPATH=" + ":".join(paths), *argv]
+    if argv[i] == "-m":
+        if i + 1 >= len(argv):
+            return argv
+        kind, target, rest = "module", argv[i + 1], argv[i + 2:]
+    else:
+        kind, target, rest = "script", argv[i], argv[i + 1:]
+    safe = any(o in ("-I", "-P") or (o.startswith("-") and not o.startswith("--") and o not in _ARG_OPTIONS
+                                     and ("I" in o[1:] or "P" in o[1:])) for o in opts)
+    conf = json.dumps({"paths": paths, "kind": kind, "target": target, "safe_path": safe}, sort_keys=True)
+    return [argv[0], *opts, "-c", DEPS_BOOT, conf, *rest]
+
 
 def install_declared(candidate_root: Path, files: Mapping[str, str], install: Installer | None, target: Path, *,
                      subject: Mapping[str, Any]) -> InstalledDependencies:
@@ -100,5 +161,5 @@ def install_declared(candidate_root: Path, files: Mapping[str, str], install: In
     return InstalledDependencies(target, tuple(ids), tuple(reports))
 
 
-__all__ = ["DEPS_DIR", "FAILURE", "INSTALL_SUBJECT", "InstalledDependencies", "declared_admissions",
-           "install_declared"]
+__all__ = ["DEPS_DIR", "FAILURE", "GUEST_ROOT", "INSTALL_SUBJECT", "InstalledDependencies", "declared_admissions",
+           "install_declared", "with_dependencies"]

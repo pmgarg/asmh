@@ -194,6 +194,11 @@ class EvaluationOperator:
         self.record(DECISION_RECORD, record_id, data, project_id=project_id, actor=dict(OPERATOR),
                     idempotency_key=f"operator-decision:{key}:{version}", expected_version=version)
 
+    def _current_draft(self, requirement_id: str) -> Any:
+        with self.store.read() as u:
+            cur = u.projections.get("requirement", requirement_id)
+        return cur if cur is not None and cur.state == "DRAFT" and not cur.data.get("derived_from") else None
+
     def submit_specs(self, project_id: str, requirements: Any) -> list[str]:
         """CR-0012 amendment 1, act SPEC_SUBMIT: on an evaluation project under the rule, submit (Q01) each DRAFT
         requirement whose automated review is attached to its CURRENT version and passes the SPEC checks, through C's
@@ -209,10 +214,20 @@ class EvaluationOperator:
                  and p.state == "DRAFT" and not p.data.get("derived_from")), key=lambda p: p.entity_id)
         out = []
         for p in drafts:
-            d = thaw(p.data)
+            # checkpoint 20 (CP19-01 Pi drill): the checks and the decision key are read from ONE state of the draft.
+            # Submitting an earlier draft re-attaches the set review to the others, so the snapshot above can be stale
+            # by now: deciding on it once logged a LEFT_OPEN on an old FAIL review under the key of the new PASS one,
+            # and the draft was never decided again. Re-read it; if it changes while its review is read, wait a round.
+            p = self._current_draft(p.entity_id)
+            if p is None:
+                continue
             attached = requirements.attached_review(p.entity_id)
             if attached is None:
                 continue                                 # no review on the current version yet: wait, decide nothing
+            again = self._current_draft(p.entity_id)
+            if again is None or again.version != p.version:
+                continue                                 # changed while its review was read: decide next round
+            d = thaw(p.data)
             # run 41 (49893759862): the set review is re-attached to unchanged drafts once the draft set changes, so a
             # draft left open on an early FAIL review is decided again on every new attached review (key = content
             # binding AND review), never only when its own content changes
@@ -446,7 +461,9 @@ class EvaluationOperator:
             # version 5, CR-0024 C3-C5: the controller's deterministic results for exactly this body (D only returns
             # results recorded for the current body digest); missing results never pass
             "test_analysis_passes": _analysis_problem(facts.get("analysis")),
-            "not_vacuous_on_null_candidates": _vacuity_problem(facts)}
+            # version 6, CP19-02: vacuity verified for this body (NOT_RUN / UNAVAILABLE / VACUOUS refuse; no disk
+            # exemption)
+            "vacuity_verified": _vacuity_problem(facts)}
 
     def _review(self, u, a, project: Mapping[str, Any]) -> dict[str, str]:
         subj = a.get("subject") or {}
@@ -490,16 +507,15 @@ def _analysis_problem(analysis: Any) -> str:
 
 
 def _vacuity_problem(facts: Mapping[str, Any]) -> str:
-    """CR-0024 C4: a test that PASSES the controller's null candidates passes regardless of the candidate's behaviour.
-    A test with a disk expectation (CR-0022) may legitimately pass a null candidate (it writes nothing), so its
-    VACUOUS result is a review-packet flag only. Not run or UNAVAILABLE: not a refusal here, and the trial report
-    lists the test as not checked for vacuity."""
-    v = facts.get("vacuity")
-    if not isinstance(v, Mapping) or v.get("status") != "VACUOUS":
-        return ""
-    if facts.get("disk") or facts.get("disk_expectation_digest"):
-        return ""
-    return str(v.get("detail") or f"the test passes against null candidates {v.get('passed_on')}")
+    """Rule version 6 (checkpoint 19 review CP19-02): the test's vacuity must be VERIFIED for exactly this body by the
+    controller's null-candidate runs (D's vacuity_verdict, the one rule the qualification packet uses too). Nothing
+    recorded, a result for another body or an older analysis (NOT_RUN), UNAVAILABLE and VACUOUS all refuse; a disk
+    expectation exempts nothing (a candidate that writes nothing must still fail the test). INAPPLICABLE passes only
+    for an IN_PROCESS test that imports no candidate module; a test whose mode the facts do not state is judged as
+    BLACK_BOX (fail closed)."""
+    from asmh.verify.api import vacuity_verdict
+    ok, why = vacuity_verdict({"mode": facts.get("mode") or "BLACK_BOX"}, facts.get("vacuity"))
+    return "" if ok else (why or "the test's vacuity is not verified")
 
 
 def _spec_submit_effects(u: Any, project_id: str) -> list[dict]:

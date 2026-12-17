@@ -160,6 +160,8 @@ class RunnerSourceReviewer:
     `trust`: the reviewer register (owner-registered public keys). `repo`: the product repository (bare) that holds
     the reviewed commit. `log`: one line per packet, refusal and decision (the job log tells the person)."""
 
+    reask_open = True       # the conductor asks again every round: a decision signed mid-run is taken (CP19-01)
+
     def __init__(self, p: Any, op: Any, review_dir: Path, trust: ReviewerTrust, *, repo: Path | None = None,
                  log: Callable[[str], None] = print):
         self.p, self.op, self.dir, self.trust, self.log = p, op, Path(review_dir), trust, log

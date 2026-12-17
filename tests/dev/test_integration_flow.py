@@ -194,6 +194,40 @@ class Evidence:
         return eid
 
 
+class ProjectEvidencePath:
+    """B's deployed signer path as a trial's evidence (checkpoint 19 section 9, H5): `path_of(project_id) ->
+    (EvidenceProducer, EvidenceStore)`, e.g. lambda pid: asmh.thread.api.evidence_path_from_client(pid, client_dir,
+    store_path=..., trust_policy=...). A trial has one project, so the producer is that project's; asking for a
+    second project's producer is refused (the deployed signer issues per project and identity, LLD C19.3)."""
+
+    def __init__(self, path_of):
+        self.path_of, self.paths = path_of, {}
+
+    def _path(self, pid):
+        if pid not in self.paths:
+            self.paths[pid] = tuple(self.path_of(pid))
+        return self.paths[pid]
+
+    def store(self, pid):
+        return self._path(pid)[1]
+
+    @property
+    def producer(self):
+        if len(self.paths) != 1:
+            raise ValueError(f"the evidence producer is per project: {len(self.paths)} projects are bound")
+        return next(iter(self.paths.values()))[0]
+
+    def revoked(self):
+        return set().union(*(s.revoked_ids() for _, s in self.paths.values()))
+
+    def versions(self, pid, task_data):
+        raise ValueError("a deployed evidence path has no stand-in versions: the trial composes D's providers")
+
+    def close(self):
+        for _, s in self.paths.values():
+            getattr(s, "close", lambda: None)()
+
+
 class Platform:
     def __init__(self, store, clock=None, evidence=None, directory=None, **cp_kw):
         self.store, self.clock = store, clock or Clock()
@@ -2860,6 +2894,27 @@ def scripted_profile() -> dict:
     return d
 
 
+TASK_KINDS = ("DISCOVERY", "ELICITATION", "RESEARCH", "PLANNING", "DESIGN", "IMPLEMENTATION", "REPAIR", "OPERATIONS",
+              "VERIFICATION_JOB")        # K5 common taskKind
+
+
+def trial_routing(profiles, model_doc, profile_ref, prices) -> dict:
+    """The routing port a trial binds (S1.6.5, FR-MR-01): one pinned entry per K5 task kind naming the trial's model
+    and its profile from the C05.2 store under its digest, the providers allowed per data class, and the gateway's
+    served models. The accepted table is this one, so routing_gate records it for the project and refuses any later
+    change that comes without an evaluation report (FR-MR-03)."""
+    pin = {"provider": model_doc["provider"], "model_id": model_doc["model_id"],
+           "model_version": model_doc["model_version"],
+           "model_profile": {"ref": profile_ref, "digest": profiles.digest(profile_ref)}, "params": {}}
+    classes = ("SOURCE_CODE", "SPEC", "PROJECT_MEMORY", "TEST_DATA")
+    table = {"entries": {k: dict(pin) for k in TASK_KINDS},
+             "data_class_providers": {c: [model_doc["provider"]] for c in classes},
+             "eval_report_ref": "sha256:" + "0" * 64}
+    return {"table": table, "data_classes_of": lambda task: ["SOURCE_CODE"], "accepted": table,
+            "reports": lambda ref: None, "verify_report": lambda r: False,
+            "served": lambda provider, model_id: model_id in prices}
+
+
 def _call_reservation_of(engine, route, model_id):
     """The per-call reservation port for admission check 9, from what the gateway actually reserved in the project
     (record:budget_reservation `maximum`, purpose model: the largest for the task's kind, else the largest of any
@@ -2983,7 +3038,9 @@ class PiRuntime:
             p.cp.call_reservation_for = _call_reservation_of(p.cp.engine, rm["route"], model_doc["model_id"])
         self.trial.bind(p.cp, model_gateway_for=gateway, usage=self.usage, **bind_kw,
                         run_identity=ids, policy=p.cp.run_permissions(confinement_of=self.trial.confinement_of), policy_bundle=lambda r: POLICY_BUNDLE,
-                        model=lambda task: (model_doc, PROFILE),
+                        # S1.6.5: the run path's model port is the routing table (C cp17q), as in a production trial
+                        routing=trial_routing(self.profiles, model_doc, PROFILE,
+                                              (rm["route"] if rm is not None else ROUTE).gateway.prices),
                         profile_document={**model_doc, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY",
                                                                               "TEST_DATA"]},
                         gateway_allows=lambda dc: True, state_dirs=(str(self.work / "state"),), pipeline=pipeline,
@@ -3103,7 +3160,7 @@ class TrialSourceReviewer:
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
-          policy_bundle=None, source_review=None):
+          policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3127,6 +3184,16 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     compose a FRESH plane on the same store files and work directory and drive the existing project on from committed
     state (no create, no P01, the product repository already exists). Only the model double's memory is carried.
     The C02.7 recovery runs before the conductor's first round.
+    `conductor_opts`: extra Conductor arguments (CP19-01: `durable_limits`, `human_wait_s`).
+    `dependencies` (checkpoint 19 section 9, B's dependency scenario): {"registry", "org", "admission_policy",
+    "wheelhouse"[, "environment"]}: B's production dependency controller of the trial project is composed before the
+    first agent run (cp.dependency_controller, so an agent's dependency.add reaches it through the proposal pipeline),
+    the verifier installs admitted closures through it (VerifierService(dependencies=ctl.install), on the microVM
+    executor too) and the merge checks recheck the merge tree's admissions (dependency_check_of). Needs a policy engine.
+    `evidence` may be a ProjectEvidencePath (B's deployed signer path: evidence_path_from_client per project).
+    `test_review`: fn(p, inner human port) -> asmh.evals.test_review_packet.QualificationTestReview (CP19-05): the
+    human TEST_REVIEW qualification path composed as on the production runner (its worker requests the reviews of
+    the verified candidate, it decides them from the person's signed file, and its gate is a completion fact).
     `host_factory(path)`: the product repository's GitHost (a crash drill wraps it). `world`: a list that receives
     (platform, agents) before the conductor runs, so a drill that crashes the process can still carry its state.
     `microvm` (with `pi`, KVM runner only): {"artefacts": pinned firecracker + kernel dir, "rootfs": D's trial rootfs}:
@@ -3152,10 +3219,12 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     clock = resume["clock"] if resume else Clock()
     work = work or Path(tempfile.mkdtemp())
     runtime = PiRuntime(work, clock, microvm=microvm, real_model=real_model) if pi else None
-    # a composed source review (SourceReviewPort) adds the owner-registered reviewers to the identity directory
+    # a composed source review (SourceReviewPort) or qualification test review (CP19-05) adds the owner-registered
+    # reviewers to the identity directory
+    extra = {**getattr(source_review, "principals", {}), **getattr(test_review, "principals", {})}
     directory = Directory({**{k: dict(v) for k, v in OPERATOR_DIRECTORY.principals.items()},
-                           **{k: dict(v) for k, v in getattr(source_review, "principals", {}).items()
-                              if k not in OPERATOR_DIRECTORY.principals}}) if source_review else OPERATOR_DIRECTORY
+                           **{k: dict(v) for k, v in extra.items()
+                              if k not in OPERATOR_DIRECTORY.principals}}) if extra else OPERATOR_DIRECTORY
     p = Platform(store, clock, directory=directory, operator_rule_current=rule, evidence=evidence,
                  current_versions_of=lambda pid, d: versions[0](pid, d),
                  system_evidence=lambda view, pid: sysev[0](view, pid) if sysev else [],
@@ -3194,7 +3263,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     p.host_factory, p.world = host_factory, world
     p.microvm = microvm
     return _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human,
-                       merges, merge_ports, policy_registry, versions, resume, dev_qa=dev_qa, source_review=source_review)
+                       merges, merge_ports, policy_registry, versions, resume, dev_qa=dev_qa, source_review=source_review,
+                       conductor_opts=conductor_opts, test_review=test_review, dependencies=dependencies)
 
 
 @pytest.fixture
@@ -3372,7 +3442,8 @@ def _new_trial_project(p, proto, runtime):
 
 
 def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human, merges,
-                merge_ports, policy_registry, versions, resume, dev_qa=False, source_review=None):
+                merge_ports, policy_registry, versions, resume, dev_qa=False, source_review=None, conductor_opts=None,
+                test_review=None, dependencies=None):
     from asmh.evals.conductor import Conductor
     from asmh.evals.operator import EvaluationOperator
     from tests.dev.k1_support import POLICY_BUNDLE
@@ -3393,22 +3464,46 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
     op = EvaluationOperator(store, rule, test_facts=p.cp.protected_test_facts,
                             qa_manifests={"SLICE-1": (template, pre)}, operator_allowed=p.cp.operator_allowed,
                             record=p.cp.engine.put_record)
-    build_job = None
+    build_job = plane = None
+    install = None
+    if dependencies is not None:            # B's dependency controller, composed before any agent run (section 9)
+        if not policy_registry:
+            raise ValueError("dependencies need the plane's policy engine (policy_registry or policy_bundle)")
+        ctl = p.dependency_controller = p.cp.dependency_controller(p.prj, **dict(dependencies))
+        install = ctl.install
+        merge_ports = {"dependency_check_of": p.cp.dependency_check_of, **dict(merge_ports or {})}
     if evidence is not None:
+        # CP19-07: the verification and integration plane is composed by production code (D's plane.py), the same
+        # composition EXIT's production runner uses; the harness only supplies its trusted ports
         from asmh.adapters.api import run_result_of as c_run_result_of       # C: the durable K1 run result
-        from asmh.verify.api import EvidencePublisher, build_jobs
-        from asmh.verify.service import DockerExecutor, VerifierService
-        (p.work / "verify").mkdir(parents=True, exist_ok=True)
+        from asmh.sched.integration.githost import GitHost
+        from asmh.sched.integration.plane import verification_plane
+        from asmh.thread.api import evidence_status
+        from asmh.verify.service import DockerExecutor
+        if isinstance(evidence, ProjectEvidencePath):
+            evidence.store(p.prj)           # the deployed signer path of the trial project (its producer below)
         executor = (p.cp.verification_executor(artefacts=p.microvm["artefacts"], rootfs=p.microvm["rootfs"],
                                                 require_microvm=True) if getattr(p, "microvm", None) else DockerExecutor())
-        verifier = VerifierService(executor, p.protected_store(p.prj), p.work / "verify")
-        pub = EvidencePublisher(evidence.producer, evidence.store(p.prj), p.prj, p.clock.iso,
-                                {"version": "1.0.0-phase1.1", "digest": POL}, "0.1.0")
-        vc = p.cp.verification(verifier, pub)
-        build_job = build_jobs(p.eng, repo_of=(runtime.repo_of if runtime else lambda d: p.repos.get(d.get("current_run_id"))),
-                               product_of=lambda pid: TRIAL_PRODUCT,
-                               protected_store_of=p.cp.protected_store_of,
-                               run_result_of=c_run_result_of)
+        # CP19-02 (operator rule v6): every TEST_REVIEW needs the controller's null-candidate vacuity run, through the
+        # same executor that verifies the candidates
+        p.cp.vacuity_executor = executor
+        plane = verification_plane(
+            p.cp, p.prj, executor=executor, workdir=p.work, evidence_producer=evidence.producer,
+            evidence_store_of=evidence.store, evidence_status=evidence_status,
+            policy={"version": "1.0.0-phase1.1", "digest": POL}, harness_version="0.1.0",
+            product_of=lambda pid: TRIAL_PRODUCT,
+            repo_of=(runtime.repo_of if runtime else lambda d: p.repos.get(d.get("current_run_id"))),
+            run_result_of=c_run_result_of,
+            system_repo_of=lambda pid: p.product_repo if merges else _latest_build_repo(p, pid),
+            merges=bool(merges), host=(p.host_factory or GitHost)(p.product_repo) if merges else None,
+            repo_name="asmh-product", protected_branches=("main",), policy_allows=MergePolicy(),
+            human_roles=OPERATOR_DIRECTORY.human_roles, qa_signers=qa_register,
+            candidate_source_of=runtime.candidate_source_of if runtime else None, merge_ports=merge_ports,
+            **({"dependencies": install} if install is not None else {}))
+        vc, build_job = plane.controller, plane.build_job
+        versions[0] = plane.versions
+        if getattr(p, "sysev", None):       # P12 reads the CLI records only with the product suite in force
+            p.sysev[0] = plane.system_evidence
     else:
         vc = p.cp.verification(None, None)
     jobs = p.cp.protected_test_jobs(p.task_budget)
@@ -3422,49 +3517,12 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                "test_reviews": lambda pid: said(a for a in jobs.bind_reviews(pid) if a.get("action") != "WAITING"),
                "verification": lambda pid: said(vc.work(pid, build_job=build_job))}
     if evidence is not None:
-        from asmh.verify.api import SystemVerification, system_jobs
         tm = p.cp.trace_maintainer()
-        system = SystemVerification(p.eng, verifier, pub, p.clock.iso)
-        system_job = system_jobs(p.eng, repo_of=lambda pid: p.product_repo if merges else _latest_build_repo(p, pid),
-                                 product_of=lambda pid: TRIAL_PRODUCT, protected_store_of=p.cp.protected_store_of)
+        system, system_job = plane.system, plane.system_job
         workers["trace"] = lambda pid: [f"{a['action']} {a['edge']}" for a in tm.step(pid)]
         if merges:
-            from asmh.sched.integration.githost import GitHost
-            from asmh.sched.integration.worker import IntegrationWorker, merge_checks
-            from asmh.thread.api import evidence_status
-            from asmh.verify.api import HumanJudgedReview, ProductValidation, verification_versions
-            host = (p.host_factory or GitHost)(p.product_repo)
-            (p.work / "product").mkdir(parents=True, exist_ok=True)
-            # CR-0017 part 2: a JUDGED check (a specification prohibition's source review) is decided by a human
-            # reviewer through a REVIEW approval; never the eval operator (D 02cc5cc)
-            pv = ProductValidation(p.eng, p.clock.iso, services_of=lambda pid: {},
-                                   human_roles=OPERATOR_DIRECTORY.human_roles, workdir=p.work / "product",
-                                   qa_signers=qa_register,
-                                   judge=HumanJudgedReview(p.eng, p.cp.approvals,
-                                                           human_roles=OPERATOR_DIRECTORY.human_roles),
-                                   publisher=pub)       # run 32 (CR-0018): signed evidence of CLI-only criteria
-            p.pv = pv
-            system.product = pv                 # run 37: CLI-only criteria from the merge session of the integrated tree
-            if getattr(p, "sysev", None):       # P12 reads the CLI records only with the product suite in force
-                from asmh.verify.api import system_evidence
-                p.sysev[0] = system_evidence(evidence_store_of=evidence.store, protected_store_of=p.cp.protected_store_of,
-                                             evidence_status=evidence_status, policy_digest_of=lambda pid: POL,
-                                             product_suite_of=pv.product_suite)
-            # the product-validation suite is in force only in its own environment (B's suite_environments)
-            versions[0] = verification_versions(p.eng, p.cp.protected_store_of, policy_digest_of=lambda pid: POL,
-                                                product_suite_of=pv.product_suite)
-            checks = merge_checks(p.eng, evidence_store_of=evidence.store, evidence_status=evidence_status,
-                                  current_versions_of=lambda pid, d: versions[0](pid, d), policy_allows=MergePolicy(),
-                                  policy_version=lambda: "1.0.0-phase1.1", protected_store_of=p.cp.protected_store_of,
-                                  host_of=lambda pid: host, product_validation_of=pv.merge_check,
-                                  # run 39 (CR-0017): prohibitions are decided by the human judged source review
-                                  **({"constraint_graph_of": pv.prohibition_review} | dict(merge_ports or {})))
-            ctl = p.cp.integration_controller(host, checks, project_id=p.prj)
-            p.cp.external_operations({"MERGE": p.cp.merge_adapter(host, project_id=p.prj, repo="asmh-product",
-                                                                  protected={"main"})})
-            integ = IntegrationWorker(lambda pid: ctl if pid == p.prj else None, verifier,
-                                      job_of=lambda t: build_job({"subject": {"id": t}}), clock=p.clock.iso, product=pv,
-                                      **({"candidate_source_of": runtime.candidate_source_of} if runtime else {}))
+            pv = p.pv = plane.product
+            integ = plane.worker
 
             # CR-0012 amendment 3: the operator registers the slice template a human QA pre-attested (never attests)
             if dev_qa:
@@ -3486,15 +3544,27 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
     reviewer = source_review(p, op) if source_review else op if real else TrialSourceReviewer(p, op)
     p.source_reviewer = reviewer if source_review else None
     extra = SOURCE_REVIEW_WAIT_S if p.source_reviewer is not None else 0.0
-    p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else reviewer, launcher=agents[0], workers=workers,
+    port = human(op) if human else reviewer
+    qualification = {}
+    p.test_reviewer = None
+    if test_review is not None:                            # CP19-05: the qualification path, as production composes it
+        p.test_reviewer = port = test_review(p, port)
+        workers["qualification test review"] = p.test_reviewer.step
+        qualification = {"qualification": p.test_reviewer.problems}
+    p.conductor = Conductor(p.cp, p.prj, human=port, launcher=agents[0], workers=workers, **qualification,
                             max_rounds=rounds, **(({"poll_s": 5.0, "wall_limit_s": REAL_MODEL_WALL_S + extra, "idle_limit_s": REAL_MODEL_IDLE_S, "human_wait_s": REAL_MODEL_HUMAN_WAIT_S + extra,
                                                      # run 23: the plane's clock moves with the runner's while the
                                                      # conductor waits, so a retry backoff elapses (C03.5)
                                                      "wait": lambda s: (time.sleep(s), p.clock.advance(seconds=s))}
                                                     if runtime.real_model
-                                                   else {"poll_s": 0.5, "wall_limit_s": 1500.0}) if runtime
+                                                   # CP19-01 drill: a Pi run that failed retryably waited out its
+                                                   # whole wall limit on a frozen plane clock (the backoff never
+                                                   # elapsed); the plane's clock moves with the runner's here too
+                                                   else {"poll_s": 0.5, "wall_limit_s": 1500.0,
+                                                         "wait": lambda s: (time.sleep(s), p.clock.advance(seconds=s))})
+                                                   if runtime
                                                   else {"wait": lambda s: None}),
-                            **p.authority)
+                            **p.authority, **dict(conductor_opts or {}))
     if p.world is not None:
         p.world.append((p, agents[0]))
     try:
@@ -3521,26 +3591,27 @@ def carried(p, agents):
 
 def test_trial_without_verification_composed_fails_closed_at_the_increment(store):
     """S1.15.1 / CR-0012 negative: the same trial with no evidence store, verifier, merge path or system verification
-    composed. The operator still decides exactly its rule's steps (and submits the spec, amendment 1), but no task
-    is ever SUCCEEDED without independent verification, so the conductor STALLS in IMPLEMENTATION and P10 names why:
-    the build task is not SUCCEEDED, the capability register has no evidence store, the trace has no behavioural
-    evidence. Nothing passes for lack of a component."""
+    composed. The operator still decides exactly its rule's steps (and submits the spec, amendment 1), but nothing
+    passes for lack of a component. Checkpoint 19 review CP19-02 (operator rule v6), before/after: without the
+    verification controller's executor no protected test's vacuity can be verified, so the operator DENIES every
+    TEST_REVIEW (vacuity NOT_RUN, rule version 5 granted them) and the trial STALLS at P07 naming the unreviewed
+    tests; no task is SUCCEEDED without independent verification."""
     p, rec, op, agents = trial(store)
-    assert not rec.errors and rec.outcome == "STALLED" and rec.final_state == "IMPLEMENTATION"
+    assert not rec.errors and rec.outcome == "STALLED" and rec.final_state == "DESIGN", (rec.outcome, rec.final_state)
     reqs = p.listing("requirement")        # CR-0021: one requirement per group of TRIAL_REQUEST parts (7)
     reviews = [a for a in p.listing("approval") if a.data.get("kind") == "TEST_REVIEW"]
     assert [(d.kind, d.outcome) for d in op.log] == ([("DISCOVERY", "GRANT")] + [("SPEC_SUBMIT", "SUBMIT")] * len(reqs)
                                                     + [("SPEC", "GRANT")] * len(reqs) + [("REVIEW", "GRANT")] * 2
-                                                    + [("TEST_REVIEW", "GRANT")] * len(reviews))
+                                                    + [("TEST_REVIEW", "DENY")] * len(reviews))
     assert len(reqs) == 7 and len(reviews) == 2
+    assert all(d.checks.get("vacuity_verified", "").startswith("NOT_RUN") for d in op.log if d.kind == "TEST_REVIEW")
     assert {t.state for t in p.tasks()} == {"VERIFYING"}
     specs = [a for a in p.listing("approval") if a.data.get("kind") == "SPEC"]
     assert len(specs) == len(reqs) and all(
         a.state == "GRANTED" and a.data["approver"] == {"id": "asmh-eval-operator", "kind": "service"} for a in specs)
     assert all(r.data["spec_submitted_by"] == {"id": "asmh-eval-operator", "kind": "service"} for r in reqs)
-    p10 = next(b for b in rec.blockers if b.get("transition") == "P10")
-    assert [f.split(":")[0] for f in p10["failed"]] == ["increment_tasks_succeeded", "capabilities_verified",
-                                                       "trace_report_complete"], p10
+    p07 = next(b for b in rec.blockers if b.get("transition") == "P07")
+    assert any("protected_suite_ready" in f and "unreviewed" in f for f in p07["failed"]), p07
 
 
 def test_the_plane_composes_the_consultation_checkpoint_only_with_a_work_tree_port(store, tmp_path):

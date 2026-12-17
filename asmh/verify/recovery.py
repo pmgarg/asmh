@@ -55,11 +55,25 @@ CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
 # run whose candidate service never accepted a connection on the declared test interface (run 24) is an interface the
 # candidate does not serve.
 VERIFIER_RULE_LABELS = {"SERVICE_NOT_READY": "INTERFACE_MISMATCH"}
+# A FAILED agent run (A's CP19-01 drill; asmh.verify.run_failures): the K5 failureClass (C03.5) or reference
+# trigger-fact class its failure reported, observed as "run:<class>" -> RULE label whose diagnosis-table row gives the
+# recovery class C03.5 names. A class without a row here stays UNKNOWN (DIAGNOSE once, then escalate).
+RUN_FAILURE_LABELS = {
+    "OUTPUT_INVALID": "SCHEMA_INVALID",          # OUTPUT_INVALID / RETRY
+    "ENVIRONMENT": "TIMEOUT",                    # ENVIRONMENT / RETRY
+    "INFRASTRUCTURE": "SANDBOX_OR_INFRA",        # INFRASTRUCTURE / RETRY
+    "POLICY": "POLICY_DENIAL",                   # POLICY / ESCALATE
+    "TIMEOUT": "TIMEOUT",
+    "SANDBOX_OR_INFRA": "SANDBOX_OR_INFRA",
+    "RUNTIME_EXCEPTION": "RUNTIME_EXCEPTION",    # LOCAL_DEFECT / REPAIR
+    "TEST_ASSERTION": "TEST_ASSERTION",
+    "COMPILE_ERROR": "COMPILE_ERROR",
+}
 
 
 def rule_labels(observed_failures: Iterable[str]) -> list[dict]:
     """RULE labels from controller-observed failure classes; unknown classes add no label (they leave UNKNOWN)."""
-    table = {**RULE_FAILURE_LABELS, **VERIFIER_RULE_LABELS}
+    table = {**RULE_FAILURE_LABELS, **VERIFIER_RULE_LABELS, **{f"run:{k}": v for k, v in RUN_FAILURE_LABELS.items()}}
     return [{"taxonomy": "ENGINEERING", "label": table[fc], "confidence": 1.0,
              "evidence": [f"controller:{fc}"], "source": "RULE"}
             for fc in sorted(set(observed_failures)) if fc in table]

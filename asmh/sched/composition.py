@@ -30,6 +30,8 @@ Rules
 """
 from __future__ import annotations
 
+import subprocess
+
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Callable, Mapping
@@ -205,6 +207,9 @@ class ControlPlane:
     # C batch 22: run id -> the run's host Git work tree, for the RUN checkpoint a blocking consultation takes just
     # before T07 (None for a run without one, e.g. a store-profile run). Absent = no checkpoint port: T07 stays refused
     run_work_tree_of: Callable[[str], Any] | None = None
+    # FR-CP-04 (CP19-07, S1.3.1): a RUNNING run is checkpointed when its task changed since its last checkpoint (the
+    # first one once the task is RUNNING) and at least every `checkpoint_every_s` seconds of plane time while it runs
+    checkpoint_every_s: float = 300.0
     review_budget: Mapping[str, Any] | None = None                 # D's review jobs; None = not composed
     runtime_guards: Mapping[str, Callable] = field(default_factory=dict)   # C RuntimeGuards(catalogue).guards()
     runtime_for: Callable[[Mapping], Any] | None = None            # C catalogue.select(task).runtime
@@ -257,7 +262,8 @@ class ControlPlane:
         self.replanner = Replanner(impact=self.trace_impact or trace_impact, marks=(stale_mark,))   # D: gates STALE
         self.capabilities = ProjectCapabilities(None, criterion_results=self.criterion_results
                                                 or self._store_criterion_results,
-                                                hold=self._hold, escalate=self._escalate, clock=self.clock.dt)
+                                                hold=self._hold, escalate=self._escalate, clock=self.clock.dt,
+                                                cycle_facts=self._cycle_facts)
         self.approval_guards = ApprovalGuards(self.directory, self.subject_binds, clock=self.clock.dt,
                                               waiver_authority=self.waiver_authority,
                                               revoked_evidence=self.revoked_evidence,
@@ -507,6 +513,24 @@ class ControlPlane:
         return pid
 
     # ------------------------------------------------------------------------------------------- convergence (A)
+    _DEFECT_CLOSED = frozenset({"SUCCEEDED", "CANCELLED", "SUPERSEDED", "FAILED"})
+
+    def _cycle_facts(self, project_id: str) -> dict[str, Any]:
+        """FR-TG-08 cycle facts from committed state: the project's cumulative spend (its budget account) and its
+        open defects (tasks of the project with a delivered defect report that have not ended)."""
+        from asmh.verify.api import DELIVERY_RECORD
+        with self.store.read() as u:
+            view = ReadView(u)
+            acc = budget_account(view, "project", project_id) or {}
+            spent = float((acc.get("spent") or {}).get("cost_usd", 0.0))
+            tasks = {d.data.get("task_id") for d in u.projections.list(f"record:{DELIVERY_RECORD}")}
+            open_defects = 0
+            for t in tasks:
+                p = u.projections.get("task", t) if isinstance(t, str) else None
+                if p is not None and p.data.get("project_id") == project_id and p.state not in self._DEFECT_CLOSED:
+                    open_defects += 1
+        return {"open_defects": open_defects, "spent_usd": spent}
+
     def _hold(self, project_id: str, reason: str) -> None:
         with self.store.read() as u:
             p = u.projections.get("project", project_id)
@@ -546,12 +570,30 @@ class ControlPlane:
         route covers the owner's aggregate spend ledger (`ledger_run`, USD 75 cap). There is no unbudgeted path:
         the run id comes from the adapter's start request, never from the caller."""
         routes = tuple(routes)
+        # CP19-07 (S1.17.3/S1.17.5): what each composed gateway enforces, read by model_inventory_problems()
+        self.__dict__.setdefault("_model_gateways", []).append(
+            {"inventory": inventory is not None, "suppliers": getattr(inventory, "suppliers", None) is not None})
 
         def build(start_request: Mapping) -> RoutedGateway:
             return RoutedGateway(ledger_run, requirements_of(start_request), routes, ledger, dict(transports),
                                  inventory=inventory, risk_class=risk_class, observed_version=observed_version,
                                  run_budget=self.budget, run_id=start_request["run_id"])
         return build
+
+    def model_inventory_problems(self) -> list[str]:
+        """Why this plane's model path does not enforce the model inventory (S1.17.3, FR-POL-12) and the supplier
+        register (S1.17.5): no gateway composed, or one composed without ModelInventory or without its supplier
+        register. Empty = every composed gateway refuses an uninventoried, unqualified or unapproved-supplier model.
+        A qualified trial runs only when this is empty (asmh.evals.production); development trials may run without."""
+        gws = list(self.__dict__.get("_model_gateways") or [])
+        if not gws:
+            return ["no model gateway is composed on this plane (S1.17.3)"]
+        out = []
+        if not all(g["inventory"] for g in gws):
+            out.append("a model gateway is composed without the model inventory gate (S1.17.3, FR-POL-12)")
+        if not all(g["suppliers"] for g in gws if g["inventory"]):
+            out.append("a model inventory is composed without the supplier register (S1.17.5)")
+        return out
 
     # ------------------------------------------------------------------------------------------- per project
     def scheduler(self, project_id: str, *, rng: Any = None) -> Scheduler:
@@ -1085,6 +1127,58 @@ class ControlPlane:
                 operator_allowed=self.operator_allowed, sandbox_roots=self.sandbox_roots,
                 seal_key=self.protected_seal_key)
         return self._persistent_stores[project_id]
+
+    def checkpoint_live_runs(self, project_id: str) -> list[dict]:
+        """FR-CP-04 (LLD C02.4; CP19-07 S1.3.1): RUN checkpoints during RUNNING, through the plane's run-checkpoint
+        port (C's run_checkpointer over the run's host work tree, or a bundle-only checkpoint of a read-only run). A
+        run of a RUNNING task is checkpointed when it has none yet (the task's change to RUNNING), when the task
+        changed after its latest checkpoint, or when `checkpoint_every_s` of plane time passed since it. A refused
+        checkpoint (lease gone, stale token, no work tree) is reported, never retried in a loop within one call.
+        No checkpoint port composed: [] (nothing to snapshot with; T07 still refuses a suspension without one)."""
+        if self.run_checkpoint is None and getattr(self.requirements, "checkpoint", None) is None:
+            return []
+        now = self.clock.ts()
+        due: list[tuple[str, str]] = []
+        with self.store.read() as u:
+            latest: dict[str, dict] = {}
+            for p in u.projections.list("record:checkpoint"):
+                d = p.data
+                if d.get("scope") == "RUN" and d.get("project_id") == project_id:
+                    k = d.get("key")
+                    if k not in latest or d.get("seq", 0) > latest[k].get("seq", 0):
+                        latest[k] = thaw(d)
+            for t in u.projections.list("task"):
+                if t.state != "RUNNING" or t.data.get("project_id") != project_id:
+                    continue
+                rid = t.data.get("current_run_id")
+                run = u.projections.get("execution_run", rid) if isinstance(rid, str) else None
+                if run is None or run.state != "RUNNING":
+                    continue
+                last = latest.get(rid)
+                if last is None:
+                    due.append((rid, "first"))
+                elif last.get("task_version") != t.version:
+                    due.append((rid, "task_changed"))
+                elif not isinstance(last.get("written_at"), (int, float)) or \
+                        now - float(last["written_at"]) >= self.checkpoint_every_s:
+                    due.append((rid, "interval"))
+        out = []
+        for rid, why in due:
+            try:
+                rec = self._checkpoint_run(rid)
+                out.append({"action": "CHECKPOINT", "run": rid, "why": why, "seq": (rec or {}).get("seq")})
+            except (AsmhError, OSError, subprocess.SubprocessError) as exc:     # a git failure is reported too
+                out.append({"action": "CHECKPOINT_REFUSED", "run": rid, "why": why,
+                            "reason": f"{type(exc).__name__}: {exc}"})
+        return out
+
+    def diagnose_run_failures(self, project_id: str) -> list[dict]:
+        """CP19-01 drill (D cp68): the verification controller diagnoses every FAILED_RETRYABLE task whose AGENT RUN
+        failed (R13 -> T09) and has no diagnosis of that failure yet, from the run's accepted K1 result (C's
+        run_result_of), so T14 can retry it (or the second UNKNOWN escalates by T15) instead of stalling for good."""
+        from asmh.adapters.api import run_result_of
+        from asmh.verify.api import diagnose_run_failures
+        return diagnose_run_failures(self.engine, project_id, clock=self.clock.iso, run_result_of=run_result_of)
 
     def progress_sources(self, project_id: str) -> dict[str, Callable[[str], Any]]:
         """Durable progress outside the event log (checkpoint 12 review E08), as tokens of committed state for the

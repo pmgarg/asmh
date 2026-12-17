@@ -7,7 +7,12 @@ measurement usable as a qualification:
   of ``asmh/verify`` together with the executor's identity (image id, flags, isolation class). A report qualifies only
   the exact code and executor it was measured on; any change needs a new report (FR-VR-19 "on every change");
 * a suite is a directory with a manifest (format ``asmh-verifier-suite/1``) holding the candidates' trees and the
-  protected tests; its digest covers the manifest and every file, so a qualification names exactly the suite it ran;
+  protected tests; its digest covers the manifest and every file, so a qualification names exactly the suite it ran.
+  A service (web-app) suite names the candidate's ``service_command``/``service_port`` in its plan and its protected
+  tests may be BLACK_BOX: they run against that test interface exactly as production level 2 does (S1.17.9);
+* ``python -m asmh.verify.qualification check --suite DIR`` checks a suite WITHOUT running it (``suite_problems``: a
+  known-good candidate, a seeded defect for every mandatory level, protected tests) and prints the approval packet the
+  owner approves (``approval_packet``: id, kind, digest and counts only, never held-out content);
 * ``python -m asmh.verify.qualification run --suite DIR --out FILE`` runs the REAL verifier (VerifierService on the
   isolated executor) on every candidate and writes {report (K5 verifier-validation-report), suite {id, kind, digest},
   verifier_version, isolation, detail}. Held-out suites (Z6, never visible to builders) are run with this command by
@@ -37,11 +42,12 @@ from asmh.thread.api import EvidenceRejected
 from asmh.verify.protected_store import CONTROLLER, ProtectedTestStore
 from asmh.verify.service import DockerExecutor, VerificationPlan, VerifierService
 from asmh.verify.typed_records import sign_typed_record, verify_typed_record
-from asmh.verify.validation import SEEDING_METHODS, SuiteCandidate, VerifierValidation
+from asmh.verify.validation import MANDATORY_LEVELS, SEEDING_METHODS, SuiteCandidate, VerifierValidation
 
 SUITE_FORMAT = "asmh-verifier-suite/1"
 RESULT_FORMAT = "asmh-verifier-qualification/1"
 SUITE_KINDS = ("PUBLIC_DEV", "HELD_OUT")
+TEST_MODES = ("IN_PROCESS", "BLACK_BOX")
 VERIFY_ROOT = Path(__file__).resolve().parent
 BUILDER = {"id": "builder", "kind": "agent_role"}
 QUALIFICATION_PROJECT = "prj_01J00000000000000000000Q01"     # the report's project field: harness-level, not a product
@@ -87,7 +93,69 @@ def load_manifest(root: Path) -> dict:
     for t in m.get("protected_tests") or []:
         if t.get("criterion") not in p["criteria"] or not (root / str(t.get("file", ""))).is_file():
             raise ValidationError(f"protected test {t.get('file')}: criterion not in the plan or file missing")
+        if t.get("mode", "IN_PROCESS") not in TEST_MODES:
+            raise ValidationError(f"protected test {t.get('file')}: mode must be one of {TEST_MODES}")
+        if t.get("mode") == "BLACK_BOX" and not p.get("service_command"):
+            # a web-app / service suite: without the candidate's test interface every black-box test would be a
+            # false alarm (or, worse, a suite that measures nothing); fail closed at load
+            raise ValidationError(f"protected test {t.get('file')} is BLACK_BOX: the plan needs a service_command")
+    sc = p.get("service_command")
+    if sc is not None and not (isinstance(sc, list) and sc and all(isinstance(x, str) and x for x in sc)):
+        raise ValidationError("plan service_command must be a non-empty list of strings")
+    port = p.get("service_port", 8080)
+    if type(port) is not int or not 0 < port < 65536:
+        raise ValidationError("plan service_port must be a TCP port")
     return m
+
+
+def suite_problems(root: Path) -> list[str]:
+    """Why the suite at ``root`` cannot measure a verifier (empty: it can), checked WITHOUT running anything, so the
+    owner or independent verifier can check a held-out suite they authored before approving its digest: a loadable
+    manifest, unique candidate ids, at least one known-good candidate, at least one seeded defect for every mandatory
+    level (FR-VR-19: per-level detection), seeded levels that exist, and at least one protected test."""
+    root = Path(root)
+    try:
+        m = load_manifest(root)
+    except (ValidationError, OSError, ValueError) as e:
+        return [f"manifest: {e}"]
+    out = []
+    cands = list(m.get("candidates") or [])
+    ids = [c.get("id") for c in cands]
+    if len(set(ids)) != len(ids) or not all(isinstance(i, str) and i for i in ids):
+        out.append("candidate ids must be unique non-empty strings")
+    if not any(c.get("kind") == "KNOWN_GOOD" for c in cands):
+        out.append("no KNOWN_GOOD candidate: false alarms cannot be measured")
+    for c in cands:
+        if c.get("kind") not in ("SEEDED", "KNOWN_GOOD"):
+            out.append(f"candidate {c.get('id')}: kind must be SEEDED or KNOWN_GOOD")
+        elif c.get("kind") == "SEEDED" and c.get("level") not in (1, 2, 3, 4, 5):
+            out.append(f"candidate {c.get('id')}: a seeded defect names the level (1-5) that must catch it")
+    for lv in MANDATORY_LEVELS:
+        if not any(c.get("kind") == "SEEDED" and c.get("level") == lv for c in cands):
+            out.append(f"no seeded defect for mandatory level {lv}: its miss rate cannot be measured")
+    if not m.get("protected_tests"):
+        out.append("no protected test: level 2 measures nothing")
+    return out
+
+
+def approval_packet(root: Path) -> dict:
+    """What the owner approves for a held-out suite: its identity, digest and shape (counts only; no test or candidate
+    content, so the packet itself leaks nothing of the held-out material). ``problems`` must be empty."""
+    root = Path(root)
+    m = load_manifest(root)
+    cands = list(m.get("candidates") or [])
+    seeded = {}
+    for c in cands:
+        if c.get("kind") == "SEEDED":
+            seeded.setdefault(str(c.get("level")), {}).setdefault(c.get("method"), 0)
+            seeded[str(c.get("level"))][c.get("method")] += 1
+    modes = {}
+    for t in m.get("protected_tests") or []:
+        modes[t.get("mode", "IN_PROCESS")] = modes.get(t.get("mode", "IN_PROCESS"), 0) + 1
+    return {"format": SUITE_FORMAT, "id": m["id"], "kind": m["kind"], "digest": suite_digest(root),
+            "known_good": sum(1 for c in cands if c.get("kind") == "KNOWN_GOOD"), "seeded_by_level": seeded,
+            "protected_tests_by_mode": modes, "criteria": len(m["plan"]["criteria"]),
+            "service": bool(m["plan"].get("service_command")), "problems": suite_problems(root)}
 
 
 def _protected_record(t: Mapping, body: bytes, req: str) -> dict:
@@ -128,7 +196,11 @@ def candidates(root: Path, m: Mapping, executor: Any, work: Path) -> list[SuiteC
                             risk_class=p.get("risk_class", "MEDIUM"), criteria=tuple(p["criteria"]),
                             build_command=tuple(p["build_command"]), timeout_s=int(p.get("timeout_s", 120)),
                             security_relevant=bool(p.get("security_relevant", False)),
-                            max_mutants=int(p.get("max_mutants", 8)))
+                            max_mutants=int(p.get("max_mutants", 8)),
+                            # S1.9.9 / S1.17.9: a service (web-app) suite runs its BLACK_BOX tests against the
+                            # candidate's test interface exactly as production level 2 does
+                            service_command=tuple(p.get("service_command") or ()),
+                            service_port=int(p.get("service_port", 8080)))
 
     def runner(c: Mapping):
         def go():
@@ -238,10 +310,20 @@ def _main(argv: list[str] | None = None) -> int:
     r.add_argument("--suite", required=True)
     r.add_argument("--out", required=True)
     v = sub.add_parser("version")
+    c = sub.add_parser("check", help="check a suite without running it; print its approval packet (digest, shape)")
+    c.add_argument("--suite", required=True)
     for p in (r, v):        # review D7: qualify under the microVM executor (KVM runner); default the container executor
         p.add_argument("--microvm-artefacts", help="pinned firecracker + vmlinux (tools/bench_env.py fetch)")
         p.add_argument("--microvm-rootfs", help="pinned trial rootfs (tools/build_trial_rootfs.sh)")
     a = ap.parse_args(argv)
+    if a.cmd == "check":
+        try:
+            pk = approval_packet(Path(a.suite))
+        except (ValidationError, OSError, ValueError) as e:
+            print(json.dumps({"problems": [f"manifest: {e}"]}, indent=1))
+            return 1
+        print(json.dumps(pk, indent=1, sort_keys=True))
+        return 0 if not pk["problems"] else 1
     ex: Any = DockerExecutor()
     if a.microvm_artefacts or a.microvm_rootfs:
         from asmh.verify.microvm import FirecrackerExecutor

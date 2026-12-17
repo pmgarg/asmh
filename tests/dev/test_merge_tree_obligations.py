@@ -73,18 +73,24 @@ def b(producer, verifier, tmp_path):  # noqa: F811
 
 @needs_grader
 def test_a_high_risk_task_that_passed_t12_passes_j03_on_its_merge_tree(b, tmp_path):
-    """Run 30's shape end to end: HIGH risk, so the run is UNVERIFIABLE (levels 3 and 4) while T12 passes."""
+    """Run 30's shape with the checkpoint 19 rule (S1.9.6): HIGH risk selects levels 3 and 4. Level 3 must PASS on the
+    merge tree too (here the black-box protected test kills every mutant); level 4 was decided by the human semantic
+    review at the task's own T12 (tests/dev/test_cp19_s196_levels.py), so J03 does not ask it again and the run stays
+    UNVERIFIABLE while J03 passes."""
+    from tests.dev import test_cp19_s196_levels as S196
+    from tests.dev import test_verify_service as TVS
+    b.repo, b.sha = TVS.make_repo(tmp_path / "strong", S196.ADD_ONLY, {"server.py": S196.STRONG_SERVER,
+                                                                       "tests/test_calc.py": S196.VISIBLE_ADD})
     b.design()
     (req,) = b.vc.pending(b.p.prj)
     job = b.jobs()(req)
     job = dict(job, plan=dataclasses.replace(job["plan"], risk_class="HIGH"))
-    (act,) = b.vc.work(b.p.prj, build_job=lambda r: job)
-    assert act["action"] == "T12" and act["run_outcome"] == "UNVERIFIABLE", act
     host = host_with(tmp_path, b)
     kw = dict(project_id=b.p.prj, version=1, created_at="2026-12-16T05:00:00Z", merge_request="art_x", task_id=b.task,
               candidate=b.sha, target_branch="main", plan=job["plan"], builder=job["builder"],
               candidate_run=job["candidate_run"], verifying_run="run_01J00000000000000000000099")
     iv = verify_merge_tree(host, b.verifier, expected=job["expected"], **kw)
     assert iv.run_outcome == "UNVERIFIABLE" and iv.outcome == "PASS", iv.results
+    assert [r.outcome for r in iv.results if r.level == 3] == ["PASS"]
     strict = verify_merge_tree(host, b.verifier, **kw)                   # the old rule refused exactly this merge
     assert strict.outcome == "FAIL"
