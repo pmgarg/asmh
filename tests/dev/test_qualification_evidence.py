@@ -17,6 +17,18 @@ from tests.dev import test_verify_protected_store as T
 IDS = ["evd_02", "evd_01", "evd_02"]
 
 
+def OK(ids, candidate):
+    return []
+
+
+def critical(s):
+    """A critical test whose vacuity is verified (its body imports no candidate module: a valid INAPPLICABLE)."""
+    h = T.admit(s, critical=True)
+    s.vacuity_check(CONTROLLER, h, object())
+    assert s.vacuity_verified(h) == (True, "")
+    return h
+
+
 class View:
     def __init__(self, *subjects):
         self.rows = [SimpleNamespace(data={"project_id": T.PROJECT, "subject": {"type": t, "id": h}})
@@ -29,38 +41,38 @@ class View:
 
 def test_the_recorder_sorts_refuses_empty_and_is_controller_only():
     s = T.store()
-    h = T.admit(s, critical=True)
+    h = critical(s)
     assert s.qualification_evidence(h) is None
     for bad in ([], [""], "evd_01"):
         with pytest.raises(ValidationError):
-            s.record_qualification_evidence(CONTROLLER, h, bad, candidate="abc")
+            s.record_qualification_evidence(CONTROLLER, h, bad, candidate="abc", evidence_problems=OK)
     with pytest.raises(ValidationError):
-        s.record_qualification_evidence(CONTROLLER, h, IDS, candidate="")
+        s.record_qualification_evidence(CONTROLLER, h, IDS, candidate="", evidence_problems=OK)
     for who in T.AGENTS + [T.ALICE]:
         with pytest.raises(PolicyDenied):
-            s.record_qualification_evidence(who, h, IDS, candidate="abc")
-    assert s.record_qualification_evidence(CONTROLLER, h, IDS, candidate="abc") == ["evd_01", "evd_02"]
+            s.record_qualification_evidence(who, h, IDS, candidate="abc", evidence_problems=OK)
+    assert s.record_qualification_evidence(CONTROLLER, h, IDS, candidate="abc", evidence_problems=OK) == ["evd_01", "evd_02"]
     assert s.qualification_evidence(h) == ["evd_01", "evd_02"]
     assert [r.action for r in s.access_log()].count("record_qualification_evidence") >= 1
     n = T.admit(s, T.ptest(criterion=T.CRIT_B, req=T.REQ2, body=b"b\n"), ob=T.obligation(criteria=(T.CRIT_B,)),
                 body=b"b\n")
     with pytest.raises(ValidationError):                              # non-critical: no qualification review
-        s.record_qualification_evidence(CONTROLLER, n, IDS, candidate="abc")
+        s.record_qualification_evidence(CONTROLLER, n, IDS, candidate="abc", evidence_problems=OK)
 
 
 def test_the_provider_adds_the_evidence_and_development_binds_are_unchanged():
     s = T.store()
-    h = T.admit(s, critical=True)
+    h = critical(s)
     q, dev = qualification_test_binds(lambda pid: s), protected_test_binds(lambda pid: s)
     view = View((QUALIFICATION_SUBJECT, h), ("protected_test", h))
     before = dev(view, h)
     assert q(view, h) is None                                         # nothing recorded: B fails closed
-    s.record_qualification_evidence(CONTROLLER, h, IDS, candidate="abc")
+    s.record_qualification_evidence(CONTROLLER, h, IDS, candidate="abc", evidence_problems=OK)
     assert q(view, h) == dict(before, evidence_ids=["evd_01", "evd_02"])
     assert dev(view, h) == before and "evidence_ids" not in before
     assert q(View(("protected_test", h)), h) is None                  # no qualification request names it
     assert q(view, "t_000000000000") is None and qualification_test_binds(lambda pid: None)(view, h) is None
-    s.record_qualification_evidence(CONTROLLER, h, ["evd_09"], candidate="def")   # a new packet replaces it
+    s.record_qualification_evidence(CONTROLLER, h, ["evd_09"], candidate="def", evidence_problems=OK)   # a new packet replaces it
     assert q(view, h)["evidence_ids"] == ["evd_09"]
     s.requirement_changed(CONTROLLER, T.REQ, 2)                       # binds move with the requirement version
     assert q(view, h)["requirement_versions"] == [{"id": T.REQ, "version": 2}]
@@ -68,7 +80,36 @@ def test_the_provider_adds_the_evidence_and_development_binds_are_unchanged():
 
 def test_recorded_evidence_survives_a_restart(tmp_path):
     s = persistent_protected_store(tmp_path / "pts", T.PROJECT, T.clock, human_roles=T.roles)
-    h = T.admit(s, critical=True)
-    s.record_qualification_evidence(CONTROLLER, h, IDS, candidate="abc")
+    h = critical(s)
+    s.record_qualification_evidence(CONTROLLER, h, IDS, candidate="abc", evidence_problems=OK)
     r = persistent_protected_store(tmp_path / "pts", T.PROJECT, T.clock, human_roles=T.roles)
     assert r.qualification_evidence(h) == ["evd_01", "evd_02"] and r._state() == s._state()
+
+
+# ------------------------------------------------------------------ CP19-05: a packet only on verified vacuity and evidence
+def test_no_packet_without_verified_vacuity():
+    s = T.store()
+    h = T.admit(s, critical=True)
+    with pytest.raises(PolicyDenied, match="NOT_RUN"):                 # nothing recorded
+        s.record_qualification_evidence(CONTROLLER, h, IDS, candidate="abc", evidence_problems=OK)
+    s._entry(h).notes["vacuity"] = {"version": __import__("asmh.verify.test_analysis", fromlist=["x"]).ANALYSIS_VERSION,
+                                    "status": "VACUOUS", "passed_on": ["empty_object"], "detail": "passes anyway"}
+    with pytest.raises(PolicyDenied, match="VACUOUS"):
+        s.record_qualification_evidence(CONTROLLER, h, IDS, candidate="abc", evidence_problems=OK)
+    assert s.qualification_evidence(h) is None
+
+
+def test_no_packet_on_foreign_revoked_or_unchecked_evidence():
+    s = T.store()
+    h = critical(s)
+    seen = []
+
+    def foreign(ids, candidate):
+        seen.append((ids, candidate))
+        return [f"{ids[0]} is evidence of obligation TO-OTHER", f"{ids[1]} is revoked"]
+    with pytest.raises(PolicyDenied, match="TO-OTHER"):
+        s.record_qualification_evidence(CONTROLLER, h, IDS, candidate="abc", evidence_problems=foreign)
+    assert seen == [(["evd_01", "evd_02"], "abc")]
+    with pytest.raises(PolicyDenied, match="fail closed"):
+        s.record_qualification_evidence(CONTROLLER, h, IDS, candidate="abc", evidence_problems=None)
+    assert s.qualification_evidence(h) is None
