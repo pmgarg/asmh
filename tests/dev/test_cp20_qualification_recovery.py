@@ -21,7 +21,6 @@ import pytest
 
 from asmh.evals.test_review_packet import (DECISION_FILE, GENERATION_RECORD, PACKET_FILE, QUALIFICATION_SUBJECT,
                                            QualificationTestReview)
-from asmh.thread.api import evidence_status
 from tests.dev.test_cp19_qualification_test_review import (_qualification_approvals, _resume, _sign,  # noqa: F401
                                                            owner)
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
@@ -38,8 +37,8 @@ class ProcessLost(RuntimeError):
 def _fresh(p, tmp_path, trust, inner=None):
     """The port as a NEW process composes it: no memory of the packet, the requests or the decisions."""
     return QualificationTestReview(p.cp, tmp_path / "reviews", trust, criterion_of=p.cp._criterion,
-                                   evidence_status=evidence_status, vacuity_executor=p.cp.vacuity_executor,
-                                   inner=inner, log=lambda m: None)
+                                   product_qualification=p.plane.product_qualification,
+                                   vacuity_executor=p.cp.vacuity_executor, inner=inner, log=lambda m: None)
 
 
 def _trial_with_crash(store, evidence, base_registry, tmp_path, trust, *, method, after):  # noqa: F811
@@ -120,7 +119,7 @@ def test_a_process_lost_while_applying_a_decision_resumes_on_the_original_packet
     assert len(_qualification_approvals(p, "GRANTED")) == 1 and (d / DECISION_FILE).is_file()   # partial, file kept
     first = _qualification_approvals(p, "GRANTED")[0]
     # a rebuild now would leave out the granted test: its digest is not the one the person signed
-    rebuilt = port._build(p.prj, *port._basis(p.prj)[:3])
+    rebuilt = port._build(p.prj, port._basis(p.prj)[0])
     assert {t["handle"] for t in rebuilt["tests"]} == {t["handle"] for t in packet["tests"]} - {
         first.data["subject"]["id"]}
     crash["armed"] = False
@@ -156,13 +155,15 @@ def test_a_new_generation_keeps_committed_reviews_and_refuses_stale_foreign_and_
     v1 = _record_versions(p)
 
     class Rebased(QualificationTestReview):
-        """The basis moved on (stands for a new candidate commit with the same evidence ids and suite)."""
+        """The basis moved on (stands for a product digest change that leaves this test's evidence ids and the
+        suite as they were; tests/dev/test_cp21_product_qualification_packet.py changes the product for real)."""
         def _basis(self, project_id):
-            c, ev, task, basis = super()._basis(project_id)
-            return c, ev, task, basis and basis + "+rebased"
+            scope, basis = super()._basis(project_id)
+            return scope, basis and basis + "+rebased"
 
-    new = Rebased(p.cp, tmp_path / "reviews", trust, criterion_of=p.cp._criterion, evidence_status=evidence_status,
-                  vacuity_executor=p.cp.vacuity_executor, log=lambda m: None)
+    new = Rebased(p.cp, tmp_path / "reviews", trust, criterion_of=p.cp._criterion,
+                  product_qualification=p.plane.product_qualification, vacuity_executor=p.cp.vacuity_executor,
+                  log=lambda m: None)
     # the generation-1 decision is now stale: refused, nothing more granted, the file moved aside
     new.decide(dict(first.data, id=first.entity_id))
     assert new.refused and "stale" in new.refused[-1]["reason"] and not (d1 / DECISION_FILE).exists()

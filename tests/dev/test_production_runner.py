@@ -113,10 +113,14 @@ class World:
 
 class PlaneStandIn:
     """Stands for D's VerificationPlane of one project (asmh.sched.integration.plane; composed for real in
-    tests/dev/test_verification_plane.py and the trial harness): its workers record the projects they are run for."""
+    tests/dev/test_verification_plane.py and the trial harness): its workers record the projects they are run for;
+    its product qualification (CP20-02, D's product_qualification composed on the plane's ports) is a marker the
+    runner must bind into the qualification test review."""
 
-    def __init__(self, pid, names=("verification", "system", "integration")):
+    def __init__(self, pid, names=("verification", "system", "integration"), product=True):
         self.project_id, self.names, self.ran = pid, names, []
+        self.product_qualification = (lambda view, q: {"qualifying": False, "problems": ["stand-in"]}) \
+            if product else None
 
     def workers(self):
         return {n: (lambda pid, n=n: self.ran.append((n, pid)) or []) for n in self.names}
@@ -738,6 +742,8 @@ def test_the_runner_composes_the_qualification_port_as_human_worker_and_gate(p, 
     assert seen["human"] is w.test_review and w.test_review.inner is None      # the runner's own human: none here
     assert seen["workers"]["qualification test review"] == w.test_review.step
     assert seen["qualification"] == w.test_review.problems
+    # CP20-02: the review's product is the one D's product_qualification reads on the trial's own plane
+    assert w.test_review.product_qualification is w.planes[0][1].product_qualification
 
 
 def test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_own_project(p, conducted,
@@ -764,6 +770,7 @@ def test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_
     (lambda pid: None, "not that project's"),
     (lambda pid: PlaneStandIn("prj_other"), "not that project's"),
     (lambda pid: PlaneStandIn(pid, names=("verification", "system")), "lacks workers \\['integration'\\]"),
+    (lambda pid: PlaneStandIn(pid, product=False), "composes no product qualification"),       # CP20-02
 ])
 def test_a_trial_without_its_own_complete_verification_plane_launches_nothing(p, conducted, bad, why):
     """Negative: a plane of another project, or one without merges composed, never runs a trial; nothing launches."""

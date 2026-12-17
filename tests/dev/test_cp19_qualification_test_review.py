@@ -1,7 +1,10 @@
 """Checkpoint 19 review CP19-05: the human TEST_REVIEW qualification path, composed end to end on the trial plane the
 production runner uses (asmh.evals.test_review_packet.QualificationTestReview as worker, human port and gate).
 
-The composed scripted trial verifies a candidate; the controller then builds ONE packet for it (D's null-candidate
+The composed scripted trial verifies a candidate, merges it and system-verifies the merged product; the controller then
+builds ONE packet for the product D's product_qualification reads (CP20-02: the verified baseline, its complete
+obligation inventory and current evidence; the trial helper binds the plane's reader as the production runner does)
+(D's null-candidate
 vacuity verified first, the candidate evidence checked against B's signed store and recorded with each test) and
 requests a TEST_REVIEW per critical test on ("protected_test_qualification", handle). The trial cannot be DONE while
 they are open or while B's qualifying reader refuses any test, so the conductor waits for the person. The person's
@@ -21,7 +24,6 @@ from asmh.evals.reviewers import INDEPENDENT_VERIFIER, ReviewerRegister, Reviewe
 from asmh.evals.source_review import reviewer_principals
 from asmh.evals.test_review_packet import (DECISION_FILE, PACKET_FILE, QUALIFICATION_SUBJECT, QualificationTestReview,
                                            confirmation_phrase, decision_body, sign_decision)
-from asmh.thread.api import evidence_status
 from asmh.thread.evidence import sign_revocation
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import VERIFIER, evidence, store, trial  # noqa: F401 (fixtures)
@@ -48,9 +50,9 @@ def _qualifying_trial(store, evidence, base_registry, tmp_path, trust):  # noqa:
     port = {}
 
     def test_review(p, inner):
+        # D's product reader is bound by the composition (the trial helper, as the production runner) (CP20-02)
         port["it"] = QualificationTestReview(p.cp, tmp_path / "reviews", trust, criterion_of=p.cp._criterion,
-                                             evidence_status=evidence_status, vacuity_executor=p.cp.vacuity_executor,
-                                             inner=inner, log=lambda m: None)
+                                             vacuity_executor=p.cp.vacuity_executor, inner=inner, log=lambda m: None)
         return port["it"]
     test_review.principals = reviewer_principals(trust)     # the owner-registered reviewers, as the deployment's
     p, rec, op, agents = trial(store, evidence=evidence, rounds=300, work=tmp_path / "w", merges=True,
@@ -86,6 +88,16 @@ def test_the_qualification_review_waits_for_the_person_and_only_their_signed_dec
     assert rec.completion["protected_tests_qualified"] and not rec.completion["verified_baseline"]
     packet = json.loads((_gen(p, port) / PACKET_FILE).read_text())
     assert {t["handle"] for t in packet["tests"]} == {a.data["subject"]["id"] for a in asked}
+    # CP20-02: the packet is for the merged product: the latest verified baseline, D's digest, every obligation
+    product = port.product(p.prj)
+    assert product["qualifying"], product["problems"]
+    assert packet["candidate"] == product["candidate"] == packet["product"]["candidate"]
+    assert packet["product_digest"] == product["digest"] == port.generation(p.prj)["basis"]
+    assert [o["id"] for o in packet["product"]["obligations"]] == [o["id"] for o in product["obligations"]]
+    with p.cp.store.read() as u:
+        base = max((x.data for x in u.projections.list("record:verified_baseline")
+                    if x.data.get("project_id") == p.prj), key=lambda d: d["sequence"])
+    assert packet["candidate"] == base["commit"]
     for t in packet["tests"]:                      # vacuity verified and evidence of this candidate, recorded
         assert t["vacuity"]["status"] == "OK" and t["evidence_ids"]
         assert p.cp.protected_store_of(p.prj).qualification_evidence(t["handle"]) == t["evidence_ids"]
@@ -122,7 +134,9 @@ def test_the_qualification_review_waits_for_the_person_and_only_their_signed_dec
     t0 = packet["tests"][0]
     evidence.store(p.prj).append_revocation(sign_revocation(evidence.producer.signer, VERIFIER["id"],
                                                             t0["evidence_ids"][0], "SUITE_DEFECT", dict(VERIFIER)))
-    assert any(t0["handle"] in x and "revoked" in x for x in port.problems(p.prj))
+    # (CP20-02: the product's evidence is revoked, so D's product qualification no longer qualifies and the gate
+    # names it before any review is read)
+    assert any(t0["evidence_ids"][0] in x and "REVOKED" in x for x in port.problems(p.prj)), port.problems(p.prj)
 
 
 @needs_grader

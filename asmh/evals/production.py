@@ -267,7 +267,8 @@ class QualifiedTrialRunner:
 
     def _plane_workers(self, pid: str) -> dict[str, Callable[[str], Any]]:
         """The conductor workers of D's verification plane composed for the trial project ``pid`` (CP19-07). The plane
-        must be this project's and must compose merges: a trial's product is complete only once merged and validated."""
+        must be this project's and must compose merges: a trial's product is complete only once merged and validated.
+        Its product qualification (CP20-02) is bound into the qualification test review here."""
         plane = self.verification_plane_of(pid)
         if plane is None or getattr(plane, "project_id", None) != pid:
             raise PolicyDenied(f"the verification plane composed for trial project {pid} is not that project's "
@@ -277,6 +278,13 @@ class QualifiedTrialRunner:
         if missing:
             raise PolicyDenied(f"the verification plane of {pid} lacks workers {missing}: a registered trial needs "
                                f"verification, system verification and merges composed (CP19-07)")
+        # checkpoint 20 review CP20-02: the qualification review is of the complete product, as D's
+        # product_qualification composed on this plane's own ports reads it (never a caller-supplied stand-in)
+        pq = getattr(plane, "product_qualification", None)
+        if not callable(pq):
+            raise PolicyDenied(f"the verification plane of {pid} composes no product qualification: the qualification "
+                               f"test review has no complete product to review (CP20-02)")
+        self.test_review.product_qualification = pq
         return {k: workers[k] for k in sorted(PLANE_WORKERS)}
 
     @contextmanager
