@@ -48,7 +48,7 @@ def test_a_partly_applied_decision_never_answers_a_test_again_after_its_grant_is
     req_a = gen["requests"][a]
     ask = dict(next(x for x in _qualification_approvals(p) if x.entity_id == req_a).data, id=req_a)
     decision = json.dumps(_signed(cred, packet))
-    mine = record_digest(json.loads(decision))
+    mine = record_digest(json.loads(decision)["body"])          # N3-02: the digest of the signed body
     (d / DECISION_FILE).write_text(decision)
     port.decide(ask)
     # partly applied: a granted, b left for the reconciliation, the file stays

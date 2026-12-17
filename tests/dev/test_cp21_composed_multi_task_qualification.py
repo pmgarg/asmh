@@ -241,7 +241,7 @@ def test_the_composed_multi_task_product_fails_system_verification_is_repaired_t
 
     def test_review(p, inner):          # the review as the runner composes it; the trial binds its plane's reader
         port["it"] = QualificationTestReview(p.cp, tmp_path / "reviews", trust, criterion_of=p.cp._criterion,
-                                             vacuity_executor=p.cp.vacuity_of(p.prj)[0], inner=inner, log=lambda m: None)
+                                             inner=inner, log=lambda m: None)   # N3-05: vacuity from p.cp
         return port["it"]
     test_review.principals = reviewer_principals(trust)
     p, rec, op, agents = trial(store, script=SCRIPT, evidence=evidence, rounds=600, work=tmp_path / "w", merges=True,

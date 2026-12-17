@@ -238,6 +238,8 @@ def decision_body(packet: Mapping[str, Any], items: Mapping[str, str], *, identi
     return {"format": DECISION_FORMAT, "packet_digest": packet_digest(packet), "project_id": packet["project_id"],
             "candidate": packet["candidate"], "suite_digest": packet["suite_digest"],
             **({"product_digest": packet["product_digest"]} if packet.get("product_digest") else {}),
+            # cold review 3 N3-02: the packet generation it answers (number, basis, nonce), shown when signing
+            **({"generation": dict(packet["generation"] or {})} if "generation" in packet else {}),
             "items": {str(k): str(v) for k, v in items.items()}, "notes": str(notes)[:2000],
             "reviewer": {"identity": identity, "role": role, "key_id": key_id}, "reviewed_at": reviewed_at or _now()}
 
@@ -259,6 +261,9 @@ def sign_decision(body: Mapping[str, Any], credential: LoadedCredential, confirm
     lines = [f"Qualification test review (project {body['project_id']}, candidate {body['candidate']})",
              f"Suite {body['suite_digest']}"]
     lines += [f"Product {body['product_digest']}"] if body.get("product_digest") else []
+    g = body.get("generation") or {}
+    lines += [f"Packet generation {g.get('number')} (basis {g.get('basis')}, nonce {g.get('nonce')}): this decision "
+              "answers this generation only"] if g else []
     lines += ["Verdicts:"]
     lines += [f"  {v:8} {k}" for k, v in sorted(body["items"].items())]
     lines += [f"Signer {credential.identity} ({credential.role}, {credential.key_id})", "", f"Type exactly: {phrase}"]
@@ -278,8 +283,9 @@ def verify_decision(decision: Mapping[str, Any], packet: Mapping[str, Any], trus
     if body.get("format") != DECISION_FORMAT:
         raise ValidationError("not a test review decision")
     if body.get("packet_digest") != packet_digest(packet) or any(
-            body.get(k) != packet.get(k) for k in ("project_id", "candidate", "suite_digest", "product_digest")):
-        raise PolicyDenied("the decision answers another packet, candidate, product or suite")
+            body.get(k) != packet.get(k)
+            for k in ("project_id", "candidate", "suite_digest", "product_digest", "generation")):
+        raise PolicyDenied("the decision answers another packet, generation, candidate, product or suite")
     if (decision.get("confirmation") or {}).get("phrase") != confirmation_phrase(body):
         raise PolicyDenied("the decision has no confirmation for its exact content")
     why = _items_problem(packet, body.get("items") or {})
@@ -426,6 +432,11 @@ class QualificationTestReview:
       current critical test of the product OUTSIDE the generation's inventory (kept because its review qualified, or
       a generation with nothing to review): one whose review stopped qualifying (revoked, expired, stale) makes a new
       generation of the same product whose packet lists it, so the person is asked and can answer it.
+    * Cold review 3 N3-02: every packet names its generation (number, basis and a random nonce recorded in the
+      generation record as ``packet_binding``), so no two generations have the same packet digest and a decision
+      signed for one never verifies against another's packet. The record also carries, from generation to generation,
+      the project-wide ``spent_decisions`` (the digest of every signed decision body that answered a test, with its
+      generation); a decision found there for another generation is refused, whatever packet it is placed beside.
     * ``decide(approval)`` (the conductor's human port; everything else goes to ``inner``): reads the person's signed
       decision from the generation's folder, verifies it against that generation's ORIGINAL packet (its file must
       have the recorded digest; never a rebuild) and the reviewer register, refuses it if the basis changed since,
@@ -446,8 +457,7 @@ class QualificationTestReview:
 
     def __init__(self, cp: Any, review_dir: Any, trust: ReviewerTrust, *,
                  criterion_of: Callable[[str, str], Mapping | None],
-                 product_qualification: Callable[[Any, str], Mapping[str, Any]] | None = None,
-                 vacuity_executor: Any = None, vacuity_port: int = 8080, inner: Any = None,
+                 product_qualification: Callable[[Any, str], Mapping[str, Any]] | None = None, inner: Any = None,
                  log: Callable[[str], None] = print):
         """``cp``: the control plane (its protected stores, B's evidence stores, approvals and approval guards are the
         ones every other reader uses); ``review_dir``: where packets are written and the person's signed decisions are
@@ -455,7 +465,12 @@ class QualificationTestReview:
         ``product_qualification``: D's ``asmh.verify.api.product_qualification(...)`` composed with the ports of the
         project's verification plane (``VerificationPlane.product_qualification``) for a review of one project; the
         production runner instead binds each trial project's own plane reader with :meth:`bind_product_qualification`
-        when it composes that plane (cold review P2-10). Not composed: no packet and the gate refuses (fail closed)."""
+        when it composes that plane (cold review P2-10). Not composed: no packet and the gate refuses (fail closed).
+
+        Cold review 3 N3-05: there is no executor or port of the review's own. A packet's null-candidate runs use the
+        project's OWN vacuity executor and test port, read from the control plane when the packet is built
+        (``cp.vacuity_of(project_id)``, registered by that project's verification plane); None (no plane registered
+        the project) runs nothing, so a test whose vacuity is not verified refuses the packet (fail closed)."""
         from pathlib import Path
         from asmh.evals.source_review import reviewer_principals
         self.cp, self.dir, self.trust = cp, Path(review_dir), trust
@@ -465,7 +480,7 @@ class QualificationTestReview:
         self.criterion_of, self.product_qualification = criterion_of, product_qualification
         # cold review P2-10: one review serves every trial project of a runner, each on its OWN plane's reader
         self._product_of: dict[str, Callable[[Any, str], Mapping[str, Any]]] = {}
-        self.vacuity_executor, self.vacuity_port, self.inner, self.log = vacuity_executor, vacuity_port, inner, log
+        self.inner, self.log = inner, log
         self.decided: list[dict] = []
         self.refused: list[dict] = []
         self.packet_refusals: dict[str, str] = {}
@@ -562,9 +577,25 @@ class QualificationTestReview:
                        and self._answers(a, handle, t) and not self._expired(a)),
                       key=lambda a: (str(a.data.get("created_at")), a.entity_id))
 
+    def vacuity_of(self, project_id: str) -> tuple[Any, int] | None:
+        """Cold review 3 N3-05: (executor, port) of ``project_id``'s own null-candidate runs, from the control plane
+        (its verification plane registered them); None when the control plane has none for it (nothing is run: fail
+        closed). Never another project's, never a default port."""
+        reader = getattr(self.cp, "vacuity_of", None)
+        if not callable(reader):
+            return None
+        vac = reader(project_id)
+        if vac is None:
+            return None
+        executor, port = vac
+        if executor is None or port is None:
+            return None
+        return executor, int(port)
+
     def _build(self, project_id: str, scope: Mapping[str, Any]) -> dict:
         from asmh.core.api import ReadView
         store = self.store_of(project_id)
+        vac = self.vacuity_of(project_id)                   # N3-05: this project's own executor and port
         ev_store = self.cp.evidence_store_of(project_id) if self.cp.evidence_store_of else None
         ev = dict(scope.get("evidence") or {})
         obligation = {r["handle"]: r["obligation_id"] for r in store.inventory(CONTROLLER, purpose=PURPOSE)}
@@ -578,7 +609,7 @@ class QualificationTestReview:
                             evidence_ids_of=lambda h: ev.get(obligation.get(h, ""), []),
                             evidence_problems_of=lambda ob: product_evidence_check(
                                 ev_store, lambda: self.product(project_id), ob),
-                            vacuity_executor=self.vacuity_executor, vacuity_port=self.vacuity_port,
+                            **({"vacuity_executor": vac[0], "vacuity_port": vac[1]} if vac is not None else {}),
                             already_qualifying=qualifying, product=scope)
 
     def _critical(self, project_id: str) -> dict[str, str]:
@@ -620,8 +651,12 @@ class QualificationTestReview:
         outside the packet (``kept``: their review qualified now) and the tests whose kept review stopped qualifying
         and made this generation (``reasked``, cold review 2 N2-04)."""
         n = int(prior["generation"]) + 1 if prior else 1
+        binding = self._generation_binding(n, basis)
         try:
-            packet = self._build(project_id, scope)
+            # cold review 3 N3-02: the packet names its generation (number, basis and a random nonce recorded with the
+            # generation), so every generation's packet digest is its own, even for byte-identical tests and product:
+            # a decision signed for one generation never verifies against another's packet
+            packet = {**self._build(project_id, scope), "generation": binding}
             tests = {t["handle"]: approval_binds(packet, t["handle"]) for t in packet["tests"]}
         except NothingToReview:
             packet, tests = None, {}
@@ -638,6 +673,7 @@ class QualificationTestReview:
                "evidence": {k: list(v) for k, v in (scope.get("evidence") or {}).items()},
                "packet_digest": packet_digest(packet) if packet else None,
                "suite_digest": packet["suite_digest"] if packet else self.store_of(project_id).suite_digest(),
+               "packet_binding": binding, "spent_decisions": self._spent(prior),
                "tests": inventory, "requests": requests, "applied": [], "answered": [],
                "kept": sorted(set(self._critical(project_id)) - set(inventory)), "reasked": sorted(set(lapsed)),
                "created_at": _now()}
@@ -647,6 +683,27 @@ class QualificationTestReview:
                                   idempotency_key=f"qualification-review:{n}:{basis}",
                                   expected_version=int(prior["version"]) if prior else 0)
         return self.generation(project_id)
+
+    @staticmethod
+    def _generation_binding(n: int, basis: str) -> dict:
+        """Cold review 3 N3-02: what makes a generation's packet its own: its number, its basis and a random nonce
+        (recorded in the generation record as ``packet_binding``)."""
+        import secrets
+        return {"number": int(n), "basis": str(basis), "nonce": secrets.token_hex(16)}
+
+    @staticmethod
+    def _spent(gen: Mapping[str, Any] | None) -> dict:
+        """Cold review 3 N3-02: the project-wide set of signed decisions (digest of the signed body) that answered any
+        test in any generation so far, each with the generation it was applied in. Carried into every new generation
+        of the project's ``record:qualification_review`` (written under optimistic concurrency), so a decision applied
+        in one generation is refused in every other one."""
+        if not gen:
+            return {}
+        out = {str(k): int(v) for k, v in dict(gen.get("spent_decisions") or {}).items()}
+        n = int(gen["generation"])
+        for d in [*(gen.get("applied") or ()), *(str(e.get("decision")) for e in gen.get("answered") or ())]:
+            out.setdefault(str(d), n)
+        return out
 
     def _give_packet(self, project_id: str, gen: Mapping[str, Any]) -> None:
         """The packet the person signs is given (``test-review-packet.json``) only once its generation is recorded,
@@ -795,7 +852,10 @@ class QualificationTestReview:
             # generation's inventory: a kept test whose review stopped qualifying (revoked, expired, stale) is asked
             # in a new generation of the same product, whose packet lists it so the person can answer it
             lapsed = self._lapsed(project_id, gen, scope) if gen is not None and gen.get("basis") == basis else []
-            if gen is None or gen.get("basis") != basis or lapsed:
+            # cold review 3 N3-02: a generation recorded before packets named their generation is replaced (its packet
+            # could be answered by a decision signed for another generation)
+            unbound = gen is not None and bool(gen.get("packet_digest")) and "packet_binding" not in gen
+            if gen is None or gen.get("basis") != basis or lapsed or unbound:
                 if lapsed and (key := ("lapsed", project_id, int(gen["generation"]), tuple(lapsed))) \
                         not in self._announced:
                     self._announced.add(key)
@@ -844,6 +904,11 @@ class QualificationTestReview:
             raise PolicyDenied(f"the packet of generation {gen['generation']} is unreadable ({type(e).__name__})")
         if packet_digest(packet) != gen.get("packet_digest") or packet.get("project_id") != project_id:
             raise PolicyDenied(f"the packet file of generation {gen['generation']} is not the recorded packet")
+        # cold review 3 N3-02: the packet names exactly this generation (number, basis, the recorded nonce)
+        if "packet_binding" not in gen or packet.get("generation") != gen.get("packet_binding") or (
+                gen["packet_binding"] and (gen["packet_binding"].get("number") != gen["generation"]
+                                           or gen["packet_binding"].get("basis") != gen.get("basis"))):
+            raise PolicyDenied(f"the packet of generation {gen['generation']} does not name that generation (N3-02)")
         return packet
 
     def decide(self, a: Mapping[str, Any]):
@@ -881,7 +946,9 @@ class QualificationTestReview:
             who = {"kind": "human", "id": str(body["reviewer"]["identity"])}
             if not self.roles(who["id"]):
                 raise PolicyDenied(f"{who['id']} holds no ACTIVE reviewer key")
-            mine = record_digest(dict(signed))
+            # cold review 3 N3-02: a decision is identified by the digest of its SIGNED body (never of the file, which
+            # can carry unsigned extra keys), so a copy wrapped differently is the same decision
+            mine = record_digest(dict(body))
             applied, complete = self._apply(pid, gen, body, who, mine)
         except (PolicyDenied, ValidationError, KeyError, TypeError) as exc:
             self._refuse(pid, gen, f, raw, f"{type(exc).__name__}: {exc}")
@@ -931,7 +998,8 @@ class QualificationTestReview:
         n = gen["generation"]
         for _ in range(8):
             if mine in (gen.get("applied") or ()) or self._put_generation(
-                    pid, gen, "applied", applied=sorted({*(gen.get("applied") or ()), mine})):
+                    pid, gen, "applied", applied=sorted({*(gen.get("applied") or ()), mine}),
+                    spent_decisions={**self._spent(gen), mine: int(n)}):
                 break
             gen = self.generation(pid)
             if gen is None or gen["generation"] != n:
@@ -961,6 +1029,11 @@ class QualificationTestReview:
         n = gen["generation"]
         tests = dict(gen.get("tests") or {})
         for _ in range(8):
+            applied_in = self._spent(gen)                       # N3-02: project-wide, every generation so far
+            if applied_in.get(mine, n) != n:
+                raise PolicyDenied(f"this signed decision was applied in generation {applied_in[mine]}; a decision "
+                                   "answers the generation it was signed for only and is never applied again in "
+                                   f"another (generation {n} needs the person's new decision; N3-02)")
             reqs = dict(gen.get("requests") or {})
             approvals = self._approvals(pid)
             by_id = {a.entity_id: a for a in approvals}
@@ -1014,7 +1087,8 @@ class QualificationTestReview:
                    for h, x, want in keep + plan if x.entity_id not in (bound.get(h) or ())]
             if new and not self._put_generation(
                     pid, gen, "answered", answered=sorted(answered + new, key=lambda e: (
-                        str(e.get("decision")), str(e.get("handle")), str(e.get("approval"))))):
+                        str(e.get("decision")), str(e.get("handle")), str(e.get("approval")))),
+                    spent_decisions={**applied_in, mine: int(n)}):
                 gen = self.generation(pid)
                 if gen is None or gen["generation"] != n:
                     raise PolicyDenied(f"generation {n} was superseded while its decision was applied (nothing "
