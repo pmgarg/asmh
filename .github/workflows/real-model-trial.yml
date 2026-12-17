@@ -11,7 +11,10 @@
 # call): the reservation must exist once, be open (single use), be a real-model trial reservation, hold at least the
 # budget, and fit the aggregate cap counted once; "<run>-resume-<N>" continues the closed trial <run> after
 # continuations 1..N-1 closed, within what that trial has left. The run refuses a budget above USD 10 (owner approval
-# 2026-12-15 14:02 UTC; was USD 5).
+# 2026-12-15 14:02 UTC; was USD 5). Cold review 2 N2-14: a USD 0 step first computes this generation's ALLOWANCE from
+# the trial's kept identity record on the runner (tools/trial_allowance.py: the dispatch budget on a first generation,
+# min(dispatch, what the trial has left) on a resume); the reservation gate, the strict scale preflight and the trial
+# itself all get that amount, never the dispatch input.
 name: real-model-trial
 on:
   workflow_dispatch:
@@ -55,9 +58,18 @@ jobs:
           test -s "$ASMH_MODEL_LEDGER"
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - run: uv sync --frozen
-      - name: Aggregate model budget bound to the dispatch's reservation (owner cap across all workstreams and runners)
+      - name: This generation's allowance from the trial's kept identity record (USD 0; a resume's is what the trial has left)
+        id: allowance
         env:
           BUDGET: ${{ inputs.budget_usd }}
+          LEDGER_RUN: ${{ inputs.ledger_run }}
+        run: |
+          ALLOWANCE="$(uv run --frozen python -I tools/trial_allowance.py --reservation "$LEDGER_RUN" --budget "$BUDGET")"
+          echo "allowance_usd=$ALLOWANCE" >> "$GITHUB_OUTPUT"
+          echo "dispatch budget USD $BUDGET, this generation's allowance USD $ALLOWANCE"
+      - name: Aggregate model budget bound to the dispatch's reservation (owner cap across all workstreams and runners)
+        env:
+          BUDGET: ${{ steps.allowance.outputs.allowance_usd }}
           LEDGER_RUN: ${{ inputs.ledger_run }}
           ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
         run: python3 -I tools/model_budget.py check --reservation "$LEDGER_RUN" --usd "$BUDGET" --purpose trial --ledger "$ASMH_MODEL_LEDGER"
@@ -76,16 +88,17 @@ jobs:
           bash tools/build_runner_image.sh
           bash tools/build_pi_image.sh
       - name: Scale preflight, strict (USD 0; real Pi runtime, scripted model; any size finding stops the paid run)
-        # cold review P1-7: tools/scale_preflight.py as the paid run's gate, for the dispatch's own model and budget
-        # (--strict also refuses to run without them). Prints sizes, counts and reasons only, never a prompt
+        # cold review P1-7: tools/scale_preflight.py as the paid run's gate, for the dispatch's own model and this
+        # generation's allowance (N2-14; --strict also refuses to run without them). Prints sizes, counts and reasons
+        # only, never a prompt
         env:
           ASMH_MODEL_ID: ${{ inputs.model }}
-          ASMH_MODEL_BUDGET_USD: ${{ inputs.budget_usd }}
+          ASMH_MODEL_BUDGET_USD: ${{ steps.allowance.outputs.allowance_usd }}
         run: uv run --frozen python tools/scale_preflight.py --strict --report "$RUNNER_TEMP/scale-preflight.json"
-      - name: One real-model composed trial (spends at most the budget)
+      - name: One real-model composed trial (spends at most this generation's allowance)
         env:
           ASMH_REQUIRE_GRADER: "1"
-          ASMH_MODEL_BUDGET_USD: ${{ inputs.budget_usd }}
+          ASMH_MODEL_BUDGET_USD: ${{ steps.allowance.outputs.allowance_usd }}
           ASMH_LEDGER_RUN: ${{ inputs.ledger_run }}
           ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
           ASMH_MODEL_ID: ${{ inputs.model }}
