@@ -12,7 +12,8 @@ Modes (job["mode"]):
   build / own_tests  the candidate's command as uid 10001 (no capabilities, no_new_privs) in /ws
   in_process         the trusted runner (/runner/inproc_runner.py) as uid 0 holding ONLY CAP_SETUID/CAP_SETGID; its
                      child drops to 10001 before importing candidate code; the report goes to /out/res (uid 0)
-  service            the candidate's service as uid 10001 on 127.0.0.1:<port>; once it accepts connections, the
+  service            the candidate's service as uid 10001 on 127.0.0.1:<port> (environment: ENV plus the validated
+                     startup settings ``env`` of the job, CR-0020); once it accepts connections, the
                      agent serves it on vsock port <vsock_port> (the declared test interface, LLD C19.1
                      test_interface_only) and nothing else; the host ends the VM
   driver             the controller's black-box driver (protected tests, no candidate code) as uid 10001; "candidate"
@@ -132,10 +133,28 @@ def wait_tcp(port, deadline):
     return False
 
 
+def service_env(job):
+    """The candidate service's environment: the agent's fixed ENV plus the startup settings the host's verification
+    controller validated for this test (CR-0020 ``launch_env``). A setting may never replace an ENV variable, and a name
+    or value that is not a plain single-line string is refused (ValueError: the agent reports an error, never a result)."""
+    extra = job.get("env") or {}
+    if not isinstance(extra, dict):
+        raise ValueError("launch env must be a mapping")
+    env = dict(ENV)
+    for k, v in sorted(extra.items()):
+        if not isinstance(k, str) or not isinstance(v, str) or not k or not k.replace("_", "").isalnum() \
+                or not k[0].isalpha() or any(c in v for c in "\0\r\n"):
+            raise ValueError(f"launch setting {k!r} refused (names [A-Za-z][A-Za-z0-9_]*, single-line string values)")
+        if k in env:
+            raise ValueError(f"launch setting {k} would replace the verifier's own {k}")
+        env[k] = v
+    return env
+
+
 def service(job):
     run("mount", "-o", "remount,ro", "/ws")           # the candidate under black-box test holds its code read-only
     port, vport = int(job["port"]), int(job["vsock_port"])
-    env = dict(ENV)
+    env = service_env(job)
     log = open(os.path.join(OUT, "log"), "wb")
     subprocess.Popen([*DROP, "timeout", "-s", "KILL", str(int(job["timeout_s"])), *job["argv"]], cwd="/ws", env=env,
                      stdout=log, stderr=subprocess.STDOUT)
