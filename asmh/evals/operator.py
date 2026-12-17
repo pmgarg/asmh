@@ -194,6 +194,11 @@ class EvaluationOperator:
         self.record(DECISION_RECORD, record_id, data, project_id=project_id, actor=dict(OPERATOR),
                     idempotency_key=f"operator-decision:{key}:{version}", expected_version=version)
 
+    def _current_draft(self, requirement_id: str) -> Any:
+        with self.store.read() as u:
+            cur = u.projections.get("requirement", requirement_id)
+        return cur if cur is not None and cur.state == "DRAFT" and not cur.data.get("derived_from") else None
+
     def submit_specs(self, project_id: str, requirements: Any) -> list[str]:
         """CR-0012 amendment 1, act SPEC_SUBMIT: on an evaluation project under the rule, submit (Q01) each DRAFT
         requirement whose automated review is attached to its CURRENT version and passes the SPEC checks, through C's
@@ -209,10 +214,20 @@ class EvaluationOperator:
                  and p.state == "DRAFT" and not p.data.get("derived_from")), key=lambda p: p.entity_id)
         out = []
         for p in drafts:
-            d = thaw(p.data)
+            # checkpoint 20 (CP19-01 Pi drill): the checks and the decision key are read from ONE state of the draft.
+            # Submitting an earlier draft re-attaches the set review to the others, so the snapshot above can be stale
+            # by now: deciding on it once logged a LEFT_OPEN on an old FAIL review under the key of the new PASS one,
+            # and the draft was never decided again. Re-read it; if it changes while its review is read, wait a round.
+            p = self._current_draft(p.entity_id)
+            if p is None:
+                continue
             attached = requirements.attached_review(p.entity_id)
             if attached is None:
                 continue                                 # no review on the current version yet: wait, decide nothing
+            again = self._current_draft(p.entity_id)
+            if again is None or again.version != p.version:
+                continue                                 # changed while its review was read: decide next round
+            d = thaw(p.data)
             # run 41 (49893759862): the set review is re-attached to unchanged drafts once the draft set changes, so a
             # draft left open on an early FAIL review is decided again on every new attached review (key = content
             # binding AND review), never only when its own content changes
