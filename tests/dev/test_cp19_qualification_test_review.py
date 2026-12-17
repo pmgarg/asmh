@@ -63,6 +63,11 @@ def _qualification_approvals(p, state=None):
             and (state is None or a.state == state)]
 
 
+def _gen(p, port):
+    """The folder of the packet generation in force (CP20-01: review_dir/<project>/gen-<n>/)."""
+    return port._gen_dir(p.prj, port.generation(p.prj))
+
+
 def _resume(p):
     """The same trial driven on (its registered limits and counts continue from committed state, never reset)."""
     return p.conductor.run()
@@ -79,7 +84,7 @@ def test_the_qualification_review_waits_for_the_person_and_only_their_signed_dec
     asked = _qualification_approvals(p, "REQUESTED")
     assert asked and {a["kind"] for a in rec.pending_human} >= {"TEST_REVIEW"}
     assert rec.completion["protected_tests_qualified"] and not rec.completion["verified_baseline"]
-    packet = json.loads((tmp_path / "reviews" / p.prj / PACKET_FILE).read_text())
+    packet = json.loads((_gen(p, port) / PACKET_FILE).read_text())
     assert {t["handle"] for t in packet["tests"]} == {a.data["subject"]["id"] for a in asked}
     for t in packet["tests"]:                      # vacuity verified and evidence of this candidate, recorded
         assert t["vacuity"]["status"] == "OK" and t["evidence_ids"]
@@ -97,7 +102,7 @@ def test_the_qualification_review_waits_for_the_person_and_only_their_signed_dec
     # negative: a decision for other evidence than the packet shows is refused; the review stays open
     shown = json.loads(json.dumps(packet))
     shown["tests"][0]["evidence_ids"] = ["evd_other"]
-    d = tmp_path / "reviews" / p.prj
+    d = _gen(p, port)
     (d / DECISION_FILE).write_text(json.dumps(_sign(cred, shown)))
     assert _resume(p).outcome == "AWAITING_HUMAN"
     assert port.refused and "another packet" in port.refused[-1]["reason"] and (d / "refused.txt").exists()
@@ -127,9 +132,9 @@ def test_a_denied_or_superseded_qualification_review_never_qualifies(store, evid
     cred, trust = owner
     p, rec, op, port = _qualifying_trial(store, evidence, base_registry, tmp_path, trust)
     assert rec.outcome == "AWAITING_HUMAN", (rec.outcome, rec.blockers)
-    packet = json.loads((tmp_path / "reviews" / p.prj / PACKET_FILE).read_text())
+    packet = json.loads((_gen(p, port) / PACKET_FILE).read_text())
     first, rest = packet["tests"][0]["handle"], [t["handle"] for t in packet["tests"][1:]]
-    (tmp_path / "reviews" / p.prj / DECISION_FILE).write_text(
+    (_gen(p, port) / DECISION_FILE).write_text(
         json.dumps(_sign(cred, packet, {first: "DENY", **{h: "APPROVE" for h in rest}})))
     end = _resume(p)
     # a DENY is the person's answer: the trial does not become DONE on it and the gate names the test
