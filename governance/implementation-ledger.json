@@ -4091,14 +4091,16 @@
     "tests/dev/test_gateway_run_budget.py",
     "governance/handoffs/phase1-ws-b-batch-09.md",
     "tests/dev/test_benchmark_env.py",
-    "governance/handoffs/phase1-ws-b-review-18.md"
+    "governance/handoffs/phase1-ws-b-review-18.md",
+    "governance/handoffs/phase1-ws-b-review-19.md"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-b-cp40",
-    "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
-    "commit": "52d0aaec037bbd9ed985fec360a602e41efea54b",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49853082867"
+    "branch": "phase1/ws-b-cp43",
+    "handoff": "governance/handoffs/phase1-ws-b-review-19.md",
+    "commit": "5e876dd8931f01926d01a552f9e03e7b13e4081a",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50092546168",
+    "extra_runs": []
    },
    "requirements": [
     "NFR-SE-05",
@@ -4114,7 +4116,12 @@
     "tests/dev/test_gateway_run_budget.py::test_forwarded_call_reserves_then_settles_with_provider_figures",
     "tests/dev/test_gateway_run_budget.py::test_gateway_refusal_releases_and_spends_nothing",
     "tests/dev/test_gateway_run_budget.py::test_exhausted_run_budget_suspends_the_task_and_forwards_nothing",
-    "tests/dev/test_gateway_run_budget.py::test_a_run_budget_needs_its_run_id"
+    "tests/dev/test_gateway_run_budget.py::test_a_run_budget_needs_its_run_id",
+    "tests/dev/test_model_routes.py::test_a_paid_route_forwards_only_under_its_exact_open_real_model_reservation",
+    "tests/dev/test_model_routes.py::test_unknown_closed_duplicated_and_mismatched_reservations_refuse_before_forwarding",
+    "tests/dev/test_model_routes.py::test_an_unreadable_ledger_file_refuses_a_paid_call",
+    "tests/dev/test_model_routes.py::test_a_resume_continues_its_closed_base_without_resetting_the_budget",
+    "tests/dev/test_model_routes.py::test_reserved_harness_addresses_pass_and_a_redacted_body_is_not_inflated"
    ],
    "code_refs": [
     "asmh/security/model_routes.py",
@@ -4177,17 +4184,18 @@
     "governance/handoffs/phase1-ws-b-batch-07.md",
     "https://github.com/pmgarg/asmh/actions/runs/48968116586",
     "governance/handoffs/phase1-ws-b-review-14.md",
-    "governance/handoffs/phase1-ws-b-review-15.md"
+    "governance/handoffs/phase1-ws-b-review-15.md",
+    "governance/handoffs/phase1-ws-b-review-19.md"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-17.md",
-    "commit": "6dd17785ad049d6d1a65463936309c196a107dc5",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49378487355",
+    "branch": "phase1/ws-b-cp43",
+    "handoff": "governance/handoffs/phase1-ws-b-review-19.md",
+    "commit": "5e876dd8931f01926d01a552f9e03e7b13e4081a",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50092546168",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49378487343",
-     "https://github.com/pmgarg/asmh/actions/runs/49444243324"
+     "https://github.com/pmgarg/asmh/actions/runs/50086037471",
+     "https://github.com/pmgarg/asmh/actions/runs/50092546550"
     ]
    },
    "requirements": [
@@ -4224,7 +4232,8 @@
    "evidence_scope": "COMPONENT",
    "integration_pending": [
     {
-     "item": "CP18 section 10 item 9.3: the deployed signer (signer_deploy serve) is not yet the composed plane's evidence signer; D's EvidencePublisher accepts the evidence_path_from_client producer (ws-d-cp25), the composed KVM dependency scenario will run it"
+     "item": "CP18 section 10 item 9.3: the deployed signer (signer_deploy serve) is not yet the composed plane's evidence signer; D's EvidencePublisher accepts the evidence_path_from_client producer (ws-d-cp25), the composed KVM dependency scenario will run it",
+     "exercised": "tests/dev/kvm_dep_mediation.py (run 50086037471): signer_deploy serve with an mTLS client for the trial project is the trial's evidence path (evidence_path_from_client); 14 EVIDENCE rows verified by an independent EvidenceVerifier over the live key register, signer asmh-verification-controller, key_project = the trial project"
     }
    ]
   },
@@ -6646,16 +6655,18 @@
     "governance/handoffs/phase1-ws-b-review-13.md",
     "governance/handoffs/phase1-ws-b-review-14.md",
     "governance/handoffs/phase1-ws-b-review-15.md",
-    "governance/handoffs/phase1-ws-b-review-18.md"
+    "governance/handoffs/phase1-ws-b-review-18.md",
+    "governance/handoffs/phase1-ws-b-review-19.md"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
-    "commit": "f09a7f530bcc0665a43a83825d7c2b5cec6cd834",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49444243332",
+    "branch": "phase1/ws-b-cp43",
+    "handoff": "governance/handoffs/phase1-ws-b-review-19.md",
+    "commit": "5e876dd8931f01926d01a552f9e03e7b13e4081a",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50092546168",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49444243324"
+     "https://github.com/pmgarg/asmh/actions/runs/50086037471",
+     "https://github.com/pmgarg/asmh/actions/runs/50092546550"
     ]
    },
    "requirements": [
@@ -6710,7 +6721,10 @@
     "tests/dev/test_dep_proposals.py::test_another_runs_members_are_not_part_of_this_runs_lock",
     "tests/dev/test_dep_proposals.py::test_an_ask_closure_is_rejected_with_the_pending_security_review",
     "tests/dev/test_dep_proposals.py::test_without_a_controller_or_from_another_source_the_proposal_fails_closed",
-    "tests/dev/test_dep_proposals.py::test_run_subject_is_the_pipelines_subject_shape"
+    "tests/dev/test_dep_proposals.py::test_run_subject_is_the_pipelines_subject_shape",
+    "tests/dev/test_dep_sources.py::test_the_merge_boundary_recheck_runs_inside_a_committing_transaction_and_writes_nothing",
+    "tests/dev/test_dep_sources.py::test_the_merge_boundary_recheck_needs_a_granted_ask_and_never_requests_one",
+    "tests/dev/kvm_dep_mediation.py::test_an_agent_dependency_is_mediated_end_to_end_with_the_deployed_signer"
    ],
    "code_refs": [
     "asmh/security/admission.py",
@@ -6730,14 +6744,15 @@
      "exercised": "tests/dev/test_dependency_proposal_composed.py::test_a_builder_runs_dependency_proposals_are_admitted_through_the_composed_pipeline_and_install"
     },
     {
-     "item": "CP18 section 10: composed KVM dependency-mediation scenario (agent proposal in a microVM, registry facts from pypi.org, admission, hash-bound install, dependency-bearing build, verification, merge-tree admission, sandbox refusal, deployed signer) not yet run (A, B, D)"
+     "item": "CP18 section 10: composed KVM dependency-mediation scenario (agent proposal in a microVM, registry facts from pypi.org, admission, hash-bound install, dependency-bearing build, verification, merge-tree admission, sandbox refusal, deployed signer) not yet run (A, B, D)",
+     "exercised": "tests/dev/kvm_dep_mediation.py::test_an_agent_dependency_is_mediated_end_to_end_with_the_deployed_signer (kvm-dep-mediation run 50086037471 on 3fa0e5a6, an ancestor of cp43 with the same scenario and dependency code: KVM_DEP_MEDIATION_OK, all agent runs and verification MICROVM; registry is a local approved test registry behind the guarded fetcher, not pypi.org)"
     },
     {
      "item": "composed admission -> install -> verify -> merge on the exact tree with the real plane controller (replaces the stand-in in test_merge_dependency_admission.py)",
      "exercised": "tests/dev/test_dependency_build_merge_composed.py::test_an_admitted_dependency_is_built_verified_and_merged_on_the_exact_tree"
     }
    ],
-   "limitations": "Integration (CP18-08): Composed (D, ws-d-cp25/ws-exit-realmodel): tests/dev/test_dependency_build_merge_composed.py runs the real plane controller from admission to merge, revocation and unmediated manifests. Missing: the agent's own proposal through the pipeline, and the KVM run with real pypi.org and the deployed signer.",
+   "limitations": "Integration (CP18-08): Composed (D, ws-d-cp25/ws-exit-realmodel): tests/dev/test_dependency_build_merge_composed.py runs the real plane controller from admission to merge, revocation and unmediated manifests. Missing: the agent's own proposal through the pipeline, and the KVM run with real pypi.org and the deployed signer. Section 9 KVM scenario green (run 50086037471); its registry is a local approved test registry (real HTTP, production guarded fetcher), pypi.org itself is covered by tools/dep_registry_probe.py.",
    "integrated_tests": [
     "tests/dev/test_dependency_proposal_composed.py::test_a_builder_runs_dependency_proposals_are_admitted_through_the_composed_pipeline_and_install",
     "tests/dev/test_dependency_proposal_composed.py::test_a_proposed_hash_that_is_not_the_registrys_commits_no_admission",
