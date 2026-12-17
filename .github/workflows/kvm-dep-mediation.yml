@@ -1,0 +1,61 @@
+# Checkpoint 19 section 9 (B's bundle-signing blocker): the scripted-agent dependency scenario on the KVM runner.
+# tests/dev/kvm_dep_mediation.py drives A's composed trial (pi=True, microvm) with B's dependency controller
+# (trial(dependencies=...)), B's deployed project signer (trial(evidence=ProjectEvidencePath(...))) and a local
+# approved test registry on 127.0.0.1: a real agent dependency.add proposal, admission, hash-pinned install, a
+# dependency-bearing build verified independently, the merge-tree admission recheck and a refused unmediated
+# install. The model is scripted: no model spend.
+name: kvm-dep-mediation
+on:
+  push:
+    branches: ["phase1/ws-b-*"]
+    paths: ["tests/dev/kvm_dep_mediation.py", ".github/workflows/kvm-dep-mediation.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kvm-runner
+  cancel-in-progress: false
+env:
+  UV_FROZEN: "1"
+jobs:
+  dep-mediation:
+    if: github.repository == 'pmgarg/asmh'
+    runs-on: [self-hosted, linux, kvm]
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Dependency scenario present on this commit
+        id: tool
+        run: |
+          if [ -f tests/dev/kvm_dep_mediation.py ] && [ -f asmh/security/agent_vm.py ]; then echo "present=true" >> "$GITHUB_OUTPUT"
+          else echo "tests/dev/kvm_dep_mediation.py or asmh/security/agent_vm.py is not on this commit, nothing to run"; fi
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        if: steps.tool.outputs.present == 'true'
+      - run: uv sync --frozen
+        if: steps.tool.outputs.present == 'true'
+      - name: Host prerequisites
+        if: steps.tool.outputs.present == 'true'
+        run: ls -l /dev/kvm && test -r /dev/kvm && test -w /dev/kvm && docker version --format '{{.Server.Version}}'
+      - name: Pinned Firecracker and guest kernel (SHA-256 checked)
+        if: steps.tool.outputs.present == 'true'
+        run: uv run --frozen python tools/bench_env.py fetch "$HOME/.cache/asmh-bench"
+      - name: Trial rootfs (D's verification executor)
+        if: steps.tool.outputs.present == 'true'
+        run: bash tools/build_trial_rootfs.sh "$RUNNER_TEMP/rootfs"
+      - name: Runner and Pi images
+        if: steps.tool.outputs.present == 'true'
+        run: |
+          bash tools/build_runner_image.sh
+          bash tools/build_pi_image.sh
+      - name: Dependency scenario, agent runs and verification in microVMs (no model spend)
+        if: steps.tool.outputs.present == 'true'
+        env:
+          ASMH_REQUIRE_GRADER: "1"
+        run: |
+          export ASMH_BENCH_ARTEFACTS="$HOME/.cache/asmh-bench" ASMH_TRIAL_ROOTFS="$RUNNER_TEMP/rootfs/rootfs.ext4"
+          export ASMH_KVM_REPORT="$RUNNER_TEMP/kvm-dep-mediation.json"
+          uv run --frozen python -m pytest -q -p no:cacheprovider tests/dev/kvm_dep_mediation.py
+          grep -q '"KVM_DEP_MEDIATION_OK"' "$ASMH_KVM_REPORT"
+      - name: Scenario report
+        if: always() && steps.tool.outputs.present == 'true'
+        run: cat "$RUNNER_TEMP/kvm-dep-mediation.json" 2>/dev/null || true
