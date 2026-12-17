@@ -475,15 +475,13 @@ def _source_review(report: dict):
 
 def test_one_real_model_composed_trial_in_microvms(producer, verifier, policy_trust, signed_base, tmp_path,  # noqa: F811
                                                    pi_image, monkeypatch):
-    _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch, resume=False)
-
-
-def test_resume_the_waiting_real_model_trial(producer, verifier, policy_trust, signed_base, tmp_path,  # noqa: F811
-                                             pi_image, monkeypatch):
-    """CP19-01: dispatched on the reservation `<original>-resume` after the person signed: a new process composes a
-    fresh plane on the trial's own files (run_state), C02.7 recovery first, and drives the SAME project on. The
-    project's committed budget account stays the hard cap on the total; the conductor's limits continue."""
-    _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch, resume=True)
+    """One real-model composed trial. The workflow runs this whole file, so the reservation decides the mode: a
+    dispatch on `<original reservation>-resume` (after the person signed) RESUMES the waiting trial (CP19-01): a new
+    process composes a fresh plane on the trial's own files (run_state), C02.7 recovery first, and drives the SAME
+    project on; the project's committed budget account stays the hard cap on the total and the conductor's limits
+    continue. Any other reservation starts a new trial (refused if that reservation already has one)."""
+    _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
+           resume=os.environ["ASMH_LEDGER_RUN"].endswith(RESUME_SUFFIX))
 
 
 def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch, *, resume: bool):  # noqa: F811
