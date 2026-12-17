@@ -385,6 +385,44 @@ def test_pi_smoke_composes_the_smoke_purpose_with_its_ledger_file():
     src = (ROOT / "tools/pi_smoke.py").read_text()
     assert "reservation_purpose=RESERVATION_SMOKE" in src and "ledger_path=Path(a.ledger_file)" in src
     assert 'os.environ.get("ASMH_MODEL_LEDGER")' in src
+    # cold review 3 (P1-1 residual): no fallback to the dispatched checkout's ledger
+    assert 'ROOT / "governance/budget/model-spend.json"' not in src
+    # pi-smoke.yml hands the governance ref's copy to the smoke explicitly
+    smoke = [r for _, r, env in paid_steps((ROOT / ".github/workflows/pi-smoke.yml").read_text())
+             if "tools/pi_smoke.py" in r]
+    assert smoke and all('--ledger-file "$ASMH_MODEL_LEDGER"' in r for r in smoke), smoke
+
+
+def _pi_smoke():
+    spec = importlib.util.spec_from_file_location("pi_smoke_cp21", ROOT / "tools/pi_smoke.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_pi_smoke_without_a_ledger_path_is_refused_before_anything_runs(tmp_path, monkeypatch, capsys):
+    """Cold review 3, P1-1 residual: without --ledger-file or ASMH_MODEL_LEDGER the smoke refuses (exit 2) and never
+    falls back to the checkout's governance/budget/model-spend.json; a path inside the checkout is refused too."""
+    smoke = _pi_smoke()
+    monkeypatch.delenv("ASMH_MODEL_LEDGER", raising=False)
+    key = tmp_path / "key"
+    key.write_text("not-a-key")
+    assert smoke.main(["--budget-usd", "0.05", "--key-file", str(key)]) == 2
+    assert "no ledger file" in capsys.readouterr().err
+    assert smoke.main(["--budget-usd", "0.05", "--key-file", str(key), "--ledger-file", ""]) == 2
+    assert "no ledger file" in capsys.readouterr().err
+    checkout = ROOT / "governance/budget/model-spend.json"
+    assert smoke.main(["--budget-usd", "0.05", "--key-file", str(key), "--ledger-file", str(checkout)]) == 2
+    assert "inside the dispatched checkout" in capsys.readouterr().err
+    monkeypatch.setenv("ASMH_MODEL_LEDGER", str(checkout))
+    assert smoke.main(["--budget-usd", "0.05", "--key-file", str(key)]) == 2
+    assert "inside the dispatched checkout" in capsys.readouterr().err
+    monkeypatch.setenv("ASMH_MODEL_LEDGER", str(tmp_path / "missing.json"))
+    assert smoke.main(["--budget-usd", "0.05", "--key-file", str(key)]) == 2
+    assert "does not exist" in capsys.readouterr().err
+    gov = tmp_path / "model-spend.json"
+    gov.write_text(json.dumps(ledger(s("r:smoke", 0.10))))
+    assert smoke.ledger_file_problem(str(gov)) is None
 
 
 # ------------------------------------------------------------------------------------------------ the workflow (CI)
@@ -560,3 +598,77 @@ def test_the_workflow_check_refuses_an_unbound_paid_step_of_every_kind():
         run: uv run --frozen python tools/pipeline_baseline.py regrade --run-dir x --report y --out z
 """
     assert workflow_problems(regrade, "benchmark") == []
+
+
+# ------------------------------------------------------------------------- the reviewer register (cold review 3 N3-04)
+# The trial verifies the owner's signatures (a signed reconciliation, the person's source review) against the reviewer
+# register; it must come from the protected governance ref like the ledger: written by `git show
+# origin/governance/phase1-controls:governance/reviewers/register.json` to the runner's temp directory after the ref
+# is fetched, and handed to every paid trial step as ASMH_REVIEWER_REGISTER; no step reads the checkout's register.
+REGISTER = "governance/reviewers/register.json"
+
+
+def register_problems(text: str) -> list[str]:
+    runs = _steps(text)
+    out = []
+    fetch = [i for i, r, _ in runs if "git fetch" in r and "governance/phase1-controls" in r]
+    show = [(i, r, env) for i, r, env in runs if f"git show {GOV_REF}:{REGISTER} >" in r]
+    if not show:
+        return ["no step writes the reviewer register from the governance ref"]
+    i, r, env = show[0]
+    if not fetch or fetch[0] > i:
+        out.append("the reviewer register is shown before the governance ref is fetched")
+    line = next(ln for ln in r.splitlines() if f"git show {GOV_REF}:{REGISTER}" in ln)
+    target = line.split(">", 1)[1].strip().strip('"')
+    if target.startswith("$") and target[1:].strip("{}") in env:
+        target = env[target[1:].strip("{}")]
+    if "runner.temp" not in target and "RUNNER_TEMP" not in target:
+        out.append(f"the governance reviewer register is written to {target}, not the runner's temp directory")
+    paid = paid_steps(text)
+    if not paid:
+        out.append("no paid step found")
+    for j, _, penv in paid:
+        if penv.get("ASMH_REVIEWER_REGISTER") != target:
+            out.append(f"paid step {j} does not receive the governance reviewer register (ASMH_REVIEWER_REGISTER)")
+        if j < i:
+            out.append(f"paid step {j} runs before the governance reviewer register is written")
+    if any(REGISTER in r and f"{GOV_REF}:{REGISTER}" not in r for _, r, _ in runs) or \
+            any(REGISTER in v and "runner.temp" not in v for _, _, e in runs for v in e.values()):
+        out.append("a step reads the dispatched checkout's reviewer register")
+    return out
+
+
+def test_the_trial_workflow_on_the_candidate_reads_the_reviewer_register_from_the_governance_ref():
+    """Fails until the governance patch (real-model-trial.yml: write the reviewer register from the governance ref to
+    $RUNNER_TEMP and pass ASMH_REVIEWER_REGISTER to the trial) lands on the candidate: the workflow is a protected
+    path (cold review 3 N3-04; owner prerequisite with N2-06)."""
+    assert register_problems(WORKFLOW.read_text()) == []
+
+
+GOOD_REGISTER = GOOD.replace('''          git show origin/governance/phase1-controls:governance/budget/model-spend.json > "$ASMH_MODEL_LEDGER"
+''', '''          git show origin/governance/phase1-controls:governance/budget/model-spend.json > "$ASMH_MODEL_LEDGER"
+      - name: register
+        env:
+          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
+        run: |
+          git show origin/governance/phase1-controls:governance/reviewers/register.json > "$ASMH_REVIEWER_REGISTER"
+''').replace('''          ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
+        run: uv run --frozen python -m pytest''', '''          ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
+          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
+        run: uv run --frozen python -m pytest''')
+
+
+def test_the_register_check_accepts_the_governance_form_and_refuses_the_checkout_forms():
+    assert GOOD_REGISTER != GOOD and workflow_problems(GOOD_REGISTER) == [] and register_problems(GOOD_REGISTER) == []
+    assert register_problems(GOOD)                                                   # no register step at all
+    for old, new in ((f"git show {GOV_REF}:{REGISTER}", f"cat {REGISTER}"),            # the checkout's copy
+                     ("          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json\n        run: uv",
+                      "        run: uv"),                                              # not handed to the trial
+                     ("          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json\n        run: uv",
+                      f"          ASMH_REVIEWER_REGISTER: {REGISTER}\n        run: uv"),   # the checkout's path
+                     ("          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json\n        run: |",
+                      "          ASMH_REVIEWER_REGISTER: /home/runner/reviewer-register.json\n        run: |"),
+                     ("git fetch --no-tags", "echo")):                                 # ref never fetched
+        bad = GOOD_REGISTER.replace(old, new)
+        assert bad != GOOD_REGISTER, old
+        assert register_problems(bad), old

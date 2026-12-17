@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from asmh.evals import trial_resume as TR
-from asmh.evals.reviewers import INDEPENDENT_VERIFIER, ReviewerRegister, ReviewerTrust, load_credential, provision
+from asmh.evals.reviewers import OWNER_APPROVER, ReviewerRegister, ReviewerTrust, load_credential, provision
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import needs_grader
 
@@ -41,9 +41,10 @@ OWNER: dict = {}
 @pytest.fixture(autouse=True)
 def owner_key(tmp_path):
     """Checkpoint 21 cold review 2 N2-08: a reconciliation is signed by a registered owner key and verified through
-    ReviewerTrust. A synthetic owner key (HMAC, held by the verifier here) and its register, one per test."""
+    ReviewerTrust. Cold review 3 N3-04: the owner's OWNER_APPROVER key only. A synthetic owner key (HMAC, held by the
+    verifier here) and its register, one per test."""
     path = tmp_path / "owner-config" / "owner.cred"
-    entry = provision(path, "owner-test-verifier", INDEPENDENT_VERIFIER)
+    entry = provision(path, "owner-test-verifier", OWNER_APPROVER)
     cred = load_credential(path)
     OWNER.update(cred=cred, entry=entry, trust=ReviewerTrust(ReviewerRegister([entry]), [cred]))
     yield OWNER

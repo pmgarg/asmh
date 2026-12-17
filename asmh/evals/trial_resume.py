@@ -12,11 +12,16 @@ says whose state it is and under what it ran, and checks it before any carried s
   unless an explicit reconciliation record names every changed field with its exact old and new value, a reason and
   who decided, for exactly this generation of the trial. Checkpoint 21 cold review 2 N2-08: the record is
   AUTHENTICATED (format ``asmh-trial-reconciliation/2``): signed, after the person typed the confirmation phrase shown
-  with the change, by an ACTIVE registered owner key (INDEPENDENT_VERIFIER or OWNER_APPROVER, verified through
-  ReviewerTrust exactly as the human source and test reviews are; ``tools/reviewer_cli.py reconcile``), and bound to
-  the reservation, project, generation and the MAC of the exact identity record it answers, so an unsigned, edited,
-  foreign-trial or replayed record is refused. A refused resume leaves ``reconciliation-request.json`` (the changed
-  fields, untrusted: the signed record is checked against the real values) for the CLI to show;
+  with the change, by an ACTIVE registered OWNER_APPROVER key (cold review 3 N3-04: the owner's role only, never
+  INDEPENDENT_VERIFIER, which is not an owner role; ``RECONCILIATION_SIGNER_ROLES``, not the source review's
+  SIGNER_ROLES), verified through ReviewerTrust over the reviewer register READ FROM THE PROTECTED GOVERNANCE REF
+  (``governance_register``: the workflow fetches it to the runner's temp directory and passes its path in
+  ``$ASMH_REVIEWER_REGISTER``; the dispatched checkout's register is never a trust anchor, and without that copy no
+  reconciliation is verified: a lost process stays charged its whole allowance and an environment change stays
+  refused; ``tools/reviewer_cli.py reconcile``), and bound to the reservation, project, generation and the MAC of the
+  exact identity record it answers, so an unsigned, edited, foreign-trial or replayed record is refused. A refused
+  resume leaves ``reconciliation-request.json`` (the changed fields, untrusted: the signed record is checked against
+  the real values) for the CLI to show;
 * budget: the ORIGINAL trial budget is fixed when the trial begins and never reset. Each process's allowance is the
   smaller of its dispatch budget and what the original budget has left after the cumulative spend; nothing is
   allowed once the original budget is spent;
@@ -72,6 +77,14 @@ UNKEYED_FORMATS = ("asmh-trial-state/1",)          # checkpoint 20: unkeyed dige
 RECONCILIATION_FORMAT = "asmh-trial-reconciliation/2"           # signed by a registered owner key (CP21 N2-08)
 UNSIGNED_RECONCILIATION_FORMATS = ("asmh-trial-reconciliation/1",)  # plain JSON: never accepted again
 RECONCILIATION_REQUEST_FORMAT = "asmh-trial-reconciliation-request/1"
+# cold review 3 N3-04: who may sign a trial reconciliation (it can lower a lost process's charge and accept a changed
+# harness or model): the owner's OWNER_APPROVER key only (asmh.evals.reviewers.OWNER_APPROVER). Not the source
+# review's SIGNER_ROLES, which also admits INDEPENDENT_VERIFIER (not an owner role).
+RECONCILIATION_SIGNER_ROLES = ("OWNER_APPROVER",)
+# cold review 3 N3-04: the reviewer register the trial verifies the owner's signatures against, as fetched by the
+# workflow from the protected governance ref (governance/phase1-controls:governance/reviewers/register.json) to the
+# runner's temp directory; never the dispatched checkout's copy
+REVIEWER_REGISTER_ENV = "ASMH_REVIEWER_REGISTER"
 RECONCILIATION_REQUEST = "reconciliation-request.json"
 IDENTITY_FILE = "trial-identity.json"
 LOCK_FILE = ".trial.lock"
@@ -539,10 +552,9 @@ def reconciliation_body(rec: Mapping[str, Any], *, accept: Mapping[str, Any], re
                         key_id: str, lost_process_charged_usd: float | None = None,
                         reconciled_at: str | None = None) -> dict:
     """The unsigned reconciliation of the trial whose identity record is ``rec`` (read with the runner key)."""
-    from asmh.evals.source_review import SIGNER_ROLES
-    if role not in SIGNER_ROLES:
-        raise TrialStateError(f"a trial reconciliation is signed with an owner key in one of {list(SIGNER_ROLES)}, "
-                              f"not {role}")
+    if role not in RECONCILIATION_SIGNER_ROLES:
+        raise TrialStateError(f"a trial reconciliation is signed with an owner key, one of "
+                              f"{list(RECONCILIATION_SIGNER_ROLES)}, not {role}")
     if not (isinstance(reason, str) and reason.strip()):
         raise TrialStateError("a trial reconciliation needs a reason")
     if set(accept) - set(ENVIRONMENT_FIELDS):
@@ -592,14 +604,14 @@ def reconciliation_summary(body: Mapping[str, Any]) -> str:
 
 def sign_reconciliation(body: Mapping[str, Any], credential: Any, confirm: Callable[[str], str]) -> dict:
     """Sign after the person types the exact confirmation phrase shown with the change (as the human reviews are)."""
-    from asmh.evals.source_review import SIGNER_ROLES
     if body.get("format") != RECONCILIATION_FORMAT:
         raise TrialStateError("not a trial reconciliation")
     r = body.get("reviewer") or {}
     if (r.get("identity"), r.get("role"), r.get("key_id")) != (credential.identity, credential.role, credential.key_id):
         raise TrialStateError("the reconciliation names another signer, role or key: not this credential")
-    if credential.role not in SIGNER_ROLES:
-        raise TrialStateError(f"a {credential.role} credential cannot sign a trial reconciliation")
+    if credential.role not in RECONCILIATION_SIGNER_ROLES:
+        raise TrialStateError(f"a {credential.role} credential cannot sign a trial reconciliation (the owner's "
+                              f"{'/'.join(RECONCILIATION_SIGNER_ROLES)} key only)")
     phrase = reconciliation_phrase(body)
     typed = confirm(reconciliation_summary(body) + f"\n\nType exactly: {phrase}\n")
     if not isinstance(typed, str) or typed.strip() != phrase:
@@ -608,13 +620,42 @@ def sign_reconciliation(body: Mapping[str, Any], credential: Any, confirm: Calla
             "signature": credential.sign(dict(body))}
 
 
+def governance_register(path: str | os.PathLike | None, *, checkout: Path | str) -> Any:
+    """Cold review 3 N3-04: the reviewer register the trial verifies the owner's signatures against (a trial
+    reconciliation, the person's source review): the copy of ``governance/reviewers/register.json`` the workflow
+    fetched from the PROTECTED governance ref (governance/phase1-controls) to the runner's temp directory and passed
+    as ``$ASMH_REVIEWER_REGISTER``. The dispatched checkout's register is never the trust anchor: a key added there by
+    whoever pushed the dispatched branch signs nothing. TrialStateError (fail closed) when no path is given, when the
+    path lies inside the dispatched checkout `checkout`, or when the file is missing or not a reviewer register."""
+    from asmh.core.api import AsmhError
+    from asmh.evals.reviewers import ReviewerRegister
+    if not path or not str(path).strip():
+        raise TrialStateError(f"no reviewer register from the protected governance ref (${REVIEWER_REGISTER_ENV}, "
+                              "fetched by the workflow from governance/phase1-controls); the dispatched checkout's "
+                              "register is never used: refused")
+    p = Path(path).expanduser()
+    try:
+        inside = p.resolve().is_relative_to(Path(checkout).resolve())
+    except OSError:
+        inside = True
+    if inside:
+        raise TrialStateError(f"${REVIEWER_REGISTER_ENV} names a file inside the dispatched checkout: the trust anchor "
+                              "is the protected governance ref's register (fetched to the runner's temp directory)")
+    if not p.is_file():
+        raise TrialStateError(f"the governance reviewer register ${REVIEWER_REGISTER_ENV} is not a file: refused")
+    try:
+        return ReviewerRegister.load(p)
+    except (AsmhError, ValueError, OSError, KeyError, TypeError) as exc:
+        raise TrialStateError(f"the governance reviewer register is not a valid reviewer register: {exc}") from None
+
+
 def verify_reconciliation(signed: Any, rec: Mapping[str, Any], trust: Any) -> dict:
-    """The body of a signed reconciliation of exactly this identity record, by an ACTIVE registered owner key.
+    """The body of a signed reconciliation of exactly this identity record, by an ACTIVE registered OWNER_APPROVER key
+    (N3-04; `trust` is a ReviewerTrust over the governance ref's register, ``governance_register``).
     TrialStateError otherwise: unsigned (plain JSON, the checkpoint 20 format), edited (the signature or the
     confirmation fails), another trial or project, another generation or record state (stale or replayed), no
     verifier."""
     from asmh.core.api import AsmhError
-    from asmh.evals.source_review import SIGNER_ROLES
     if isinstance(signed, Mapping) and signed.get("format") in UNSIGNED_RECONCILIATION_FORMATS:
         raise TrialStateError(f"reconciliation record format {signed['format']!r} is unsigned plain JSON: never "
                               f"accepted (sign one with tools/reviewer_cli.py reconcile: {RECONCILIATION_FORMAT})")
@@ -639,8 +680,9 @@ def verify_reconciliation(signed: Any, rec: Mapping[str, Any], trust: Any) -> di
     if (signed.get("confirmation") or {}).get("phrase") != reconciliation_phrase(body):
         raise TrialStateError("reconciliation record has no confirmation for its exact content")
     r = body.get("reviewer") or {}
-    if r.get("role") not in SIGNER_ROLES:
-        raise TrialStateError(f"reconciliation record is signed with an owner key in one of {list(SIGNER_ROLES)}")
+    if r.get("role") not in RECONCILIATION_SIGNER_ROLES:
+        raise TrialStateError(f"reconciliation record is signed with an owner key, one of "
+                              f"{list(RECONCILIATION_SIGNER_ROLES)}, not {r.get('role')!r}")
     if trust is None:
         raise TrialStateError("no reviewer register to verify the reconciliation record's signature; refused")
     try:
@@ -700,7 +742,8 @@ def resume(state_dir: Path, *, reservation: str, reservation_id: str, env: Envir
     process. `store_spent_usd(project_id)`: what the trial's hash-chained store has counted against the project's
     budget account (store_spend_of); the cumulative spend is the larger of it and the record's (spend authority does
     not rest on a file on the runner's disk alone). `reconciliation`: a SIGNED reconciliation record, verified with
-    `trust` (ReviewerTrust over the reviewer register; CP21 cold review 2 N2-08); it is the only way to accept an
+    `trust` (ReviewerTrust over the PROTECTED governance ref's reviewer register, governance_register; CP21 cold
+    review 2 N2-08, cold review 3 N3-04); it is the only way to accept an
     environment change or to lower a lost process's charge below its full allowance."""
     state_dir = Path(state_dir)
     rec = read_record(state_dir)
