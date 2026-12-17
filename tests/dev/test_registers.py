@@ -480,6 +480,78 @@ def _probe_disk_judge():
     return bad
 
 
+def _probe_level4():
+    """Checkpoint 19 (S1.9.6): level 4 is PASS only on a decided, qualified human verdict with every critical
+    criterion PASS; no port, no project, no criteria, an undecided, partial, failing or malformed verdict is never PASS."""
+    from pathlib import Path
+    from asmh.verify.service import FrozenCandidate, VerificationPlan, VerifierService
+
+    class Port:
+        def __init__(self, res):
+            self.res = res
+
+        def bind(self, project_id, snapshot):
+            return lambda check, obs: self.res
+    crit = "req_01J00000000000000000000001.AC1"
+    plan = VerificationPlan("tsk_x", "IMPLEMENTATION", "HIGH", (crit,), ("true",), project_id="prj_x")
+    fc = FrozenCandidate("a" * 40, "b" * 40, Path("/nonexistent"), {})
+    cases = {"no port": (None, plan), "no project": (Port({"qualified": True, "items": {crit: "PASS"}}),
+                                                     VerificationPlan("tsk_x", "IMPLEMENTATION", "HIGH", (crit,), ("true",))),
+             "no criteria": (Port({"qualified": True, "items": {}}),
+                             VerificationPlan("tsk_x", "IMPLEMENTATION", "HIGH", (), ("true",), project_id="prj_x")),
+             "undecided": (Port({"qualified": False, "review": "r", "approval": "a"}), plan),
+             "missing item": (Port({"qualified": True, "items": {}}), plan),
+             "item FAIL": (Port({"qualified": True, "items": {crit: "FAIL"}}), plan),
+             "item UNVERIFIABLE": (Port({"qualified": True, "items": {crit: "UNVERIFIABLE"}}), plan),
+             "unknown verdict": (Port({"qualified": True, "items": {crit: "OK"}}), plan),
+             "qualified as a string": (Port({"qualified": "yes", "items": {crit: "OK"}}), plan),
+             "not a mapping": (Port(None), plan)}
+    bad = []
+    for name, (port, pl) in cases.items():
+        try:
+            if VerifierService(None, None, Path("/tmp"), semantic_review=port)._level4(fc, pl).outcome == "PASS":
+                bad.append(name)
+        except Exception:                                     # an exception is not a positive decision
+            pass
+    return bad
+
+
+def _probe_accuracy_report():
+    """S1.9.5: the failure-classifier report qualifies only a REAL_RUN, human-labelled corpus measured against an owner
+    threshold decision; without one (or with a malformed one, or any synthetic case) it is never qualifying."""
+    from asmh.core.api import ValidationError
+    from asmh.verify.recovery_qualification import CORPUS_FORMAT, accuracy_report
+    case = {"case_id": "a", "source": "REAL_RUN", "input": {"observed_failures": ["TEST_FAILED"]},
+            "expected_class": "LOCAL_DEFECT", "labelled_by": {"id": "q", "kind": "human"}}
+    corpus = {"format": CORPUS_FORMAT, "id": "c", "cases": [case]}
+    owner = {"threshold": 0.5, "approved_by": {"id": "o", "kind": "human"}, "decision_ref": "card"}
+    bad = []
+    for dec in (None, dict(owner, approved_by={"id": "b", "kind": "agent_role"}), dict(owner, decision_ref=""),
+                dict(owner, threshold=0), dict(owner, threshold="0.5"), dict(owner, threshold=2)):
+        if accuracy_report(corpus, threshold_decision=dec)["qualifying"]:
+            bad.append(f"threshold decision {dec!r}")
+    if accuracy_report(dict(corpus, cases=[dict(case, source="SYNTHETIC")]), threshold_decision=owner)["qualifying"]:
+        bad.append("synthetic corpus")
+    for c in (dict(corpus, cases=[]), dict(corpus, cases=[dict(case, labelled_by={"id": "x", "kind": "service"})])):
+        try:
+            accuracy_report(c, threshold_decision=owner)
+            bad.append(f"accepted corpus {c!r:.60}")
+        except ValidationError:
+            pass
+    return bad
+
+
+def _probe_level_gaps():
+    """Checkpoint 19 (S1.9.6): a selected level 1, 3, 4 or 5 result that is not PASS is always a gap."""
+    from asmh.verify.service import CheckResult, level_gaps
+    bad = []
+    for lv in (1, 3, 4, 5):
+        for o in ("FAIL", "ERROR", "UNVERIFIABLE", "OK", "", None):
+            if not level_gaps([CheckResult(lv, "x", o, None)]):
+                bad.append(f"level {lv} {o!r}")
+    return bad
+
+
 def _probe_recovery_allows_retry():
     from asmh.verify.recovery import recovery_allows_retry
 
@@ -636,6 +708,7 @@ def _probe_test_plan():
 
 
 PROBES = {
+    "verify.recovery_qualification:accuracy_report": _probe_accuracy_report,
     "verify.test_plan:profile_check_outcomes": _probe_test_plan,
     "verify.test_plan:profile_gate_evidence_outcomes": _probe_test_plan,
     "verify.test_plan:plan_current": _probe_test_plan,
@@ -675,6 +748,8 @@ PROBES = {
     "verify.service:_suite_outcome": _probe_suite_outcome,
     "verify.protected_store:ProtectedTestStore.usable_for_pass": _probe_usable_for_pass,
     "verify.disk:judge": _probe_disk_judge,
+    "verify.service:VerifierService._level4": _probe_level4,
+    "verify.service:level_gaps": _probe_level_gaps,
     "verify.integration:integration_current": _probe_integration_current,
     "verify.integration:merge_tree_passes": _probe_merge_tree_passes,
     "verify.system:SystemVerification._judge": _probe_system_judge,

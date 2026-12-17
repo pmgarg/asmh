@@ -1,14 +1,25 @@
 """Owner 2026-12-17 07:31 UTC ("we are not validating code properly"): a run's agent output is archived privately and
 the CURRENT checks are replayed over it at no model cost (asmh.evals.run_archive). Run 44 lost USD 3.29 to analysis
-refusals of valid real-agent tests; the replay gate names such refusals before credit is spent."""
+refusals of valid real-agent tests; the replay gate names such refusals before credit is spent.
+
+Checkpoint 19 review CP19-04: each replay case is bound to the exact test digest, requirement version, verified
+candidate and PASS evidence of its run; revoked or invalidated evidence never makes a positive case; a refusal is a
+REGRESSION (blocks), CORRECT_REJECTION, STRENGTHENED, STILL_REFUSED or UNCONFIRMED; incomplete archives block and are
+reported apart; the printed report never carries a body or an analysis detail."""
 import json
 import os
+import shutil
 import stat
+import sys
+from pathlib import Path
 
-from asmh.evals.run_archive import load, replay, write_archive
+import asmh.verify.api as VAPI
+
+from asmh.evals.run_archive import INVALIDATIONS_FORMAT, load, replay, write_archive
+from asmh.thread.evidence import sign_revocation
 from asmh.verify.api import CONTROLLER
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
-from tests.dev.test_integration_flow import evidence, store, trial  # noqa: F401 (fixtures; base_registry in conftest)
+from tests.dev.test_integration_flow import VERIFIER, evidence, store, trial  # noqa: F401 (fixtures)
 
 
 def _done(store, evidence, base_registry, tmp_path):
@@ -18,37 +29,139 @@ def _done(store, evidence, base_registry, tmp_path):
     return p
 
 
-def test_a_done_trial_is_archived_privately_and_replays_with_no_false_refusal(store, evidence, base_registry,
-                                                                             tmp_path):
+def _archive(p, evidence, root, run):  # noqa: F811
+    return write_archive(root, run, p.store, p.prj, p.cp.protected_store_of(p.prj), CONTROLLER,
+                         evidence_store=evidence.store(p.prj))
+
+
+def _copy(src, root, run):
+    d = root / f"run-{run}"
+    shutil.copytree(src, d)
+    meta = json.loads((d / "archive.json").read_text())
+    (d / "archive.json").write_text(json.dumps({**meta, "run": run}))
+    return d
+
+
+def _stricter(monkeypatch, check, refuse=lambda rec: True):
+    """The current analysis as if `check` now refused (an existing check made stricter, or a new one)."""
+    real = VAPI.analyse_test
+
+    def analyse(rec, body, ob, comp, **kw):
+        r = real(rec, body, ob, comp, **kw)
+        if refuse(rec):
+            r = {**r, "ok": False, "checks": {**r["checks"], check: {"ok": False, "detail": "SECRET-DETAIL-x9"}}}
+        return r
+    monkeypatch.setattr(VAPI, "analyse_test", analyse)
+
+
+def _invalidations(tmp_path, *entries):
+    f = tmp_path / "invalidated.json"
+    f.write_text(json.dumps({"format": INVALIDATIONS_FORMAT, "entries": list(entries)}))
+    return f
+
+
+def test_a_done_trial_is_archived_privately_and_replays_with_bound_positive_cases(store, evidence, base_registry,
+                                                                                tmp_path):
     p = _done(store, evidence, base_registry, tmp_path)
-    d = write_archive(tmp_path / "archive", "t1", p.store, p.prj, p.cp.protected_store_of(p.prj), CONTROLLER)
+    d = _archive(p, evidence, tmp_path / "archive", "t1")
     assert stat.S_IMODE(os.stat(d).st_mode) == 0o700
     assert all(stat.S_IMODE(os.stat(f).st_mode) == 0o600 for f in d.iterdir())
     a = load(d)
-    assert a["project_id"] == p.prj and a["tests"] and a["rows"]
+    assert a["project_id"] == p.prj and a["tests"] and a["rows"] and a["revoked_evidence"] == []
     r = replay(tmp_path / "archive")
-    assert r["archives"] == 1 and r["tests"] == len(a["tests"]) and r["ok"], r["false_refusals"]
-    assert all(t["now"] is True and t["verified_obligation"] for t in r["runs"][0]["tests"]), r["runs"][0]["tests"]
+    assert r["archives"] == 1 and r["tests"] == len(a["tests"]) and r["ok"] and not r["incomplete"]
+    cases = r["runs"][0]["tests"]
+    assert all(t["now"] is True and t["classification"] == "ACCEPTED" and t["bound_positive"] for t in cases), cases
+    for t in cases:                                   # bound to the exact test, requirement, candidate and evidence
+        assert t["test_digest"].startswith("sha256:") and t["requirement"]["version"] >= 1
+        assert len(t["candidate"]) == 40 and t["evidence_ids"]
 
 
-def test_a_current_check_that_refuses_a_verified_test_fails_the_replay_gate(store, evidence, base_registry,
-                                                                            tmp_path):
-    """A check made stricter than a test that passed independent verification (run 44's class) is caught at $0."""
+def test_replay_classifies_each_refusal_against_its_bound_case(store, evidence, base_registry, tmp_path,
+                                                               monkeypatch):
+    """Before CP19-04 every refusal of a test whose obligation SUCCEEDED blocked, whatever its evidence; now only a
+    regression of a bound positive case does."""
     p = _done(store, evidence, base_registry, tmp_path)
-    d = write_archive(tmp_path / "archive", "t2", p.store, p.prj, p.cp.protected_store_of(p.prj), CONTROLLER)
+    src = _archive(p, evidence, tmp_path / "src", "t2")
+    first = json.loads((src / "protected-tests.json").read_text())[0]
+    h, ob = first["handle"], first["record"]["obligation_id"]
+
+    # 1. an existing check made stricter refuses a bound positive case: REGRESSION, the gate blocks
+    _stricter(monkeypatch, "operation", lambda rec: rec["obligation_id"] == ob)
+    root = tmp_path / "r1"
+    _copy(src, root, "t2")
+    r = replay(root)
+    assert not r["ok"] and {x["handle"] for x in r["false_refusals"]} >= {h}
+    assert all(x["classification"] == "REGRESSION" and x["refused_by"] == ["operation"] for x in r["false_refusals"])
+
+    # 2. the same refusal when the evidence was invalidated after the run: UNCONFIRMED (listed, not blocking); when
+    #    the list names the test as defective: CORRECT_REJECTION
+    inv = _invalidations(tmp_path, {"run": "t2", "obligation": ob, "reason": "vacuous", "ref": "RM-43"})
+    r = replay(root, invalidations=inv)
+    assert r["ok"] and {x["classification"] for x in r["refusals"]} == {"UNCONFIRMED"}
+    inv = _invalidations(tmp_path, {"run": "t2", "obligation": ob, "reason": "defective test", "ref": "RM-43",
+                                    "defective_test": True})
+    assert {x["classification"] for x in replay(root, invalidations=inv)["refusals"]} == {"CORRECT_REJECTION"}
+
+    # 3. a check the archived analysis did not have (legitimate strengthening): STRENGTHENED, never blocking
+    monkeypatch.undo()
+    _stricter(monkeypatch, "a_new_check")
+    root = tmp_path / "r3"
+    _copy(src, root, "t2")
+    r = replay(root)
+    assert r["ok"] and r["refusals"] and {x["classification"] for x in r["refusals"]} == {"STRENGTHENED"}
+
+    # 4. evidence revoked in the run's store: no positive case, so the stricter check does not block
+    monkeypatch.undo()
+    _stricter(monkeypatch, "operation", lambda rec: rec["obligation_id"] == ob)
+    a = load(src)
+    case = next(t for t in replay(tmp_path / "r1")["runs"][0]["tests"] if t["handle"] == h)
+    evidence.store(p.prj).append_revocation(sign_revocation(evidence.producer.signer, VERIFIER["id"],
+                                                            case["evidence_ids"][0], "SUITE_DEFECT", dict(VERIFIER)))
+    root = tmp_path / "r4"
+    _archive(p, evidence, root, "t2")
+    r = replay(root)
+    hit = next(t for t in r["runs"][0]["tests"] if t["handle"] == h)
+    assert not hit["bound_positive"] and "revoked" in " ".join(hit["unbound"]) and hit["classification"] != "REGRESSION"
+    assert a["revoked_evidence"] == []
+
+    # 5. an archived body that is not the body the controller recorded (or a stale requirement) is not a positive case
+    root = tmp_path / "r5"
+    d = _copy(src, root, "t2")
     tests = json.loads((d / "protected-tests.json").read_text())
-    # the same test as if a check no longer found its operation (what run 44's '/*' refusal looked like)
-    tests[0]["body"] = tests[0]["body"].replace("/", "_")
+    tests[0]["body"] += "\n# edited after the run\n"
     (d / "protected-tests.json").write_text(json.dumps(tests))
-    r = replay(tmp_path / "archive")
-    assert not r["ok"] and [x["handle"] for x in r["false_refusals"]] == [tests[0]["handle"]]
-    assert "operation" in r["false_refusals"][0]["why"]
+    hit = next(t for t in replay(root)["runs"][0]["tests"] if t["handle"] == tests[0]["handle"])
+    assert not hit["bound_positive"] and "not the body the controller recorded" in " ".join(hit["unbound"])
+
+
+def test_an_incomplete_archive_blocks_and_is_reported_apart_and_nothing_confidential_is_printed(
+        store, evidence, base_registry, tmp_path, monkeypatch, capsys):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+    import replay_checks
+    p = _done(store, evidence, base_registry, tmp_path)
+    root = tmp_path / "archive"
+    src = _archive(p, evidence, root, "t3")
+    bodies = [t["body"] for t in json.loads((src / "protected-tests.json").read_text())]
+    _stricter(monkeypatch, "operation")
+    assert replay_checks.main([str(root)]) == 1
+    out = capsys.readouterr().out
+    assert "regression" in out and "SECRET-DETAIL-x9" not in out
+    assert not any(line.strip() and line.strip() in out for b in bodies for line in b.splitlines()
+                   if len(line.strip()) > 20)
+    report = root / "replay-report.json"
+    assert stat.S_IMODE(os.stat(report).st_mode) == 0o600 and "SECRET-DETAIL-x9" in report.read_text()
+    monkeypatch.undo()
+    shutil.copytree(src, root / "run-t4")
+    (root / "run-t4" / "protected-tests.json").unlink()
+    assert replay_checks.main([str(root)]) == 1
+    out = capsys.readouterr().out
+    assert "incomplete archive" in out and "missing protected-tests.json" in out
 
 
 def test_the_replay_command_passes_with_no_archive_and_never_prints_a_body(tmp_path, capsys):
-    import sys
-    from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
     import replay_checks
     assert replay_checks.main([str(tmp_path / "none")]) == 0
-    assert "nothing to replay" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "NO_ARCHIVE" in out and "nothing to replay" in out

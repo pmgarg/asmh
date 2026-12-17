@@ -5,6 +5,8 @@ store's validate_protected_test) ever saw it, as it did CR-0020's `launch`. Only
 D's committer; any other unknown field is still a schema refusal."""
 import copy
 
+import pytest
+
 from tests.dev.test_proposals import wd  # noqa: F401  (fixture)
 from tests.dev.test_integration_flow import store  # noqa: F401  (fixture)
 
@@ -23,7 +25,13 @@ def test_the_envelope_sets_aside_the_disk_expectation_for_d_and_nothing_else(wd)
     assert errors(p.accept(run, proposal(run, "protected_test.submit", {"test": dict(test, disks=disk)}))).startswith("schema:")
 
 
-def test_run43_shape_a_black_box_test_for_a_side_effect_obligation_is_refused_when_written(store):  # noqa: F811
+@pytest.mark.parametrize("effect, why", [
+    ("no new files in the working directory", ("disk", "side_effects")),
+    # checkpoint 19 review CP19-03 (D cp65): an effect not scoped to the candidate's working directory (here: no
+    # location at all) is a capability gap, never a disk check of the working directory
+    ("no new files", ("no verification route can observe",))], ids=["working-directory", "unscoped"])
+def test_run43_shape_a_black_box_test_for_a_side_effect_obligation_is_refused_when_written(store, effect,
+                                                                                          why):  # noqa: F811
     """Runs 40, 41, 43: a BLACK_BOX test was admitted (and reported PASS) for an obligation whose contract declares
     side effects on the candidate's disk, because A never composed D's compilation_of port. Composed now: the scripted
     trial's design declares expected.side_effects, and every TEST_AUTHORING submit without a CR-0022 `disk`
@@ -32,12 +40,12 @@ def test_run43_shape_a_black_box_test_for_a_side_effect_obligation_is_refused_wh
 
     def design(p, t):
         comp = IF.compilation(p, kind="API_OPERATION")
-        comp["test_obligations"] = [dict(o, contract=dict(o["contract"], expected={"side_effects": ["no new files"]}))
+        comp["test_obligations"] = [dict(o, contract=dict(o["contract"], expected={"side_effects": [effect]}))
                                     for o in comp["test_obligations"]]
         return [("design_compilation.submit", "artifact", {"compilation": comp})]
 
     p, rec, op, agents = IF.trial(store, script={**IF.TRIAL_SCRIPT, "DESIGN": design}, rounds=25)
     refused = [e for k, kind, st, e in agents.acks if kind == "protected_test.submit" and st == "REJECTED"]
-    assert refused and all("disk" in str(e) or "side_effects" in str(e) for e in refused), agents.acks
+    assert refused and all(any(w in str(e) for w in why) for e in refused), agents.acks
     assert not [k for k, kind, st, _ in agents.acks if kind == "protected_test.submit" and st == "ACCEPTED"]
     assert rec.outcome != "DONE"

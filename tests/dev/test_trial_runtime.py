@@ -64,6 +64,14 @@ def test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_in
     assert prof["RESEARCH"] == ("research", {"context_bundle"}), prof
     assert prof["VERIFICATION_JOB"] == ("test_author", {"assurance_inputs"}), prof
     assert prof["IMPLEMENTATION"][0] == "builder", prof
+    # CP19-07 S1.6.5: the trial path runs on C's routing table: every run started on a recorded route decision, and
+    # the project's runs started on one recorded table
+    routes = {r.entity_id: r.data for r in p.listing("record:run_route")}
+    assert set(by_kind.values()) <= set(routes), (sorted(by_kind.values()), sorted(routes))
+    pinned = {r: routes[r]["table_digest"] for r in by_kind.values()}
+    assert len(set(pinned.values())) == 1 and all(routes[r]["model"] and routes[r]["model_profile"]["digest"]
+                                                  for r in by_kind.values()), routes
+    assert [x.entity_id for x in p.listing("record:model_routing")] == [p.prj]
     # B's policy engine decided every tool call on the signed base bundle, with the confinement roots from the
     # runtime (never from params): the test author's run output write was ALLOWED under its outputs root
     tool_calls = [e.payload for e in p.store.iter_events()
