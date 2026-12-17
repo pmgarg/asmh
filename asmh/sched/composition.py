@@ -169,6 +169,43 @@ class ApprovalsPort:
                                     required_acknowledgements=list(must_acknowledge))
 
 
+class SerializedStore:
+    """One process-wide store object behind one re-entrant lock: every method call on it runs alone.
+
+    D's persistent protected test store keeps its whole state in memory and writes it through, one SQLite transaction
+    per public call, with a seal over the state and a count of the access-log rows it wrote. It is not safe for
+    concurrent calls in one process, and the plane shares ONE instance per project across threads: the conductor's
+    workers call it on the main thread while a Pi run's control channel calls it from its request threads (a
+    protected_test.submit proposal: admit, reference, review_facts). Unserialized, one thread's flush counted the other
+    thread's log entry as written (Conflict "N on disk, N+1 expected"), the reload that followed emptied the state
+    under the other call, and a seal written over a state other than the rows beside it made the file refused for good
+    ("state seal mismatch"). Attributes that are not methods pass through unchanged (reads and writes)."""
+
+    __slots__ = ("_store", "_lock")
+
+    def __init__(self, store: Any) -> None:
+        object.__setattr__(self, "_store", store)
+        object.__setattr__(self, "_lock", threading.RLock())
+
+    def __getattr__(self, name: str) -> Any:
+        value = getattr(self._store, name)
+        if not callable(value) or getattr(value, "__self__", None) is not self._store:
+            return value
+        lock = self._lock
+
+        def serialized(*a: Any, **kw: Any) -> Any:
+            with lock:
+                return value(*a, **kw)
+        serialized.__name__, serialized.__doc__ = name, value.__doc__
+        return serialized
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._store, name, value)
+
+    def __repr__(self) -> str:
+        return f"SerializedStore({self._store!r})"
+
+
 def _mount_plan_check(assurance_type: str, mounts: Any, network: str, identity: str | None) -> None:
     """D's FR-VR-22 mount-plan check (asmh.verify.api.check_mount_plan: Mount records in, problems returned) in the
     shape B's plan_vm calls ((store, mode) pairs; a problem raises). Fail closed."""
@@ -244,6 +281,7 @@ class ControlPlane:
     def __post_init__(self):
         if self.protected_store_of is None and self.protected_root is not None:
             self._persistent_stores: dict[str, Any] = {}
+            self._persistent_lock = threading.Lock()         # two threads never load the same file twice
             self.protected_store_of = self._persistent_store
         self.subject_binds = {"project": project_binds, "artifact": _first_binds(design_binds, artifact_binds),
                               "task": task_binds,
@@ -1208,13 +1246,16 @@ class ControlPlane:
         return PolicyBundleRegistry(trust, high_water=EngineBundleHighWater(self.engine, project_id=project_id))
 
     def _persistent_store(self, project_id: str) -> Any:
-        """One loaded store per project and process (D's store refuses a second writer on the same file)."""
-        if project_id not in self._persistent_stores:
-            self._persistent_stores[project_id] = persistent_protected_store(
-                self.protected_root, project_id, self.clock.iso, human_roles=self.directory.human_roles,
-                operator_allowed=self.operator_allowed, sandbox_roots=self.sandbox_roots,
-                seal_key=self.protected_seal_key)
-        return self._persistent_stores[project_id]
+        """One loaded store per project and process (D's store refuses a second writer on the same file), shared by
+        every thread of the process (the conductor's workers, a Pi run's control channel, the API) and so serialized:
+        one call at a time (SerializedStore)."""
+        with self._persistent_lock:
+            if project_id not in self._persistent_stores:
+                self._persistent_stores[project_id] = SerializedStore(persistent_protected_store(
+                    self.protected_root, project_id, self.clock.iso, human_roles=self.directory.human_roles,
+                    operator_allowed=self.operator_allowed, sandbox_roots=self.sandbox_roots,
+                    seal_key=self.protected_seal_key))
+            return self._persistent_stores[project_id]
 
     def checkpoint_live_runs(self, project_id: str) -> list[dict]:
         """FR-CP-04 (LLD C02.4; CP19-07 S1.3.1): RUN checkpoints during RUNNING, through the plane's run-checkpoint
