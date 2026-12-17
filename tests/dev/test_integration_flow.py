@@ -2579,6 +2579,9 @@ def _planning(p, t):
         "planning_cycle": {"candidates": [{"objective": "o1", "class": "GROWTH", "capability": "CAP-1", "signals": sig}]}})]
 
 
+from tests.dev.test_verify_isolation import BB_TEST as _GENERIC     # noqa: E402  (a criterion with no HTTP request)
+
+
 def _authored_body(p, criterion: str) -> bytes:
     """The scripted test author's test of ONE criterion, from its Given/When/Then alone (CR-0024: a test exercises the
     criterion's operation, observes its Then values and asserts them; a generic body passing for any criterion is what
@@ -2586,14 +2589,13 @@ def _authored_body(p, criterion: str) -> bytes:
     given, the exact JSON body. A criterion with no HTTP request in its When gets the generic add test (the trial's
     CLI-only criteria are verified by the product journey, never by a protected test)."""
     import re
-    from tests.dev.test_verify_isolation import BB_TEST
     with p.store.read() as u:
         crit = next((dict(c) for r in u.projections.list("requirement") if r.state == "APPROVED"
                      for c in thaw(r.data).get("acceptance_criteria") or () if c.get("id") == criterion), None)
     req = re.search(r"\b(GET|POST|PUT|DELETE)\s+(/\S*)", (crit or {}).get("when", ""))
     status = re.search(r"HTTP (\d{3})", (crit or {}).get("then", ""))
     if req is None or status is None:
-        return BB_TEST
+        return _GENERIC
     body = re.search(r"JSON body (\{.*\})", crit["then"])
     lines = ["import json, os, urllib.error, urllib.request", "", "",
              "def _call(path):",
@@ -2617,7 +2619,9 @@ def _protected_test(p, t):
     from tests.dev.test_verify_protected_store import ptest
     d = thaw(t.data)
     o = p.cp._obligation(p.prj, d["test_order"]["obligation_id"])
-    c = o["criteria"][0]
+    # the test is filed under the obligation's first criterion a request can observe (SR-15: one of its criteria); a
+    # CLI-only criterion (build, install) is the product journey's, never a protected test's
+    c = next((x for x in o["criteria"] if _authored_body(p, x) is not _GENERIC), o["criteria"][0])
     BODY = _authored_body(p, c)
     req = next(r for r in d["requirement_refs"] if r["id"] == c.split(".")[0])
     test = ptest(criterion=c, req=req["id"], oid=o["id"], interface=o["interfaces"][0], project_id=p.prj,
