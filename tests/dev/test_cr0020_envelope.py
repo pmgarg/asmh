@@ -53,6 +53,14 @@ def test_set_aside_removes_exactly_the_cr0020_fields():
     t = dict(example("protected-test"), launch={"settings": {"PORT": "18081"}})
     body, found = sdk.set_aside_launch("protected_test.submit", {"test": t})
     assert found and "launch" not in body["test"] and t["launch"]
+    # CR-0022: a test's controller-observed `disk` expectation is set aside the same way, alone or with `launch`
+    disk = {"scope": "working_directory", "start": "empty", "created": [], "changed": [], "removed": []}
+    for extra in ({"disk": disk}, {"disk": disk, "launch": {"settings": {"PORT": "1"}}}):
+        t = dict(example("protected-test"), **extra)
+        body, found = sdk.set_aside_launch("protected_test.submit", {"test": t})
+        assert found and body == {"test": example("protected-test")} and t["disk"] == disk
+    assert sdk.set_aside_launch("design_compilation.submit", {"compilation": dict(example("design-compilation"),
+                                                                                  disk=disk)})[1] is False
     # nothing to set aside, another kind, or a malformed body: unchanged
     plain = {"compilation": example("design-compilation")}
     assert sdk.set_aside_launch("design_compilation.submit", plain) == (plain, False)
@@ -92,7 +100,10 @@ def test_in_the_sandbox_a_compilation_declaring_settings_passes_the_frozen_check
     for kind, body in (("design_compilation.submit", {"compilation": compilation()}),
                        ("design_compilation.submit", {"compilation": compilation(settings=False)}),
                        ("protected_test.submit", {"test": dict(example("protected-test"),
-                                                               launch={"settings": {"PORT": "18081"}})})):
+                                                               launch={"settings": {"PORT": "18081"}})}),
+                       ("protected_test.submit", {"test": dict(example("protected-test"), disk={
+                           "scope": "working_directory", "start": "empty", "created": [], "changed": [],
+                           "removed": []})})):
         assert sdk.proposal_message_issues(_schema(), msg(kind, body)) == [], kind
         assert sdk.message_issues(_schema(), msg(kind, body)), "the frozen schema alone refuses it (run 37)"
     # any other unknown field is still the frozen schema's refusal, with or without the CR-0020 fields

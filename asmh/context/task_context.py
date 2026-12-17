@@ -215,6 +215,27 @@ TEST_LAUNCH_RULE = (
     "default launch, a valid non-default value, and an invalid value where the specification says what happens; "
     "assert what the product actually does under that setting (a test that would pass whatever the setting does "
     "is refused as vacuous).")
+# CR-0022 (owner 2026-12-17 02:17 UTC): a file effect of the product (e.g. "the working directory contains 0 new
+# files") is observed by the verification controller, never by the test: the test declares it in `disk` (D's overlay).
+DISK_FIELDS = {"test_object": "disk", "scope": "working_directory", "starts": ("empty", "candidate"),
+               "lists": ("created", "changed", "removed"), "allow_other": "allow_other"}
+TEST_DISK_RULE = (
+    "- File effects (CR-0022): when the obligation's contract declares `expected.side_effects` (files the product "
+    "creates, changes or removes, or that it writes none), the test MUST carry a top-level `disk` = {\"scope\": "
+    "\"working_directory\", \"start\": \"empty\" or \"candidate\", \"created\": [path globs], \"changed\": "
+    "[path globs], \"removed\": [path globs], \"allow_other\": false} (BLACK_BOX only) stating exactly the file "
+    "effect the criterion states, nothing more and nothing less: \"no files are written\" is \"start\": \"empty\" "
+    "with \"created\": [], \"changed\": [] and \"removed\": []; \"start\": \"candidate\" only when the criterion "
+    "says the product starts from its own files. Every listed glob must appear; with \"allow_other\": false any "
+    "other effect fails. The verification controller starts the product with that working directory, stops it "
+    "after your test, lists the directory and compares; your test never sees the product's disk, so it asserts "
+    "only what the service answers, never files. A test for such an obligation without `disk` is refused at "
+    "submit. What `disk` proves (owner conditions 1 and 2 of CR-0022): only the FINAL state of the working "
+    "directory, compared with its start, after the product has stopped; never that nothing was written during the "
+    "run (a file written and deleted again leaves no trace), never an attempted write, and nothing outside the "
+    "working directory. Never describe the test as proving more. A criterion about transient or attempted writes, "
+    "or about files anywhere else, is not covered by `disk`: say so in your final message instead of submitting a "
+    "test that claims it.")
 BUILDER_LAUNCH_RULE = (
     "- Startup settings (CR-0020): for each test configuration the verifier starts a fresh instance of your product "
     "with the design's service command plus that configuration's settings as environment variables; the default "
@@ -579,7 +600,7 @@ class TaskContext:
                  delivered_reports: Callable[[Any, str], Sequence[Mapping[str, Any]]] | None = None,
                  verification_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
                  test_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
-                 launch_configuration: bool = False):
+                 launch_configuration: bool = False, candidate_disk: bool = False):
         self.store, self.bundles, self.model_of = store, bundles, model_of
         # run 14: runtime name -> policies it serves now (RuntimeCatalogue.served_policies, probe-filtered); a planned
         # task's required_policies are offered from it, never from the static K5 enum
@@ -593,6 +614,8 @@ class TaskContext:
         # CR-0020: True once D's overlays (design `configuration`, protected-test `launch`) and per-configuration
         # launches are composed; until then no agent is told to use fields its schemas would refuse
         self.launch_configuration = bool(launch_configuration)
+        # CR-0022: True once D's protected-test `disk` overlay and the controller's disk observation are composed
+        self.candidate_disk = bool(candidate_disk)
         self.protected_of = protected_of
         self.last_scan: dict[str, Any] | None = None
         # checkpoint 15: `scan_evidence(run, scan)` keeps each run's scan (inventory digests, the store suite digest,
@@ -832,6 +855,8 @@ class TaskContext:
             "failed assertion."]
         if self.launch_configuration:
             lines.append(TEST_LAUNCH_RULE)
+        if self.candidate_disk:
+            lines.append(TEST_DISK_RULE)
         return [CandidateItem("CONSTRAINTS", "test-environment", "\n".join(lines), "SPEC", pinned=True)]
 
     def _test_order_inputs(self, u, pid: str, order: Mapping[str, Any]) -> tuple[list[CandidateItem], list[dict]]:
@@ -1259,4 +1284,4 @@ class TaskContext:
                            p.state, view)]
 
 
-__all__ = ["ADR_RULE", "REQUEST_COVERAGE_RULE", "BUILDER_LAUNCH_RULE", "LAUNCH_FIELDS", "RESERVED_LAUNCH_NAMES", "STARTUP_SETTINGS_RULE", "TEST_LAUNCH_RULE", "FIRST_INCREMENT_RULE", "MERGE_TARGET", "merge_source_branch", "CLI_CRITERION_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]
+__all__ = ["ADR_RULE", "REQUEST_COVERAGE_RULE", "BUILDER_LAUNCH_RULE", "LAUNCH_FIELDS", "RESERVED_LAUNCH_NAMES", "STARTUP_SETTINGS_RULE", "TEST_LAUNCH_RULE", "DISK_FIELDS", "TEST_DISK_RULE", "FIRST_INCREMENT_RULE", "MERGE_TARGET", "merge_source_branch", "CLI_CRITERION_RULE", "INTERFACE_RULE", "CONSUMES", "DELIVERABLES", "REWORK_RECORDS", "PROTECTED_SOURCES", "TASK_POLICIES", "TaskContext", "objective_text", "protected_leaks"]

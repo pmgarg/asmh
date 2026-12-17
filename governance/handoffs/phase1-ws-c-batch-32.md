@@ -662,3 +662,29 @@ record:verified_baseline), so the planner knows whether the rule applies. A enfo
   make in-flight progress visible.
 - Tests: tests/dev/test_model_channel_keepalive.py (8). Pi/scripted/runflow failures are the pre-existing static
   REVIEW fixture (same before and after).
+
+## cp17m: CR-0022 (controller view of the candidate's disk), C part
+
+- Owner approved CR-0022 02:17 UTC Dec 17 (gov ec8e3b1). D's names: protected test (BLACK_BOX) optional `disk`
+  {scope "working_directory", start "empty"|"candidate", created/changed/removed [glob], allow_other (default false)}.
+- sdk.set_aside_launch now also sets aside the test's `disk` (TEST_OVERLAY_FIELDS = launch, disk); the frozen
+  envelope is checked without it and the test against D's protected-test overlay where importable (as cp17h).
+  A's _admit must strip `disk` too: the composed pin test gained a disk case
+  (/mnt/project-files/sdlc-harness/impl/phase1-ws-c/cp17m-composed-test_cr0020_envelope_composed.py; it fails on
+  realmodel db96723 until A's _admit strips `disk`).
+- TEST_AUTHORING: TEST_DISK_RULE in the pinned test-environment item, gated by TaskContext/PiTrial.bind
+  (candidate_disk=True) once D's overlay and controller observation are composed: a contract with
+  expected.side_effects needs a `disk` stating exactly the criterion's file effect; "no files" shape given; the test
+  never asserts files itself; refused at submit without it.
+- tests/dev/greenfield.design_compilation: the tier-2 obligation's trigger is {"kind": "CALL", "ref": "IF-APPROVE"}
+  (the K5 example's EVENT has no black-box route in D's capability register).
+- Composed note for A: on realmodel db96723 + C, test_cr0020_design_configuration (4) fail with cp17k's fail-closed
+  "no accepted request" from approved_request_coverage_findings: those fixtures have no accepted request. Same
+  before and after cp17m.
+
+## cp17n: TEST_DISK_RULE states CR-0022 owner conditions 1 and 2
+
+- Owner conditions (gov 247b45a): the disk check proves only the final working-directory state after shutdown,
+  compared with the start; never "nothing was written" during the run, never attempted writes, nothing outside the
+  working directory. TEST_DISK_RULE says so and tells the test author to report (not submit a test claiming) a
+  criterion about transient/attempted writes or other paths. Test pins the wording.
