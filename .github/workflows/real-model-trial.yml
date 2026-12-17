@@ -3,8 +3,11 @@
 # provider behind B's budgeted gateway (tests/dev/kvm_real_model_trial.py). Development evidence only, never a qualified
 # result. Manual dispatch ONLY (never push or pull_request, so fork code never reaches the owner's machine). The model
 # key stays on the runner (~/.config/asmh/anthropic-api-key) and is read at call time, never as an argument or env
-# value. Spend: the dispatch names an OPEN reservation in governance/budget/model-spend.json; the aggregate cap is
-# checked first and the run refuses a budget above USD 10 (owner approval 2026-12-15 14:02 UTC; was USD 5).
+# value. Spend: the dispatch names an OPEN reservation in governance/budget/model-spend.json, and the first step binds
+# the run to it (tools/model_budget.py check --reservation, CP20-06): the reservation must exist once, be open (single
+# use), be a real-model trial reservation, hold at least the budget, and fit the aggregate cap counted once; a
+# "<run>-resume" reservation continues the closed trial <run> within what that trial has left. The run refuses a
+# budget above USD 10 (owner approval 2026-12-15 14:02 UTC; was USD 5).
 name: real-model-trial
 on:
   workflow_dispatch:
@@ -41,10 +44,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - run: uv sync --frozen
-      - name: Aggregate model budget (owner cap across all workstreams and runners)
+      - name: Aggregate model budget bound to the dispatch's reservation (owner cap across all workstreams and runners)
         env:
           BUDGET: ${{ inputs.budget_usd }}
-        run: python3 -I tools/model_budget.py check --usd "$BUDGET"
+          LEDGER_RUN: ${{ inputs.ledger_run }}
+        run: python3 -I tools/model_budget.py check --reservation "$LEDGER_RUN" --usd "$BUDGET"
       - name: Replay current checks over archived real agent output (USD 0; no paid run if it fails)
         # owner 2026-12-17 07:31 UTC: validate the checks on what real agents produced before spending credit
         # (run 44 lost USD 3.29 to analysis refusals of valid tests); tools/replay_checks.py prints no test body
