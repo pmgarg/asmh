@@ -112,6 +112,33 @@ def test_the_manager_negotiates_with_probe_evidence_only():
         "runtime.negotiate", v.run_id, 1) == "negotiation.pass"
 
 
+def test_a_composed_profile_store_refuses_an_unknown_profile_for_any_context_minimum():
+    """S1.6.8 (A's finding, cp16g): with a model-profile store composed, a profile ref the store does not hold
+    rejects the run whenever the task sets a context minimum (LONG_CONTEXT missing), even when no model feature is
+    required; a held profile is checked by its context_window. Without a store, only the adapter's declared window
+    is checked (unchanged)."""
+    from tests.dev.k1_support import Runs, Sandbox
+    from tests.dev.test_router import PROFILE as K5_PROFILE
+    clock = Clock()
+    a = ProcessAdapter(clock=clock)
+    runs = Runs(clock)
+    v = runs.add()
+    led = ProbeLedger([_rec(a.declare(), "cancel")])
+    runs.requests[(v.run_id, "negotiate")] = _req(a, ["cancel"]) | {"task_id": v.task_id, "run_id": v.run_id}
+
+    def manager(**kw):
+        return AdapterManager(adapters={"proc": a}, runs=runs, sandbox=Sandbox(), probes=led, **kw)
+    assert manager().handle("runtime.negotiate", v.run_id, 1) == "negotiation.pass"          # no store composed
+    assert manager(profiles=lambda ref: None).handle("runtime.negotiate", v.run_id, 1) == "negotiation.fail"
+    assert runs.recorded[-1][2]["missing_model_features"] == ["LONG_CONTEXT"]
+    held = {PROFILE: dict(K5_PROFILE, context_window=200_000)}
+    assert manager(profiles=held.get).handle("runtime.negotiate", v.run_id, 1) == "negotiation.pass"
+    held[PROFILE] = dict(K5_PROFILE, context_window=500)                                    # below the 1000 minimum
+    assert manager(profiles=held.get).handle("runtime.negotiate", v.run_id, 1) == "negotiation.fail"
+    runs.requests[(v.run_id, "negotiate")] = _req(a, ["cancel"], min_ctx=0) | {"task_id": v.task_id,
+                                                                                "run_id": v.run_id}
+    assert manager(profiles=lambda ref: None).handle("runtime.negotiate", v.run_id, 1) == "negotiation.pass"
+
 def test_effective_capabilities_reports_why_each_was_dropped():
     clock = Clock()
     a = ProcessAdapter(clock=clock, decl=declaration(capabilities=["cancel", "resume", "telemetry"]))

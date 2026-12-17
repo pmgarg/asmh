@@ -20,9 +20,13 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, ValidationError, bytes_digest, new_id, record_digest
+from asmh.verify.attempts import evidence_id_for
+from asmh.verify.disk import obligation_disk
+from asmh.verify.launch import DEFAULT_LAUNCH, run_launch
 from asmh.verify.rubrics import EvidenceFact, HeldEvidence
 
 VERIFIER_ID = "asmh-verification-controller"
+PRODUCT_SUITE_ID = "asmh-product-validation"   # the QA manifest's journeys, run in the product sandbox (CR-0018)
 WORST = {"PASS": 0, "UNVERIFIABLE": 1, "ERROR": 2, "FAIL": 3}
 OBSERVATION = {"candidate_blackbox": {"channel": "CONTROLLER_OBSERVED", "integrity": "NONE"},
                "static": {"channel": "CONTROLLER_OBSERVED", "integrity": "NONE"},
@@ -46,9 +50,13 @@ class EvidencePublisher:
     policy_bundle: Mapping[str, str]               # {"version", "digest"} of the policy bundle in force
     verifier_version: str
 
-    def records(self, run: Any, *, requirement_versions: Mapping[str, int], suite: Mapping[str, str]
+    def records(self, run: Any, *, requirement_versions: Mapping[str, int], suite: Mapping[str, str],
+                attempt_id: str | None = None, obligation_criteria: Mapping[str, Iterable[str]] | None = None
                 ) -> list[dict]:
-        """The K5 records for a run (unsigned); `suite` = {"suite_id", "digest"} of the protected suite in force."""
+        """The K5 records for a run (unsigned); `suite` = {"suite_id", "digest"} of the protected suite in force.
+        `attempt_id`: the verification attempt this run is (CP18-07): each record's id is then
+        attempts.evidence_id_for(attempt_id, obligation). The verification controller always passes it; a record
+        published without one is bound to no attempt and no reader qualifies it."""
         per: dict[str, list] = {}
         for r in run.results:
             if r.obligation_id and r.level == 2:
@@ -64,17 +72,42 @@ class EvidencePublisher:
             if req not in requirement_versions:
                 raise ValidationError(f"no current version for requirement {req} (fail closed)")
             worst = max(rs, key=lambda r: WORST.get(r.outcome, 3))
+            launch = run_launch(ob, {getattr(r, "launch", None) or DEFAULT_LAUNCH for r in rs})
             profiles = {r.profile or "static" for r in rs}
             profile = "candidate_in_process" if "candidate_in_process" in profiles else \
                 "candidate_blackbox" if "candidate_blackbox" in profiles else "static"
             details = "; ".join(f"{r.check}: {r.outcome}{' ' + r.failure_class if r.failure_class else ''} {r.detail}"
                                 for r in rs)[:2000]
             gaps = list(run.gaps)
-            out.append({
-                "id": new_id("evd"), "version": 1, "project_id": self.project_id, "data_class": "EVIDENCE_AUDIT",
+            eid = evidence_id_for(attempt_id, ob) if attempt_id is not None else new_id("evd")
+            # CR-0022: the obligation's disk observation, bound to this evidence id (attempt) and the candidate
+            dsk = obligation_disk(ob, rs, evidence_id=eid, candidate=run.candidate.commit)
+            # run 32: the obligation's result is evidence for EVERY criterion it covers in the approved design (passed
+            # in ``obligation_criteria``: the controller's job leaves out CLI-only criteria and requirements without a
+            # version), one CRITERION record each; the test's own criterion keeps the obligation's id and key
+            others = sorted(set((obligation_criteria or {}).get(ob) or ()) - {crit})
+            for c in others:
+                if criterion_requirement(c) not in requirement_versions:
+                    raise ValidationError(f"no current version for requirement {criterion_requirement(c)} (fail closed)")
+            for c, cid in [(crit, eid)] + [(c, evidence_id_for(attempt_id, f"{ob}#{c}") if attempt_id is not None
+                                            else new_id("evd")) for c in others]:
+                creq = criterion_requirement(c)
+                rec = self._record(cid, run, creq, int(requirement_versions[creq]), c, suite, env, profile, worst,
+                                   details, gaps, ob)
+                if launch != DEFAULT_LAUNCH:       # CR-0020: binds the exact configuration (absent = default launch)
+                    rec["launch_configuration_digest"] = launch
+                if dsk:                            # CR-0022: binds the expectation, both snapshots and the diff
+                    rec.update({k: dsk[k] for k in ("disk_expectation_digest", "disk_observation_digest",
+                                                    "disk_snapshots")})
+                out.append(rec)
+        return out
+
+    def _record(self, eid, run, req, version, crit, suite, env, profile, worst, details, gaps, ob) -> dict:
+        return {
+                "id": eid, "version": 1, "project_id": self.project_id, "data_class": "EVIDENCE_AUDIT",
                 "created_at": self.clock(), "created_by": {"id": VERIFIER_ID, "kind": "service"},
                 "scope": "CRITERION",
-                "subject": {"requirement": {"id": req, "version": int(requirement_versions[req]), "criterion_id": crit},
+                "subject": {"requirement": {"id": req, "version": version, "criterion_id": crit},
                             "source_commit": run.candidate.commit, "artifact_digests": [run.candidate.digest]},
                 "test_suite": {"tier": 2, "suite_id": suite["suite_id"], "digest": suite["digest"]},
                 "environment_digest": env, "policy_bundle": dict(self.policy_bundle),
@@ -82,15 +115,50 @@ class EvidencePublisher:
                 "execution_profile": profile, "level": 2,
                 "result": {"outcome": worst.outcome, "details": details or worst.outcome,
                            "logs_digest": bytes_digest(details.encode()), "gaps": gaps},
-                "observation": dict(OBSERVATION[profile]), "obligation_id": ob})
-        return out
+                "observation": dict(OBSERVATION[profile]), "obligation_id": ob}
 
-    def publish(self, run: Any, *, requirement_versions: Mapping[str, int], suite: Mapping[str, str]) -> dict[str, str]:
+    def publish(self, run: Any, *, requirement_versions: Mapping[str, int], suite: Mapping[str, str],
+                attempt_id: str | None = None, obligation_criteria: Mapping[str, Iterable[str]] | None = None
+                ) -> dict[str, str]:
+        """{key: evidence id}: key = obligation id for the record of its test's own criterion, "<obligation>#<criterion>"
+        for each other criterion it covers (observations read only the obligation keys)."""
         ids = {}
-        for rec in self.records(run, requirement_versions=requirement_versions, suite=suite):
+        for rec in self.records(run, requirement_versions=requirement_versions, suite=suite, attempt_id=attempt_id,
+                                obligation_criteria=obligation_criteria):
             ob = rec["obligation_id"]      # signed with the record (K5 obligation_id; CP17-02 ties attempts to it)
-            ids[ob] = self.store.append_evidence(self.producer.produce(rec))
+            crit = rec["subject"]["requirement"]["criterion_id"]
+            key = ob if ob not in ids else f"{ob}#{crit}"
+            ids[key] = self.store.append_evidence(self.producer.produce(rec))
         return ids
+
+
+    def publish_journey(self, *, requirement: Mapping[str, Any], candidate: str, candidate_digest: str,
+                        suite: Mapping[str, str], environment_digest: str, obligation_id: str, logs_digest: str,
+                        details: str) -> str:
+        """Run 32 (CR-0018): the signed PASS record of one CLI-only criterion that a PASSing MERGE_CANDIDATE product
+        validation session verified (asmh.verify.product_loop.ProductValidation.publish_cli_evidence decides when).
+        Black-box and controller-observed: the controller ran the QA journey in the product sandbox. Bound to the verified
+        candidate and its digest, the manifest suite and the product-validation environment it ran in (B's
+        CurrentVersions.suite_environments). Idempotent: a record with the same bindings already held is returned."""
+        like = {"scope": "CRITERION", "subject": {"requirement": dict(requirement)}}
+        for r in self.store.by_subject(like):
+            if (r["subject"]["source_commit"] == candidate and r["subject"]["artifact_digests"] == [candidate_digest]
+                    and r["test_suite"] == {"tier": 2, **dict(suite)} and r["environment_digest"] == environment_digest
+                    and r.get("obligation_id") == obligation_id and r["result"]["outcome"] == "PASS"
+                    and r["policy_bundle"] == dict(self.policy_bundle)
+                    and r["verifier"]["version"] == self.verifier_version):
+                return r["id"]
+        rec = {"id": new_id("evd"), "version": 1, "project_id": self.project_id, "data_class": "EVIDENCE_AUDIT",
+               "created_at": self.clock(), "created_by": {"id": VERIFIER_ID, "kind": "service"}, "scope": "CRITERION",
+               "subject": {"requirement": dict(requirement), "source_commit": candidate,
+                           "artifact_digests": [candidate_digest]},
+               "test_suite": {"tier": 2, "suite_id": suite["suite_id"], "digest": suite["digest"]},
+               "environment_digest": environment_digest, "policy_bundle": dict(self.policy_bundle),
+               "verifier": {"kind": "service", "identity": VERIFIER_ID, "version": self.verifier_version},
+               "execution_profile": "candidate_blackbox", "level": 2,
+               "result": {"outcome": "PASS", "details": details[:2000], "logs_digest": logs_digest, "gaps": []},
+               "observation": dict(OBSERVATION["candidate_blackbox"]), "obligation_id": obligation_id}
+        return self.store.append_evidence(self.producer.produce(rec))
 
 
 class StoreHeldEvidence:
@@ -143,4 +211,4 @@ class StoreHeldEvidence:
         return tuple(out)
 
 
-__all__ = ["EvidencePublisher", "OBSERVATION", "StoreHeldEvidence", "VERIFIER_ID", "criterion_requirement"]
+__all__ = ["EvidencePublisher", "OBSERVATION", "PRODUCT_SUITE_ID", "StoreHeldEvidence", "VERIFIER_ID", "criterion_requirement"]

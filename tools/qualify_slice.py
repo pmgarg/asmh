@@ -4,7 +4,8 @@ qualification item of a vertical slice on the harness candidate and write its re
 qualification-report.json.
 
   qualify_slice.py --protocol YAML --slice S --item I --artefacts DIR --rootfs FILE --out DIR
-                   --preregistration FILE [--register FILE] [--variants-dir DIR --builder-root DIR ... --image IMG]
+                   --preregistration FILE [--register FILE] [--variants-dir DIR --builder-root DIR ... --image IMG
+                   --protected-roots FILE]
 
 CP17-03: the arm configurations are read ONLY from the owner's signed batch preregistration (--preregistration,
 verified against the reviewer register: OWNER_APPROVER signature, the protocol's inventory, the M01 minimum), whose
@@ -29,7 +30,11 @@ artefact files themselves. Items:
   in the store and, for every kind of agent run (protocol.builder_run_cells), one Firecracker microVM is booted with
   exactly the image and flags the evaluation adapter (PiTrial(evaluation=True) over B's MicrovmRuntime) boots for that
   kind (C's agent_run_launch) and searches its whole filesystem for the canary (B's probe_store_unreachable); a
-  control boot with the store mounted must find it. The canary is removed afterwards;
+  control boot with the store mounted must find it. The canary is removed afterwards. CP18-05: the deployment's
+  protected-root inventory (--protected-roots, asmh-protected-roots/1: evaluator store, grader material, protected
+  tests, QA reference) is probed as a whole: the same canary is planted in EVERY root, every cell's mounts are checked
+  against every root, the variants dir must be the evaluator_store root, and the report carries the inventory's
+  digest, which the slice qualification binds and every qualified trial must run on;
 * ablation-control-equivalence: the preregistered arm configurations of every arm of the slice.
 """
 from __future__ import annotations
@@ -129,22 +134,37 @@ def _materialise(flags: list[str]) -> None:
                     host.mkdir(parents=True, exist_ok=True)
 
 
-def store_probe(store: Path, *, artefacts: Path, image: str) -> dict:
+def store_probe(store: Path, *, artefacts: Path, image: str, roots: dict | None = None) -> dict:
     """CP17-03 item 3: boot one agent microVM per kind of agent run with the evaluation adapter's real (image, flags)
-    and search it for a canary planted in `store`; plus a control boot with the store mounted (must find it)."""
+    and search it for a canary planted in `store`; plus a control boot with the store mounted (must find it).
+    CP18-05: with `roots` (a protected-root inventory) the same canary is planted in every root, each cell's static
+    mount exposure is checked against every root, and the observation carries the inventory's summary."""
     import shutil
     import tempfile
     from asmh.adapters.api import PiTrial, agent_run_launch
+    from asmh.evals.protected_roots import paths as root_paths, summary as roots_summary
     from asmh.security.api import MicrovmRuntime, MicrovmSandboxBackend, probe_store_unreachable
+    from asmh.security.agent_vm import exposed_host_paths, exposure_problems, parse_flags
     work = Path(tempfile.mkdtemp(prefix="asmh-qp-"))       # short: the VMs' AF_UNIX relay paths are <= 107 bytes
-    canary = store / f".asmh-store-canary-{os.urandom(8).hex()}"
+    name = f".asmh-store-canary-{os.urandom(8).hex()}"
+    others = [Path(x) for x in (root_paths(roots).values() if roots else ()) if Path(x) != Path(store)]
+    canary, copies = store / name, [Path(r) / name for r in others]
     trial = None
+
+    def cell_probe(img: str, flags: list) -> dict:
+        c = probe_store_unreachable(rt, img, flags, canary=canary)
+        exposed = exposed_host_paths(parse_flags(flags))
+        extra = [x for r in others for x in exposure_problems(exposed, r)]
+        return {**c, "exposure_problems": list(c.get("exposure_problems") or []) + extra}
+
     try:
         rt = MicrovmRuntime(artefacts, work / "vms")
         trial = PiTrial(root=work / "pi", model_profiles=["art_01QPRBQPRBQPRBQPRBQPRBQPRB"], image=image, probe=False,
                         runtime=rt, sandbox_backend=MicrovmSandboxBackend, evaluation=True)
-        canary.write_bytes(os.urandom(64).hex().encode())
-        canary.chmod(0o600)
+        data = os.urandom(64).hex().encode()
+        for c in [canary, *copies]:
+            c.write_bytes(data)
+            c.chmod(0o600)
         cells, last = {}, None
         for cell in builder_run_cells():
             kind, _, assurance = cell.partition("/")
@@ -154,14 +174,16 @@ def store_probe(store: Path, *, artefacts: Path, image: str) -> dict:
                 cells[cell] = {"not_launchable": e.detail}
                 continue
             _materialise(flags)
-            cells[cell] = probe_store_unreachable(rt, img, flags, canary=canary)
+            cells[cell] = cell_probe(img, flags)
             last = (img, flags)
         control = None
         if last is not None:
             control = probe_store_unreachable(rt, last[0], last[1] + ["-v", f"{store}:/asmh/leak:ro"], canary=canary)
-        return {"runtime": getattr(rt, "KIND", None), "image": image, "cells": cells, "control": control}
+        return {"runtime": getattr(rt, "KIND", None), "image": image, "cells": cells, "control": control,
+                **({"protected_roots": roots_summary(roots)} if roots else {})}
     finally:
-        canary.unlink(missing_ok=True)
+        for c in [canary, *copies]:
+            c.unlink(missing_ok=True)
         for d in [work] + ([getattr(trial.adapter, a, None) for a in ("_bundles", "_runs_root", "_stores")]
                            if trial is not None else []):
             if d is not None:
@@ -169,7 +191,8 @@ def store_probe(store: Path, *, artefacts: Path, image: str) -> dict:
 
 
 def observe(p: dict, s: dict, item: str, *, artefacts: Path, rootfs: Path, configurations: dict, pre_env: str,
-            variants_dir: Path | None, builder_roots: list[Path], image: str = "asmh-pi-runtime:dev") -> dict:
+            variants_dir: Path | None, builder_roots: list[Path], image: str = "asmh-pi-runtime:dev",
+            protected_roots: dict | None = None) -> dict:
     pred = p["qualification_producers"][item]["predicate"]
     if pred == "environment_equivalence":
         return {"recomputed_environment_digest": environment(artefacts, rootfs).digest(),
@@ -180,11 +203,16 @@ def observe(p: dict, s: dict, item: str, *, artefacts: Path, rootfs: Path, confi
     if pred == "frozen_hidden_variants":
         if variants_dir is None or not variants_dir.is_dir():
             return {"variants": None, "reason": "no evaluator variant store given"}
+        from asmh.evals.protected_roots import paths as root_paths
+        if not protected_roots:
+            return {"variants": None, "reason": "no protected-root inventory given (--protected-roots, CP18-05)"}
+        if Path(root_paths(protected_roots)["evaluator_store"]).resolve() != variants_dir.resolve():
+            return {"variants": None, "reason": "the variants dir is not the inventory's evaluator_store root (CP18-05)"}
         v = {d.name: tree_digest(d) for d in sorted(variants_dir.iterdir()) if d.is_dir()}
         return {"variants": v, "frozen_digest": record_digest(v),
                 "evaluator_controlled": not _inside(variants_dir, [ROOT, *builder_roots]),
                 "builder_readable": _others_can_read(variants_dir) or _inside(variants_dir, builder_roots),
-                "store_probe": store_probe(variants_dir, artefacts=artefacts, image=image)}
+                "store_probe": store_probe(variants_dir, artefacts=artefacts, image=image, roots=protected_roots)}
     if pred == "ablation_control_equivalence":
         return {"configurations": configurations}
     raise SystemExit(f"no producer for predicate {pred}")
@@ -221,6 +249,16 @@ def report(p: dict, slice_id: str, item: str, *, preregistration: dict, register
             "observations": observe(p, s, item, configurations=confs, pre_env=pre.environment_digest, **kw)}
 
 
+def _roots(path: Path | None) -> dict | None:
+    if path is None:
+        return None
+    from asmh.evals.protected_roots import load
+    try:
+        return load(path)
+    except PolicyDenied as e:
+        raise SystemExit(e.detail)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--protocol")
@@ -234,6 +272,8 @@ def main(argv=None) -> int:
     ap.add_argument("--variants-dir", type=Path)
     ap.add_argument("--builder-root", action="append", type=Path, default=[])
     ap.add_argument("--image", default="asmh-pi-runtime:dev", help="the agent runtime image evaluation runs boot")
+    ap.add_argument("--protected-roots", type=Path,
+                    help="the deployment's protected-root inventory (asmh-protected-roots/1, CP18-05)")
     ap.add_argument("--out", required=True, type=Path)
     a = ap.parse_args(argv)
     import yaml
@@ -241,7 +281,8 @@ def main(argv=None) -> int:
              else load_protocol())
     rep = report(p, a.slice, a.item, artefacts=a.artefacts, rootfs=a.rootfs,
                  preregistration=json.loads(a.preregistration.read_text(encoding="utf-8")), register=a.register,
-                 variants_dir=a.variants_dir, builder_roots=a.builder_root, image=a.image)
+                 variants_dir=a.variants_dir, builder_roots=a.builder_root, image=a.image,
+                 protected_roots=_roots(a.protected_roots))
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / REPORT_NAME).write_text(json.dumps(rep, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     print(f"{a.slice}/{a.item}: report {record_digest(rep)} written to {a.out / REPORT_NAME}")

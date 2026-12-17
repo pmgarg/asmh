@@ -69,6 +69,9 @@ class Session:
     order: int
     manifest_digest: str
     environment: str
+    # run 39: the human judged-review approvals still REQUESTED when this session ended; once any of them is decided the
+    # session no longer stands for the source review (asmh.verify.judged_review), so the merge tree is validated again
+    judged_pending: tuple = ()
 
     @property
     def verdict(self) -> str:
@@ -102,7 +105,8 @@ class ProductValidationService:
                   if p.data.get("project_id") == self.project_id]
             ts = [(p.entity_id, p.version, thaw(p.data)) for p in u.projections.list(f"record:{TICKET_RECORD}")
                   if p.data.get("project_id") == self.project_id]
-        self.sessions = [Session(d["record"]["session"], d["record"], d["order"], d["manifest_digest"], d["environment"])
+        self.sessions = [Session(d["record"]["session"], d["record"], d["order"], d["manifest_digest"], d["environment"],
+                                 tuple(d.get("judged_pending") or ()))
                          for _rid, d in sorted(ss, key=lambda x: x[1]["order"])]
         self._seq = max((s.order for s in self.sessions), default=0)
         self.tickets = {d["ticket_id"]: Ticket(d["ticket_id"], d["record"], d["status"], d["order"], rid, v)
@@ -113,7 +117,8 @@ class ProductValidationService:
             return
         self.engine.put_record(SESSION_RECORD, new_id("art"),
                                {"record": s.record, "order": s.order, "manifest_digest": s.manifest_digest,
-                                "environment": s.environment}, project_id=self.project_id, actor=dict(CONTROLLER),
+                                "environment": s.environment, "judged_pending": list(s.judged_pending)},
+                               project_id=self.project_id, actor=dict(CONTROLLER),
                                idempotency_key=f"pvs:{self.project_id}:{s.order}")
 
     def _save_ticket(self, t: Ticket) -> None:
@@ -126,13 +131,27 @@ class ProductValidationService:
                                    idempotency_key=f"dt:{t.id}:{t.version}", expected_version=t.version)
         t.rid, t.version = rid, p.version
 
+    def _judged_pending(self) -> tuple:
+        live = getattr(self.judge, "live_requests", None)
+        return tuple(sorted(live(self.project_id))) if callable(live) else ()
+
+    def judged_review_decided(self, s: Session) -> bool:
+        """Run 39: a session that is not PASS while a human judged review of the source was still REQUESTED stands only
+        until that review is decided (GRANTED, DENIED or no longer live): True then, and the caller validates again, so
+        the human's verdict is read. False for a PASS session, one that awaited no review, or without such a judge."""
+        if s.verdict == "PASS" or not s.judged_pending:
+            return False
+        live = getattr(self.judge, "live_requests", None)
+        return callable(live) and bool(set(s.judged_pending) - set(live(self.project_id)))
+
     # ------------------------------------------------------------------ one sandboxed run
     def _run(self, snapshot: FrozenCandidate, manifest: Mapping, packaged: bool):
         if self.runner is not None:
             return self.runner(snapshot, manifest, packaged)
         kw = {"image": self.image} if self.image else {}
         with ProductSandbox(snapshot, manifest, self.services, packaged=packaged, browser_image=self.browser_image, **kw) as sb:
-            obs = J.validate(manifest, sb.act, self.judge)
+            judge = self.judge.bind(self.project_id, snapshot) if hasattr(self.judge, "bind") else self.judge
+            obs = J.validate(manifest, sb.act, judge)
             v = J.derive_product_verdict(obs, manifest)
             sep = sb.separation()
             problems = sandbox_isolated(sep, sb.session) + screenshot_problems(sb.log, browser=bool(self.browser_image))
@@ -222,7 +241,7 @@ class ProductValidationService:
         k5().validate("artifacts/product-validation-session.schema.json", rec)
         self.store.put(CONTROLLER, "evidence", ev_digest, evidence, purpose=f"evidence bundle of {sid}")
         self.store.put(CONTROLLER, "session", sid, rec, purpose=f"record {sid}")
-        s = Session(sid, rec, self._seq, ma.digest, digest(dict(environment)))
+        s = Session(sid, rec, self._seq, ma.digest, digest(dict(environment)), self._judged_pending())
         self._save_session(s)
         for tid in {*tickets, *(t["id"] for t in earlier if subject in self.tickets[t["id"]].record.get("verified_fixed_in", []))}:
             self._save_ticket(self.tickets[tid])

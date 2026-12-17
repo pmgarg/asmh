@@ -52,3 +52,12 @@ from asmh.policy.run_permissions import (RunPermissionDecider, permission_input,
                                          run_permission_decider)
 
 __all__ += ["RunPermissionDecider", "permission_input", "run_permission_decider"]
+from asmh.policy.approvals import (OWNER_RESOLUTION_KIND, OWNER_RESOLUTION_ROLE,  # noqa: F401,E402
+                                   OWNER_RESOLUTION_SUBJECTS)
+
+__all__ += ["OWNER_RESOLUTION_KIND", "OWNER_RESOLUTION_ROLE", "OWNER_RESOLUTION_SUBJECTS"]
+
+# CR-0024: test review strength for qualification (ApprovalGuards.test_review_semantic / qualifying_test_review)
+from asmh.policy.approvals import (TEST_REVIEW_AUTOMATED, TEST_REVIEW_HUMAN,  # noqa: F401,E402
+                                   TEST_REVIEW_QUALIFICATION_SUBJECT, TEST_REVIEW_SUBJECT)
+__all__ += ["TEST_REVIEW_AUTOMATED", "TEST_REVIEW_HUMAN", "TEST_REVIEW_QUALIFICATION_SUBJECT", "TEST_REVIEW_SUBJECT"]

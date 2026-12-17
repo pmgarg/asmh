@@ -87,16 +87,82 @@ def warm_validators() -> None:
 
 
 PLANNING_MEMBERS = ("capabilities", "planning_cycle")       # CR-0013, as asmh.sched.api.PLANNING_MEMBERS
+# CR-0020 (startup settings, workstream D's overlay): the fields the frozen K5 artifacts do not carry. Workstream A's
+# ProposalPipeline._admit sets exactly these aside before its frozen envelope check and the committers validate them
+# against D's overlay (validate_design_compilation, validate_protected_test); a composed test pins the two together.
+LAUNCH_COMPILATION_FIELD = "configuration"                 # design_compilation.submit body.compilation
+LAUNCH_OBLIGATION_FIELD = "launch_settings"                # body.compilation.test_obligations[]
+LAUNCH_TEST_FIELD = "launch"                               # protected_test.submit body.test
+# CR-0022 (owner 2026-12-17 02:17 UTC): a BLACK_BOX test's controller-observed `disk` expectation, set aside and
+# checked against D's protected-test overlay exactly like CR-0020's `launch`.
+DISK_TEST_FIELD = "disk"
+TEST_OVERLAY_FIELDS = (LAUNCH_TEST_FIELD, DISK_TEST_FIELD)
+LAUNCH_OVERLAY_OF = {"design_compilation.submit": ("compilation", "design-compilation"),
+                     "protected_test.submit": ("test", "protected-test")}
+
+
+def set_aside_launch(kind: Any, body: Any) -> tuple[Any, bool]:
+    """(body without the overlay fields, whether any was present), as workstream A's _admit strips them: CR-0020's
+    compilation `configuration`, obligation `launch_settings` and test `launch`, and CR-0022's test `disk`. Any
+    other kind or shape: the body unchanged, False."""
+    if not isinstance(body, dict):
+        return body, False
+    if kind == "design_compilation.submit" and isinstance(body.get("compilation"), dict):
+        comp = {k: v for k, v in body["compilation"].items() if k != LAUNCH_COMPILATION_FIELD}
+        found = len(comp) != len(body["compilation"])
+        if isinstance(comp.get("test_obligations"), list):
+            obs = []
+            for o in comp["test_obligations"]:
+                if isinstance(o, dict) and LAUNCH_OBLIGATION_FIELD in o:
+                    o, found = {k: v for k, v in o.items() if k != LAUNCH_OBLIGATION_FIELD}, True
+                obs.append(o)
+            comp["test_obligations"] = obs
+        return (dict(body, compilation=comp), True) if found else (body, False)
+    if kind == "protected_test.submit" and isinstance(body.get("test"), dict) \
+            and any(f in body["test"] for f in TEST_OVERLAY_FIELDS):
+        return dict(body, test={k: v for k, v in body["test"].items() if k not in TEST_OVERLAY_FIELDS}), True
+    return body, False
+
+
+def launch_overlay_errors(kind: str, body: dict) -> list[str] | None:
+    """Errors of the body's compilation / test against workstream D's CR-0020 overlay (asmh.verify.api.schema_errors),
+    or None where that check cannot run: the Pi sandbox carries no control-plane dependencies (asmh.verify.api needs
+    `cryptography`), so there the frozen envelope is checked in-run and the control plane's endpoint (which imports it)
+    and the committers check the fields before anything is accepted."""
+    try:
+        from asmh.verify.api import schema_errors
+    except ImportError:
+        return None
+    member, overlay = LAUNCH_OVERLAY_OF[kind]
+    return schema_errors(overlay, body[member])
 
 
 def proposal_message_issues(schema: str, message: Any) -> list[dict[str, Any]]:
-    """K1 proposal message issues with CR-0013 (workstream A's overlay): a task_graph.update body carrying the
-    planner's capability list or SR-24 candidates is checked as the frozen envelope without those members plus the
-    full body against the overlay, as asmh.sched.api.split_planning_proposal does (a test pins the two together).
+    """K1 proposal message issues with the approved body overlays, checked the way workstream A's ProposalPipeline
+    admits them (tests pin the two together):
+    - CR-0013: a task_graph.update body carrying the planner's capability list or SR-24 candidates is checked as the
+      frozen envelope without those members plus the full body against A's overlay (split_planning_proposal);
+    - CR-0020: a design compilation carrying startup settings (`configuration`, obligation `launch_settings`) or a
+      protected test carrying `launch` is checked as the frozen envelope without those fields plus the compilation /
+      test against D's overlay where it can be imported (run 37: the frozen check refused every compilation that
+      declared `configuration` in the sandbox, so the overlay never reached the control plane).
     Self-contained on purpose: the shim runs in the sandbox, which carries no control-plane dependencies. Any other
     message: message_issues."""
     body = message.get("body") if isinstance(message, dict) else None
-    if not (isinstance(body, dict) and message.get("kind") == "task_graph.update"
+    kind = message.get("kind") if isinstance(message, dict) else None
+    if not isinstance(kind, str):       # a wrong-typed kind (list, object) is the frozen schema's issue, never a crash
+        kind = None
+    if kind in LAUNCH_OVERLAY_OF:
+        stripped, found = set_aside_launch(kind, body)
+        if not found:
+            return message_issues(schema, message)
+        issues = message_issues(schema, {**message, "body": stripped})
+        errs = launch_overlay_errors(kind, body)
+        member = LAUNCH_OVERLAY_OF[kind][0]
+        extra = [{"pointer": f"/body/{member}", "keyword": "cr-0020", "message": f"schema: {e} (CR-0020 overlay)",
+                  "schema_path": f"{LAUNCH_OVERLAY_OF[kind][1]}.cr-0020"} for e in (errs or ())]
+        return issues + extra
+    if not (isinstance(body, dict) and kind == "task_graph.update"
             and any(k in body for k in PLANNING_MEMBERS)):
         return message_issues(schema, message)
     from asmh.adapters.proposal_tool import overlay_validator

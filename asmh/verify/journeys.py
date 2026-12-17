@@ -24,7 +24,7 @@ import json
 from typing import Callable, Mapping
 
 from asmh.verify import oracles as OR
-from asmh.verify.manifest import has_restart_check, needs_restart_check
+from asmh.verify.manifest import PURE_KINDS, file_expectation, has_restart_check, needs_restart_check
 
 PHASES = ("BUILD", "INSTALL", "START", "READY", "HEALTH", "DEPENDENCIES")
 READ_KINDS = ("list", "get", "read", "search", "health")
@@ -48,10 +48,15 @@ EXPLORE_MAX_ACTIONS = 5000            # hard cap; exhausting it makes the explor
 
 
 def effect_of(op) -> str | None:
-    """read, create, merge, upsert, delete, or None (unclassified: never verified)."""
+    """read, pure, create, merge, upsert, delete, or None (unclassified: never verified). ``pure``: a computation on no
+    entity (manifest.PURE_KINDS, e.g. calculate) stores nothing, the same rule as manifest.is_write_op (run 34: with the
+    STATE_MODEL oracle a QA install journey brings, GET /add of kind calculate was "unclassified" and the session
+    UNVERIFIABLE). It is not a write; unlike a read it may refuse input it needs (its QA checks decide its answers)."""
     if not isinstance(op, dict):
         return None
     k = op.get("kind")
+    if k in PURE_KINDS and not op.get("entity"):
+        return "pure"
     if k in READ_KINDS:
         return "read"
     e = EFFECTS.get(k)
@@ -177,7 +182,7 @@ class ShadowModel:
     def apply(self, name, body, resp):
         op = self.ops.get(name)
         eff = effect_of(op)
-        if eff in (None, "read"):
+        if eff in (None, "read", "pure"):
             return None
         ent = op["entity"]
         st = self.state.setdefault(ent, {})
@@ -298,6 +303,9 @@ def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowMo
             elif d == "restart":
                 o = act({"op": "restart"})
                 trace.append(("restart", o.get("status")))
+            elif d == "cli":                                      # CR-0017 part 1: a declared command, product sandbox
+                o = act({"op": "cli", "name": st.get("command")})
+                trace.append(("cli", st.get("command"), o.get("exit")))
             elif d in ("expect_listed", "expect_stored", "check"):
                 o = {}
             elif d == "observe":
@@ -319,6 +327,12 @@ def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowMo
             elif d == "restart":
                 if o.get("status") != "PASS":
                     ok, why = False, "restart failed"
+                    break
+            elif d == "cli":
+                if o.get("status") != "PASS":
+                    said = " ".join(str(o.get("tail") or "").split())[-300:]     # run 34: say why, not only the code
+                    ok, why = False, (f"step cli {st.get('command')}: {o.get('error') or 'exit ' + str(o.get('exit'))}"
+                                      + (f" ({said})" if said else ""))
                     break
             elif d == "expect_listed":
                 if model is None:
@@ -346,6 +360,23 @@ def run_journeys(act: Callable[[dict], dict], manifest: Mapping, model: ShadowMo
                 if model is None:
                     ok, why, unv = False, "expect_stored needs the STATE_MODEL oracle (product profile)", True
                     break
+                f = file_expectation(st)
+                if f is not None:                                 # CR-0017 part 1: installer state under the install target
+                    q = {"op": "file", "path": f.get("path")}
+                    if f.get("contains") is not None:
+                        q["contains"] = f["contains"]
+                    o = act(q)
+                    trace.append(("file", f.get("path"), o.get("status")))
+                    if o.get("status") != "PASS":
+                        ok, why = False, f"expect_stored file {f.get('path')}: {o.get('error') or o.get('status')}"
+                        break
+                    if f.get("digest") is not None and o.get("digest") != f["digest"]:
+                        ok, why = False, f"expect_stored file {f.get('path')}: content digest {o.get('digest')} != {f['digest']}"
+                        break
+                    if f.get("contains") is not None and o.get("contains") is not True:
+                        ok, why = False, f"expect_stored file {f.get('path')}: the required content is missing"
+                        break
+                    continue
                 diff = [x for x in model.diff(act, st.get("entity"), durable=True) if x[0] == "db"]
                 trace.append(("db", st.get("entity"), len(diff)))
                 if diff:
@@ -448,11 +479,11 @@ class Explorer:
                 self._check(ent, "restart", "STATE_LOST_ON_RESTART", durable=True)
         ex_bodies = self.surfaces.get("examples") or {}
         self._wents, wrote_by = {}, {}
-        order = {"read": 0, "create": 1, "upsert": 1, "merge": 2, "delete": 3, None: 4}
+        order = {"read": 0, "pure": 0, "create": 1, "upsert": 1, "merge": 2, "delete": 3, None: 4}
         for name in sorted(apis, key=lambda n: (order[effect_of(apis[n])], n)):
             o = apis[name]
             req, eff, ent = list(o.get("required") or []), effect_of(o), o.get("entity")
-            if eff != "read" and self.stateful:
+            if eff not in ("read", "pure") and self.stateful:
                 self.write_ops.add(name)
             if eff is None and self.stateful:
                 self.unclassified.add(name)
@@ -492,7 +523,7 @@ class Explorer:
                     self._find("SERVER_ERROR", name + " (invalid input)", self.trajectory[-1:])
                     if e.get("status") == "DOWN":
                         self._do({"op": "start"})
-                elif self.stateful and (e.get("code") or 0) < 300 and eff not in (None, "read"):
+                elif self.stateful and (e.get("code") or 0) < 300 and eff not in (None, "read", "pure"):
                     if self.M.apply(name, {}, e) not in (None, "NO_ID"):
                         self._check(ent, name)
         if self.stateful and self._wents:
@@ -531,7 +562,7 @@ class Explorer:
                 if code >= 500:
                     self._find("SERVER_ERROR", c["id"], self.trajectory[-2:])
                     continue
-                if eff in (None, "read") or not self.stateful:
+                if eff in (None, "read", "pure") or not self.stateful:
                     if fields and eff is None and self.stateful:
                         self.unclassified.add(c.get("op") or c["id"])
                     continue

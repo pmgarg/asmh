@@ -61,6 +61,7 @@ class AdapterManager:
         self._probes = probes if probes is not None else ProbeLedger()     # no evidence: every capability absent
         self._log = log
         self._profiles = profiles or (lambda ref: None)          # model-profile store (C05.2); unknown = None
+        self._profile_store = profiles is not None              # composed: an unknown ref fails every model check
 
     def handle(self, effect: str, run_id: str, fencing_token: int) -> str:
         if effect not in EFFECTS:
@@ -80,7 +81,8 @@ class AdapterManager:
     def _negotiate(self, adapter: AdapterBase, run_id: str, token: int) -> str:
         req = self._runs.build_request(run_id, "negotiate", idempotency_key=None)
         res = negotiate(adapter, req, self._probes, now=adapter.now(), log=self._log,
-                        profile=self._profiles(req["model_profile"]))      # probe- and profile-filtered (K1 s3)
+                        profile=self._profiles(req["model_profile"]),      # probe- and profile-filtered (K1 s3)
+                        profile_store=self._profile_store)
         if self._invalid(run_id, token, "negotiate", res):
             return "runtime.error"
         trigger = "negotiation.pass" if res["outcome"] == "ACCEPTED" else "negotiation.fail"

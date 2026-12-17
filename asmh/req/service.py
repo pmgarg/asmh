@@ -67,6 +67,25 @@ class RequirementsService:
                            idempotency_key=idempotency_key, data=data)
         return rid
 
+    def revise_draft(self, req_id: str, task: Mapping[str, Any], body: Mapping[str, Any], *,
+                     elicitation_report: Mapping[str, Any] | None = None,
+                     elicitation_ref: Mapping[str, str] | None = None, reports: tuple = ()) -> str:
+        """Replace the content of a DRAFT requirement (CR-0016 revision 2 rework of an ELICITATION run): the same id
+        and version, every check of a new draft applied, the history kept as data events. Only a DRAFT."""
+        p = self.get("requirement", req_id)
+        if p.state != "DRAFT" or p.data.get("project_id") != task["project_id"]:
+            raise ValidationError(f"{req_id} is {p.state}: only a DRAFT requirement of this project is revised")
+        data = records.requirement_draft(req_id=req_id, project_id=task["project_id"], task=task, body=body,
+                                         reports=reports, elicitation_report=elicitation_report,
+                                         elicitation_ref=elicitation_ref, created_at=self.now(),
+                                         version=int(p.data.get("version") or 1))
+        gone = [k for k in ("quality_characteristic", "target", "parent", "depends_on", "elicitation_report")
+                if k in p.data and k not in data]
+        if gone:
+            raise ValidationError(f"a revision cannot drop {gone}: draft a new requirement instead")
+        self._put("requirement", req_id, data, "DRAFT requirement revised (rework)")
+        return req_id
+
     def new_version(self, old_id: str, task: Mapping[str, Any], body: Mapping[str, Any], *, idempotency_key: str,
                     reports: tuple = ()) -> str:
         old = self.get("requirement", old_id)
@@ -266,6 +285,19 @@ class RequirementsService:
         return rec
 
     # ------------------------------------------------------------------------------------------- discovery
+    def escalate_refused_constraint(self, record_id: str, reason: str, *, by: str) -> int:
+        """CR-0024: escalate a refused constraint to the owner as a verifier capability gap (e.g. the composition
+        found no verification route for its rewrite: D's obligation_route). Idempotent; returns the record version.
+        Nothing is deleted or weakened; the owner decides."""
+        from asmh.req import constraints as RC
+        p = self.get(f"record:{RC.REFUSED_RECORD}", record_id)
+        data = RC.escalation_update(p.data, reason, by=by)
+        if data == thaw(p.data):
+            return p.version
+        return self.engine.put_record(RC.REFUSED_RECORD, record_id, data, project_id=p.data["project_id"],
+                                      actor=ACTOR, idempotency_key=f"refused-constraint:{record_id}:{p.version}:"
+                                                                   "ESCALATED", expected_version=p.version).version
+
     def attach_review(self, project_id: str, *, report: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
         """FR-RQ-07 automated specification review (S1.7.1): run the deterministic review over the project's DRAFT
         requirements (and the latest elicitation report, when given) and attach the report {rounds, unambiguity,
@@ -280,11 +312,75 @@ class RequirementsService:
         if not drafts:
             return None
         review, _ = review_rounds([thaw(p.data) for p in drafts], thaw(report) if report else None, max_rounds=0)
+        review = self._with_request_coverage(project_id, review)
         for p in drafts:
             self._put("requirement", p.entity_id, {"review": review, "review_set": [d.entity_id for d in drafts],
                                                    "review_binding": records.spec_binding(p.data)},
                       "automated specification review attached (FR-RQ-07)")
         return review
+
+    def _with_request_coverage(self, project_id: str, review: Mapping[str, Any]) -> dict[str, Any]:
+        """CR-0021: the request coverage report (asmh.req.coverage) joins the automated review: attached as
+        review["coverage"] (so the review digest SPEC approval binds covers it, and requirement_binds binds its own
+        digest and refuses it once stale), its MISSING / STALE_CITATION / UNRESOLVED findings FAIL completeness and
+        its CHANGED_VALUE / REVERSED / CONTRADICTION findings FAIL consistency. An entry of the elicitation report that
+        names a request part with a proposed resolution gets an owner resolution request (record + ASK approval)."""
+        from asmh.core.api import ReadView
+        from asmh.req import coverage
+        with self.engine.store.read() as u:
+            report = coverage.project_report(ReadView(u), project_id)
+        out = thaw(review)
+        if report is None:
+            return out
+        self._request_resolutions(project_id)
+        with self.engine.store.read() as u:
+            report = coverage.project_report(ReadView(u), project_id)
+        out["coverage"] = report
+        kinds = {f["kind"] for f in report["findings"]}
+        if kinds & {"MISSING", "STALE_CITATION", "UNRESOLVED"}:
+            out["completeness"] = "FAIL"
+        if kinds & {"CHANGED_VALUE", "REVERSED", "CONTRADICTION"}:
+            out["consistency"] = "FAIL"
+        out["findings"] = list(out.get("findings") or []) + [f["message"] for f in report["findings"]]
+        return out
+
+    def _request_resolutions(self, project_id: str) -> list[str]:
+        """CR-0021 section 6: for each elicitation-report ambiguity or conflict that names a request part and carries a
+        proposed resolution (status no longer OPEN), record the resolution bound to the part and request digests and
+        request the owner's ASK approval of it, once per exact record. Only the owner's grant resolves it (B)."""
+        from asmh.core.api import ReadView
+        from asmh.req import coverage
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            got = coverage.accepted_request(view, project_id)
+            if got is None:
+                return []
+            _, entries = coverage.report_entries(coverage.project_reports(view, project_id))
+        rid, text = got
+        parts = coverage.request_parts(text)
+        by_id = {p["id"]: p for p in parts}
+        made = []
+        for e in entries:
+            if e.get("status") == "OPEN" or not str(e.get("resolution") or "").strip():
+                continue
+            for name in e.get("names") or ():
+                for part in ([by_id[name]] if name in by_id else [p for p in parts if p["statement"] == name]):
+                    rec = coverage.resolution_record(project_id=project_id, request_id=rid, request_text=text,
+                                                     part=part, entry=e)
+                    aid = coverage.resolution_id(rec)
+                    with self.engine.store.read() as u:
+                        if u.projections.get(f"record:{coverage.RESOLUTION_RECORD}", aid) is not None:
+                            continue                               # already requested for exactly this record
+                    try:
+                        self.engine.put_record(coverage.RESOLUTION_RECORD, aid, rec, project_id=project_id,
+                                               actor=ACTOR, idempotency_key=f"request-resolution:{aid}",
+                                               expected_version=0)
+                    except Conflict:
+                        continue                                   # already requested for exactly this record
+                    self.approvals.request("ASK", {"type": coverage.RESOLUTION_SUBJECT, "id": aid},
+                                           binds_digest=coverage.resolution_binds_digest(rec), requested_by=ACTOR["id"])
+                    made.append(aid)
+        return made
 
     def submit_discovery(self, task: Mapping[str, Any], body: Mapping[str, Any], *, brownfield: bool) -> str:
         """Record the minimal discovery report on the project and request the DISCOVERY approval bound to its digest

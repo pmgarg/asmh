@@ -1,0 +1,146 @@
+{
+ "findings": [
+  {
+   "id": "MID-A01",
+   "title": "RESTART after expiry/failure from the checkpoint",
+   "owners": [
+    "A"
+   ],
+   "root_cause": "run.create_or_resume started fresh where K1 requires RESTART",
+   "builder_status": "CORRECTED",
+   "correction": "run.create_or_resume RESTARTs (restart_of, checkpoint_seq) after EXPIRED, FAILED, SUPERSEDED or unresumable SUSPENDED runs; C sends seq 0 as START and seq>0 with record:checkpoint (cp14t).",
+   "code": [
+    "asmh/sched/task_effects.py",
+    "asmh/sched/recovery.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_task_run_machines.py::test_control_plane_crash_recovery_restarts_and_never_resumes"
+   ],
+   "positive_tests": [
+    "tests/dev/test_task_run_machines.py::test_recovery_after_lease_expiry_restarts_from_the_checkpoint"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_integration_flow.py::test_composed_recovery_expires_a_crashed_lease_and_restarts_from_the_checkpoint"
+    },
+    {
+     "kind": "KVM",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49405294161",
+     "note": "kvm-eval-trial on 150adda: composed trial, every agent run and verification in microVMs, scripted model"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": "every run-creating effect (create_or_resume, rework tasks, retries) goes through the same effect"
+  },
+  {
+   "id": "MID-A02",
+   "title": "T19 cancellation of a live or verifying task",
+   "owners": [
+    "A",
+    "D"
+   ],
+   "root_cause": "cancel moved state before the run or verification had stopped",
+   "builder_status": "CORRECTED",
+   "correction": "run_cancelled guard: LEASED/RUNNING need the run CANCELLED (R11) or never started; VERIFYING needs D's verification_stop; results for a stopped verification are refused.",
+   "code": [
+    "asmh/sched/cancellation.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_task_run_machines.py::test_cancel_of_a_live_run_is_refused_until_the_run_is_confirmed_cancelled",
+    "tests/dev/test_integration_flow.py::test_stopped_verification_refuses_late_results_and_cancels_the_task"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_integration_flow.py::test_cancel_of_a_verifying_task_stops_d_verification_first"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": "handoff phase1-ws-a-batch-13"
+  },
+  {
+   "id": "MID-A03",
+   "title": "task approval bound to the escalation it answers",
+   "owners": [
+    "A",
+    "B"
+   ],
+   "root_cause": "an owner reopen was not bound to the escalation generation",
+   "builder_status": "CORRECTED",
+   "correction": "engine stamps data.escalation {generation, transition, from}; asmh.sched.api.task_binds binds one digest over task id, escalation generation, task basis, failure evidence and budget (B's SubjectBinds).",
+   "code": [
+    "asmh/sched/api.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_task_binds.py"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_integration_flow.py::test_owner_reopen_counts_only_for_the_escalation_it_answers"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": "every approval kind with SubjectBinds (B)"
+  },
+  {
+   "id": "MID-A07",
+   "title": "runtime fail-closed for phases not enabled",
+   "owners": [
+    "A"
+   ],
+   "root_cause": "refusal checked only state changes",
+   "builder_status": "CORRECTED",
+   "correction": "refusal checks every write incl. same-state updates; OutboxDispatcher re-checks subject_refusal before performing and parks refused effects.",
+   "code": [
+    "asmh/sched/scheduler.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_enablement.py"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_integration_flow.py::test_production_composition_refuses_what_no_owner_implements"
+    }
+   ],
+   "limitations": [],
+   "equivalent_search": "outbox effects and API writes"
+  },
+  {
+   "id": "CP12-A4",
+   "title": "crash/restart of the real composed application",
+   "owners": [
+    "A",
+    "EXIT"
+   ],
+   "root_cause": "recovery shown per component, not for the composed plane and trial",
+   "builder_status": "CORRECTED",
+   "correction": "composed restart drills: trial survives restart and resumes to DONE; merge in flight settles by reconciliation; in-flight model call charged at its reservation; pending human approval answered once; deadline never extended; production runner resumes at every boundary (CP18-04).",
+   "code": [
+    "asmh/evals/conductor.py",
+    "asmh/evals/production.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_integration_flow.py::test_a_restart_never_extends_the_trial_deadline",
+    "tests/dev/test_integration_flow.py::test_a_crash_after_the_merge_reaches_the_host_settles_by_reconciliation_never_a_second_merge",
+    "tests/dev/test_integration_flow.py::test_a_model_call_in_flight_at_a_crash_is_charged_at_its_reserved_maximum_after_restart"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_integration_flow.py::test_the_composed_trial_survives_a_restart_and_resumes_to_done"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_integration_flow.py::test_a_pending_human_approval_survives_a_restart_and_is_answered_once"
+    }
+   ],
+   "limitations": [
+    "Restart drills run in-process (SQLite reopen); no crash of the KVM runner host itself was injected."
+   ],
+   "equivalent_search": "CP18-04 extends the same drill to the production runner"
+  }
+ ]
+}

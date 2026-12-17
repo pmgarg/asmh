@@ -27,8 +27,28 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-# Claude Haiku 5.5 rates as used by the phase 0 trials (tools/bench_env.py TRIAL_PRICE), USD per million tokens.
-PRICES = {"claude-haiku-5-5": (0.10, 0.50, 0.50, 2.50, 100_000)}
+# List prices, USD per million tokens (input, output[, long-prompt input, long-prompt output, threshold]); Haiku as
+# the phase 0 trials (tools/bench_env.py TRIAL_PRICE), Sonnet/Opus as A's real-model trial harness.
+PRICES = {"claude-haiku-5-5": (0.10, 0.50, 0.50, 2.50, 100_000),
+          "claude-sonnet-5-5": (2.00, 10.00),
+          "claude-opus-5-5": (4.00, 20.00)}
+# Cache reads as a fraction of the input rate where it is not the gateway's default 0.1 (provider docs: 5% on
+# Sonnet/Opus 5.5). Charged by B's Price.cache_read_factor.
+CACHE_READ_FACTORS = {"claude-sonnet-5-5": 0.05, "claude-opus-5-5": 0.05}
+
+
+def gateway_price(model: str):
+    """B's gateway Price for `model`; a non-default cache-read factor needs B's Price.cache_read_factor (refused,
+    never silently charged at the default, when the gateway has no such field)."""
+    import dataclasses
+
+    from asmh.security.gateway import Price
+    extra = {}
+    if model in CACHE_READ_FACTORS:
+        if "cache_read_factor" not in {f.name for f in dataclasses.fields(Price)}:
+            raise SystemExit(f"{model}: this gateway's Price has no cache_read_factor; compose B's change first")
+        extra["cache_read_factor"] = CACHE_READ_FACTORS[model]
+    return Price(*PRICES[model], **extra)
 
 
 def main(argv=None) -> int:
@@ -56,12 +76,12 @@ def main(argv=None) -> int:
 
     from asmh.adapters.api import model_provenance_of
     from asmh.core.api import InMemoryStateStore, ReadView, budget_account, thaw
-    from asmh.security.gateway import GatewayConfig, Price
+    from asmh.security.gateway import GatewayConfig
     from asmh.security.model_routes import ModelRoute
     from tests.dev import test_pi_composed as T
     from tests.dev.test_integration_flow import Clock, to_implementation
 
-    route = ModelRoute("anthropic", GatewayConfig("api.anthropic.com", {a.model: Price(*PRICES[a.model])},
+    route = ModelRoute("anthropic", GatewayConfig("api.anthropic.com", {a.model: gateway_price(a.model)},
                                                   a.budget_usd, lambda: key_file.read_text().strip()),
                        frozenset({"SOURCE_CODE", "SPEC", "PROMPT_TRACE", "TEST_DATA", "PROJECT_MEMORY"}), "US", True, 30)
     clock, store = Clock(), None

@@ -54,6 +54,29 @@ EXT = Path(__file__).with_name("asmh_extension.ts")
 REDACTED = "[asmh: redacted secret material]"
 
 
+
+PI_CONFIG_DIR = ".pi"       # Pi 0.73 merges <cwd>/.pi/settings.json over the agent-dir settings (CONFIG_DIR_NAME)
+
+
+def workspace_pi_config(ws: Path) -> list[str]:
+    """Pi configuration in the workspace (a brownfield repository or a run could ship one): Pi would merge it over
+    the harness's own settings, so its presence refuses the run."""
+    d = Path(ws) / PI_CONFIG_DIR
+    if not (d.exists() or d.is_symlink()):
+        return []
+    if d.is_symlink() or not d.is_dir():
+        return [PI_CONFIG_DIR]
+    return sorted(str(p.relative_to(ws)) for p in d.rglob("*"))[:5] or [PI_CONFIG_DIR + "/"]
+
+
+def pi_settings(strategy: Mapping[str, Any]) -> dict[str, Any]:
+    """Pi's global settings for the run (S1.8.2): compaction on or off as the adapter's selected context strategy
+    says. A run config without that strategy is refused (the runtime never falls back to Pi's own default)."""
+    comp = (strategy.get("pi_settings") or {}).get("compaction")
+    if not isinstance(comp, Mapping) or not isinstance(comp.get("enabled"), bool):
+        raise SystemExit("asmh: the run config carries no context strategy for Pi (S1.8.2); refusing to start")
+    return {"compaction": {"enabled": comp["enabled"]}}
+
 def _iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
@@ -107,6 +130,7 @@ def commit_workspace(ws: Path, message: str, *, read_only: bool = False) -> str 
     return r.stdout.strip() if r.returncode == 0 else None
 
 
+REFUSAL_SPAN_CHARS = 600             # run 18: the redacted refusal text kept on a propose span (asmh.tool.refusal)
 OUTPUTS = Path(OUTPUTS_ROOT)        # CR-0014: a read-only run writes its outputs here (tmpfs, in the sandbox)
 OUTPUT_REF = re.compile(r"\{\{output:([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)\}\}")
 CLAIM_LINE = re.compile(r"^\s*CLAIM\s+(\S+?)\s*:\s*(.+?)\s*$", re.M)
@@ -155,6 +179,7 @@ class Runtime:
                          control_transport(cfg["control_sock"], cfg["run_id"], cfg["token"]), stop_runtime=self._kill_pi)
         self.loop = LoopDetector(wall_clock_cap_s=cfg.get("wall_clock_cap_s"))
         self.suspended: str | None = None
+        self.config_refused: str | None = None    # a workspace-supplied Pi configuration was found (never applied)
         self.calls: list[dict[str, Any]] = []
         self._lock = threading.Lock()
         self.run_span = secrets.token_hex(8)          # K1 section 9: every runtime span hangs under asmh.run
@@ -196,7 +221,13 @@ class Runtime:
             "asmh.usage.cache_read_tokens": call.get("cache_read_tokens"),
             "asmh.usage.cache_write_tokens": call.get("cache_write_tokens"),
             "asmh.usage.reasoning_tokens": 0, "http.response.status_code": call.get("status"),
+            "asmh.stop_reason": call.get("stop_reason"),
+            "asmh.max_tokens": self.cfg.get("max_tokens"),
+            "asmh.profile_max_output_tokens": self.cfg.get("profile_max_output_tokens"),
             **({"error.type": call["error"]} if call.get("error") else {})})
+        if call.get("stop_reason") == "max_tokens":    # run 20: a cut-off answer is never silent
+            print(f"asmh: model call stopped at max_tokens ({self.cfg.get('max_tokens')}): the "
+                  "answer, including any tool call in it, is truncated", file=sys.stderr)
 
     def _kill_pi(self) -> None:
         p = self.pi
@@ -311,7 +342,7 @@ class Runtime:
         the control plane's ack. No tool permission request: the proposal pipeline decides K6 `proposal.commit` for
         the proposal itself (C02.9), and nothing runs in the sandbox."""
         kinds = list(self.cfg.get("proposal_kinds") or ())
-        t1, err = time.time(), True
+        t1, err, outcome, body_str, target_str = time.time(), True, None, False, False
         if name == "proposal_schema":
             kind = args.get("kind")
             schema = (self.cfg.get("proposal_schemas") or {}).get(kind) if kind in kinds else None
@@ -321,15 +352,17 @@ class Runtime:
                 text, err = json.dumps(schema, separators=(",", ":")), False
         else:
             kind, body, target = args.get("kind"), args.get("body"), args.get("target")
+            body, body_str = PT.object_from_string(body)        # run 18: a JSON-string body/target is parsed first
+            target, target_str = PT.object_from_string(target)
             try:
                 body = self.expand_outputs(body)
             except (OSError, ValueError, ValidationError) as e:
                 body, problems_out = None, [f"run output: {e}"]
-            else:
-                problems_out = []
+            else:              # run 11: an output field must carry a file this run wrote to outputs/ (never a typed digest)
+                problems_out = PT.output_field_problems(kind, body, {o["digest"] for o in self.outputs.values()})
             problems = problems_out or PT.check_call(kinds, kind, body, target)
             if problems:
-                text = json.dumps({"status": "NOT_SENT", "errors": problems})
+                text, outcome = json.dumps({"status": "NOT_SENT", "errors": problems}), "NOT_SENT"
             else:
                 tgt = dict(target) if target is not None else PT.default_target(kind)
                 rationale = args.get("rationale") if isinstance(args.get("rationale"), str) else None
@@ -339,6 +372,7 @@ class Runtime:
                     ack = self.shim.propose(kind, tgt, body, rationale=rationale,
                                             proposal_id=pid, idempotency_key=key)
                     text, err = json.dumps(ack, indent=1), ack.get("status") == "REJECTED"
+                    outcome = str(ack.get("status"))
                 except RunRevoked as e:
                     return {"isError": True, "text": f"[asmh: run revoked: {e}]"}
                 except ValidationError as e:          # the shim's own K5 check: the message never left the sandbox
@@ -346,13 +380,21 @@ class Runtime:
                     text = json.dumps({"status": "NOT_SENT", "errors": [
                         f"{i.get('pointer') or '(root)'}: {i.get('message')}"[:500] for i in list(issues)[:20]]
                         or [str(e)]}, indent=1)
+                    outcome = "NOT_SENT"
                 except Exception as e:                # delivery failure: reported, nothing assumed committed
                     text = f"[asmh: proposal not delivered: {type(e).__name__}: {e}]"
+                    outcome = "NOT_DELIVERED"
         text, hits = redact(text, self.cfg.get("canaries", []))
-        self.span("asmh.tool", t1, time.time(), {"asmh.tool.name": name, "asmh.tool.args_digest": args_digest,
-                                                 "asmh.tool.exit_code": 1 if err else 0,
-                                                 "asmh.tool.output_bytes": len(text.encode()),
-                                                 "asmh.tool.redactions": hits})
+        attrs = {"asmh.tool.name": name, "asmh.tool.args_digest": args_digest, "asmh.tool.exit_code": 1 if err else 0,
+                 "asmh.tool.output_bytes": len(text.encode()), "asmh.tool.redactions": hits}
+        if name != "proposal_schema":
+            attrs["asmh.tool.proposal_kind"] = str(kind)[:100]
+            attrs["asmh.tool.proposal_status"] = outcome
+            attrs["asmh.tool.body_was_string"] = body_str
+            attrs["asmh.tool.target_was_string"] = target_str
+            if outcome != "ACCEPTED":     # run 18: a refusal seen only inside the VM is now on the span (redacted text)
+                attrs["asmh.tool.refusal"] = f"{str(kind)[:100]}: {text[:REFUSAL_SPAN_CHARS]}"
+        self.span("asmh.tool", t1, time.time(), attrs)
         warn = self.loop.turn_preamble()
         if warn:
             text = "\n".join(warn) + "\n" + text
@@ -397,6 +439,12 @@ class Runtime:
         return argv + (["--continue", "-p", feedback] if feedback is not None else ["-p", self.cfg["prompt"]])
 
     def _run_pi(self, env: Mapping[str, str], timeout_s: float, feedback: str | None = None) -> tuple[bytes, bool]:
+        found = workspace_pi_config(self.ws)
+        if found:                                     # Pi would merge it over the harness's settings: never run it
+            self.config_refused = (f"the workspace contains Pi configuration {found}: Pi merges a project "
+                                   f"{PI_CONFIG_DIR}/ over the harness settings (compaction, retry, packages), so "
+                                   "the run is refused (remove it; the harness configures the runtime)")
+            return f"asmh: {self.config_refused}".encode(), False
         self.pi = subprocess.Popen(self._pi_argv(feedback), cwd=self.ws, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, env=env)
         try:
@@ -419,11 +467,13 @@ class Runtime:
         t0 = time.monotonic()
         agent_dir = Path("/tmp/asmh-pi")
         agent_dir.mkdir(parents=True, exist_ok=True)
+        strategy = self.cfg.get("context_strategy") or {}         # S1.8.2: the adapter's selected strategy
+        (agent_dir / "settings.json").write_text(json.dumps(pi_settings(strategy)))
         (agent_dir / "models.json").write_text(json.dumps({"providers": {"asmh-gateway": {
             "baseUrl": f"http://127.0.0.1:{MODEL_PORT}", "api": "anthropic-messages",
             "apiKey": "gateway-injects-the-credential",
-            "models": [{"id": self.cfg["model_id"], "contextWindow": int(self.cfg.get("context_window", 200000)),
-                        "maxTokens": int(self.cfg.get("max_tokens", 8192))}]}}}))
+            "models": [{"id": self.cfg["model_id"], "contextWindow": int(self.cfg["context_window"]),
+                        "maxTokens": int(self.cfg["max_tokens"])}]}}}))      # run 20: the pinned profile's, no default
         self._t_warm = time.time()
         warm_validators()                             # process start-up, recorded as asmh.startup_s on the run span
         self._t_run = time.time()
@@ -434,7 +484,8 @@ class Runtime:
         before = snapshot(self.ws)
         env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": "/tmp",
                "PI_CODING_AGENT_DIR": str(agent_dir), "ASMH_TOOL_SOCK": TOOL_SOCK, "NO_COLOR": "1",
-               "ASMH_PROPOSAL_KINDS": ",".join(self.cfg.get("proposal_kinds") or ())}
+               "ASMH_PROPOSAL_KINDS": ",".join(self.cfg.get("proposal_kinds") or ()),
+               "ASMH_MAX_TOKENS": str(int(self.cfg["max_tokens"]))}           # run 20: the profile's, every request
         Path(SESSION_DIR).mkdir(parents=True, exist_ok=True)
         deadline = time.monotonic() + float(self.cfg.get("run_timeout_s", 1800))
         limit = int(self.cfg.get("completion_gate_refusals", COMPLETION_GATE_REFUSALS))
@@ -480,10 +531,12 @@ class Runtime:
             print(f"asmh: claims naming no criterion of this task were dropped: {refused[:5]}", file=sys.stderr)
         usage = {"tokens_in": 0, "tokens_out": 0, "cost_usd": 0, "wall_seconds": round(time.monotonic() - t0, 3)}
         failure, commit = None, None
-        if not self.suspended and not timed_out and self.pi.returncode == 0:
+        if not self.config_refused and not self.suspended and not timed_out and self.pi.returncode == 0:
             commit = commit_workspace(self.ws, f"asmh run {self.cfg['run_id']}",
                                       read_only=self.cfg.get("workspace_mode") == "ro")
-        if self.suspended:
+        if self.config_refused:
+            status, failure = "FAILED", {"class": "POLICY", "detail": self.config_refused[:2000]}
+        elif self.suspended:
             status, failure = "FAILED", {"class": "REPEATED_FAILURE", "detail": f"suspended: {self.suspended}"}
         elif timed_out:
             status, failure = "FAILED", {"class": "INFRASTRUCTURE", "detail": "run timeout"}

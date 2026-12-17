@@ -353,6 +353,7 @@ class SliceQualification:
     environment_digest: str = ""
     signers: tuple[tuple[str, str, str], ...] = ()   # (identity, role, key id) of the record and every evidence
     configuration_digest: str = ""          # CP17-03: the slice's arm configurations every observation was made on
+    protected_roots_digest: str = ""        # CP18-05: the protected-root inventory the store probe covered
     digest: str = ""
     _seal: Any = field(default=None, repr=False, compare=False)
 
@@ -365,7 +366,8 @@ class SliceQualification:
 
 
 PROTOCOL_REVIEW_FORMAT = "asmh-protocol-review/2"
-SLICE_QUALIFICATION_FORMAT = "asmh-slice-qualification/2"      # CP17-03: + configuration_digest
+SLICE_QUALIFICATION_FORMAT = "asmh-slice-qualification/3"      # CP17-03: + configuration_digest; CP18-05: + roots
+HIDDEN_VARIANTS_ITEM = "hidden-variants-frozen"                # the item whose store probe covers the protected roots
 QUALIFICATION_EVIDENCE_FORMAT = "asmh-qualification-evidence/2"  # CP17-03: + preregistration/configuration
 EVIDENCE_SOURCES = ("CI_RUN", "KVM_RUN", "REPORT")
 REVIEW_DECISIONS = ("APPROVED", "CHANGES_REQUESTED")
@@ -502,7 +504,11 @@ def _frozen_hidden_variants(p: Mapping[str, Any], s: Mapping[str, Any], rep: Map
     boundary. The producer also booted, for every kind of agent run (builder_run_cells), one microVM with exactly the
     image and flags the evaluation adapter boots for that kind (C's agent_run_launch, the computation _launch boots)
     and searched the whole guest for a canary planted in the store (B's probe_store_unreachable): none may reach it
-    and none may mount it. A control boot with the store mounted must find it, or the probe proves nothing."""
+    and none may mount it. A control boot with the store mounted must find it, or the probe proves nothing.
+
+    CP18-05: the probe covered the deployment's whole protected-root inventory (asmh.evals.protected_roots: every
+    purpose, the canary planted in every root, every cell's mounts checked against every root); its digest is what
+    the slice qualification binds and every qualified trial must run on."""
     obs = rep.get("observations") or {}
     v = obs.get("variants")
     want = sorted(set(s.get("seeded_defects") or []) | set(s.get("false_alarm_controls") or []))
@@ -529,6 +535,11 @@ def _frozen_hidden_variants(p: Mapping[str, Any], s: Mapping[str, Any], rep: Map
     if not isinstance(ctl, Mapping) or ctl.get("completed") is not True or ctl.get("reachable") is not True \
             or not ctl.get("exposure_problems"):
         return "the store probe's control boot (store mounted) did not find the canary: the probe is insensitive"
+    from asmh.evals.protected_roots import FORMAT as ROOTS_FORMAT, PURPOSES
+    roots = probe.get("protected_roots")
+    if not isinstance(roots, Mapping) or roots.get("format") != ROOTS_FORMAT or not _SHA.match(str(roots.get("digest"))) \
+            or sorted(roots.get("purposes") or []) != sorted(PURPOSES):
+        return f"the store probe did not cover a complete protected-root inventory {sorted(PURPOSES)} (CP18-05)"
     return None
 
 
@@ -593,13 +604,15 @@ def _candidate(c: Any) -> dict:
 
 def slice_qualification_body(protocol: Mapping[str, Any], slice_id: str,
                              items: Mapping[str, tuple[str, str]], *, qualified_at: str,
-                             candidate: Mapping[str, str], environment_digest: str, configuration_digest: str) -> dict:
+                             candidate: Mapping[str, str], environment_digest: str, configuration_digest: str,
+                             protected_roots_digest: str) -> dict:
     """What the evaluation service signs for one slice: the protocol digest, the exact harness candidate (commit and
-    tree), benchmark environment and preregistered slice arm configurations (CP17-03) it qualified, and each item's
-    result and evidence ref (CP15-03)."""
+    tree), benchmark environment and preregistered slice arm configurations (CP17-03) it qualified, the protected-root
+    inventory its store probe covered (CP18-05), and each item's result and evidence ref (CP15-03)."""
     return {"format_body": SLICE_QUALIFICATION_FORMAT, "protocol_digest": protocol_digest(protocol),
             "slice_id": slice_id, "qualified_at": qualified_at, "candidate": _candidate(candidate),
             "environment_digest": environment_digest, "configuration_digest": configuration_digest,
+            "protected_roots_digest": protected_roots_digest,
             "items": {k: dict(zip(("result", "evidence"), (tuple(v) + (None, None))[:2]))
                       for k, v in sorted(items.items())}}
 
@@ -688,8 +701,15 @@ def qualification_evidence_from_report(protocol: Mapping[str, Any], slice_id: st
                                        configuration_digest=str(rep["configuration_digest"]))
 
 
+def report_protected_roots_digest(rep: Mapping[str, Any] | None) -> str | None:
+    """CP18-05: the protected-root inventory digest a hidden-variants producer report's store probe covered."""
+    roots = (((rep or {}).get("observations") or {}).get("store_probe") or {}).get("protected_roots")
+    d = roots.get("digest") if isinstance(roots, Mapping) else None
+    return d if isinstance(d, str) and _SHA.match(d) else None
+
+
 def _source_consistent(body: Mapping[str, Any], evidence_of: Callable[[str], Any],
-                       protocol: Mapping[str, Any] | None) -> bool:
+                       protocol: Mapping[str, Any] | None, protected_roots: str = "") -> bool:
     """The signed source must be the item's own producer report, re-read from the evidence store, and the item's
     predicate over it must give the signed result for the signed candidate and environment (CP15-03, CP16-02).
     Workflow conclusions alone (CI_RUN, KVM_RUN) and v1 reports with a stated verdict no longer resolve."""
@@ -704,6 +724,8 @@ def _source_consistent(body: Mapping[str, Any], evidence_of: Callable[[str], Any
         return False
     reg = (protocol.get("qualification_producers") or {}).get(body.get("item")) or {}
     repo, rid = str(src.get("repository")), src.get("run_id")
+    if body.get("item") == HIDDEN_VARIANTS_ITEM and report_protected_roots_digest(rep) != protected_roots:
+        return False                    # CP18-05: the store probe covered another (or no) protected-root inventory
     return (isinstance(rep, dict) and record_digest(rep) == d and verdict == result
             and thaw(rep.get("candidate")) == thaw(cand) and rep.get("environment_digest") == body.get("environment_digest")
             and (rep.get("preregistration_digest"), rep.get("configuration_digest"))
@@ -716,7 +738,8 @@ def _source_consistent(body: Mapping[str, Any], evidence_of: Callable[[str], Any
 
 def _resolves(evidence_of: Callable[[str], Any] | None, ref: Any, trust: Any, *, protocol: str, slice_id: str,
               item: str, result: Any, candidate: Mapping[str, str], environment: str,
-              protocol_doc: Mapping[str, Any] | None = None, configuration: str = "") -> tuple[str, str] | None:
+              protocol_doc: Mapping[str, Any] | None = None, configuration: str = "",
+              protected_roots: str = "") -> tuple[str, str] | None:
     """A slice qualification's evidence ref counts only when it is the digest of a trusted evidence record
     (asmh-qualification-evidence/1 signed by an ACTIVE EVALUATION_SERVICE key) that names this item, slice, protocol
     digest, result, harness candidate and environment, and whose observed source (a completed workflow run of the
@@ -738,7 +761,7 @@ def _resolves(evidence_of: Callable[[str], Any] | None, ref: Any, trust: Any, *,
           and body.get("environment_digest") == environment and bool(body.get("observed_at"))
           and bool(_SHA.match(str(configuration))) and body.get("configuration_digest") == configuration
           and protocol_doc is not None and protocol_digest(protocol_doc) == protocol
-          and _source_consistent(body, evidence_of, protocol_doc))
+          and _source_consistent(body, evidence_of, protocol_doc, protected_roots))
     return (str(signer.get("identity")), str(signer.get("key_id"))) if ok else None
 
 
@@ -761,6 +784,9 @@ def verify_slice_qualification(record: Mapping[str, Any], trust: Any,
     conf = str(body.get("configuration_digest"))
     if not _SHA.match(conf):
         raise PolicyDenied("slice qualification: the preregistered slice configuration digest is required (CP17-03)")
+    roots = str(body.get("protected_roots_digest"))
+    if not _SHA.match(roots):
+        raise PolicyDenied("slice qualification: the protected-root inventory digest is required (CP18-05)")
     items, resolved = {}, set()
     signers = {(str(signer.get("identity")), EVALUATION_SERVICE, str(signer.get("key_id")))}
     for k, v in body["items"].items():
@@ -772,14 +798,14 @@ def verify_slice_qualification(record: Mapping[str, Any], trust: Any,
         items[k] = (v.get("result"), v.get("evidence"))
         by = _resolves(evidence_of, v.get("evidence"), trust, protocol=str(body.get("protocol_digest")),
                        slice_id=str(body.get("slice_id")), item=k, result=v.get("result"), candidate=cand,
-                       environment=env, protocol_doc=protocol, configuration=conf)
+                       environment=env, protocol_doc=protocol, configuration=conf, protected_roots=roots)
         if by is not None:
             resolved.add(k)
             signers.add((by[0], EVALUATION_SERVICE, by[1]))
     q = SliceQualification(str(body.get("protocol_digest")), str(body.get("slice_id")), freeze(items),
                            signer_key_id=str(signer.get("key_id")), resolved=frozenset(resolved),
                            candidate=freeze(cand), environment_digest=env, signers=tuple(sorted(signers)),
-                           configuration_digest=conf)
+                           configuration_digest=conf, protected_roots_digest=roots)
     return seal_snapshot(q, _VERIFIED)
 
 

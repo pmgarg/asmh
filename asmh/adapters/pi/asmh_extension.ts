@@ -61,13 +61,26 @@ const PROPOSAL_TOOLS = KINDS.length === 0 ? [] : [
       KINDS.join(", ") + "; `body` must be valid against proposal_schema(kind). Optional `target` " +
       "({entity, id?, expected_version?}) and `rationale`. Returns the control plane's answer: ACCEPTED with the " +
       "committed {entity, id, version}, DUPLICATE, or REJECTED with errors (fix the body and resend).",
-    parameters: Type.Object({ kind: Type.String(), body: Type.Object({}, { additionalProperties: true }),
-      target: Type.Optional(Type.Object({ entity: Type.String(), id: Type.Optional(Type.String()),
-                                          expected_version: Type.Optional(Type.Integer({ minimum: 0 })) })),
+    // run 18: a body or target the model sends as a JSON string is accepted here (Pi would otherwise refuse the
+    // call before the harness sees it, leaving no trace); the runtime parses it and records that it did
+    parameters: Type.Object({ kind: Type.String(),
+      body: Type.Union([Type.Object({}, { additionalProperties: true }), Type.String()]),
+      target: Type.Optional(Type.Union([Type.Object({ entity: Type.String(), id: Type.Optional(Type.String()),
+                                          expected_version: Type.Optional(Type.Integer({ minimum: 0 })) }),
+                                        Type.String()])),
       rationale: Type.Optional(Type.String()) }) },
 ];
 
+// run 20: Pi's request builder caps max_tokens at min(model maxTokens, 32000); the run's pinned model profile decides
+// instead (ASMH_MAX_TOKENS = its max_output_tokens). The gateway's per-call reservation prices that worst case.
+const MAX_TOKENS = Number(process.env.ASMH_MAX_TOKENS || "0");
+
 export default function (pi: ExtensionAPI) {
+  if (MAX_TOKENS > 0) {
+    pi.on("before_provider_request", (event: any) =>
+      (event && event.payload && typeof event.payload === "object") ? { ...event.payload, max_tokens: MAX_TOKENS }
+                                                                    : undefined);
+  }
   for (const t of [...TOOLS, ...PROPOSAL_TOOLS]) {
     pi.registerTool({
       name: t.name, label: t.name, description: t.description, parameters: t.parameters,

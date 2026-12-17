@@ -1,0 +1,494 @@
+{
+ "findings": [
+  {
+   "id": "MID-A04",
+   "title": "Gate state changes were not logged per gate, one evaluation read inputs several times, and evidence revocation did not reach gates",
+   "owners": [
+    "D"
+   ],
+   "root_cause": "GateService wrote record:gate_status without a K5 gate.state_changed entry per changed gate, read inputs and evidence per gate instead of one snapshot, had no revocation hook from B's evidence store, and trusted the persisted status.",
+   "builder_status": "CORRECTED",
+   "correction": "state_changes emits one gate.state_changed payload per changed gate; one snapshot per evaluation; evidence_revoked + connect_revocations(store) turn dependent gates STALE (G07); current() recomputes from trusted sources; status is history only.",
+   "code": [
+    "asmh/gates/service.py",
+    "asmh/gates/evaluator.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_gate_service.py::test_a_signed_evidence_revocation_turns_the_gate_stale_and_is_logged",
+    "tests/dev/test_gate_service.py::test_the_persisted_state_is_never_taken_on_trust",
+    "tests/dev/test_gate_service.py::test_gate_use_needs_the_required_artifacts",
+    "tests/dev/test_gate_service.py::test_revoked_evidence_counts_unverifiable_and_fails_the_gate"
+   ],
+   "positive_tests": [
+    "tests/dev/test_gate_service.py::test_each_gate_state_change_is_logged_with_gate_state_changed_semantics",
+    "tests/dev/test_gate_service.py::test_one_evaluation_reads_inputs_and_evidence_once"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job",
+     "note": "cp.gates on A's ControlPlane with B's signed store"
+    },
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49065115349",
+     "note": "main 25d8301, S1.11.x CANDIDATE_READY"
+    }
+   ],
+   "limitations": "Gate state is record:gate_status keyed by subject id (LLD-0.2 has no gate id prefix). Release-state gate inputs provider deferred to phase 4 (agreed with A).",
+   "equivalent_search": "All writers of gate state are checked by tools/check_gate_state_writers.py (only GateService/applicability may write); all gate readers go through current()."
+  },
+  {
+   "id": "MID-A05",
+   "title": "A revoked judge calibration did not invalidate stored judge-derived scores",
+   "owners": [
+    "D"
+   ],
+   "root_cause": "rubrics.outcome trusted the calibration status captured when the score was derived.",
+   "builder_status": "CORRECTED",
+   "correction": "outcome of a judge-derived PASS rechecks JudgeRegistry.calibrated at use; revoked -> UNVERIFIABLE for every later use. Before phase 4 every judge routes to HUMAN_REVIEW.",
+   "code": [
+    "asmh/verify/rubrics.py",
+    "asmh/verify/judges.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_rubrics.py::test_judge_revocation_invalidates_stored_judge_derived_scores",
+    "tests/dev/test_rubrics.py::test_unqualified_or_revoked_judge_never_derives_pass",
+    "tests/dev/test_judges.py::test_rv11_revoked_set_is_refused_and_recorded"
+   ],
+   "positive_tests": [
+    "tests/dev/test_judges.py::test_before_phase_4_every_judge_routes_to_human_review",
+    "tests/dev/test_judges.py::test_records_persist_and_the_latest_still_decides_after_restart"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49065115349",
+     "note": "main 25d8301"
+    }
+   ],
+   "limitations": "No production-path (composed) test: rubric scoring is not yet called from the composed plane (rubric_score.submit committer exists, routing pending); calibrated_judge is a phase 4 capability so judges never authorise in phase 1.",
+   "equivalent_search": "Every stored derived decision that depends on a revocable authority (judge calibration, signed evidence, waiver binds) is rechecked at use: rubrics.recheck, gates current(), waivers binds digest."
+  },
+  {
+   "id": "MID-A08",
+   "title": "Obligation guards counted observations that did not resolve in B's signed evidence store",
+   "owners": [
+    "D",
+    "B"
+   ],
+   "root_cause": "verification_outcome took observations as given; a relabelled channel, unsigned id or stale/revoked record still counted.",
+   "builder_status": "CORRECTED",
+   "correction": "asmh.verify.api.resolved_observations re-resolves every observation in B's store (verify on read, CURRENT, same candidate, outcome, channel); anything else is current False and counts as missing (INV-14). In-process evidence is CANDIDATE_REPORTED and never satisfies B's guard.",
+   "code": [
+    "asmh/verify/signed_evidence.py",
+    "asmh/verify/obligations.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_signed_evidence.py::test_observations_count_only_when_they_resolve_in_the_signed_store",
+    "tests/dev/test_signed_evidence.py::test_revoked_or_unknown_or_tampered_store_evidence_is_not_citable"
+   ],
+   "positive_tests": [
+    "tests/dev/test_signed_evidence.py::test_real_verifier_run_publishes_signed_evidence_the_store_accepts"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_verify_composed.py::test_s1_9_1_composed_revoked_evidence_never_satisfies_t12",
+     "note": "T12 on the composed plane"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_verify_composed.py::test_s1_9_1_composed_verification_produces_t12_from_signed_current_evidence"
+    }
+   ],
+   "limitations": "",
+   "equivalent_search": "All T12/merge/gate readers of verification evidence go through B's store reads (evidence_status) or resolved_observations; no reader takes a caller-supplied observation set."
+  },
+  {
+   "id": "MID-A09",
+   "title": "Rubric evidence citations were not bound to candidate, criterion and evidence type; PASS used a constant; scores were not revalidated",
+   "owners": [
+    "D"
+   ],
+   "root_cause": "Citations matched on criterion only; PASSING_SCORE constant; score context (job, rubric, judge) not kept so no recheck at approval; rounded score compared with the threshold.",
+   "builder_status": "CORRECTED",
+   "correction": "EvidenceFact.etype exact; citation needs the job's candidate, criteria inside the job and item; passing_claim uses the rubric PASS band; recheck re-resolves citations before human_decide PASS and before every outcome PASS; threshold on the unrounded score (CR-0007).",
+   "code": [
+    "asmh/verify/rubrics.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_rubrics.py::test_wrong_candidate_evidence_sharing_the_criterion_is_not_citable",
+    "tests/dev/test_rubrics.py::test_evidence_of_another_criterion_or_outside_the_item_criterion_is_not_citable",
+    "tests/dev/test_rubrics.py::test_evidence_type_substitution_is_refused",
+    "tests/dev/test_rubrics.py::test_revocation_between_scoring_and_approval_refuses_the_human_pass_and_the_use",
+    "tests/dev/test_rubrics.py::test_threshold_is_compared_with_the_unrounded_weighted_score"
+   ],
+   "positive_tests": [
+    "tests/dev/test_rubrics.py::test_human_decision_binds_the_job_and_rubric_the_score_was_derived_under",
+    "tests/dev/test_rubrics.py::test_failing_evidence_check_uses_the_rubric_pass_band_not_a_constant",
+    "tests/dev/test_signed_evidence.py::test_rubric_cites_signed_store_evidence"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49065115349",
+     "note": "main 25d8301"
+    }
+   ],
+   "limitations": "No production-path test: HeldEvidence from the store and rubric_score.submit routing in the composed plane are open integration items (S1.9.8).",
+   "equivalent_search": "Same binding rule applied to every evidence citation site: rubrics, gate evidence snapshot (required_artifacts + B gate_use_problems), obligation observations (MID-A08)."
+  },
+  {
+   "id": "MID-A10",
+   "title": "Level 3 shared one environment, reports were not bound to the exact protected test ids, and the container executor was implied to be a microVM",
+   "owners": [
+    "D"
+   ],
+   "root_cause": "Level 3 ran all criteria in one environment; result parsing accepted any report shape; the Docker executor identity did not state its isolation class.",
+   "builder_status": "CORRECTED",
+   "correction": "One criterion per fresh snapshot/protected dir/canaries; expected_test_ids + result_problems (every expected id, no extras, consistent exit code) else UNVERIFIABLE; Docker identity records CONTAINER_NOT_MICROVM, later FirecrackerExecutor (CP12-D7).",
+   "code": [
+    "asmh/verify/service.py",
+    "asmh/verify/mutation.py",
+    "asmh/verify/inproc_runner.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_verify_service.py::test_reports_that_do_not_bind_to_the_exact_protected_ids_are_refused",
+    "tests/dev/test_verify_service.py::test_candidate_cannot_skip_tamper_or_reach_network",
+    "tests/dev/test_signed_evidence.py::test_canaries_decide_whether_an_in_process_pass_counts",
+    "tests/dev/test_verify_mutation.py::test_suite_failing_on_the_original_is_unverifiable_not_a_kill_count"
+   ],
+   "positive_tests": [
+    "tests/dev/test_verify_service.py::test_level_3_runs_one_criterion_per_fresh_environment_and_aggregates",
+    "tests/dev/test_verify_service.py::test_exact_report_binds_and_parametrized_cases_count_for_their_function"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49065115349",
+     "note": "main 25d8301"
+    },
+    {
+     "kind": "KVM",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49205593910",
+     "note": "microVM executor cells (see CP12-D7)"
+    }
+   ],
+   "limitations": "Level 4 routes to HUMAN_REVIEW until phase 4; level 5 phase 4 (S1.9.6 IN_PROGRESS).",
+   "equivalent_search": "Every executor (Docker, in-process, Firecracker) produces results only through result_problems; every executor identity carries an isolation class."
+  },
+  {
+   "id": "CP12-E05",
+   "title": "QA pre-attestation was a self-digested record, not an authenticated human QA decision",
+   "owners": [
+    "D",
+    "OWNER"
+   ],
+   "root_cause": "RC1: qualification trusted caller-supplied data; qa_preattestation was rebuilt from data anyone held and named its own QA identity.",
+   "builder_status": "CORRECTED",
+   "correction": "qa_signers.py: owner-maintained SSH-Ed25519 QA register, QA signs the complete attestation body (ssh-keygen -Y, namespace asmh-qa-attestation); preattestation_problems verifies signature, active key, human QA; self-digested path removed. Batch 47: each key and body carry use QUALIFIED|DEVELOPMENT; register-bound trials require QUALIFIED; manifest_attestation reader for EXIT.",
+   "code": [
+    "asmh/verify/qa_signers.py",
+    "asmh/verify/manifest.py",
+    "asmh/verify/product_loop.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_qa_preattestation_signed.py::test_fabricated_unregistered_and_revoked_signers_are_refused",
+    "tests/dev/test_qa_preattestation_signed.py::test_only_a_human_qa_attests_never_the_operator",
+    "tests/dev/test_qa_signer_use.py::test_a_key_signs_only_bodies_of_its_own_use",
+    "tests/dev/test_qa_signer_use.py::test_a_registered_trial_refuses_a_development_attestation_and_records_a_qualified_one"
+   ],
+   "positive_tests": [
+    "tests/dev/test_qa_preattestation_signed.py::test_the_operator_registers_the_signed_template_for_this_project_and_its_current_requirements"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_integration_flow.py::test_operator_registers_the_qa_preattested_slice_manifest_and_never_attests"
+    },
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
+     "note": "checkpoint 13 PR 48"
+    }
+   ],
+   "limitations": "No real QA key or protected QA register yet (owner key ceremony); every entry of the real register must carry use. Tests use synthetic keys only.",
+   "equivalent_search": "Same RC1 class fixed for verifier qualification (N07, signed typed record) and evidence (CP18-07); remaining self-digested grants searched in asmh/verify: none."
+  },
+  {
+   "id": "CP12-D1",
+   "title": "Authenticate the complete QA pre-attestation record",
+   "owners": [
+    "D"
+   ],
+   "root_cause": "Only parts of the record were digested and nothing was signed by the QA.",
+   "builder_status": "CORRECTED",
+   "correction": "attestation_body covers template digest, every obligation digest, reference criterion content, protocol digest, slice scope, attester and time; the signature is over record_digest(body); any modified field with recomputed digests is refused.",
+   "code": [
+    "asmh/verify/qa_signers.py",
+    "asmh/verify/manifest.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_qa_preattestation_signed.py::test_a_modified_body_with_recomputed_digests_is_refused",
+    "tests/dev/test_qa_preattestation_signed.py::test_the_body_must_carry_every_reference_criterion"
+   ],
+   "positive_tests": [
+    "tests/dev/test_qa_signers.py::test_cli_prepare_sign_verify"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_integration_flow.py::test_operator_registers_the_qa_preattested_slice_manifest_and_never_attests"
+    }
+   ],
+   "limitations": "Real QA key ceremony pending (owner).",
+   "equivalent_search": "See CP12-E05."
+  },
+  {
+   "id": "CP12-D3",
+   "title": "Bind the QA attestation to the exact project, requirements, criteria, obligations and protocol",
+   "owners": [
+    "D"
+   ],
+   "root_cause": "Protocol, slice and requirements came from the caller.",
+   "builder_status": "CORRECTED",
+   "correction": "Slice and protocol digest read from the project's evaluation data; requirements from committed state; exact bidirectional criterion coverage; template and obligations must be in the owner-approved protocol set; stale requirements refused.",
+   "code": [
+    "asmh/verify/manifest.py",
+    "asmh/verify/product_loop.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_qa_preattestation_signed.py::test_wrong_protocol_scope_or_project_is_refused",
+    "tests/dev/test_qa_preattestation_signed.py::test_template_and_obligations_must_be_the_attested_and_approved_ones",
+    "tests/dev/test_qa_preattestation_signed.py::test_stale_requirements_are_refused_and_a_change_needs_coverage_again",
+    "tests/dev/test_qa_preattestation_signed.py::test_coverage_is_exact_in_both_directions_else_a_human_qa"
+   ],
+   "positive_tests": [
+    "tests/dev/test_qa_preattestation_signed.py::test_the_operator_registers_the_signed_template_for_this_project_and_its_current_requirements"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_integration_flow.py::test_operator_registers_the_qa_preattested_slice_manifest_and_never_attests"
+    }
+   ],
+   "limitations": "",
+   "equivalent_search": "All readers of project evaluation data (product_loop, EXIT trial_state) read it from the project record, not the caller."
+  },
+  {
+   "id": "CP12-D6",
+   "title": "Exact merge-tree validation and post-merge reconciliation on current authenticated evidence",
+   "owners": [
+    "D"
+   ],
+   "root_cause": "Reconcile compared only trees and recorded the baseline from evidence ids bound at authorisation without re-reading them.",
+   "builder_status": "CORRECTED",
+   "correction": "reconcile checks parents = (authorised target, verified candidate); bound evidence re-read from B's store (DSSE re-verified), must be CURRENT, PASS, same candidate and digest, else EVIDENCE_NOT_CURRENT incident and no baseline. Later: unreconciled intents in the binding (B P01), dependency recheck at merge (CP16-04).",
+   "code": [
+    "asmh/sched/integration/controller.py",
+    "asmh/verify/integration.py",
+    "asmh/sched/integration/worker.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_merge_path_integrated.py::test_evidence_revoked_between_authorisation_and_i01_aborts_the_merge",
+    "tests/dev/test_merge_path_integrated.py::test_a_target_moved_between_authorisation_and_i01_aborts_the_merge",
+    "tests/dev/test_merge_path_integrated.py::test_evidence_revoked_after_the_merge_withholds_the_baseline_and_escalates",
+    "tests/dev/test_merge_path_integrated.py::test_a_merge_commit_with_the_tested_tree_but_other_parents_is_a_mismatch"
+   ],
+   "positive_tests": [
+    "tests/dev/test_merge_path_integrated.py::test_the_exact_merge_tree_is_verified_merged_under_i01_and_reconciled_on_current_signed_evidence"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_merge_path_integrated.py::test_the_exact_merge_tree_is_verified_merged_under_i01_and_reconciled_on_current_signed_evidence",
+     "note": "composed plane, real bare Git host, B policy engine on signed bundle"
+    },
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
+     "note": "checkpoint 13"
+    }
+   ],
+   "limitations": "",
+   "equivalent_search": "Every evidence use after authorisation (I01, reconcile, baseline, warm start) re-reads the store; warm start check is C's (told A)."
+  },
+  {
+   "id": "CP12-D7",
+   "title": "Container runs are not microVM verification; label isolation strength in evidence",
+   "owners": [
+    "D",
+    "B",
+    "A"
+   ],
+   "root_cause": "Only DockerExecutor existed.",
+   "builder_status": "CORRECTED",
+   "correction": "FirecrackerExecutor (fresh VM per step, test interface over one vsock, guest holds no keys), rootfs generated per executor with its digest in the identity and re-hashed before boot and after exit (CP15-08); isolation class flows job -> merge binding -> baseline; verification_executor never downgrades a configured microVM.",
+   "code": [
+    "asmh/verify/microvm.py",
+    "asmh/verify/flow.py",
+    "asmh/verify/environments.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_microvm_executor.py::test_without_kvm_or_pinned_artefacts_the_executor_is_unavailable_never_a_result",
+    "tests/dev/test_microvm_executor.py::test_a_widened_config_is_refused",
+    "tests/dev/test_microvm_executor.py::test_a_report_the_candidate_side_could_have_written_is_not_a_result",
+    "tests/dev/test_microvm_executor.py::test_the_composition_helper_never_downgrades_a_configured_microvm",
+    "tests/dev/test_microvm_identity.py::test_an_altered_artefact_refuses_the_next_boot_and_discards_a_finished_one"
+   ],
+   "positive_tests": [
+    "tests/dev/test_microvm_executor.py::test_identity_names_microvm_isolation_and_is_stable",
+    "tests/dev/test_microvm_identity.py::test_the_identity_names_the_digest_of_the_rootfs_actually_booted_and_it_is_reproducible"
+   ],
+   "production_evidence": [
+    {
+     "kind": "KVM",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49205593910",
+     "note": "kvm-verify-executor on owner runner, MICROVM"
+    },
+    {
+     "kind": "KVM",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49213937830",
+     "note": "rootfs identity cells"
+    },
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49205600192",
+     "note": "checkpoint 15"
+    }
+   ],
+   "limitations": "Isolation of the agent runs themselves is B's (CP15-01). Product-validation journeys still run in the Docker product sandbox.",
+   "equivalent_search": "All verification executors register an identity with isolation in record:verification_environment; isolation_of resolves evidence environment digests."
+  },
+  {
+   "id": "N07",
+   "title": "Verifier qualification result was not authenticated and did not enforce the required isolation class",
+   "owners": [
+    "D"
+   ],
+   "root_cause": "RC1: the promotion check took a caller-supplied dict; a PUBLIC_DEV result could be relabelled HELD_OUT.",
+   "builder_status": "CORRECTED",
+   "correction": "qualification.sign_result as a K3 typed record via B's signer; qualification_problems(envelope, executor, approved_suites, verifier, required_isolation='MICROVM') reads bindings only from the verified envelope; computed verifier_version; project-scoped keys refused for other projects (CP16-05).",
+   "code": [
+    "asmh/verify/qualification.py",
+    "asmh/verify/typed_records.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_verifier_qualification_signed.py::test_unsigned_tampered_or_relabelled_qualifications_never_qualify",
+    "tests/dev/test_verifier_qualification_signed.py::test_a_public_suite_another_executor_or_changed_code_never_qualify",
+    "tests/dev/test_typed_record_project.py::test_a_project_scoped_key_signs_only_records_of_its_project"
+   ],
+   "positive_tests": [
+    "tests/dev/test_verifier_qualification_signed.py::test_a_signed_qualification_is_authenticated_and_its_bindings_come_from_the_envelope"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/49147306234",
+     "note": "checkpoint 13 composed; reviewer closed N07 at checkpoint 14"
+    }
+   ],
+   "limitations": "No owner-approved Z6 held-out suite has been run under Firecracker yet, so no verifier is qualified (S1.9.9 IN_PROGRESS, owner item). Not composed into any release path (phase 4).",
+   "equivalent_search": "Same RC1 class: QA attestation (CP12-E05), evidence attempt binding (CP18-07)."
+  },
+  {
+   "id": "CP16-01",
+   "title": "Verification history was a mutable job overwritten on re-verification; interrupted runs left no record",
+   "owners": [
+    "D",
+    "A"
+   ],
+   "root_cause": "verify_task kept one mutable task.verification_job; stopped, refused, raised or crashed executions left nothing; SystemVerification recorded only successes; history read from projections.",
+   "builder_status": "CORRECTED",
+   "correction": "record:verification_attempt (STARTED -> exactly one of EXECUTED/ABORTED/NOT_EXECUTED, immutable), attempts_of reads the event log with problems, recover() aborts crashed attempts, job_attempt_problems.",
+   "code": [
+    "asmh/verify/attempts.py",
+    "asmh/verify/flow.py",
+    "asmh/verify/system.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_verification_attempts.py::test_attempts_are_immutable_and_duplicate_or_forged_entries_are_flagged",
+    "tests/dev/test_verification_attempts.py::test_a_crash_between_start_and_result_is_aborted_on_recovery_and_retries_are_new_attempts",
+    "tests/dev/test_verification_attempts.py::test_a_job_naming_another_tasks_or_a_missing_attempt_is_flagged"
+   ],
+   "positive_tests": [
+    "tests/dev/test_verification_attempts.py::test_a_container_attempt_stays_in_the_history_after_a_later_microvm_labelled_attempt"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_verification_history.py::test_an_earlier_container_verification_never_disappears_behind_a_later_microvm_one",
+     "note": "A's consumer (EXIT history) over D's attempts"
+    }
+   ],
+   "limitations": "",
+   "equivalent_search": "Both verification producers (VerificationController, SystemVerification) write attempts; no other code writes record:verification_attempt."
+  },
+  {
+   "id": "CP18-07",
+   "title": "Signed evidence must bind the exact verification attempt and a mandatory source commit",
+   "owners": [
+    "D",
+    "A"
+   ],
+   "root_cause": "Evidence ids were random (new_id) and the attempt listed them, so an attempt could claim evidence signed for another attempt of the same candidate; a short or missing candidate commit was accepted.",
+   "builder_status": "CORRECTED",
+   "correction": "Signed id derived from (attempt, obligation) (evidence_id_for) inside the signed record with K5 obligation_id; evidence_attempt_problems checks derived id, full-SHA source_commit == attempt candidate, environment digest, attempt listing; start_attempt refuses a non-40-hex candidate; attempts_of flags unbound ids. No CR (no schema change).",
+   "code": [
+    "asmh/verify/attempts.py",
+    "asmh/verify/signed_evidence.py",
+    "asmh/verify/flow.py",
+    "asmh/verify/system.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_evidence_attempt_binding.py::test_an_attempt_without_a_full_source_commit_is_refused",
+    "tests/dev/test_evidence_attempt_binding.py::test_an_attempt_claiming_another_attempts_evidence_has_problems",
+    "tests/dev/test_evidence_attempt_binding.py::test_evidence_with_another_source_commit_or_environment_is_refused",
+    "tests/dev/test_evidence_attempt_binding.py::test_two_identical_attempts_publish_distinct_evidence_bound_to_each",
+    "tests/dev/test_verification_history.py::test_attempt_evidence_of_another_candidate_or_obligation_is_refused"
+   ],
+   "positive_tests": [
+    "tests/dev/test_evidence_attempt_binding.py::test_evidence_ids_derive_from_attempt_and_obligation",
+    "tests/dev/test_evidence_attempt_binding.py::test_published_records_carry_the_attempt_bound_id_and_a_second_publish_is_refused"
+   ],
+   "production_evidence": [],
+   "limitations": "CI of the composed head (ws-exit-realmodel d689045 with ws-d-cp25 1be6f6f) and real-model run 9 not yet recorded. publish() without attempt_id still yields an unbound random id (no production caller does; attempts_of flags it).",
+   "equivalent_search": "All verification-evidence producers: only EvidencePublisher.records (called by flow.py and system.py, both pass attempt_id). Other evd_ ids (revocations, consultations, probes, privacy proofs) are not verification evidence."
+  },
+  {
+   "id": "CP18-01",
+   "title": "Agent correction lifecycle: a DENIED TEST_REVIEW of a protected test left the obligation not READY forever (D part)",
+   "owners": [
+    "A",
+    "D"
+   ],
+   "root_cause": "asmh/verify/test_jobs.py reported a DENIED TEST_REVIEW and never asked again, and JOB_ENDED_TEST_MISSING was never re-ordered: in an evaluation project the operator decides TEST_REVIEW (CR-0012 amendment 2), so one denial left P07 protected_suite_ready unsatisfiable and the trial stalled (same class as run 6's DISCOVERY stall).",
+   "builder_status": "CORRECTED",
+   "correction": "CR-0016 revision 2 pattern (A's design_stage): ProtectedTestJobs.bind_reviews orders ONE rework TEST_AUTHORING job for the most recent DENIED review of a test as it is now, with reason {type REVIEW_DENIED, id, record: handle, digest, requirement, findings} (findings = record:operator_decision checks when the operator denied); record:test_rework per (order key, attempt slot) created with expected_version 0 and the job in the same transaction; at most MAX_REWORK=2 per order key, counted from committed records; then an ESCALATION approval for the owner (no task). Waits while a newer test is under review or a job of the key is open; a rework job that ended without a usable test takes the next slot.",
+   "code": [
+    "asmh/verify/test_jobs.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_test_review_rework.py::test_the_bound_is_two_rework_jobs_then_the_owner_is_escalated_with_no_task",
+    "tests/dev/test_test_review_rework.py::test_a_restart_does_not_reset_the_bound",
+    "tests/dev/test_test_review_rework.py::test_two_concurrent_steps_create_one_rework_job",
+    "tests/dev/test_test_review_rework.py::test_a_granted_review_gets_no_rework",
+    "tests/dev/test_test_review_rework.py::test_a_newer_test_under_review_waits_and_a_denial_of_an_old_binding_orders_nothing"
+   ],
+   "positive_tests": [
+    "tests/dev/test_test_review_rework.py::test_a_denied_test_review_orders_one_rework_job_carrying_the_denial",
+    "tests/dev/test_test_review_rework.py::test_the_operators_recorded_checks_travel_with_the_rework_job"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_test_review_rework.py::test_a_denied_test_review_orders_one_rework_job_carrying_the_denial",
+     "note": "A's composed Platform with B's ApprovalService and D's protected store"
+    }
+   ],
+   "limitations": "C's TaskContext must add a VERIFICATION_JOB/TEST_AUTHORING row to REWORK_RECORDS to show the denial to the agent (asked by A). Not yet exercised in a real-model run. The escalation request follows the committed ESCALATED record (a crash in between is re-requested by the next step).",
+   "equivalent_search": "All D 'reported, never again' dead ends in asmh/verify and asmh/sched/integration: test_jobs DENIED (fixed here), JOB_ENDED_TEST_MISSING (a rework job that ends without a test takes the next bounded slot; a first-order job that ends FAILED_TERMINAL escalates via T15), recovery UNKNOWN re-diagnosis (bounded MAX_UNKNOWN_DIAGNOSES then escalates), integration MISMATCH/EVIDENCE_NOT_CURRENT (incident + project hold + escalation). Product-validation defect tickets go back to the builder through T13 (bounded by the defect-report cap)."
+  }
+ ]
+}

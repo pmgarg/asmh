@@ -34,7 +34,8 @@ from tests.dev.test_integration_flow import OWNER, REVIEW, REVIEWER, ROOT, SVC, 
 from tests.dev.test_pi_composed import BUDGET, PiPlatform, wait_for
 from tests.dev.test_runflow import MODEL
 
-PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"]}
+PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"],
+               "max_output_tokens": 128000, "context_window": 1000000}   # run 20: Pi limits come from it
 STAGES = ("DISCOVERY", "ELICITATION", "RESEARCH", "DESIGN", "PLANNING")
 
 
@@ -136,7 +137,7 @@ def after_elicitation(p) -> list[str]:
     (Q02); P04 -> DESIGN; the DESIGN task is leased."""
     done = []
     for i, r in enumerate(requirements(p, "DRAFT")):
-        p.req.submit_spec(r.entity_id, review=REVIEW, elicitation_report=None, idempotency_key=f"spec-{i}")
+        p.req.submit_spec(r.entity_id, review=p.req.current_review(r.entity_id), elicitation_report=None, idempotency_key=f"spec-{i}")
         apr = p.proj("requirement", r.entity_id).data["pending_spec_approval"]
         p.grant(apr, OWNER)
         p.fire("requirement", r.entity_id, "Q02")
@@ -170,12 +171,27 @@ def design_compilation(p, kind: str = "API_OPERATION") -> dict[str, Any]:
     base = json.loads((ROOT / "asmh/schemas/examples/artifacts/design-compilation/valid-min.json").read_text())
     with p.store.read() as u:
         crits = DS.approved_criteria(ReadView(u), p.prj)
+        rid = sorted(crits)[0].rsplit(".", 1)[0]
+        req = u.projections.get("requirement", rid)
+        # A's P07 refuses a compilation whose requirement_versions differ from the APPROVED versions (ws-a-core
+        # be0b545): A's own reader where composed (ws-a-core 63ac443), else the same facts read here
+        reader = getattr(DS, "approved_requirement_versions", None)
+        versions = reader(ReadView(u), p.prj) if reader is not None else {
+            r.entity_id: r.data.get("version", r.version) for r in u.projections.list("requirement")
+            if r.data.get("project_id") == p.prj and r.state == "APPROVED"}
+    # each node names a real requirement of the project (the example's placeholder id is refused as dangling)
+    base["nodes"] = [dict(n, requirement={**n["requirement"], "id": rid, "version": req.data.get("version", req.version)})
+                     for n in base["nodes"]]
     iface, ob = dict(base["interfaces"][0], id="IF-APPROVE", realises=crits), base["test_obligations"][0]
     if kind:
         iface = dict(iface, kind=kind, semantics=dict(iface["semantics"], operation="POST /expenses/{id}/approve"),
                      signature={"operation": "POST /expenses/{id}/approve"})
     base.update(project_id=p.prj, interfaces=[iface],
-                test_obligations=[dict(ob, id="TO-APPROVE", interfaces=["IF-APPROVE"], criteria=crits, tier=2)],
+                requirement_versions=[{"id": k, "version": v} for k, v in sorted(versions.items())],
+                # a CALL on the interface (the K5 example's EVENT trigger has no black-box route in D's capability
+                # register, which A's design committer now consults at submit)
+                test_obligations=[dict(ob, id="TO-APPROVE", interfaces=["IF-APPROVE"], criteria=crits, tier=2,
+                                       contract=dict(ob["contract"], trigger={"kind": "CALL", "ref": "IF-APPROVE"}))],
                 implementation_order=[{"interfaces": ["IF-APPROVE"], "layer": "api", "step": 1}])
     return base
 

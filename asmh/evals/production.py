@@ -24,20 +24,32 @@ file; tests use synthetic keys only.
 from __future__ import annotations
 
 import math
+import os
 import subprocess
+import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import PolicyDenied, evaluation_of, thaw
+from asmh.core.api import TRIAL_RUNNER, Conflict, PolicyDenied, evaluation_of, thaw
 from asmh.security.api import exposure_problems
+from asmh.evals import protected_roots as roots_inventory
+from asmh.evals.arms import ASMH, ArmMechanism, arm_kind, mechanism_problems
 from asmh.evals.conductor import Conductor
 from asmh.evals.results import (EXECUTION_FORMAT, HEAD_FORMAT, OUTCOMES_DONE, REQUIRED_ISOLATION,
                                 authorize_qualified_trial, execution_body, execution_eligibility_problems,
-                                register_head_body, trial_state)
+                                no_product_problem, qa_manifest_problem, register_head_body, trial_state,
+                                verify_execution)
 
 # Conductor outcomes that are infrastructure failures of the trial runner, not of the arm under test
 INFRASTRUCTURE_OUTCOMES = frozenset({"INFRASTRUCTURE_FAILURE"})
+# CP18-04: the signed execution record, committed in the trial project (by the trial runner, once) BEFORE the register
+# finish line, so a crash between the two is recovered with the same record, never a second signing
+EXECUTION_RECORD = "trial_execution"
+
+_RUNNING: set = set()                 # (register identity, trial id) run in this process (CP18-04 concurrent starts)
+_RUNNING_LOCK = threading.Lock()
 
 
 def harness_candidate(root: str | Path) -> dict[str, str]:
@@ -58,11 +70,22 @@ def project_budget_usd(cp: Any, project_id: str) -> float | None:
 
 
 def observed_execution(*, runtime: Any, config_digest: str, candidate_of: Callable[[], Mapping[str, str]],
-                       environment_digest_of: Callable[[], str], budget_of: Callable[[], float | None]
+                       environment_digest_of: Callable[[], str], budget_of: Callable[[], float | None],
+                       protected_roots_of: Callable[[], Mapping[str, Any]] | None = None,
+                       mechanism_of: Callable[[], Mapping[str, Any]] | None = None
                        ) -> Callable[[], dict[str, Any]]:
     """`execution_of` for the conductor: what the composed runtime is about to execute on, observed each time it is
     asked. `runtime`: the evaluation PiTrial (C's; microVM runtime, composed qualification). `config_digest`: the arm
-    configuration this runtime was composed from (the deployment's own, never the trial's records)."""
+    configuration this runtime was composed from (the deployment's own, never the trial's records).
+    `protected_roots_of()`: the deployment's protected-root inventory (CP18-05), re-read each time; its digest is
+    observed, or None when it is missing or incomplete (never eligible)."""
+    def roots() -> str | None:
+        try:
+            inv = protected_roots_of() if protected_roots_of is not None else None
+        except (PolicyDenied, OSError):
+            return None
+        return roots_inventory.digest(inv) if inv is not None and not roots_inventory.problems(inv) else None
+
     def of() -> dict[str, Any]:
         adapter = runtime.adapter
         why = runtime.qualification_problem() if getattr(runtime, "require_qualification", False) \
@@ -73,7 +96,9 @@ def observed_execution(*, runtime: Any, config_digest: str, candidate_of: Callab
                             "evaluation": bool(getattr(runtime, "evaluation", False)),
                             "qualified": why is None and bool(getattr(runtime, "evaluation", False)),
                             "adapter_digest": adapter.declare()["adapter"]["digest"], "problem": why},
-                "budget_usd": budget_of()}
+                "budget_usd": budget_of(), "protected_roots": roots(),
+                # CP18-03: the composed mechanism, its kind and why it is not the arm's (empty: it is)
+                "mechanism": dict(mechanism_of()) if mechanism_of is not None else None}
     return of
 
 
@@ -91,31 +116,36 @@ class QualifiedTrialRunner:
     `protected_sources(project_id)` the authenticated sources of its protected-input declaration (C's
     declare_protected_inputs_from_records); `grader(task, candidate, suite) -> grading` the independent frozen grader;
     `sign(format, body) -> record` the EVALUATION_SERVICE signer; `costs_of(project_id) -> {infra_usd, optimisation_usd}`
-    and `human_minutes_of(project_id)` the measured per-trial costs."""
+    and `human_minutes_of(project_id)` the measured per-trial costs; `protected_roots_of()` the deployment's
+    protected-root inventory (asmh.evals.protected_roots.load of the evaluator deployment's own file, CP18-05). It is
+    required: its digest must be the one the slice qualification's store probe covered (checked before the start
+    line and at every protected boundary), and every agent run's exposure is checked against all of its roots."""
 
     def __init__(self, *, cp: Any, runtime: Any, register: Any, review: Any, qualifications: Mapping[str, Any],
                  preregistration: Any, protocol_of: Callable[[], Mapping[str, Any]], trust_of: Callable[[], Any],
                  candidate_of: Callable[[], Mapping[str, str]], environment_digest_of: Callable[[], str],
-                 config_digest_of: Callable[[str], str],
+                 mechanism_of: Callable[[str], ArmMechanism], secret_paths_of: Callable[[], Sequence[str]],
                  create_project: Callable[[Any, str, float], str],
                  protected_sources: Callable[[str], Mapping[str, Any]],
                  grader: Callable[[str, str | None, Mapping[str, Any]], Mapping[str, Any] | None],
                  sign: Callable[[str, Mapping[str, Any]], Mapping[str, Any]], service: str,
                  costs_of: Callable[[str], Mapping[str, float]], human_minutes_of: Callable[[str], Mapping[str, float]],
-                 human: Any, protected_roots: Sequence[str | Path] = (), clock: Callable[[], datetime] | None = None,
-                 **conductor_kw: Any):
+                 human: Any, protected_roots_of: Callable[[], Mapping[str, Any]],
+                 clock: Callable[[], datetime] | None = None, **conductor_kw: Any):
         if not getattr(runtime, "evaluation", False) or not getattr(runtime, "require_qualification", False):
             raise PolicyDenied("a registered trial runs only on an evaluation runtime that requires its composed "
                                "qualification (CP15-01, C1)")
+        if not callable(protected_roots_of):
+            raise PolicyDenied("a registered trial runs only with the deployment's protected-root inventory (CP18-05)")
         self.cp, self.runtime, self.register = cp, runtime, register
         self.review, self.qualifications, self.pre = review, dict(qualifications), preregistration
         self.protocol_of, self.trust_of = protocol_of, trust_of
-        self.candidate_of, self.environment_digest_of, self.config_digest_of = (candidate_of, environment_digest_of,
-                                                                                config_digest_of)
+        self.candidate_of, self.environment_digest_of = candidate_of, environment_digest_of
+        self.mechanism_of, self.secret_paths_of = mechanism_of, secret_paths_of
         self.create_project, self.protected_sources, self.grader = create_project, protected_sources, grader
         self.sign, self.service, self.costs_of, self.human_minutes_of = sign, service, costs_of, human_minutes_of
         self.human = human
-        self.protected_roots = [str(r) for r in protected_roots]
+        self.protected_roots_of = protected_roots_of
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.conductor_kw = conductor_kw
 
@@ -128,34 +158,141 @@ class QualifiedTrialRunner:
         return round(min(a.budget_usd, a.budget_usd / n), 6)
 
     def _observed(self, a: Any, budget_of: Callable[[], float | None]) -> Callable[[], dict[str, Any]]:
-        return observed_execution(runtime=self.runtime, config_digest=self.config_digest_of(a.arm),
+        """CP18-03: the configuration digest is the composed mechanism's derived identity, never a label; the
+        mechanism is re-read and checked against the arm at every observation (start, each round, DONE)."""
+        m = self.mechanism_of(a.arm)
+
+        def mechanism() -> dict[str, Any]:
+            cur = self.mechanism_of(a.arm)
+            conf = (self.pre.arm_configurations or {}).get(a.arm)
+            probs = mechanism_problems(self.protocol_of(), a.arm, cur, conf)
+            if cur is not None and cur.kind == ASMH and cur.composed is not self.cp:
+                probs.append(f"arm {a.arm}'s ASMH mechanism is not the control plane this trial runs on (CP18-03)")
+            return {"kind": getattr(cur, "kind", None), "config_digest": cur.config_digest() if cur else None,
+                    "problems": probs}
+        return observed_execution(runtime=self.runtime, config_digest=m.config_digest() if m else "",
                                   candidate_of=self.candidate_of, environment_digest_of=self.environment_digest_of,
-                                  budget_of=budget_of)
+                                  budget_of=budget_of, protected_roots_of=self.protected_roots_of,
+                                  mechanism_of=mechanism)
 
     def run(self, trial_id: str) -> dict[str, Any]:
-        """Run one registered trial to its signed execution record (returned) and finish it in the register."""
+        """Run one registered trial to its signed execution record (returned) and finish it in the register.
+
+        CP18-04: the same call RESUMES a trial interrupted at any boundary, from durable state only, keeping its
+        identity, authorization, budget, project and history: a started trial is re-authorised with its start line's
+        own authorization time and must reproduce exactly that authorization digest; its project is the one whose
+        evaluation data names its registration (created only if none exists); the conductor continues from the
+        project's committed limits record (rounds, waits and a kept final outcome, never reset); a signed execution
+        already committed in the project is reused, never signed again; a finished trial returns its execution. One
+        runner at a time per trial (a concurrent start or resume is refused)."""
+        e = self.pre.entry(trial_id) or {}
+        if arm_kind(self.protocol_of(), str(e.get("arm"))) != ASMH:
+            # CP18-03 (limitation, stated): this runner composes the ASMH mechanism (F and its ablations) only. The
+            # comparison arms' mechanisms (A-E) are not composed for qualified execution yet, so their trials are
+            # refused here rather than run on the wrong mechanism.
+            raise PolicyDenied(f"trial {trial_id}: arm {e.get('arm')} is a comparison arm; its mechanism is not "
+                               f"composed on the production runner (CP18-03)")
+        with self._trial_lock(trial_id):
+            entry = self.register.entries.get(trial_id)
+            if entry is not None and entry.outcome is not None:          # boundary 6: finished (seal is separate)
+                if entry.execution is None:
+                    raise PolicyDenied(f"trial {trial_id} finished without a signed execution record (N03)")
+                return dict(entry.execution)
+            a = self._authorization(trial_id, entry)
+            registration = entry.registration if entry is not None else \
+                self.register.start(trial_id, arm=a.arm, task=a.task, index=a.index, authorization=a)
+            pid = self._trial_project(a, registration)                    # boundary 1: created once
+            record = self._saved_execution(a, registration, pid)          # boundaries 4/5: never signed twice
+            if record is None:
+                execution_of = self._observed(a, lambda: project_budget_usd(self.cp, pid))
+                conductor = Conductor(self.cp, pid, human=self.human, launcher=self.runtime,
+                                      protected_sources=self.protected_sources(pid), authorization=a,
+                                      protocol_of=self.protocol_of, trust_of=self.trust_of, execution_of=execution_of,
+                                      **self.conductor_kw)
+                rec = conductor.run()                                     # boundaries 2/3: continues its limits
+                record = self._finish(a, self.pre.entry(trial_id), registration, pid, rec, execution_of())
+            self.register.finish(trial_id, execution=record)
+            return record
+
+    @contextmanager
+    def _trial_lock(self, trial_id: str):
+        """One runner per trial: in this process, and across processes through an exclusive lock file beside a
+        file-backed register."""
+        key = (id(self.register) if self.register.path is None else str(self.register.path), trial_id)
+        with _RUNNING_LOCK:
+            if key in _RUNNING:
+                raise PolicyDenied(f"trial {trial_id} is being run by another runner: no concurrent start or resume "
+                                   f"(CP18-04)")
+            _RUNNING.add(key)
+        fd = None
+        try:
+            if self.register.path is not None:
+                import fcntl
+                fd = os.open(f"{self.register.path}.{trial_id}.lock", os.O_CREAT | os.O_RDWR, 0o600)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise PolicyDenied(f"trial {trial_id} is being run by another runner process (CP18-04)") from None
+            yield
+        finally:
+            if fd is not None:
+                os.close(fd)
+            with _RUNNING_LOCK:
+                _RUNNING.discard(key)
+
+    def _authorization(self, trial_id: str, entry: Any) -> Any:
+        """A new trial: authorised now, and eligible BEFORE its start line (it occupies no slot and spends nothing
+        otherwise). A started trial: re-authorised at its start line's own time; anything but exactly that
+        authorization digest (authority withdrawn or changed since) refuses the resume, and the trial stays open in
+        the register (the batch can never resolve around it: no silent discard)."""
         p, trust = self.protocol_of(), self.trust_of()
+        if entry is None:
+            a = authorize_qualified_trial(p, trial_id=trial_id, review=self.review, qualifications=self.qualifications,
+                                          preregistration=self.pre, trust=trust, authorized_at=self._now())
+            budget = self.budget_for(a)
+            problems = execution_eligibility_problems(a, self._observed(a, lambda: budget)())
+            if problems:
+                raise PolicyDenied(f"trial {trial_id} is not eligible to execute (CP17-06)", issues=problems)
+            return a
+        started = entry.authorization or {}
+        at = (started.get("content") or {}).get("authorized_at")
         a = authorize_qualified_trial(p, trial_id=trial_id, review=self.review, qualifications=self.qualifications,
-                                      preregistration=self.pre, trust=trust, authorized_at=self._now())
-        budget = self.budget_for(a)
-        problems = execution_eligibility_problems(a, self._observed(a, lambda: budget)())
-        if problems:            # refused before its start line: it occupies no slot and spends nothing
-            raise PolicyDenied(f"trial {trial_id} is not eligible to execute (CP17-06)", issues=problems)
-        entry = self.pre.entry(trial_id)
-        registration = self.register.start(trial_id, arm=a.arm, task=a.task, index=a.index, authorization=a)
-        pid = self.create_project(a, registration, budget)
+                                      preregistration=self.pre, trust=trust, authorized_at=str(at))
+        if a.digest != started.get("digest"):
+            raise PolicyDenied(f"trial {trial_id} cannot resume: its authority is not the authorization it started "
+                               f"under (CP18-04, CP16-03)")
+        return a
+
+    def _trial_project(self, a: Any, registration: str) -> str:
+        """The trial's project: the one whose evaluation data names its registration, else created now (once). Its
+        budget is the trial's own share, never reset or raised on resume."""
+        with self.cp.store.read() as u:
+            found = [x.entity_id for x in u.projections.list("project")
+                     if (evaluation_of(thaw(x.data)) or {}).get("registration") == registration]
+        if len(found) > 1:
+            raise PolicyDenied(f"trial {a.trial_id}: {len(found)} projects name its registration (CP18-04)")
+        pid = found[0] if found else self.create_project(a, registration, self.budget_for(a))
         ev = evaluation_of(self._project(pid)) or {}
         if (ev.get("trial_id"), ev.get("arm"), ev.get("registration"), ev.get("protocol_digest")) != \
-                (trial_id, a.arm, registration, a.protocol_digest):
-            raise PolicyDenied(f"trial {trial_id}: the created project {pid} is not this trial's registered project")
-        execution_of = self._observed(a, lambda: project_budget_usd(self.cp, pid))
-        conductor = Conductor(self.cp, pid, human=self.human, launcher=self.runtime,
-                              protected_sources=self.protected_sources(pid), authorization=a,
-                              protocol_of=self.protocol_of, trust_of=self.trust_of, execution_of=execution_of,
-                              **self.conductor_kw)
-        rec = conductor.run()
-        observed = execution_of()
-        return self._finish(a, entry, registration, pid, rec, observed)
+                (a.trial_id, a.arm, registration, a.protocol_digest):
+            raise PolicyDenied(f"trial {a.trial_id}: the created project {pid} is not this trial's registered project")
+        if project_budget_usd(self.cp, pid) != self.budget_for(a):
+            raise PolicyDenied(f"trial {a.trial_id}: project {pid}'s budget is not the trial's share "
+                               f"{self.budget_for(a)} (no budget reset on resume, CP18-04)")
+        return pid
+
+    def _saved_execution(self, a: Any, registration: str, pid: str) -> dict[str, Any] | None:
+        """The signed execution committed in the project before a crash (written by the trial runner), checked to be
+        this trial's, or None."""
+        with self.cp.store.read() as u:
+            r = u.projections.get(f"record:{EXECUTION_RECORD}", pid)
+        if r is None:
+            return None
+        record = dict(thaw(r.data).get("execution") or {})
+        body = verify_execution(record, self.trust_of())
+        if (body.get("trial_id"), body.get("registration"), body.get("project_id")) != (a.trial_id, registration, pid):
+            raise PolicyDenied(f"trial {a.trial_id}: project {pid} holds another trial's execution record (CP18-04)")
+        return record
 
     def _project(self, pid: str) -> Mapping[str, Any] | None:
         with self.cp.store.read() as u:
@@ -165,16 +302,24 @@ class QualifiedTrialRunner:
     def _finish(self, a: Any, entry: Mapping[str, Any], registration: str, pid: str, rec: Any,
                 observed: Mapping[str, Any]) -> dict[str, Any]:
         st = trial_state(self.cp, pid, authorization={"digest": a.digest, "content": a.content()})
-        # CP17-03 item 5, post-execution: every agent run's recorded host exposure (B's run isolation record) reaches
-        # none of the evaluator's protected roots (the hidden-variant store the qualification probed); else no signed
-        # execution exists for the trial and it can never be a result
-        leaks = [x for r, paths in sorted((st.get("exposure") or {}).items()) for root in self.protected_roots
+        # CP17-03 item 5 / CP18-05, post-execution: every agent run's recorded host exposure (B's run isolation
+        # record) reaches none of the roots of the deployment's protected-root inventory, which is still the one the
+        # authorization binds; else no signed execution exists for the trial and it can never be a result
+        inv = self.protected_roots_of()
+        if roots_inventory.problems(inv) or roots_inventory.digest(inv) != a.protected_roots_digest:
+            raise PolicyDenied(f"trial {a.trial_id}: the protected-root inventory is missing or not the authorised "
+                               f"one at completion (CP18-05)", issues=roots_inventory.problems(inv))
+        roots = sorted(roots_inventory.paths(inv).values())
+        why = qa_manifest_problem(st, str(rec.outcome))          # owner point 8: never sign on synthetic QA
+        if why:
+            raise PolicyDenied(f"trial {a.trial_id}: {why}")
+        leaks = [x for r, paths in sorted((st.get("exposure") or {}).items()) for root in roots
                  for x in (exposure_problems(paths, root) if paths is not None else [f"run {r}: no exposure record"])]
         if leaks:
             raise PolicyDenied(f"trial {a.trial_id}: an agent run reached a protected root (CP17-03)", issues=leaks)
         conf = self.pre.arm_configurations[a.arm]
         infra = rec.outcome in INFRASTRUCTURE_OUTCOMES
-        grading = None if infra else self._grade(a, st)
+        grading = None if infra else self._grade(a, st, str(rec.outcome))
         iso = sorted(set(st.get("isolation") or ()))
         models = set((st.get("model_provenance") or {}).values())
         ids = set((st.get("model_ids") or {}).values())
@@ -190,17 +335,34 @@ class QualifiedTrialRunner:
             isolation=iso[0] if len(iso) == 1 else "MIXED:" + ",".join(iso),
             model=next(iter(models)) if len(models) == 1 else "MIXED:" + ",".join(sorted(models)),
             model_id=next(iter(ids)) if len(ids) == 1 else conf["model_id"],
-            controls=list(conf["controls"]), usage=usage, human_minutes=dict(self.human_minutes_of(pid)),
+            controls=self._observed_controls(st, roots), usage=usage, human_minutes=dict(self.human_minutes_of(pid)),
             project_id=pid, service=self.service, completed_at=self._now(),
             harness_candidate=dict(observed["harness_candidate"]),
             verification_history=(st.get("verification_history") or {}).get("digest"))
         record = dict(self.sign(EXECUTION_FORMAT, body))
-        self.register.finish(entry["trial_id"], execution=record)
+        try:                                  # CP18-04: committed once, before the register finish line
+            self.cp.engine.put_record(EXECUTION_RECORD, pid, {"execution": record}, project_id=pid,
+                                      actor=dict(TRIAL_RUNNER), idempotency_key=f"{EXECUTION_RECORD}:{pid}",
+                                      expected_version=0)
+        except Conflict:
+            return self._saved_execution(a, registration, pid)
         return record
 
-    def _grade(self, a: Any, st: Mapping[str, Any]) -> dict[str, Any] | None:
-        """The frozen grader the authorization names grades the project's verified product (none: every criterion
-        FAILs, which the grader reports). Its result must name exactly that grader, suite, task and candidate."""
+    def _observed_controls(self, st: Mapping[str, Any], roots: Sequence[str]) -> list[str]:
+        """CP18-03: the mandatory controls signed are the ones OBSERVED enforced for every agent run of the project
+        (B's observed_controls over the committed policy decisions and sandbox isolation records, against the
+        deployment's protected-root and secret-location inventories), never copied from the configuration."""
+        from asmh.security.api import observed_controls
+        runs = sorted((st.get("model_provenance") or {}).keys())
+        return list(observed_controls(self.cp.engine, runs, protected_roots=roots,
+                                      secret_paths=list(self.secret_paths_of() or ()))["controls"])
+
+    def _grade(self, a: Any, st: Mapping[str, Any], outcome: str) -> dict[str, Any] | None:
+        """The frozen grader the authorization names grades the project's verified product. CP18-06: when the arm's
+        engineering ended before any verified product existed, the candidate is None (never a fabricated commit)
+        and the grader reports every hidden criterion FAIL; the trial is an unsuccessful trial with its cost and
+        history, not an infrastructure failure. Its result must name exactly that grader, suite, task and
+        candidate, and satisfy the no-product contract (results.no_product_problem)."""
         suite = thaw(a.grading["suite"])
         g = self.grader(a.task, st.get("candidate"), suite)
         g = thaw(g) if g is not None else None
@@ -208,10 +370,16 @@ class QualifiedTrialRunner:
                 != (a.grading["grader"], suite.get("suite_digest"), a.task, st.get("candidate")):
             raise PolicyDenied(f"trial {a.trial_id}: the grading is not the authorised frozen grader's result for "
                                f"this task, suite and verified product (CP17-06, M03)")
+        why = no_product_problem({"outcome": outcome, "grading": g})
+        if why:
+            raise PolicyDenied(f"trial {a.trial_id}: {why}")
         return dict(g)
 
     def seal(self) -> dict[str, Any]:
-        """Close the batch's register with the service's signed head record (after every trial finished)."""
+        """Close the batch's register with the service's signed head record (after every trial finished). A
+        register already sealed returns its head record (CP18-04: sealing is resumable, never repeated)."""
+        if getattr(self.register, "sealed", False):
+            return dict(self.register.head_record)
         head = dict(self.sign(HEAD_FORMAT, register_head_body(self.register, service=self.service,
                                                                sealed_at=self._now())))
         self.register.seal(head)

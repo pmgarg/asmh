@@ -22,11 +22,12 @@ CURRENT evidence with outcome PASS satisfies a gate item; ERROR and UNVERIFIABLE
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import AsmhError, ValidationError, bytes_digest, canonical_json, new_id
+from asmh.core.api import AsmhError, ValidationError, bytes_digest, canonical_json, new_id, record_digest
 from asmh.security.api import (IN_TOTO_PAYLOAD_TYPE, SignerKeyRegister, SigningService, verify_envelope)
 
 STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
@@ -46,6 +47,29 @@ def _schema():
     return k5()
 
 
+_LAUNCH_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+def validate_evidence_record(record: Any) -> None:
+    """K5 entities/verification-evidence plus the overlays: optional top-level `launch_configuration_digest`
+    (CR-0020), `disk_expectation_digest` and `disk_observation_digest` (CR-0022), each ^sha256:[0-9a-f]{64}$, and
+    `disk_snapshots` [{test_digest, start_digest, end_digest}] (CR-0022, D's overlay). The rest
+    of the record is checked against the frozen schema unchanged (D's overlay asmh.verify.api.schema_errors states the
+    same)."""
+    if isinstance(record, Mapping):
+        for field in OVERLAY_FIELDS:
+            if field in record:
+                v = record[field]
+                if not isinstance(v, str) or not _LAUNCH_DIGEST.match(v):
+                    raise ValidationError(f"{field} must match ^sha256:[0-9a-f]{{64}}$")
+        if "disk_snapshots" in record:
+            sp = _disk_snapshot_problem(record["disk_snapshots"], allow_empty=True)
+            if sp:
+                raise ValidationError(sp)
+        record = {k: x for k, x in record.items() if k not in OVERLAY_FIELDS + ("disk_snapshots",)}
+    _schema().validate("entities/verification-evidence.schema.json", record)
+
+
 def evidence_statement(record: Mapping[str, Any]) -> dict[str, Any]:
     subj = record["subject"]
     subjects = [{"name": d, "digest": {"sha256": d.split(":", 1)[1]}} for d in subj["artifact_digests"]]
@@ -61,7 +85,7 @@ class EvidenceProducer:
         self.signer, self.identity = signer, identity
 
     def produce(self, record: Mapping[str, Any]) -> dict[str, Any]:
-        _schema().validate("entities/verification-evidence.schema.json", record)
+        validate_evidence_record(record)
         if record["verifier"]["kind"] == "service" and record["verifier"]["identity"] != CONTROLLER:
             raise ValidationError("service evidence must name verifier identity asmh-verification-controller (K3 s1)")
         payload = canonical_json(evidence_statement(record))
@@ -160,7 +184,7 @@ class EvidenceVerifier:
             raise EvidenceRejected("not a verification-evidence statement")
         rec = st.get("predicate")
         try:
-            _schema().validate("entities/verification-evidence.schema.json", rec)
+            validate_evidence_record(rec)
         except ValidationError as e:
             raise EvidenceRejected(f"record does not validate: {e}") from e
         if st.get("subject") != evidence_statement(rec)["subject"]:
@@ -198,6 +222,13 @@ class CurrentVersions:
     suites: Mapping[str, str] = field(default_factory=dict)                # suite_id -> current digest
     environment_digest: str | None = None
     policy_bundle_digest: str | None = None
+    # K3 section 3: the environment bound by a record must be the one in force for the environment that record's
+    # suite runs in. A suite listed here (for example the product-validation suite, run in the product sandbox) is
+    # current only in its own environment; every other suite only in `environment_digest` (the verifier executor).
+    suite_environments: Mapping[str, str] = field(default_factory=dict)  # suite_id -> environment digest in force
+
+    def environment_for(self, suite_id: str) -> str | None:
+        return self.suite_environments[suite_id] if suite_id in self.suite_environments else self.environment_digest
 
 
 def stale_reasons(record: Mapping[str, Any], cur: CurrentVersions) -> list[str]:
@@ -213,7 +244,8 @@ def stale_reasons(record: Mapping[str, Any], cur: CurrentVersions) -> list[str]:
     ts = record["test_suite"]
     if cur.suites.get(ts["suite_id"]) != ts["digest"]:
         out.append("test_suite")
-    if record["environment_digest"] != cur.environment_digest:
+    env = cur.environment_for(ts["suite_id"])
+    if env is None or record["environment_digest"] != env:
         out.append("environment")
     if record["policy_bundle"]["digest"] != cur.policy_bundle_digest:
         out.append("policy_bundle")
@@ -226,11 +258,254 @@ def evidence_status(record: Mapping[str, Any], cur: CurrentVersions, revoked_ids
     return "STALE" if stale_reasons(record, cur) else "CURRENT"
 
 
+# CR-0020: a protected BLACK_BOX test may run against a candidate started with a launch configuration the approved
+# design declares. The observation and the signed record carry `launch_configuration_digest` (record_digest of the
+# applied settings; the digest of {} for the default launch); an obligation names the settings its tests may set
+# (`launch_settings`: names). Evidence for one configuration never satisfies an obligation, a gate or a trace link that
+# names another, and a configured obligation is not met by a record or an observation without the digest.
+LAUNCH_FIELD = "launch_configuration_digest"
+
+
+def launch_configuration_digest(settings: Mapping[str, Any]) -> str:
+    """The digest every party computes for a set of applied launch settings ({} = the default launch)."""
+    if not isinstance(settings, Mapping) or not all(isinstance(k, str) and k for k in settings):
+        raise ValidationError("launch settings must be an object with non-empty string names")
+    return record_digest(dict(settings))
+
+
+DEFAULT_LAUNCH = launch_configuration_digest({})
+
+# CR-0022: a protected BLACK_BOX test may declare a structured `disk` expectation; the controller runs it in a fresh
+# writable working directory, diffs that directory after stopping the candidate and records the diff as a
+# CONTROLLER_OBSERVED `disk_observation` {created, changed, removed: [{path, type, size, sha256}]}. The observation
+# and the signed CRITERION record carry `disk_expectation_digest` (record_digest of the test's `disk`) and
+# `disk_observation_digest` (record_digest of the disk_observation). An obligation whose contract declares
+# `expected.side_effects` is never current without such a record.
+DISK_EXPECTATION_FIELD = "disk_expectation_digest"
+DISK_OBSERVATION_FIELD = "disk_observation_digest"
+OVERLAY_FIELDS = (LAUNCH_FIELD, DISK_EXPECTATION_FIELD, DISK_OBSERVATION_FIELD)
+DISK_SNAPSHOT_KEYS = ("test_digest", "start_digest", "end_digest")
+DISK_SOURCES = ("docker_maintenance_container", "microvm_guest_agent")     # D's trusted listers (asmh/verify/disk.py)
+
+
+def side_effect_obligation(item: Mapping[str, Any] | None) -> bool:
+    """Whether an obligation declares side effects: the design's `contract.expected.side_effects`, or the same list
+    carried on the obligation set's expected[] entry (`side_effects`). Non-list values count as declared (fail
+    closed: the stricter rule applies)."""
+    if not isinstance(item, Mapping):
+        return False
+    contract = item.get("contract")
+    expected = contract.get("expected") if isinstance(contract, Mapping) else None
+    for v in ((expected or {}).get("side_effects") if isinstance(expected, Mapping) else None,
+              item.get("side_effects")):
+        if v is not None and (not isinstance(v, (list, tuple)) or len(v) > 0):
+            return True
+    return False
+
+
+def disk_observation_digest(observation: Mapping[str, Any]) -> str:
+    """The digest every party computes for a controller's disk observation (record_digest of D's per-obligation
+    {evidence_id, candidate, obligation_id, disk_expectation_digest, complete, tests: [...]})."""
+    if not isinstance(observation, Mapping) or not isinstance(observation.get("tests"), (list, tuple)):
+        raise ValidationError("a disk observation is an object with a tests list")
+    return record_digest(dict(observation))
+
+
+def _disk_snapshot_problem(snaps: Any, *, allow_empty: bool = False) -> str | None:
+    """Shape of `disk_snapshots`. Signing accepts an empty list (an incomplete observation still yields a signed
+    FAIL/UNVERIFIABLE record); currency never does."""
+    if not isinstance(snaps, (list, tuple)) or not (snaps or allow_empty):
+        return "disk_snapshots must be a non-empty list"
+    for x in snaps:
+        if not (isinstance(x, Mapping) and set(x) == set(DISK_SNAPSHOT_KEYS)
+                and all(isinstance(x[k], str) and _LAUNCH_DIGEST.match(x[k]) for k in DISK_SNAPSHOT_KEYS)):
+            return "each disk_snapshots entry is exactly {test_digest, start_digest, end_digest}, each a sha256 digest"
+    return None
+
+
+def _disk_content_problem(record: Mapping[str, Any], observation: Mapping[str, Any]) -> str | None:
+    """CR-0022 conditions 7 and 8: the observation's disk_observation is about THIS record (evidence id from the
+    verification attempt, obligation, candidate commit, expectation), is complete, comes only from the two trusted
+    listers, observes the final state, carries start and end listing digests for every test, and those are exactly
+    the snapshots the signed record binds."""
+    do = observation.get("disk_observation")
+    try:
+        if disk_observation_digest(do) != observation.get(DISK_OBSERVATION_FIELD):
+            return "the observation's disk_observation does not recompute to its digest"
+    except AsmhError as e:
+        return f"the observation's disk_observation is unreadable ({e})"
+    subj = record.get("subject") or {}
+    for key, want in (("evidence_id", record.get("id")), ("obligation_id", observation.get("obligation_id")),
+                      ("candidate", subj.get("source_commit")),
+                      (DISK_EXPECTATION_FIELD, record.get(DISK_EXPECTATION_FIELD))):
+        if do.get(key) != want:
+            return f"the disk observation's {key} is {do.get(key)!r}, the record's is {want!r} (another attempt, " \
+                   "obligation, candidate or expectation)"
+    if do.get("complete") is not True:
+        return "the disk observation is incomplete (never current)"
+    tests = do.get("tests")
+    if not isinstance(tests, (list, tuple)) or not tests:
+        return "the disk observation names no test"
+    snaps = []
+    for t in tests:
+        if not isinstance(t, Mapping) or t.get("complete") is not True:
+            return "a test's disk observation is incomplete (never current)"
+        if t.get("source") not in DISK_SOURCES:
+            return f"a test's disk observation comes from {t.get('source')!r}, not a trusted lister"
+        if t.get("observes") != "final_state":
+            return f"a test's disk observation observes {t.get('observes')!r}, not final_state"
+        if not all(isinstance(t.get(k), str) and _LAUNCH_DIGEST.match(t[k]) for k in DISK_SNAPSHOT_KEYS):
+            return "a test's disk observation lacks its test, start or end listing digest"
+        snaps.append({k: t[k] for k in DISK_SNAPSHOT_KEYS})
+    bound = record.get("disk_snapshots")
+    sp = _disk_snapshot_problem(bound)
+    if sp:
+        return f"the signed record: {sp}"
+    key = lambda x: (x["test_digest"], x["start_digest"], x["end_digest"])  # noqa: E731
+    if sorted(map(key, snaps)) != sorted(map(key, bound)):
+        return "the signed record binds other disk snapshots than the observation's start and end listings"
+    return None
+
+
+def obligation_disk_problem(record: Mapping[str, Any], observation: Mapping[str, Any] | None) -> str | None:
+    """Whether a record and the controller's observation agree on the disk check (CR-0022): both bind the same
+    `disk_expectation_digest` and `disk_observation_digest` (both absent, and no `disk_snapshots`: no disk check),
+    never one without the other, and the observation's `disk_observation` recomputes to the digest and passes
+    `_disk_content_problem` (same attempt, obligation, candidate and expectation; complete; trusted listers; start and
+    end snapshots equal to the signed record's `disk_snapshots`). None = they agree."""
+    o = observation or {}
+    for field in (DISK_EXPECTATION_FIELD, DISK_OBSERVATION_FIELD):
+        if record.get(field) != o.get(field):
+            if o.get(field) is None:
+                return f"evidence binds {field} {record.get(field)}, the observation names none"
+            if record.get(field) is None:
+                return f"evidence binds no {field}, the observation names {o.get(field)}"
+            return f"evidence binds {field} {record.get(field)}, the observation says {o.get(field)}"
+    exp, got = o.get(DISK_EXPECTATION_FIELD), o.get(DISK_OBSERVATION_FIELD)
+    if (exp is None) != (got is None):
+        return "a disk expectation without a disk observation, or the reverse"
+    if got is None:
+        return "evidence binds disk_snapshots without a disk observation" if "disk_snapshots" in record else None
+    return _disk_content_problem(record, o)
+
+
+def disk_coverage_problem(obligation: Mapping[str, Any] | None,
+                          pairs: Iterable[tuple[Mapping[str, Any], Mapping[str, Any]]]) -> str | None:
+    """CR-0022: a side-effect obligation is never current without one (signed record, observation) pair whose test
+    had a disk expectation and whose observation's disk_observation recomputes to the signed digest. None = covered
+    (or the obligation declares no side effects)."""
+    if not side_effect_obligation(obligation):
+        return None
+    for rec, o in pairs:
+        if (rec.get(DISK_EXPECTATION_FIELD) and rec.get(DISK_OBSERVATION_FIELD)
+                and obligation_disk_problem(rec, o) is None):
+            return None
+    return (f"obligation {(obligation or {}).get('id')} declares side effects and has no current evidence from a test "
+            "with a disk expectation and a matching controller disk observation")
+
+
+def named_launch(item: Mapping[str, Any] | None) -> str | None:
+    """An exact launch configuration an obligation pins: its `launch_configuration_digest`, else the digest of its
+    `launch.settings`, else None (it pins no exact configuration)."""
+    if not isinstance(item, Mapping):
+        return None
+    if item.get(LAUNCH_FIELD) is not None:
+        return str(item[LAUNCH_FIELD])
+    launch = item.get("launch")
+    if isinstance(launch, Mapping) and launch.get("settings") is not None:
+        return launch_configuration_digest(launch["settings"])
+    return None
+
+
+def configured(item: Mapping[str, Any] | None) -> bool:
+    """Whether an obligation's tests may run with a launch configuration (it names settings or pins one)."""
+    return isinstance(item, Mapping) and (bool(item.get("launch_settings")) or named_launch(item) is not None)
+
+
+def launch_problem(record: Mapping[str, Any], named: str | None) -> str | None:
+    """Why the record's launch configuration is not `named` (None = the default launch only; a record from before
+    CR-0020, which binds none, counts as the default launch). None = it matches."""
+    got = record.get(LAUNCH_FIELD)
+    if named is None or named == DEFAULT_LAUNCH:
+        if got is None or got == DEFAULT_LAUNCH:
+            return None
+        return f"evidence of launch configuration {got}, the obligation names the default launch"
+    if got is None:
+        return f"evidence binds no launch configuration, the obligation names {named}"
+    if got != named:
+        return f"evidence of launch configuration {got}, the obligation names {named}"
+    return None
+
+
+def obligation_launch_problem(record: Mapping[str, Any], obligation: Mapping[str, Any] | None,
+                              observation: Mapping[str, Any] | None) -> str | None:
+    """Whether a record counts for an obligation as far as the launch configuration goes. The controller's
+    observation says which configuration the test it ran required (`launch_configuration_digest`; absent = the default
+    launch, D's convention for both observation and record), and the signed record must bind exactly that one:
+    * an obligation without launch settings accepts only the default launch;
+    * a configured obligation (launch_settings) accepts the configuration the observation names, the default launch
+      included (its default case), and a pinned obligation only its pinned configuration;
+    * a test that required a configuration is never met by a record without the digest (it is a default-launch
+      record) or with another digest. Unreadable settings count as a mismatch (fail closed)."""
+    claimed = (observation or {}).get(LAUNCH_FIELD) or DEFAULT_LAUNCH
+    got = record.get(LAUNCH_FIELD) or DEFAULT_LAUNCH
+    try:
+        pinned = named_launch(obligation)
+        conf = configured(obligation)
+    except AsmhError as e:
+        return f"the obligation's launch settings are unreadable ({e})"
+    if not conf and claimed != DEFAULT_LAUNCH:
+        return f"observation of launch configuration {claimed} for an obligation without launch settings"
+    if pinned is not None and claimed != pinned:
+        return f"observation of launch configuration {claimed}, the obligation pins {pinned}"
+    if got != claimed:
+        if claimed == DEFAULT_LAUNCH:
+            return f"evidence of launch configuration {got}, the obligation names the default launch"
+        if record.get(LAUNCH_FIELD) is None:
+            return f"evidence binds no launch configuration, the test required {claimed}"
+        return f"evidence binds launch configuration {got}, the observation says {claimed}"
+    return None
+
+
+def launch_coverage_problem(obligation: Mapping[str, Any] | None,
+                            pairs: Iterable[tuple[Mapping[str, Any], Mapping[str, Any]]]) -> str | None:
+    """CR-0020, no vacuous pass: a configured obligation is never current on default-launch evidence alone. Among its
+    (signed record, controller observation) pairs there must be one whose record binds a non-default
+    `launch_configuration_digest`, whose observation states the applied settings (`launch_settings` {name: value})
+    that recompute to exactly that digest, and those settings set every name the obligation lists. Default-case
+    records then count as additional evidence. None = covered (or the obligation is not configured)."""
+    try:
+        if not configured(obligation):
+            return None
+        launch = (obligation or {}).get("launch")
+        need = set((obligation or {}).get("launch_settings") or [])
+        if isinstance(launch, Mapping) and isinstance(launch.get("settings"), Mapping):
+            need |= set(launch["settings"])
+    except AsmhError as e:
+        return f"the obligation's launch settings are unreadable ({e})"
+    for rec, o in pairs:
+        got = rec.get(LAUNCH_FIELD)
+        applied = (o or {}).get("launch_settings")
+        if not got or got == DEFAULT_LAUNCH or not isinstance(applied, Mapping):
+            continue
+        try:
+            if launch_configuration_digest(applied) != got:
+                continue
+        except AsmhError:
+            continue
+        if need <= set(applied):
+            return None
+    return (f"obligation {(obligation or {}).get('id')} has launch settings {sorted(need)} and no current evidence from "
+            "a launch configuration that sets them all (default-launch evidence alone never satisfies it)")
+
+
 def gate_use_problems(record: Mapping[str, Any], cur: CurrentVersions, revoked_ids: Iterable[str], *,
-                      project_id: str, required_artifacts: Iterable[str]) -> list[str]:
+                      project_id: str, required_artifacts: Iterable[str],
+                      launch_configuration: str | None = None, disk_expectation: str | None = None) -> list[str]:
     """Why this evidence cannot be used by a gate now (K3 section 5, owner review A11): it must be this project's,
     CURRENT (not revoked, every bound version the current one), PASS, and cover EVERY artifact digest the gate
-    requires (ev.artifact_digests a superset of the gate's digests), not merely be a subset of current artifacts."""
+    requires (ev.artifact_digests a superset of the gate's digests), not merely be a subset of current artifacts.
+    A gate that names a disk expectation (CR-0022) needs a record binding that expectation and a disk observation."""
     out = []
     if record.get("project_id") != project_id:
         out.append("evidence of another project")
@@ -245,10 +520,21 @@ def gate_use_problems(record: Mapping[str, Any], cur: CurrentVersions, revoked_i
     missing = sorted(need - set(record["subject"]["artifact_digests"]))
     if missing:
         out.append(f"does not cover required artifacts {missing}")
+    lp = launch_problem(record, launch_configuration)
+    if lp:
+        out.append(lp)
+    if disk_expectation is not None:
+        if record.get(DISK_EXPECTATION_FIELD) != disk_expectation:
+            out.append(f"evidence binds disk expectation {record.get(DISK_EXPECTATION_FIELD)}, the gate names "
+                       f"{disk_expectation}")
+        elif not record.get(DISK_OBSERVATION_FIELD):
+            out.append("evidence binds no disk observation")
     return out
 
 
 def satisfies_gate(record: Mapping[str, Any], cur: CurrentVersions, revoked_ids: Iterable[str], *,
-                   project_id: str, required_artifacts: Iterable[str]) -> bool:
+                   project_id: str, required_artifacts: Iterable[str], launch_configuration: str | None = None,
+                   disk_expectation: str | None = None) -> bool:
     return not gate_use_problems(record, cur, revoked_ids, project_id=project_id,
-                                 required_artifacts=required_artifacts)
+                                 required_artifacts=required_artifacts, launch_configuration=launch_configuration,
+                                 disk_expectation=disk_expectation)

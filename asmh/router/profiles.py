@@ -11,6 +11,7 @@ Negotiation (asmh.adapters.conformance.negotiate) rejects a model whose profile 
 """
 from __future__ import annotations
 
+import json
 from typing import Any, Mapping, Sequence
 
 from asmh.core.interfaces import ValidationError, record_digest
@@ -63,3 +64,62 @@ def estimate_cost_usd(profile: Mapping[str, Any], *, input_tokens: int, output_t
     p = profile["pricing"]
     return (input_tokens * p["input_per_mtok"] + cached_input_tokens * p["cached_input_per_mtok"]
             + cache_write_tokens * p["cache_write_per_mtok"] + output_tokens * p["output_per_mtok"]) / 1e6
+
+
+# ------------------------------------------------------------------------------- C05.2 model-profile store
+CACHE_READ_FACTOR = 0.1        # B's gateway (asmh.security.gateway.actual_usd): cache reads at 0.1x the input rate
+CACHE_WRITE_FACTOR = 1.25      # ... and cache writes at 1.25x
+
+
+def gateway_pricing(price: Any) -> dict[str, float]:
+    """K5 profile pricing equal to what B's model gateway charges for a model (its `Price`: base input/output rates;
+    cache reads at the Price's own cache_read_factor when it has one, else 0.1; writes at 1.25), so usage-record cost and the budget ledger's settled spend are
+    computed the same way. A long-prompt tier has no place in K5 pricing: calls above it are charged more by the
+    gateway and show as a reconciliation difference (never hidden)."""
+    i, o = float(price.input_per_mtok), float(price.output_per_mtok)
+    read = getattr(price, "cache_read_factor", None)          # B's per-model factor (e.g. 0.05); else the default
+    read = CACHE_READ_FACTOR if read is None else float(read)
+    return {"input_per_mtok": i, "output_per_mtok": o, "cached_input_per_mtok": round(i * read, 9),
+            "cache_write_per_mtok": round(i * CACHE_WRITE_FACTOR, 9)}
+
+
+class ModelProfiles:
+    """The model-profile store (LLD C05.2) the control plane composes: profile artifact ref -> K5 model profile,
+    each validated against K5 when added and pinned by digest (a different document under the same ref is refused).
+    `store(ref)` is the AdapterManager `profiles=` port (profile-aware negotiation, S1.6.8); `for_model(model_id)`
+    is what the usage-record producer prices a call with (S1.14.4). An unknown ref or model is None (fail closed at
+    the caller)."""
+
+    def __init__(self, profiles: Mapping[str, Mapping[str, Any]] | None = None):
+        self._docs: dict[str, dict[str, Any]] = {}
+        self._digests: dict[str, str] = {}
+        for ref, doc in (profiles or {}).items():
+            self.add(ref, doc)
+
+    def add(self, ref: str, doc: Mapping[str, Any]) -> str:
+        if not isinstance(ref, str) or not ref.startswith("art_"):
+            raise ValidationError(f"a model profile ref is a K5 artifact id, not {ref!r}")
+        digest = validate_profile(doc)
+        if ref in self._digests and self._digests[ref] != digest:
+            raise ValidationError(f"model profile {ref} is already pinned to another document")
+        models = {d["model_id"] for r, d in self._docs.items() if r != ref}
+        if doc["model_id"] in models:
+            raise ValidationError(f"two profiles for model {doc['model_id']!r}: a call could not be priced unambiguously")
+        self._docs[ref], self._digests[ref] = json.loads(json.dumps(dict(doc))), digest
+        return digest
+
+    def __call__(self, ref: str) -> dict[str, Any] | None:
+        d = self._docs.get(ref)
+        return json.loads(json.dumps(d)) if d is not None else None
+
+    def digest(self, ref: str) -> str | None:
+        return self._digests.get(ref)
+
+    def for_model(self, model_id: str) -> tuple[str, dict[str, Any]] | None:
+        for ref, d in self._docs.items():
+            if d["model_id"] == model_id:
+                return ref, json.loads(json.dumps(d))
+        return None
+
+    def refs(self) -> list[str]:
+        return sorted(self._docs)

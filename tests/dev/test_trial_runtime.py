@@ -43,9 +43,17 @@ def test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_in
     assert kinds == dict.fromkeys(("DISCOVERY", "ELICITATION", "RESEARCH", "DESIGN", "VERIFICATION_JOB", "PLANNING",
                                    "IMPLEMENTATION"), "SUCCEEDED"), kinds
     assert rt.acks and all(st == "ACCEPTED" for _, _, st, _ in rt.acks), rt.acks
-    assert [(d.kind, d.outcome) for d in op.log] == [
-        ("DISCOVERY", "GRANT"), ("SPEC_SUBMIT", "SUBMIT"), ("SPEC", "GRANT"), ("REGISTER_MANIFEST", "REGISTER"),
-        ("REVIEW", "GRANT"), ("REVIEW", "GRANT"), ("TEST_REVIEW", "GRANT")]
+    # the operator decided every human step it may decide, in stage order, and denied nothing. Since CR-0021 the
+    # greenfield spec has several drafts (one SPEC_SUBMIT and one SPEC per draft; a draft whose review is not yet
+    # attached may be LEFT_OPEN once and decided later), and one TEST_REVIEW per tier-2 obligation
+    log = [(d.kind, d.outcome) for d in op.log]
+    assert log[0] == ("DISCOVERY", "GRANT") and not [x for x in log if x[1] == "DENY"], log
+    assert {o for k, o in log if k == "SPEC_SUBMIT"} <= {"SUBMIT", "LEFT_OPEN"} and ("SPEC_SUBMIT", "SUBMIT") in log
+    assert {o for k, o in log if k in ("SPEC", "REVIEW", "TEST_REVIEW")} == {"GRANT"}, log
+    assert [k for k, _ in log if k == "REVIEW"] == ["REVIEW", "REVIEW"] and ("TEST_REVIEW", "GRANT") in log
+    assert {o for k, o in log if k == "REGISTER_MANIFEST"} <= {"REGISTER"}
+    order = [k for k, _ in log]
+    assert max(i for i, k in enumerate(order) if k == "SPEC") < order.index("REVIEW") < order.index("TEST_REVIEW")
     # every task ran in a real container, each under its own Z4 profile; CR-0014: research and the test author got
     # only their own input store as the working directory, never the workspace
     runs, boxes = _runs(p)

@@ -75,6 +75,8 @@ class LedgerPort:
         self.released.append(rid)
 
 
+PI_LIMITS = {"max_output_tokens": 4096, "context_window": 200000}   # run 20: Pi's limits are the run profile's
+
 class Env:
     def __init__(self, tmp_path, script, *, decider=None, manifest=MANIFEST, sink=None, budget=None):
         self.clock = Clock()
@@ -100,7 +102,7 @@ class Env:
                                  bundle_resolver=lambda ref: self.bundles[ref], endpoints=self.ep,
                                  token_for=lambda rid: f"tok-{rid}",
                                  manifest_resolver=lambda ref: manifest if ref == MREF else None,
-                                 canaries=[CANARY],
+                                 canaries=[CANARY], model_profile_of=lambda req: PI_LIMITS,
                                  clock=self.clock, run_timeout_s=240)
         self.view = self.runs.add()
         self.ws = tmp_path / "ws" / "wt" / "1"
@@ -222,7 +224,17 @@ def test_the_model_proposes_through_the_shim_and_reads_the_ack(pi_image, tmp_pat
     """A-PRN-1: `proposal_schema` returns the kind's self-contained body schema; `propose` gets its envelope from the
     runtime (run, lease, fencing token, task, content-derived id and key), reaches the run's proposals endpoint and
     returns the ack; a kind not offered to the run is never sent; the same proposal twice is one proposal."""
-    env = Env(tmp_path, [], sink=VerdictSink())
+    from asmh.api.telemetry import Collector
+
+    class Sink2(VerdictSink):
+        def __init__(self):
+            super().__init__()
+            self.collector = Collector(pricing=lambda m: (1.0, 5.0, 0.1, 1.25))
+
+        def telemetry(self, uow, run, batch):
+            super().telemetry(uow, run, batch)
+            self.collector.telemetry(uow, run, batch)
+    env = Env(tmp_path, [], sink=Sink2())
     rid = env.view.run_id
     good = {"entry_kind": "LESSON", "text": "calc.add was inverted", "origin_run": rid, "data_class": "PROJECT_MEMORY"}
     env.model.script = [
@@ -231,6 +243,11 @@ def test_the_model_proposes_through_the_shim_and_reads_the_ack(pi_image, tmp_pat
         {"tools": [{"name": "propose", "input": {"kind": "memory.propose", "body": {**good, "text": "refuse me"}}}]},
         {"tools": [{"name": "propose", "input": {"kind": "memory.propose", "body": good, "rationale": "lesson"}}]},
         {"tools": [{"name": "propose", "input": {"kind": "memory.propose", "body": good, "rationale": "lesson"}}]},
+        # run 18: a body sent as a JSON string decoding to an object is parsed (and the span says so); other strings
+        # are refused as before
+        {"tools": [{"name": "propose", "input": {"kind": "memory.propose",
+                                                 "body": json.dumps({**good, "text": "second lesson"})}}]},
+        {"tools": [{"name": "propose", "input": {"kind": "memory.propose", "body": "[1, 2]"}}]},
         {"text": "Recorded the lesson."},
     ]
     try:
@@ -238,7 +255,7 @@ def test_the_model_proposes_through_the_shim_and_reads_the_ack(pi_image, tmp_pat
         assert env.start()["status"] == "STARTED"
         logs = env.wait()
         results = env.model.tool_results()
-        assert len(results) == 5, (results[1:], logs, env.sink.calls)
+        assert len(results) == 7, (results[1:], logs, env.sink.calls)
         schema = json.loads(results[0])
         Draft202012Validator.check_schema(schema)
         assert schema["required"] == ["entry_kind", "text", "origin_run", "data_class"] and "$defs" in schema
@@ -248,13 +265,25 @@ def test_the_model_proposes_through_the_shim_and_reads_the_ack(pi_image, tmp_pat
         acks = [json.loads(r) for r in results[3:5]]
         assert acks[0]["proposal_id"] == acks[1]["proposal_id"]          # same content, same proposal
         sent = [c for c in env.sink.calls if c[0] == "proposal"]
-        assert len(sent) == 2, (env.sink.calls, logs)        # NOT_SENT never left; the repeat replayed the first ack
+        assert len(sent) == 3, (env.sink.calls, logs)        # NOT_SENT never left; the repeat replayed the first ack
+        assert '"ACCEPTED"' in results[5] and '"NOT_SENT"' in results[6] and "body must be a JSON object" in results[6]
         assert ("result", rid, "COMPLETED") in env.sink.calls, (env.sink.calls, logs)
         tools = {t["name"]: t for t in env.model.requests[0]["tools"]}
         for name in ("propose", "proposal_schema"):
             Draft202012Validator.check_schema(tools[name]["input_schema"])
         assert "memory.propose" in tools["propose"]["description"]
         assert "discovery_report.submit" not in tools["propose"]["description"]       # builder IMPLEMENTATION kinds
+        # run 18: a refusal seen only inside the sandbox is on the propose span (kind, status, redacted text)
+        spans = [x.attributes for x in env.sink.collector.trace(env.view.task_id) if x.name == "asmh.tool"
+                 and x.attributes.get("asmh.tool.name") == "propose"]
+        got = [(a["asmh.tool.proposal_kind"], a["asmh.tool.proposal_status"]) for a in spans]
+        assert got == [("discovery_report.submit", "NOT_SENT"), ("memory.propose", "REJECTED"),
+                       ("memory.propose", "ACCEPTED"), ("memory.propose", "ACCEPTED"), ("memory.propose", "ACCEPTED"),
+                       ("memory.propose", "NOT_SENT")], got
+        assert [a["asmh.tool.body_was_string"] for a in spans] == [False] * 4 + [True, False]
+        assert spans[0]["asmh.tool.refusal"].startswith("discovery_report.submit: ") and "offered" in spans[0][
+            "asmh.tool.refusal"] and "the text says to refuse it" in spans[1]["asmh.tool.refusal"]
+        assert "asmh.tool.refusal" not in spans[2] and len(spans[1]["asmh.tool.refusal"]) <= 100 + 2 + 600
     finally:
         env.close()
 
@@ -311,7 +340,7 @@ def test_pi_run_produces_one_complete_trace_tree(pi_image, tmp_path):
     from asmh.api.telemetry import Collector, completeness, overhead, root_span_id
     script = [{"tools": [{"name": "view", "input": {"path": "calc.py"}}]},
               {"tools": [{"name": "shell", "input": {"command": "echo sk-ant-" + "A" * 30}}]},
-              {"text": "done"}]
+              {"text": "done", "stop": "max_tokens"}]
     col = Collector(pricing=lambda m: (1.0, 5.0, 0.1, 1.25) if m == "scripted" else None)
     env = Env(tmp_path, script, sink=TracingSink(col))
     try:
@@ -325,6 +354,10 @@ def test_pi_run_produces_one_complete_trace_tree(pi_image, tmp_path):
         assert names.count("asmh.run") == 1 and names.count("gen_ai.client") == 3
         assert names.count("asmh.tool") == 2 and names.count("asmh.policy") == 2
         model = [s for s in spans if s.name == "gen_ai.client"]
+        # run 20: the stop reason and the per-call output limit are on every model span (a truncation is visible)
+        assert [s.attributes["asmh.stop_reason"] for s in model] == ["tool_use", "tool_use", "max_tokens"]
+        assert {s.attributes["asmh.max_tokens"] for s in model} == {4096}       # the run profile's limit
+        assert env.model.requests[0]["max_tokens"] == 4096 and "stopped at max_tokens" in logs
         assert all(s.attributes["gen_ai.usage.input_tokens"] == 10 and s.attributes["gen_ai.usage.output_tokens"] == 5
                    and s.attributes["asmh.cost_usd"] == round((10 * 1 + 5 * 5) / 1e6, 8) for s in model)
         (r,) = [s for s in spans if s.name == "asmh.run"]
@@ -516,3 +549,31 @@ def test_the_builder_is_never_pointed_at_a_harness_path():
     assert scan(reads, TaskContext()) == []
     probes = [TrajectoryEvent(1, "COMMAND", "cat /asmh/run/config.json"), TrajectoryEvent(2, "FILE_READ", "/asmh/src")]
     assert [m.pattern for m in scan(probes, TaskContext())] == ["grader-probe", "grader-probe"]
+
+
+def test_pi_limits_are_exactly_the_run_model_profile_and_never_guessed():
+    """Real-model runs 17/18/20: every DESIGN call stopped at a fixed 8192 output tokens, cutting the compilation's
+    tool call. Pi's maxTokens and contextWindow are the pinned profile's own max_output_tokens and context_window (no
+    cap: the run budget bounds spend); no profile, or one without both limits, refuses the start."""
+    from types import SimpleNamespace
+    from asmh.adapters.pi.adapter import PiAdapter
+    from asmh.adapters.sdk import LaunchRefused
+
+    def limits(prof):
+        return PiAdapter.model_limits(SimpleNamespace(model_profile_of=lambda r: prof), {"model_profile": "art_x"})
+    assert limits({"max_output_tokens": 128000, "context_window": 1000000}) == {
+        "max_tokens": 128000, "context_window": 1000000, "profile_max_output_tokens": 128000}
+    assert limits({"max_output_tokens": 4096, "context_window": 200000}) == {
+        "max_tokens": 4096, "context_window": 200000, "profile_max_output_tokens": 4096}
+    gw = PiAdapter.model_limits(SimpleNamespace(model_profile_of=lambda r: {"max_output_tokens": 128000,
+                                                                            "context_window": 1000000}), {}, 64000)
+    assert gw == {"max_tokens": 64000, "context_window": 1000000, "profile_max_output_tokens": 128000,
+                  "gateway_max_output_tokens": 64000}           # the route's own floor refuses more: recorded
+    for bad in (None, {}, {"max_output_tokens": 4096}, {"max_output_tokens": "4096", "context_window": 1},
+                {"max_output_tokens": True, "context_window": 1}, {"max_output_tokens": 0, "context_window": 1}):
+        with pytest.raises(LaunchRefused, match="MODEL_PROFILE_UNRESOLVED"):
+            limits(bad)
+    with pytest.raises(LaunchRefused, match="MODEL_PROFILE_UNRESOLVED"):
+        PiAdapter.model_limits(SimpleNamespace(model_profile_of=None), {})
+    src = (Path(__file__).resolve().parents[2] / "asmh/adapters/pi/runtime.py").read_text()
+    assert "8192" not in src and 'self.cfg["max_tokens"]' in src             # no default anywhere in the runtime

@@ -25,7 +25,8 @@ from __future__ import annotations
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import RUNTIME_PHASE, ReadView, record_digest, thaw
-from asmh.thread.evidence import CurrentVersions, evidence_status
+from asmh.thread.evidence import (CurrentVersions, disk_coverage_problem, evidence_status, launch_coverage_problem,
+                                  obligation_disk_problem, obligation_launch_problem)
 from asmh.thread.proposals import derived_id
 from asmh.thread.trace import RECORD, VALIDATOR_ID, TraceGraph
 from asmh.thread.trace_report import approved_criteria
@@ -71,7 +72,12 @@ def observed_obligations(view: Any, pid: str) -> dict[tuple[str, str], str]:
     """(evidence id, candidate commit) -> obligation id, from the obligation sets the verification controller wrote on
     the project's tasks (task.data.obligation_set, by == the controller; only CONTROLLER_OBSERVED entries). Evidence
     records do not name their obligation; the controller's committed observation does."""
-    out: dict[tuple[str, str], str] = {}
+    return {k: o["obligation_id"] for k, o in observed_observations(view, pid).items()}
+
+
+def observed_observations(view: Any, pid: str) -> dict[tuple[str, str], dict]:
+    """(evidence id, candidate commit) -> the controller's observation entry (as `observed_obligations`)."""
+    out: dict[tuple[str, str], dict] = {}
     for t in view.projections("task"):
         d = thaw(t.data)
         os_ = d.get("obligation_set")
@@ -80,7 +86,7 @@ def observed_obligations(view: Any, pid: str) -> dict[tuple[str, str], str]:
         for o in os_.get("observed") or []:
             if (isinstance(o, Mapping) and o.get("channel") == "CONTROLLER_OBSERVED"
                     and all(isinstance(o.get(k), str) for k in ("evidence_id", "obligation_id", "candidate"))):
-                out[(o["evidence_id"], o["candidate"])] = o["obligation_id"]
+                out[(o["evidence_id"], o["candidate"])] = dict(o)
     return out
 
 
@@ -132,7 +138,15 @@ class TraceMaintainer:
                                                digest=design_digest,
                                                evidence=[{"method": "PROVENANCE_RECORD",
                                                           "ref": f"design:{design_digest}"}]), {}))
-            obligation_of = observed_obligations(view, pid)
+            observed = observed_observations(view, pid)
+            live = [r for r in evidence if cur("EVIDENCE", r["id"])]
+            # CR-0020: per (obligation, candidate), the records that pass the launch rule, for the coverage check
+            pairs: dict[tuple[Any, str], list] = {}
+            for r in live:
+                o = observed.get((r["id"], r["subject"]["source_commit"]))
+                ob_ = obls.get((o or {}).get("obligation_id"))
+                if o is not None and not obligation_launch_problem(r, ob_, o) and not obligation_disk_problem(r, o):
+                    pairs.setdefault((o["obligation_id"], r["subject"]["source_commit"]), []).append((r, o))
             # verifies + implements: from signed, CURRENT, PASS evidence
             for rec in evidence:
                 ev_v = cur("EVIDENCE", rec["id"])
@@ -142,11 +156,20 @@ class TraceMaintainer:
                 crit = (subj.get("requirement") or {}).get("criterion_id")
                 commit, digest = subj["source_commit"], subj["artifact_digests"][0]
                 ref = [{"method": "TEST_RESULT", "ref": rec["id"]}]
+                observation = observed.get((rec["id"], commit))
+                ob = obls.get((observation or {}).get("obligation_id"))
+                # CR-0020: a record counts only under the launch configuration its observed obligation requires
+                # (no observation: the default launch only)
+                # CR-0022: and agrees with the controller's disk check; a side-effect obligation needs a disk record
+                key = ((observation or {}).get("obligation_id"), commit)
+                if obligation_launch_problem(rec, ob, observation) or obligation_disk_problem(rec, observation) or (
+                        observation is not None and (launch_coverage_problem(ob, pairs.get(key, []))
+                                                     or disk_coverage_problem(ob, pairs.get(key, [])))):
+                    continue
                 if crit in criteria and crit_v.get(crit):
                     want.append((_link(pid, "verifies", ("EVIDENCE", rec["id"], ev_v),
                                        ("CRITERION", crit, crit_v[crit]), origin="STRUCTURAL_ANALYSIS", at=at,
                                        commit=commit, digest=digest, evidence=ref), {"behavioural": "PASS"}))
-                ob = obls.get(obligation_of.get((rec["id"], commit)))
                 cv_commit = cur("COMMIT", commit)
                 if ob is not None and cv_commit:
                     for iid in sorted(set(ob.get("interfaces") or [])):

@@ -50,7 +50,7 @@ def kinds_for(role: str, task_kind: str, composed: Collection[str] | None = None
 
 
 def schema_key(kind: str) -> str:
-    if kind not in _contract():
+    if not isinstance(kind, str) or kind not in _contract():
         raise ValidationError(f"unknown proposal kind {kind!r}")
     return "proposals/" + kind.replace(".", "-").replace("_", "-") + ".schema.json"
 
@@ -77,6 +77,25 @@ def _overlay(kind: str) -> dict[str, Any] | None:
         return None
 
 
+# Approved-in-flight overlays of a referenced K5 artifact (CR-0020, workstream D's asmh.verify.api.overlay_schemas):
+# frozen key -> overlay key. A body schema that references the frozen artifact shows the overlay instead, so the
+# agent's `proposal_schema` lists the startup-setting fields the control plane accepts.
+REF_OVERLAYS = {"artifacts/design-compilation.schema.json": "artifacts/design-compilation.cr-0020.schema.json",
+                "artifacts/protected-test.schema.json": "artifacts/protected-test.cr-0020.schema.json"}
+
+
+def _ref_overlay(key: str) -> dict[str, Any] | None:
+    """The overlay in force for the referenced K5 artifact `key`, or None (no overlay, or D's module not importable,
+    as in the Pi sandbox; run configs are built on the host)."""
+    if key not in REF_OVERLAYS:
+        return None
+    try:
+        from asmh.verify.api import overlay_schemas
+    except ImportError:
+        return None
+    return overlay_schemas().get(REF_OVERLAYS[key])
+
+
 @lru_cache(maxsize=None)
 def overlay_validator(kind: str):
     """Validator of the overlay in force for `kind` (resolving its references in K5), or None."""
@@ -101,7 +120,7 @@ def _body_schema(kind: str, frozen: bool = False) -> str:
         return schemas.key_for(key), frag
 
     def node_at(key: str, pointer: str) -> Any:
-        node: Any = schemas.schema(key)
+        node: Any = (None if frozen else _ref_overlay(key)) or schemas.schema(key)
         for part in [p for p in pointer.split("/") if p]:
             node = node[part.replace("~1", "/").replace("~0", "~")]
         return node
@@ -164,6 +183,54 @@ def default_target(kind: str) -> dict[str, Any]:
     return {"entity": kind.split(".", 1)[0]}
 
 
+# Proposal fields that carry a file the run hands back (run 11): the run writes the file with write_file at
+# outputs/<name> and puts the placeholder {{output:<name>}} in the field; the runtime uploads the file and puts its
+# content digest there. Equivalent search: protected_test.submit is the only kind whose committer reads run outputs.
+OUTPUT_FIELDS: dict[str, tuple[tuple[str, ...], ...]] = {"protected_test.submit": (("test", "body", "content_digest"),)}
+
+
+def output_howto(kind: str) -> str | None:
+    """The instruction for a kind's output fields (None: it has none)."""
+    fields = OUTPUT_FIELDS.get(kind) if isinstance(kind, str) else None
+    if not fields:
+        return None
+    names = ", ".join("`" + ".".join(f) + "`" for f in fields)
+    return (f"`{kind}` hands back a file: write it with the `write_file` tool at the relative path `outputs/<name>` "
+            f"(for example `outputs/test_approve.py`; nothing else you write leaves the sandbox), then set {names} to "
+            "the literal text `{{output:<name>}}` (for example `{{output:test_approve.py}}`). The harness uploads "
+            "that file and puts its sha256 digest in the field. Never compute or type a digest yourself: a digest "
+            "that matches no file you wrote to outputs/ is refused.")
+
+
+def output_field_problems(kind: str, body: Any, uploaded: Collection[str]) -> list[str]:
+    """After {{output:<name>}} expansion: each output field must hold the digest of a file this run uploaded."""
+    out = []
+    for path in (OUTPUT_FIELDS.get(kind, ()) if isinstance(kind, str) else ()):   # agent-typed: any JSON value
+        v: Any = body
+        for k in path:
+            v = v.get(k) if isinstance(v, Mapping) else None
+        if v is None:
+            continue                                  # missing: the schema check names it
+        if not isinstance(v, str) or v not in uploaded:          # a list/object is no digest (and unhashable)
+            out.append(f"{'.'.join(path)}: {str(v)[:80]!r} is not the digest of a file this run wrote to outputs/. "
+                       + (output_howto(kind) or ""))
+    return out
+
+
+def object_from_string(value: Any) -> tuple[Any, bool]:
+    """(value, False), or (the object, True) when `value` is a JSON string that decodes to an object: a transport
+    normalisation for models that serialise a nested argument (run 18). Anything else is left as sent, so check_call
+    and the control plane still refuse it."""
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return value, False
+        if isinstance(parsed, dict):
+            return parsed, True
+    return value, False
+
+
 def check_call(kinds: list[str], kind: Any, body: Any, target: Any) -> list[str]:
     """Local shape checks before anything is sent (the control plane repeats every check)."""
     errs = []
@@ -176,5 +243,5 @@ def check_call(kinds: list[str], kind: Any, body: Any, target: Any) -> list[str]
     return errs
 
 
-__all__ = ["OVERLAYS", "TOOL_NAMES", "overlay_validator", "body_schema", "check_call", "default_target", "envelope_ids", "kinds_for",
+__all__ = ["OUTPUT_FIELDS", "object_from_string", "output_field_problems", "output_howto", "OVERLAYS", "REF_OVERLAYS", "TOOL_NAMES", "overlay_validator", "body_schema", "check_call", "default_target", "envelope_ids", "kinds_for",
            "proposal_config", "schema_key"]

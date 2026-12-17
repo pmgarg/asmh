@@ -10,7 +10,8 @@ names):
 * owner_action (P17, Q05, AUTHORISATION): the actor is the authenticated human of this command (`session` set by
   the API after verifying the human token), registered in the directory and holding the owner role.
 * suspension_resolved (T11, T22): by the recorded suspension reason. BUDGET_EXHAUSTED: the project and the
-  suspended run's own account (under the task's current budget) can take a first call again (budget raised).
+  suspended run's own account (under the task's current budget) can take a first call again (budget raised), and
+  at least the reservation that was refused (`suspension_need`, real-model run 13).
   CONSULTATION / ASK: a GRANTED, current ASK approval bound to the task. Any other reason (loop detected, verification limitation, ...): the K2 trigger is `human.resume`, so an
   authenticated human holding owner or operator (K4 tasks:resume). Unknown / unrecorded reason: refused.
 * new_version_approved (Q04): an APPROVED requirement whose `supersedes` names this one.
@@ -30,7 +31,8 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import AsmhError, GuardContext, ReadView, budget_resume_headroom as resume_headroom, thaw
+from asmh.core.api import (AsmhError, GuardContext, ReadView, budget_amounts, budget_resume_headroom as resume_headroom,
+                           thaw)
 from asmh.sched.budget import first_call
 
 ApprovalOk = Callable[[GuardContext, str], Any]        # (ctx on the subject, approval kind) -> bool | (bool, why)
@@ -158,7 +160,9 @@ class ControlPredicates:
         if not isinstance(reason, str) or not reason:
             return False, "no suspension reason recorded: nothing says what would resolve it"
         if reason in BUDGET_REASONS:
-            why = resume_headroom(ctx.view, ctx.entity, first_call(None))
+            need = budget_amounts(ctx.entity.data.get("suspension_need") or {})   # the refused reservation
+            floor = first_call(None)
+            why = resume_headroom(ctx.view, ctx.entity, {d: max(floor[d], need[d]) for d in floor})
             return (not why), "budget not raised: " + "; ".join(why)
         if reason in APPROVAL_REASONS:
             ok, why = self._approval(ctx, "ASK")

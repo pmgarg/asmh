@@ -506,8 +506,12 @@ class TransitionEngine:
             data["suspended_from"] = cur.state
             reason = (cmd.payload or {}).get("reason") if cmd.transition_id == "T07" else None
             data.pop("suspension_reason", None)        # S1.16.1: what resolves the suspension (T11/T22) is by reason
+            data.pop("suspension_need", None)          # a budget suspension: the refused reservation (run 13)
             if isinstance(reason, str) and reason:
                 data["suspension_reason"] = reason
+                need = (cmd.payload or {}).get("need")
+                if isinstance(need, Mapping) and need:
+                    data["suspension_need"] = dict(need)
         if any(_split(call)[0] == "escalation.create" for call in tr.effects):
             # Mid-phase review A03: every escalation of an entity gets its own generation, stamped BEFORE the
             # escalation.create effect runs, so the approval it creates binds to this escalation and to no earlier

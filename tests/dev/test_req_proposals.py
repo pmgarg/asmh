@@ -35,7 +35,7 @@ from tests.dev.test_integration_flow import (
 from tests.dev.test_requirements_composed import body as derive_body
 from tests.dev.test_requirements_composed import design_task
 
-SRC = [{"source_id": "request", "kind": "SECTION", "value": "2.1"}]
+SRC = [{"source_id": "request", "kind": "SECTION", "value": "S1"}]
 
 
 def report(project_id, **over):
@@ -95,7 +95,7 @@ def test_elicitation_report_then_a_draft_sourced_from_its_assumption(p):
     assert data["created_by"] == {"id": elic, "kind": "agent_role"}
     assert p.c["requirement.draft"](d)["id"] == r["id"]                            # no second requirement
     with pytest.raises(ValidationError, match="ASM-9 is not recorded"):
-        p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(source_refs=[],
+        p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(title="Other", source_refs=[],
                                                                               assumption_ids=["ASM-9"])))
 
 
@@ -170,7 +170,23 @@ def test_discovery_is_judged_brownfield_from_committed_project_data(p):
         assert out["entity"] == "project" and thaw(p.proj("project", p.prj).data)["discovery_report_digest"]
 
 
-def test_constraint_add_is_a_valid_k5_constraint_bound_to_the_task(p):
+def test_phase1_refuses_constraint_add_and_records_nothing(p):
+    """CR-0023: the committer refuses every constraint in phase 1 (author-fixable ValidationError, so the ack is
+    REJECTED with the message), and nothing is recorded."""
+    elic = to_requirements(p).entity_id
+    body = {"statement": "No authentication.", "priority": "MANDATORY", "check_kind": "MANUAL",
+            "evidence_type": "DIFF"}
+    with pytest.raises(ValidationError, match="CR-0023") as e:
+        p.c["constraint.add"](ctx(p, elic, "constraint.add", body, key="k0"))
+    assert "acceptance criterion" in str(e.value) and "`prohibitions`" in str(e.value)
+    with p.store.read() as u:
+        assert not list(u.projections.list("record:constraint"))
+
+
+def test_constraint_add_is_a_valid_k5_constraint_bound_to_the_task(p, monkeypatch):
+    """With an evaluator registered for its check (a later phase), the committer records a valid K5 constraint."""
+    import asmh.req.records as R
+    monkeypatch.setattr(R, "CONSTRAINT_EVALUATORS", frozenset({("RULE", "command_presence"), ("RULE", None)}))
     elic = to_requirements(p).entity_id
     body = {"statement": "Never call the payment provider from tests.", "priority": "MANDATORY",
             "check_kind": "RULE", "checker": {"name": "command_presence", "params": {"forbidden": ["curl"]}},
@@ -209,9 +225,13 @@ def test_the_automated_review_is_attached_to_every_draft_and_the_spec_submit_rea
     a = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(), key="d1"))["id"]
     first = thaw(p.proj("requirement", a).data)["review"]
     assert first["rounds"] == 0 and first["findings"] == [] and first["testability"] == "PASS"
-    b = p.c["requirement.draft"](ctx(p, elic, "requirement.draft",
-                                     draft_body(title="Approve expense", statement="Expenses are approved quickly."),
-                                     key="d2"))["id"]
+    bad = draft_body(title="Approve expense", statement="Expenses are approved quickly by managers.")
+    with pytest.raises(ValidationError, match="specification review .* fails on this draft") as e:
+        p.c["requirement.draft"](ctx(p, elic, "requirement.draft", bad, key="d2"))     # run 7: the run is told
+    assert "vague term" in str(e.value) and "same title" not in str(e.value)    # same title = a revision of a
+    assert thaw(p.proj("requirement", a).data)["statement"] == draft_body()["statement"]   # refused: a unchanged
+    b = p.req.draft({**thaw(p.proj("task", elic).data), "id": elic}, bad, idempotency_key="d2-human")
+    p.req.attach_review(p.prj)                  # a draft recorded another way still gets the set's review
     ra, rb = (thaw(p.proj("requirement", r).data) for r in (a, b))
     assert ra["review"] == rb["review"] and sorted(ra["review_set"]) == sorted([a, b])   # one review of the set
     assert ra["review"]["consistency"] == "FAIL" and any("same title" in f for f in ra["review"]["findings"])
@@ -221,6 +241,32 @@ def test_the_automated_review_is_attached_to_every_draft_and_the_spec_submit_rea
     review = thaw(p.proj("requirement", a).data)["review"]
     assert p.req.submit_spec(a, review=review, elicitation_report=rep, idempotency_key="s-a") == "PROPOSED"
 
+
+def test_a_same_title_draft_revises_the_agents_draft_in_place_and_nothing_else(p):
+    """CP18-01 / CR-0016 rev 2 rework: requirement.draft with the title of the run's own DRAFT replaces that draft's
+    content (same id, the set re-reviewed); a PROPOSED (or APPROVED) requirement is never revised this way. Run 10:
+    the review of a new draft also sees the submitted requirements, so the same title is then refused as a duplicate
+    of the PROPOSED requirement (it is changed by clarification or a new version), and nothing is recorded."""
+    elic = to_requirements(p).entity_id
+    a = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(), key="d1"))["id"]
+    better = "A manager can approve a pending expense of a direct report within the approval limit."
+    again = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(statement=better), key="d2"))
+    assert again["id"] == a and p.state("requirement", a) == "DRAFT"
+    assert thaw(p.proj("requirement", a).data)["statement"] == better
+    with p.store.read() as u:
+        same = [r.entity_id for r in u.projections.list("requirement") if r.data.get("title") == "Approve expense"]
+    assert same == [a]                                                                     # no second draft
+    assert thaw(p.proj("requirement", a).data)["review"]["findings"] == []               # re-reviewed, clean
+    rep = report(p.prj)
+    p.c["elicitation_report.submit"](ctx(p, elic, "elicitation_report.submit", {"report": rep}, key="er1"))
+    review = thaw(p.proj("requirement", a).data)["review"]
+    assert p.req.submit_spec(a, review=review, elicitation_report=rep, idempotency_key="s-a") == "PROPOSED"
+    with pytest.raises(ValidationError, match=f"same title as {a}"):      # PROPOSED: never revised, no duplicate
+        p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(statement=better + " Also by delegate."),
+                                     key="d3"))
+    assert p.state("requirement", a) == "PROPOSED" and thaw(p.proj("requirement", a).data)["statement"] == better
+    with p.store.read() as u:
+        assert [r.entity_id for r in u.projections.list("requirement") if r.data.get("title") == "Approve expense"] == [a]
 
 OPERATOR = {"id": "asmh-eval-operator", "kind": "service"}
 
@@ -275,3 +321,55 @@ def test_whoever_submits_the_spec_can_still_grant_it(p):
         p.fire("requirement", rid, "Q02")
         assert p.state("requirement", rid) == "APPROVED", rid
         assert thaw(p.proj("requirement", rid).data)["spec_submitted_by"] == who
+
+
+def test_a_draft_the_specification_review_would_fail_is_refused_with_its_findings(p):
+    """Real-model run 7: drafts were ACCEPTED, then the spec review (computed after the run) failed testability and
+    nobody told the run. The committer refuses such a draft with the review's findings for it, so the run can fix it
+    in place; a clean draft and an unrelated earlier finding do not block it."""
+    elic = to_requirements(p).entity_id
+    cases = [
+        ([{"given": "a pending expense", "when": "the manager approves it", "then": "it works"}], "observable outcome"),
+        ([{"given": "a pending expense", "when": "the manager approves it", "then": ""}], "no Then clause"),
+        ([{"given": "a pending expense", "when": "the page loads", "then": "it is fast"}], "vague quantifier"),
+    ]
+    for n, (criteria, why) in enumerate(cases):
+        with pytest.raises(ValidationError, match=why):
+            p.c["requirement.draft"](ctx(p, elic, "requirement.draft",
+                                         draft_body(title=f"T{n}", acceptance_criteria=criteria), key=f"x{n}"))
+    with pytest.raises(ValidationError, match="NON_FUNCTIONAL"):
+        p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(title="Latency", kind="NON_FUNCTIONAL"),
+                                     key="nf"))
+    assert not [r for r in p.listing("requirement") if r.data.get("project_id") == p.prj]    # nothing recorded
+    ok = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(), key="ok"))
+    assert p.state("requirement", ok["id"]) == "DRAFT"
+    assert p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(), key="ok"))["id"] == ok["id"]
+    with pytest.raises(ValidationError, match="same Given/When"):
+        p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(
+            title="Other", acceptance_criteria=[{**crit(), "then": "the expense status is REJECTED"}]), key="c2"))
+
+
+def test_an_elicitation_run_whose_spec_was_submitted_mid_run_may_complete(p):
+    """Run 10: the evaluation operator submitted the SPEC (Q01) as soon as the elicitation report was ACCEPTED, while
+    the ELICITATION run was still running; the completion gate then found no DRAFT requirement and failed a finished
+    run. On committed state: the submitted set passed the review, so the run may complete; a new draft that
+    duplicates the submitted requirement is refused in-run, and the gate still checks any DRAFT left."""
+    from asmh.adapters.api import completion_gate_problem
+    from asmh.core.api import ReadView
+    elic = to_requirements(p).entity_id
+    run_task(p, elic)
+    run = p.proj("task", elic).data["current_run_id"]
+    a = p.c["requirement.draft"](ctx(p, elic, "requirement.draft", draft_body(), key="d1"))["id"]
+    rep = report(p.prj)
+    p.c["elicitation_report.submit"](ctx(p, elic, "elicitation_report.submit", {"report": rep}, key="er1"))
+    p.eng.put_record("proposal_ack", new_id("prp"), {"run_id": run, "task_id": elic, "status": "ACCEPTED",
+                                                     "kind": "elicitation_report.submit"},
+                     project_id=p.prj, actor=SVC, idempotency_key="ack-1")
+
+    def gate():
+        with p.store.read() as u:
+            return completion_gate_problem(ReadView(u), u.projections.get("task", elic), run)
+    assert gate() is None                                                    # the DRAFT set is clean
+    review = thaw(p.proj("requirement", a).data)["review"]
+    assert p.req.submit_spec(a, review=review, elicitation_report=rep, idempotency_key="s-a") == "PROPOSED"
+    assert gate() is None                                                    # before the fix: "no DRAFT requirement"

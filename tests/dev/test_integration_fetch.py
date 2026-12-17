@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from asmh.core.api import Conflict, ValidationError
+from asmh.core.api import Conflict, PolicyDenied, ValidationError
 from asmh.sched.integration.githost import GitHost
 from tests.dev import test_integration_controller as TIC
 from tests.dev.test_integration_controller import A, World, task
@@ -83,9 +83,13 @@ def test_a_wrong_sha_a_ref_collision_or_a_missing_commit_refuses_the_request(w, 
     cases.append((request(w, t1, other, branch="task/one"), t1, ws))
     t2 = task()                                     # the branch already exists at another commit
     w.repo.host.fetch_commit(other_ws, other, "task/two")
-    cases.append((request(w, t2, sha, branch="task/two"), t2, ws))
-    t3 = task()                                     # a source branch that is the target branch
-    cases.append((request(w, t3, sha, branch="main"), t3, ws))
+    with pytest.raises(PolicyDenied, match="already exists"):        # run 29: refused when proposed, the run can fix it
+        request(w, t2, sha, branch="task/two")
+    with pytest.raises(PolicyDenied, match="branch of its own"):     # a source branch that is the target branch
+        request(w, task(), sha, branch="main")
+    mr2 = request(w, t2, sha, branch="task/two-b")
+    w.repo.host.fetch_commit(other_ws, other, "task/two-b")          # taken between the request and the fetch
+    cases.append((mr2, t2, ws))
     src = {t: p for _mr, t, p in cases}
     for _mr, t, _p in cases:
         w.facts.ok(t, sha if t != t1 else other)
@@ -97,7 +101,6 @@ def test_a_wrong_sha_a_ref_collision_or_a_missing_commit_refuses_the_request(w, 
         assert r.status == "REFUSED" and r.fetched is None and r.integration is None and r.intent is None
     assert "does not provide" in acts[cases[0][0]]["reasons"][0]
     assert "already exists" in acts[cases[1][0]]["reasons"][0]
-    assert "never its target" in acts[cases[2][0]]["reasons"][0]
     assert w.repo.host.head("task/two") == other and w.repo.host.head("main") == w.repo.main
     assert wk.work(TIC.PRJ) == []                   # settled
 

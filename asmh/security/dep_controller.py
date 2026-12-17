@@ -329,11 +329,21 @@ class DependencyController:
 
     # ---- the two entry points
     def request(self, lock: Sequence[Mapping[str, str]], *, root: str, subject: Mapping[str, Any],
-                scope: str = "product") -> DependencyOutcome:
-        """Decide and, when every authority is in place, record the admission of the locked closure of `root`."""
+                scope: str = "product", expected_sha256: Mapping[str, str] | None = None) -> DependencyOutcome:
+        """Decide and, when every authority is in place, record the admission of the locked closure of `root`.
+        `expected_sha256` (name -> "sha256:<hex>", e.g. an agent proposal's integrity hashes) is only checked: every
+        member must be named and equal the sha256 of the artifact fetched from the approved registry, else refused
+        before any decision is requested."""
         if scope not in ("product", "scratch_experiment"):
             raise ValidationError("scope is product or scratch_experiment (A-R3-4)")
         resolved, admissions, worst, view = self._decide(lock, root, scope)
+        if expected_sha256 is not None:
+            want = {_norm(k): v for k, v in expected_sha256.items()}
+            for r in resolved:
+                if want.get(r["name"]) != r["sha256"]:
+                    self._trail()
+                    raise InstallRefused(f"{r['name']} {r['version']}: the proposed hash {want.get(r['name'])} is not "
+                                         f"the registry's {r['sha256'] or 'unpublished artifact'}")
         vd = record_digest(view)
         rules = tuple(f"{a.name}:{r}" for a in admissions for r in a.rules)
         if worst == "DENY":

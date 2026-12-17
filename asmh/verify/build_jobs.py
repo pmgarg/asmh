@@ -13,7 +13,8 @@
   criterion whose id it names; any other claim stays an unsupported-claim gap, which blocks T12), and the product's build and test interface from
   ``product_of(project_id)`` ({build_command, service_command, service_port, pythonpath, timeout_s}: the controller's
   trusted runtime configuration, never the candidate's);
-* requirement_versions: the task's requirement refs; suite: {suite_id, digest} of the project's protected store.
+* requirement_versions: the task's requirement refs, plus the current APPROVED version of the requirement of any criterion
+  the plan adds from an expected obligation (run 31); suite: {suite_id, digest} of the project's protected store.
 
 Returns None (the worker reports WAITING, nothing recorded) while any input is missing: no run result with a commit, no
 repo, no design compilation, no protected store or no product configuration.
@@ -23,10 +24,12 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record
-from asmh.core.api import ReadView, new_id, thaw
+from asmh.core.api import ReadView, Unavailable, new_id, thaw
 from asmh.thread.api import CurrentVersions
-from asmh.verify.obligations import expected_obligations
+from asmh.verify.obligations import cli_only_criteria, cli_only_obligation, expected_obligations
+from asmh.verify.jobs import CONTROLLER
 from asmh.verify.service import VerificationPlan
+from asmh.verify.signed_evidence import PRODUCT_SUITE_ID, criterion_requirement
 from asmh.verify.test_jobs import _compilation
 
 SUITE_ID = "protected"
@@ -55,7 +58,8 @@ def claims_of(result: Mapping, criteria) -> tuple[dict, ...]:
 
 
 def verification_versions(engine: Any, store_of: Callable[[str], Any], *, policy_digest_of: Callable[[str], str | None],
-                          environment_digest_of: Callable[[], str] | None = None
+                          environment_digest_of: Callable[[], str] | None = None,
+                          product_suite_of: Callable[[str], tuple[str, str] | None] | None = None
                           ) -> Callable[[str, Mapping], CurrentVersions]:
     """B's ``current_versions_of`` port from committed state (no test hook): (project_id, task data) -> CurrentVersions.
 
@@ -66,6 +70,9 @@ def verification_versions(engine: Any, store_of: Callable[[str], Any], *, policy
     * suites: the protected store's digest NOW (a changed suite makes evidence STALE), not the digest the run recorded;
     * environment_digest: ``environment_digest_of()`` (the executor's identity now) when composed, else the digest the
       job recorded; policy_bundle_digest: ``policy_digest_of(project_id)``.
+    * product validation (run 32, CR-0018): ``product_suite_of(project_id)`` -> (ACTIVE manifest digest, product
+      validation environment digest) or None (ProductValidation.product_suite): suite PRODUCT_SUITE_ID at that digest,
+      current only in that environment (B's ``suite_environments``; K3 section 3), never in the verifier's.
     Anything unknown is left out, so B's evidence_status treats it as not current (fail closed)."""
     def versions(project_id: str, task_data: Mapping) -> CurrentVersions:
         d = thaw(task_data) or {}
@@ -76,12 +83,53 @@ def verification_versions(engine: Any, store_of: Callable[[str], Any], *, policy
         mine = job.get("run_id") is not None and job.get("run_id") == d.get("current_run_id")
         store = store_of(project_id)
         env = environment_digest_of() if environment_digest_of is not None else (job.get("environment_digest") if mine else None)
+        suites = {SUITE_ID: store.suite_digest()} if store is not None else {}
+        product = product_suite_of(project_id) if product_suite_of is not None else None
+        extra = {}
+        if product is not None:
+            suites[PRODUCT_SUITE_ID] = product[0]
+            extra["suite_environments"] = {PRODUCT_SUITE_ID: product[1]}
         return CurrentVersions(
             requirements=reqs, source_commit=job.get("candidate") if mine else None,
             artifact_digests=frozenset([job["candidate_digest"]]) if mine and job.get("candidate_digest") else frozenset(),
-            suites={SUITE_ID: store.suite_digest()} if store is not None else {},
-            environment_digest=env, policy_bundle_digest=policy_digest_of(project_id))
+            suites=suites, environment_digest=env, policy_bundle_digest=policy_digest_of(project_id), **extra)
     return versions
+
+
+LIVE_EXCLUDED = ("CANCELLED", "INVALIDATED")
+
+
+def downstream_criteria(view: Any, task_id: str, project_id: str) -> set[str]:
+    """Criteria realised by the live build tasks that depend, directly or transitively, on ``task_id``."""
+    tasks = {t.entity_id: thaw(t.data) for t in view.projections("task")
+             if t.data.get("project_id") == project_id and t.state not in LIVE_EXCLUDED}
+    down, frontier = set(), {task_id}
+    while frontier:
+        nxt = {tid for tid, d in tasks.items() if tid not in down and tid != task_id
+               and frontier & set(d.get("depends_on") or ())}
+        down |= nxt
+        frontier = nxt
+    return {c for tid in down if tasks[tid].get("kind") in BUILDER_KINDS
+            for c in tasks[tid].get("acceptance_criteria_refs") or ()}
+
+
+def task_expected(view: Any, compilation: Mapping, task_id: str, task: Mapping) -> list[dict]:
+    """C13.2 required obligations of one build task (run 19, three IMPLEMENTATION tasks from the planner): the test
+    obligations covering the task's OWN criteria. An obligation that also covers a criterion realised by a task that
+    depends on this one (it comes later in the plan) is verified there, not here, so the first task is never held to
+    behaviour its successors build. When that would leave the task with no obligation at all, nothing is dropped (an
+    empty set is never verifiable, INV-14): such a plan has tasks that cannot be verified on their own."""
+    criteria = tuple(task.get("acceptance_criteria_refs") or ())
+    cli_only = cli_only_criteria(compilation.get("interfaces"))
+    # CR-0018: obligations of CLI-only criteria are satisfied only by the MERGE_CANDIDATE product-validation journey
+    cli_obs = {o["id"] for o in compilation.get("test_obligations") or [] if cli_only_obligation(o, cli_only)}
+    full = [e for e in expected_obligations(compilation, criteria) if e["id"] not in cli_obs]
+    later = downstream_criteria(view, task_id, task["project_id"]) - set(criteria)
+    if not later:
+        return full
+    covers = {o["id"]: set(o.get("criteria") or ()) for o in compilation.get("test_obligations") or []}
+    kept = [e for e in full if not (covers.get(e["id"], set()) & later)]
+    return kept or full
 
 
 def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Callable[[str], Mapping | None],
@@ -101,26 +149,67 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             run_id = d.get("current_run_id")
             result = run_result_of(view, d, run_id)
             comp, _why = _compilation(current_design_record(view, d["project_id"]))
+            expected = task_expected(view, comp, tid, d) if comp is not None else None
+            approved = {p.entity_id: int(p.data.get("version", 1)) for p in view.projections("requirement")
+                        if p.data.get("project_id") == d["project_id"] and p.state == "APPROVED" and not p.data.get("stale")}
         if not isinstance(result, Mapping) or not result.get("commit") or comp is None:
             return None
         pid = d["project_id"]
         repo, product, store = repo_of(d), product_of(pid), protected_store_of(pid)
         if repo is None or not product or store is None or not product.get("build_command"):
             return None
-        criteria = tuple(d.get("acceptance_criteria_refs") or ())
+        all_criteria = tuple(d.get("acceptance_criteria_refs") or ())
+        # CR-0018: a CLI-only criterion has no protected test; the MERGE_CANDIDATE product-validation journey verifies it,
+        # so level 2 does not look for one and a claim naming it is left to that journey (never a pass here)
+        cli_only = cli_only_criteria(comp.get("interfaces"))
+        criteria = tuple(c for c in all_criteria if c not in cli_only)
+        # run 29: a protected test is filed under ONE criterion of its obligation; an expected obligation that also covers
+        # a criterion of another task (TO-HEALTH: health + port) has its test filed there, so level 2, which selects
+        # tests by criterion, must also run the obligation's other (served) criteria or the obligation is never observed
+        covers = {o["id"]: tuple(o.get("criteria") or ()) for o in comp.get("test_obligations") or []}
+        extra = sorted({c for e in expected or () for c in covers.get(e["id"], ())} - set(criteria) - set(cli_only))
+        # run 31: evidence binds the version of the requirement its criterion belongs to. The task's refs pin its own
+        # requirements; an added criterion of another requirement binds that requirement's current APPROVED version,
+        # and one whose requirement is not APPROVED (draft, superseded, stale) is never run (fail closed: an obligation
+        # left undecided by it is re-verified, then ends the task with the reason, never an endless wait)
+        versions = {r["id"]: int(r["version"]) for r in d.get("requirement_refs") or []}
+        unapproved = sorted({criterion_requirement(c) for c in extra} - set(versions) - set(approved))
+        extra = [c for c in extra if criterion_requirement(c) not in unapproved]
+        versions.update({criterion_requirement(c): approved[criterion_requirement(c)] for c in extra
+                         if criterion_requirement(c) not in versions})
+        criteria += tuple(extra)
+        tier2 = [e["id"] for e in expected or () if e.get("requires_controller_observation")]
+        if tier2 and hasattr(store, "obligation_status"):
+            st = store.obligation_status(CONTROLLER, purpose=f"level 2 inputs of task {tid}", obligation_ids=tier2)
+            waiting = sorted(o for o in tier2 if st.get(o) != "READY")
+            if waiting:
+                # run 26 item 2: an obligation without a usable protected test is the test side's work (order_missing
+                # orders or reworks it); verifying now would only miss it and end the builder's task
+                raise Unavailable(f"protected tests not ready for obligations {waiting}: "
+                                  f"{ {o: st.get(o, 'MISSING') for o in waiting} }")
+        claims = tuple(c for c in claims_of(result, all_criteria) if c["criterion"] not in cli_only)
+        # run 32: the criteria each expected obligation's evidence is signed for (all it covers in the approved design,
+        # except CLI-only ones, which only the product-validation journey verifies (CR-0018), and those of requirements
+        # with no APPROVED version); level 2 and the claim check judge a criterion by the same rule (cp58)
+        ob_crit = {e["id"]: [c for c in covers.get(e["id"], ()) if c not in cli_only
+                             and criterion_requirement(c) in versions] for e in expected or ()}
         plan = VerificationPlan(
             task_id=tid, task_kind=d["kind"], risk_class=d.get("risk_class", "MEDIUM"), criteria=criteria,
             build_command=tuple(product["build_command"]), pythonpath=tuple(product.get("pythonpath") or (".",)),
             timeout_s=int(product.get("timeout_s", 300)),
-            claims=claims_of(result, criteria),
-            service_command=tuple(product.get("service_command") or ()), service_port=int(product.get("service_port", 8080)))
+            claims=claims,
+            service_command=tuple(product.get("service_command") or ()), service_port=int(product.get("service_port", 8080)),
+            configuration=tuple(dict(c) for c in comp.get("configuration") or ()),      # CR-0020 declared settings
+            service_port_setting=product.get("port_setting"),                        # run 38 (trusted product config)
+            obligation_criteria=tuple((o, tuple(cs)) for o, cs in sorted(ob_crit.items())))
         return {"candidate": result["commit"], "repo": repo, "plan": plan,
                 "builder": {"id": d.get("role") or "builder", "kind": "agent_role"},
                 "candidate_run": run_id, "verifying_run": new_id("run"),
-                "expected": expected_obligations(comp, criteria),
-                "requirement_versions": {r["id"]: int(r["version"]) for r in d.get("requirement_refs") or []},
+                "expected": expected,
+                "requirement_versions": versions,
+                "obligation_criteria": ob_crit,
                 "suite": {"suite_id": SUITE_ID, "digest": store.suite_digest()}}
     return job
 
 
-__all__ = ["SUITE_ID", "build_jobs", "claims_of", "default_run_result", "verification_versions"]
+__all__ = ["SUITE_ID", "build_jobs", "downstream_criteria", "task_expected", "claims_of", "default_run_result", "verification_versions"]

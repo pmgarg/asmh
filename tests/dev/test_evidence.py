@@ -4,6 +4,7 @@ sections 1 to 4, 10, 12; trust policy v3 record_signers). Synthetic keys, one pe
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import sqlite3
 import struct
@@ -373,3 +374,27 @@ def test_evidence_store_is_project_scoped_and_announces_revocations(tmp_path, pr
     mine.append_revocation(rev)
     mine.append_revocation(rev)                           # byte-identical repeat: stored once, announced once
     assert heard == [eid] and mine.revoked_ids() == {eid}
+
+
+PV_SUITE, PV_ENV = "asmh-product-validation", "sha256:" + "7" * 64
+
+
+def test_a_suite_with_its_own_environment_is_current_only_there():
+    """K3 section 3 per suite: the product-validation suite runs in the product sandbox, not the verifier executor."""
+    pv = record(test_suite={"tier": 1, "suite_id": PV_SUITE, "digest": SUITE}, environment_digest=PV_ENV)
+    cur = dataclasses.replace(CURRENT, suites={**CURRENT.suites, PV_SUITE: SUITE}, suite_environments={PV_SUITE: PV_ENV})
+    assert stale_reasons(pv, cur) == []
+    assert stale_reasons(record(), cur) == []                                       # no entry: the default
+    # without the entry, an honest product-sandbox record is STALE(environment), as before
+    assert stale_reasons(pv, dataclasses.replace(cur, suite_environments={})) == ["environment"]
+    # wrong environment for the suite, including the verifier executor's default
+    for env in ("sha256:" + "8" * 64, ENV):
+        assert stale_reasons({**pv, "environment_digest": env}, cur) == ["environment"]
+    # another suite never borrows the product-validation environment
+    assert stale_reasons({**record(), "environment_digest": PV_ENV}, cur) == ["environment"]
+    # a suite not in force is STALE whatever environment it names
+    unknown = record(test_suite={"tier": 1, "suite_id": "other-suite", "digest": SUITE}, environment_digest=PV_ENV)
+    assert "test_suite" in stale_reasons(unknown, cur)
+    assert "test_suite" in stale_reasons(pv, dataclasses.replace(cur, suites=CURRENT.suites))
+    # no environment in force at all: STALE (fail closed)
+    assert stale_reasons(record(), dataclasses.replace(cur, environment_digest=None)) == ["environment"]

@@ -181,3 +181,93 @@ def pareto_frontier(points: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]
         q is not p and q["cost_usd"] <= p["cost_usd"] and q["success"] >= p["success"]
         and (q["cost_usd"] < p["cost_usd"] or q["success"] > p["success"]) for q in pts)]
     return sorted(front, key=lambda p: (p["cost_usd"], -p["success"], canonical_json(p)))
+
+
+# ------------------------------------------------------------------- production producer (S1.14.4 composed)
+USAGE_RECORD = "usage_record"
+USAGE_ACTOR = {"id": "asmh-usage-recorder", "kind": "service"}
+RUN_COMPONENT = "C11"            # LLD-C11 coding workers and runtime adapters: every agent run's model calls
+RESERVATION_RECORD = "budget_reservation"     # A's budget ledger (asmh.core.budget RESERVATION)
+
+
+class RunUsageRecorder:
+    """Produces one K5 usage record per model call an agent run made through its model gateway, on the production
+    path: the runtime adapter hands over the gateway's records of the calls it just forwarded (B's RoutedGateway
+    `gateway.records`: provider-reported input / cache / output tokens), and each answered call with reported usage
+    becomes `record:usage_record`, priced from the pinned model profile (`profiles.for_model`), never from a number
+    the runtime supplies. A call without reported usage, or a model with no profile, gets no record and is listed in
+    `gaps`: `reconcile_run` then shows the ledger spend it cannot account for (never silently zero).
+
+    Phase 1 limits: input positions are not attributed (all input is `other`); every call is purpose MAIN_TURN (a
+    runtime-internal compaction call is not told apart); reasoning tokens are inside the provider's output count."""
+
+    def __init__(self, engine: Any, profiles: Any, *, account: str = "PROJECT", clock: Any = None):
+        if account not in ACCOUNTS:
+            raise ValidationError(f"unknown account {account!r}")
+        self.engine, self.profiles, self.account = engine, profiles, account
+        self.clock = clock
+        self.gaps: dict[str, list[str]] = {}
+
+    def __call__(self, run_id: str, calls: Sequence[Any]) -> list[str]:
+        from asmh.core.api import new_id, thaw
+        with self.engine.store.read() as u:
+            run = u.projections.get("execution_run", run_id)
+            task = u.projections.get("task", run.data.get("task_id")) if run is not None else None
+            seen = [p for p in u.projections.list(f"record:{USAGE_RECORD}") if p.data.get("run_id") == run_id]
+        if run is None or task is None:
+            raise ValidationError(f"run {run_id}: no committed run and task to record usage for")
+        td, pid = thaw(task.data), run.data.get("project_id")
+        out, n = [], len(seen)
+        for c in calls:
+            n += 1
+            call_id = f"{run_id}/{n}"
+            if getattr(c, "status", None) != 200 or not getattr(c, "usage_reported", False):
+                self.gaps.setdefault(run_id, []).append(f"{call_id}: status {getattr(c, 'status', None)}, usage "
+                                                        f"{'reported' if getattr(c, 'usage_reported', False) else 'not reported'}")
+                continue
+            found = self.profiles.for_model(getattr(c, "model", None)) if self.profiles is not None else None
+            if found is None:
+                self.gaps.setdefault(run_id, []).append(f"{call_id}: no model profile for {getattr(c, 'model', None)!r}")
+                continue
+            tokens = {"input_uncached": int(c.input_tokens), "input_cache_read": int(c.cache_read_input_tokens),
+                      "input_cache_write": int(c.cache_creation_input_tokens), "output": int(c.output_tokens),
+                      "reasoning": 0}
+            ts = self._now()
+            rec = usage_record(project_id=pid, call_id=call_id, component=RUN_COMPONENT, role=td.get("role"),
+                               purpose="MAIN_TURN", account=self.account, principal=USAGE_ACTOR,
+                               profile=found[1], tokens=tokens,
+                               breakdown=input_breakdown(sum(tokens[k] for k in TOKEN_KEYS[:3])), ts=ts,
+                               run_id=run_id, task_id=task.entity_id)
+            rid = new_id("art")
+            self.engine.put_record(USAGE_RECORD, rid, {**rec, "profile_ref": found[0]}, project_id=pid,
+                                   actor=USAGE_ACTOR, idempotency_key=f"usage:{call_id}")
+            out.append(rid)
+        return out
+
+    def _now(self) -> str:
+        from datetime import datetime, timezone
+        now = self.clock() if self.clock is not None else datetime.now(timezone.utc)
+        return now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z"
+
+
+def usage_records_of(view: Any, run_id: str) -> list[dict[str, Any]]:
+    """The K5 usage records of a run (record:usage_record), in call order."""
+    from asmh.core.api import thaw
+    recs = [{k: v for k, v in thaw(p.data).items() if k != "profile_ref"}
+            for p in view.projections(f"record:{USAGE_RECORD}") if p.data.get("run_id") == run_id]
+    return sorted(recs, key=lambda r: int(str(r["call_id"]).rsplit("/", 1)[-1]))
+
+
+def ledger_model_spend(view: Any, run_id: str) -> float:
+    """The budget ledger's settled model spend of a run (A's record:budget_reservation, purpose model, SETTLED)."""
+    return sum(float((p.data.get("actual") or {}).get("cost_usd") or 0)
+               for p in view.projections(f"record:{RESERVATION_RECORD}")
+               if p.data.get("run_id") == run_id and p.data.get("purpose") == "model"
+               and p.data.get("state") == "SETTLED")
+
+
+def reconcile_run(view: Any, run_id: str, *, account: str = "PROJECT",
+                  tolerance: float = RECONCILE_TOLERANCE) -> Reconciliation:
+    """AT-FR-EV-11 on a real run: the run's usage records against the ledger's settled model spend, within 1%."""
+    return reconcile(usage_records_of(view, run_id), {account: ledger_model_spend(view, run_id)},
+                     tolerance=tolerance)

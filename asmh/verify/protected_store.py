@@ -24,6 +24,7 @@ makes that requirement's tests STALE until re-reviewed.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
@@ -31,6 +32,8 @@ from typing import Callable, Iterable, Mapping
 from asmh.core.api import (Conflict, NotFound, PolicyDenied, ValidationError, bytes_digest, canonical_json,
                            record_digest)
 from asmh.schemas import k5
+from asmh.verify import disk as DISK
+from asmh.verify import launch as LAUNCH
 
 EVAL_OPERATOR = {"id": "asmh-eval-operator", "kind": "service"}     # CR-0012 evaluation operator
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
@@ -68,6 +71,10 @@ class _Entry:
     reviewed_by: str | None = None          # TEST_REVIEW approval id
     stale: bool = False
     authored_by: dict | None = None         # the authoring job as the committer saw it (task, assurance type, profile)
+    disputed: dict | None = None            # run 35: the controller's dispute (failed on distinct candidates): unusable
+    # CR-0024: {"semantic_review": "HUMAN" | "AUTOMATED_RULE" (of the bound TEST_REVIEW), "analysis": {...},
+    # "vacuity": {...}} (the controller's deterministic checks; results only)
+    notes: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -82,6 +89,30 @@ class AccessRecord:
     at: str
     prev: str
     hash: str
+
+
+def _launch_bound(record: Mapping) -> str | None:
+    """CR-0020: the launch configuration digest a TEST_REVIEW binds with the body (None: default launch, nothing more)."""
+    settings = LAUNCH.launch_settings(record)
+    return LAUNCH.launch_configuration_digest(settings) if settings else None
+
+
+def _disk_bound(record: Mapping) -> str | None:
+    """CR-0022: the disk expectation digest a TEST_REVIEW binds with the body (None: the test has no disk expectation)."""
+    return DISK.disk_expectation_digest(record) if record.get("disk") is not None else None
+
+
+def _bound_digests(record: Mapping, body: bytes) -> list[str]:
+    """Every artifact digest a TEST_REVIEW of this test binds: body, then launch (CR-0020) and disk (CR-0022) digests."""
+    return [bytes_digest(body)] + [d for d in (_launch_bound(record), _disk_bound(record)) if d]
+
+
+def _bound_fields(record: Mapping) -> dict:
+    """The launch / disk fields a review request and its facts carry (none for a default launch without disk)."""
+    launch, disk = _launch_bound(record), _disk_bound(record)
+    return {**({"launch": {"settings": LAUNCH.launch_settings(record)}, "launch_configuration_digest": launch}
+               if launch else {}),
+            **({"disk": DISK.disk_expectation(record), "disk_expectation_digest": disk} if disk else {})}
 
 
 @dataclass
@@ -147,7 +178,7 @@ class ProtectedTestStore:
     # ------------------------------------------------------------------ writes (controller only)
     def admit(self, principal: Mapping, test: Mapping, body: bytes, *, obligation: Mapping,
               approved_criteria: Iterable[str], critical: bool, purpose: str = "protected_test.submit",
-              authored_by: Mapping | None = None) -> str:
+              authored_by: Mapping | None = None, configuration: Iterable[Mapping] | None = None) -> str:
         """Admit a PROPOSED test. Non-critical tests become ACCEPTED; a critical one stays PROPOSED until a GRANTED
         TEST_REVIEW is recorded (reference kernel commit_protected_test_submit). Returns the opaque handle."""
         self._gate(principal, "admit", purpose, test.get("obligation_id", "?"), {"controller"})
@@ -157,7 +188,31 @@ class ProtectedTestStore:
         problems = sr15_problems(rec, obligation, approved_criteria)
         if problems:
             raise PolicyDenied("protected test refused", issues=problems)
-        k5().validate("artifacts/protected-test.schema.json", rec)
+        LAUNCH.validate_protected_test(rec)
+        # CR-0020: the launch settings the test asks for, against the APPROVED design's declared startup settings and
+        # its obligation's launch_settings (no declaration list supplied: only the default launch is admissible)
+        problems += LAUNCH.launch_problems(rec, obligation, configuration)
+        if LAUNCH.launch_settings(rec) and configuration is None:
+            problems.append("no approved design configuration supplied: a test with launch settings is refused (CR-0020)")
+        # CR-0022: the disk expectation is admissible, and a test of an obligation with expected side effects carries one
+        problems += DISK.disk_expectation_problems(rec)
+        if DISK.side_effects(obligation) and rec.get("disk") is None:
+            problems.append(f"obligation {obligation.get('id')} expects side effects: its BLACK_BOX test must declare "
+                            "the disk expectation the controller observes (CR-0022)")
+        dmine = _disk_bound(rec)
+        dother = sorted({str(_disk_bound(e.record)) for h, e in self._tests.items()
+                         if e.record.get("obligation_id") == rec.get("obligation_id") and self.usable_for_pass(h)}
+                        - {str(dmine)})
+        if dother:
+            problems.append(f"the usable tests of obligation {rec.get('obligation_id')} declare another disk expectation "
+                            f"({dother[0]}); every test of an obligation observes the same (CR-0022)")
+        mine = LAUNCH.launch_configuration_digest(LAUNCH.launch_settings(rec))
+        other = sorted({LAUNCH.launch_configuration_digest(LAUNCH.launch_settings(e.record))
+                        for h, e in self._tests.items() if e.record.get("obligation_id") == rec.get("obligation_id")
+                        and self.usable_for_pass(h)} - {mine})
+        if other:
+            problems.append(f"the usable tests of obligation {rec.get('obligation_id')} launch with configuration "
+                            f"{other[0]}; every test of an obligation launches the same way (CR-0020)")
         if rec["criterion"].split(".")[0] != rec["requirement"]["id"]:
             problems.append("criterion belongs to another requirement than the test names")
         if rec.get("obligation_id") != obligation.get("id"):
@@ -199,6 +254,41 @@ class ProtectedTestStore:
         e.reviewed_by = approval["id"]
         e.stale = False
         e.record["status"] = "ACCEPTED"
+        # CR-0024 C1/C2: a review the evaluation operator decided by rule is never a human semantic review
+        e.notes["semantic_review"] = "HUMAN" if approver.get("kind") == "human" else "AUTOMATED_RULE"
+
+    def semantic_review(self, handle: str) -> str | None:
+        """CR-0024: HUMAN or AUTOMATED_RULE for the TEST_REVIEW bound to this test now (None: not reviewed)."""
+        e = self._entry(handle)
+        return e.notes.get("semantic_review") if e.reviewed_by is not None else None
+
+    def analyse_test(self, principal: Mapping, handle: str, *, obligation: Mapping, compilation: Mapping | None,
+                     values: Iterable[str] | None = None, polarity: str | None = None,
+                     purpose: str = "TEST_REVIEW analysis (CR-0024)") -> dict:
+        """CR-0024 deterministic checks of the stored test (asmh/verify/test_analysis.py), recorded with it and returned
+        as results only (no body). Controller only; logged."""
+        from asmh.verify.test_analysis import analyse
+        self._gate(principal, "analyse_test", purpose, handle, {"controller"})
+        e = self._entry(handle)
+        if obligation.get("id") != e.record.get("obligation_id"):
+            raise ValidationError(f"obligation {obligation.get('id')} is not the test's ({e.record.get('obligation_id')})")
+        a = dict(analyse(e.record, e.body, obligation, compilation, values=values, polarity=polarity),
+                 body_digest=bytes_digest(e.body))
+        e.notes["analysis"] = a
+        return copy.deepcopy(a)
+
+    def vacuity_check(self, principal: Mapping, handle: str, executor, *, port: int, timeout_s: int = 60,
+                      launch_env: Mapping[str, str] | None = None,
+                      purpose: str = "TEST_REVIEW vacuity run (CR-0024)") -> dict:
+        """CR-0024 condition 4: run the stored BLACK_BOX test against the controller's null candidates through the
+        controller's executor (test_analysis.null_candidate_runs); recorded with the test, results only. Controller."""
+        from asmh.verify.test_analysis import null_candidate_runs
+        self._gate(principal, "vacuity_check", purpose, handle, {"controller"})
+        e = self._entry(handle)
+        v = dict(null_candidate_runs(executor, e.record, e.body, port=port, timeout_s=timeout_s,
+                                     launch_env=launch_env), body_digest=bytes_digest(e.body))
+        e.notes["vacuity"] = v
+        return copy.deepcopy(v)
 
     def current_requirement_version(self, requirement_id: str, default: int) -> int:
         return self._req_versions.get(requirement_id, default)
@@ -210,18 +300,25 @@ class ProtectedTestStore:
         req = e.record["requirement"]
         cur_v = self.current_requirement_version(req["id"], req["version"])
         body = bytes_digest(e.body)
+        launch = _launch_bound(e.record)
         b = approval.get("binds")
         if not isinstance(b, Mapping):
             return ["approval has no binds"]
         p = []
         if body not in (b.get("artifact_digests") or []):
             p.append(f"test body {body} is not bound")
+        if launch is not None and launch not in (b.get("artifact_digests") or []):
+            p.append(f"the test's launch configuration {launch} is not bound (CR-0020: reviewed with the body)")
+        disk = _disk_bound(e.record)
+        if disk is not None and disk not in (b.get("artifact_digests") or []):
+            p.append(f"the test's disk expectation {disk} is not bound (CR-0022: reviewed with the body)")
         if {"id": req["id"], "version": cur_v} not in [dict(r) for r in (b.get("requirement_versions") or [])
                                                         if isinstance(r, Mapping)]:
             p.append(f"requirement {req['id']}@{cur_v} is not bound")
         try:
             p += binding_problems(approval, CurrentVersions(requirements={req["id"]: cur_v},
-                                                           artifact_digests=frozenset({body})))
+                                                           artifact_digests=frozenset({body} | ({launch} if launch
+                                                                                                else set()))))
         except (KeyError, TypeError, ValueError) as x:       # malformed binds: refused, never admitted
             p.append(f"malformed binds ({type(x).__name__})")
         return p
@@ -235,10 +332,40 @@ class ProtectedTestStore:
             r = e.record["requirement"]
             if r["id"] == requirement_id and r["version"] != new_version:
                 e.stale, e.reviewed_by = True, None
+                e.notes.pop("semantic_review", None)
                 if e.critical:
                     e.record["status"] = "PROPOSED"
                 out.append(h)
         return sorted(out)
+
+    def dispute(self, principal: Mapping, obligation_id: str, *, reason: Mapping) -> list[str]:
+        """Run 35: the controller disputes the tests of ``obligation_id`` that decide it now (usable for a pass): a test
+        that FAILED on distinct candidates of one build task whose builders could not make it pass may be unsatisfiable
+        in the verification environment. A disputed test is no longer usable (P07, level 2 and 3 never run it) and the
+        obligation reads MISSING, so the controller's authoring orders rework it and the new test needs its own
+        review. Nothing passes: the obligation stays mandatory and its build task waits for a usable test. Returns the
+        disputed handles (empty: nothing usable to dispute)."""
+        self._gate(principal, "dispute", "verification.dispute", obligation_id, {"controller"})
+        out = []
+        for h, e in sorted(self._tests.items()):
+            if e.record.get("obligation_id") == obligation_id and self.usable_for_pass(h):
+                e.disputed = {**{str(k): v for k, v in dict(reason).items()}, "at": self.clock()}
+                out.append(h)
+        return out
+
+    def usable_tests(self, principal: Mapping, obligation_id: str, *, purpose: str) -> list[dict]:
+        """The tests that decide ``obligation_id`` now (usable for a pass), no bodies: handle and body digest, sorted.
+        Controller only (the failure route binds a failure to the exact tests that failed)."""
+        self._gate(principal, "usable_tests", purpose, obligation_id, {"controller"})
+        return [{"handle": h, "body_digest": bytes_digest(e.body)} for h, e in sorted(self._tests.items())
+                if e.record.get("obligation_id") == obligation_id and self.usable_for_pass(h)]
+
+    def disputes(self, principal: Mapping, *, purpose: str) -> list[dict]:
+        """Disputed tests (no bodies): handle, obligation, body digest, requirement, the dispute. Controller only."""
+        self._gate(principal, "disputes", purpose, "*", {"controller"})
+        return [{"handle": h, "obligation_id": e.record.get("obligation_id"), "body_digest": bytes_digest(e.body),
+                 "requirement": dict(e.record["requirement"]), "dispute": dict(e.disputed)}
+                for h, e in sorted(self._tests.items()) if e.disputed is not None]
 
     # ------------------------------------------------------------------ reads
     def _entry(self, handle: str) -> _Entry:
@@ -259,23 +386,24 @@ class ProtectedTestStore:
         """The test files of ONE criterion, copied for one in-process run (C13.1, ISO-2); the exposure is logged."""
         self._gate(principal, "criterion_subset", purpose, criterion, {"controller"})
         return {h: e.body for h, e in sorted(self._tests.items()) if e.record["criterion"] == criterion
-                and e.record["mode"] == "IN_PROCESS"}
+                and e.record["mode"] == "IN_PROCESS" and e.disputed is None}
 
     def blackbox_subset(self, principal: Mapping, criterion: str, *, purpose: str) -> dict[str, bytes]:
         """The BLACK_BOX test files of ONE criterion, for the controller's test driver only (candidate_blackbox: the
         candidate never receives them, it is reached over its test interface); the access is logged."""
         self._gate(principal, "blackbox_subset", purpose, criterion, {"controller"})
         return {h: e.body for h, e in sorted(self._tests.items()) if e.record["criterion"] == criterion
-                and e.record["mode"] == "BLACK_BOX"}
+                and e.record["mode"] == "BLACK_BOX" and e.disputed is None}
 
     def status(self, handle: str) -> str:
         e = self._entry(handle)
-        return "STALE" if e.stale else e.record["status"]
+        return "DISPUTED" if e.disputed is not None else "STALE" if e.stale else e.record["status"]
 
     def usable_for_pass(self, handle: str) -> bool:
         """Counts toward protected_suite_ready (P07) only when current, ACCEPTED and, if critical, reviewed."""
         e = self._entry(handle)
-        return not e.stale and e.record["status"] == "ACCEPTED" and (not e.critical or e.reviewed_by is not None)
+        return not e.stale and e.disputed is None and e.record["status"] == "ACCEPTED" \
+            and (not e.critical or e.reviewed_by is not None)
 
     def obligation_readiness(self, principal: Mapping, *, purpose: str,
                              obligation_ids: Iterable[str] | None = None) -> dict[str, bool]:
@@ -307,7 +435,7 @@ class ProtectedTestStore:
                 continue
             if self.usable_for_pass(h):
                 out[oid] = "READY"
-            elif e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None:
+            elif e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None and e.disputed is None:
                 out[oid] = "AWAITING_TEST_REVIEW"
         return out
 
@@ -323,7 +451,14 @@ class ProtectedTestStore:
         return {"handle": handle, "obligation_id": e.record.get("obligation_id"), "criterion": e.record.get("criterion"),
                 "requirement": cur, "body_digest": bytes_digest(e.body), "critical": e.critical,
                 "status": "STALE" if e.stale else e.record["status"], "reviewed": e.reviewed_by is not None,
-                "binds": {"artifact_digests": [bytes_digest(e.body)], "requirement_versions": [cur]},
+                # CR-0020/CR-0022: the review binds the test's launch configuration and disk expectation too (same as
+                # review_binds_now)
+                "binds": {"artifact_digests": _bound_digests(e.record, e.body), "requirement_versions": [cur]},
+                **_bound_fields(e.record),
+                # CR-0024: who reviewed it semantically, and the controller's deterministic results for this body
+                "semantic_review": e.notes.get("semantic_review") if e.reviewed_by is not None else None,
+                **{k: copy.deepcopy(e.notes[k]) for k in ("analysis", "vacuity")
+                   if k in e.notes and e.notes[k].get("body_digest") == bytes_digest(e.body)},
                 "authored_by": dict(e.authored_by) if e.authored_by is not None else None}
 
     def reference(self, handle: str) -> str:
@@ -349,8 +484,34 @@ class ProtectedTestStore:
         if e is None or not e.critical:
             return None
         r = e.record["requirement"]
-        return {"artifact_digests": [bytes_digest(e.body)],
+        return {"artifact_digests": _bound_digests(e.record, e.body),
                 "requirement_versions": [{"id": r["id"], "version": self.current_requirement_version(r["id"], r["version"])}]}
+
+    def record_qualification_evidence(self, principal: Mapping, handle: str, evidence_ids: Iterable[str], *,
+                                      candidate: str, purpose: str = "TEST_REVIEW qualification packet (CR-0024 C8)"
+                                      ) -> list[str]:
+        """CR-0024 condition 8: the candidate evidence a later HUMAN qualification review of this critical test binds
+        (the review packet's signed evidence ids, with the candidate they are for). Sorted, de-duplicated ids; refused
+        when empty. Recorded with the test (replacing an earlier set: the packet in force is the latest); controller
+        only, logged, persisted with the test's notes."""
+        self._gate(principal, "record_qualification_evidence", purpose, handle, {"controller"})
+        e = self._entry(handle)
+        if not e.critical:
+            raise ValidationError("qualification review applies to tests of critical requirements only")
+        if isinstance(evidence_ids, (str, bytes)):
+            raise ValidationError("evidence_ids must be a collection of evidence ids, not one string")
+        ids = sorted({str(i) for i in evidence_ids or ()})
+        if not ids or any(not i.strip() for i in ids):
+            raise ValidationError("a qualification review needs at least one candidate evidence id")
+        if not isinstance(candidate, str) or not candidate.strip():
+            raise ValidationError("the candidate the evidence is for is required")
+        e.notes["qualification"] = {"evidence_ids": ids, "candidate": candidate, "body_digest": bytes_digest(e.body)}
+        return list(ids)
+
+    def qualification_evidence(self, handle: str) -> list[str] | None:
+        """CR-0024 C8: the evidence ids recorded for this test's qualification review, or None (nothing recorded)."""
+        q = self._entry(handle).notes.get("qualification")
+        return list(q["evidence_ids"]) if q else None
 
     def awaiting_review(self, principal: Mapping, *, purpose: str) -> list[dict]:
         """Critical tests that lack only their human TEST_REVIEW, with what a review must bind now (no bodies): handle,
@@ -360,8 +521,11 @@ class ProtectedTestStore:
         for h, e in sorted(self._tests.items()):
             if e.critical and e.record["status"] == "PROPOSED" and e.reviewed_by is None:
                 r = e.record["requirement"]
-                out.append({"handle": h, "obligation_id": e.record.get("obligation_id"), "body_digest": bytes_digest(e.body),
-                            "requirement": {"id": r["id"], "version": self.current_requirement_version(r["id"], r["version"])}})
+                out.append({"handle": h, "obligation_id": e.record.get("obligation_id"), "criterion": e.record["criterion"],
+                            "mode": e.record.get("mode"),
+                            "body_digest": bytes_digest(e.body),
+                            "requirement": {"id": r["id"], "version": self.current_requirement_version(r["id"], r["version"])},
+                            **_bound_fields(e.record)})
         return out
 
     def suite_digest(self) -> str:
@@ -376,7 +540,9 @@ class ProtectedTestStore:
                  "interface": e.record["interface"], "requirement": dict(e.record["requirement"]),
                  "obligation_id": e.record["obligation_id"], "file_digest": bytes_digest(e.body),
                  "status": "STALE" if e.stale else e.record["status"], "stale": e.stale,
-                 "critical_reviewed": e.reviewed_by is not None} for h, e in sorted(self._tests.items())]
+                 "critical_reviewed": e.reviewed_by is not None,
+                 "semantic_review": e.notes.get("semantic_review") if e.reviewed_by is not None else None}
+                for h, e in sorted(self._tests.items())]
 
     def manifest(self, principal: Mapping, *, suite_id: str, version: int, created_at: str, purpose: str) -> dict:
         self._gate(principal, "manifest", purpose, suite_id, {"controller", "reviewer"})

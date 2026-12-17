@@ -45,13 +45,16 @@ CREATE TABLE IF NOT EXISTS tests (handle TEXT PRIMARY KEY, record TEXT NOT NULL,
     critical INTEGER NOT NULL, reviewed_by TEXT, stale INTEGER NOT NULL, authored_by TEXT);
 CREATE TABLE IF NOT EXISTS req_versions (requirement TEXT PRIMARY KEY, version INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS refs (ref TEXT PRIMARY KEY, handle TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS disputes (handle TEXT PRIMARY KEY, dispute TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS notes (handle TEXT PRIMARY KEY, notes TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS access_log (seq INTEGER PRIMARY KEY, principal TEXT NOT NULL, action TEXT NOT NULL,
     purpose TEXT NOT NULL, suite_digest TEXT NOT NULL, target TEXT NOT NULL, allowed INTEGER NOT NULL, at TEXT NOT NULL,
     prev TEXT NOT NULL, hash TEXT NOT NULL);
 """
 # calls that change nothing and log nothing: no transaction needed
 _PURE = frozenset({"status", "usable_for_pass", "suite_digest", "access_log", "verify_log", "handle_of",
-                   "current_requirement_version", "review_binding_problems"})
+                   "current_requirement_version", "review_binding_problems", "semantic_review",
+                   "qualification_evidence"})
 
 
 def store_path(root: str | os.PathLike, project_id: str) -> Path:
@@ -84,7 +87,9 @@ class PersistentProtectedTestStore(ProtectedTestStore):
     def _state(self) -> dict:
         return {"format": FORMAT, "project_id": self.project_id,
                 "tests": {h: {"record": e.record, "body": base64.b64encode(e.body).decode(), "critical": e.critical,
-                              "reviewed_by": e.reviewed_by, "stale": e.stale, "authored_by": e.authored_by}
+                              "reviewed_by": e.reviewed_by, "stale": e.stale, "authored_by": e.authored_by,
+                              **({"disputed": e.disputed} if e.disputed is not None else {}),
+                              **({"notes": e.notes} if e.notes else {})}                     # CR-0024
                           for h, e in sorted(self._tests.items())},
                 "req_versions": dict(sorted(self._req_versions.items())), "refs": dict(sorted(self._refs.items())),
                 "log": {"length": len(self._log), "head": self._log[-1].hash if self._log else None}}
@@ -121,6 +126,12 @@ class PersistentProtectedTestStore(ProtectedTestStore):
                                                                                             sort_keys=True)))
                 c.executemany("INSERT OR REPLACE INTO req_versions VALUES (?,?)", list(self._req_versions.items()))
                 c.executemany("INSERT OR REPLACE INTO refs VALUES (?,?)", list(self._refs.items()))
+                c.executemany("INSERT OR REPLACE INTO disputes VALUES (?,?)",
+                              [(h, json.dumps(e.disputed, sort_keys=True)) for h, e in self._tests.items()
+                               if e.disputed is not None])
+                c.execute("DELETE FROM notes")
+                c.executemany("INSERT INTO notes VALUES (?,?)", [(h, json.dumps(e.notes, sort_keys=True))
+                                                                 for h, e in self._tests.items() if e.notes])
                 c.execute("INSERT OR REPLACE INTO meta VALUES ('seal', ?)", (self._seal(),))
                 c.execute("COMMIT")
             except BaseException:
@@ -137,6 +148,8 @@ class PersistentProtectedTestStore(ProtectedTestStore):
                                   ).fetchall()
                 versions = c.execute("SELECT requirement, version FROM req_versions").fetchall()
                 refs = c.execute("SELECT ref, handle FROM refs").fetchall()
+                disputes = dict(c.execute("SELECT handle, dispute FROM disputes").fetchall())
+                notes = dict(c.execute("SELECT handle, notes FROM notes").fetchall())
                 log = c.execute("SELECT seq, principal, action, purpose, suite_digest, target, allowed, at, prev, hash "
                                 "FROM access_log ORDER BY seq").fetchall()
                 if not meta:                                 # a new store: write its identity and the empty seal
@@ -152,7 +165,9 @@ class PersistentProtectedTestStore(ProtectedTestStore):
             raise PolicyDenied(f"protected store {self.path.name} is not this project's ({meta.get('project_id')})")
         try:
             self._tests = {h: _Entry(json.loads(rec), bytes(body), h, critical=bool(crit), reviewed_by=rev,
-                                     stale=bool(st), authored_by=None if auth is None else json.loads(auth))
+                                     stale=bool(st), authored_by=None if auth is None else json.loads(auth),
+                                     disputed=json.loads(disputes[h]) if h in disputes else None,
+                                     notes=json.loads(notes[h]) if h in notes else {})
                            for h, rec, body, crit, rev, st, auth in tests}
             self._req_versions = {r: int(v) for r, v in versions}
             self._refs = dict(refs)

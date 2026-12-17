@@ -233,7 +233,7 @@ class ModelTap:
         start = self._starts.pop(0) if self._starts else self.clock()
         call: dict[str, Any] = {"start": start, "end": self.clock(), "status": self._status, "model": None,
                                 "input_tokens": None, "output_tokens": None, "cache_read_tokens": None,
-                                "cache_write_tokens": None, "error": None}
+                                "cache_write_tokens": None, "error": None, "stop_reason": None}
         for line in self._body.decode("utf-8", errors="replace").splitlines():
             if not line.startswith("data:"):
                 continue
@@ -252,6 +252,8 @@ class ModelTap:
                 u = ev.get("usage") or {}
                 if "output_tokens" in u:
                     call["output_tokens"] = u["output_tokens"]
+                if (ev.get("delta") or {}).get("stop_reason"):      # run 20: max_tokens truncation made visible
+                    call["stop_reason"] = ev["delta"]["stop_reason"]
             elif ev.get("type") == "error":
                 call["error"] = (ev.get("error") or {}).get("type", "error")
         if self._status >= 400 and not call["error"]:
