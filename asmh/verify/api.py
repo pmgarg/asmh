@@ -203,3 +203,9 @@ from asmh.verify.disk import (SCOPES as DISK_SCOPES, STARTS as DISK_STARTS, disk
 
 __all__ += ["DISK_SCOPES", "DISK_STARTS", "disk_expectation", "disk_expectation_digest", "disk_expectation_problems",
             "side_effects"]
+
+# CR-0024: deterministic analysis of a protected test for the automated (development-run) TEST_REVIEW
+from asmh.verify.test_analysis import (ANALYSIS_VERSION, NULL_CANDIDATES, analyse as analyse_test,  # noqa: E402
+                                       null_candidate_runs)
+
+__all__ += ["ANALYSIS_VERSION", "NULL_CANDIDATES", "analyse_test", "null_candidate_runs"]

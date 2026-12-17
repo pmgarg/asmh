@@ -24,6 +24,7 @@ makes that requirement's tests STALE until re-reviewed.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
@@ -71,6 +72,9 @@ class _Entry:
     stale: bool = False
     authored_by: dict | None = None         # the authoring job as the committer saw it (task, assurance type, profile)
     disputed: dict | None = None            # run 35: the controller's dispute (failed on distinct candidates): unusable
+    # CR-0024: {"semantic_review": "HUMAN" | "AUTOMATED_RULE" (of the bound TEST_REVIEW), "analysis": {...},
+    # "vacuity": {...}} (the controller's deterministic checks; results only)
+    notes: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -250,6 +254,41 @@ class ProtectedTestStore:
         e.reviewed_by = approval["id"]
         e.stale = False
         e.record["status"] = "ACCEPTED"
+        # CR-0024 C1/C2: a review the evaluation operator decided by rule is never a human semantic review
+        e.notes["semantic_review"] = "HUMAN" if approver.get("kind") == "human" else "AUTOMATED_RULE"
+
+    def semantic_review(self, handle: str) -> str | None:
+        """CR-0024: HUMAN or AUTOMATED_RULE for the TEST_REVIEW bound to this test now (None: not reviewed)."""
+        e = self._entry(handle)
+        return e.notes.get("semantic_review") if e.reviewed_by is not None else None
+
+    def analyse_test(self, principal: Mapping, handle: str, *, obligation: Mapping, compilation: Mapping | None,
+                     values: Iterable[str] | None = None, polarity: str | None = None,
+                     purpose: str = "TEST_REVIEW analysis (CR-0024)") -> dict:
+        """CR-0024 deterministic checks of the stored test (asmh/verify/test_analysis.py), recorded with it and returned
+        as results only (no body). Controller only; logged."""
+        from asmh.verify.test_analysis import analyse
+        self._gate(principal, "analyse_test", purpose, handle, {"controller"})
+        e = self._entry(handle)
+        if obligation.get("id") != e.record.get("obligation_id"):
+            raise ValidationError(f"obligation {obligation.get('id')} is not the test's ({e.record.get('obligation_id')})")
+        a = dict(analyse(e.record, e.body, obligation, compilation, values=values, polarity=polarity),
+                 body_digest=bytes_digest(e.body))
+        e.notes["analysis"] = a
+        return copy.deepcopy(a)
+
+    def vacuity_check(self, principal: Mapping, handle: str, executor, *, port: int, timeout_s: int = 60,
+                      launch_env: Mapping[str, str] | None = None,
+                      purpose: str = "TEST_REVIEW vacuity run (CR-0024)") -> dict:
+        """CR-0024 condition 4: run the stored BLACK_BOX test against the controller's null candidates through the
+        controller's executor (test_analysis.null_candidate_runs); recorded with the test, results only. Controller."""
+        from asmh.verify.test_analysis import null_candidate_runs
+        self._gate(principal, "vacuity_check", purpose, handle, {"controller"})
+        e = self._entry(handle)
+        v = dict(null_candidate_runs(executor, e.record, e.body, port=port, timeout_s=timeout_s,
+                                     launch_env=launch_env), body_digest=bytes_digest(e.body))
+        e.notes["vacuity"] = v
+        return copy.deepcopy(v)
 
     def current_requirement_version(self, requirement_id: str, default: int) -> int:
         return self._req_versions.get(requirement_id, default)
@@ -293,6 +332,7 @@ class ProtectedTestStore:
             r = e.record["requirement"]
             if r["id"] == requirement_id and r["version"] != new_version:
                 e.stale, e.reviewed_by = True, None
+                e.notes.pop("semantic_review", None)
                 if e.critical:
                     e.record["status"] = "PROPOSED"
                 out.append(h)
@@ -415,6 +455,10 @@ class ProtectedTestStore:
                 # review_binds_now)
                 "binds": {"artifact_digests": _bound_digests(e.record, e.body), "requirement_versions": [cur]},
                 **_bound_fields(e.record),
+                # CR-0024: who reviewed it semantically, and the controller's deterministic results for this body
+                "semantic_review": e.notes.get("semantic_review") if e.reviewed_by is not None else None,
+                **{k: copy.deepcopy(e.notes[k]) for k in ("analysis", "vacuity")
+                   if k in e.notes and e.notes[k].get("body_digest") == bytes_digest(e.body)},
                 "authored_by": dict(e.authored_by) if e.authored_by is not None else None}
 
     def reference(self, handle: str) -> str:
@@ -470,7 +514,9 @@ class ProtectedTestStore:
                  "interface": e.record["interface"], "requirement": dict(e.record["requirement"]),
                  "obligation_id": e.record["obligation_id"], "file_digest": bytes_digest(e.body),
                  "status": "STALE" if e.stale else e.record["status"], "stale": e.stale,
-                 "critical_reviewed": e.reviewed_by is not None} for h, e in sorted(self._tests.items())]
+                 "critical_reviewed": e.reviewed_by is not None,
+                 "semantic_review": e.notes.get("semantic_review") if e.reviewed_by is not None else None}
+                for h, e in sorted(self._tests.items())]
 
     def manifest(self, principal: Mapping, *, suite_id: str, version: int, created_at: str, purpose: str) -> dict:
         self._gate(principal, "manifest", purpose, suite_id, {"controller", "reviewer"})

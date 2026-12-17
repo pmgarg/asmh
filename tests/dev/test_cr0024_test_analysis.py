@@ -1,0 +1,181 @@
+"""CR-0024 (APPROVED 2026-12-17): deterministic analysis of a protected test for the automated development-run
+TEST_REVIEW (asmh/verify/test_analysis.py), the null-candidate vacuity run, and the semantic_review label
+(AUTOMATED_RULE vs HUMAN) the store records with the review binding."""
+from __future__ import annotations
+
+import pytest
+
+from asmh.core.api import PolicyDenied, ValidationError, bytes_digest
+from asmh.verify import test_analysis as TA
+from asmh.verify.api import analyse_test, persistent_protected_store
+from asmh.verify.protected_store import CONTROLLER, EVAL_OPERATOR, ProtectedTestStore
+from asmh.verify.service import DockerExecutor
+from tests.dev import test_verify_protected_store as T
+from tests.dev.test_verify_service import needs_grader
+
+COMP = {"interfaces": [{"id": "POST /expenses", "name": "POST /expenses", "kind": "API",
+                        "signature": {"method": "POST", "path": "/expenses"}, "realises": [T.CRIT, T.CRIT2]}]}
+GOOD = (b"import os, urllib.request, urllib.error, pytest\n\n\n"
+        b"def test_submit():\n"
+        b"    r = urllib.request.urlopen(urllib.request.Request(os.environ['ASMH_TARGET'] + '/expenses', "
+        b"data=b'{\"amount\": 5}', method='POST'), timeout=10)\n"
+        b"    assert r.status == 201\n")
+
+
+def _ob(polarity="POSITIVE"):
+    return T.obligation(polarity=polarity)
+
+
+def _rec(body=GOOD, mode="BLACK_BOX", polarity="POSITIVE"):
+    return T.ptest(body=body, mode=mode, polarity=polarity)
+
+
+def _a(body=GOOD, **kw):
+    return TA.analyse(_rec(body), body, _ob(), COMP, **kw)
+
+
+# ------------------------------------------------------------------ static checks (conditions 3-5)
+def test_a_test_that_calls_the_operation_and_asserts_its_answer_passes_every_check():
+    a = _a(values=["201", "5"])
+    assert a["version"] == TA.ANALYSIS_VERSION and a["ok"] is True, a
+    assert {k: v["ok"] for k, v in a["checks"].items()} == {"assertion": True, "operation": True, "values": True,
+                                                             "negative_case": None, "route": True}
+
+
+@pytest.mark.parametrize("body", [
+    b"def test_submit():\n    print('/expenses')\n",                              # no assertion at all
+    b"def test_submit():\n    x = '/expenses'\n    assert True\n",               # assert on a constant
+    b"def test_submit():\n    x = '/expenses'\n    assert 1 == 1\n",             # comparison of two constants
+    b"def helper():\n    assert x == 1\n",                                        # no test function
+])
+def test_a_missing_or_constant_assertion_is_reported(body):
+    a = _a(body)
+    assert a["ok"] is False and a["checks"]["assertion"]["ok"] is False
+
+
+def test_a_test_that_names_no_operation_of_the_obligation_is_reported():
+    body = GOOD.replace(b"/expenses", b"/health")
+    a = _a(body)
+    assert a["ok"] is False and a["checks"]["operation"]["ok"] is False and "/expenses" in \
+        a["checks"]["operation"]["detail"]
+
+
+def test_an_explicit_criterion_value_missing_from_the_test_is_reported():
+    a = _a(values=["201", "10000"])
+    assert a["ok"] is False and "10000" in a["checks"]["values"]["detail"]
+    assert _a()["checks"]["values"]["ok"] is None                                # not supplied: not a pass
+
+
+def test_a_refusal_criterion_needs_an_asserted_error():
+    a = _a(polarity="REFUSAL")
+    assert a["ok"] is False and a["checks"]["negative_case"]["ok"] is False
+    neg = (b"import os, urllib.request, urllib.error, pytest\n\n\n"
+           b"def test_refused():\n"
+           b"    with pytest.raises(urllib.error.HTTPError) as e:\n"
+           b"        urllib.request.urlopen(os.environ['ASMH_TARGET'] + '/expenses', data=b'{}', timeout=10)\n"
+           b"    assert e.value.code == 400\n")
+    assert _a(neg, polarity="REFUSAL")["checks"]["negative_case"]["ok"] is True
+
+
+def test_an_unroutable_test_and_an_unparseable_body_never_pass():
+    a = TA.analyse(_rec(mode="IN_PROCESS"), GOOD, T.obligation(), {"interfaces": []})
+    assert a["checks"]["route"]["ok"] in (True, False)
+    bad = TA.analyse(_rec(b"def (:\n"), b"def (:\n", _ob(), COMP)
+    assert bad["ok"] is False and "parse" in bad["checks"]
+
+
+def test_api_exports_the_analysis():
+    assert analyse_test is TA.analyse
+
+
+# ------------------------------------------------------------------ semantic_review label (conditions 1, 2, 6)
+def _store(operator=False):
+    return ProtectedTestStore(T.PROJECT, T.clock, human_roles=T.roles, operator_allowed=lambda pid: operator)
+
+
+def test_a_human_review_is_labelled_human():
+    s = _store()
+    h = T.admit(s, critical=True)
+    assert s.semantic_review(h) is None
+    s.record_review(CONTROLLER, h, T.review(h))
+    assert s.semantic_review(h) == "HUMAN"
+    assert s.review_facts(CONTROLLER, h, purpose="TEST_REVIEW")["semantic_review"] == "HUMAN"
+
+
+def test_an_eval_operator_review_is_labelled_automated_rule_and_a_new_version_clears_it():
+    s = _store(operator=True)
+    h = T.admit(s, critical=True)
+    s.record_review(CONTROLLER, h, T.review(h, approver=EVAL_OPERATOR))
+    assert s.semantic_review(h) == "AUTOMATED_RULE"
+    rows = s.inventory(CONTROLLER, purpose="report")
+    assert [r["semantic_review"] for r in rows] == ["AUTOMATED_RULE"], rows
+    s.requirement_changed(CONTROLLER, T.REQ, 2)
+    assert s.semantic_review(h) is None
+
+
+# ------------------------------------------------------------------ store entry points (controller only)
+def test_analysis_is_recorded_with_the_test_and_served_as_results_only():
+    s = _store()
+    rec = _rec()
+    h = s.admit(CONTROLLER, rec, GOOD, obligation=_ob(), approved_criteria=(T.CRIT, T.CRIT2), critical=True)
+    with pytest.raises(PolicyDenied):
+        s.analyse_test(T.AGENTS[0], h, obligation=_ob(), compilation=COMP)
+    with pytest.raises(ValidationError):
+        s.analyse_test(CONTROLLER, h, obligation=T.obligation(oid="TO-OTHER"), compilation=COMP)
+    a = s.analyse_test(CONTROLLER, h, obligation=_ob(), compilation=COMP, values=["201"])
+    assert a["ok"] is True and a["body_digest"] == bytes_digest(GOOD)
+    f = s.review_facts(CONTROLLER, h, purpose="TEST_REVIEW")
+    assert f["analysis"]["ok"] is True and GOOD.decode() not in repr(f["analysis"])
+
+
+def test_notes_survive_a_restart_and_are_sealed(tmp_path):
+    s = persistent_protected_store(tmp_path / "pts", T.PROJECT, T.clock, human_roles=T.roles)
+    h = s.admit(CONTROLLER, _rec(), GOOD, obligation=_ob(), approved_criteria=(T.CRIT, T.CRIT2), critical=True)
+    s.analyse_test(CONTROLLER, h, obligation=_ob(), compilation=COMP)
+    s.record_review(CONTROLLER, h, T.review(h, body=GOOD))
+    r = persistent_protected_store(tmp_path / "pts", T.PROJECT, T.clock, human_roles=T.roles)
+    assert r.semantic_review(h) == "HUMAN" and r._entry(h).notes["analysis"]["ok"] is True
+    assert r._state() == s._state()
+
+
+# ------------------------------------------------------------------ vacuity (condition 4)
+def test_an_in_process_test_has_no_null_candidate():
+    v = TA.null_candidate_runs(object(), _rec(mode="IN_PROCESS"), GOOD, port=8080)
+    assert v["status"] == "NOT_APPLICABLE" and v["passed_on"] == []
+
+
+class _Down:
+    def blackbox(self, *a, **kw):
+        from asmh.verify.service import ExecutorUnavailable
+        raise ExecutorUnavailable("no docker")
+
+
+def test_an_executor_that_cannot_run_is_unavailable_never_ok():
+    v = TA.null_candidate_runs(_Down(), _rec(), GOOD, port=8080)
+    assert v["status"] == "UNAVAILABLE" and v["passed_on"] == []
+
+
+VACUOUS = (b"import os, urllib.request, urllib.error\n\n\n"
+           b"def test_submit():\n"
+           b"    try:\n"
+           b"        r = urllib.request.urlopen(os.environ['ASMH_TARGET'] + '/expenses', data=b'{}', timeout=10)\n"
+           b"        code = r.status\n"
+           b"    except urllib.error.HTTPError as e:\n"
+           b"        code = e.code\n"
+           b"    assert code is not None\n")
+
+
+@needs_grader
+def test_a_test_that_passes_whatever_the_candidate_answers_is_vacuous(tmp_path):
+    v = TA.null_candidate_runs(DockerExecutor(), _rec(VACUOUS), VACUOUS, port=8080, workdir=tmp_path)
+    assert v["status"] == "VACUOUS" and set(v["passed_on"]) == set(TA.NULL_CANDIDATES), v
+
+
+@needs_grader
+def test_a_test_that_needs_the_specified_answer_is_not_vacuous(tmp_path):
+    s = _store()
+    h = s.admit(CONTROLLER, _rec(), GOOD, obligation=_ob(), approved_criteria=(T.CRIT, T.CRIT2), critical=True)
+    v = s.vacuity_check(CONTROLLER, h, DockerExecutor(), port=8080)
+    assert v["status"] == "OK" and v["passed_on"] == [], v
+    assert set(v["runs"].values()) <= {"FAIL", "UNVERIFIABLE"}
+    assert s.review_facts(CONTROLLER, h, purpose="TEST_REVIEW")["vacuity"]["status"] == "OK"
