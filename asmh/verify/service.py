@@ -835,7 +835,8 @@ class VerifierService:
             build_ok = False
         else:
             # clean rebuild from source (FR-VR-15)
-            b = me.executor.build(me._ws(fc, base / "build"), list(plan.build_command), plan.timeout_s)
+            b = me.executor.build(me._ws(fc, base / "build"), PD.with_dependencies(plan.build_command, deps),
+                                  plan.timeout_s)
             build_ok = not b.timed_out and b.exit_code == 0
             results.append(CheckResult(1, "build", "PASS" if build_ok else "FAIL",
                                        None if build_ok else ("TIMEOUT" if b.timed_out else "BUILD_ERROR"),
@@ -1062,7 +1063,9 @@ class VerifierService:
         # run 38: a launch that sets the declared port setting moves the test interface; the driver's
         # ASMH_TARGET / ASMH_TARGET_PORT name the port this instance was told to serve on
         port = LAUNCH.launch_port(env, plan.configuration, plan.service_port, plan.service_port_setting)
-        res = self.executor.blackbox(ws, list(plan.service_command),
+        # the disk rewrite (relative candidate paths -> /ws) first: the dependency bootstrap carries the script path
+        svc = DISK.service_command_for(plan.service_command, kw["disk"], ws) if "disk" in kw else list(plan.service_command)
+        res = self.executor.blackbox(ws, PD.with_dependencies(svc, self._deps),
                                      port, prot, [f"/protected/test_{h}.py"], plan.timeout_s, **kw)
         src = body.decode(errors="replace")
         o, fcls, d = _suite_outcome(res, declared_tests(src),
