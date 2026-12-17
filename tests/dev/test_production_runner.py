@@ -15,7 +15,7 @@ import pytest
 from asmh.core.api import InMemoryStateStore, PolicyDenied, TRIAL_RUNNER, TransitionEngine, thaw
 from asmh.evals import production as P
 from asmh.evals import reviewers as R
-from asmh.evals.conductor import Conductor
+from asmh.evals.conductor import FINAL_OUTCOMES, Conductor
 from asmh.evals.results import EXECUTION_FORMAT, HEAD_FORMAT, verify_execution, verify_preregistration
 from asmh.evals.trials import TrialRegister
 from tests.dev.test_trial_results import (BATCH, CANDIDATE, CRITERIA, ENV, GRADER, HARNESS, MODEL_ID, SERVICE,
@@ -341,7 +341,7 @@ def durable_end(monkeypatch):
         lim = self._limits_record()
         if lim is not None and thaw(lim.data).get("outcome"):
             rec.outcome = thaw(lim.data)["outcome"]
-        else:
+        elif rec.outcome in FINAL_OUTCOMES:              # as the conductor: only a final outcome is kept (CP19-06)
             self._save(rec, outcome=rec.outcome)
         return rec
     monkeypatch.setattr(Conductor, "_end", end)
@@ -599,3 +599,74 @@ def test_the_signed_controls_are_the_observed_ones_not_the_configured_ones(p, co
     assert body["controls"] == ["policy_floor", "sandbox"] and seen["runs"] == ["run_1"]
     assert sorted(seen["protected_roots"]) == sorted(r["path"] for r in PROTECTED_ROOTS["roots"])
     assert seen["secret_paths"] == ["/srv/asmh/secrets/model-key", "/srv/asmh/broker"]
+
+
+# ------------------------------------------------------------------ checkpoint 19 review CP19-06: waiting for a person
+@pytest.fixture
+def waiting(monkeypatch, conducted):
+    """The conductor's rounds move nothing until a person has answered (`state["answered"]`); with nobody answering
+    it ends AWAITING_HUMAN at once (human_wait_s 0)."""
+    state = {"answered": False, "rounds": 0, "worked": 0}
+
+    def round_(self, rec):
+        state["rounds"] += 1
+        if state["answered"]:
+            state["worked"] += 1
+            self.launcher.launch_all(self.project_id)
+            return 1
+        return 0
+    monkeypatch.setattr(Conductor, "round", round_)
+    monkeypatch.setattr(Conductor, "live_runs", lambda self: [])
+    monkeypatch.setattr(Conductor, "pending_retries", lambda self: False)
+    monkeypatch.setattr(Conductor, "no_progress_reason", lambda self, rec: "AWAITING_HUMAN")
+    monkeypatch.setattr(Conductor, "pending_human", lambda self: [{"approval": "apr_source_review", "role": "owner"}])
+    monkeypatch.setattr(Conductor, "completion_snapshot",
+                        lambda self: {"event": {"seq": 1}, "facts": {}} if state["worked"] else None)
+    return state
+
+
+def test_a_trial_waiting_for_a_person_stays_open_and_a_new_runner_finishes_it_once_answered(
+        p, waiting, durable_end, tmp_path):
+    """CP19-06: AWAITING_HUMAN is not finalised: no execution is signed, the register keeps the trial open, the
+    budget and limits stay committed. A NEW runner process (register replayed from disk) resumes the same trial
+    after the person answered and finishes it exactly once with its counts continued."""
+    w = World(p, path=tmp_path / "register.jsonl")
+    w.runner.conductor_kw["human_wait_s"] = 0.0
+    trial = _f(w)["trial_id"]
+    out = w.runner.run(trial)
+    assert out["status"] == "WAITING" and out["outcome"] == "AWAITING_HUMAN" and out["pending_human"], out
+    e = w.reg.entries[trial]
+    assert e.outcome is None and e.execution is None                       # open: not finished, nothing signed
+    lim = _limits(w, w.created[0])
+    assert lim["outcome"] is None and lim["rounds"] >= 1, lim              # not a final outcome: resumable
+    assert w.runtime.launches == 0 and not w.graded
+    # still nobody: a second call keeps it waiting (still one project, nothing signed)
+    assert w.runner.run(trial)["status"] == "WAITING" and len(w.created) == 1
+    before = (e.registration, e.authorization["digest"])
+    rounds_before = _limits(w, w.created[0])["rounds"]
+    waiting["answered"] = True                                             # the person answered, later
+    w.restart()
+    w.runner.conductor_kw["human_wait_s"] = 0.0
+    body = verify_execution(w.runner.run(trial), trust())
+    e = w.reg.entries[trial]
+    assert (e.registration, e.authorization["digest"]) == before and e.outcome == body["outcome"]
+    assert len(w.created) == 1 and body["project_id"] == w.created[0]
+    assert _limits(w, w.created[0])["rounds"] > rounds_before               # counts continued, never reset
+    assert verify_execution(w.runner.run(trial), trust()) == body          # finished: returned, never run again
+    TrialRegister.load(BATCH, w.path, preregistration=w.pre)
+
+
+def test_a_waiting_trial_past_its_committed_wall_limit_is_finished_not_kept_open(p, waiting, durable_end, tmp_path,
+                                                                                monkeypatch):
+    """Negative: waiting never extends a trial. Once its committed deadline has passed, the next run ends it
+    WALL_LIMIT (final) and signs it as such; the person's late answer cannot revive it."""
+    w = World(p, path=tmp_path / "register.jsonl")
+    w.runner.conductor_kw["human_wait_s"] = 0.0
+    trial = _f(w)["trial_id"]
+    assert w.runner.run(trial)["status"] == "WAITING"
+    monkeypatch.setattr(Conductor, "past_deadline", lambda self: True)
+    body = verify_execution(w.runner.run(trial), trust())
+    assert body["outcome"] == "WALL_LIMIT" and w.reg.entries[trial].outcome == "WALL_LIMIT"
+    waiting["answered"] = True                                             # too late: the trial is over
+    assert verify_execution(w.runner.run(trial), trust()) == body
+    assert w.runtime.launches == 0

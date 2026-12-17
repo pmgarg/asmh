@@ -44,6 +44,11 @@ from asmh.evals.results import (EXECUTION_FORMAT, HEAD_FORMAT, OUTCOMES_DONE, RE
 
 # Conductor outcomes that are infrastructure failures of the trial runner, not of the arm under test
 INFRASTRUCTURE_OUTCOMES = frozenset({"INFRASTRUCTURE_FAILURE"})
+# Checkpoint 19 review CP19-06: a trial waiting for a person is not over. The runner returns WAITING and leaves it
+# open in the register (no execution signed, no finish); the next run() of the same trial resumes it from committed
+# state (its limits and waits continued) once the person has answered, until its committed wall limit ends it.
+# BUDGET_EXHAUSTED stays final for a registered trial: its budget is the preregistered cap, no person can raise it.
+WAITING_OUTCOMES = frozenset({"AWAITING_HUMAN"})
 # CP18-04: the signed execution record, committed in the trial project (by the trial runner, once) BEFORE the register
 # finish line, so a crash between the two is recovered with the same record, never a second signing
 EXECUTION_RECORD = "trial_execution"
@@ -176,7 +181,9 @@ class QualifiedTrialRunner:
                                   mechanism_of=mechanism)
 
     def run(self, trial_id: str) -> dict[str, Any]:
-        """Run one registered trial to its signed execution record (returned) and finish it in the register.
+        """Run one registered trial to its signed execution record (returned) and finish it in the register. A trial
+        that ends this call waiting for a person (WAITING_OUTCOMES) returns {"status": "WAITING", ...} instead and stays
+        open: nothing is signed or finished, and a later run() (in this or a new process) continues it (CP19-06).
 
         CP18-04: the same call RESUMES a trial interrupted at any boundary, from durable state only, keeping its
         identity, authorization, budget, project and history: a started trial is re-authorised with its start line's
@@ -210,6 +217,10 @@ class QualifiedTrialRunner:
                                       protocol_of=self.protocol_of, trust_of=self.trust_of, execution_of=execution_of,
                                       **self.conductor_kw)
                 rec = conductor.run()                                     # boundaries 2/3: continues its limits
+                if rec.outcome in WAITING_OUTCOMES:                       # CP19-06: open, resumable, not finished
+                    return {"status": "WAITING", "trial_id": trial_id, "project_id": pid,
+                            "registration": registration, "outcome": str(rec.outcome),
+                            "pending_human": [dict(x) for x in (rec.pending_human or [])], "rounds": int(rec.rounds)}
                 record = self._finish(a, self.pre.entry(trial_id), registration, pid, rec, execution_of())
             self.register.finish(trial_id, execution=record)
             return record
@@ -386,5 +397,5 @@ class QualifiedTrialRunner:
         return head
 
 
-__all__ = ["INFRASTRUCTURE_OUTCOMES", "QualifiedTrialRunner", "harness_candidate", "observed_execution",
+__all__ = ["INFRASTRUCTURE_OUTCOMES", "WAITING_OUTCOMES", "QualifiedTrialRunner", "harness_candidate", "observed_execution",
            "project_budget_usd", "REQUIRED_ISOLATION", "OUTCOMES_DONE"]

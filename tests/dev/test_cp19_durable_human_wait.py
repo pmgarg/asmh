@@ -16,15 +16,18 @@ import sys
 from pathlib import Path
 
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, REGISTER_FORMAT, _provision_ssh, load_credential
+import pytest
+
 from tests.dev.test_integration_flow import needs_grader
 from tests.dev.test_source_review import _signed
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def _phase(state: Path, test: str) -> dict:
+
+def _phase(state: Path, test: str, *, pi: bool = False) -> dict:
     env = {**os.environ, "ASMH_DRILL_STATE": str(state), "ASMH_DEV_KEY_ROOT": str(state / "keys"),
-           "PYTHONPATH": str(ROOT)}
+           "PYTHONPATH": str(ROOT), "ASMH_DRILL_PI": "1" if pi else "0"}
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                         f"tests/dev/cp19_resume_drill.py::{test}"], cwd=ROOT, env=env, capture_output=True,
                        text=True, timeout=1500)
@@ -56,17 +59,20 @@ def _sign_open_packets(state: Path, cred) -> list[str]:
 
 
 @needs_grader
-def test_a_trial_waiting_for_the_source_review_resumes_in_a_new_process_after_the_decision(tmp_path):
+@pytest.mark.parametrize("pi", [False, True], ids=["scripted-agents", "pi-runtime"])
+def test_a_trial_waiting_for_the_source_review_resumes_in_a_new_process_after_the_decision(tmp_path, pi):
+    """`pi-runtime`: every agent task on C's real Pi runtime (containers, B's budgeted gateway; the scripted model is
+    the only double), carried exactly as the real-model trial carries itself (tests/dev/kvm_real_model_trial.py)."""
     state, creds = _state(tmp_path, "owner-test-verifier")
     # 1. the trial reaches the human review and waits; 2. its process exits
-    a = _phase(state, "test_start")
+    a = _phase(state, "test_start", pi=pi)
     assert a["outcome"] == "AWAITING_HUMAN" and not a["errors"], a
     assert a["waiting"] and set(a["judged"]) == {"OPEN"} and a["baselines"] == 0 and a["merges"] == 0, a
     assert a["limits"]["outcome"] is None and a["limits"]["rounds"] > 0, a["limits"]   # not final: resumable
     # 3. later, the person signs the packets that are on disk
     assert _sign_open_packets(state, creds["owner-test-verifier"])
     # 4. a new process restores the plane from the same files and resumes the same trial
-    b = _phase(state, "test_resume")
+    b = _phase(state, "test_resume", pi=pi)
     assert b["chain_ok"] and not b["read_only"] and b["chain_verifies"], b
     assert not b["errors"], b["errors"]
     # 6. merge, traceability and system verification ran: DONE with every completion fact
@@ -76,10 +82,10 @@ def test_a_trial_waiting_for_the_source_review_resumes_in_a_new_process_after_th
     assert b["merge_requests"] == ["MERGED"] and b["merges"] == 1 and b["baselines"] >= 1, b
     # 5. nothing restarted: same project, no new agent run, attempts, rework and budget accounts carried on
     assert b["project"] == a["project"] and b["projects"] == a["projects"] == [a["project"]]
-    assert b["runs"] == a["runs"], "no agent ran again after the decision"
+    assert b["runs"] == a["runs"] > 0, "no agent ran again after the decision"
     assert {t: v[2] for t, v in b["tasks"].items() if t in a["tasks"]} == {t: v[2] for t, v in a["tasks"].items()}
     assert b["rework"] == a["rework"] and set(b["budget_accounts"]) >= set(a["budget_accounts"])
-    assert b["limits"]["max_rounds"] == a["limits"]["max_rounds"]
+    assert b["limits"]["max_rounds"] == a["limits"]["max_rounds"] and b["limits"]["interrupted"] == a["limits"]["interrupted"]
     assert b["limits"]["rounds"] > a["limits"]["rounds"] and b["limits"]["outcome"] == "DONE", b["limits"]
 
 

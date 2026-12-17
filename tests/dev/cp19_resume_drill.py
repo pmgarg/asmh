@@ -20,10 +20,25 @@ from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
 from asmh.evals.source_review import SourceReviewPort
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's fixtures; keys kept in the state)
 from tests.dev.test_integration_flow import Evidence, carried, trial
+from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture; used with ASMH_DRILL_PI)
 
 STATE = Path(os.environ.get("ASMH_DRILL_STATE", "/nonexistent"))
 WAIT = {"human_wait_s": 0.0, "durable_limits": True}
-ROUNDS = 200
+# ASMH_DRILL_PI=1: every agent task on C's real Pi runtime (containers, B's gateway with the scripted model behind it),
+# carried exactly as tests/dev/kvm_real_model_trial.py carries a real-model trial (no model-double memory)
+PI = os.environ.get("ASMH_DRILL_PI") == "1"
+
+
+def _carry(p, agents):
+    if not PI:
+        return {k: v for k, v in carried(p, agents).items() if k != "protected"}
+    return {"project": p.prj, "clock": p.clock,
+            "agents": {"repos": dict(p.repos), "done": set(), "outputs": {}, "results": {}}}
+
+
+def _kw(request):
+    return {"pi": True} if PI else {}
+ROUNDS = 1500 if os.environ.get("ASMH_DRILL_PI") == "1" else 200
 
 
 def counts(store, prj):
@@ -31,7 +46,7 @@ def counts(store, prj):
         P = u.projections
         lim = P.get("record:trial_limits", prj)
         return {"projects": [x.entity_id for x in P.list("project")],
-                "runs": len(P.list("run")),
+                "runs": len(P.list("execution_run")),
                 "tasks": {t.entity_id: [t.state, t.data.get("kind"), t.data.get("attempt")] for t in P.list("task")},
                 "budget_accounts": sorted(b.entity_id for b in P.list("record:budget_account")),
                 "rework": len(P.list("record:stage_rework")) + len(P.list("record:test_rework")),
@@ -54,30 +69,35 @@ def _plane(producer, verifier):  # noqa: F811
     return SqliteStateStore(STATE / "trial.db"), Evidence(producer, verifier, STATE / "evidence")
 
 
-def test_start(base_registry, producer, verifier):  # noqa: F811
+def test_start(base_registry, producer, verifier, request):  # noqa: F811
+    if PI:
+        request.getfixturevalue("pi_image")
     store, ev = _plane(producer, verifier)
     try:
         p, rec, op, agents = trial(store, evidence=ev, rounds=ROUNDS, work=STATE / "w", merges=True,
                                    policy_registry=base_registry, persistent=True, source_review=_port(),
-                                   conductor_opts=WAIT)
-        carry = carried(p, agents)
-        assert carry["protected"] == {}           # D's persistent store: nothing of the plane is carried
-        (STATE / "carry.pickle").write_bytes(pickle.dumps({k: v for k, v in carry.items() if k != "protected"}))
+                                   conductor_opts=WAIT, **_kw(request))
+        assert PI or carried(p, agents)["protected"] == {}     # D's persistent store: nothing of the plane is carried
+        (STATE / "carry.pickle").write_bytes(pickle.dumps(_carry(p, agents)))
         out = {"outcome": rec.outcome, "errors": [str(e) for e in rec.errors], "project": p.prj,
-               "waiting": p.source_reviewer.waiting(), **counts(store, p.prj)}
+               "waiting": p.source_reviewer.waiting(), "blockers": rec.blockers[:20],
+               "actions": [f"r{a['round']} {a['actor']}: {str(a['action'])[:300]}" for a in rec.actions][-40:],
+               **counts(store, p.prj)}
     finally:
         ev.close()
         store.close()
     (STATE / "result-start.json").write_text(json.dumps(out, default=str))
 
 
-def test_resume(base_registry, producer, verifier):  # noqa: F811
+def test_resume(base_registry, producer, verifier, request):  # noqa: F811
+    if PI:
+        request.getfixturevalue("pi_image")
     carry = pickle.loads((STATE / "carry.pickle").read_bytes())
     store, ev = _plane(producer, verifier)
     try:
         p, rec, op, agents = trial(store, evidence=ev, rounds=ROUNDS, work=STATE / "w", merges=True,
                                    policy_registry=base_registry, persistent=True, resume=carry,
-                                   source_review=_port(), conductor_opts=WAIT)
+                                   source_review=_port(), conductor_opts=WAIT, **_kw(request))
         sr = p.source_reviewer
         out = {"outcome": rec.outcome, "errors": [str(e) for e in rec.errors], "project": p.prj,
                "completion": {k: v for k, v in rec.completion.items() if v},
