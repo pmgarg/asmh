@@ -570,12 +570,30 @@ class ControlPlane:
         route covers the owner's aggregate spend ledger (`ledger_run`, USD 75 cap). There is no unbudgeted path:
         the run id comes from the adapter's start request, never from the caller."""
         routes = tuple(routes)
+        # CP19-07 (S1.17.3/S1.17.5): what each composed gateway enforces, read by model_inventory_problems()
+        self.__dict__.setdefault("_model_gateways", []).append(
+            {"inventory": inventory is not None, "suppliers": getattr(inventory, "suppliers", None) is not None})
 
         def build(start_request: Mapping) -> RoutedGateway:
             return RoutedGateway(ledger_run, requirements_of(start_request), routes, ledger, dict(transports),
                                  inventory=inventory, risk_class=risk_class, observed_version=observed_version,
                                  run_budget=self.budget, run_id=start_request["run_id"])
         return build
+
+    def model_inventory_problems(self) -> list[str]:
+        """Why this plane's model path does not enforce the model inventory (S1.17.3, FR-POL-12) and the supplier
+        register (S1.17.5): no gateway composed, or one composed without ModelInventory or without its supplier
+        register. Empty = every composed gateway refuses an uninventoried, unqualified or unapproved-supplier model.
+        A qualified trial runs only when this is empty (asmh.evals.production); development trials may run without."""
+        gws = list(self.__dict__.get("_model_gateways") or [])
+        if not gws:
+            return ["no model gateway is composed on this plane (S1.17.3)"]
+        out = []
+        if not all(g["inventory"] for g in gws):
+            out.append("a model gateway is composed without the model inventory gate (S1.17.3, FR-POL-12)")
+        if not all(g["suppliers"] for g in gws if g["inventory"]):
+            out.append("a model inventory is composed without the supplier register (S1.17.5)")
+        return out
 
     # ------------------------------------------------------------------------------------------- per project
     def scheduler(self, project_id: str, *, rng: Any = None) -> Scheduler:

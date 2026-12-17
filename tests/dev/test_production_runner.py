@@ -55,7 +55,8 @@ class World:
         self.path = path
         self.reg = TrialRegister(BATCH, path, preregistration=self.pre)
         self.eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
-        self.cp = ComposedPlane(engine=self.eng, store=self.eng.store)
+        self.cp = ComposedPlane(engine=self.eng, store=self.eng.store,
+                                model_inventory_problems=lambda: [])   # its gateways enforce the inventory
         self.runtime = Runtime()
         self.created, self.graded = [], []
         self.candidate, self.env = dict(HARNESS), ENV
@@ -792,3 +793,21 @@ def _kw(w):
                 service=SERVICE, costs_of=dict, human_minutes_of=dict, human=None,
                 protected_roots_of=lambda: w.roots, test_review=w.test_review,
                 verification_plane_of=lambda pid: PlaneStandIn(pid))
+
+
+@pytest.mark.parametrize("gaps", [
+    ["a model gateway is composed without the model inventory gate (S1.17.3, FR-POL-12)"],
+    ["a model inventory is composed without the supplier register (S1.17.5)"],
+    None,                                                           # a plane that cannot say: not composed
+])
+def test_a_trial_on_a_model_path_without_the_inventory_gate_never_starts(p, conducted, gaps):
+    """CP19-07 (S1.17.3/S1.17.5), negative: a qualified trial on a plane whose model gateways do not enforce the model
+    inventory and supplier register is refused before its start line: no project, no launch."""
+    w = World(p)
+    if gaps is None:
+        del w.cp.model_inventory_problems
+    else:
+        w.cp.model_inventory_problems = lambda: list(gaps)
+    with pytest.raises(PolicyDenied, match="S1.17"):
+        w.runner.run(_f(w)["trial_id"])
+    assert w.reg.entries == {} and w.created == [] and w.runtime.launches == 0

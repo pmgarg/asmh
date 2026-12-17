@@ -224,6 +224,12 @@ class QualifiedTrialRunner:
             # refused here rather than run on the wrong mechanism.
             raise PolicyDenied(f"trial {trial_id}: arm {e.get('arm')} is a comparison arm; its mechanism is not "
                                f"composed on the production runner (CP18-03)")
+        # CP19-07 (S1.17.3/S1.17.5): a qualified trial's model calls go only through gateways that enforce the model
+        # inventory and the supplier register; otherwise nothing starts (no start line, no project, no spend)
+        gaps = list(getattr(self.cp, "model_inventory_problems", lambda: ["the plane reports no model inventory "
+                                                                         "composition (S1.17.3)"])())
+        if gaps:
+            raise PolicyDenied(f"trial {trial_id}: " + "; ".join(gaps))
         with self._trial_lock(trial_id):
             entry = self.register.entries.get(trial_id)
             if entry is not None and entry.outcome is not None:          # boundary 6: finished (seal is separate)

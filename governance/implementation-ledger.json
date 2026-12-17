@@ -7717,7 +7717,8 @@
    ],
    "integration_pending": [
     {
-     "item": "ModelInventory (RoutedGateway(inventory=)) is not composed: the plane's gateway routes without the model inventory gate"
+     "item": "ModelInventory (RoutedGateway(inventory=)) is not composed: the plane's gateway routes without the model inventory gate",
+     "progress": "CP19-07 (A/EXIT, Dec 17): ControlPlane.model_inventory_problems() reports every model gateway composed without ModelInventory or without its supplier register; QualifiedTrialRunner refuses a qualified trial before its start line otherwise (tests/dev/test_cp19_model_inventory_composition.py, tests/dev/test_production_runner.py::test_a_trial_on_a_model_path_without_the_inventory_gate_never_starts). Still open: the deployment's governance profile and model qualification are human acts (named human owners), so no composed inventory exists yet; development trials run without it"
     }
    ],
    "limitations": "Integration (CP18-08): Routing, redaction and budget are composed; the inventory gate (approved model versions) is component-tested only."
@@ -7839,7 +7840,8 @@
    "evidence_scope": "COMPONENT",
    "integration_pending": [
     {
-     "item": "RiskRegister, SupplierRegister (OrgContext(suppliers=)) and ConfigurationBaselines are not composed in the plane"
+     "item": "RiskRegister, SupplierRegister (OrgContext(suppliers=)) and ConfigurationBaselines are not composed in the plane",
+     "progress": "CP19-07 (A/EXIT, Dec 17): ControlPlane.model_inventory_problems() reports every model gateway composed without ModelInventory or without its supplier register; QualifiedTrialRunner refuses a qualified trial before its start line otherwise (tests/dev/test_cp19_model_inventory_composition.py, tests/dev/test_production_runner.py::test_a_trial_on_a_model_path_without_the_inventory_gate_never_starts). Still open: the deployment's governance profile and model qualification are human acts (named human owners), so no composed inventory exists yet; development trials run without it"
     }
    ],
    "limitations": "Integration (CP18-08): Component tests only."
