@@ -983,6 +983,9 @@ class ControlPlane:
                  "approved_criteria_of": self._approved_criteria, "critical_of": self._critical,
                  "integration_of": self._integration.get,
                  "configuration_of": self._configuration,
+                 # D's capability register at protected_test.submit (runs 40, 41, 43: a BLACK_BOX test was admitted for
+                 # an obligation whose declared side effects no controller-observed test can see, and reported PASS)
+                 "compilation_of": self._compilation,
                  **({"request_test_review": review_request_port(self.approvals, self.protected_store_of)}
                     if self.protected_store_of else {}),
                  **dict(verify_ports or {})}
@@ -1025,6 +1028,13 @@ class ControlPlane:
             if o.get("id") == obligation_id:
                 return o
         return None
+
+    def _compilation(self, project_id: str) -> Mapping[str, Any] | None:
+        """D's compilation_of port (capability register): the project's CURRENT, valid design compilation (None: no
+        valid design, so D judges the test by its mode alone)."""
+        with self.store.read() as u:
+            content, _ = compilation_of(current_design_record(ReadView(u), project_id))
+        return content
 
     def _configuration(self, project_id: str) -> list | None:
         """D's configuration_of port (CR-0020): the startup settings the project's CURRENT, valid design compilation

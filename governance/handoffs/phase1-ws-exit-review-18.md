@@ -8,7 +8,7 @@ owner under `candidates/integration/findings/`). The equivalent-defect search ac
 
 ## CP17-01 / CP18-01: real-model SDLC run and the agent correction lifecycle (A, C, D; P0)
 
-Not closed: no real-model run has yet completed the SDLC end to end (evidence class FUNCTIONAL_SDLC). Run 43 built and independently verified the product and passed the install journey; its merge waits on the owner's human source review (CR-0017), which only the owner can sign. Every run is
+Not closed: no real-model run has yet completed the SDLC end to end (evidence class FUNCTIONAL_SDLC). Run 43 built the product and independently verified 7 of its 8 obligations (its no-persistence PASS is invalidated: the black-box test could not see the disk, RM-43, CR-0022); its merge waits on the owner's human source review (CR-0017), which only the owner can sign. Owner instruction (Dec 17): results resting on unsupported evidence are kept as history and not counted as verified success (RM-43 runs 40/41/43, RM-44 runs 36/37). Every run is
 provider-backed through the budgeted gateway, every agent run in a Firecracker microVM, and classified honestly by
 `tests/dev/kvm_real_model_trial.py`. Runs 10-43 use Sonnet 5.5. Run 21 was cancelled (USD 0.30 upper bound recorded).
 
@@ -42,13 +42,13 @@ provider-backed through the budgeted gateway, every agent run in a Firecracker m
 | 34 49774162262 | merge refused (install journey) | install.sh run in the install target; pure GET called a write | D cp43 ({source} argv, pure operations); A stand-in |
 | 35 49785934896 | 4 build attempts | a $PORT criterion no black-box test could observe | owner CR-0020 (launch settings); D cp44 test dispute route |
 | 36 49820957946 | merged, PV PASS; P10 | CLI interfaces had no implements link | D cp48 (controller observation per CLI record); A $NAME criterion rule (PORT test was vacuous) |
-| 37 49835531835 | **first past P10**; system verification UNVERIFIABLE | CLI-only criteria never get a level-2 result; spec dropped $PORT; shim refused CR-0020 fields | D cp49; owner CR-0021 (request coverage, C cp17f, B cp38); C cp17h |
+| 37 49835531835 | **first past P10** (partly on stand-in CLI evidence its journey did not exercise, RM-44); system verification UNVERIFIABLE | CLI-only criteria never get a level-2 result; spec dropped $PORT; shim refused CR-0020 fields | D cp49; owner CR-0021 (request coverage, C cp17f, B cp38); C cp17h |
 | 38 49853273154 | DESIGN | stage task budget (40% of USD 2.9) below spend + one reservation | larger run budget (owner cap USD 59.70); D cp50 (driver follows the launched port) |
 | 39 49871140087 | build verification (crash) | microVM black-box executor had no launch settings | D cp52 (guest launch env), cp51 (TEST_REVIEW binds the launch) |
 | 40 49877675828 | build verified after one repair, PV install journey PASS; merge refused | prohibition constraint graph UNEVALUATED; no human path for the judged source review | D batch 73; EXIT runner source review packet signed by the owner (owner card 19:51 UTC Dec 16: review after the run) |
 | 41 49893759862 | build verified attempt 0; merge waits on review | P03/P04 advanced on 2 of 9 approved drafts (spec dropped 400/health/$PORT/build.sh) | C cp17k approved-set coverage; A P03/P04/P07/committer gates; operator re-decides on a changed review |
 | 42 49908080832 | DESIGN (11 requirements, 23 criteria approved) | no DESIGN call for 15 min: SDK 600 s header timeout, silent retries | C cp17l model-channel keep-alive; report lists in-flight calls |
-| 43 49920591244 | **design accepted; build verified attempt 0 (8 obligations PASS: sum, 400, health, PORT, no auth, no persistence, stdlib, fallback); install journey PASS**; merge waits only on the owner's source review | DESIGN task suspended after its accepted compilation (budget share) | stage task budget 60% (A 81827e8); production raised the owner budget escalation as designed (RM-42) |
+| 43 49920591244 | **design accepted; build verified attempt 0 (7 supported obligation PASS: sum, 400, health, PORT, no auth, stdlib, fallback; the no-persistence PASS is INVALIDATED, RM-43)**; install journey PASS; merge waits only on the owner's source review | DESIGN task suspended after its accepted compilation (budget share) | stage task budget 60% (A 81827e8); production raised the owner budget escalation as designed (RM-42) |
 
 CR-0017 (owner cards 2026-12-15 09:03 and 09:04 UTC) made the development QA stand-in able to verify this product:
 installer file writes are product state (cli journey step + file expectation) and spec prohibitions are checked by a
