@@ -446,7 +446,9 @@ class EvaluationOperator:
             # version 5, CR-0024 C3-C5: the controller's deterministic results for exactly this body (D only returns
             # results recorded for the current body digest); missing results never pass
             "test_analysis_passes": _analysis_problem(facts.get("analysis")),
-            "not_vacuous_on_null_candidates": _vacuity_problem(facts)}
+            # version 6, CP19-02: vacuity verified for this body (NOT_RUN / UNAVAILABLE / VACUOUS refuse; no disk
+            # exemption)
+            "vacuity_verified": _vacuity_problem(facts)}
 
     def _review(self, u, a, project: Mapping[str, Any]) -> dict[str, str]:
         subj = a.get("subject") or {}
@@ -490,16 +492,15 @@ def _analysis_problem(analysis: Any) -> str:
 
 
 def _vacuity_problem(facts: Mapping[str, Any]) -> str:
-    """CR-0024 C4: a test that PASSES the controller's null candidates passes regardless of the candidate's behaviour.
-    A test with a disk expectation (CR-0022) may legitimately pass a null candidate (it writes nothing), so its
-    VACUOUS result is a review-packet flag only. Not run or UNAVAILABLE: not a refusal here, and the trial report
-    lists the test as not checked for vacuity."""
-    v = facts.get("vacuity")
-    if not isinstance(v, Mapping) or v.get("status") != "VACUOUS":
-        return ""
-    if facts.get("disk") or facts.get("disk_expectation_digest"):
-        return ""
-    return str(v.get("detail") or f"the test passes against null candidates {v.get('passed_on')}")
+    """Rule version 6 (checkpoint 19 review CP19-02): the test's vacuity must be VERIFIED for exactly this body by the
+    controller's null-candidate runs (D's vacuity_verdict, the one rule the qualification packet uses too). Nothing
+    recorded, a result for another body or an older analysis (NOT_RUN), UNAVAILABLE and VACUOUS all refuse; a disk
+    expectation exempts nothing (a candidate that writes nothing must still fail the test). INAPPLICABLE passes only
+    for an IN_PROCESS test that imports no candidate module; a test whose mode the facts do not state is judged as
+    BLACK_BOX (fail closed)."""
+    from asmh.verify.api import vacuity_verdict
+    ok, why = vacuity_verdict({"mode": facts.get("mode") or "BLACK_BOX"}, facts.get("vacuity"))
+    return "" if ok else (why or "the test's vacuity is not verified")
 
 
 def _spec_submit_effects(u: Any, project_id: str) -> list[dict]:

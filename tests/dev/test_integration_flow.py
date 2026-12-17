@@ -3395,22 +3395,36 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
     op = EvaluationOperator(store, rule, test_facts=p.cp.protected_test_facts,
                             qa_manifests={"SLICE-1": (template, pre)}, operator_allowed=p.cp.operator_allowed,
                             record=p.cp.engine.put_record)
-    build_job = None
+    build_job = plane = None
     if evidence is not None:
+        # CP19-07: the verification and integration plane is composed by production code (D's plane.py), the same
+        # composition EXIT's production runner uses; the harness only supplies its trusted ports
         from asmh.adapters.api import run_result_of as c_run_result_of       # C: the durable K1 run result
-        from asmh.verify.api import EvidencePublisher, build_jobs
-        from asmh.verify.service import DockerExecutor, VerifierService
-        (p.work / "verify").mkdir(parents=True, exist_ok=True)
+        from asmh.sched.integration.githost import GitHost
+        from asmh.sched.integration.plane import verification_plane
+        from asmh.thread.api import evidence_status
+        from asmh.verify.service import DockerExecutor
         executor = (p.cp.verification_executor(artefacts=p.microvm["artefacts"], rootfs=p.microvm["rootfs"],
                                                 require_microvm=True) if getattr(p, "microvm", None) else DockerExecutor())
-        verifier = VerifierService(executor, p.protected_store(p.prj), p.work / "verify")
-        pub = EvidencePublisher(evidence.producer, evidence.store(p.prj), p.prj, p.clock.iso,
-                                {"version": "1.0.0-phase1.1", "digest": POL}, "0.1.0")
-        vc = p.cp.verification(verifier, pub)
-        build_job = build_jobs(p.eng, repo_of=(runtime.repo_of if runtime else lambda d: p.repos.get(d.get("current_run_id"))),
-                               product_of=lambda pid: TRIAL_PRODUCT,
-                               protected_store_of=p.cp.protected_store_of,
-                               run_result_of=c_run_result_of)
+        # CP19-02 (operator rule v6): every TEST_REVIEW needs the controller's null-candidate vacuity run, through the
+        # same executor that verifies the candidates
+        p.cp.vacuity_executor = executor
+        plane = verification_plane(
+            p.cp, p.prj, executor=executor, workdir=p.work, evidence_producer=evidence.producer,
+            evidence_store_of=evidence.store, evidence_status=evidence_status,
+            policy={"version": "1.0.0-phase1.1", "digest": POL}, harness_version="0.1.0",
+            product_of=lambda pid: TRIAL_PRODUCT,
+            repo_of=(runtime.repo_of if runtime else lambda d: p.repos.get(d.get("current_run_id"))),
+            run_result_of=c_run_result_of,
+            system_repo_of=lambda pid: p.product_repo if merges else _latest_build_repo(p, pid),
+            merges=bool(merges), host=(p.host_factory or GitHost)(p.product_repo) if merges else None,
+            repo_name="asmh-product", protected_branches=("main",), policy_allows=MergePolicy(),
+            human_roles=OPERATOR_DIRECTORY.human_roles, qa_signers=qa_register,
+            candidate_source_of=runtime.candidate_source_of if runtime else None, merge_ports=merge_ports)
+        vc, build_job = plane.controller, plane.build_job
+        versions[0] = plane.versions
+        if getattr(p, "sysev", None):       # P12 reads the CLI records only with the product suite in force
+            p.sysev[0] = plane.system_evidence
     else:
         vc = p.cp.verification(None, None)
     jobs = p.cp.protected_test_jobs(p.task_budget)
@@ -3424,49 +3438,12 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                "test_reviews": lambda pid: said(a for a in jobs.bind_reviews(pid) if a.get("action") != "WAITING"),
                "verification": lambda pid: said(vc.work(pid, build_job=build_job))}
     if evidence is not None:
-        from asmh.verify.api import SystemVerification, system_jobs
         tm = p.cp.trace_maintainer()
-        system = SystemVerification(p.eng, verifier, pub, p.clock.iso)
-        system_job = system_jobs(p.eng, repo_of=lambda pid: p.product_repo if merges else _latest_build_repo(p, pid),
-                                 product_of=lambda pid: TRIAL_PRODUCT, protected_store_of=p.cp.protected_store_of)
+        system, system_job = plane.system, plane.system_job
         workers["trace"] = lambda pid: [f"{a['action']} {a['edge']}" for a in tm.step(pid)]
         if merges:
-            from asmh.sched.integration.githost import GitHost
-            from asmh.sched.integration.worker import IntegrationWorker, merge_checks
-            from asmh.thread.api import evidence_status
-            from asmh.verify.api import HumanJudgedReview, ProductValidation, verification_versions
-            host = (p.host_factory or GitHost)(p.product_repo)
-            (p.work / "product").mkdir(parents=True, exist_ok=True)
-            # CR-0017 part 2: a JUDGED check (a specification prohibition's source review) is decided by a human
-            # reviewer through a REVIEW approval; never the eval operator (D 02cc5cc)
-            pv = ProductValidation(p.eng, p.clock.iso, services_of=lambda pid: {},
-                                   human_roles=OPERATOR_DIRECTORY.human_roles, workdir=p.work / "product",
-                                   qa_signers=qa_register,
-                                   judge=HumanJudgedReview(p.eng, p.cp.approvals,
-                                                           human_roles=OPERATOR_DIRECTORY.human_roles),
-                                   publisher=pub)       # run 32 (CR-0018): signed evidence of CLI-only criteria
-            p.pv = pv
-            system.product = pv                 # run 37: CLI-only criteria from the merge session of the integrated tree
-            if getattr(p, "sysev", None):       # P12 reads the CLI records only with the product suite in force
-                from asmh.verify.api import system_evidence
-                p.sysev[0] = system_evidence(evidence_store_of=evidence.store, protected_store_of=p.cp.protected_store_of,
-                                             evidence_status=evidence_status, policy_digest_of=lambda pid: POL,
-                                             product_suite_of=pv.product_suite)
-            # the product-validation suite is in force only in its own environment (B's suite_environments)
-            versions[0] = verification_versions(p.eng, p.cp.protected_store_of, policy_digest_of=lambda pid: POL,
-                                                product_suite_of=pv.product_suite)
-            checks = merge_checks(p.eng, evidence_store_of=evidence.store, evidence_status=evidence_status,
-                                  current_versions_of=lambda pid, d: versions[0](pid, d), policy_allows=MergePolicy(),
-                                  policy_version=lambda: "1.0.0-phase1.1", protected_store_of=p.cp.protected_store_of,
-                                  host_of=lambda pid: host, product_validation_of=pv.merge_check,
-                                  # run 39 (CR-0017): prohibitions are decided by the human judged source review
-                                  **({"constraint_graph_of": pv.prohibition_review} | dict(merge_ports or {})))
-            ctl = p.cp.integration_controller(host, checks, project_id=p.prj)
-            p.cp.external_operations({"MERGE": p.cp.merge_adapter(host, project_id=p.prj, repo="asmh-product",
-                                                                  protected={"main"})})
-            integ = IntegrationWorker(lambda pid: ctl if pid == p.prj else None, verifier,
-                                      job_of=lambda t: build_job({"subject": {"id": t}}), clock=p.clock.iso, product=pv,
-                                      **({"candidate_source_of": runtime.candidate_source_of} if runtime else {}))
+            pv = p.pv = plane.product
+            integ = plane.worker
 
             # CR-0012 amendment 3: the operator registers the slice template a human QA pre-attested (never attests)
             if dev_qa:
