@@ -24,6 +24,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import ValidationError
 from asmh.sched.integration.controller import IntegrationController
+from asmh.sched.turns import sandbox_worker
 from asmh.sched.integration.worker import IntegrationWorker, merge_checks
 from asmh.verify.api import (EvidencePublisher, HumanJudgedReview, ProductValidation, SystemVerification,
                              VerifierService, build_jobs, product_qualification, system_evidence, system_jobs,
@@ -56,12 +57,14 @@ class VerificationPlane:
     def workers(self) -> dict[str, Callable[[str], list]]:
         """{name: fn(project_id) -> actions} for one conductor round: verification of build tasks, system verification
         and, when merges are composed, the integration worker (merge requests, product validation, merge)."""
+        # each runs sandboxes in its turn (candidate builds and suites, the system suite, the merge's product
+        # validation): its turn is taken without the plane's mutation lock (asmh.sched.turns, CP19-01)
         out: dict[str, Callable[[str], list]] = {
-            "verification": lambda pid: list(self.controller.work(pid, build_job=self.build_job)),
-            "system": lambda pid: list(self.system.work(pid, system_job=self.system_job)),
+            "verification": sandbox_worker(lambda pid: list(self.controller.work(pid, build_job=self.build_job))),
+            "system": sandbox_worker(lambda pid: list(self.system.work(pid, system_job=self.system_job))),
         }
         if self.worker is not None:
-            out["integration"] = lambda pid: list(self.worker.work(pid))
+            out["integration"] = sandbox_worker(lambda pid: list(self.worker.work(pid)))
         return out
 
 

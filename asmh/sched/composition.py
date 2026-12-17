@@ -33,9 +33,10 @@ from __future__ import annotations
 import subprocess
 import threading
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
@@ -71,6 +72,7 @@ from asmh.sched.replanner import Replanner
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER, criterion_requirement
 from asmh.sched.task_effects import TaskRunEffects, task_binds
 from asmh.sched.budget import BudgetControl
+from asmh.sched.turns import SANDBOX_WORKER, sandbox_worker
 from asmh.sched.recovery import RecoveryManager
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.security.api import (DependencyController, EngineRunLeases, IsolationRecorder, RoutedGateway, RunCredentials,
@@ -169,6 +171,104 @@ class ApprovalsPort:
                                     required_acknowledgements=list(must_acknowledge))
 
 
+class PlaneLock:
+    """The plane's ONE process-wide mutation lock (CP19-01 pi-runtime drill, checkpoint 21).
+
+    Two kinds of thread change the control plane's committed state in one process: the conductor (scheduler loop) on
+    the main thread, and the run channels' request threads (a Pi run's control socket: heartbeat lease renewal,
+    proposals through the proposal pipeline, results; its model socket: budget reservations). The engine's
+    optimistic versions keep each single transaction consistent, but an actor that decides from what it read and then
+    acts in later transactions was interleaved by the other kind of thread: the evaluation operator read a DRAFT
+    requirement, recorded its PENDING submit and then submitted it, while an elicitation run's requirement.draft
+    proposal (request thread) re-attached the set review to every draft in between, so the submit failed "stale entity
+    version" and the requirement was never submitted (trial STALLED at round ~15). Every such mutation now runs under
+    this lock: the run endpoints take it per state-changing request (SerializedRunEndpoints), the gateway's budget
+    reservation per call (BudgetControl), the conductor per actor turn. Re-entrant (an actor's own nested calls).
+
+    A sandbox run (a container: candidate verification, the null-candidate vacuity run) is never done under it: the
+    workers that run sandboxes take no turn lock (`sandbox_worker`), and an A-owned step that must run one inside a
+    turn does it in `released()`, which gives the lock up only where it is held exactly once by this thread and no
+    INNER lock is (a store lock taken after this one: the state store's, a protected store's), so the run's channels
+    keep answering while it runs. Lock order is always this lock, then a store's: re-taking this one while a store's
+    is held would invert it (a request thread holding this lock and waiting for the store would deadlock)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._owner: int | None = None
+        self._depth = 0
+        self._inner: list[Callable[[], bool]] = []
+
+    def inner(self, held: Callable[[], bool]) -> None:
+        """Register an inner lock by its "held by the calling thread" check (see `released`)."""
+        self._inner.append(held)
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        ok = self._lock.acquire(blocking, timeout)
+        if ok:
+            self._owner = threading.get_ident()
+            self._depth += 1
+        return ok
+
+    def release(self) -> None:
+        if self._owner != threading.get_ident():
+            raise RuntimeError("PlaneLock released by a thread that does not hold it")
+        self._depth -= 1
+        if not self._depth:
+            self._owner = None
+        self._lock.release()
+
+    def __enter__(self) -> "PlaneLock":
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.release()
+
+    def held(self) -> bool:
+        """True when the calling thread holds the lock."""
+        return self._owner == threading.get_ident()
+
+    @contextmanager
+    def released(self) -> Iterator[bool]:
+        """Run the block without the lock when this thread holds it exactly once (yields True), else unchanged
+        (yields False: not held, held by an enclosing critical section that may not be split, or an inner lock is
+        held by this thread)."""
+        if not self.held() or self._depth != 1 or any(held() for held in self._inner):
+            yield False
+            return
+        self.release()
+        try:
+            yield True
+        finally:
+            self.acquire()
+
+
+def owned_by_caller(lock: Any) -> bool:
+    """True when ``lock`` (a threading.RLock, or None) is held by the calling thread."""
+    owned = getattr(lock, "_is_owned", None)
+    return bool(owned()) if callable(owned) else False
+
+
+class SerializedRunEndpoints(RunEndpoints):
+    """C's B2 run endpoints with every state-changing request (heartbeat: lease renewal; proposals: the proposal
+    pipeline; result: R12/R13 and T06) under the plane's mutation lock (PlaneLock). A permission request is not: it
+    changes nothing and its K1 250 ms decision must not wait for a conductor turn; telemetry (events) is not either: it
+    only appends its own records. Two deliveries of one request (the runtime retries with the SAME idempotency key when
+    its first delivery is slow) are handled one after the other, so the second replays the first's reply."""
+
+    UNSERIALIZED = frozenset({"permission", "events"})
+
+    def __init__(self, *, mutations: PlaneLock, **kw: Any) -> None:
+        super().__init__(**kw)
+        self.mutations = mutations
+
+    def handle(self, endpoint: str, run_id: str, *, token: str | None, idempotency_key: str | None, body: Any):
+        if endpoint in self.UNSERIALIZED:
+            return super().handle(endpoint, run_id, token=token, idempotency_key=idempotency_key, body=body)
+        with self.mutations:
+            return super().handle(endpoint, run_id, token=token, idempotency_key=idempotency_key, body=body)
+
+
 class SerializedStore:
     """One process-wide store object behind one re-entrant lock: every method call on it runs alone.
 
@@ -204,6 +304,10 @@ class SerializedStore:
 
     def __repr__(self) -> str:
         return f"SerializedStore({self._store!r})"
+
+    def held_by_caller(self) -> bool:
+        """True while the calling thread is inside a call on this store (PlaneLock.inner)."""
+        return owned_by_caller(self._lock)
 
 
 def _mount_plan_check(assurance_type: str, mounts: Any, network: str, identity: str | None) -> None:
@@ -279,6 +383,14 @@ class ControlPlane:
     policy_engine: Any = None
 
     def __post_init__(self):
+        # CP19-01 pi-runtime drill: the ONE process-wide lock every control-plane mutation of a channel request
+        # thread and every conductor turn runs under (PlaneLock)
+        self.mutations = PlaneLock()
+        # its inner locks: the state store's (a store.read()/transaction() open on this thread) and every persistent
+        # protected store's (a call on it open on this thread)
+        self.mutations.inner(lambda: owned_by_caller(getattr(self.store, "_lock", None)))
+        self.mutations.inner(lambda: any(s.held_by_caller() for s in list(getattr(self, "_persistent_stores", {})
+                                                                         .values())))
         if self.protected_store_of is None and self.protected_root is not None:
             self._persistent_stores: dict[str, Any] = {}
             self._persistent_lock = threading.Lock()         # two threads never load the same file twice
@@ -375,7 +487,7 @@ class ControlPlane:
         # gateway/tool broker: reserve_or_suspend, settle, release. A budget suspension takes the run's checkpoint
         # through the plane's one run-checkpoint port, the same one the consultation suspension uses (run 9)
         self.run_checkpoint: Callable[[str], Any] | None = None
-        self.budget = BudgetControl(self.engine, checkpoint=self._checkpoint_run)
+        self.budget = BudgetControl(self.engine, checkpoint=self._checkpoint_run, serial=self.mutations)
         self.triggers = TriggerRouter(self.engine)        # condition-triggered K2 transitions (advance after each step)
         self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt,   # reviews, ADRs, checks
                                                  escalate=self._escalate)   # CR-0022 condition 12: capability gaps
@@ -1381,8 +1493,25 @@ class ControlPlane:
                            values=None if fac is None else list(fac.get("then_values") or ()), polarity=pol)
         vac = self.vacuity_of(project_id)                  # N2-15: this project's own executor and test port
         if vac is not None:
-            store.vacuity_check(PROTECTED_CONTROLLER, handle, vac[0], port=vac[1])
+            self._vacuity_run(store, handle, *vac)
         return True
+
+    def _vacuity_run(self, store: Any, handle: str, executor: Any, port: int) -> None:
+        """D's null-candidate vacuity run of one stored test. CP19-01 (pi-runtime drill): the null candidates run in
+        sandboxes for seconds each; done inside one store call (vacuity_check), the plane's protected store and, inside
+        a conductor turn, the plane's mutation lock were held all that time, so a test author's protected_test.submit
+        (request thread) waited past its K1 delivery timeout, was delivered again, ran twice and its run ended without
+        a result (the trial waited to WALL_LIMIT on a run left RUNNING). Now the store is called before (the access)
+        and after (the record) and the sandboxes run with neither held (PlaneLock.released: only where this thread
+        holds the plane lock once, i.e. no store call or other critical section of its own is open). A store without
+        the split API (a test double) runs vacuity_check, inside whatever is held."""
+        if not callable(getattr(store, "vacuity_job", None)):
+            store.vacuity_check(PROTECTED_CONTROLLER, handle, executor, port=port)
+            return
+        run = store.vacuity_job(PROTECTED_CONTROLLER, handle)
+        with self.mutations.released():
+            run.run(executor, port=port)
+        store.record_vacuity(PROTECTED_CONTROLLER, run)
 
     def register_vacuity(self, project_id: str, executor: Any, port_of: Callable[[], int]) -> None:
         """Cold review N2-15: the null-candidate vacuity port of ONE project (its verification plane's isolated executor
@@ -1503,7 +1632,9 @@ class ControlPlane:
                 return None
         runs = EngineRunDirectory(self.store, authenticate=authenticate, policy_bundle=policy_bundle,
                                   clock=self.clock.dt)
-        return RunEndpoints(store=self.store, sink=sink, policy=decider, clock=self.clock.dt, runs=runs)
+        # CP19-01: every state-changing request runs under the plane's mutation lock (SerializedRunEndpoints)
+        return SerializedRunEndpoints(mutations=self.mutations, store=self.store, sink=sink, policy=decider,
+                                      clock=self.clock.dt, runs=runs)
 
     def run_identity(self, keys: Mapping[str, bytes], active_kid: str) -> WorkloadIdentityIssuer:
         """B's lease-bound run-token issuer over this plane's task leases (S1.5.3)."""
@@ -1523,5 +1654,6 @@ class ControlPlane:
                          extra=extra)
 
 
-__all__ = ["ApprovalsPort", "Clock", "ControlPlane", "IN_TXN", "MAX_ATTEMPTS", "PREDICATES", "project_binds",
+__all__ = ["ApprovalsPort", "Clock", "ControlPlane", "IN_TXN", "MAX_ATTEMPTS", "PlaneLock", "PREDICATES",
+           "SANDBOX_WORKER", "SerializedRunEndpoints", "SerializedStore", "project_binds", "sandbox_worker",
            "task_binds"]

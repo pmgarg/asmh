@@ -43,11 +43,13 @@ evidence (exit_report.py)."""
 from __future__ import annotations
 
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Mapping, Protocol
 
 from asmh.context.api import PROTECTED_DECLARATION, declare_protected_inputs_from_records
+from asmh.sched.api import SANDBOX_WORKER
 from asmh.core.api import (TRIAL_RUNNER, AsmhError, Command, Conflict, PolicyDenied, ReadView, budget_account,
                            evaluation_of, record_digest, thaw)
 
@@ -574,7 +576,9 @@ class Conductor:
         if self.launcher is not None:
             self._turn(rec, "launcher", lambda: [f"R01 {r}" for r in self.launcher.launch_all(pid)])
         for name, fn in self.workers.items():
-            self._turn(rec, name, lambda fn=fn: fn(pid))
+            # a worker that runs sandboxes (asmh.sched.composition.sandbox_worker) takes its turn without the
+            # plane's mutation lock, so the live runs' channels are not held for the length of a sandbox run
+            self._turn(rec, name, lambda fn=fn: fn(pid), serialized=not getattr(fn, SANDBOX_WORKER, False))
         self._turn(rec, "human", self._answer_approvals)
         bookkeeping = 0
         if self.jobs is not None:
@@ -617,7 +621,17 @@ class Conductor:
                 out[name] = self._tokens.get(name)
         return out
 
-    def _turn(self, rec: TrialRecord, actor: str, fn: Callable[[], list[str]]) -> None:
+    def _turn(self, rec: TrialRecord, actor: str, fn: Callable[[], list[str]], *, serialized: bool = True) -> None:
+        """One actor's turn. CP19-01 (pi-runtime drill): a turn runs under the plane's ONE mutation lock
+        (`cp.mutations`, asmh.sched.composition.PlaneLock) that the run channels' request threads take for every
+        state-changing request, so what an actor read and what it then does in later transactions are never
+        interleaved by a proposal, a result or a lease renewal of a live run (the operator's SPEC submit failed "stale
+        entity version" when an elicitation run's requirement draft landed between its decision and its act)."""
+        lock = getattr(self.cp, "mutations", None) if serialized else None
+        with lock if lock is not None else nullcontext():
+            self._turn_body(rec, actor, fn)
+
+    def _turn_body(self, rec: TrialRecord, actor: str, fn: Callable[[], list[str]]) -> None:
         try:
             done = fn() or []
         except AsmhError as exc:         # an actor refused: recorded, the loop goes on (the guard said no)
