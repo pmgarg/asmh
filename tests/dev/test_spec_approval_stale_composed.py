@@ -28,10 +28,9 @@ def test_superseding_a_requirement_marks_its_spec_approval_stale_in_the_same_tra
     # approvals whose binding still holds stay GRANTED (the discovery approval, the design reviews)
     others = [a for a in p.listing("approval") if a.data.get("kind") != "SPEC"]
     assert others and all(a.state == "GRANTED" for a in others), [(a.data.get("kind"), a.state) for a in others]
-    # v2's SPEC approval bound the request coverage report taken while v1 was still APPROVED; v1's supersession
-    # changes the requirements that report read (CR-0021 section 10), so it is no longer current either: STALE,
-    # and v2 needs a fresh coverage report and approval (before FR-GT-05 it silently stopped counting)
-    assert p.proj("approval", fresh.entity_id).state == "STALE"
+    # v2's SPEC approval binds a coverage report taken over the spec as it is after Q04 (C: a pending successor
+    # replaces its predecessor in the judged set), so the supersession leaves it current: approved once, not twice
+    assert p.proj("approval", fresh.entity_id).state == "GRANTED"
     with store.read() as u:
         stale = [e for e in u.events.since(0) if e.envelope["subject"]["id"] == old.entity_id
                  and e.envelope.get("transition_id") == "A04"]
