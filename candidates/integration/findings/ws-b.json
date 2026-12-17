@@ -730,6 +730,39 @@
     "Recovery is the operator CLI on the signer host; no K4 route or human-approval workflow for key recovery."
    ],
    "equivalent_search": "Reviewer CLOSED at checkpoint 18. Every path that can create key material (ensure, rotate, start-up provisioning) checked."
+  },
+  {
+   "id": "CP20-06",
+   "title": "Paid model calls bound to the exact authorised reservation",
+   "owners": [
+    "B",
+    "EXIT"
+   ],
+   "root_cause": "The gateway checked only that the caller-supplied ledger mapping held one open entry covering the budget; it did not check purpose, workstream or resume continuation, nor re-read the ledger file.",
+   "builder_status": "CORRECTED",
+   "correction": "RoutedGateway re-reads governance/budget/model-spend.json before every call on a paid route and applies reservation_cover (A's fields): one entry, usd null, workstream A/EXIT, purpose naming real-model-trial.yml, reserved_usd >= budget; a -resume reservation needs its base closed with base.usd + budget <= min(base.reserved_usd, 10). Defense in depth behind A's tools/model_budget.py check --reservation.",
+   "code": [
+    "asmh/security/model_routes.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_model_routes.py::test_unknown_closed_duplicated_and_mismatched_reservations_refuse_before_forwarding",
+    "tests/dev/test_model_routes.py::test_an_unreadable_ledger_file_refuses_a_paid_call",
+    "tests/dev/test_model_routes.py::test_a_resume_continues_its_closed_base_without_resetting_the_budget"
+   ],
+   "positive_tests": [
+    "tests/dev/test_model_routes.py::test_a_paid_route_forwards_only_under_its_exact_open_real_model_reservation"
+   ],
+   "production_evidence": [
+    {
+     "kind": "CI",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/50092546168",
+     "note": "cp43 5e876dd8, all jobs green"
+    }
+   ],
+   "limitations": [
+    "Scripted and test-double transports are not paid paths and are not reservation-checked."
+   ],
+   "equivalent_search": "Every construction of RoutedGateway (model_gateway_for, real-model trial helper, Pi adapter tests) goes through handle(), where the check runs."
   }
  ]
 }

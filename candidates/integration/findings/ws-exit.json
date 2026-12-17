@@ -896,9 +896,16 @@
     "tests/dev/test_run_archive_replay.py::test_replay_classifies_each_refusal_against_its_bound_case",
     "tests/dev/test_cr0024_test_analysis.py::test_a_positive_check_is_still_not_a_negative_case",
     "tests/dev/test_cr0024_test_analysis.py::test_a_success_status_through_a_helper_is_still_not_a_negative_case",
-    "tests/dev/test_cr0024_test_analysis.py::test_a_missing_or_constant_assertion_is_reported"
+    "tests/dev/test_cr0024_test_analysis.py::test_a_missing_or_constant_assertion_is_reported",
+    "tests/dev/test_run46_rootcause.py::test_a_prompt_over_the_kernel_argument_limit_reaches_pi_whole",
+    "tests/dev/test_run46_rootcause.py::test_the_reaper_fails_the_task_at_the_lease_expiry_limit_on_the_composed_plane"
    ],
    "production_evidence": [
+    {
+     "kind": "REAL_MODEL",
+     "ref": "https://github.com/pmgarg/asmh/actions/runs/50059217015",
+     "note": "run 46 (USD 0.502733): NO_PROGRESS in RESEARCH; root cause Pi's prompt on argv over the 128 KiB limit (E2BIG) and a reaper that never failed at the expiry limit; fixed 7f579bb, C b169d14/7805c78; zero-cost scale preflight on the real Pi runtime added before every paid run (a5322d7)"
+    },
     {
      "kind": "REAL_MODEL",
      "ref": "https://github.com/pmgarg/asmh/actions/runs/50006116994",
@@ -1016,6 +1023,7 @@
     }
    ],
    "limitations": [
+    "run 46 (CP19-01 durable human wait on the persistent store) never reached the review: NO_PROGRESS in RESEARCH (E2BIG); its kept state is in the earlier unkeyed format and is not resumable. No paid run since.",
     "Open: no real-model run has completed the SDLC end to end (FUNCTIONAL_SDLC). Runs 32-45 reached a merged or verified increment; run 45 (best: every stage SUCCEEDED, build verified at attempt 0 with 8/8 obligations, install journey PASS) and run 43 wait at merge for the owner's human source review (CR-0017), which only the owner can sign. Run 44 stalled on false test-analysis refusals (RM-49). Runs 1-14 are DIAGNOSTIC; results on vacuous evidence are invalidated (RM-43, RM-44).",
     "A task's first lease (T03) is still judged on the first-call floor: a task whose first call cannot fit is refused once (one suspension, one escalation), never in a loop.",
     "control-plane-created tasks (stage tasks, TEST_AUTHORING jobs, rework) are not checked against MIN_RUN_CALLS at creation; a too-small configured budget shows as a lease refusal in the stall report, not an in-run finding (equivalent-defect search, class B1)",
@@ -1169,14 +1177,19 @@
    ],
    "root_cause": "runner pieces composed only in tests",
    "builder_status": "IN_PROGRESS",
-   "correction": "QualifiedTrialRunner: authorization, register, conductor, grading, signed execution, seal; recovery (CP18-04), protected roots (CP18-05), no-product (CP18-06), mechanisms (CP18-03).",
+   "correction": "QualifiedTrialRunner: authorization, register, conductor, grading, signed execution, seal; recovery (CP18-04), protected roots (CP18-05), no-product (CP18-06), mechanisms (CP18-03). Checkpoint 21 (owner decision 2026-12-17 14:13 UTC, option 1): comparison arms A-E run as distinct mechanisms (asmh/evals/arm_mechanisms.py) on the plane's shared run controls (asmh/evals/arm_runner.py: B's policy decider, B's RoutedGateway, B's arm-session identity, protected-root check, frozen grader, B's observed_controls), c042523, 43860b0; harness errors are INFRASTRUCTURE_FAILURE, never an eligible trial; paid routes need QUALIFIED isolation and a secret inventory; visible-test feedback runs the task's original tests in a harness-owned directory (b57d9ab, f709656, 923f45a). The production runner still refuses comparison-arm trials, naming MICROVM_SESSION_GAP and ARM_TRIAL_PATH_GAP.",
    "code": [
+    "asmh/evals/arm_mechanisms.py",
+    "asmh/evals/arm_runner.py",
     "asmh/evals/production.py"
    ],
    "negative_tests": [
     "tests/dev/test_trial_results.py::test_a_registered_trial_runs_only_on_the_execution_its_authorization_covers",
     "tests/dev/test_trial_results.py::test_a_supplied_callback_never_replaces_the_derived_authority_recheck",
-    "tests/dev/test_production_runner.py::test_the_runner_never_signs_a_trial_whose_qa_manifest_is_synthetic_or_unsigned"
+    "tests/dev/test_production_runner.py::test_the_runner_never_signs_a_trial_whose_qa_manifest_is_synthetic_or_unsigned",
+    "tests/dev/test_cp21_arms_negative.py::test_a_mechanism_cannot_be_labelled_as_another_kind",
+    "tests/dev/test_cp21_arms_negative.py::test_a_paid_route_is_refused_without_qualified_isolation_and_a_secret_inventory",
+    "tests/dev/test_cp21_arms_negative.py::test_a_transport_or_provider_error_is_an_infrastructure_failure_even_for_a_non_scaling_arm"
    ],
    "production_evidence": [
     {
@@ -1186,10 +1199,13 @@
     }
    ],
    "limitations": [
-    "Comparison arms A-E refused (mechanisms not composed).",
+    "Comparison arms A-E are composed as mechanisms but refused for qualified execution (MICROVM_SESSION_GAP, ARM_TRIAL_PATH_GAP).",
     "No run on the owner's evaluator deployment."
    ],
-   "equivalent_search": "CP18-03..06"
+   "equivalent_search": "CP18-03..06",
+   "positive_tests": [
+    "tests/dev/test_cp21_arms_mechanisms.py::test_every_arm_runs_end_to_end_through_the_shared_controls_and_is_graded"
+   ]
   },
   {
    "id": "CP18-01",
@@ -1282,23 +1298,30 @@
    ],
    "root_cause": "configuration identity was a registered digest, not derived from what ran",
    "builder_status": "IN_PROGRESS",
-   "correction": "asmh/evals/arms.py ArmMechanism: identity = settings + kind + implementation + source digest; config digest derived from it; mechanism re-checked at start, every round and finish; relabelling and foreign planes refused; signed controls = B's observed_controls from committed enforcement records.",
+   "correction": "asmh/evals/arms.py ArmMechanism: identity = settings + kind + implementation + source digest; config digest derived from it; mechanism re-checked at start, every round and finish; relabelling and foreign planes refused; signed controls = B's observed_controls from committed enforcement records. Checkpoint 21 (owner decision 2026-12-17 14:13 UTC, option 1): comparison arms A-E run as distinct mechanisms (asmh/evals/arm_mechanisms.py) on the plane's shared run controls (asmh/evals/arm_runner.py: B's policy decider, B's RoutedGateway, B's arm-session identity, protected-root check, frozen grader, B's observed_controls), c042523, 43860b0; harness errors are INFRASTRUCTURE_FAILURE, never an eligible trial; paid routes need QUALIFIED isolation and a secret inventory; visible-test feedback runs the task's original tests in a harness-owned directory (b57d9ab, f709656, 923f45a). The production runner still refuses comparison-arm trials, naming MICROVM_SESSION_GAP and ARM_TRIAL_PATH_GAP.",
    "code": [
+    "asmh/evals/arm_mechanisms.py",
+    "asmh/evals/arm_runner.py",
     "asmh/evals/arms.py",
     "asmh/evals/production.py"
    ],
    "negative_tests": [
     "tests/dev/test_production_runner.py::test_a_full_asmh_execution_cannot_be_relabelled_as_a_baseline_or_another_configuration",
     "tests/dev/test_production_runner.py::test_an_ablation_the_composed_mechanism_does_not_apply_is_refused",
-    "tests/dev/test_production_runner.py::test_a_mechanism_changed_during_the_trial_withdraws_its_authority"
+    "tests/dev/test_production_runner.py::test_a_mechanism_changed_during_the_trial_withdraws_its_authority",
+    "tests/dev/test_cp21_arms_negative.py::test_a_mechanism_cannot_be_labelled_as_another_kind",
+    "tests/dev/test_cp21_arms_negative.py::test_a_paid_route_is_refused_without_qualified_isolation_and_a_secret_inventory",
+    "tests/dev/test_cp21_arms_negative.py::test_a_transport_or_provider_error_is_an_infrastructure_failure_even_for_a_non_scaling_arm"
    ],
    "positive_tests": [
-    "tests/dev/test_production_runner.py::test_the_signed_controls_are_the_observed_ones_not_the_configured_ones"
+    "tests/dev/test_production_runner.py::test_the_signed_controls_are_the_observed_ones_not_the_configured_ones",
+    "tests/dev/test_cp21_arms_mechanisms.py::test_every_arm_runs_end_to_end_through_the_shared_controls_and_is_graded"
    ],
    "production_evidence": [],
    "limitations": [
-    "Comparison arm mechanisms A-E (S1.15.2, S1.17.9 NOT_STARTED) are not composed; their trials are refused.",
-    "The plane applies no ablation setting yet, so F-minus is refused."
+    "Comparison arms A-E run only under development namespace isolation; no microVM session isolation (MICROVM_SESSION_GAP) and no arm path on QualifiedTrialRunner (ARM_TRIAL_PATH_GAP), so their qualified trials are refused (S1.15.2, S1.17.9).",
+    "The plane applies no ablation setting yet, so F-minus is refused.",
+    "Arm items corrected after internal cold review 3 (N3-01, N3-06) are not re-reviewed (candidates/integration/cp21-internal-review-register.md)."
    ],
    "equivalent_search": "N04, CP17-03"
   },
@@ -1441,7 +1464,8 @@
    ],
    "negative_tests": [
     "tests/dev/test_cp19_durable_human_wait.py::test_a_decision_by_an_unregistered_key_is_refused_by_the_new_process_and_the_trial_keeps_waiting",
-    "tests/dev/test_run41_approved_coverage.py::test_the_operator_never_decides_a_draft_on_a_state_older_than_its_attached_review"
+    "tests/dev/test_run41_approved_coverage.py::test_the_operator_never_decides_a_draft_on_a_state_older_than_its_attached_review",
+    "tests/dev/test_plane_protected_store_threads.py::test_the_plane_serializes_its_persistent_protected_store_across_threads"
    ],
    "positive_tests": [
     "tests/dev/test_cp19_durable_human_wait.py::test_a_trial_waiting_for_the_source_review_resumes_in_a_new_process_after_the_decision"
@@ -1449,7 +1473,8 @@
    "production_evidence": [],
    "limitations": [
     "run 45 (50006116994) kept its state in memory (InMemory store): it cannot be resumed, and signing its packets would not complete it; its owner review applies to a new run",
-    "no paid run has yet waited for and resumed on the owner's real decision"
+    "no paid run has yet waited for and resumed on the owner's real decision",
+    "after the checkpoint 20 closure, the Pi-runtime drill regressed on checkpoint 21: the plane's persistent protected store was shared across the conductor thread and the control channel's request threads without a lock (refused seal); fixed by b63790e (SerializedStore) with a thread test. The reviewer's closure is unchanged; this note is builder evidence only"
    ],
    "equivalent_search": "every human port the conductor answers (source review, test review, spec, escalation) re-asks while open; no wait counts as progress"
   },
@@ -1492,7 +1517,7 @@
    ],
    "root_cause": "the replay gate judged a refusal against any SUCCEEDED build task of the run, not against the exact test, requirement version, candidate and verification evidence, and could not tell a correct rejection from a regression",
    "builder_status": "CORRECTED",
-   "correction": "each replay case binds test digest, requirement version, candidate and the PASS evidence ids of the obligation set; evidence revoked at archive time and evals/replay/invalidated.json entries (runs 40, 41, 43's TO-ADD-NOPERSIST) unbind cases; classes ACCEPTED, CORRECT_REJECTION, STILL_REFUSED, STRENGTHENED, REGRESSION, UNCONFIRMED, NOT_REPLAYABLE; only REGRESSION and incomplete archives fail the gate, reported apart; the public summary carries counts only, details go to a 0600 private report",
+   "correction": "each replay case binds test digest, requirement version, candidate and the PASS evidence ids of the obligation set; evidence revoked at archive time and evals/replay/invalidated.json entries (runs 40, 41, 43's TO-ADD-NOPERSIST) unbind cases; classes ACCEPTED, CORRECT_REJECTION, STILL_REFUSED, STRENGTHENED, REGRESSION, UNCONFIRMED, NOT_REPLAYABLE; only REGRESSION and incomplete archives fail the gate, reported apart; the public summary carries counts only, details go to a 0600 private report Checkpoint 21: carried by CP20-04 (positives only from D's direct test binding of the signed evidence; sealed format-4 archives; removed, downgraded or foreign seals and lost keys block).",
    "code": [
     "asmh/evals/run_archive.py",
     "tools/replay_checks.py",
@@ -1500,7 +1525,9 @@
    ],
    "negative_tests": [
     "tests/dev/test_run_archive_replay.py::test_replay_classifies_each_refusal_against_its_bound_case",
-    "tests/dev/test_run_archive_replay.py::test_an_incomplete_archive_blocks_and_is_reported_apart_and_nothing_confidential_is_printed"
+    "tests/dev/test_run_archive_replay.py::test_an_incomplete_archive_blocks_and_is_reported_apart_and_nothing_confidential_is_printed",
+    "tests/dev/test_cp20_replay_authority.py::test_evidence_whose_attempt_ran_another_body_of_the_test_is_excluded_not_a_regression",
+    "tests/dev/test_cp21_replay_seal.py::test_a_removed_seal_does_not_turn_a_regression_into_a_quarantined_archive"
    ],
    "positive_tests": [
     "tests/dev/test_run_archive_replay.py::test_a_done_trial_is_archived_privately_and_replays_with_bound_positive_cases",
@@ -1508,7 +1535,8 @@
    ],
    "production_evidence": [],
    "limitations": [
-    "only run 45 has an archive; runs before it kept state in memory"
+    "runs 45 and 46 have archives in the legacy (unsealed) format: they replay UNCONFIRMED, so the gate has 0 bound positives (vacuous, and says so) until a format-4 archive exists",
+    "see CP20-04 for the remaining limitations"
    ],
    "equivalent_search": "every consumer of archived evidence (replay gate, run report)"
   },
@@ -1523,7 +1551,7 @@
    ],
    "root_cause": "the CR-0024 packet, B's qualifying_test_review and D's qualification evidence existed as components; no trial path requested the human review, waited for it, or gated success on it",
    "builder_status": "CORRECTED",
-   "correction": "asmh/evals/test_review_packet.QualificationTestReview: once a candidate is verified it builds the packet (refused while any test's vacuity is unverified or its evidence is not current, signed, of this candidate and obligation), requests TEST_REVIEW per critical test bound to the evidence, waits durably, applies only a decision signed by a registered human reviewer that verifies against the rebuilt packet, and reports B's qualifying_test_review problems as the completion fact protected_tests_qualified; QualifiedTrialRunner refuses to run without it and composes it as human port, worker and gate",
+   "correction": "asmh/evals/test_review_packet.QualificationTestReview: once a candidate is verified it builds the packet (refused while any test's vacuity is unverified or its evidence is not current, signed, of this candidate and obligation), requests TEST_REVIEW per critical test bound to the evidence, waits durably, applies only a decision signed by a registered human reviewer that verifies against the rebuilt packet, and reports B's qualifying_test_review problems as the completion fact protected_tests_qualified; QualifiedTrialRunner refuses to run without it and composes it as human port, worker and gate Checkpoint 21: the review is a durable, recoverable packet generation over D's complete product qualification (CP20-01, CP20-02); each trial project's own product reader and vacuity port are bound by the production runner.",
    "code": [
     "asmh/evals/test_review_packet.py",
     "asmh/evals/conductor.py",
@@ -1535,13 +1563,20 @@
     "tests/dev/test_cr0024_test_review_packet.py::test_no_packet_while_any_test_lacks_verified_vacuity_and_nothing_is_recorded",
     "tests/dev/test_cr0024_test_review_packet.py::test_foreign_stale_or_revoked_evidence_refuses_the_packet",
     "tests/dev/test_cr0024_test_review_packet.py::test_a_decision_for_another_packet_candidate_or_signer_is_refused",
-    "tests/dev/test_production_runner.py::test_a_registered_trial_cannot_run_without_the_human_test_review_qualification_path"
+    "tests/dev/test_production_runner.py::test_a_registered_trial_cannot_run_without_the_human_test_review_qualification_path",
+    "tests/dev/test_cp21_qualification_review_3.py::test_a_decision_signed_for_an_earlier_generation_never_applies_in_a_later_identical_one",
+    "tests/dev/test_cp21_product_qualification_packet.py::test_a_product_that_does_not_qualify_gets_no_packet_and_the_gate_names_ds_problems"
    ],
    "positive_tests": [
     "tests/dev/test_production_runner.py::test_the_runner_composes_the_qualification_port_as_human_worker_and_gate",
     "tests/dev/test_cr0024_test_review_packet.py::test_the_evidence_check_accepts_only_current_evidence_of_this_candidate_and_obligation"
    ],
-   "production_evidence": [],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp21_composed_multi_task_qualification.py::test_the_composed_multi_task_product_fails_system_verification_is_repaired_through_p11_and_qualified_as_one"
+    }
+   ],
    "limitations": [
     "tested with isolated development reviewer keys only; no qualified trial has run (protocol v3 and arms A-E pending)"
    ],
@@ -1622,15 +1657,328 @@
      "kind": "COMPOSED_TEST",
      "ref": "tests/dev/test_trial_runtime.py::test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_ins",
      "note": "S1.6.5: every run on a recorded record:run_route"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_spec_approval_stale_composed.py::test_superseding_a_requirement_marks_its_spec_approval_stale_in_the_same_transaction"
     }
    ],
    "limitations": [
-    "S1.2.5 composed STALE evidence is B's (local commit, waits on an owner push approval)",
+    "S1.2.5: B's FR-GT-05 STALE fan-out is composed on checkpoint 21 (B 3fa0e5a6 line, merged 3777e35; tests/dev/test_spec_approval_stale_composed.py)",
     "S1.17.3/S1.17.5: no model inventory is composed yet: the governance profile and model qualification are human acts",
     "FR-VR-09 regression restore is exercised at engine level, not yet inside a composed trial",
-    "S1.15.2 and S1.17.9 need comparison arms A-E (CP18-03), protocol v3 approval and a qualified benchmark"
+    "S1.15.2 and S1.17.9: comparison arms A-E now run as distinct mechanisms on the shared run controls (development isolation), but qualified arm trials are still refused (CP18-03), protocol v3 approval and a qualified benchmark"
    ],
    "equivalent_search": "every A/EXIT story in the traceability register with OPEN_INTEGRATION, COMPONENT_ONLY or NO_EVIDENCE"
+  },
+  {
+   "id": "CP20-01",
+   "title": "recoverable multi-test qualification review",
+   "owners": [
+    "A",
+    "B",
+    "EXIT"
+   ],
+   "root_cause": "QualificationTestReview.step returned as soon as any qualification approval existed, and decide applied approvals one by one against a packet rebuilt from current state: a process lost between requests left tests never requested, and a partly applied batch changed the rebuilt packet so the original signed decision no longer verified. Internal cold reviews then found the same class deeper: a contradicting decision committed grants before it was refused (P1-4), a partly applied decision re-granted a revoked test (N2-03), a revoked kept test was never asked again (N2-04), and a signed decision could be replayed into a later generation with a byte-identical packet (N3-02).",
+   "builder_status": "CORRECTED",
+   "correction": "record:qualification_review <project> holds the generation in force: basis (D's product digest), packet digest, packet_binding (generation number, basis and a random nonce, so every generation's packet is its own), the complete approval inventory and, per test, the request that answers it in this generation (7e10631, 38d48f4, 91a9501, f88759c). Every step reconciles every current critical test of the product (not only the generation's inventory) under a per-project lock; a lapsed or revoked grant makes a new generation that lists the test. decide() verifies against the generation's ORIGINAL packet file, checks every conflict before applying anything (all or nothing), records (decision digest, test, approval, verdict) in `answered` before each grant/deny, refuses a decision that already answered an earlier request of a test, and keeps a project-wide spent_decisions set (digest of the signed body) carried into every new generation. Packets, refusal files and records are written atomically and durably; the protected suite is checked before D's store is written. The review has no vacuity executor/port of its own: each project's comes from cp.vacuity_of (N3-05). B's part (qualifying_test_review reader, ApprovalService.request) is unchanged and composed.",
+   "code": [
+    "asmh/evals/test_review_packet.py",
+    "asmh/evals/production.py",
+    "tools/reviewer_cli.py",
+    "asmh/sched/composition.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp20_qualification_recovery.py::test_a_process_lost_between_approval_requests_is_reconciled_once",
+    "tests/dev/test_cp20_qualification_recovery.py::test_a_process_lost_while_applying_a_decision_resumes_on_the_original_packet",
+    "tests/dev/test_cp20_qualification_recovery.py::test_a_new_generation_keeps_committed_reviews_and_refuses_stale_foreign_and_contradicting_decisions",
+    "tests/dev/test_cp20_qualification_recovery.py::test_the_suite_is_checked_before_anything_is_written_to_ds_store",
+    "tests/dev/test_cp20_qualification_recovery.py::test_a_contradicting_batch_decides_nothing_refusals_are_durable_and_a_revoked_grant_is_asked_again",
+    "tests/dev/test_cp20_qualification_recovery.py::test_a_test_denied_in_an_earlier_generation_is_asked_again_once_by_concurrent_processes",
+    "tests/dev/test_cp20_qualification_recovery.py::test_a_process_lost_while_building_a_generation_gives_no_packet_and_is_rebuilt",
+    "tests/dev/test_cp21_qualification_review_2.py::test_a_partly_applied_decision_never_answers_a_test_again_after_its_grant_is_revoked",
+    "tests/dev/test_cp21_qualification_review_2.py::test_a_kept_test_whose_grant_is_revoked_is_asked_in_a_new_generation_whose_packet_lists_it",
+    "tests/dev/test_cp21_qualification_review_2.py::test_the_refusal_file_is_written_atomically_and_durably",
+    "tests/dev/test_cp21_qualification_review_3.py::test_a_decision_signed_for_an_earlier_generation_never_applies_in_a_later_identical_one",
+    "tests/dev/test_cp21_qualification_review_3.py::test_the_project_wide_set_of_applied_decisions_refuses_a_replay_even_with_an_identical_packet",
+    "tests/dev/test_cp21_qualification_review_3.py::test_a_project_without_its_own_vacuity_port_runs_nothing_and_the_packet_is_refused"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp21_qualification_review_3.py::test_each_projects_packet_is_built_with_its_own_vacuity_executor_and_port"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp21_composed_multi_task_qualification.py::test_the_composed_multi_task_product_fails_system_verification_is_repaired_through_p11_and_qualified_as_one",
+     "note": "scripted trial on the production verification plane: generation 1 review, P11 repair, generation 2, DONE"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_production_runner.py::test_the_runner_composes_the_qualification_port_as_human_worker_and_gate"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_production_runner.py::test_concurrent_trials_on_their_own_planes_are_each_qualified_on_their_own_planes_product"
+    },
+    {
+     "kind": "DOCUMENT",
+     "ref": "candidates/integration/cp21-internal-review-register.md",
+     "note": "checkpoint 21 internal cold reviews 1-3: every P1/P2/N2/N3 item with its correction, tests and remaining limitation (internal, closes nothing)"
+    }
+   ],
+   "limitations": [
+    "Exercised with isolated development reviewer keys only; no person has signed a qualification packet, and no qualified trial has run (protocol v3 not approved).",
+    "Internal cold review items behind this finding: P1-4, P2-9, N2-03, N2-04, N2-15, N3-02, N3-05 (candidates/integration/cp21-internal-review-register.md).",
+    "The corrections made after internal cold review 3 (N3-01..N3-07, N2-13) have not been re-read by any reviewer; exact-candidate CI of the checkpoint 21 commit is not recorded here (not pushed when this entry was written)."
+   ],
+   "equivalent_search": "candidates/integration/cp21-equivalent-defect-search.md (records not bound to exact generation; replayed inputs; early return skipping checks)"
+  },
+  {
+   "id": "CP20-02",
+   "title": "complete product qualification evidence (EXIT part)",
+   "owners": [
+    "D",
+    "EXIT"
+   ],
+   "root_cause": "qualification_candidate took the latest SUCCEEDED implementation/repair task and its obligation evidence, which is not the complete product of a multi-task application; P10 then judged trace evidence against the latest build task's candidate, and treated settled-but-unmerged work as merged (N2-16); P11 was fired only by tests (no production source).",
+   "builder_status": "CORRECTED",
+   "correction": "D's asmh.verify.api.product_qualification (D fb869c9, dca5d0a: the latest verified baseline merge commit and tree, the complete obligation inventory of the current design, a current authenticated PASS record for EVERY covered criterion filed under its obligation, and a digest of all of it) is the generation basis of the qualification review (1f8cd3c); the packet carries product_digest and the signed decision binds it; grants for an earlier product stop qualifying. VerificationPlane.product_qualification (D 3355430) is bound per project by the production runner (3f397db). P10 needs every SUCCEEDED build task MERGED or excluded by a human owner's record (f8da054); P11 is fired by its production source: D's SystemVerification on_failure -> ControlPlane.route_system_failure, re-read by the predicate (f8da054, D 74c9397). D's merge onto a moved target (dcc8345) and PLAN/WAIT refusal classification (60cd8e6, N3-07) were found by the composed multi-task test and cold review 3.",
+   "code": [
+    "asmh/evals/test_review_packet.py",
+    "asmh/evals/production.py",
+    "asmh/verify/product_qualification.py",
+    "asmh/sched/integration/plane.py",
+    "asmh/sched/project.py",
+    "asmh/sched/predicates.py",
+    "asmh/sched/composition.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp20_product_qualification_scope.py::test_the_latest_task_slice_is_not_the_inventory",
+    "tests/dev/test_cp20_product_qualification_scope.py::test_a_later_repair_needs_its_own_system_verification_and_changes_the_digest",
+    "tests/dev/test_cp20_product_qualification_scope.py::test_revoked_merge_tree_evidence_drops_out_and_changes_the_digest",
+    "tests/dev/test_cp20_product_qualification_scope.py::test_a_changed_protected_suite_makes_the_evidence_stale",
+    "tests/dev/test_cp20_product_qualification_scope.py::test_a_failed_obligation_or_one_without_evidence_never_qualifies",
+    "tests/dev/test_cp21_product_qualification_packet.py::test_a_later_repair_needs_a_new_generation_and_earlier_grants_stop_qualifying",
+    "tests/dev/test_cp21_product_qualification_packet.py::test_changed_merge_tree_evidence_makes_a_new_generation_and_earlier_grants_stop_qualifying",
+    "tests/dev/test_cp21_product_qualification_packet.py::test_a_product_that_does_not_qualify_gets_no_packet_and_the_gate_names_ds_problems",
+    "tests/dev/test_cp21_cold_review_d.py::test_every_covered_criterion_needs_its_own_current_pass_record",
+    "tests/dev/test_cp21_cold_review_d.py::test_evidence_filed_under_another_obligation_does_not_count",
+    "tests/dev/test_project_lifecycle.py::test_p10_needs_every_succeeded_build_task_merged_or_excluded",
+    "tests/dev/test_cp21_system_failure_route.py::test_a_failure_that_is_not_repairable_fires_nothing",
+    "tests/dev/test_cp21_system_failure_route.py::test_stated_facts_must_match_the_controller_record"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp21_product_qualification_packet.py::test_one_packet_covers_every_obligation_of_the_multi_task_product_with_its_evidence",
+    "tests/dev/test_project_lifecycle.py::test_p10_fires_once_every_succeeded_build_task_is_merged"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp21_composed_multi_task_qualification.py::test_the_composed_multi_task_product_fails_system_verification_is_repaired_through_p11_and_qualified_as_one",
+     "note": "two build tasks with separate obligation sets, a third task's regression fails system verification, P11 from its production source, repair, generation 2"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp21_system_failure_route.py::test_the_system_verification_worker_routes_its_own_failed_run_to_p11"
+    },
+    {
+     "kind": "DOCUMENT",
+     "ref": "candidates/integration/cp21-internal-review-register.md",
+     "note": "checkpoint 21 internal cold reviews 1-3: every P1/P2/N2/N3 item with its correction, tests and remaining limitation (internal, closes nothing)"
+    }
+   ],
+   "limitations": [
+    "Not run on KVM or with a real model: composed scripted trials with the Docker verifier only.",
+    "A non-repairable system failure (or UNVERIFIABLE) leaves the project in VERIFICATION with no K2 exit and no escalation: D's CR draft CR-DRAFT-D-system-verification-dead-end.md (project files, ws-d) waits for the owner.",
+    "A WAIT-class merge refusal (N3-07) keeps the request AWAITING_VERIFICATION silently; there is no escalation bound yet, so a waiting merge request can wait indefinitely.",
+    "D's own entry for its part is not in ws-d.json yet (D maintains that file); D's commits are named above.",
+    "The corrections made after internal cold review 3 (N3-01..N3-07, N2-13) have not been re-read by any reviewer; exact-candidate CI of the checkpoint 21 commit is not recorded here (not pushed when this entry was written)."
+   ],
+   "equivalent_search": "candidates/integration/cp21-equivalent-defect-search.md (single-task-only assumptions; records not bound to the exact candidate)"
+  },
+  {
+   "id": "CP20-04",
+   "title": "exact positive replay authority",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "replay positives were inferred at obligation level from successful task projections, and a missing archived revocation list read as an empty set; the archive itself (unsigned projections, D's binding) was trusted plain JSON written non-atomically; later, a removed or downgraded seal (N2-07), an edited seal key_id or a deleted seal key (N3-03) hid a blocking REGRESSION.",
+   "builder_status": "CORRECTED",
+   "correction": "A replay case is PASS authority only when D's direct test binding of the signed evidence (archive format 3: attempt id, obligation, tests [{handle, test_digest, outcome}], read at archive time) names the build task's attempt, the test's obligation and the archived body's digest with outcome PASS, on top of the record/requirement/candidate/attempt/revocation/invalidation checks (2bd5a5a, ccfddfb, D f3fc340); a missing authority is UNCONFIRMED, a mismatch EXCLUDED; a missing revocation list is UNCONFIRMED, never an empty set; a test filed under a sibling criterion resolves against its own criterion record. Format 4 seals every archive file with an HMAC under a runner-held key, written atomically in a staging dir and sealed last (b2510eb). A format-4 archive without its seal, an unsealed archive not in the sealed legacy manifest, a MAC that does not verify (checked before key_id), a foreign key not in the owner's retired-keys record, and a lost key with sealed history all block as ARCHIVE_INCOMPLETE or KEY_LOST (c7d0929, f76b452). The replay prints REPLAY GATE VACUOUS when it has 0 bound positives.",
+   "code": [
+    "asmh/evals/run_archive.py",
+    "tools/replay_checks.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp20_replay_authority.py::test_evidence_whose_attempt_ran_another_body_of_the_test_is_excluded_not_a_regression",
+    "tests/dev/test_cp20_replay_authority.py::test_revoked_evidence_is_excluded",
+    "tests/dev/test_cp20_replay_authority.py::test_invalidated_evidence_is_excluded",
+    "tests/dev/test_cp20_replay_authority.py::test_an_archive_without_its_revocation_list_is_unconfirmed_never_an_empty_revocation_set",
+    "tests/dev/test_cp20_replay_authority.py::test_an_attempt_recorded_before_the_per_test_binding_is_unconfirmed_never_inferred",
+    "tests/dev/test_cp20_replay_authority.py::test_a_declared_item_missing_from_the_archive_is_archive_incomplete_and_blocks",
+    "tests/dev/test_cp20_evidence_test_binding.py::test_an_attempt_without_recorded_tests_is_unconfirmed_never_inferred",
+    "tests/dev/test_cp21_replay_seal.py::test_a_forged_or_altered_archive_is_archive_incomplete_never_a_bound_positive",
+    "tests/dev/test_cp21_replay_seal.py::test_a_removed_seal_does_not_turn_a_regression_into_a_quarantined_archive",
+    "tests/dev/test_cp21_replay_seal.py::test_a_removed_seal_with_a_downgraded_format_is_archive_incomplete",
+    "tests/dev/test_cp21_replay_seal.py::test_an_edited_seal_key_id_is_archive_incomplete_never_unconfirmed",
+    "tests/dev/test_cp21_replay_seal.py::test_a_deleted_seal_key_is_key_lost_and_blocks",
+    "tests/dev/test_cp21_replay_seal.py::test_an_altered_foreign_or_removed_legacy_manifest_admits_no_unsealed_archive",
+    "tests/dev/test_cp21_replay_seal.py::test_a_crash_mid_archive_keeps_the_old_archive_and_quarantines_the_new_one"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp20_replay_authority.py::test_signed_evidence_of_the_exact_archived_test_is_a_bound_positive_and_its_refusal_a_regression",
+    "tests/dev/test_cp20_replay_authority.py::test_strengthening_and_correct_rejection_stay_distinct_from_regression",
+    "tests/dev/test_cp21_replay_seal.py::test_a_replay_with_no_bound_positive_says_the_gate_is_vacuous"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_run_archive_replay.py::test_a_done_trial_is_archived_privately_and_replays_with_bound_positive_cases",
+     "note": "a composed scripted trial archived by the production archive writer and replayed by the gate"
+    },
+    {
+     "kind": "DOCUMENT",
+     "ref": "candidates/integration/cp21-internal-review-register.md",
+     "note": "checkpoint 21 internal cold reviews 1-3: every P1/P2/N2/N3 item with its correction, tests and remaining limitation (internal, closes nothing)"
+    }
+   ],
+   "limitations": [
+    "The replay gate is vacuous until a format-4 archive exists: every existing archive (run 45, run 46) is legacy and replays UNCONFIRMED, so 0 bound positives today; the gate says so.",
+    "Signatures are not re-verified at replay: B now serves verified envelopes (ws-b-cp44 bfd0db2) but the archive does not consume them yet; the runner-key seal covers the unsigned parts instead.",
+    "replay_checks.py --record-legacy --yes and --retire-key --yes are owner steps that are not signed; the owner should inspect the archives first.",
+    "The corrections made after internal cold review 3 (N3-01..N3-07, N2-13) have not been re-read by any reviewer; exact-candidate CI of the checkpoint 21 commit is not recorded here (not pushed when this entry was written)."
+   ],
+   "equivalent_search": "candidates/integration/cp21-equivalent-defect-search.md (crash windows at durable writes; stale/foreign/replayed inputs)"
+  },
+  {
+   "id": "CP20-05",
+   "title": "persistent development trial identity",
+   "owners": [
+    "A",
+    "EXIT"
+   ],
+   "root_cause": "a resumed real-model trial did not bind or reconcile its original harness, model, runtime and verification environment; the state directory was found by a six-character SHA-256 prefix; recovery metadata was not atomic; orderly human-wait suspension and abrupt loss were not told apart. Internal reviews then found: an unkeyed record digest (P2-1), a resume allowance that was not a process cap (N2-02), an unauthenticated reconciliation that could lower charged spend (N2-08), and that reconciliation verified against the dispatched checkout's reviewer register (N3-04).",
+   "builder_status": "CORRECTED",
+   "correction": "asmh/evals/trial_resume.py keeps one HMAC-keyed identity record (asmh-trial-state/2, runner-held key outside the state dir and repo) in each kept state directory: complete reservation, project, harness commit/tree/dirty, model, runtime and verification environment digests, configuration and limits, original budget, cumulative spend, status, and the continuation reservations consumed (f203e00, 48c8294). A resume refuses, before anything is loaded, another reservation sharing the short id, a missing/partial/edited record, a carried file that is not the recorded one, and any changed identity unless an owner-signed reconciliation (OWNER_APPROVER only, verified against the governance ref's reviewer register, bound to reservation, project, generation and record MAC, applied once) accepts exactly that change (c7d0929, aba6fe9, governance 7d28b01). Continuations are numbered `<base>-resume-N`, each consumed once; a lost process is charged its full allowance unless reconciled; the carried clock moves to the latest committed event; an exclusive lock and try/finally keep one driver per trial. One process Budget of the generation's allowance is shared by every gateway (62d512c); the original budget and cumulative spend are never reset.",
+   "code": [
+    "asmh/evals/trial_resume.py",
+    "tests/dev/kvm_real_model_trial.py",
+    "tests/dev/cp21_trial_drive_drill.py",
+    "tools/trial_allowance.py",
+    "tools/reviewer_cli.py",
+    "asmh/sched/composition.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp20_trial_identity.py::test_another_reservation_resolving_to_the_same_state_id_is_refused_before_anything_is_loaded",
+    "tests/dev/test_cp20_trial_identity.py::test_a_changed_model_or_harness_configuration_is_refused_without_reconciliation",
+    "tests/dev/test_cp20_trial_identity.py::test_a_changed_runtime_or_verification_environment_is_refused_without_reconciliation",
+    "tests/dev/test_cp20_trial_identity.py::test_missing_partial_or_corrupt_recovery_metadata_is_refused_and_nothing_is_loaded",
+    "tests/dev/test_cp20_trial_identity.py::test_abrupt_termination_before_normal_finalization",
+    "tests/dev/test_cp20_trial_identity.py::test_cumulative_expenditure_and_the_original_budget_are_preserved_never_reset",
+    "tests/dev/test_cp20_trial_identity.py::test_an_edited_record_with_a_recomputed_digest_is_refused",
+    "tests/dev/test_cp20_trial_identity.py::test_two_processes_never_drive_one_trial_at_once",
+    "tests/dev/test_cp20_trial_identity.py::test_a_malformed_or_nested_continuation_is_refused",
+    "tests/dev/test_cp21_cold_review_2_trial.py::test_a_resumed_generation_has_one_cap_for_all_its_agent_runs",
+    "tests/dev/test_cp21_trial_reconciliation.py::test_a_plain_json_reconciliation_can_no_longer_lower_a_lost_process_charge",
+    "tests/dev/test_cp21_trial_reconciliation.py::test_a_signed_reconciliation_applies_once_and_is_never_replayed",
+    "tests/dev/test_cp21_trial_reconciliation.py::test_only_the_owner_approver_role_reconciles_never_an_independent_verifier",
+    "tests/dev/test_cp21_trial_reconciliation.py::test_the_trial_verifies_against_the_governance_register_never_the_checkouts",
+    "tests/dev/test_cp21_trial_reconciliation.py::test_without_the_governance_register_no_reconciliation_is_verified"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp20_trial_identity.py::test_two_consecutive_human_waits_continue_on_numbered_single_use_reservations",
+    "tests/dev/test_cp20_trial_identity.py::test_orderly_human_wait_suspension_and_abrupt_process_loss_are_told_apart"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp20_trial_identity.py::test_a_trial_waits_twice_fails_in_order_is_killed_and_resumes_to_done_through_the_real_driver",
+     "note": "$0 scripted generation through the real-model trial's own driver (drive_trial): two human waits, a kill mid-run, resume to DONE"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp21_cold_review_2_trial.py::test_the_real_model_trial_composes_one_budget_of_its_allowance"
+    },
+    {
+     "kind": "DOCUMENT",
+     "ref": "candidates/integration/cp21-internal-review-register.md",
+     "note": "checkpoint 21 internal cold reviews 1-3: every P1/P2/N2/N3 item with its correction, tests and remaining limitation (internal, closes nothing)"
+    }
+   ],
+   "limitations": [
+    "governance/reviewers/register.json has no OWNER_APPROVER key yet (only RELEVANCE_REVIEWER and INDEPENDENT_VERIFIER), so no reconciliation can be signed: a lost process is charged its full allowance.",
+    "Run 46's kept state is not resumable: it was written in the earlier unkeyed record format, which the keyed format refuses.",
+    "N2-06: the real-model-trial workflow, this module and the trial file run from the dispatched ref; the governance ref supplies only the ledger and the reviewer register. Owner decision 2026-12-17 20:10 UTC: no GitHub environment (push is passkey-protected); governance/phase1-controls is not branch-protected.",
+    "No paid run has yet paused for and resumed on a genuine owner decision.",
+    "The corrections made after internal cold review 3 (N3-01..N3-07, N2-13) have not been re-read by any reviewer; exact-candidate CI of the checkpoint 21 commit is not recorded here (not pushed when this entry was written)."
+   ],
+   "equivalent_search": "candidates/integration/cp21-equivalent-defect-search.md (crash windows; stale/foreign/replayed inputs; dispatcher-controlled inputs)"
+  },
+  {
+   "id": "CP20-06",
+   "title": "reservation-bound budget enforcement (A/EXIT part: gate, rules, registry, workflows)",
+   "owners": [
+    "B",
+    "EXIT"
+   ],
+   "root_cause": "the workflow said the dispatch names an open reservation, but the aggregate check received only the amount; internal reviews found the ledger came from the dispatched ref (P1-1), the gateway and tool had diverging rules (P1-2), continuations were single and not consumed at runtime (P1-3, N2-10), kvm-bench-env was unbound (N2-05), \"paid\" meant \"no injected transport\" (N2-09), and the gate and preflight used the dispatch budget, not the resume allowance (N2-14).",
+   "builder_status": "CORRECTED",
+   "correction": "One rule set, asmh/security/reservation_rules.py (B 7d3956a / A 5500573), used by tools/model_budget.py check --reservation --purpose --ledger and by B's RoutedGateway before every paid call: the reservation exists once, is OPEN, serves its purpose (trial, smoke, benchmark), the amount is within it and the per-run maximum, the cap counts it once, and numbered `<base>-resume-N` continuations stay within min(base reserved, USD 10) cumulatively (749f5d3). A paid route has no default ledger; paid is derived from the transport (B 6283fc0); a runner-local consumed-reservation registry claims each reservation for one process, every purpose (B 6283fc0). The trial, pi-smoke and kvm-bench-env workflows read the ledger from the governance ref and gate on the exact reservation (governance eb4347c, 8936e34, a273f96); the gate, strict preflight and trial use the generation's allowance (tools/trial_allowance.py, 62d512c); the benchmark tools spend through B's gateway on a benchmark reservation (07429e9). A CI check refuses any paid workflow step that is not bound this way. B's gateway part is B's ws-b.json entry.",
+   "code": [
+    "asmh/security/reservation_rules.py",
+    "asmh/security/reservation_registry.py",
+    "tools/model_budget.py",
+    "tools/trial_allowance.py",
+    "tools/bench_env.py",
+    "tools/pipeline_baseline.py",
+    "tools/pi_smoke.py",
+    ".github/workflows/real-model-trial.yml",
+    ".github/workflows/kvm-bench-env.yml",
+    ".github/workflows/pi-smoke.yml"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp20_budget_reservation.py::test_unknown_reservation_refused",
+    "tests/dev/test_cp20_budget_reservation.py::test_closed_reservation_refused_single_use",
+    "tests/dev/test_cp20_budget_reservation.py::test_duplicated_reservation_refused",
+    "tests/dev/test_cp20_budget_reservation.py::test_amount_above_reservation_or_run_maximum_refused",
+    "tests/dev/test_cp20_budget_reservation.py::test_wrong_purpose_or_workstream_refused",
+    "tests/dev/test_cp20_budget_reservation.py::test_no_double_count_of_the_runs_own_reservation",
+    "tests/dev/test_cp21_reservation_authority.py::test_every_refusal_rule_is_exercised_through_both",
+    "tests/dev/test_cp21_reservation_authority.py::test_the_dispatched_checkouts_ledger_is_never_the_authority",
+    "tests/dev/test_cp21_reservation_authority.py::test_the_workflow_check_refuses_an_unbound_paid_step_of_every_kind",
+    "tests/dev/test_cp21_paid_routes.py::test_two_processes_on_the_same_smoke_reservation_the_second_is_refused",
+    "tests/dev/test_cp21_paid_routes.py::test_a_crashed_process_keeps_its_claim_and_the_reservation_is_not_reused",
+    "tests/dev/test_cp21_paid_routes.py::test_the_pipeline_baselines_real_upstream_injected_into_the_gateway_is_paid_and_reservation_checked",
+    "tests/dev/test_cp21_bench_reservation.py::test_the_benchmark_tools_cap_at_the_per_run_maximum_and_need_the_reservation",
+    "tests/dev/test_cp21_cold_review_2_trial.py::test_the_allowance_check_finds_a_gate_preflight_or_trial_on_the_dispatch_budget"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp20_budget_reservation.py::test_resume_continues_a_closed_trial_without_resetting_its_spend",
+    "tests/dev/test_cp21_reservation_authority.py::test_tool_and_gateway_reach_the_same_verdict"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp21_reservation_authority.py::test_every_paid_workflow_on_the_candidate_binds_the_governance_ledger",
+     "note": "reads the candidate's own paid workflows"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp21_reservation_authority.py::test_the_composition_passes_the_ledger_path_and_purpose_to_every_gateway"
+    },
+    {
+     "kind": "DOCUMENT",
+     "ref": "candidates/integration/cp21-internal-review-register.md",
+     "note": "checkpoint 21 internal cold reviews 1-3: every P1/P2/N2/N3 item with its correction, tests and remaining limitation (internal, closes nothing)"
+    }
+   ],
+   "limitations": [
+    "N2-06 (open, recorded limitation): workflow_dispatch runs the workflow, tools/model_budget.py, reservation_rules.py, the gateway and the trial file from the dispatched ref, so whoever can push a branch and dispatch controls the gate's code. Owner decision 2026-12-17 20:10 UTC: no GitHub environment is added because push is passkey-protected.",
+    "governance/phase1-controls, which supplies the authoritative ledger and reviewer register, is not branch-protected.",
+    "The consumed-reservation registry is per runner: a second runner with the kvm label would keep its own.",
+    "The corrections made after internal cold review 3 (N3-01..N3-07, N2-13) have not been re-read by any reviewer; exact-candidate CI of the checkpoint 21 commit is not recorded here (not pushed when this entry was written)."
+   ],
+   "equivalent_search": "candidates/integration/cp21-equivalent-defect-search.md (dispatcher-controlled inputs; duplicated rules; stale/replayed inputs)"
   }
  ]
 }
