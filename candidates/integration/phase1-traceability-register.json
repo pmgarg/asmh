@@ -9,10 +9,10 @@
  },
  "evidence_readiness": {
   "COMPONENT_ONLY": 4,
-  "COMPOSED_EVIDENCED": 52,
+  "COMPOSED_EVIDENCED": 53,
   "EXECUTION_EVIDENCED": 19,
   "NO_EVIDENCE": 2,
-  "OPEN_INTEGRATION": 28
+  "OPEN_INTEGRATION": 27
  },
  "rows": [
   {
@@ -3226,7 +3226,8 @@
    "production_path": [
     "tests/dev/test_model_routing.py::test_a_routing_change_with_a_covering_report_is_recorded_with_its_previous_table",
     "tests/dev/test_model_routing.py::test_a_run_starts_on_the_routed_model_and_its_route_is_recorded_before_it_runs",
-    "tests/dev/test_scripted_agent.py::test_a_routed_run_starts_on_the_table_s_pinned_model_and_profile_on_the_composed_path"
+    "tests/dev/test_scripted_agent.py::test_a_routed_run_starts_on_the_table_s_pinned_model_and_profile_on_the_composed_path",
+    "tests/dev/test_trial_runtime.py::test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_ins"
    ],
    "tests": [
     "tests/dev/test_router.py::test_route_returns_the_pinned_model_and_run_fields",
@@ -3248,13 +3249,10 @@
     "commit": "67aeb9bf1d853d9656ba973f2a6051fd36f8f4fd",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48957489844"
    },
-   "open_integration": [
-    "A's real-model and production trial helpers (tests/dev/test_integration_flow.py PiRuntime.bind, tests/dev/kvm_real_model_trial.py) still bind model=<fixed model, profile>; they must bind routing={table, data_classes_of, accepted, reports, verify_report, served} for the production trial path to consult the table"
-   ],
+   "open_integration": [],
    "limitations": "The routing table is on the composed run path when the trial binds routing= (C's composed tests); A's trial helpers still bind a fixed model, so real-model runs to date did not consult it. A refused start leaves the run STARTING with the outbox start effect failing (the existing refusal path for any start-build error); no model call is made. FR-MR-02 escalation (alternatives after repeated failures) is phase 5 and not wired.",
    "class": "CANDIDATE_READY",
    "class_reasons": [
-    "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
    "evidence_kinds": {
@@ -3274,10 +3272,11 @@
     "COMPOSED": [
      "tests/dev/test_model_routing.py::test_a_routing_change_with_a_covering_report_is_recorded_with_its_previous_table",
      "tests/dev/test_model_routing.py::test_a_run_starts_on_the_routed_model_and_its_route_is_recorded_before_it_runs",
-     "tests/dev/test_scripted_agent.py::test_a_routed_run_starts_on_the_table_s_pinned_model_and_profile_on_the_composed_path"
+     "tests/dev/test_scripted_agent.py::test_a_routed_run_starts_on_the_table_s_pinned_model_and_profile_on_the_composed_path",
+     "tests/dev/test_trial_runtime.py::test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_ins"
     ]
    },
-   "evidence_readiness": "OPEN_INTEGRATION"
+   "evidence_readiness": "COMPOSED_EVIDENCED"
   },
   {
    "story": "S1.6.6",
