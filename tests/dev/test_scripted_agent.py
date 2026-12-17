@@ -293,3 +293,42 @@ def test_a_task_needing_a_feature_the_pinned_profile_lacks_is_refused_at_negotia
         assert not agent.requests                             # no model call was made
     finally:
         next(gen, None)
+
+
+# ----------------------------------------------------------- {{ack}}: a propose's ack used by a later action
+def test_a_propose_ack_and_its_fields_expand_in_later_actions():
+    a = ScriptedAgent.__new__(ScriptedAgent)
+    acts = [("dependency.add", None, {"name": "x"}), ("write", "f.txt", "{{ack:status}} {{ack:errors}} [{{ack}}]"),
+            ("other.kind", None, {"ref": "{{ack:run_id}}"}), ("text", "{{ack:status}}")]
+    ack = '{\n "run_id": "run_01", "status": "ACCEPTED", "errors": [], "committed": {"id": "art_9"}\n}'
+    w = a._turn(acts, 1, {"toolu_s0": "[asmh: loop warning]\n" + ack})        # a preamble line before the JSON
+    assert w["tools"][0]["input"]["content"] == f"ACCEPTED [] [[asmh: loop warning]\n{ack}]"
+    assert a._turn(acts, 2, {"toolu_s0": ack})["tools"][0]["input"]["body"] == {"ref": "run_01"}
+    nested = a._turn([acts[0], ("text", "{{ack:committed.id}} {{ack:committed}}")], 1, {"toolu_s0": ack})
+    assert nested == {"text": 'art_9 {"id":"art_9"}'}
+    later = {"toolu_s0": ack, "toolu_s2": '{"run_id": "run_01", "status": "REJECTED", "errors": ["no"]}'}
+    assert a._turn(acts, 3, later) == {"text": "REJECTED"}                    # the latest propose wins
+    plain = a._turn(acts, 1, {"toolu_s0": "[asmh: proposal not delivered: X]"})
+    assert plain["tools"][0]["input"]["content"] == "{{ack:status}} {{ack:errors}} [[asmh: proposal not delivered: X]]"
+
+
+def test_a_real_run_writes_its_own_proposal_ack_into_the_workspace(trial):
+    """On the real runtime path: a builder proposes, then writes the ack's status into a file and reads it back."""
+    t, p, agent, merges = trial
+    rid, impl = to_implementation(p, budget=BUDGET)
+    agent.plan = lambda kind, task_id: [
+        ("write", "app/approve.py", APP), ("commit", "approve"),
+        ("merge.request", None, {"source_branch": f"task/{task_id}", "target_branch": "main", "commit": "{{commit}}"}),
+        ("write", "ack.txt", "status={{ack:status}} id={{ack:committed.id}}"), ("shell", "cat ack.txt"),
+        ("text", "ack {{shell}}")]
+    p.tick()
+    run = p.proj("task", impl).data["current_run_id"]
+    t.launcher.launch(run)
+    p.cp.dispatcher.drain()
+    assert wait_for(lambda: p.state("execution_run", run) in ("COMPLETED", "FAILED"), timeout=150), \
+        _debug(p, agent, run, impl)
+    with p.store.read() as u:
+        result = run_result_of(ReadView(u), thaw(u.projections.get("task", impl).data), run)
+    # the proposal-ack the pipeline returned: {proposal_id, status, committed {entity, id, version}}
+    assert result is not None and f"ack status=ACCEPTED id=art_{run[4:]}" in result["final_message"], \
+        agent.tool_results(impl)
