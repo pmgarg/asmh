@@ -13,7 +13,10 @@ Routes (the integration code as of CR-0020):
 * ``BLACK_BOX_TEST`` (C13.1 candidate_blackbox, CONTROLLER_OBSERVED, tier 1 or 2): a protected pytest file in the
   controller's driver container calling the candidate over one per-test internal network (HTTP/TCP at ASMH_TARGET). The
   candidate is the harness's Python service command, started once per test, with only declared launch settings
-  (CR-0020); read-only workspace, /tmp tmpfs, no dependency services, no restart, no view of its disk or logs.
+  (CR-0020); read-only workspace, /tmp tmpfs, no dependency services, no restart, no view of its logs. CR-0022: a
+  test that declares a ``disk`` expectation gets a separate writable working directory the controller lists after it
+  stopped the candidate (created/changed/removed paths, CONTROLLER_OBSERVED); obligations with expected side_effects
+  route here and their tests must declare it.
 * ``IN_PROCESS_TEST`` (candidate_in_process, CANDIDATE_REPORTED): pytest inside the candidate's sandbox. Never satisfies
   an obligation that needs controller observation (tier 2), so it routes tier 1 only.
 * ``PRODUCT_JOURNEY`` (product validation MERGE_CANDIDATE session): QA-attested journeys with api, cli, restart,
@@ -24,6 +27,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from asmh.verify.disk import side_effects
 from asmh.verify.obligations import cli_only_criteria, served_over_network
 
 BLACK_BOX_TEST, IN_PROCESS_TEST, PRODUCT_JOURNEY, HUMAN_REVIEW = (
@@ -41,6 +45,7 @@ CAPABILITIES: dict[str, dict[str, Any]] = {
         "operators": ALL_OPERATORS - {"EMITS"},
         "launch_settings": True, "restart": False, "stored_files": False, "dependency_services": False,
         "events": False, "concurrency": False, "runtime_languages": frozenset({"python"}),
+        "disk_view": frozenset({"working_directory"}),                  # CR-0022
     },
     IN_PROCESS_TEST: {
         "channel": "CANDIDATE_REPORTED", "tiers": (1,),
@@ -87,6 +92,43 @@ RESTART_WORDS = ("restart", "reboot", "after a crash", "survives", "persist")
 
 UNRESOLVED = "names no interface of the design"
 
+# A's capability inventory G4 (2026-12-17): the register's own limits, enforced by the router (a test route that cannot
+# honour them is never chosen; the obligation escalates as a verifier capability gap)
+UNSUPPORTED_LEVELS = {"PROTOCOL_CONFORMANCE": "a protocol conformance harness",
+                      "HIL_SIMULATION": "a hardware-in-the-loop simulator"}
+CONCURRENCY_WORDS = ("concurrent", "in parallel", "parallel requests", "simultaneous", "at the same time",
+                     "race condition")
+DEPENDENCY_WORDS = ("postgres", "mysql", "mariadb", "mongodb", "redis", "memcached", "kafka", "rabbitmq", "nats",
+                    "elasticsearch", "message bus", "message queue", "database server", "external service",
+                    "external api", "third-party service", "third party service", "smtp", "s3 bucket")
+
+
+def register_limit(obligation: Mapping, compilation: Mapping, route: str) -> str | None:
+    """Why ``route`` cannot honour this obligation under its register entry (None: it can): a timing bound, concurrent
+    requests, dependency services, a non-Python interface binding, or a test level no executor runs."""
+    oid = obligation.get("id")
+    cap = CAPABILITIES[route]
+    contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
+    level = obligation.get("level")
+    if level in UNSUPPORTED_LEVELS:
+        return f"{oid}: level {level} needs {UNSUPPORTED_LEVELS[level]}"
+    if isinstance(contract.get("timing"), Mapping) and contract["timing"]:
+        return (f"{oid}: a timing bound ({dict(contract['timing'])}) needs a latency-qualified harness; the verifier's "
+                "test traffic crosses a container network or vsock relay whose timing is not calibrated")
+    text = " ".join(str(x) for k in ("preconditions", "sequence", "fixtures")
+                    for x in (contract.get(k) or ())).lower()
+    if not cap.get("concurrency") and any(w in text for w in CONCURRENCY_WORDS):
+        return f"{oid}: concurrent requests need a concurrency harness the {route} route does not have"
+    if not cap.get("dependency_services") and any(w in text for w in DEPENDENCY_WORDS):
+        return (f"{oid}: its fixtures or preconditions need a dependency service (database, cache, bus or external "
+                f"service), which the {route} route never starts")
+    langs = {str((i.get("binding") or {}).get("language")) for i in _interfaces(obligation, compilation)
+             if isinstance(i.get("binding"), Mapping) and (i.get("binding") or {}).get("language")}
+    other = sorted(l for l in langs if l.lower() not in cap.get("runtime_languages", frozenset()))
+    if other:
+        return f"{oid}: interfaces bound to {other} need an executor for that language (phase 1 runs Python only)"
+    return None
+
 
 def _interfaces(obligation: Mapping, compilation: Mapping) -> list[Mapping]:
     """The design interfaces an obligation names (by id, or by name as some compilations write them)."""
@@ -112,7 +154,8 @@ def obligation_route(obligation: Mapping, compilation: Mapping) -> tuple[str | N
     if tier == 1:
         if trig in MISSING_FOR_TRIGGER:
             return None, f"{oid}: trigger {trig} needs {MISSING_FOR_TRIGGER[trig]}"
-        return IN_PROCESS_TEST, None
+        why = register_limit(obligation, compilation, IN_PROCESS_TEST)
+        return (None, why) if why else (IN_PROCESS_TEST, None)
     if trig in MISSING_FOR_TRIGGER:
         return None, f"{oid}: trigger {trig} needs {MISSING_FOR_TRIGGER[trig]}"
     if trig == "CLI":
@@ -130,13 +173,14 @@ def obligation_route(obligation: Mapping, compilation: Mapping) -> tuple[str | N
         return None, f"{oid}: assertion operators {bad_ops} cannot be observed over the network interface"
     if expected.get("events_emitted"):
         return None, f"{oid}: expected events_emitted needs an event bus the verifier can observe"
-    if expected.get("side_effects"):
-        return None, (f"{oid}: expected side_effects (files or state outside the HTTP interface) need a product-"
-                      "validation journey (stored-state step) or a controller view of the candidate's disk")
+    # CR-0022: expected side_effects are observed by the controller's view of the candidate's working directory; the
+    # test must declare which paths may change (route_problem_for_test), the human TEST_REVIEW judges that it captures
+    # the side effect
     text = " ".join(str(x) for x in (contract.get("preconditions") or []) + (contract.get("sequence") or [])).lower()
     if any(w in text for w in RESTART_WORDS[:3]):
         return None, f"{oid}: the contract needs a restart of the candidate, which a protected test cannot request"
-    return BLACK_BOX_TEST, None
+    why = register_limit(obligation, compilation, BLACK_BOX_TEST)
+    return (None, why) if why else (BLACK_BOX_TEST, None)
 
 
 def design_routes(compilation: Mapping) -> dict[str, tuple[str | None, str | None]]:
@@ -164,6 +208,9 @@ def route_problem_for_test(test: Mapping, obligation: Mapping, compilation: Mapp
                 "protected test is admitted for it")
     if route == BLACK_BOX_TEST and mode != "BLACK_BOX":
         return f"obligation {obligation.get('id')} needs a BLACK_BOX test (controller-observed)"
+    if route == BLACK_BOX_TEST and side_effects(obligation) and test.get("disk") is None:
+        return (f"obligation {obligation.get('id')} expects side effects {side_effects(obligation)[:3]}: its BLACK_BOX "
+                "test must declare the disk expectation the controller observes (CR-0022)")
     return None
 
 
@@ -175,4 +222,4 @@ def register() -> dict[str, dict[str, Any]]:
 
 __all__ = ["UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "MISSING_FOR_KIND",
            "MISSING_FOR_TRIGGER", "PRODUCT_JOURNEY", "design_routes", "obligation_route", "register",
-           "route_problem_for_test", "unroutable"]
+           "register_limit", "route_problem_for_test", "unroutable"]

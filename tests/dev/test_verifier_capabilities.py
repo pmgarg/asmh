@@ -55,7 +55,6 @@ def test_tier1_obligations_route_in_process():
     (ob(trigger="SCHEDULE"), "clock or scheduler"),
     (ob(ops=("EMITS",)), "cannot be observed"),
     (ob(events_emitted=["expense.created"]), "event bus"),
-    (ob(side_effects=["writes /data/ledger.csv"]), "stored-state"),
     (ob(trigger="CLI"), "CR-0018"),
 ])
 def test_unobservable_tier2_obligations_name_the_missing_capability(o, needle):

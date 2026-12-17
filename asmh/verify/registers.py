@@ -132,6 +132,7 @@ COMPARATORS = {
     "verify.integration:integration_current": True,
     "verify.integration:merge_tree_passes": True,
     "verify.system:SystemVerification._judge": "PASS",
+    "verify.disk:judge": "PASS",                       # CR-0022: the controller's disk observation decision
     "verify.recovery:recovery_allows_retry": True,
     "verify.monitor:audit_run": "PASS",
     "verify.mutation:mutation_outcome": "PASS",

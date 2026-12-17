@@ -1,0 +1,280 @@
+"""CR-0022 (APPROVED 2026-12-17 02:17 UTC): a controller view of the candidate's disk in black-box tests.
+
+A protected BLACK_BOX test of an obligation whose contract declares ``expected.side_effects`` carries a structured
+``disk`` expectation (the protected-test overlay, next to CR-0020's ``launch``)::
+
+    {"scope": "working_directory", "start": "empty" | "candidate",
+     "created": [glob], "changed": [glob], "removed": [glob], "allow_other": false}
+
+Only for such a test the trusted controller gives the candidate a separate writable working directory (``WORK_DIR``,
+size-capped; the candidate's code stays read-only at /ws): empty, or a copy of the candidate tree. After the test's
+driver finished it STOPS the candidate (writes at shutdown count), lists the directory with its own program
+(asmh/verify/guest/disk_list.py, never in the candidate's process) and diffs it with the start listing. The diff is a
+CONTROLLER_OBSERVED observation; the test PASSes only if the driver PASSed AND the diff meets the expectation
+(:func:`judge`). Neither the candidate nor the driver sees or writes the observation.
+
+Globs: relative POSIX paths, ``fnmatch`` patterns (``*`` ``?`` ``[..]``) per path segment and a ``**`` segment for any
+number of segments; no leading ``/``, no ``..`` or empty segment. Each glob of a class must match at least one observed
+path of that class; with ``allow_other`` false every observed path of a class must match one of that class's globs.
+"0 new files" is ``created: []`` (and ``changed: []``, ``removed: []``).
+
+What it proves (owner condition 1, 2): the FINAL state of the working directory compared with its initial state, nothing
+more. Every observation says ``"observes": "final_state"``. A file written and removed again during the run, an attempted
+write that failed, or persistence anywhere outside the working directory is NOT observed; a criterion about those stays
+with other verification or human review (the TEST_REVIEW judges whether the expectation captures the criterion).
+
+Equivalence (condition 9): both executors run the same listing program (asmh/verify/guest/disk_list.py) as a trusted
+process with root read access after every candidate process ended; Docker evidence stays CONTAINER_NOT_MICROVM
+(development), never microVM qualification.
+
+Code identity (condition 3): the candidate's code always runs from its read-only copy at /ws: an argument of the service
+command naming a candidate file by a relative path is made absolute under /ws for either ``start``, so a writable copy
+(``start: candidate``) is data the product may change, never the code that runs.
+
+Fields (conditions 7, 8):
+
+* per test (``CheckResult.disk_observation``): ``{observes, source, test_digest, start_digest, end_digest, created,
+  changed, removed, complete, problems}``; ``start_digest`` / ``end_digest`` = ``record_digest`` of the controller's
+  initial and final listings; ``source`` names the trusted lister (``docker_maintenance_container`` |
+  ``microvm_guest_agent``); ``complete`` false = incomplete, oversized, unreadable or unauthenticated (never PASS).
+* per obligation (obligation-set observed entry and each signed record): ``disk_expectation_digest`` (normalised
+  expectation, also bound in the TEST_REVIEW with the body), ``disk_observation`` = ``{evidence_id, candidate,
+  obligation_id, disk_expectation_digest, complete, tests: [per-test observations by test_digest]}`` (the evidence id
+  derives from the verification attempt, so an observation cannot be replayed for another attempt or candidate),
+  ``disk_observation_digest`` = ``record_digest(disk_observation)`` and, on the signed record, ``disk_snapshots`` =
+  ``[{test_digest, start_digest, end_digest}]``.
+"""
+from __future__ import annotations
+
+import fnmatch
+from pathlib import Path, PurePosixPath
+from typing import Any, Iterable, Mapping
+
+from asmh.core.api import record_digest
+
+CR = "CR-0022"
+SCOPES = ("working_directory",)
+STARTS = ("empty", "candidate")
+CLASSES = ("created", "changed", "removed")
+SOURCES = ("docker_maintenance_container", "microvm_guest_agent")      # the trusted listers
+WORK_DIR = "/work"
+WORK_MIB = 64
+MAX_GLOBS = 64
+MAX_GLOB_LEN = 256
+LIST_MAX_ENTRIES = 10000
+LIST_MAX_HASH_BYTES = 32 * 1024 * 1024
+GUEST_SCRIPT = Path(__file__).resolve().parent / "guest" / "disk_list.py"
+
+_GLOB = {"type": "string", "minLength": 1, "maxLength": MAX_GLOB_LEN}
+DISK_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["scope", "start"],
+    "properties": {"scope": {"enum": list(SCOPES)}, "start": {"enum": list(STARTS)},
+                   **{c: {"type": "array", "items": dict(_GLOB), "maxItems": MAX_GLOBS, "uniqueItems": True}
+                      for c in CLASSES},
+                   "allow_other": {"type": "boolean"}},
+}
+
+
+def side_effects(obligation: Mapping | None) -> list[str]:
+    """The ``contract.expected.side_effects`` a design obligation declares (empty: none)."""
+    c = obligation.get("contract") if isinstance(obligation, Mapping) else None
+    e = c.get("expected") if isinstance(c, Mapping) else None
+    v = e.get("side_effects") if isinstance(e, Mapping) else None
+    return [str(x) for x in v] if isinstance(v, (list, tuple)) else []
+
+
+def disk_expectation(rec: Mapping) -> dict | None:
+    """The test's disk expectation, normalised (every key, defaults filled); None when the test carries none."""
+    d = rec.get("disk") if isinstance(rec, Mapping) else None
+    if d is None:
+        return None
+    if not isinstance(d, Mapping):
+        return {"invalid": True}
+    return {"scope": d.get("scope"), "start": d.get("start"),
+            **{c: list(d.get(c) or []) for c in CLASSES}, "allow_other": bool(d.get("allow_other", False))}
+
+
+def glob_problem(g: Any) -> str | None:
+    if not isinstance(g, str) or not g or len(g) > MAX_GLOB_LEN:
+        return f"glob {g!r} must be a non-empty string of at most {MAX_GLOB_LEN} characters"
+    if g.startswith("/") or "\\" in g or "\x00" in g or "\n" in g:
+        return f"glob {g!r} must be a relative POSIX path"
+    segs = g.split("/")
+    if any(s in ("", ".", "..") for s in segs):
+        return f"glob {g!r} has an empty, '.' or '..' segment"
+    if any("**" in s and s != "**" for s in segs):
+        return f"glob {g!r}: '**' must be a whole segment"
+    return None
+
+
+def disk_expectation_problems(rec: Mapping) -> list[str]:
+    """Why the test's ``disk`` expectation is not admissible (empty: it is, or the test has none)."""
+    if not isinstance(rec, Mapping) or rec.get("disk") is None:
+        return []
+    d = rec["disk"]
+    if not isinstance(d, Mapping):
+        return [f"{CR}: disk must be an object"]
+    out = []
+    if rec.get("mode") != "BLACK_BOX":
+        out.append(f"{CR}: a disk expectation is only for BLACK_BOX tests (the controller observes the candidate's disk)")
+    extra = sorted(set(d) - set(DISK_SCHEMA["properties"]))
+    if extra:
+        out.append(f"{CR}: unknown disk keys {extra}")
+    if d.get("scope") not in SCOPES:
+        out.append(f"{CR}: disk scope must be one of {list(SCOPES)}")
+    if d.get("start") not in STARTS:
+        out.append(f"{CR}: disk start must be one of {list(STARTS)}")
+    if "allow_other" in d and not isinstance(d["allow_other"], bool):
+        out.append(f"{CR}: disk allow_other must be true or false")
+    for c in CLASSES:
+        v = d.get(c, [])
+        if not isinstance(v, list) or len(v) > MAX_GLOBS:
+            out.append(f"{CR}: disk {c} must be a list of at most {MAX_GLOBS} globs")
+            continue
+        if len(set(map(str, v))) != len(v):
+            out.append(f"{CR}: disk {c} repeats a glob")
+        out += [f"{CR}: disk {c}: {p}" for p in map(glob_problem, v) if p]
+    return out
+
+
+def disk_expectation_digest(rec_or_disk: Mapping | None) -> str | None:
+    """Digest of the normalised expectation of a test record (or of a ``disk`` object itself); None without one."""
+    if rec_or_disk is None:
+        return None
+    d = disk_expectation(rec_or_disk if "disk" in rec_or_disk else {"disk": rec_or_disk})
+    return record_digest(d) if d is not None else None
+
+
+def glob_match(glob: str, path: str) -> bool:
+    gs, ps = glob.split("/"), path.split("/")
+
+    def m(i: int, j: int) -> bool:
+        if i == len(gs):
+            return j == len(ps)
+        if gs[i] == "**":
+            return any(m(i + 1, k) for k in range(j, len(ps) + 1))
+        return j < len(ps) and fnmatch.fnmatchcase(ps[j], gs[i]) and m(i + 1, j + 1)
+    return m(0, 0)
+
+
+def _entries(listing: Mapping | None) -> dict | None:
+    if not isinstance(listing, Mapping) or not isinstance(listing.get("entries"), Mapping):
+        return None
+    return dict(listing["entries"])
+
+
+def diff(start: Mapping, end: Mapping) -> tuple[dict, list[str]]:
+    """({created, changed, removed: [{path, type, size, sha256}]}, [paths whose change cannot be decided])."""
+    a, b = _entries(start) or {}, _entries(end) or {}
+    row = lambda p, e: {"path": p, "type": e.get("type"), "size": e.get("size"), "sha256": e.get("sha256")}
+    created = [row(p, b[p]) for p in sorted(set(b) - set(a))]
+    removed = [row(p, a[p]) for p in sorted(set(a) - set(b))]
+    changed, undecided = [], []
+    for p in sorted(set(a) & set(b)):
+        x, y = a[p], b[p]
+        if x.get("type") != y.get("type") or x.get("size") != y.get("size"):
+            changed.append(row(p, y))
+        elif y.get("type") in ("file", "symlink"):
+            if x.get("sha256") is None or y.get("sha256") is None:
+                undecided.append(p)
+            elif x["sha256"] != y["sha256"]:
+                changed.append(row(p, y))
+    return {"created": created, "changed": changed, "removed": removed}, undecided
+
+
+def judge(disk: Mapping, start: Mapping | None, end: Mapping | None, *, source: str | None = None,
+          test_digest: str | None = None) -> tuple[str, str, dict | None]:
+    """(PASS | FAIL | UNVERIFIABLE, reason, observation) of a disk expectation against the controller's listings.
+    A path the controller saw that the expectation does not allow is a FAIL (product) even when the listing is
+    incomplete; a required path not seen, or any doubt left by an incomplete, oversized, unreadable or unauthenticated
+    listing (``source`` not a trusted lister), is UNVERIFIABLE (verifier); never PASS on doubt."""
+    d = disk_expectation({"disk": disk})
+    if d is None or d.get("invalid") or disk_expectation_problems({"disk": disk, "mode": "BLACK_BOX"}):
+        return "UNVERIFIABLE", f"{CR}: the disk expectation is not admissible", None
+    if _entries(start) is None or _entries(end) is None:
+        return "UNVERIFIABLE", f"{CR}: the controller could not list the candidate's working directory", None
+    ch, undecided = diff(start, end)
+    trusted = source in SOURCES
+    complete = bool(start.get("complete")) and bool(end.get("complete")) and not undecided and trusted
+    obs = {"observes": "final_state", "source": source, "test_digest": test_digest,
+           "start_digest": record_digest(dict(start)), "end_digest": record_digest(dict(end)), **ch,
+           "complete": complete,
+           "problems": sorted(set(list(start.get("problems") or []) + list(end.get("problems") or [])
+                                  + [f"{p}: content could not be compared" for p in undecided]
+                                  + ([] if trusted else [f"listing source {source!r} is not a trusted lister"])))[:20]}
+    bad, missing = [], []
+    for c in CLASSES:
+        seen = [r["path"] for r in ch[c]]
+        if not d["allow_other"]:
+            bad += [f"{c} {p}" for p in seen if not any(glob_match(g, p) for g in d[c])]
+        missing += [f"{c} {g}" for g in d[c] if not any(glob_match(g, p) for p in seen)]
+    if bad:
+        return "FAIL", f"{CR}: the working directory has unexpected changes: {bad[:8]}", obs
+    if not complete:
+        return "UNVERIFIABLE", f"{CR}: the controller's listing is incomplete: {obs['problems'][:3]}", obs
+    if missing:
+        return "FAIL", f"{CR}: expected changes did not happen: {missing[:8]}", obs
+    return "PASS", "", obs
+
+
+def observation_digest(observation: Mapping) -> str:
+    """``disk_observation_digest``: the digest of an obligation's disk observation (see the module doc)."""
+    return record_digest(dict(observation))
+
+
+def obligation_disk(obligation_id: str, results: Iterable[Any], *, evidence_id: str,
+                    candidate: str) -> dict | None:
+    """The obligation-level disk fields for its observation and signed records, from its level 2 results
+    (CheckResult-like: ``disk``, ``disk_observation``): ``{disk_expectation_digest, disk_observation,
+    disk_observation_digest, disk_snapshots}``; None when no test of it declares a disk expectation. Bound to the
+    evidence id (derived from the verification attempt) and the candidate commit. Every test of an obligation observes
+    the same expectation (admission keeps it so; a mix is refused here too)."""
+    rs = [r for r in results if getattr(r, "disk", None) or getattr(r, "disk_observation", None) is not None]
+    if not rs:
+        return None
+    exp = {getattr(r, "disk", None) for r in rs}
+    if len(exp) != 1 or None in exp:
+        from asmh.core.api import ValidationError
+        raise ValidationError(f"obligation {obligation_id}: its tests observed different disk expectations ({CR})")
+    tests = sorted((dict(r.disk_observation) if getattr(r, "disk_observation", None) is not None
+                    else {"test_digest": None, "complete": False, "problems": ["no observation"]} for r in rs),
+                   key=lambda o: str(o.get("test_digest")))
+    obs = {"evidence_id": evidence_id, "candidate": candidate, "obligation_id": obligation_id,
+           "disk_expectation_digest": next(iter(exp)), "complete": all(t.get("complete") is True for t in tests),
+           "tests": tests}
+    return {"disk_expectation_digest": next(iter(exp)), "disk_observation": obs,
+            "disk_observation_digest": observation_digest(obs),
+            "disk_snapshots": [{"test_digest": t["test_digest"], "start_digest": t["start_digest"],
+                                "end_digest": t["end_digest"]} for t in tests
+                               if t.get("test_digest") and t.get("start_digest") and t.get("end_digest")]}
+
+
+def service_command_for(argv: Iterable[str], disk: Mapping | None, workspace: Path, code_dir: str = "/ws") -> list[str]:
+    """The service command as the controller runs it with this disk expectation: the working directory is the writable
+    one, so an argument naming a file or directory of the candidate by a relative path is made absolute under
+    ``code_dir`` (the candidate's read-only code), for ``start: empty`` (the files are not there) and ``start:
+    candidate`` (the writable copy is data, never the code that runs; owner condition 3). Options and absolute paths
+    are kept; nothing else is rewritten."""
+    argv = [str(a) for a in argv]
+    d = disk_expectation({"disk": disk}) if disk is not None else None
+    if not d:
+        return argv
+    root = Path(workspace).resolve()
+    out = []
+    for a in argv:
+        if a and not a.startswith(("-", "/")) and ".." not in PurePosixPath(a).parts:
+            p = (root / a)
+            try:
+                inside = p.resolve().is_relative_to(root)
+            except OSError:
+                inside = False
+            if inside and (p.is_file() or p.is_dir()):
+                out.append(f"{code_dir}/{PurePosixPath(a).as_posix()}")
+                continue
+        out.append(a)
+    return out
+
+
+__all__ = ["CLASSES", "CR", "DISK_SCHEMA", "GUEST_SCRIPT", "SCOPES", "SOURCES", "STARTS", "WORK_DIR", "WORK_MIB", "diff",
+           "disk_expectation", "disk_expectation_digest", "disk_expectation_problems", "glob_match", "judge",
+           "obligation_disk", "observation_digest", "service_command_for", "side_effects"]
