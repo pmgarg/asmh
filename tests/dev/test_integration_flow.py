@@ -2579,13 +2579,46 @@ def _planning(p, t):
         "planning_cycle": {"candidates": [{"objective": "o1", "class": "GROWTH", "capability": "CAP-1", "signals": sig}]}})]
 
 
+def _authored_body(p, criterion: str) -> bytes:
+    """The scripted test author's test of ONE criterion, from its Given/When/Then alone (CR-0024: a test exercises the
+    criterion's operation, observes its Then values and asserts them; a generic body passing for any criterion is what
+    the controller's analysis refuses). The When names the request ("GET <path>"), the Then the HTTP status and, when
+    given, the exact JSON body. A criterion with no HTTP request in its When gets the generic add test (the trial's
+    CLI-only criteria are verified by the product journey, never by a protected test)."""
+    import re
+    from tests.dev.test_verify_isolation import BB_TEST
+    with p.store.read() as u:
+        crit = next((dict(c) for r in u.projections.list("requirement") if r.state == "APPROVED"
+                     for c in thaw(r.data).get("acceptance_criteria") or () if c.get("id") == criterion), None)
+    req = re.search(r"\b(GET|POST|PUT|DELETE)\s+(/\S*)", (crit or {}).get("when", ""))
+    status = re.search(r"HTTP (\d{3})", (crit or {}).get("then", ""))
+    if req is None or status is None:
+        return BB_TEST
+    body = re.search(r"JSON body (\{.*\})", crit["then"])
+    lines = ["import json, os, urllib.error, urllib.request", "", "",
+             "def _call(path):",
+             "    req = urllib.request.Request(os.environ['ASMH_TARGET'] + path, method=%r)" % req.group(1),
+             "    try:",
+             "        with urllib.request.urlopen(req, timeout=10) as r:",
+             "            return r.status, json.load(r)",
+             "    except urllib.error.HTTPError as e:",
+             "        return e.code, None", "", "",
+             "def test_criterion():",
+             "    # " + " / ".join(str(crit.get(k)) for k in ("given", "when", "then")),
+             "    status, payload = _call(%r)" % req.group(2),
+             "    assert status == %s" % status.group(1)]
+    if body is not None:                   # every member the Then names, with its exact value
+        lines += ["    assert payload[%r] == %r" % (k, v) for k, v in json.loads(body.group(1)).items()]
+    return ("\n".join(lines) + "\n").encode()
+
+
 def _protected_test(p, t):
     """The TEST_AUTHORING job's agent: one protected test for the ordered obligation, its body a run output."""
-    from tests.dev.test_verify_isolation import BB_TEST as BODY
     from tests.dev.test_verify_protected_store import ptest
     d = thaw(t.data)
     o = p.cp._obligation(p.prj, d["test_order"]["obligation_id"])
     c = o["criteria"][0]
+    BODY = _authored_body(p, c)
     req = next(r for r in d["requirement_refs"] if r["id"] == c.split(".")[0])
     test = ptest(criterion=c, req=req["id"], oid=o["id"], interface=o["interfaces"][0], project_id=p.prj,
                  mode="BLACK_BOX", body=BODY)
@@ -3225,9 +3258,17 @@ def dev_qa_manifest(criteria, *, prohibitions=(), interfaces=None):
     * part 2: every mandatory specification prohibition is a critical item of one mandatory JUDGED review of the
       source. Its verdict comes only from a HUMAN reviewer through the judged-review approval (D's
       HumanJudgedReview); the stand-in never decides it, so an unattended run waits on a person there."""
+    from asmh.verify.api import cli_only_criteria
     from asmh.verify.manifest import design_state
+    # RM-44 (CR-0022 owner review of affected results, 2026-12-17): a check names only criteria it can observe. The
+    # API checks never observe a criterion the design realises only through CLI_COMMAND interfaces (packaging,
+    # installation), and the install journey observes only those; before, every check and the journey named EVERY
+    # criterion, so a passing API check was recorded as evidence for install criteria it never exercised (runs 36/37).
+    cli = set(cli_only_criteria(list(interfaces or ()))) & set(criteria)
+    api_criteria = sorted(set(criteria) - cli) or sorted(criteria)
+
     def check(cid, path, field, expected):
-        return {"id": cid, "criteria": sorted(criteria), "channel": "API", "mandatory": True,
+        return {"id": cid, "criteria": api_criteria, "channel": "API", "mandatory": True,
                 "actions": [{"op": "api", "method": "GET", "path": path}],
                 "oracle": {"type": "EXPECTED_OUTPUT", "field": field, "expected": expected}}
     m = trial_manifest(criteria)
@@ -3238,7 +3279,6 @@ def dev_qa_manifest(criteria, *, prohibitions=(), interfaces=None):
                    check("dev-missing-parameter", "/add?a=2", "code", 400),
                    check("dev-non-integer", "/add?a=x&b=3", "code", 400)]
     oracles = ["EXPECTED_OUTPUT"]
-    from asmh.verify.api import cli_only_criteria
     # CR-0018 (owner 2026-12-15 22:17 UTC card "Product validation journey"): packaging/install criteria the approved
     # design realises only through CLI_COMMAND interfaces are verified by this journey too, stateful design or not
     if design_state(list(interfaces) if interfaces is not None else None) == "STATEFUL" \
@@ -3246,7 +3286,7 @@ def dev_qa_manifest(criteria, *, prohibitions=(), interfaces=None):
         # run 34: a repository script is named through the frozen source tree (D: the command runs in the target)
         m["interfaces"]["cli"] = [{"name": "install", "argv": ["sh", "{source}/install.sh", "{artifact}", "{target}"],
                                    "timeout_s": 120}]
-        m["journeys"] = [{"id": "dev-install-restart", "criteria": sorted(criteria), "mandatory": True,
+        m["journeys"] = [{"id": "dev-install-restart", "criteria": sorted(cli) or sorted(criteria), "mandatory": True,
                           "steps": [{"do": "cli", "command": "install"}, {"do": "restart"},
                                     {"do": "expect_stored", "file": {"path": "server.py", "contains": "PORT"}}]}]
         oracles.append("STATE_MODEL")

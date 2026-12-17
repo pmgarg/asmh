@@ -36,7 +36,8 @@ human_steps:     # CR-0012 (APPROVED 2026-12-13 10:21 UTC; owner conditions C1-C
   arms: [F, F-minus]                 # the arms whose loop has human steps; no other arm has any
   operator: {id: asmh-eval-operator, kind: service}   # never a human principal
   operator_rule: asmh/evals/contracts/eval-operator-rule.yaml
-  operator_rule_digest: sha256:bfe41c0cc6589e24a4f3dfe102c75a3342b0ae7008eb79bea1effdebbdc8fef0
+  # rule version 5 (CR-0024, 2026-12-17): the new protocol digest needs the owner's approval before a qualified trial
+  operator_rule_digest: sha256:6c20eb065831110a5ba0fb09f26701aecec5c79fbf5bc43a04ff390c269608f4
   decides: [DISCOVERY/owner, SPEC/owner, REVIEW/reviewer of research plans and design records,
     TEST_REVIEW/reviewer of protected tests of critical requirements]
   acts: [REQUEST_ACCEPT by asmh-trial-runner at project creation, SPEC_SUBMIT by the operator once the automated

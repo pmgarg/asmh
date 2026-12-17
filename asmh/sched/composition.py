@@ -214,6 +214,10 @@ class ControlPlane:
     runtime_manifest: Callable[[Any, str], Any] | None = None       # P12: D RuntimeManifestRegistry.active(...)
     retirement_evidence: Callable[[Any, str, set], Any] | None = None   # P18: retirement steps with signed PASS
     protected_store_of: Callable[[str], Any] | None = None          # project -> D's ProtectedTestStore (P07, SR-15)
+    # CR-0024 C4: the verification controller's executor for D's null-candidate vacuity run of a protected test before a
+    # development TEST_REVIEW (None: not run; the result is then absent and the report says so)
+    vacuity_executor: Any = None
+    vacuity_port: int = 8080
     # D's persistent tier-2 store (review A4/RC3): with `protected_root` and no explicit protected_store_of, every
     # project's store is persistent_protected_store(root, ...) (SQLite, sealed, controller-only location; refused when
     # the root is inside or contains any of `sandbox_roots`, the roots every run sandbox and workspace lives under)
@@ -1117,12 +1121,51 @@ class ControlPlane:
         store = self.protected_store_of(project_id) if self.protected_store_of else None
         if store is None:
             return None
+        purpose = "CR-0012 operator TEST_REVIEW decision"
         try:
-            f = store.review_facts(EVAL_OPERATOR, handle, purpose="CR-0012 operator TEST_REVIEW decision")
+            f = store.review_facts(EVAL_OPERATOR, handle, purpose=purpose)
         except NotFound:
             return None
+        if self._analyse_protected_test(store, project_id, handle, f):
+            f = store.review_facts(EVAL_OPERATOR, handle, purpose=purpose)     # now carries the recorded results
         return {**f, "saw_candidate": (f.get("authored_by") or {}).get("saw_candidate"),
                 "binding_problems": list(store.review_binding_problems(handle, approval))}
+
+    def _analyse_protected_test(self, store: Any, project_id: str, handle: str, facts: Mapping[str, Any]) -> bool:
+        """CR-0024 C3-C5 (owner 2026-12-17): before the operator decides a development-run TEST_REVIEW, the
+        verification controller runs D's deterministic analysis of the stored test (assertion on candidate output,
+        the obligation's operation, every explicit value of the criterion, a negative case for a refusal/error/limit
+        criterion, the route) with C's CR-0021 criterion facets, and, when an executor port is composed, D's
+        null-candidate vacuity run. Results only, recorded with the test; no model call. False: nothing to analyse
+        (no current design, or the test's obligation is not in it)."""
+        comp = self._compilation(project_id)
+        ob = next((o for o in (comp or {}).get("test_obligations") or ()
+                   if isinstance(o, Mapping) and o.get("id") == facts.get("obligation_id")), None)
+        if ob is None:
+            return False
+        from asmh.req.api import criterion_facets
+        crit = self._criterion(project_id, str(facts.get("criterion")))
+        fac = criterion_facets(crit) if crit is not None else None
+        pol = next((x for x in ("REFUSAL", "ERROR", "LIMIT") if x in ((fac or {}).get("polarity") or ())), None)
+        store.analyse_test(PROTECTED_CONTROLLER, handle, obligation=ob, compilation=comp,
+                           # the values the test must OBSERVE (the Then's); the Given/When values are setup a
+                           # black-box test may not be able to name (e.g. a file the installer wrote)
+                           values=None if fac is None else list(fac.get("then_values") or ()), polarity=pol)
+        if self.vacuity_executor is not None:
+            store.vacuity_check(PROTECTED_CONTROLLER, handle, self.vacuity_executor, port=self.vacuity_port)
+        return True
+
+    def _criterion(self, project_id: str, criterion_id: str) -> Mapping[str, Any] | None:
+        """given/when/then of one criterion of the project's APPROVED requirements (committed records)."""
+        with self.store.read() as u:
+            for p in ReadView(u).projections("requirement"):
+                d = thaw(p.data)
+                if d.get("project_id") != project_id or p.state != "APPROVED":
+                    continue
+                for c in d.get("acceptance_criteria") or ():
+                    if isinstance(c, Mapping) and c.get("id") == criterion_id:
+                        return {k: c.get(k) for k in ("given", "when", "then")}
+        return None
 
     def protected_test_jobs(self, budget: Mapping[str, Any]) -> ProtectedTestJobs:
         """D's protected-test authoring orders (P07 protected_suite_ready, SR-15) on this plane's protected stores: a
