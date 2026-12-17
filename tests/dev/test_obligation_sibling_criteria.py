@@ -52,7 +52,10 @@ def test_a_sibling_criterion_passes_with_its_obligation_and_its_claim_is_support
 def test_a_sibling_criterion_fails_with_its_obligation_and_its_claim_is_a_gap(tmp_path):
     run = _run(tmp_path, calc=TVS.GOOD.replace("a + b", "a - b"), claims=CLAIM)
     (r,) = _l2(run, C3)
-    assert r.outcome == "FAIL" and run.gaps == ("unsupported claim: add handles negatives",)
+    # the broken candidate also fails the builder's own tests: level 1 decides too (D batch 91, T12 -> REPAIR)
+    assert r.outcome == "FAIL" and set(run.gaps) == {
+        "unsupported claim: add handles negatives",
+        "required verification level not passed: level 1 tests/test_calc.py FAIL TEST_FAILED"}
 
 
 @needs_grader

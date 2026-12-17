@@ -3721,7 +3721,7 @@
     "asmh/evals/conductor.py",
     "asmh/sched/composition.py"
    ],
-   "correction": "[ws-d.json] asmh.verify.api.diagnose_run_failure(s): records last_failure (source run) and a persisted RULE-label diagnosis (recovery.RUN_FAILURE_LABELS); unlabelled classes are UNKNOWN (one retry, the second escalates); replan and suspension classes keep their own rules; idempotent and crash-safe. [ws-exit.json] kvm_real_model_trial keeps its plane on a persistent store with a run-state file; a new process re-opens the same trial under the committed limits (a changed max_rounds is refused, M08), reads a decision written while it was gone, verifies the signer against the reviewer register and continues to merge, trace and system gates; the Pi wait advances the plane clock; each conductor round diagnoses failed agent runs first (D cp68 diagnose_run_failures composed in ControlPlane). Exercised with development credentials and no model spend (tests/dev/cp19_resume_drill.py)",
+   "correction": "[ws-d.json] asmh.verify.api.diagnose_run_failure(s): records last_failure (source run) and a persisted RULE-label diagnosis (recovery.RUN_FAILURE_LABELS); unlabelled classes are UNKNOWN (one retry, the second escalates); replan and suspension classes keep their own rules; idempotent and crash-safe. [ws-exit.json] kvm_real_model_trial keeps its plane on a persistent store with a run-state file; a new process re-opens the same trial under the committed limits (a changed max_rounds is refused, M08), reads a decision written while it was gone, verifies the signer against the reviewer register and continues to merge, trace and system gates; the Pi wait advances the plane clock; each conductor round diagnoses failed agent runs first (D cp68 diagnose_run_failures composed in ControlPlane). Exercised with development credentials and no model spend (tests/dev/cp19_resume_drill.py), with scripted agents and on C's real Pi runtime. Checkpoint 20: the Pi-runtime drill stalled in ELICITATION because the evaluation operator checked a draft from the round's stale snapshot (an old FAIL set review) and keyed its LEFT_OPEN on the new PASS review, so the draft was never decided again; the operator now re-reads each draft for its turn and defers a draft that changes while its review is read",
    "history": [
     "CP19:OPEN"
    ],
@@ -3734,7 +3734,8 @@
    "negative_tests": [
     "tests/dev/test_cp19_run_failure_diagnosis.py::test_an_unlabelled_failure_retries_once_and_the_second_escalates_never_loops",
     "tests/dev/test_cp19_run_failure_diagnosis.py::test_a_replan_class_is_left_to_t16_and_an_unknown_task_or_state_is_ignored",
-    "tests/dev/test_cp19_durable_human_wait.py::test_a_decision_by_an_unregistered_key_is_refused_by_the_new_process_and_the_trial_keeps_waiting"
+    "tests/dev/test_cp19_durable_human_wait.py::test_a_decision_by_an_unregistered_key_is_refused_by_the_new_process_and_the_trial_keeps_waiting",
+    "tests/dev/test_run41_approved_coverage.py::test_the_operator_never_decides_a_draft_on_a_state_older_than_its_attached_review"
    ],
    "owners": [
     "A",
@@ -4002,31 +4003,64 @@
     "asmh/verify/build_jobs.py",
     "asmh/verify/flow.py",
     "asmh/verify/integration.py",
-    "asmh/verify/system.py"
+    "asmh/verify/system.py",
+    "asmh/sched/convergence.py",
+    "asmh/sched/composition.py",
+    "asmh/sched/task_effects.py",
+    "asmh/core/checkpoints.py",
+    "asmh/evals/conductor.py",
+    "asmh/evals/production.py",
+    "tests/dev/test_integration_flow.py"
    ],
-   "correction": "asmh/sched/integration/plane.py verification_plane(cp, project_id, ...) composes them from the control plane's ports; missing ports fail closed; the A patch batch-88-a-owned-tests.patch makes IF.Platform use it.",
-   "equivalent_search": "grep for every D component constructed outside asmh/: RubricScorer, JudgeRegistry, derive_test_plan and the gate-item producers have no production caller; classified in candidates/integration/ws-d-cp19-reconciliation.md. The same search found selected levels 3 and 4 not reaching T12 (fail open for HIGH/CRITICAL tasks): corrected in batch 89, tests tests/dev/test_cp19_s196_levels.py (see S1.9.6 in the reconciliation doc).",
+   "correction": "[ws-d.json] asmh/sched/integration/plane.py verification_plane(cp, project_id, ...) composes them from the control plane's ports; missing ports fail closed; the A patch batch-88-a-owned-tests.patch makes IF.Platform use it. [ws-exit.json] each A/EXIT story classified in candidates/integration/ws-a-cp19-reconciliation.md. Real missing integration fixed: S1.2.10 plan_cycle closes the open convergence cycle from ControlPlane._cycle_facts; S1.3.1 ControlPlane.checkpoint_live_runs (entry, task change, interval) each conductor round and REGRESSION restarts from record:last_good (FR-VR-09); S1.9.6 QualifiedTrialRunner composes D's verification_plane for each trial project (caller stand-ins refused); S1.6.5 trial helpers bind C's routing table; S1.17.3/S1.17.5 ControlPlane.model_inventory_problems() and the production runner refuses a qualified trial on a model path without the model inventory and supplier register. Stale notes marked with the tests that show them. Other owners' story entries are changed only on their branches (rule 7)",
    "history": [
     "CP19:OPEN"
    ],
    "id": "CP19-07",
-   "limitations": "A still has to call verification_plane from the production runner.",
+   "limitations": [
+    "A still has to call verification_plane from the production runner.",
+    "S1.2.5 composed STALE evidence is B's (local commit, waits on an owner push approval)",
+    "S1.17.3/S1.17.5: no model inventory is composed yet: the governance profile and model qualification are human acts",
+    "FR-VR-09 regression restore is exercised at engine level, not yet inside a composed trial",
+    "S1.15.2 and S1.17.9 need comparison arms A-E (CP18-03), protocol v3 approval and a qualified benchmark"
+   ],
    "negative_tests": [
     "tests/dev/test_verification_plane.py::test_a_missing_port_fails_at_composition",
     "tests/dev/test_verification_plane.py::test_no_policy_digest_or_no_protected_store_fails_closed",
     "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_with_a_weak_suite_is_refused_at_t12_on_level_3_never_passed_silently",
     "tests/dev/test_cp19_s196_levels.py::test_level_4_without_a_review_port_or_project_stays_unverifiable_never_pass",
     "tests/dev/test_cp19_s196_levels.py::test_a_human_fail_verdict_fails_level_4",
-    "tests/dev/test_cp19_s196_levels.py::test_the_route_waits_only_when_the_open_human_review_is_the_last_open_item"
+    "tests/dev/test_cp19_s196_levels.py::test_the_route_waits_only_when_the_open_human_review_is_the_last_open_item",
+    "tests/dev/test_cp19_convergence_cycles.py::test_an_open_cycle_without_cycle_facts_is_refused_never_skipped",
+    "tests/dev/test_cp19_live_run_checkpoints.py::test_a_refused_checkpoint_is_reported_and_nothing_is_written",
+    "tests/dev/test_checkpoints.py::test_a_regression_with_a_broken_last_good_record_is_refused",
+    "tests/dev/test_checkpoints.py::test_a_local_defect_repair_is_not_restored_to_last_good",
+    "tests/dev/test_production_runner.py::test_a_trial_without_its_own_complete_verification_plane_launches_nothing",
+    "tests/dev/test_production_runner.py::test_the_runner_cannot_be_composed_without_the_plane_or_with_stand_in_verification_workers",
+    "tests/dev/test_production_runner.py::test_a_trial_on_a_model_path_without_the_inventory_gate_never_starts"
    ],
    "owners": [
     "A",
-    "D"
+    "D",
+    "EXIT"
+   ],
+   "parts": [
+    {
+     "builder_status": "CORRECTED",
+     "source": "ws-d.json"
+    },
+    {
+     "builder_status": "CORRECTED",
+     "source": "ws-exit.json"
+    }
    ],
    "positive_tests": [
     "tests/dev/test_verification_plane.py::test_the_plane_composes_every_component_on_the_real_control_plane",
     "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12",
-    "tests/dev/test_cp19_s196_levels.py::test_level_4_asks_one_human_review_bound_to_the_candidate_and_the_verdict_decides"
+    "tests/dev/test_cp19_s196_levels.py::test_level_4_asks_one_human_review_bound_to_the_candidate_and_the_verdict_decides",
+    "tests/dev/test_cp19_convergence_cycles.py::test_a_cycle_is_closed_with_the_committed_open_defects_and_the_spend_since_the_last_one",
+    "tests/dev/test_checkpoints.py::test_a_regression_repair_restarts_from_the_last_good_checkpoint",
+    "tests/dev/test_cp19_model_inventory_composition.py::test_every_composed_gateway_must_enforce_the_inventory_and_its_supplier_register"
    ],
    "production_evidence": [
     {
@@ -4038,14 +4072,31 @@
      "kind": "COMPOSED_TEST",
      "note": "A's composed Platform, B's ApprovalService and signed evidence store, Docker black-box executor",
      "ref": "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp19_convergence_cycles.py::test_each_planning_cycle_closes_the_last_and_a_non_converging_project_is_held"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp19_live_run_checkpoints.py::test_a_running_run_is_checkpointed_on_entry_on_change_and_at_the_interval"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_production_runner.py::test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_own_project"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "note": "S1.6.5: every run on a recorded record:run_route",
+     "ref": "tests/dev/test_trial_runtime.py::test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_ins"
     }
    ],
    "raised_in": "CP19",
    "review_at": "CP19",
    "review_status": "OPEN",
-   "root_cause": "VerifierService, EvidencePublisher, build_jobs, SystemVerification, ProductValidation, merge_checks and IntegrationWorker were wired together only in tests/dev/test_integration_flow.py (the harness the real-model trial imports); the production ControlPlane offered the ports but nothing composed them.",
-   "source": "ws-d.json",
-   "title": "The verification and integration plane was composed only in the test harness, not by production code (D part)"
+   "root_cause": "[ws-d.json] VerifierService, EvidencePublisher, build_jobs, SystemVerification, ProductValidation, merge_checks and IntegrationWorker were wired together only in tests/dev/test_integration_flow.py (the harness the real-model trial imports); the production ControlPlane offered the ports but nothing composed them. [ws-exit.json] ledger integration items recorded as pending were not re-checked against the production path: some were already done (stale notes), some were real missing integration (no production caller), some lacked composed evidence",
+   "source": "ws-d.json, ws-exit.json",
+   "title": "[ws-d.json] The verification and integration plane was composed only in the test harness, not by production code (D part) / [ws-exit.json] open-integration stories reconciled (A and EXIT stories)"
   }
  ],
  "problems": []
