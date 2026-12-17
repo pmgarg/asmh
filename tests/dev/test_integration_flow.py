@@ -2621,7 +2621,13 @@ def _protected_test(p, t):
     o = p.cp._obligation(p.prj, d["test_order"]["obligation_id"])
     # the test is filed under the obligation's first criterion a request can observe (SR-15: one of its criteria); a
     # CLI-only criterion (build, install) is the product journey's, never a protected test's
-    c = next((x for x in o["criteria"] if _authored_body(p, x) is not _GENERIC), o["criteria"][0])
+    # and whose request names one of the obligation's own operations (D's operation_names, the reader the controller's
+    # CR-0024 analysis uses): another criterion of the same requirement may name another interface's path
+    from asmh.verify.test_analysis import operation_names
+    ops = operation_names(o, p.cp._compilation(p.prj))
+    bodies = {x: _authored_body(p, x) for x in o["criteria"]}
+    c = next((x for x in o["criteria"] if bodies[x] is not _GENERIC and any(n in bodies[x].decode() for n in ops)),
+             next((x for x in o["criteria"] if bodies[x] is not _GENERIC), o["criteria"][0]))
     BODY = _authored_body(p, c)
     req = next(r for r in d["requirement_refs"] if r["id"] == c.split(".")[0])
     test = ptest(criterion=c, req=req["id"], oid=o["id"], interface=o["interfaces"][0], project_id=p.prj,
