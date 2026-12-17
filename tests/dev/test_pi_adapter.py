@@ -575,6 +575,13 @@ def test_pi_limits_are_exactly_the_run_model_profile_and_never_guessed():
             limits(bad)
     with pytest.raises(LaunchRefused, match="MODEL_PROFILE_UNRESOLVED"):
         PiAdapter.model_limits(SimpleNamespace(model_profile_of=None), {})
+    # cp21 scale preflight: Pi compacts only near its context window, and the route refuses a body over its
+    # max_request_bytes first, so the window Pi is told is the one the gateway carries (both inputs recorded)
+    prof = SimpleNamespace(model_profile_of=lambda r: {"max_output_tokens": 128000, "context_window": 1000000})
+    assert PiAdapter.model_limits(prof, {}, 64000, 2_000_000) == {
+        "max_tokens": 64000, "context_window": 400000, "profile_max_output_tokens": 128000,
+        "gateway_max_output_tokens": 64000, "gateway_max_request_bytes": 2_000_000}
+    assert PiAdapter.model_limits(prof, {}, None, 8_000_000)["context_window"] == 1000000   # never raised
     src = (Path(__file__).resolve().parents[2] / "asmh/adapters/pi/runtime.py").read_text()
     assert "8192" not in src and 'self.cfg["max_tokens"]' in src             # no default anywhere in the runtime
 
@@ -620,3 +627,34 @@ def test_any_runtime_crash_submits_a_failed_result_instead_of_waiting_for_the_le
             raise OSError("control socket gone")
     r.shim = Down()
     assert r.run() == 2                                                   # nothing to report through: exit code 2
+
+
+@pytest.mark.parametrize("call,cls", [(None, None), ({"status": 200, "error": None}, None),
+                                      ({"status": 413, "error": "http_413"}, "POLICY"),
+                                      ({"status": 403, "error": "gateway_refused"}, "POLICY"),
+                                      ({"status": 200, "error": "request_too_large"}, "POLICY"),
+                                      ({"status": 429, "error": "http_429"}, "BUDGET_EXHAUSTED"),
+                                      ({"status": 502, "error": "http_502"}, "INFRASTRUCTURE"),
+                                      ({"status": 200, "error": "overloaded_error"}, "UNKNOWN")])
+def test_a_run_whose_last_model_call_failed_is_never_completed(call, cls):
+    """cp21 scale preflight (A): Pi 0.73 exits 0 with no output after a failed context-overflow recovery (a 413 from
+    the model channel), so the runtime judges the last model call it observed, not only Pi's exit code."""
+    from asmh.adapters.pi.runtime import Runtime
+    rt = Runtime.__new__(Runtime)
+    rt.last_model_call = call
+    got = rt.failed_last_call()
+    assert (got or {}).get("class") == cls
+    if got:
+        assert "last model call failed" in got["detail"]
+
+
+def test_the_model_tap_keeps_the_last_call_and_a_later_success_clears_a_failure():
+    """The judged call is the LAST one: a refused call Pi recovered from (a later call answered) is no failure."""
+    from asmh.adapters.pi.runtime import Runtime
+    rt = Runtime.__new__(Runtime)
+    rt.cfg, rt._spans, rt._lock, rt.run_span = {"model_id": "m"}, [], __import__("threading").Lock(), "0" * 16
+    rt.span = lambda *a, **k: None
+    rt.model_call({"start": 0, "end": 1, "status": 413, "error": "http_413"})
+    assert rt.failed_last_call()["class"] == "POLICY"
+    rt.model_call({"start": 1, "end": 2, "status": 200, "error": None, "stop_reason": "end_turn"})
+    assert rt.failed_last_call() is None

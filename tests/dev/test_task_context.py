@@ -11,8 +11,8 @@ import pytest
 
 from asmh.adapters.api import proposal_kinds_for
 from asmh.context.api import ADR_RULE, CONSUMES, DELIVERABLES, BundleStore, TaskContext, objective_text
-from asmh.context.task_context import (BUILDER_LAUNCH_RULE, DISK_FIELDS, STARTUP_SETTINGS_RULE, TEST_DISK_RULE,
-                                       TEST_LAUNCH_RULE)
+from asmh.context.task_context import (BUILDER_LAUNCH_RULE, DISK_FIELDS, LARGE_ITEM_CHARS, STARTUP_SETTINGS_RULE,
+                                       TEST_DISK_RULE, TEST_LAUNCH_RULE)
 from asmh.core.api import NotFound, ValidationError, new_id, thaw
 from asmh.core.interfaces import bytes_digest
 from asmh.req.api import request_ref_of
@@ -169,6 +169,17 @@ def test_items_are_capped_and_secrets_never_enter_the_bundle(p):
     c = contents(p, p.proj("task", elic.entity_id))
     (req,) = [v for k, v in c["contents"].items() if k.startswith("request/")]
     assert len(req) < 1200 and "[asmh: cut at 1000 of" in req
+    # cp21 scale preflight (A): the default cap is sized to the gateway, not to one small record, so a 50 KB request
+    # (and every other growing item) reaches the agent whole; the request-statements item likewise
+    p.ctx.max_chars = TaskContext(None, bundles=None, model_of=None, gateway_allows=None,
+                                  proposal_kinds_of=None).max_chars
+    assert p.ctx.max_chars == LARGE_ITEM_CHARS == p.ctx.max_large_chars
+    c = contents(p, p.proj("task", elic.entity_id))
+    (req,) = [v for k, v in c["contents"].items() if k.startswith("request/")]
+    assert "y" * 50000 in req and not any("[asmh: cut at" in v for v in c["contents"].values())
+    # the name of A's first patch sets the same single cap
+    assert TaskContext(None, bundles=None, model_of=None, gateway_allows=None, proposal_kinds_of=None,
+                       max_large_item_chars=7).max_chars == 7
 
 
 def test_the_request_item_names_the_k5_ref_to_cite_and_only_the_current_accepted_request_is_shown(p):

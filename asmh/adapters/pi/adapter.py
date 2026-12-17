@@ -110,6 +110,9 @@ PI_STRATEGIES = {"continue": {"enabled": False}, "compact": {"enabled": True}}
 PI_MECHANISM = {"continue": "pi session continued, auto-compaction off",
                 "compact": "pi auto-compaction (model-written summary of older turns; not C12.2 deterministic)"}
 DEFAULT_CONTEXT_CONFIG = {"context.strategy": "compact"}     # Pi's own default before S1.8.2 (behaviour unchanged)
+# request bytes per input token at most (prose and JSON run ~3.5-4.5; escaping adds more): Pi's context window is
+# capped at the gateway's max_request_bytes / this, so Pi compacts before the gateway refuses the request
+GATEWAY_BYTES_PER_TOKEN = 5
 
 
 def context_strategy(config: Mapping[str, Any], *, model_id: str, task_kind: str) -> dict[str, Any]:
@@ -234,7 +237,9 @@ class PiAdapter(ContainerAdapter):
             if not callable(getattr(gw, "handle", None)):
                 raise LaunchRefused("the control plane built no model gateway for this run (fail closed)")
             gate = serve_model_channel(sock / "model.sock", self._observed(rid, gw))
-            gw_max = getattr(getattr(getattr(gw, "route", None), "gateway", None), "max_output_tokens", None)
+            gw_cfg = getattr(getattr(gw, "route", None), "gateway", None)
+            gw_max = getattr(gw_cfg, "max_output_tokens", None)
+            gw_bytes = getattr(gw_cfg, "max_request_bytes", None)
             prov = model_provenance(gw, self.model_id_of(request["model"]))
             self.provenance[rid] = prov
             if self.on_model_provenance is not None:          # recorded before the run can make a model call
@@ -263,13 +268,14 @@ class PiAdapter(ContainerAdapter):
                "idle_s": lim["cmd_idle_s"], "absolute_s": lim["cmd_abs_s"], "output_cap_tokens": lim["output_cap_tokens"],
                "control_sock": "/asmh/sock/control.sock", "model_sock": model_sock, "canaries": self.canaries,
                "run_timeout_s": self.run_timeout_s, "runtime_version": PI_VERSION,
-               "context_strategy": strategy, **self.model_limits(request, gw_max)}
+               "context_strategy": strategy, **self.model_limits(request, gw_max, gw_bytes)}
         (run_dir / "config.json").write_text(json.dumps(cfg))
         (run_dir / "config.json").chmod(0o644)
         with self._runs_lock:
             self._runs[rid] = {"server": srv, "gate": gate, "dir": run_dir}
 
-    def model_limits(self, request: Mapping[str, Any], gateway_max: int | None = None) -> dict[str, int]:
+    def model_limits(self, request: Mapping[str, Any], gateway_max: int | None = None,
+                     gateway_bytes: int | None = None) -> dict[str, int]:
         """Pi's per-call output limit and context window, exactly the run's pinned model profile's max_output_tokens
         and context_window (real-model runs 17/18/20: every DESIGN call stopped at a fixed 8192 output tokens, cutting
         the compilation's tool call). No adapter default and no cap: the gateway's per-call reservation prices the
@@ -287,6 +293,12 @@ class PiAdapter(ContainerAdapter):
             # the run's gateway route refuses any request above its own max_output_tokens (B's floor), so asking
             # for more would fail every call: the effective limit is the lower one, recorded with both inputs
             out.update(max_tokens=gateway_max, gateway_max_output_tokens=gateway_max)
+        if isinstance(gateway_bytes, int) and gateway_bytes > 0 and gateway_bytes // GATEWAY_BYTES_PER_TOKEN < \
+                out["context_window"]:
+            # cp21 scale preflight: the route refuses a request body over max_request_bytes (B's floor, 2,000,000 on
+            # the paid route), which a conversation reaches near a quarter of a 1M-token window; Pi compacts only
+            # near its context window, so it is told the window the gateway can carry (recorded with both inputs)
+            out.update(context_window=gateway_bytes // GATEWAY_BYTES_PER_TOKEN, gateway_max_request_bytes=gateway_bytes)
         return out
 
     def _observed(self, rid: str, gw: Any) -> Callable[[str, Mapping[str, str], bytes], Any]:

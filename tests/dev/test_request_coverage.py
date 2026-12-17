@@ -466,3 +466,34 @@ def test_a_pending_successor_replaces_its_predecessor_in_the_judged_set_so_its_r
     assert approved_request_coverage_findings(pending, pid) == []                # the approved v1 still carries S1/S2
     gone, _ = world("APPROVED", "WITHDRAWN")                                     # a withdrawn successor replaces nothing
     assert "req_A" in [r["id"] for r in cov.project_requirements(gone, pid)]
+
+
+def test_a_requirement_item_shows_only_the_request_parts_its_own_carriers_cite():
+    """cp21 scale preflight (A): the full coverage report is on every requirement and lists every request part, so a
+    12 KB request made each requirement item ~50 KB and the item cap cut its statement. The item keeps the report's
+    verdict and findings but only the parts THIS requirement's criteria, prohibitions or target cite (a criterion
+    with an id is cited by that id, not the requirement id: A's first patch matched neither)."""
+    from asmh.context.task_context import requirement_view
+    rs = reqs()
+    for r in rs:
+        r["acceptance_criteria"] = [{**c, "id": f"{r['id']}.AC{n}"} for n, c in enumerate(r["acceptance_criteria"], 1)]
+    rep = coverage_report(RUN37, rs)
+    assert rep["verdict"] == "PASS"
+    shown = {}
+    for r in rs:
+        v = requirement_view({**r, "project_id": "prj_x", "review": {"verdict": "PASS", "coverage": rep}})
+        c = v["review"]["coverage"]
+        assert "project_id" not in v and "parts" not in c and "requirements" not in c
+        assert c["verdict"] == "PASS" and c["request_digest"] == rep["request_digest"]
+        assert c["parts_total"] == len(rep["parts"]) and c["parts_cited"]
+        assert v["acceptance_criteria"] == r["acceptance_criteria"]                      # the requirement is whole
+        shown[r["id"]] = {x["id"] for x in c["parts_cited"]}
+        mine = set(cov.carrier_refs(r))
+        assert all(mine & set(x["citing"]) for x in c["parts_cited"])
+    # every part is shown on some requirement, and no requirement shows the whole report
+    assert set().union(*shown.values()) == {x["id"] for x in rep["parts"]}
+    assert all(len(s) < len(rep["parts"]) for s in shown.values())
+    assert set(cov.carrier_refs(rs[3])) >= {"req_D.AC1", "req_D.PR1", "req_D.PR2", "req_D.PR3"}
+    # data with no coverage report is shown as it is (frozen input thawed)
+    assert requirement_view({"id": "req_Z", "statement": "s", "review": {"verdict": "PASS"}}) == \
+        {"id": "req_Z", "statement": "s", "review": {"verdict": "PASS"}}
