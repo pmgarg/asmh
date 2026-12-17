@@ -277,16 +277,18 @@ class ProtectedTestStore:
         e.notes["analysis"] = a
         return copy.deepcopy(a)
 
-    def vacuity_check(self, principal: Mapping, handle: str, executor, *, port: int, timeout_s: int = 60,
-                      launch_env: Mapping[str, str] | None = None,
+    def vacuity_check(self, principal: Mapping, handle: str, executor, *, port: int = 8080, timeout_s: int = 60,
+                      launch_env: Mapping[str, str] | None = None, pythonpath: Iterable[str] = (".",),
                       purpose: str = "TEST_REVIEW vacuity run (CR-0024)") -> dict:
-        """CR-0024 condition 4: run the stored BLACK_BOX test against the controller's null candidates through the
-        controller's executor (test_analysis.null_candidate_runs); recorded with the test, results only. Controller."""
+        """CR-0024 condition 4 / CP19-02: run the stored test against the controller's null candidates through the
+        controller's executor (test_analysis.null_candidate_runs: BLACK_BOX null servers with the test's launch settings
+        and disk expectation applied, IN_PROCESS null modules); recorded with the test, results only. Controller.
+        test_analysis.vacuity_verdict decides whether the recorded result verifies vacuity."""
         from asmh.verify.test_analysis import null_candidate_runs
         self._gate(principal, "vacuity_check", purpose, handle, {"controller"})
         e = self._entry(handle)
         v = dict(null_candidate_runs(executor, e.record, e.body, port=port, timeout_s=timeout_s,
-                                     launch_env=launch_env), body_digest=bytes_digest(e.body))
+                                     launch_env=launch_env, pythonpath=pythonpath), body_digest=bytes_digest(e.body))
         e.notes["vacuity"] = v
         return copy.deepcopy(v)
 
@@ -507,6 +509,12 @@ class ProtectedTestStore:
             raise ValidationError("the candidate the evidence is for is required")
         e.notes["qualification"] = {"evidence_ids": ids, "candidate": candidate, "body_digest": bytes_digest(e.body)}
         return list(ids)
+
+    def vacuity_verified(self, handle: str) -> tuple[bool, str]:
+        """CP19-02: test_analysis.vacuity_verdict over this test's recorded vacuity result (NOT_RUN when none)."""
+        from asmh.verify.test_analysis import vacuity_verdict
+        e = self._entry(handle)
+        return vacuity_verdict(e.record, e.notes.get("vacuity"), e.body)
 
     def qualification_evidence(self, handle: str) -> list[str] | None:
         """CR-0024 C8: the evidence ids recorded for this test's qualification review, or None (nothing recorded)."""

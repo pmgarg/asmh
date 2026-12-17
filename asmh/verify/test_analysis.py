@@ -15,13 +15,23 @@ Checks (owner conditions 3, 4, 5; A's reading in governance/change-requests/CR-0
   status number compared in an assertion, ``pytest.raises``, or an ``HTTPError`` handled. Not applicable otherwise.
 * ``route`` - the capability register accepts this test for the obligation (capabilities.route_problem_for_test).
 
-Vacuity (condition 4, mutation where applicable): :func:`null_candidate_runs` runs a BLACK_BOX test through the
-controller's own executor against NULL candidates written by the controller (one that refuses every call with 404, one
-that fails every call with 500, one that answers every call 200 with an empty body), each on the port the test would be
-launched on. A test that PASSES against any of them passes regardless of the candidate's behaviour: ``vacuous``. A
-null candidate cannot be built for an IN_PROCESS test (it imports the candidate's own modules): ``status``
-NO_NULL_CANDIDATE, never a pass. The candidate's recorded mutants (asmh/verify/mutation.py, level 3) exist only once a
-candidate does, so they are not part of the review-time check.
+Vacuity (condition 4; checkpoint 19 CP19-02): :func:`null_candidate_runs` runs the test through the controller's own
+executor against NULL candidates the controller writes, which implement no behaviour at all:
+
+* BLACK_BOX: servers on the port the test is launched on that answer every call 404, 500, 200 with an empty body,
+  200 ``{}`` and 200 ``[]``, and write nothing. The test's own launch settings and disk expectation (CR-0020/CR-0022)
+  apply exactly as at level 2, so a disk-only test (e.g. "no new file") PASSES against a server that does nothing
+  and is VACUOUS: a disk expectation never stands in for the functional behaviour.
+* IN_PROCESS: the modules the test imports that are not the standard library or pytest are replaced by null modules
+  whose every name is a function that returns None, returns 0, or raises; the test runs in the trusted in-process
+  runner with canaries, as at level 2.
+
+``status``: OK (every null candidate made the test fail), VACUOUS (it PASSED against at least one: it passes regardless
+of the candidate), UNAVAILABLE (a null run could not be executed), INAPPLICABLE (no null candidate can be defined, with
+the reason: an IN_PROCESS test that imports no candidate module). :func:`vacuity_verdict` adds NOT_RUN for a test with
+no recorded result and is the one rule for whether vacuity is verified: only OK passes; INAPPLICABLE passes only for the
+reasons listed in ``VALID_INAPPLICABLE``. The candidate's recorded mutants (asmh/verify/mutation.py, level 3) exist only
+once a candidate does: they apply at level 3 of every verification, not at review time.
 """
 from __future__ import annotations
 
@@ -32,11 +42,29 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-ANALYSIS_VERSION = "cr0024-test-analysis/3"   # /2 run 44 path patterns, helpers, value/refusal forms; /3 bound helper args
+from asmh.core.api import bytes_digest
+
+ANALYSIS_VERSION = "cr0024-test-analysis/4"   # /2 run 44 forms; /3 bound helper args; /4 CP19-02 vacuity
 NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "LIMIT", "NEGATIVE", "REJECT", "DENY"})
 NULL_CANDIDATES = {"refuses_every_call": (404, b'{"error": "not found"}'),
                    "fails_every_call": (500, b'{"error": "internal"}'),
-                   "empty_answer": (200, b"")}
+                   "empty_answer": (200, b""),
+                   "empty_object": (200, b"{}"),
+                   "empty_list": (200, b"[]")}
+NULL_MODULES = {"returns_none": "None", "returns_zero": "0", "raises": None}
+NULL_MODULE = '''"""ASMH controller null candidate module (CR-0024 vacuity): every name is a function that does nothing."""
+class _Null:
+    def __call__(self, *a, **k):
+        %(act)s
+    def __getattr__(self, name):
+        return _Null()
+def __getattr__(name):
+    if name.startswith("__"):
+        raise AttributeError(name)
+    return _Null()
+'''
+VACUITY_STATUSES = ("OK", "VACUOUS", "UNAVAILABLE", "INAPPLICABLE", "NOT_RUN")
+VALID_INAPPLICABLE = ("imports no candidate module",)
 NULL_SERVER = '''import http.server, sys
 CODE, BODY = %(code)d, %(body)r
 class H(http.server.BaseHTTPRequestHandler):
@@ -392,49 +420,150 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
     return {"version": ANALYSIS_VERSION, "ok": bool(applicable) and all(applicable), "checks": checks}
 
 
-def null_candidate_runs(executor: Any, record: Mapping, body: bytes, *, port: int, timeout_s: int = 60,
-                        launch_env: Mapping[str, str] | None = None, workdir: Path | None = None) -> dict:
-    """Run a BLACK_BOX test against the controller's NULL candidates (see the module doc) through ``executor``.
-    ``{"status": "OK" | "VACUOUS" | "NO_NULL_CANDIDATE" | "UNAVAILABLE", "passed_on": [...], "runs": {name: outcome}}``.
-    UNAVAILABLE (the executor could not run one) and NO_NULL_CANDIDATE are never a pass of the vacuity check."""
-    from asmh.verify.service import ExecutorUnavailable, declared_tests, _suite_outcome, expected_test_ids
-    if record.get("mode") != "BLACK_BOX":
-        return {"version": ANALYSIS_VERSION, "status": "NO_NULL_CANDIDATE", "passed_on": [], "runs": {},
-                "detail": "an IN_PROCESS test imports the candidate's own modules; no null candidate is defined"}
+def candidate_modules(body: bytes) -> list[str]:
+    """The modules an IN_PROCESS test imports that the candidate must provide: neither the standard library nor pytest
+    (top-level names, dotted submodules kept)."""
+    import sys
+    try:
+        tree = ast.parse(body.decode("utf-8"))
+    except (SyntaxError, UnicodeDecodeError, ValueError):
+        return []
+    mods: set[str] = set()
+    for x in ast.walk(tree):
+        if isinstance(x, ast.Import):
+            mods |= {a.name for a in x.names}
+        elif isinstance(x, ast.ImportFrom) and x.module and not x.level:
+            mods.add(x.module)
+            mods |= {f"{x.module}.{a.name}" for a in x.names if a.name != "*"}  # may be submodules: stubs cover both
+    skip = set(sys.stdlib_module_names) | {"pytest", "_pytest", "hypothesis", "__future__"}
+    return sorted(m for m in mods if m.split(".")[0] not in skip)
+
+
+def _write_null_modules(ws: Path, mods: Iterable[str], act: str | None) -> None:
+    src = NULL_MODULE % {"act": "raise RuntimeError('null candidate')" if act is None else f"return {act}"}
+    for m in mods:
+        parts = m.split(".")
+        d = ws
+        for k, part in enumerate(parts):
+            if not part.isidentifier():
+                break
+            d = d / part
+            d.mkdir(exist_ok=True)
+            (d / "__init__.py").write_text(src)
+
+
+def _judge_disk(record: Mapping, res: Any, body: bytes, o: str) -> str:
+    """The test's disk expectation over a null run, as level 2 judges it: a violation FAILs, an unobserved listing
+    makes a PASS UNVERIFIABLE (never PASS)."""
+    from asmh.verify import disk as DISK
+    disk = record.get("disk")
+    if disk is None:
+        return o
+    lst = getattr(res, "disk_listing", None) or {}
+    if lst.get("error") or not lst:
+        dv = "UNVERIFIABLE"
+    else:
+        dv, _why, _obs = DISK.judge(disk, lst.get("start"), lst.get("end"), source=lst.get("source"),
+                                    test_digest=bytes_digest(body))
+    if dv == "FAIL":
+        return "FAIL"
+    if dv == "UNVERIFIABLE" and o == "PASS":
+        return "UNVERIFIABLE"
+    return o
+
+
+def null_candidate_runs(executor: Any, record: Mapping, body: bytes, *, port: int = 8080, timeout_s: int = 60,
+                        launch_env: Mapping[str, str] | None = None, workdir: Path | None = None,
+                        pythonpath: Iterable[str] = (".",)) -> dict:
+    """Run the test against the controller's NULL candidates (module doc) through ``executor``:
+    ``{"version", "status": OK | VACUOUS | UNAVAILABLE | INAPPLICABLE, "passed_on": [...], "runs": {name: outcome},
+    "detail"}``. UNAVAILABLE and INAPPLICABLE are never an OK."""
+    from asmh.verify.service import (ExecutorUnavailable, _canary_outcome, _suite_outcome, canary_source,
+                                     declared_tests, expected_test_ids)
+    import secrets
+    black = record.get("mode") == "BLACK_BOX"
+    mods = [] if black else candidate_modules(body)
+    if not black and not mods:
+        return {"version": ANALYSIS_VERSION, "status": "INAPPLICABLE", "passed_on": [], "runs": {},
+                "detail": "the IN_PROCESS test imports no candidate module"}
     base = Path(tempfile.mkdtemp(prefix="asmh-null-", dir=workdir))
-    runs, passed = {}, []
+    runs: dict[str, str] = {}
+    passed: list[str] = []
     try:
         prot = base / "prot"
         prot.mkdir()
         (prot / "test_null.py").write_bytes(body)
+        nonce = secrets.token_hex(8)
+        if not black:
+            (prot / f"test_zcanary_{nonce}.py").write_bytes(canary_source(nonce))
         for p in (prot, *prot.iterdir()):
             p.chmod(0o555 if p.is_dir() else 0o444)
         src = body.decode("utf-8", "replace")
-        for name, (code, payload) in NULL_CANDIDATES.items():
+        expected = expected_test_ids("test_null", src) or frozenset()
+        variants = NULL_CANDIDATES if black else NULL_MODULES
+        for name, spec in variants.items():
             ws = base / name
             ws.mkdir()
-            (ws / "null_server.py").write_text(NULL_SERVER % {"code": code, "body": payload})
-            ws.chmod(0o755)
             try:
-                res = executor.blackbox(ws, ["python", "-I", "/ws/null_server.py", str(int(port))], int(port), prot,
-                                        ["/protected/test_null.py"], int(timeout_s),
-                                        **({"launch_env": dict(launch_env)} if launch_env else {}))
+                if black:
+                    code, payload = spec
+                    (ws / "null_server.py").write_text(NULL_SERVER % {"code": code, "body": payload})
+                    for p in (ws, *ws.iterdir()):
+                        p.chmod(0o755)
+                    kw: dict[str, Any] = {"launch_env": dict(launch_env)} if launch_env else {}
+                    if record.get("disk") is not None:
+                        kw["disk"] = dict(record["disk"])
+                    res = executor.blackbox(ws, ["python", "-I", "/ws/null_server.py", str(int(port))], int(port), prot,
+                                            ["/protected/test_null.py"], int(timeout_s), **kw)
+                    o, _c, _d = _suite_outcome(res, declared_tests(src), expected=expected)
+                    o = _judge_disk(record, res, body, o)
+                else:
+                    _write_null_modules(ws, mods, spec)
+                    for p in ws.rglob("*"):
+                        p.chmod(0o755 if p.is_dir() else 0o644)
+                    res = executor.pytest(ws, ["/protected/test_null.py", f"/protected/test_zcanary_{nonce}.py"],
+                                          list(pythonpath), int(timeout_s), protected=prot)
+                    o, _c, _d = _canary_outcome(res, declared_tests(src), nonce, expected)
             except (ExecutorUnavailable, OSError) as e:
                 runs[name] = f"UNAVAILABLE: {type(e).__name__}"
                 continue
-            o, _cls, _d = _suite_outcome(res, declared_tests(src), expected=expected_test_ids("test_null", src)
-                                         or frozenset())
             runs[name] = o
             if o == "PASS":
                 passed.append(name)
     finally:
         shutil.rmtree(base, ignore_errors=True)
-    status = "VACUOUS" if passed else "UNAVAILABLE" if any(str(v).startswith("UNAVAILABLE") for v in runs.values()) \
-        else "OK"
+    unavailable = [k for k, v in runs.items() if str(v).startswith("UNAVAILABLE")]
+    status = "VACUOUS" if passed else "UNAVAILABLE" if unavailable or not runs else "OK"
     return {"version": ANALYSIS_VERSION, "status": status, "passed_on": passed, "runs": runs,
             "detail": f"the test PASSES against null candidates {passed}: it passes regardless of the candidate's "
-                      "behaviour" if passed else ""}
+                      "behaviour" if passed else f"null runs {unavailable} could not be executed" if unavailable else ""}
 
 
-__all__ = ["ANALYSIS_VERSION", "NEGATIVE_POLARITIES", "NULL_CANDIDATES", "analyse", "null_candidate_runs",
-           "operation_names"]
+def vacuity_verdict(record: Mapping, vacuity: Mapping | None, body: bytes | None = None) -> tuple[bool, str]:
+    """CP19-02: whether a protected test's vacuity is VERIFIED (the operator's and the qualification packet's one rule).
+    ``vacuity`` is what the store recorded (``review_facts()["vacuity"]``) or None. NOT_RUN (nothing recorded, or a
+    result for another body), UNAVAILABLE and VACUOUS are refusals whatever the test's disk expectation; INAPPLICABLE
+    only for the reasons in ``VALID_INAPPLICABLE`` and only for an IN_PROCESS test; OK passes. A result of an older
+    analysis version than this one is NOT_RUN (re-run it)."""
+    if not vacuity:
+        return False, "NOT_RUN: no vacuity result is recorded for this test"
+    if body is not None and vacuity.get("body_digest") not in (None, bytes_digest(body)):
+        return False, "NOT_RUN: the recorded vacuity result is for another test body"
+    if vacuity.get("version") != ANALYSIS_VERSION:
+        return False, f"NOT_RUN: vacuity result of {vacuity.get('version')!r}, current is {ANALYSIS_VERSION}"
+    st = vacuity.get("status")
+    if st == "OK":
+        return True, ""
+    if st == "INAPPLICABLE":
+        ok = record.get("mode") != "BLACK_BOX" and any(r in str(vacuity.get("detail", "")) for r in VALID_INAPPLICABLE)
+        return (True, "") if ok else (False, f"INAPPLICABLE is not a valid reason here: {vacuity.get('detail')}")
+    if st == "VACUOUS":
+        return False, f"VACUOUS: {vacuity.get('detail')}"
+    if st == "UNAVAILABLE":
+        return False, f"UNAVAILABLE: {vacuity.get('detail') or 'the null runs could not be executed'}"
+    return False, f"NOT_RUN: unknown vacuity status {st!r}"
+
+
+__all__ = ["ANALYSIS_VERSION", "NEGATIVE_POLARITIES", "NULL_CANDIDATES", "NULL_MODULES", "VACUITY_STATUSES",
+           "VALID_INAPPLICABLE", "analyse", "candidate_modules", "null_candidate_runs", "operation_names",
+           "vacuity_verdict"]

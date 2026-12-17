@@ -207,10 +207,12 @@ __all__ += ["DISK_SCOPES", "DISK_STARTS", "disk_expectation", "disk_expectation_
             "side_effects"]
 
 # CR-0024: deterministic analysis of a protected test for the automated (development-run) TEST_REVIEW
-from asmh.verify.test_analysis import (ANALYSIS_VERSION, NULL_CANDIDATES, analyse as analyse_test,  # noqa: E402
-                                       null_candidate_runs)
+from asmh.verify.test_analysis import (ANALYSIS_VERSION, NULL_CANDIDATES, NULL_MODULES,  # noqa: E402
+                                       VACUITY_STATUSES, analyse as analyse_test, null_candidate_runs,
+                                       vacuity_verdict)
 
-__all__ += ["ANALYSIS_VERSION", "NULL_CANDIDATES", "analyse_test", "null_candidate_runs"]
+__all__ += ["ANALYSIS_VERSION", "NULL_CANDIDATES", "NULL_MODULES", "VACUITY_STATUSES", "analyse_test",
+            "null_candidate_runs", "vacuity_verdict"]
 
 # A's capability inventory: oracles refused at runtime-manifest registration in phase 1
 from asmh.verify.manifest import UNCALIBRATED_ORACLES  # noqa: E402
