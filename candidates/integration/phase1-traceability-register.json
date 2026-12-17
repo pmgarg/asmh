@@ -9,10 +9,10 @@
  },
  "evidence_readiness": {
   "COMPONENT_ONLY": 4,
-  "COMPOSED_EVIDENCED": 51,
+  "COMPOSED_EVIDENCED": 52,
   "EXECUTION_EVIDENCED": 19,
   "NO_EVIDENCE": 2,
-  "OPEN_INTEGRATION": 29
+  "OPEN_INTEGRATION": 28
  },
  "rows": [
   {
@@ -4511,7 +4511,9 @@
     "asmh/verify/judged_review.py",
     "asmh/sched/integration/plane.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "['tests/dev/test_production_runner.py::test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_own_project', 'tests/dev/test_production_runner.py::test_a_trial_without_its_own_complete_verification_plane_launches_nothing', 'tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12']"
+   ],
    "tests": [
     "tests/dev/test_verify_mutation.py::test_strong_suite_passes_level_3_and_level_4_routes_to_human_review",
     "tests/dev/test_verify_mutation.py::test_weak_suite_below_threshold_blocks_pass",
@@ -4528,9 +4530,7 @@
    "candidate": {
     "branch": "phase1/ws-d-batch-17"
    },
-   "open_integration": [
-    "compose verification_plane (semantic_review) in the production runner and apply batch-89-a-owned-tests.patch"
-   ],
+   "open_integration": [],
    "limitations": null,
    "class": "INCOMPLETE",
    "class_reasons": [
@@ -4547,9 +4547,12 @@
      "tests/dev/test_verify_mutation.py::test_suite_failing_on_the_original_is_unverifiable_not_a_kill_count",
      "tests/dev/test_verify_mutation.py::test_weak_suite_below_threshold_blocks_pass",
      "tests/dev/test_verify_service.py::test_level_3_runs_one_criterion_per_fresh_environment_and_aggregates"
+    ],
+    "COMPOSED": [
+     "['tests/dev/test_production_runner.py::test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_own_project', 'tests/dev/test_production_runner.py::test_a_trial_without_its_own_complete_verification_plane_launches_nothing', 'tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12']"
     ]
    },
-   "evidence_readiness": "OPEN_INTEGRATION"
+   "evidence_readiness": "COMPOSED_EVIDENCED"
   },
   {
    "story": "S1.9.7",
