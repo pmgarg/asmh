@@ -137,8 +137,17 @@ def _interfaces(obligation: Mapping, compilation: Mapping) -> list[Mapping]:
             and (i.get("id") in want or i.get("name") in want)]
 
 
-def _texts(contract: Mapping, keys: tuple[str, ...]) -> str:
-    return " ".join(str(x) for k in keys for x in (contract.get(k) or ())).lower()
+RESTART_NEEDS = ("restart", "reboot", "after a crash", "relaunch", "re-launch", "power cycle", "power-cycle",
+                 "after the service stops", "after the process stops", "after the process exits", "cold start")
+
+
+def _all_text(value: Any) -> str:
+    """Every string in a contract (keys and values, nested), lower-cased: a need is found wherever it is written."""
+    if isinstance(value, Mapping):
+        return " ".join(f"{k} {_all_text(v)}" for k, v in value.items()).lower()
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return " ".join(_all_text(v) for v in value).lower()
+    return str(value).lower() if value is not None else ""
 
 
 # CP20-03: what each route can observe of an obligation's expected results (K5 contract.expected keys). A journey
@@ -146,7 +155,8 @@ def _texts(contract: Mapping, keys: tuple[str, ...]) -> str:
 OBSERVES = {BLACK_BOX_TEST: frozenset({"outputs", "state_changes", "side_effects", "errors"}),
             IN_PROCESS_TEST: frozenset({"outputs", "state_changes", "errors"}),
             PRODUCT_JOURNEY: frozenset({"state_changes", "side_effects"})}
-_REMOVAL_WORDS = ("delet", "remov", "no file", "no other file", "nothing else", "unchanged", "not modif", "not chang",
+_REMOVAL_WORDS = ("delet", "remov", "eras", "truncat", "overwrit", "wipe", "clear", "empties", "emptied", "purg",
+                  "no file", "no other file", "nothing else", "unchanged", "not modif", "not chang",
                   "only file", "no new file", "rename", "move")
 
 
@@ -185,8 +195,9 @@ def route_needs(route: str, obligation: Mapping, compilation: Mapping) -> str | 
         if gone:
             return (f"{oid}: side effects {[e[:80] for e in gone]} need the controller's before/after view of the "
                     "working directory; a journey only checks that named files exist with the expected content")
-    restart = _texts(contract, ("preconditions", "sequence", "fixtures", "cleanup"))
-    if not cap.get("restart") and any(w in restart for w in RESTART_WORDS[:3]):
+    # cold review P2-4: a restart need anywhere in the contract (steps, fixtures, expected results, assertions, inputs)
+    restart = _all_text(contract)
+    if not cap.get("restart") and any(w in restart for w in RESTART_NEEDS):
         return f"{oid}: the contract needs a restart of the candidate, which the {route} route cannot request"
     return register_limit(obligation, compilation, route)
 

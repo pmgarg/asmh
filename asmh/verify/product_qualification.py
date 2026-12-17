@@ -12,7 +12,8 @@ bind instead, from committed state and B's evidence store only:
   same derivation as system verification), each with its covered in-scope criteria, tier and verification route; and the
   CLI-only criteria (CR-0018) whose evidence is the product-validation journey of the integrated tree. In-scope criteria
   nothing covers are a problem (design incomplete).
-* ``evidence``: per obligation (and per CLI-only criterion) the signed evidence of the latest system verification OF THAT
+* ``evidence``: per obligation (and per CLI-only criterion) the signed evidence (one current PASS record for EVERY
+  in-scope criterion the obligation covers, filed under that obligation) of the latest system verification OF THAT
   CANDIDATE, each re-read from B's store and kept only while it verifies, is CURRENT (requirements, suite, policy and
   environment in force), names the candidate and PASSED. Revoked, stale, missing or foreign evidence is left out and
   named in ``problems``.
@@ -119,11 +120,14 @@ def product_qualification(*, evidence_store_of: Callable[[str], Any], protected_
                                   environment_digest_of() if environment_digest_of else None,
                                   product_suite_of(project_id) if product_suite_of is not None else None)
             revoked = estore.revoked_ids()
-            want = [(o["id"], lambda k, oid=o["id"]: k.partition("#")[0] == oid) for o in obligations]
-            want += [(f"cli:{c}", lambda k, c=c: k.partition("#")[2] == c) for c in cli]
-            for name, match in want:
+            # cold review P2-10: every covered criterion needs its own current PASS record (one record per criterion,
+            # run 32), not one good key per obligation; a record must name the obligation it is filed under
+            want = [(o["id"], o["id"], set(o["criteria"]), lambda k, oid=o["id"]: k.partition("#")[0] == oid)
+                    for o in obligations]
+            want += [(f"cli:{c}", None, {c}, lambda k, c=c: k.partition("#")[2] == c) for c in cli]
+            for name, oid, need, match in want:
                 keys = sorted(k for k in (rec.get("evidence") or {}) if match(k))
-                good = []
+                good, covered = [], set()
                 for k in keys:
                     eid = rec["evidence"][k]
                     try:
@@ -132,16 +136,25 @@ def product_qualification(*, evidence_store_of: Callable[[str], Any], protected_
                         problems.append(f"{name}: evidence {eid} not found")
                         continue
                     st = evidence_status(e, cur, revoked)
+                    crit = ((e.get("subject") or {}).get("requirement") or {}).get("criterion_id")
                     if st != "CURRENT":
                         problems.append(f"{name}: evidence {eid} is {st}")
                     elif e["subject"]["source_commit"] != candidate:
                         problems.append(f"{name}: evidence {eid} names another candidate")
                     elif e["result"]["outcome"] != "PASS":
                         problems.append(f"{name}: evidence {eid} is {e['result']['outcome']}")
+                    elif oid is not None and e.get("obligation_id") != oid:
+                        problems.append(f"{name}: evidence {eid} is filed under obligation {e.get('obligation_id')}")
+                    elif crit not in need:
+                        problems.append(f"{name}: evidence {eid} is for criterion {crit}, not one it covers")
                     else:
                         good.append(eid)
+                        covered.add(crit)
                 if not good:
                     problems.append(f"{name}: no current authenticated PASS evidence for the product candidate")
+                elif need - covered:
+                    problems.append(f"{name}: no current authenticated PASS evidence for covered criteria "
+                                    f"{sorted(need - covered)}")
                 evidence[name] = sorted(good)
 
         body = {"format": FORMAT, "project_id": project_id, "candidate": candidate, "tree": tree,
