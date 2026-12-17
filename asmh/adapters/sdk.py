@@ -93,13 +93,18 @@ PLANNING_MEMBERS = ("capabilities", "planning_cycle")       # CR-0013, as asmh.s
 LAUNCH_COMPILATION_FIELD = "configuration"                 # design_compilation.submit body.compilation
 LAUNCH_OBLIGATION_FIELD = "launch_settings"                # body.compilation.test_obligations[]
 LAUNCH_TEST_FIELD = "launch"                               # protected_test.submit body.test
+# CR-0022 (owner 2026-12-17 02:17 UTC): a BLACK_BOX test's controller-observed `disk` expectation, set aside and
+# checked against D's protected-test overlay exactly like CR-0020's `launch`.
+DISK_TEST_FIELD = "disk"
+TEST_OVERLAY_FIELDS = (LAUNCH_TEST_FIELD, DISK_TEST_FIELD)
 LAUNCH_OVERLAY_OF = {"design_compilation.submit": ("compilation", "design-compilation"),
                      "protected_test.submit": ("test", "protected-test")}
 
 
 def set_aside_launch(kind: Any, body: Any) -> tuple[Any, bool]:
-    """(body without the CR-0020 fields, whether any was present), as workstream A's _admit strips them. Any other
-    kind or shape: the body unchanged, False."""
+    """(body without the overlay fields, whether any was present), as workstream A's _admit strips them: CR-0020's
+    compilation `configuration`, obligation `launch_settings` and test `launch`, and CR-0022's test `disk`. Any
+    other kind or shape: the body unchanged, False."""
     if not isinstance(body, dict):
         return body, False
     if kind == "design_compilation.submit" and isinstance(body.get("compilation"), dict):
@@ -113,8 +118,9 @@ def set_aside_launch(kind: Any, body: Any) -> tuple[Any, bool]:
                 obs.append(o)
             comp["test_obligations"] = obs
         return (dict(body, compilation=comp), True) if found else (body, False)
-    if kind == "protected_test.submit" and isinstance(body.get("test"), dict) and LAUNCH_TEST_FIELD in body["test"]:
-        return dict(body, test={k: v for k, v in body["test"].items() if k != LAUNCH_TEST_FIELD}), True
+    if kind == "protected_test.submit" and isinstance(body.get("test"), dict) \
+            and any(f in body["test"] for f in TEST_OVERLAY_FIELDS):
+        return dict(body, test={k: v for k, v in body["test"].items() if k not in TEST_OVERLAY_FIELDS}), True
     return body, False
 
 

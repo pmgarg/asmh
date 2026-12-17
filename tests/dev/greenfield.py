@@ -188,7 +188,10 @@ def design_compilation(p, kind: str = "API_OPERATION") -> dict[str, Any]:
                      signature={"operation": "POST /expenses/{id}/approve"})
     base.update(project_id=p.prj, interfaces=[iface],
                 requirement_versions=[{"id": k, "version": v} for k, v in sorted(versions.items())],
-                test_obligations=[dict(ob, id="TO-APPROVE", interfaces=["IF-APPROVE"], criteria=crits, tier=2)],
+                # a CALL on the interface (the K5 example's EVENT trigger has no black-box route in D's capability
+                # register, which A's design committer now consults at submit)
+                test_obligations=[dict(ob, id="TO-APPROVE", interfaces=["IF-APPROVE"], criteria=crits, tier=2,
+                                       contract=dict(ob["contract"], trigger={"kind": "CALL", "ref": "IF-APPROVE"}))],
                 implementation_order=[{"interfaces": ["IF-APPROVE"], "layer": "api", "step": 1}])
     return base
 

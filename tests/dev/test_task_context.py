@@ -11,7 +11,8 @@ import pytest
 
 from asmh.adapters.api import proposal_kinds_for
 from asmh.context.api import ADR_RULE, CONSUMES, DELIVERABLES, BundleStore, TaskContext, objective_text
-from asmh.context.task_context import BUILDER_LAUNCH_RULE, STARTUP_SETTINGS_RULE, TEST_LAUNCH_RULE
+from asmh.context.task_context import (BUILDER_LAUNCH_RULE, DISK_FIELDS, STARTUP_SETTINGS_RULE, TEST_DISK_RULE,
+                                       TEST_LAUNCH_RULE)
 from asmh.core.api import NotFound, ValidationError, new_id, thaw
 from asmh.core.interfaces import bytes_digest
 from asmh.req.api import request_ref_of
@@ -933,6 +934,11 @@ def test_a_test_authoring_context_carries_its_obligation_interface_and_every_del
     assert TEST_LAUNCH_RULE in env and '`launch` = {"settings": {NAME: "value"}}' in env and "BLACK_BOX" in env
     assert "one fresh product instance per distinct configuration" in env and "default launch" in env
     assert "invalid value" in env and "vacuous" in env and "LD_, PYTHON, ASMH_, DOCKER_, SSL_" in env
+    assert TEST_DISK_RULE not in env                                    # CR-0022 not composed: never told
+    p.ctx.candidate_disk = True                                         # CR-0022: D's `disk` overlay composed
+    env = json.loads(p.bundles.resolve(p.ctx(run, t)["ref"]))["contents"]["test-environment"]
+    assert TEST_DISK_RULE in env and TEST_LAUNCH_RULE in env
+    p.ctx.candidate_disk = False
     p.ctx.launch_configuration = False
     p.ctx.test_environment = lambda task: {"runner": "pytest"}
     with pytest.raises(ValidationError, match="target_env"):
@@ -1136,3 +1142,15 @@ def test_the_launch_setting_texts_name_every_reserved_launch_name_class_of_the_v
     assert all(x in words for x in (*prefixes, *markers)) and "proxy" in words
     for rule in (STARTUP_SETTINGS_RULE, TEST_LAUNCH_RULE):
         assert all(x in rule for x in (*prefixes, *markers))
+
+
+def test_the_disk_rule_names_exactly_the_cr0022_fields_and_the_no_files_shape():
+    """CR-0022 (owner 2026-12-17 02:17 UTC): the test author declares the file effect in `disk` (D's names); the
+    controller observes it. The rule states the "0 new files" shape and that the test never asserts files itself."""
+    rule = TEST_DISK_RULE
+    assert '`disk`' in rule
+    for word in (DISK_FIELDS["scope"], *DISK_FIELDS["starts"], *DISK_FIELDS["lists"], DISK_FIELDS["allow_other"]):
+        assert f'"{word}"' in rule, word
+    assert '"allow_other": false' in rule and "expected.side_effects" in rule and "BLACK_BOX only" in rule
+    assert '"created": [], "changed": [] and "removed": []' in rule and "refused at submit" in rule
+    assert "never files" in rule
