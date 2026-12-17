@@ -439,3 +439,30 @@ def test_approved_coverage_fails_closed_without_an_accepted_request_and_is_silen
     assert f.startswith("UNRESOLVED: the project has no accepted request")
     monkeypatch.setattr(cov, "REQUEST_COVERAGE", False)
     assert cov.approved_findings(view, "prj_X") == [] and cov.approved_report(view, "prj_X") is None
+
+
+def test_a_pending_successor_replaces_its_predecessor_in_the_judged_set_so_its_report_survives_q04():
+    """B's FR-GT-05 composed test: v2's coverage report was made while v1 was still APPROVED, so Q04 (v1 ->
+    SUPERSEDED) changed the set and v2's own SPEC approval went STALE. The judged set leaves out a version a live
+    successor supersedes; the approved-set view keeps v1 until v2 itself is APPROVED."""
+    from asmh.req.api import approved_request_coverage_findings
+
+    def world(v1_state, v2_state):
+        view, pid = _spec_world({r["id"]: "APPROVED" for r in reqs()})
+        a = next(x for x in view.by_type["requirement"] if x.entity_id == "req_A")
+        a.state = v1_state
+        v2 = proj("req_A2", v2_state, {**a.data, "version": 2, "supersedes": "req_A"})
+        view.by_type["requirement"].append(v2)
+        return view, pid
+
+    def readings(view, pid):
+        return sorted((cov.requirement_reading(r) for r in cov.project_requirements(view, pid)), key=lambda x: x["id"])
+    before_q04, pid = world("APPROVED", "APPROVED")
+    after_q04, _ = world("SUPERSEDED", "APPROVED")
+    assert readings(before_q04, pid) == readings(after_q04, pid)                 # Q04 leaves the judged set as it was
+    assert [r["id"] for r in cov.project_requirements(before_q04, pid)].count("req_A") == 0
+    pending, _ = world("APPROVED", "DRAFT")                                      # v2 only drafted
+    assert "req_A" not in [r["id"] for r in cov.project_requirements(pending, pid)]
+    assert approved_request_coverage_findings(pending, pid) == []                # the approved v1 still carries S1/S2
+    gone, _ = world("APPROVED", "WITHDRAWN")                                     # a withdrawn successor replaces nothing
+    assert "req_A" in [r["id"] for r in cov.project_requirements(gone, pid)]
