@@ -82,7 +82,8 @@ from asmh.core.api import (TRIAL_RUNNER, Conflict, NotFound, PolicyDenied, ReadV
 from asmh.evals import protected_roots as roots_inventory
 from asmh.evals.arms import ArmMechanism, mechanism_problems
 from asmh.evals.protocol import MATCHED_SPEND_KINDS
-from asmh.security.api import (ArmSessionPolicy, ArmSessions, RoutedGateway, WorkloadIdentityIssuer,
+from asmh.security.api import (RESERVATION_BENCHMARK, ArmSessionPolicy, ArmSessions, RoutedGateway,
+                               WorkloadIdentityIssuer,
                                arm_session_permissions, arm_session_problems, exposure_problems, observed_controls)
 
 ARM_SESSION_HISTORY_RECORD = "arm_session_history"   # the runner's history; record:arm_session is B's identity
@@ -393,6 +394,10 @@ class SharedControls:
     observed_version: Any = None
     risk_class: str = "LOW"
     plane: Any = None                 # the ControlPlane F runs on, when composed with from_plane
+    # cold review cp21 P1-1/P1-2: a paid session route re-checks the batch's reservation in the authoritative ledger
+    # file (the governance ref's copy, never the checkout's) under the BENCHMARK purpose unless composed otherwise
+    ledger_path: Any = None
+    reservation_purpose: Any = None
 
     @classmethod
     def from_plane(cls, cp: Any, *, run_keys: Mapping[str, bytes], run_kid: str, **kw: Any) -> "SharedControls":
@@ -449,7 +454,8 @@ class SharedControls:
         routes = tuple(replace(r, gateway=replace(r.gateway, budget_usd=float(cap_usd))) for r in self.routes)
         return RoutedGateway(self.ledger_run, self.requirements, routes, self.ledger, dict(self.transports),
                              inventory=self.inventory, risk_class=self.risk_class,
-                             observed_version=self.observed_version)
+                             observed_version=self.observed_version, ledger_path=self.ledger_path,
+                             reservation_purpose=self.reservation_purpose or RESERVATION_BENCHMARK)
 
     # ---- identity of the controls
     def identity(self) -> dict[str, Any]:

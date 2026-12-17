@@ -57,7 +57,10 @@ def main(argv=None) -> int:
     ap.add_argument("--model", default="claude-haiku-5-5")
     ap.add_argument("--key-file", default=str(Path.home() / ".config/asmh/anthropic-api-key"))
     ap.add_argument("--ledger-run", default=None, help="aggregate-ledger run URL (default: this Actions run)")
-    ap.add_argument("--ledger-file", default=str(ROOT / "governance/budget/model-spend.json"))
+    # cold review cp21 P1-1: the authoritative ledger is the governance ref's copy the workflow fetched
+    # (ASMH_MODEL_LEDGER); the checkout's file remains the fallback only until pi-smoke.yml passes it
+    ap.add_argument("--ledger-file", default=os.environ.get("ASMH_MODEL_LEDGER")
+                    or str(ROOT / "governance/budget/model-spend.json"))
     a = ap.parse_args(argv)
     if not 0 < a.budget_usd <= 1.0:
         print("budget must be in (0, 1] USD for a smoke run", file=sys.stderr)
@@ -88,7 +91,10 @@ def main(argv=None) -> int:
     report: dict = {"model": a.model, "budget_usd": a.budget_usd, "ledger_run": ledger_run}
     with tempfile.TemporaryDirectory(prefix="asmh-pi-smoke-") as tmp:
         store = InMemoryStateStore(clock=clock.dt)
-        p = T.PiPlatform(store, clock, Path(tmp), None, route=route, ledger=ledger, ledger_run=ledger_run)
+        # the gateway re-checks the smoke's exact reservation (SMOKE purpose) in the ledger file before every call
+        from asmh.security.api import RESERVATION_SMOKE
+        p = T.PiPlatform(store, clock, Path(tmp), None, route=route, ledger=ledger, ledger_run=ledger_run,
+                         ledger_path=Path(a.ledger_file), reservation_purpose=RESERVATION_SMOKE)
         gateways, errors = [], []
         build = p.gateway_for
         p.gateway_for = lambda req: gateways.append(_tap(build(req), errors, key_file)) or gateways[-1]

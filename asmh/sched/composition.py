@@ -563,12 +563,17 @@ class ControlPlane:
     # ------------------------------------------------------------------------------------------- model path (B+C)
     def model_gateway_for(self, *, ledger_run: str, ledger: Mapping[str, Any], routes, transports: Mapping[str, Any],
                           requirements_of: Callable[[Mapping], Any], inventory: Any = None, risk_class: str = "LOW",
-                          observed_version: Callable | None = None) -> Callable[[Mapping], Any]:
+                          observed_version: Callable | None = None, ledger_path: Any = None,
+                          reservation_purpose: Any = None) -> Callable[[Mapping], Any]:
         """C's PiAdapter(model_gateway_for=...) port (S1.6.2): every run's model.sock serves B's RoutedGateway whose
         run budget is THIS control plane's BudgetControl, so each call reserves its maximum against the run's
         per-run/per-project budget before it is forwarded (refusal = 429 and T07 suspension, FR-CP-07/08), and the
         route covers the owner's aggregate spend ledger (`ledger_run`, USD 75 cap). There is no unbudgeted path:
-        the run id comes from the adapter's start request, never from the caller."""
+        the run id comes from the adapter's start request, never from the caller. A paid route (no injected
+        transport) also needs `ledger_path`, the authoritative ledger file (the governance ref's copy the workflow
+        fetched, ASMH_MODEL_LEDGER), and `reservation_purpose` (asmh.security.api RESERVATION_TRIAL / _SMOKE /
+        _BENCHMARK): the gateway re-checks the run's exact reservation of that purpose in that file before every paid
+        call and refuses without them (cold review cp21 P1-1/P1-2)."""
         routes = tuple(routes)
         # CP19-07 (S1.17.3/S1.17.5): what each composed gateway enforces, read by model_inventory_problems()
         self.__dict__.setdefault("_model_gateways", []).append(
@@ -577,7 +582,8 @@ class ControlPlane:
         def build(start_request: Mapping) -> RoutedGateway:
             return RoutedGateway(ledger_run, requirements_of(start_request), routes, ledger, dict(transports),
                                  inventory=inventory, risk_class=risk_class, observed_version=observed_version,
-                                 run_budget=self.budget, run_id=start_request["run_id"])
+                                 run_budget=self.budget, run_id=start_request["run_id"], ledger_path=ledger_path,
+                                 reservation_purpose=reservation_purpose)
         return build
 
     def model_inventory_problems(self) -> list[str]:

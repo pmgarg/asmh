@@ -54,7 +54,8 @@ class PiPlatform(RunPlatform):
     (route=, ledger=, ledger_run=, transport=None: B's gateway then reaches the provider through PinnedHTTPS)."""
 
     def __init__(self, store, clock, root, script, *, route=ROUTE, ledger=LEDGER, ledger_run=LEDGER_RUN,
-                 evidence=None, repo=None, bundles=None, context=None, pipeline=None, workspace_port=None):
+                 evidence=None, repo=None, bundles=None, context=None, pipeline=None, workspace_port=None,
+                 ledger_path=None, reservation_purpose=None):
         self.root = root
         self.workspaces = None                     # repo given: the increment workspace port (S1.17.8) is composed
         (root / "model").mkdir()
@@ -90,7 +91,8 @@ class PiPlatform(RunPlatform):
         transports = {route.name: unix_transport(root / "model" / "model.sock")} if self.model is not None else {}
         self.gateway_for = self.cp.model_gateway_for(
             ledger_run=ledger_run, ledger=ledger, routes=(route,), transports=transports,
-            requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
+            requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})), ledger_path=ledger_path,
+            reservation_purpose=reservation_purpose)
 
     @staticmethod
     def _run_permissions(plat):
