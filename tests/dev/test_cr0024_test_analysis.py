@@ -220,3 +220,106 @@ def test_served_and_nameable_never_disagree():
         if served_over_network(i):
             assert names and set(http_paths(i)) <= set(names), i
         assert names, i
+
+
+# ------------------------------------------------------------------ run 44: checks stricter than a correct test
+SERVER = {"interfaces": [{"id": "IF-SERVER", "kind": "API_OPERATION", "name": "server", "realises": [T.CRIT],
+                          "signature": {"method": "ANY", "path": "/*"}, "semantics": {"operation": "serve"}}]}
+SOB = dict(T.obligation(), interfaces=["IF-SERVER"])
+
+
+def _ops(body, comp=SERVER, ob=SOB):
+    b = body if isinstance(body, bytes) else body.encode()
+    return TA.analyse(dict(_rec(b), interface="IF-SERVER"), b, ob, comp)["checks"]["operation"]
+
+
+@pytest.mark.parametrize("path,body_path,ok", [
+    ("/*", "/add?a=1&b=2", True), ("/*", "/", True),
+    ("/files/*", "/files/a.json", True), ("/files/*", "/other", False),
+    ("/items/{id}", "/items/7", True), ("/items/<id>", "/items/7", True), ("/items/:id", "/items/7/x", True),
+    ("/add", "/addition", False), ("/add", "/add", True),
+])
+def test_a_design_path_pattern_is_named_by_any_concrete_path_it_covers(path, body_path, ok):
+    comp = {"interfaces": [dict(SERVER["interfaces"][0], signature={"method": "GET", "path": path})]}
+    body = f"import os, urllib.request\n\n\ndef test_x():\n    r = urllib.request.urlopen(os.environ['ASMH_TARGET'] + '{body_path}')\n    assert r.status == 200\n"
+    assert _ops(body, comp)["ok"] is ok, _ops(body, comp)
+
+
+def test_a_catch_all_is_named_by_a_request_to_the_target_root():
+    body = "import os, urllib.request\n\n\ndef test_port():\n    assert urllib.request.urlopen(os.environ['ASMH_TARGET']).status\n"
+    assert _ops(body)["ok"] is True
+    assert served_over_network(SERVER["interfaces"][0]) and http_paths(SERVER["interfaces"][0]) == ["/"]
+
+
+HELPER = b"""import json, os, urllib.request
+
+
+def _check(a, b, want):
+    with urllib.request.urlopen(os.environ['ASMH_TARGET'] + f'/add?a={a}&b={b}') as r:
+        assert json.load(r)['sum'] == want
+
+
+class TestAdd:
+    def _same(self, a, b):
+        _check(a, b, a + b)
+
+    def test_add_negative_operand(self):
+        self._same(-2, 5)
+
+
+def test_add_small_positive():
+    _check(1, 2, 3)
+"""
+
+
+def test_assertions_through_same_module_helpers_count():
+    a = _a(HELPER)
+    assert a["checks"]["assertion"]["ok"] is True, a["checks"]["assertion"]
+    const = HELPER.replace(b"assert json.load(r)['sum'] == want", b"json.load(r)\n        assert True")
+    assert _a(const)["checks"]["assertion"]["ok"] is False                # a helper that checks nothing still fails
+    cond = (b"import os, urllib.request, pytest\n\n\ndef test_x():\n    r = urllib.request.urlopen(os.environ['ASMH_TARGET'] + '/expenses')\n"
+            b"    if r.status != 201:\n        pytest.fail('not created')\n")
+    assert _a(cond)["checks"]["assertion"]["ok"] is True
+
+
+@pytest.mark.parametrize("value,body_value", [("10,000", "10_000"), ("10000", "10000.0"), ('"total"', "total"),
+                                              ("EUR", "eur"), ("2.5", "2.5"), ("200 ms", "200")])
+def test_an_explicit_value_written_another_correct_way_is_found(value, body_value):
+    body = GOOD.replace(b"assert r.status == 201", f"assert r.status == 201 and {body_value!r} != None".encode()
+                        if not body_value.replace("_", "").replace(".", "").isdigit()
+                        else f"assert r.status == 201 and {body_value} > 0".encode())
+    assert _a(body, values=[value])["checks"]["values"]["ok"] is True, value
+    assert _a(GOOD, values=["10,000"])["checks"]["values"]["ok"] is False
+
+
+NEG_SHAPES = [
+    "    assert r.status == BAD\n",                                  # module constant
+    "    assert r.status == HTTPStatus.UNPROCESSABLE_ENTITY\n",       # HTTPStatus member
+    "    assert r.status in (400, 422)\n",
+    "    assert 'invalid amount' in body\n",                          # error word asserted present
+    "    _expect_error(r)\n",                                          # through a helper
+]
+
+
+@pytest.mark.parametrize("line", NEG_SHAPES)
+def test_a_refusal_asserted_in_another_correct_way_is_a_negative_case(line):
+    body = ("from http import HTTPStatus\nimport os, urllib.request\nBAD = 400\n\n\n"
+            "def _expect_error(r):\n    assert r.status >= 400\n\n\n"
+            "def test_refused():\n    r = urllib.request.urlopen(os.environ['ASMH_TARGET'] + '/expenses')\n"
+            "    body = r.read().decode()\n" + line).encode()
+    assert _a(body, polarity="REFUSAL")["checks"]["negative_case"]["ok"] is True
+
+
+@pytest.mark.parametrize("line", ["    assert 'error' not in body\n", "    assert r.status >= 200\n",
+                                  "    assert r.status == 201\n"])
+def test_a_positive_check_is_still_not_a_negative_case(line):
+    body = ("import os, urllib.request\n\n\ndef test_refused():\n"
+            "    r = urllib.request.urlopen(os.environ['ASMH_TARGET'] + '/expenses')\n    body = r.read().decode()\n"
+            + line).encode()
+    assert _a(body, polarity="REFUSAL")["checks"]["negative_case"]["ok"] is False
+
+
+def test_a_cli_refusal_is_a_negative_case():
+    body = (b"import subprocess\n\n\ndef test_refused():\n    p = subprocess.run(['setup.sh', '--bad'])\n"
+            b"    assert p.returncode != 0\n")
+    assert TA._negative(__import__("ast").parse(body)) is True

@@ -32,7 +32,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-ANALYSIS_VERSION = "cr0024-test-analysis/1"
+ANALYSIS_VERSION = "cr0024-test-analysis/2"   # /2: run 44 (path patterns, helper assertions, value and refusal forms)
 NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "LIMIT", "NEGATIVE", "REJECT", "DENY"})
 NULL_CANDIDATES = {"refuses_every_call": (404, b'{"error": "not found"}'),
                    "fails_every_call": (500, b'{"error": "internal"}'),
@@ -64,21 +64,63 @@ def _test_functions(tree: ast.Module) -> list[ast.FunctionDef]:
     return out
 
 
+def _helpers(tree: ast.Module) -> dict[str, ast.AST]:
+    """Same-module helpers a test can assert through: module-level functions and methods of Test* classes (called as
+    ``name(...)`` or ``self.name(...)``) that are not themselves tests."""
+    out: dict[str, ast.AST] = {}
+    for n in tree.body:
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and not n.name.startswith("test"):
+            out[n.name] = n
+        elif isinstance(n, ast.ClassDef):
+            for b in n.body:
+                if isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef)) and not b.name.startswith("test"):
+                    out.setdefault(b.name, b)
+    return out
+
+
 def _constant(e: ast.AST) -> bool:
     """An expression with no name, attribute, subscript or call: it cannot depend on the candidate."""
     return not any(isinstance(x, (ast.Name, ast.Attribute, ast.Subscript, ast.Call)) for x in ast.walk(e))
 
 
-def _real_assertions(fn: ast.AST) -> list[ast.AST]:
+def _call_name(f: ast.AST) -> str:
+    return f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
+
+
+def _direct_assertions(fn: ast.AST) -> list[ast.AST]:
+    """Checks written in ``fn`` itself: ``assert`` on a non-constant expression, ``pytest.raises``, ``self.assert*``,
+    ``pytest.fail``/``self.fail`` and ``raise AssertionError`` (both only inside a condition, i.e. a check)."""
     out = []
     for x in ast.walk(fn):
         if isinstance(x, ast.Assert) and not _constant(x.test):
             out.append(x)
         elif isinstance(x, ast.Call):
-            f = x.func
-            name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
-            if name == "raises" or (name.startswith("assert") and isinstance(f, ast.Attribute)):
+            name = _call_name(x.func)
+            if name == "raises" or (name.startswith("assert") and isinstance(x.func, ast.Attribute)):
                 out.append(x)
+        elif isinstance(x, ast.If) and not _constant(x.test):
+            for y in ast.walk(x):
+                if (isinstance(y, ast.Call) and _call_name(y.func) == "fail") or (
+                        isinstance(y, ast.Raise) and y.exc is not None and "AssertionError" in ast.unparse(y.exc)):
+                    out.append(x.test)              # the checked condition is the assertion
+                    break
+    return out
+
+
+def _real_assertions(fn: ast.AST, helpers: Mapping[str, ast.AST] | None = None, _seen: frozenset = frozenset()
+                     ) -> list[ast.AST]:
+    """The checks a test makes, its own and those of the same-module helpers it calls (run 44: tests that assert
+    through ``def _check(a, b, want): assert ...``), followed transitively; a helper with only constant asserts
+    contributes none."""
+    out = list(_direct_assertions(fn))
+    for x in ast.walk(fn):
+        if isinstance(x, ast.Call) and helpers:
+            f = x.func
+            name = f.id if isinstance(f, ast.Name) else f.attr if (
+                isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in ("self", "cls")) else ""
+            h = helpers.get(name)
+            if h is not None and name not in _seen:
+                out += _real_assertions(h, helpers, _seen | {name})
     return out
 
 
@@ -93,6 +135,32 @@ def _literals(tree: ast.AST) -> str:
         elif isinstance(x, ast.Attribute):
             parts.append(x.attr)
     return "\n".join(parts)
+
+
+_PATHISH = re.compile(r"(?:https?://[^/\s]+)?(/[^\s?#\"'{}]*)")
+
+
+def _body_paths(tree: ast.AST) -> set[str]:
+    """Concrete request paths the body writes in string literals (f-string parts included), query dropped; a literal
+    that is a relative path of two or more segments ("files/x", for urljoin) counts as that path under the root; a bare
+    word does not (it may be a JSON key)."""
+    out: set[str] = set()
+    for x in ast.walk(tree):
+        if isinstance(x, ast.Constant) and isinstance(x.value, str):
+            v = x.value.strip()
+            for m in _PATHISH.finditer(v):
+                out.add(m.group(1).rstrip("/") or "/")
+            if v and re.fullmatch(r"[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)+/?(?:\?.*)?", v) and not v[0].isdigit():
+                out.add("/" + v.split("?", 1)[0].rstrip("/"))
+    return out
+
+
+def _path_covered(prefix: str, paths: set[str]) -> bool:
+    """``prefix`` is a design path with its pattern segments cut (obligations.http_paths): it is named by any concrete
+    path equal to it or under it; "/" (a catch-all such as "/*") by any path at all."""
+    if prefix == "/":
+        return bool(paths)
+    return any(p == prefix or p.startswith(prefix + "/") for p in paths)
 
 
 def operation_names(obligation: Mapping, compilation: Mapping | None) -> list[str]:
@@ -119,20 +187,86 @@ def operation_names(obligation: Mapping, compilation: Mapping | None) -> list[st
     return [n for n in dict.fromkeys(names) if n]
 
 
-def _negative(tree: ast.AST) -> bool:
+_ERROR_WORDS = ("error", "invalid", "refus", "reject", "denied", "forbidden", "not found", "unauthori", "bad request",
+                "too large", "limit", "exceed")
+
+
+def _int_consts(tree: ast.Module) -> dict[str, int]:
+    """Module-level ``NAME = <int>`` constants (a test may name its expected status ``BAD = 400``)."""
+    out = {}
+    for n in tree.body:
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, int):
+            out.update({t.id: n.value.value for t in n.targets if isinstance(t, ast.Name)})
+    return out
+
+
+def _error_check(a: ast.AST, consts: Mapping[str, int]) -> bool:
+    if isinstance(a, ast.Call) and _call_name(a.func) == "raises":
+        return True
+    for x in ast.walk(a):
+        if isinstance(x, ast.Constant) and isinstance(x.value, int) and not isinstance(x.value, bool) \
+                and 400 <= x.value <= 599:
+            return True                                      # an HTTP error status compared or listed
+        if isinstance(x, ast.Name) and 400 <= consts.get(x.id, 0) <= 599:
+            return True
+        if isinstance(x, ast.Attribute) and x.attr.isupper():
+            try:
+                from http import HTTPStatus
+                if HTTPStatus[x.attr] >= 400:
+                    return True                              # HTTPStatus.BAD_REQUEST and the like
+            except KeyError:
+                pass
+        if isinstance(x, ast.Compare):
+            sides = [x.left, *x.comparators]
+            if any(isinstance(o, (ast.In, ast.Eq)) for o in x.ops) and any(
+                    isinstance(n, ast.Constant) and isinstance(n.value, str)
+                    and any(w in n.value.lower() for w in _ERROR_WORDS) for n in sides):
+                return True                                  # an error message or code word asserted present
+            if any(isinstance(n, (ast.Name, ast.Attribute)) and (getattr(n, "attr", None) or getattr(n, "id", ""))
+                   in ("returncode", "exit_code", "exitcode") for n in sides) and \
+                    any(isinstance(o, (ast.NotEq, ast.Gt, ast.GtE)) for o in x.ops):
+                return True                                  # a CLI refusal: non-zero exit status
+    return False
+
+
+def _negative(tree: ast.Module) -> bool:
+    """Whether some test asserts an error or refusal: ``pytest.raises``/``fail``, an error status (4xx/5xx literal, a
+    module constant or an HTTPStatus member), a non-zero exit status, an error word asserted present (``in``/``==``),
+    or a handled ``HTTPError``/``CalledProcessError``; through same-module helpers too. A positive check such as
+    ``assert "error" not in body`` or ``status >= 200`` is not one."""
+    helpers, consts = _helpers(tree), _int_consts(tree)
     for fn in _test_functions(tree):
-        for a in _real_assertions(fn):
-            if isinstance(a, ast.Call):
-                f = a.func
-                if (f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")) == "raises":
-                    return True
-            for x in ast.walk(a):
-                if isinstance(x, ast.Constant) and isinstance(x.value, int) and 400 <= x.value <= 599:
-                    return True
+        if any(_error_check(a, consts) for a in _real_assertions(fn, helpers)):
+            return True
         for x in ast.walk(fn):
-            if isinstance(x, ast.ExceptHandler) and x.type is not None and "HTTPError" in ast.unparse(x.type):
+            if isinstance(x, ast.ExceptHandler) and x.type is not None and \
+                    any(w in ast.unparse(x.type) for w in ("HTTPError", "CalledProcessError")):
                 return True
     return False
+
+
+_NUM = re.compile(r"-?\d+(?:[.,_]\d+)*")
+
+
+def _value_present(v: str, raw: str, tree: ast.Module) -> bool:
+    """An explicit criterion value is in the test if its text is (case-insensitive, without surrounding quotes), or
+    every number in it is a numeric literal of the test (``10_000`` and ``10000.0`` carry "10,000" and "10000")."""
+    t = v.strip().strip("'\"")
+    if not t:
+        return True
+    if t.lower() in raw.lower():
+        return True
+    nums = [n for n in _NUM.findall(t)]
+    if not nums:
+        return False
+    have = {float(x.value) for x in ast.walk(tree) if isinstance(x, ast.Constant)
+            and isinstance(x.value, (int, float)) and not isinstance(x.value, bool)}
+    have |= {float(m.replace("_", "")) for x in ast.walk(tree) if isinstance(x, ast.Constant)
+             and isinstance(x.value, str) for m in re.findall(r"-?\d+(?:\.\d+)?", x.value)}
+    try:
+        return all(float(n.replace(",", "").replace("_", "")) in have for n in nums)
+    except ValueError:
+        return False
 
 
 def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapping | None = None, *,
@@ -147,13 +281,17 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
         return {"version": ANALYSIS_VERSION, "ok": False,
                 "checks": {"parse": {"ok": False, "detail": f"the test body does not parse ({type(e).__name__})"}}}
     fns = _test_functions(tree)
-    missing = [f.name for f in fns if not _real_assertions(f)]
+    helpers = _helpers(tree)
+    missing = [f.name for f in fns if not _real_assertions(f, helpers)]
     checks["assertion"] = {"ok": bool(fns) and not missing,
                            "detail": "no test function" if not fns else
                            f"test functions without an assertion on observed output: {missing}" if missing else ""}
     text = _literals(tree)
     ops = operation_names(obligation, compilation)
-    named = [o for o in ops if o in text]
+    paths = _body_paths(tree)
+    uses_target = any(n in text for n in ("ASMH_TARGET", "ASMH_TARGET_PORT"))
+    named = [o for o in ops if (_path_covered(o, paths) or (o == "/" and uses_target)) if o.startswith("/")] + \
+        [o for o in ops if not o.startswith("/") and o in text]
     checks["operation"] = {"ok": bool(named),
                            "detail": "" if named else f"the body names none of the obligation's operations {ops}"
                            if ops else "the obligation names no design interface operation (cannot be checked)"}
@@ -164,7 +302,7 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
         extra += " " + " ".join(str(g) for c in ("created", "changed", "removed")
                                 for g in ((record.get("disk") or {}).get(c) or []))
         hay = body.decode("utf-8", "replace") + "\n" + extra
-        miss = [str(v) for v in values if str(v) and str(v) not in hay]
+        miss = [str(v) for v in values if not _value_present(str(v), hay, tree)]
         checks["values"] = {"ok": not miss, "detail": f"criterion values not in the test: {miss}" if miss else ""}
     if polarity is not None and str(polarity).upper() in NEGATIVE_POLARITIES:
         neg = _negative(tree)

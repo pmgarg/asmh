@@ -31,7 +31,8 @@ HTTP_VERBS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 
 def _path_of(text: Any) -> str | None:
     """The fixed path of an HTTP binding written as "/p", "VERB /p", a URL or "/p?query": no query or fragment, and cut
-    before the first placeholder segment ({id}, <id>, :id). None when the text holds no path."""
+    before the first pattern segment ({id}, <id>, :id, or a wildcard such as * or *.json): "/*" is "/" (any path),
+    "/files/*" is "/files" (any path under it). None when the text holds no path."""
     from urllib.parse import urlsplit
     if not isinstance(text, str) or not text.strip():
         return None
@@ -42,7 +43,7 @@ def _path_of(text: Any) -> str | None:
         return None
     keep = []
     for seg in path.split("/")[1:]:
-        if seg.startswith((":", "<")) or "{" in seg:
+        if seg.startswith((":", "<")) or "{" in seg or "*" in seg:
             break
         keep.append(seg)
     return ("/" + "/".join(keep)).rstrip("/") or "/"
