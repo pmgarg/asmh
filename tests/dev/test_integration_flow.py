@@ -3103,7 +3103,7 @@ class TrialSourceReviewer:
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
-          policy_bundle=None, source_review=None):
+          policy_bundle=None, source_review=None, conductor_opts=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3127,6 +3127,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     compose a FRESH plane on the same store files and work directory and drive the existing project on from committed
     state (no create, no P01, the product repository already exists). Only the model double's memory is carried.
     The C02.7 recovery runs before the conductor's first round.
+    `conductor_opts`: extra Conductor arguments (CP19-01: `durable_limits`, `human_wait_s`).
     `host_factory(path)`: the product repository's GitHost (a crash drill wraps it). `world`: a list that receives
     (platform, agents) before the conductor runs, so a drill that crashes the process can still carry its state.
     `microvm` (with `pi`, KVM runner only): {"artefacts": pinned firecracker + kernel dir, "rootfs": D's trial rootfs}:
@@ -3194,7 +3195,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     p.host_factory, p.world = host_factory, world
     p.microvm = microvm
     return _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human,
-                       merges, merge_ports, policy_registry, versions, resume, dev_qa=dev_qa, source_review=source_review)
+                       merges, merge_ports, policy_registry, versions, resume, dev_qa=dev_qa, source_review=source_review,
+                       conductor_opts=conductor_opts)
 
 
 @pytest.fixture
@@ -3372,7 +3374,7 @@ def _new_trial_project(p, proto, runtime):
 
 
 def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human, merges,
-                merge_ports, policy_registry, versions, resume, dev_qa=False, source_review=None):
+                merge_ports, policy_registry, versions, resume, dev_qa=False, source_review=None, conductor_opts=None):
     from asmh.evals.conductor import Conductor
     from asmh.evals.operator import EvaluationOperator
     from tests.dev.k1_support import POLICY_BUNDLE
@@ -3494,7 +3496,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                                     if runtime.real_model
                                                    else {"poll_s": 0.5, "wall_limit_s": 1500.0}) if runtime
                                                   else {"wait": lambda s: None}),
-                            **p.authority)
+                            **p.authority, **dict(conductor_opts or {}))
     if p.world is not None:
         p.world.append((p, agents[0]))
     try:

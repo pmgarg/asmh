@@ -23,10 +23,37 @@ def real_policy_register():
 # ------------------------------------------------------------------------------------------------ pytest fixtures
 
 
+def _dev_key_root():
+    """CP19-01: a drill or a real-model trial that must be resumed by a LATER process keeps its synthetic development
+    keys in its own state directory (ASMH_DEV_KEY_ROOT, 0700), so the new process verifies what the old one signed.
+    Unset (every other test): fresh keys per session, as before."""
+    import os
+    from pathlib import Path
+    root = os.environ.get("ASMH_DEV_KEY_ROOT")
+    if not root:
+        return None
+    r = Path(root)
+    r.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return r
+
+
+def _kept_key(directory, password):
+    """The synthetic key pair in `directory`, made once and loaded by every later process."""
+    from asmh.security.api import generate_key_pair
+    from asmh.security.dsse import CosignKeySigner
+    if (directory / "cosign.key").is_file() and (directory / "cosign.pub").is_file():
+        return CosignKeySigner(directory / "cosign.key", (directory / "cosign.pub").read_text("ascii"),
+                               lambda: password)
+    return generate_key_pair(directory, password)
+
+
 @pytest.fixture(scope="session")
 def policy_keys(tmp_path_factory):
     from tests.dev.policy_fixtures import ensure_tools, make_keys
     ensure_tools()
+    root = _dev_key_root()
+    if root is not None:
+        return {n: _kept_key(root / "policy" / n, f"pw-{n}") for n in ("alice", "sam", "mallory", "bot")}
     return make_keys(tmp_path_factory.mktemp("policy-keys"))
 
 
@@ -59,6 +86,8 @@ def identity_keys(tmp_path_factory):
     from tests.dev.policy_fixtures import ensure_tools
     from asmh.security.api import generate_key_pair
     ensure_tools()
-    d = tmp_path_factory.mktemp("identity-keys")
-    return {i: generate_key_pair(d / i, f"pw-{i}") for i in
+    root = _dev_key_root()
+    d = root / "identity" if root is not None else tmp_path_factory.mktemp("identity-keys")
+    make = _kept_key if root is not None else generate_key_pair
+    return {i: make(d / i, f"pw-{i}") for i in
             ("asmh-verification-controller", "asmh-build-service", "asmh-lifecycle-manager", "run-identity")}

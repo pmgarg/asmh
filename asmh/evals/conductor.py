@@ -169,7 +169,8 @@ class Conductor:
                  protected_sources: Mapping[str, Any] | None = None,
                  authorization: Any = None, authority: Callable[[], list[str]] | None = None,
                  protocol_of: Callable[[], Mapping[str, Any]] | None = None, trust_of: Callable[[], Any] | None = None,
-                 execution_of: Callable[[], Mapping[str, Any]] | None = None, idle_limit_s: float | None = None):
+                 execution_of: Callable[[], Mapping[str, Any]] | None = None, idle_limit_s: float | None = None,
+                 durable_limits: bool = False):
         if jobs is None and callable(getattr(cp, "maintenance", None)):
             jobs = cp.maintenance(project_id)
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
@@ -188,6 +189,10 @@ class Conductor:
         # trial ends NO_PROGRESS with its blockers. Committed events alone (budget reservations, refused proposals,
         # telemetry) are not milestones: an agent looping on refusals produces them without progress.
         self.idle_limit_s = idle_limit_s
+        # checkpoint 19 review CP19-01: a development trial that may wait for a person across processes keeps its
+        # limits and counts in committed state too (record:trial_limits), so a restart after AWAITING_HUMAN continues
+        # them, never resets them. A registered trial always does (M08).
+        self.durable_limits = bool(durable_limits)
         # A4/E09: the trial's wall limit is anchored on committed state (the project's first event), measured on the
         # plane's clock, so a crash and restart never extends a trial's deadline
         self.clock = clock if clock is not None else getattr(getattr(cp, "clock", None), "dt", None)
@@ -426,8 +431,9 @@ class Conductor:
         result can qualify) keeps its limits and cumulative progress in committed state: `record:trial_limits`, keyed
         by the project, written by the first conductor (limits, started_at = the project's first event) and updated
         after every round and every human wait. A later conductor (after a restart) continues those counts; one with
-        other limits is refused. None for any other project (process-local limits, DESCRIPTIVE at best)."""
-        if not hasattr(self.cp, "engine") or not self._registered():
+        other limits is refused. `durable_limits` (CP19-01) does the same for a development trial that may wait for a
+        person across processes. None for any other project (process-local limits, DESCRIPTIVE at best)."""
+        if not hasattr(self.cp, "engine") or not (self.durable_limits or self._registered()):
             return None
         cur = self._limits_record()
         if cur is None:
