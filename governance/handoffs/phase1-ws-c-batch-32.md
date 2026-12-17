@@ -688,3 +688,36 @@ record:verified_baseline), so the planner knows whether the rule applies. A enfo
   compared with the start; never "nothing was written" during the run, never attempted writes, nothing outside the
   working directory. TEST_DISK_RULE says so and tells the test author to report (not submit a test claiming) a
   criterion about transient/attempted writes or other paths. Test pins the wording.
+
+## cp17o: CR-0023, phase 1 refuses constraint.add in run
+
+- Owner 02:35 UTC Dec 17 (gov CR-0023): nothing evaluates record:constraint before merge in phase 1.
+- asmh.req.records.CONSTRAINT_EVALUATORS (empty in phase 1; (check_kind, checker) pairs a later phase registers with
+  its evaluator) and constraint_refusal(body); the constraint.add committer raises ValidationError (ack REJECTED,
+  author-fixable) naming both forms: an acceptance criterion (protected test / product journey) or a requirement
+  `prohibitions` entry (owner source review, CR-0017). Exported from asmh.req.api.
+- Stage check constraint_entity returns the same refusal first (in-run findings and generated instruction);
+  ELICITATION text no longer offers constraint.add and says to write rules as criteria or prohibitions.
+- Tests: test_stage_obligations (every check kind refused, lift per registered evaluator only), test_req_proposals
+  (refused, nothing recorded; recording path kept under a registered evaluator), test_task_context text.
+  test_req_proposals fr_rq_11 (2) fail before and after (A's static REVIEW fixture).
+
+## cp17p: CR-0024 C part, one semantic-preserving rewrite of a refused constraint, escalation, criterion facets
+
+- New asmh/req/constraints.py. A refused constraint.add is kept as record:refused_constraint (REFUSED; statement,
+  body, proposal/task/run), id = the id it would have had; the refusal names it and how to cite it
+  ({source_id "refused-constraint", kind SECTION, value <id>}).
+- requirement.draft citing it = the one rewrite: CR-0021 facet comparison (semantic_findings: the constraint
+  statement as a one-paragraph request, every part cited, the draft's criteria/prohibitions/target as carriers);
+  MISSING / CHANGED_VALUE / REVERSED refuses the draft (nothing recorded) and sets ESCALATED with the findings;
+  accepted -> REWRITTEN (rewritten_as). Escalated: never rewritten again. Rewritten: another requirement citing it is
+  refused ("rewritten once"); revising the same draft is re-checked and a revision that loses it is refused (the
+  accepted rewrite stays). Unknown/foreign citation refused.
+- ELICITATION completion (draft_set_clean) refuses while a refused constraint is still REFUSED.
+- Ports for A: asmh.req.api.refused_constraints / refused_constraint_escalations (owner queue) / rewrites_of(view,
+  requirement_id) (route its obligations with D's obligation_route) and RequirementsService.
+  escalate_refused_constraint(record_id, reason, by=) (idempotent; reason required; never deletes or weakens).
+- CR-0024 C3: asmh.req.api.criterion_facets(criterion | text) -> {values, then_values, negative, conditional,
+  polarity [ERROR|REFUSAL|LIMIT|NEGATED]} (the CR-0021 extractor; polarity from the Then).
+- Tests: tests/dev/test_cr0024_constraint_rewrite.py (11). Composed on realmodel + C: 146 passed (cr0024, proposals,
+  req_proposals, stage_obligations).

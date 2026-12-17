@@ -170,7 +170,23 @@ def test_discovery_is_judged_brownfield_from_committed_project_data(p):
         assert out["entity"] == "project" and thaw(p.proj("project", p.prj).data)["discovery_report_digest"]
 
 
-def test_constraint_add_is_a_valid_k5_constraint_bound_to_the_task(p):
+def test_phase1_refuses_constraint_add_and_records_nothing(p):
+    """CR-0023: the committer refuses every constraint in phase 1 (author-fixable ValidationError, so the ack is
+    REJECTED with the message), and nothing is recorded."""
+    elic = to_requirements(p).entity_id
+    body = {"statement": "No authentication.", "priority": "MANDATORY", "check_kind": "MANUAL",
+            "evidence_type": "DIFF"}
+    with pytest.raises(ValidationError, match="CR-0023") as e:
+        p.c["constraint.add"](ctx(p, elic, "constraint.add", body, key="k0"))
+    assert "acceptance criterion" in str(e.value) and "`prohibitions`" in str(e.value)
+    with p.store.read() as u:
+        assert not list(u.projections.list("record:constraint"))
+
+
+def test_constraint_add_is_a_valid_k5_constraint_bound_to_the_task(p, monkeypatch):
+    """With an evaluator registered for its check (a later phase), the committer records a valid K5 constraint."""
+    import asmh.req.records as R
+    monkeypatch.setattr(R, "CONSTRAINT_EVALUATORS", frozenset({("RULE", "command_presence"), ("RULE", None)}))
     elic = to_requirements(p).entity_id
     body = {"statement": "Never call the payment provider from tests.", "priority": "MANDATORY",
             "check_kind": "RULE", "checker": {"name": "command_presence", "params": {"forbidden": ["curl"]}},

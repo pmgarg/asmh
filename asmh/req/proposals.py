@@ -36,6 +36,7 @@ from asmh.core.api import (
     record_digest,
     thaw,
 )
+from asmh.req import constraints as RC
 from asmh.req import records
 from asmh.schemas import k5
 
@@ -138,6 +139,18 @@ def draft_review_problems(svc: Any, project_id: str, body: Mapping[str, Any], *,
     return added_findings(submitted + drafts, [{**thaw(body), "id": "this draft"}])
 
 
+def _put_refused(svc: Any, project_id: str, updates: Iterable[tuple[str, dict[str, Any]]]) -> None:
+    """Write refused-constraint record updates (CR-0024), each on the version it was read at."""
+    for cid, data in updates:
+        with svc.engine.store.read() as u:
+            cur = u.projections.get(f"record:{RC.REFUSED_RECORD}", cid)
+        if cur is None:
+            continue
+        svc.engine.put_record(RC.REFUSED_RECORD, cid, data, project_id=project_id, actor=ACTOR,
+                              idempotency_key=f"refused-constraint:{cid}:{cur.version}:{data['status']}",
+                              expected_version=cur.version)
+
+
 def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
     """`svc` is asmh.req.service.RequirementsService (engine, approvals, jobs, clock)."""
 
@@ -148,6 +161,13 @@ def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
         with svc.engine.store.read() as u:
             target = revisable_draft([p for p in u.projections.list("requirement")
                                       if p.data.get("project_id") == t["project_id"]], thaw(ctx.body).get("title"))
+        becomes = target or stable_id("req", seed)
+        if RC.cited_constraints(ctx.body):             # CR-0024: the one rewrite of a refused constraint
+            with svc.engine.store.read() as u:
+                refusals, updates = RC.rewrite_check(u, t["project_id"], ctx.body, requirement_id=becomes)
+            _put_refused(svc, t["project_id"], updates)
+            if refusals:
+                raise ValidationError("; ".join(refusals) + ". Nothing was recorded for this draft.")
         review_problems = draft_review_problems(svc, t["project_id"], ctx.body,
                                                 exclude={stable_id("req", seed), target or ""})
         if review_problems:                     # real-model run 7: the run sees what the spec review would find
@@ -165,6 +185,10 @@ def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
             rid = svc.revise_draft(target, t, ctx.body, **kw)
         else:
             rid = svc.draft(t, ctx.body, idempotency_key=key, req_id=stable_id("req", seed), **kw)
+        if RC.cited_constraints(ctx.body):
+            with svc.engine.store.read() as u:
+                done = RC.rewritten(u, ctx.body, requirement_id=rid)
+            _put_refused(svc, t["project_id"], done)
         svc.attach_review(t["project_id"], report=latest[1]["report"] if latest else None)   # FR-RQ-07, no submit
         return {"entity": "requirement", "id": rid, "version": _version(svc, "requirement", rid)}
 
@@ -232,8 +256,24 @@ def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
     def constraint(ctx):
         t = _task(ctx)
         records.check_proposer("constraint.add", t.get("role"), t.get("kind"))
-        body = records._body("constraint.add", ctx.body)
         key, seed = _key(ctx, "constraint.add")
+        why = records.constraint_refusal(ctx.body)       # CR-0023: nothing evaluates it in phase 1
+        if why:                                          # kept (never dropped) for its one rewrite (CR-0024)
+            rid = stable_id("con", seed)
+            with svc.engine.store.read() as u:
+                kept = u.projections.get(f"record:{RC.REFUSED_RECORD}", rid)
+            if kept is None:
+                svc.engine.put_record(RC.REFUSED_RECORD, rid, RC.refused_record(
+                    project_id=t["project_id"], proposal_id=(getattr(ctx, "proposal", None) or {}).get("proposal_id"),
+                    task=t, run_id=getattr(ctx.run, "run_id", None), body=ctx.body, at=svc.now()),
+                    project_id=t["project_id"], actor=ACTOR, idempotency_key=f"refused-constraint:{rid}")
+            raise ValidationError(
+                f"{why} This constraint is kept as refused constraint {rid}: rewrite it ONCE as a requirement.draft "
+                "whose acceptance criteria or `prohibitions` keep its exact values, units, conditions and polarity, "
+                f"and cite it in that draft's source_refs as {{\"source_id\": \"{RC.SOURCE_ID}\", \"kind\": "
+                f"\"{RC.LOCATOR_KIND}\", \"value\": \"{rid}\"}} (CR-0024). A rewrite that changes its meaning is not "
+                "accepted: the constraint then goes to the owner as a verifier capability gap.")
+        body = records._body("constraint.add", ctx.body)
         cid = stable_id("con", seed)
         with svc.engine.store.read() as u:
             prior = u.projections.get(f"record:{CONSTRAINT_RECORD}", cid)

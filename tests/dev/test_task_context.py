@@ -642,8 +642,8 @@ def test_the_elicitation_instruction_names_the_review_rules_and_the_schemas_chec
     text = DELIVERABLES["ELICITATION"]
     ent = json.loads((Path(__file__).resolve().parents[2]
                       / "asmh/schemas/k5/entities/constraint.schema.json").read_text())
-    checkers = ent["properties"]["checker"]["properties"]["name"]["enum"]
-    assert all(c in text for c in checkers) and "MANUAL" in text
+    assert ent["properties"]["checker"]["properties"]["name"]["enum"]
+    assert "Do not send `constraint.add`" in text and "CR-0023" in text          # CR-0023: refused in phase 1
     for must in ("Given", "When", "Then", "observable outcome", "vague", "`quality_characteristic`", "`target`",
                  "title", "`assumption_ids`", "first report", "UNANSWERED"):
         assert must in text, must
