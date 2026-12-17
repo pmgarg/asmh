@@ -45,6 +45,10 @@ jobs:
         env:
           BUDGET: ${{ inputs.budget_usd }}
         run: python3 -I tools/model_budget.py check --usd "$BUDGET"
+      - name: Replay current checks over archived real agent output (USD 0; no paid run if it fails)
+        # owner 2026-12-17 07:31 UTC: validate the checks on what real agents produced before spending credit
+        # (run 44 lost USD 3.29 to analysis refusals of valid tests); tools/replay_checks.py prints no test body
+        run: uv run --frozen python tools/replay_checks.py "$HOME/asmh-run-archive"
       - name: Host prerequisites
         run: ls -l /dev/kvm && test -r /dev/kvm && test -w /dev/kvm && docker version --format '{{.Server.Version}}'
       - name: Pinned Firecracker and guest kernel (SHA-256 checked)
