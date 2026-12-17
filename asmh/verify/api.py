@@ -116,9 +116,10 @@ from asmh.verify.build_jobs import build_jobs, verification_versions  # noqa: E4
 
 __all__ += ["build_jobs", "verification_versions"]
 # system-level verification (K2 P10 effect, P11/P12 readers; batch 27)
-from asmh.verify.system import SystemVerification, system_evidence, system_failed, system_jobs, system_scope  # noqa: E402
+from asmh.verify.system import (SystemVerification, system_evidence, system_failed, system_failure,  # noqa: E402
+                                system_jobs, system_scope)
 
-__all__ += ["SystemVerification", "system_evidence", "system_failed", "system_jobs", "system_scope"]
+__all__ += ["SystemVerification", "system_evidence", "system_failed", "system_failure", "system_jobs", "system_scope"]
 # product validation inside the build loop (durable sessions, merge-tree session; batch 27)
 from asmh.verify.product_loop import PRODUCT_SUITE_ID, RUNTIME_INTERFACE_KINDS, ProductValidation, requirements_view  # noqa: E402
 

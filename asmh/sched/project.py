@@ -71,6 +71,32 @@ def open_planning_task(ctx: EffectContext, pid: str, kind: str | None, *, reason
     return tid
 
 
+SYSTEM_FAILURE_REASON = "SYSTEM_VERIFICATION"   # reason type of P11's PLANNING task: the failed system record
+
+
+def system_failure_routed(view, project_id: str, record_id: str) -> bool:
+    """Whether a task of the project already cites system verification `record_id` as its reason (P11 fired on it)."""
+    return any(isinstance(r, Mapping) and r.get("type") == SYSTEM_FAILURE_REASON and r.get("id") == record_id
+               for t in _of_project(view, "task", project_id) for r in (t.data.get("reason") or ()))
+
+
+OPEN_MERGE_STATES = ("AWAITING_VERIFICATION", "AUTHORISED")
+EXCLUSION_RECORD = "increment_exclusion"        # an owner's exclusion of a SUCCEEDED build candidate from the increment
+
+
+def increment_excluded(view, project_id: str, task_id: str, candidate: str) -> bool:
+    """Cold review N2-16: an explicit exclusion of `task_id`'s verified `candidate` from the project's increment, recorded
+    by the control plane for a human owner (ControlPlane.exclude_from_increment). An exclusion of another candidate of
+    the task, of another project, or not made by a human does not count."""
+    for r in view.projections(f"record:{EXCLUSION_RECORD}"):
+        d = r.data
+        by = d.get("by") or {}
+        if d.get("project_id") == project_id and d.get("task") == task_id and d.get("candidate") == candidate \
+                and by.get("kind") == "human" and str(d.get("reason") or "").strip():
+            return True
+    return False
+
+
 def approved_requirement_refs(view, project_id: str) -> list[dict]:
     """K5 versionRefs of every APPROVED, non-stale requirement of the project (sorted by id)."""
     out = []
@@ -130,12 +156,26 @@ class ProjectLifecycle:
             return False, f"planning tasks still open: {planning}"
         # ... and a SUCCEEDED build task whose merge request is still in flight is not in the product yet: P10 fired on
         # the repair's SUCCEEDED before its merge, so system verification ran on the unrepaired product
-        built = {t.entity_id for t in work if t.state == "SUCCEEDED"}
-        merging = sorted(m.entity_id for m in ctx.view.projections("record:merge_request")
-                         if m.data.get("project_id") == ctx.entity.entity_id and m.data.get("task") in built
-                         and m.data.get("status") in ("AWAITING_VERIFICATION", "AUTHORISED"))
+        pid = ctx.entity.entity_id
+        built = {t.entity_id: (thaw(t.data.get("verification_job")) or {}).get("candidate") for t in work
+                 if t.state == "SUCCEEDED"}
+        requests = [m for m in ctx.view.projections("record:merge_request")
+                    if m.data.get("project_id") == pid and m.data.get("task") in built]
+        merging = sorted(m.entity_id for m in requests if m.data.get("status") in OPEN_MERGE_STATES)
         if merging:
             return False, f"merge requests of SUCCEEDED build tasks still open: {merging}"
+        # cold review N2-16: settled is not merged. A SUCCEEDED build task whose request was REFUSED (e.g. past
+        # MAX_INTEGRATION_RETURNS), MISMATCH or EVIDENCE_NOT_CURRENT, or that never asked, is not in the product, and
+        # system verification would run on a product without it. Every SUCCEEDED build task needs a MERGED request of
+        # exactly its verified candidate, or an owner's recorded exclusion of that candidate from the increment
+        merged = {m.data.get("task") for m in requests if m.data.get("status") == "MERGED"
+                  and built.get(m.data.get("task")) and m.data.get("requested_commit") == built[m.data.get("task")]}
+        excluded = {t for t, cand in built.items() if cand and increment_excluded(ctx.view, pid, t, cand)}
+        missing = sorted(set(built) - merged - excluded)
+        if missing:
+            why = {t: sorted(f"{m.entity_id}:{m.data.get('status')}" for m in requests if m.data.get("task") == t)
+                   or ["no merge request"] for t in missing}
+            return False, f"SUCCEEDED build tasks not merged into the product (N2-16): {why}"
         return (done and not bad), f"implementation tasks not SUCCEEDED: {bad}"
 
     @staticmethod
@@ -157,7 +197,12 @@ class ProjectLifecycle:
         (T20 invalidation) it is the task's project, and one open task of the kind is enough: a fan-out that
         invalidates many tasks opens a single PLANNING task (LLD C03.4)."""
         if ctx.machine == "project":
-            open_planning_task(ctx, ctx.entity_id, ctx.arg)
+            # CP20-02 residual: P11's PLANNING task names the system verification that failed (the planner's reason, and
+            # what makes that failure single use: system_verification_failed refuses a record a task already cites)
+            sysrec = ((ctx.command.guard_inputs or {}).get("system_record")
+                      if ctx.command.transition_id == "P11" else None)
+            reason = [{"type": SYSTEM_FAILURE_REASON, "id": sysrec}] if isinstance(sysrec, str) else None
+            open_planning_task(ctx, ctx.entity_id, ctx.arg, reason=reason)
         else:
             me = ctx.view.projection(ctx.machine, ctx.entity_id)
             pid = (me.data.get("project_id") if me is not None else None) or ctx.command.project_id

@@ -46,7 +46,7 @@ def _fresh(p, tmp_path, trust, inner=None, *, log=None, cls=QualificationTestRev
     """The port as a NEW process composes it: no memory of the packet, the requests or the decisions."""
     return cls(p.cp, tmp_path / "reviews", trust, criterion_of=p.cp._criterion,
                product_qualification=p.plane.product_qualification,
-               vacuity_executor=p.cp.vacuity_executor, inner=inner, log=log or (lambda m: None))
+               vacuity_executor=p.cp.vacuity_of(p.prj)[0], inner=inner, log=log or (lambda m: None))
 
 
 def _trial_with_crash(store, evidence, base_registry, tmp_path, trust, *, method, after):  # noqa: F811
@@ -170,7 +170,7 @@ def test_a_new_generation_keeps_committed_reviews_and_refuses_stale_foreign_and_
             return scope, basis and basis + "+rebased"
 
     new = Rebased(p.cp, tmp_path / "reviews", trust, criterion_of=p.cp._criterion,
-                  product_qualification=p.plane.product_qualification, vacuity_executor=p.cp.vacuity_executor,
+                  product_qualification=p.plane.product_qualification, vacuity_executor=p.cp.vacuity_of(p.prj)[0],
                   log=lambda m: None)
     # the generation-1 decision is now stale: refused, nothing more granted, the file moved aside
     new.decide(dict(first.data, id=first.entity_id))
