@@ -72,3 +72,8 @@ APPROVED ACCEPTANCE CRITERIA (17; written by the agents, approved through the sp
     given server.py source is inspected
     when  its import statements are listed
     then  every imported module belongs to the Python standard library and the count of third-party imports is 0
+
+CHECK WITH EXTRA CARE: req_279WX0TC6BD4Z1B2VYQ1AFEGP8.AC3 (no files created or modified; nothing survives a restart).
+Its test passed in this run, but the trial report does not show whether that test declared the CR-0022 disk
+expectation, and the null-candidate run was not composed (NOT_RUN). Read the source for any file write: open(...,
+'w'/'a'), os.makedirs, shelve, sqlite3, pickle.dump, logging to a file, or writes at shutdown.
