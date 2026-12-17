@@ -5,7 +5,7 @@ state only, what the worker needs to do its task and nothing else:
 
 * the OBJECTIVE (pinned): the task's own objective and completion check, and for its (role, task kind) what to
   deliver and as which proposal kinds (DISCOVERY: one discovery_report.submit; ELICITATION: requirement.draft per
-  requirement, constraint.add, then one elicitation_report.submit; DESIGN: one design_compilation.submit with
+  requirement, then one elicitation_report.submit; DESIGN: one design_compilation.submit with
   interface contracts and ADRs; PLANNING: one task_graph.update; ...);
 * the project's accepted request (record:project_request, the one the project's request_ref names);
 * the prior stages' artifacts that the task kind consumes (discovery report, elicitation reports, constraints,
@@ -283,8 +283,8 @@ DELIVERABLES: dict[str, str] = {
                  "`requirement_seeds` entry whose `journey_ids` and `metric_ids` name the report's own journeys and "
                  "success metrics; a report without them is denied. Do not write code.",
     "ELICITATION": "Turn the request and the discovery report into requirements. Send one `requirement.draft` per "
-                   "requirement, each with testable acceptance criteria, `constraint.add` for every constraint the "
-                   "request imposes, `consultation.request` only for a question that blocks you, and finally exactly "
+                   "requirement, each with testable acceptance criteria, `consultation.request` only for a question "
+                   "that blocks you, and finally exactly "
                    "one `elicitation_report.submit` that lists what you drafted. Do not write code.\n"
                    "The automated specification review refuses a draft (the answer lists its findings) unless: every "
                    "criterion has a Given, a When and a Then; each Then names an observable outcome (a returned or "
@@ -298,10 +298,11 @@ DELIVERABLES: dict[str, str] = {
                    "recorded under `assumptions` in an `elicitation_report.submit` you sent earlier in this task, "
                    "so record assumptions in a first report before you cite them. The review also fails while the "
                    "final report has an OPEN BLOCKING or MAJOR ambiguity, an OPEN conflict or an UNANSWERED question.\n"
-                   "A `constraint.add` body has only the fields its `proposal_schema` shows (no `source_refs`); a "
-                   "RULE check names one of the schema's `checker.name` values (path_filter, file_count, line_count, "
-                   "command_presence, command_arg_check, action_sequence, import_check, regex_match, diff_size, "
-                   "commit_message, dependency_set, network_usage), and a check no checker covers is MANUAL.",
+                   "Do not send `constraint.add`: phase 1 refuses it (CR-0023), because no phase 1 check evaluates "
+                   "a recorded constraint before merge. Write every rule the request imposes on the product as an "
+                   "acceptance criterion of a requirement (an observable Given/When/Then, verified by a protected "
+                   "test or the product journey) or as an entry of that requirement's `prohibitions` (checked by "
+                   "the owner's source review), citing the request part in its `source_refs`.",
     "DESIGN": "Design the product for the approved requirements. Deliver exactly one `design_compilation.submit` "
               "for this project, `interface_contract.update` for each interface it defines, `adr.draft` for each "
               "architecture decision that research claims support, and `requirement.derive` only for a requirement the design must add. Do not "

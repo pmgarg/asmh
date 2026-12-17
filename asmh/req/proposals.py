@@ -232,6 +232,9 @@ def proposal_committers(svc: Any) -> dict[str, Callable[[Any], dict[str, Any]]]:
     def constraint(ctx):
         t = _task(ctx)
         records.check_proposer("constraint.add", t.get("role"), t.get("kind"))
+        why = records.constraint_refusal(ctx.body)       # CR-0023: nothing evaluates it in phase 1
+        if why:
+            raise ValidationError(why)
         body = records._body("constraint.add", ctx.body)
         key, seed = _key(ctx, "constraint.add")
         cid = stable_id("con", seed)

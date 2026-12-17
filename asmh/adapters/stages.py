@@ -355,8 +355,12 @@ def _draft_review(view, task, kind, body) -> list[str]:
 
 
 def _constraint_entity(view, task, kind, body) -> list[str]:
-    """constraint.add: the checker name must be one the K5 constraint entity allows (the proposal body schema does
-    not carry the enum)."""
+    """constraint.add: refused while no evaluator for its check is registered (CR-0023: none in phase 1); then the
+    checker name must be one the K5 constraint entity allows (the proposal body schema does not carry the enum)."""
+    from asmh.req.api import constraint_refusal
+    why = constraint_refusal(body)                       # CR-0023: refused while no evaluator is registered
+    if why:
+        return [why]
     b = thaw(body) if isinstance(body, Mapping) else {}
     name = (b.get("checker") or {}).get("name") if isinstance(b.get("checker"), Mapping) else None
     allowed = CONSTRAINT_CHECKERS()
@@ -408,7 +412,7 @@ CHECK_TEXT = {
     "discovery_intake": "the discovery rules above (the accepted request, personas, seed references)",
     "draft_review": "the specification review rules above for each draft",
     "report_review": "the report adds no specification-review finding (open ambiguity, conflict or question)",
-    "constraint_entity": "constraint checker names from the list above",
+    "constraint_entity": "no constraint.add in phase 1 (CR-0023): rules go in criteria or prohibitions",
     "research_plan": "the plan check above",
     "design_coverage": "the coverage check above",
     "planner_admission": "the task-graph admission checks (objectives, links, acyclic graph, risk, priorities)",

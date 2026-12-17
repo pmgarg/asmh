@@ -185,15 +185,31 @@ def test_derived_fields_are_found_through_schema_references():
         assert derived_field_findings("proposals/design-compilation-submit.schema.json", comp)
 
 
-def test_constraint_checkers_come_from_the_k5_entity_and_unknown_ones_are_refused():
+def test_phase1_refuses_every_constraint_in_run_and_names_both_forms_the_rule_can_take(monkeypatch):
+    """CR-0023 (owner 2026-12-17 02:35 UTC): nothing evaluates a recorded constraint before merge in phase 1, so
+    constraint.add is refused in run whatever its check, with a message naming an acceptance criterion and a
+    requirement prohibition. The stage text no longer offers it."""
+    import asmh.req.records as R
     t = _task("ELICITATION")
+    for body in ({"statement": "x", "priority": "MANDATORY", "check_kind": "RULE",
+                  "checker": {"name": "path_filter", "params": {}}},
+                 {"statement": "x", "priority": "MANDATORY", "check_kind": "MANUAL", "evidence_type": "DIFF"},
+                 {"statement": "x", "priority": "ADVISORY", "check_kind": "TEST"}, {}, "not an object"):
+        (f,) = submission_findings(View(), t, "constraint.add", body)
+        assert "CR-0023" in f and "acceptance criterion" in f and "`prohibitions`" in f, f
+    assert "constraint.add" not in DELIVERABLES["ELICITATION"].replace("Do not send `constraint.add`", "")
+    assert "Do not send `constraint.add`" in DELIVERABLES["ELICITATION"] and "`prohibitions`" in DELIVERABLES[
+        "ELICITATION"]
+    # a later phase that registers an evaluator lifts the refusal for that check only; the checker enum still applies
+    monkeypatch.setattr(R, "CONSTRAINT_EVALUATORS", frozenset({("RULE", "path_filter"), ("RULE", "endpoint_surface_test")}))
     assert "path_filter" in CONSTRAINT_CHECKERS()
     body = {"statement": "x", "priority": "MANDATORY", "check_kind": "RULE",
-            "checker": {"name": "endpoint_surface_test", "params": {}}}
-    assert any("not one of" in f for f in submission_findings(View(), t, "constraint.add", body))
-    body["checker"]["name"] = "path_filter"
+            "checker": {"name": "path_filter", "params": {}}}
     assert not submission_findings(View(), t, "constraint.add", body)
-    assert all(c in DELIVERABLES["ELICITATION"] for c in CONSTRAINT_CHECKERS())
+    body["checker"]["name"] = "endpoint_surface_test"
+    assert any("not one of" in f for f in submission_findings(View(), t, "constraint.add", body))
+    body["checker"]["name"] = "file_count"
+    assert any("CR-0023" in f for f in submission_findings(View(), t, "constraint.add", body))
 
 
 def test_stage_key_and_rows_for_verification_jobs():
