@@ -32,7 +32,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-ANALYSIS_VERSION = "cr0024-test-analysis/2"   # /2: run 44 (path patterns, helper assertions, value and refusal forms)
+ANALYSIS_VERSION = "cr0024-test-analysis/3"   # /2 run 44 path patterns, helpers, value/refusal forms; /3 bound helper args
 NEGATIVE_POLARITIES = frozenset({"REFUSAL", "ERROR", "LIMIT", "NEGATIVE", "REJECT", "DENY"})
 NULL_CANDIDATES = {"refuses_every_call": (404, b'{"error": "not found"}'),
                    "fails_every_call": (500, b'{"error": "internal"}'),
@@ -107,12 +107,77 @@ def _direct_assertions(fn: ast.AST) -> list[ast.AST]:
     return out
 
 
-def _real_assertions(fn: ast.AST, helpers: Mapping[str, ast.AST] | None = None, _seen: frozenset = frozenset()
-                     ) -> list[ast.AST]:
-    """The checks a test makes, its own and those of the same-module helpers it calls (run 44: tests that assert
-    through ``def _check(a, b, want): assert ...``), followed transitively; a helper with only constant asserts
-    contributes none."""
-    out = list(_direct_assertions(fn))
+def _bind_value(e: ast.AST, outer: Mapping[str, Any]) -> Any:
+    """The constant an argument expression carries (literals, tuples of them, HTTPStatus members, -n, bound names)."""
+    if isinstance(e, ast.Constant):
+        return e.value
+    if isinstance(e, ast.Name) and e.id in outer:
+        return outer[e.id]
+    if isinstance(e, (ast.Tuple, ast.List, ast.Set)):
+        vs = [_bind_value(x, outer) for x in e.elts]
+        return tuple(vs) if vs and all(v is not None for v in vs) else None
+    if isinstance(e, ast.Attribute) and e.attr.isupper():
+        from http import HTTPStatus
+        try:
+            return int(HTTPStatus[e.attr])
+        except KeyError:
+            return None
+    if isinstance(e, ast.UnaryOp) and isinstance(e.op, ast.USub) and isinstance(e.operand, ast.Constant) \
+            and isinstance(e.operand.value, (int, float)):
+        return -e.operand.value
+    return None
+
+
+def _bind(h: ast.AST, call: ast.Call, outer: Mapping[str, Any]) -> dict[str, Any]:
+    """Constant values a helper call gives the helper's parameters (positional, keyword, defaults), propagating the
+    caller's own bound parameters: what a parametrised helper actually compares (run 44 follow-up)."""
+    if not isinstance(h, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return {}
+    a = h.args
+    params = [x.arg for x in a.posonlyargs + a.args]
+    if params and params[0] in ("self", "cls") and isinstance(call.func, ast.Attribute):
+        params = params[1:]
+
+    def val(e: ast.AST) -> Any:
+        return _bind_value(e, outer)
+    out: dict[str, Any] = {}
+    defs = a.defaults
+    for name, d in zip(params[len(params) - len(defs):] if defs else [], defs):
+        if val(d) is not None:
+            out[name] = val(d)
+    for x in a.kwonlyargs:
+        d = a.kw_defaults[a.kwonlyargs.index(x)]
+        if d is not None and val(d) is not None:
+            out[x.arg] = val(d)
+    for name, e in zip(params, call.args):
+        v = val(e)
+        if v is not None:
+            out[name] = v
+        else:
+            out.pop(name, None)
+    for k in call.keywords:
+        if k.arg is not None:
+            v = val(k.value)
+            if v is not None:
+                out[k.arg] = v
+            else:
+                out.pop(k.arg, None)
+    return out
+
+
+def _checks(fn: ast.AST, helpers: Mapping[str, ast.AST] | None = None, bound: Mapping[str, Any] | None = None,
+            _seen: frozenset = frozenset()) -> list[tuple[ast.AST, dict]]:
+    """Every check a test makes with the constants bound to the names it uses: its own checks, and those of the
+    same-module helpers it calls (functions, self./cls. methods), followed transitively, each with the constant
+    arguments of that call bound to the helper's parameters."""
+    b = dict(bound or {})
+    for x in ast.walk(fn):                         # local ``name = <constant>`` (e.g. code = 400) the checks may use
+        if isinstance(x, ast.Assign) and isinstance(x.value, (ast.Constant, ast.Tuple)):
+            v = _bind_value(x.value, b)
+            for t in x.targets:
+                if isinstance(t, ast.Name) and v is not None:
+                    b.setdefault(t.id, v)
+    out = [(c, b) for c in _direct_assertions(fn)]
     for x in ast.walk(fn):
         if isinstance(x, ast.Call) and helpers:
             f = x.func
@@ -120,8 +185,15 @@ def _real_assertions(fn: ast.AST, helpers: Mapping[str, ast.AST] | None = None, 
                 isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in ("self", "cls")) else ""
             h = helpers.get(name)
             if h is not None and name not in _seen:
-                out += _real_assertions(h, helpers, _seen | {name})
+                out += _checks(h, helpers, _bind(h, x, b), _seen | {name})
     return out
+
+
+def _real_assertions(fn: ast.AST, helpers: Mapping[str, ast.AST] | None = None) -> list[ast.AST]:
+    """The checks a test makes, its own and those of the same-module helpers it calls (run 44: tests that assert
+    through ``def _check(a, b, want): assert ...``), followed transitively; a helper with only constant asserts
+    contributes none."""
+    return [c for c, _b in _checks(fn, helpers)]
 
 
 def _literals(tree: ast.AST) -> str:
@@ -200,15 +272,18 @@ def _int_consts(tree: ast.Module) -> dict[str, int]:
     return out
 
 
-def _error_check(a: ast.AST, consts: Mapping[str, int]) -> bool:
+def _error_check(a: ast.AST, consts: Mapping[str, Any]) -> bool:
+    """``consts``: module int constants and the constants bound to helper parameters (by name)."""
     if isinstance(a, ast.Call) and _call_name(a.func) == "raises":
         return True
     for x in ast.walk(a):
         if isinstance(x, ast.Constant) and isinstance(x.value, int) and not isinstance(x.value, bool) \
                 and 400 <= x.value <= 599:
             return True                                      # an HTTP error status compared or listed
-        if isinstance(x, ast.Name) and 400 <= consts.get(x.id, 0) <= 599:
-            return True
+        v = consts.get(x.id) if isinstance(x, ast.Name) else None
+        if any(isinstance(n, int) and not isinstance(n, bool) and 400 <= n <= 599
+               for n in (v if isinstance(v, tuple) else (v,))):
+            return True                                      # through a module constant or a bound parameter
         if isinstance(x, ast.Attribute) and x.attr.isupper():
             try:
                 from http import HTTPStatus
@@ -219,8 +294,9 @@ def _error_check(a: ast.AST, consts: Mapping[str, int]) -> bool:
         if isinstance(x, ast.Compare):
             sides = [x.left, *x.comparators]
             if any(isinstance(o, (ast.In, ast.Eq)) for o in x.ops) and any(
-                    isinstance(n, ast.Constant) and isinstance(n.value, str)
-                    and any(w in n.value.lower() for w in _ERROR_WORDS) for n in sides):
+                    any(w in t.lower() for w in _ERROR_WORDS) for t in
+                    [n.value if isinstance(n, ast.Constant) else consts.get(n.id) if isinstance(n, ast.Name) else None
+                     for n in sides] if isinstance(t, str)):
                 return True                                  # an error message or code word asserted present
             if any(isinstance(n, (ast.Name, ast.Attribute)) and (getattr(n, "attr", None) or getattr(n, "id", ""))
                    in ("returncode", "exit_code", "exitcode") for n in sides) and \
@@ -236,7 +312,7 @@ def _negative(tree: ast.Module) -> bool:
     ``assert "error" not in body`` or ``status >= 200`` is not one."""
     helpers, consts = _helpers(tree), _int_consts(tree)
     for fn in _test_functions(tree):
-        if any(_error_check(a, consts) for a in _real_assertions(fn, helpers)):
+        if any(_error_check(a, {**consts, **b}) for a, b in _checks(fn, helpers)):
             return True
         for x in ast.walk(fn):
             if isinstance(x, ast.ExceptHandler) and x.type is not None and \
