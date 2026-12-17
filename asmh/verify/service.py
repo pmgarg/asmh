@@ -656,6 +656,10 @@ class VerificationPlan:
     min_mutation_score: float | None = None     # may only raise the policy minimum
     configuration: tuple[Mapping, ...] = ()     # CR-0020: the APPROVED design's declared startup settings
     service_port_setting: str | None = None     # run 38: the declared setting that moves service_port (product config)
+    # A's composed trial (cp58): (obligation id, the criteria its evidence is signed for) per expected obligation, the
+    # same ``obligation_criteria`` the publisher signs "<ob>#<crit>" records with; a criterion its obligation's test is
+    # not filed under is judged by that obligation's tests (see _level2)
+    obligation_criteria: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -891,92 +895,131 @@ class VerifierService:
                             f"{r.mutants}; {len(suites)} criteria run separately)")]
 
     def _level2(self, fc, base, plan, build_ok, handles) -> list[CheckResult]:
-        out = []
+        """Level 2 per criterion. One protected test per obligation is filed under ONE of its criteria; a criterion of
+        the plan with no test of its own that an expected obligation covers (``plan.obligation_criteria``, the criteria
+        its evidence is signed for) is judged by that obligation's tests on this candidate: their worst outcome, as a
+        result named "<obligation>#<criterion>" without an obligation id (the obligation's own results stay filed under
+        one criterion). Its tests are run here if their own criterion is not in the plan. No such obligation, or none
+        of its tests ran: UNVERIFIABLE NOT_RUN as before, never PASS."""
+        out: list[CheckResult] = []
+        covers = {ob: tuple(cs) for ob, cs in plan.obligation_criteria}
+        done: set[str] = set()
+        missing: list[str] = []
         for crit in plan.criteria:
-            files = self.store.criterion_subset(CONTROLLER, crit, purpose=f"level 2 run of task {plan.task_id}")
-            files.update(self.store.blackbox_subset(CONTROLLER, crit, purpose=f"level 2 black-box run of task "
-                                                    f"{plan.task_id}"))
-            files = {h: b for h, b in files.items() if not handles or h in handles}
-            if not files:
+            got = self._level2_criterion(fc, base, plan, build_ok, handles, crit)
+            done.add(crit)
+            if got:
+                out += got
+            else:
+                missing.append(crit)
+        for crit in missing:
+            obs = sorted(ob for ob, cs in covers.items() if crit in cs)
+            for ob in obs:
+                if not any(r.obligation_id == ob for r in out):
+                    for c in covers[ob]:
+                        if c not in done:
+                            done.add(c)
+                            out += self._level2_criterion(fc, base, plan, build_ok, handles, c, only=ob)
+            ran = [r for r in out if r.obligation_id in obs]
+            if not ran:
                 out.append(CheckResult(2, crit, "UNVERIFIABLE", "NOT_RUN", "no current protected test for the "
-                                       "criterion", criterion=crit))
+                                       "criterion" + (f" or for obligation(s) {obs} that cover it" if obs else ""),
+                                       criterion=crit))
                 continue
-            for h, body in sorted(files.items()):
-                rec = self.store.record_of(CONTROLLER, h, purpose=f"level 2 run of task {plan.task_id}")
-                if not build_ok:
-                    out.append(CheckResult(2, h, "FAIL", "BUILD_ERROR", "candidate did not build",
-                                           rec["obligation_id"], crit))
+            for ob in obs:
+                rs = [r for r in ran if r.obligation_id == ob]
+                if not rs:
                     continue
-                prot = base / f"prot-{h}"
-                prot.mkdir()
-                (prot / f"test_{h}.py").write_bytes(body)
-                nonce = secrets.token_hex(8)
-                if rec.get("mode") != "BLACK_BOX":
-                    (prot / f"test_zcanary_{nonce}.py").write_bytes(canary_source(nonce))
-                for p in (prot, *prot.iterdir()):
-                    p.chmod(0o555 if p.is_dir() else 0o444)
-                if rec.get("mode") == "BLACK_BOX":
-                    if not plan.service_command:
-                        out.append(CheckResult(2, h, "UNVERIFIABLE", "NOT_RUN", "black-box test but the task declares no "
-                                               "test interface (service command)", rec["obligation_id"], crit))
-                        continue
-                    # CR-0020: the controller re-checks the test's launch settings against the approved design's
-                    # declarations and the sandbox profile before it applies them (never trusted from admission alone)
-                    try:
-                        env = LAUNCH.launch_env(rec, plan.configuration, sandbox_names=ISO.ENV_ALLOWED)
-                    except ValidationError as e:
-                        out.append(CheckResult(2, h, "UNVERIFIABLE", "LAUNCH_REFUSED", str(e)[:300],
+                worst = max(rs, key=lambda r: WORST.get(r.outcome, 3))
+                out.append(CheckResult(2, f"{ob}#{crit}", worst.outcome, worst.failure_class,
+                                       f"covered by obligation {ob} (protected test(s) {sorted(r.check for r in rs)})",
+                                       None, crit))
+        return out
+
+    def _level2_criterion(self, fc, base, plan, build_ok, handles, crit, *, only: str | None = None) -> list[CheckResult]:
+        out: list[CheckResult] = []
+        files = self.store.criterion_subset(CONTROLLER, crit, purpose=f"level 2 run of task {plan.task_id}")
+        files.update(self.store.blackbox_subset(CONTROLLER, crit, purpose=f"level 2 black-box run of task "
+                                                f"{plan.task_id}"))
+        files = {h: b for h, b in files.items() if not handles or h in handles}
+        for h, body in sorted(files.items()):
+            rec = self.store.record_of(CONTROLLER, h, purpose=f"level 2 run of task {plan.task_id}")
+            if only is not None and rec.get("obligation_id") != only:
+                continue
+            if not build_ok:
+                out.append(CheckResult(2, h, "FAIL", "BUILD_ERROR", "candidate did not build",
+                                       rec["obligation_id"], crit))
+                continue
+            prot = base / f"prot-{h}"
+            prot.mkdir()
+            (prot / f"test_{h}.py").write_bytes(body)
+            nonce = secrets.token_hex(8)
+            if rec.get("mode") != "BLACK_BOX":
+                (prot / f"test_zcanary_{nonce}.py").write_bytes(canary_source(nonce))
+            for p in (prot, *prot.iterdir()):
+                p.chmod(0o555 if p.is_dir() else 0o444)
+            if rec.get("mode") == "BLACK_BOX":
+                if not plan.service_command:
+                    out.append(CheckResult(2, h, "UNVERIFIABLE", "NOT_RUN", "black-box test but the task declares no "
+                                           "test interface (service command)", rec["obligation_id"], crit))
+                    continue
+                # CR-0020: the controller re-checks the test's launch settings against the approved design's
+                # declarations and the sandbox profile before it applies them (never trusted from admission alone)
+                try:
+                    env = LAUNCH.launch_env(rec, plan.configuration, sandbox_names=ISO.ENV_ALLOWED)
+                except ValidationError as e:
+                    out.append(CheckResult(2, h, "UNVERIFIABLE", "LAUNCH_REFUSED", str(e)[:300],
+                                           rec["obligation_id"], crit, "candidate_blackbox"))
+                    continue
+                launch = LAUNCH.launch_configuration_digest(env)
+                kw = {"launch_env": env} if env else {}
+                # CR-0022: a test with a disk expectation gets the controller's view of its working directory
+                disk = rec.get("disk")
+                if disk is not None:
+                    why = DISK.disk_expectation_problems(rec)
+                    if why:
+                        out.append(CheckResult(2, h, "UNVERIFIABLE", "DISK_REFUSED", "; ".join(why)[:300],
                                                rec["obligation_id"], crit, "candidate_blackbox"))
                         continue
-                    launch = LAUNCH.launch_configuration_digest(env)
-                    kw = {"launch_env": env} if env else {}
-                    # CR-0022: a test with a disk expectation gets the controller's view of its working directory
-                    disk = rec.get("disk")
-                    if disk is not None:
-                        why = DISK.disk_expectation_problems(rec)
-                        if why:
-                            out.append(CheckResult(2, h, "UNVERIFIABLE", "DISK_REFUSED", "; ".join(why)[:300],
-                                                   rec["obligation_id"], crit, "candidate_blackbox"))
-                            continue
-                        kw["disk"] = dict(disk)
-                    # run 38: a launch that sets the declared port setting moves the test interface; the driver's
-                    # ASMH_TARGET / ASMH_TARGET_PORT name the port this instance was told to serve on
-                    port = LAUNCH.launch_port(env, plan.configuration, plan.service_port, plan.service_port_setting)
-                    res = self.executor.blackbox(self._ws(fc, base / f"l2-{h}"), list(plan.service_command),
-                                                 port, prot, [f"/protected/test_{h}.py"], plan.timeout_s, **kw)
-                    src = body.decode(errors="replace")
-                    o, fcls, d = _suite_outcome(res, declared_tests(src),
-                                                expected=expected_test_ids(f"test_{h}", src) or frozenset())
-                    dd, dobs = None, None
-                    if disk is not None:
-                        dd = DISK.disk_expectation_digest(rec)
-                        lst = res.disk_listing or {}
-                        if lst.get("error") or not lst:
-                            dv, dwhy, dobs = "UNVERIFIABLE", str(lst.get("error") or f"{DISK.CR}: no listing of the "
-                                                                 "working directory"), None
-                        else:
-                            dv, dwhy, dobs = DISK.judge(disk, lst.get("start"), lst.get("end"), source=lst.get("source"),
-                                                        test_digest=bytes_digest(body))
-                        # PASS needs the driver's PASS AND the controller's observation; a seen violation is a FAIL
-                        if dv == "FAIL" and o in ("PASS", "UNVERIFIABLE"):
-                            o, fcls, d = "FAIL", "TEST_FAILED", dwhy
-                        elif dv == "FAIL":
-                            d = f"{d}; {dwhy}"[:2000]
-                        elif dv == "UNVERIFIABLE" and o == "PASS":
-                            o, fcls, d = "UNVERIFIABLE", "DISK_UNOBSERVED", dwhy
-                    facts = None
-                    if fcls == SERVICE_NOT_READY:
-                        facts = {"service_command": list(plan.service_command), "port": port,
-                                 "ready_s": int(getattr(self.executor, "ready_s", DRIVER_READY_S)),
-                                 "candidate_log": res.candidate_log[-600:], "launch_settings": sorted(env)}
-                    out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_blackbox", facts,
-                                           launch, dict(env), dd, dobs))
-                    continue
-                res = self.executor.pytest(self._ws(fc, base / f"l2-{h}"), [f"/protected/test_{h}.py",
-                                                                          f"/protected/test_zcanary_{nonce}.py"],
-                                           list(plan.pythonpath), plan.timeout_s, protected=prot)
+                    kw["disk"] = dict(disk)
+                # run 38: a launch that sets the declared port setting moves the test interface; the driver's
+                # ASMH_TARGET / ASMH_TARGET_PORT name the port this instance was told to serve on
+                port = LAUNCH.launch_port(env, plan.configuration, plan.service_port, plan.service_port_setting)
+                res = self.executor.blackbox(self._ws(fc, base / f"l2-{h}"), list(plan.service_command),
+                                             port, prot, [f"/protected/test_{h}.py"], plan.timeout_s, **kw)
                 src = body.decode(errors="replace")
-                o, fcls, d = _canary_outcome(res, declared_tests(src), nonce,
-                                             expected_test_ids(f"test_{h}", src) or frozenset())
-                out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_in_process"))
+                o, fcls, d = _suite_outcome(res, declared_tests(src),
+                                            expected=expected_test_ids(f"test_{h}", src) or frozenset())
+                dd, dobs = None, None
+                if disk is not None:
+                    dd = DISK.disk_expectation_digest(rec)
+                    lst = res.disk_listing or {}
+                    if lst.get("error") or not lst:
+                        dv, dwhy, dobs = "UNVERIFIABLE", str(lst.get("error") or f"{DISK.CR}: no listing of the "
+                                                             "working directory"), None
+                    else:
+                        dv, dwhy, dobs = DISK.judge(disk, lst.get("start"), lst.get("end"), source=lst.get("source"),
+                                                    test_digest=bytes_digest(body))
+                    # PASS needs the driver's PASS AND the controller's observation; a seen violation is a FAIL
+                    if dv == "FAIL" and o in ("PASS", "UNVERIFIABLE"):
+                        o, fcls, d = "FAIL", "TEST_FAILED", dwhy
+                    elif dv == "FAIL":
+                        d = f"{d}; {dwhy}"[:2000]
+                    elif dv == "UNVERIFIABLE" and o == "PASS":
+                        o, fcls, d = "UNVERIFIABLE", "DISK_UNOBSERVED", dwhy
+                facts = None
+                if fcls == SERVICE_NOT_READY:
+                    facts = {"service_command": list(plan.service_command), "port": port,
+                             "ready_s": int(getattr(self.executor, "ready_s", DRIVER_READY_S)),
+                             "candidate_log": res.candidate_log[-600:], "launch_settings": sorted(env)}
+                out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_blackbox", facts,
+                                       launch, dict(env), dd, dobs))
+                continue
+            res = self.executor.pytest(self._ws(fc, base / f"l2-{h}"), [f"/protected/test_{h}.py",
+                                                                      f"/protected/test_zcanary_{nonce}.py"],
+                                       list(plan.pythonpath), plan.timeout_s, protected=prot)
+            src = body.decode(errors="replace")
+            o, fcls, d = _canary_outcome(res, declared_tests(src), nonce,
+                                         expected_test_ids(f"test_{h}", src) or frozenset())
+            out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_in_process"))
         return out

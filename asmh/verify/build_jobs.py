@@ -188,6 +188,11 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
                 raise Unavailable(f"protected tests not ready for obligations {waiting}: "
                                   f"{ {o: st.get(o, 'MISSING') for o in waiting} }")
         claims = tuple(c for c in claims_of(result, all_criteria) if c["criterion"] not in cli_only)
+        # run 32: the criteria each expected obligation's evidence is signed for (all it covers in the approved design,
+        # except CLI-only ones, which only the product-validation journey verifies (CR-0018), and those of requirements
+        # with no APPROVED version); level 2 and the claim check judge a criterion by the same rule (cp58)
+        ob_crit = {e["id"]: [c for c in covers.get(e["id"], ()) if c not in cli_only
+                             and criterion_requirement(c) in versions] for e in expected or ()}
         plan = VerificationPlan(
             task_id=tid, task_kind=d["kind"], risk_class=d.get("risk_class", "MEDIUM"), criteria=criteria,
             build_command=tuple(product["build_command"]), pythonpath=tuple(product.get("pythonpath") or (".",)),
@@ -195,17 +200,14 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             claims=claims,
             service_command=tuple(product.get("service_command") or ()), service_port=int(product.get("service_port", 8080)),
             configuration=tuple(dict(c) for c in comp.get("configuration") or ()),      # CR-0020 declared settings
-            service_port_setting=product.get("port_setting"))                        # run 38 (trusted product config)
+            service_port_setting=product.get("port_setting"),                        # run 38 (trusted product config)
+            obligation_criteria=tuple((o, tuple(cs)) for o, cs in sorted(ob_crit.items())))
         return {"candidate": result["commit"], "repo": repo, "plan": plan,
                 "builder": {"id": d.get("role") or "builder", "kind": "agent_role"},
                 "candidate_run": run_id, "verifying_run": new_id("run"),
                 "expected": expected,
                 "requirement_versions": versions,
-                # run 32: the criteria each expected obligation's evidence is signed for (all it covers in the approved
-                # design, except CLI-only ones, which only the product-validation journey verifies (CR-0018), and those
-                # of requirements with no APPROVED version)
-                "obligation_criteria": {e["id"]: [c for c in covers.get(e["id"], ()) if c not in cli_only
-                                                  and criterion_requirement(c) in versions] for e in expected or ()},
+                "obligation_criteria": ob_crit,
                 "suite": {"suite_id": SUITE_ID, "digest": store.suite_digest()}}
     return job
 
