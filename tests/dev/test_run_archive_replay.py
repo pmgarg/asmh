@@ -5,7 +5,8 @@ refusals of valid real-agent tests; the replay gate names such refusals before c
 Checkpoint 19 review CP19-04: each replay case is bound to the exact test digest, requirement version, verified
 candidate and PASS evidence of its run; revoked or invalidated evidence never makes a positive case; a refusal is a
 REGRESSION (blocks), CORRECT_REJECTION, STRENGTHENED, STILL_REFUSED or UNCONFIRMED; incomplete archives block and are
-reported apart; the printed report never carries a body or an analysis detail."""
+reported apart; the printed report never carries a body or an analysis detail. Checkpoint 20 review CP20-04: a
+real-flow case is a PASS authority through D's archived per-test binding of its signed evidence."""
 import json
 import os
 import shutil
@@ -75,9 +76,15 @@ def test_a_done_trial_is_archived_privately_and_replays_with_bound_positive_case
     for t in cases:                                   # bound to the exact test, requirement, candidate and evidence
         assert t["test_digest"].startswith("sha256:") and t["requirement"]["version"] >= 1
         assert len(t["candidate"]) == 40 and t["evidence_ids"]
-        # CP20-04: by the signed records of the real flow (suite digest, attempt, named PASS check), not projections
+        # CP20-04: by the signed records of the real flow and D's direct binding (the attempt that published each
+        # record ran this handle with the archived body's digest and passed), not projections or free text
         assert t["evidence_authority"] == "PASS" and t["attempt"].startswith("art_"), t["unbound"]
+        for eid in t["evidence_ids"]:
+            b = a["evidence"]["tests"][eid]
+            assert b["problems"] == [] and b["attempt_id"] == t["attempt"] and b["obligation_id"] == t["obligation"]
+            assert {"handle": t["handle"], "test_digest": t["test_digest"], "outcome": "PASS"} in b["tests"]
     assert set(a["evidence"]["records"]) == set(a["expected"]["evidence_ids"]) and not a["evidence"]["not_in_store"]
+    assert set(a["evidence"]["tests"]) == set(a["evidence"]["records"])
 
 
 def test_replay_classifies_each_refusal_against_its_bound_case(store, evidence, base_registry, tmp_path,

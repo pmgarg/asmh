@@ -35,54 +35,57 @@ classifications and check NAMES only; the analysis details (which can quote test
 (0600) under the archive root, never to a job log of this public repository.
 
 Checkpoint 20 review CP20-04 (exact positive replay authority). A positive case is no longer inferred from the task
-projection's observations: it rests on the SIGNED evidence record, archived as B's store re-verified it at archive time
-(``evidence.json``; format 2). Each case carries ``evidence_authority``:
+projection's observations: it rests on the SIGNED evidence record, archived as B's store re-verified it at archive time,
+and on D's direct test binding of that record (``asmh.verify.api.evidence_tests``: signed evidence id -> the one
+verification attempt that lists it, hash-chained in the event log -> the attempt's ``tests``, the handle, body digest
+and outcome of every protected test it executed for the obligation), also taken at archive time (``evidence.json``;
+format 3; digests only, never a body). Each case carries ``evidence_authority``:
 
-  PASS         a signed PASS record of the test's obligation, criterion and APPROVED requirement version, on the
-               verified candidate, whose id is the one the build task's verification attempt derives and lists
-               (``evidence_id_for``/``evidence_attempt_problems``), that names the test's handle as a PASS check, and
-               whose ``test_suite.digest`` is the protected-suite digest (``record_digest(sorted([handle,
-               bytes_digest(body)]))``, D's ``suite_digest``) of a set of archived tests that contains this handle with
-               the digest of the ARCHIVED body: the exact archived body is a body that record ran;
-  UNCONFIRMED  the authority is missing: no signed evidence archived (format 1, or no evidence store), revocation
-               information not archived (never read as "none revoked"), an evidence id the store did not hold or whose
-               signature failed, an attempt not archived, a suite the bounded search cannot reconstruct;
-  EXCLUDED     the authority contradicts the case: revoked or invalidated evidence, a record for another test body,
-               obligation, requirement, candidate or attempt, a stale test.
+  PASS         every evidence id of the case is a signed PASS record of the test's obligation, criterion and APPROVED
+               requirement version, on the verified candidate, whose id is the one the build task's verification
+               attempt derives and lists (``evidence_id_for``/``evidence_attempt_problems``), not revoked (the run's
+               revocation list archived) and not invalidated; D reports no problem for it, names the build task's
+               attempt and the test's obligation, and every test it lists under this handle has ``test_digest`` equal
+               to the digest of the ARCHIVED body and outcome PASS: the exact archived body is the body that ran;
+  UNCONFIRMED  the authority is missing: no signed evidence archived (no evidence store), revocation information not
+               archived (never read as "none revoked"), an evidence id the store did not hold or whose signature
+               failed, an attempt not archived, any problem D reports (no single attempt lists the evidence, a broken
+               evidence/attempt chain, an attempt recorded before D's per-test binding without ``tests``, no test for
+               the obligation), or an archive written before D's binding (format 1 or 2: legacy, never PASS);
+  EXCLUDED     the authority contradicts the case: revoked or invalidated evidence, a record for another obligation,
+               requirement, candidate or attempt, an attempt that ran another body of the test (a differing digest),
+               ran no test with this handle, or did not pass it, a stale test.
 
 Only a PASS case can be a REGRESSION; every other refusal stays listed (UNCONFIRMED / CORRECT_REJECTION / STRENGTHENED
-/ STILL_REFUSED as above). Gap (owned by D's EvidencePublisher, not invented here): the signed record binds the test
-body only through the WHOLE-suite digest and names the handles only in the free-text ``result.details``. A structured
-signed field per record, ``tests: [{"handle", "body_digest", "outcome"}]`` (one entry per level 2 result of the
-obligation, ``body_digest`` = bytes_digest of the protected body that ran), would bind each test directly; until then a
-suite whose composition the bounded subset search (exhaustive up to ``SUITE_SEARCH_LIMIT`` tests, then prefixes in
-admission order) cannot reconstruct is UNCONFIRMED, never PASS.
+/ STILL_REFUSED as above). Nothing is inferred from the whole-suite digest or the free-text ``result.details``.
 
 Archive completeness (ARCHIVE_INCOMPLETE, blocks like INCOMPLETE): ``archive.json`` declares what the archive must
 hold (files, the protected-test handles, the evidence ids the run's projections name, the projection count); a
 declared item missing, or an evidence id named by an archived projection but not declared, makes the archive
-ARCHIVE_INCOMPLETE, never silently skipped. Protected test bodies stay only in the private ``protected-tests.json``;
-no body is copied into the evidence file, a case or a report.
+ARCHIVE_INCOMPLETE, never silently skipped; so is an archived evidence record without its archived test binding.
+Protected test bodies stay only in the private ``protected-tests.json``; no body is copied into the evidence file (its
+test bindings carry handles and body digests only), a case or a report.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import os
-from itertools import combinations
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-FORMAT = "asmh-run-archive/2"
-LEGACY_FORMATS = ("asmh-run-archive/1",)              # no signed evidence archived: every case is UNCONFIRMED
+FORMAT = "asmh-run-archive/3"
+NO_EVIDENCE_FORMATS = ("asmh-run-archive/1",)         # no signed evidence archived: every case is UNCONFIRMED
+LEGACY_FORMATS = NO_EVIDENCE_FORMATS + ("asmh-run-archive/2",)   # no direct test binding: every case is UNCONFIRMED
 INVALIDATIONS_FORMAT = "asmh-replay-invalidations/1"
 FILES = ("archive.json", "projections.jsonl", "protected-tests.json", "evidence.json")
 LEGACY_FILES = ("archive.json", "projections.jsonl", "protected-tests.json")
 BLOCKING = ("REGRESSION",)
 INCOMPLETE = "ARCHIVE_INCOMPLETE"
 AUTHORITY = ("PASS", "UNCONFIRMED", "EXCLUDED")
-SUITE_SEARCH_LIMIT = 12          # archived tests up to which every subset is tried against a signed suite digest
 EVIDENCE_AUTHORITY = "B EvidenceStore.get (signature and project re-verified) at archive time"
+BINDING_AUTHORITY = "D asmh.verify.api.evidence_tests over the project's event log at archive time"
+BINDING_KEYS = ("attempt_id", "obligation_id", "tests", "suite", "problems")
 ATTEMPT = "record:verification_attempt"
 PURPOSE = "run archive for the $0 replay of current checks (owner 2026-12-17)"
 
@@ -127,8 +130,9 @@ def write_archive(root: Path, run: str, store: Any, project_id: str, protected: 
         except Exception:                            # noqa: BLE001 - unreadable: recorded as unknown, never as none
             revoked = None
     wanted = _referenced_evidence(rows)
-    _write(d / "evidence.json", json.dumps(_archive_evidence(evidence_store, wanted), indent=1, sort_keys=True,
-                                           default=_plain))
+    ev = _archive_evidence(evidence_store, wanted)
+    ev.update(_test_bindings(store, project_id, ev["records"]))
+    _write(d / "evidence.json", json.dumps(ev, indent=1, sort_keys=True, default=_plain))
     _write(d / "archive.json", json.dumps({"format": FORMAT, "run": str(run), "project_id": project_id,
                                            "projections": len(rows), "protected_tests": len(tests),
                                            "revoked_evidence": revoked,
@@ -170,6 +174,41 @@ def _archive_evidence(evidence_store: Any, wanted: Iterable[str]) -> dict:
     return {"authority": EVIDENCE_AUTHORITY, "records": records, "not_in_store": missing, "rejected": rejected}
 
 
+class _EventLog:
+    """The engine view D's ``evidence_tests`` reads (``engine.store.iter_events``), over the run's store, with the
+    event log read once for all records."""
+
+    def __init__(self, store: Any):
+        events = list(store.iter_events())
+        self.store = type("_Events", (), {"iter_events": staticmethod(lambda: iter(events))})()
+
+
+def _test_bindings(store: Any, project_id: str, records: Mapping[str, Any]) -> dict:
+    """D's direct binding of every archived (verified) evidence record to the exact protected tests its attempt ran
+    (``evidence_tests``): {attempt_id, obligation_id, tests [{handle, test_digest, outcome}], suite, problems} per
+    evidence id. Handles and digests only. A binding that cannot be read is recorded with that problem (never
+    dropped, never inferred): the replay treats it as unconfirmed."""
+    from asmh.core.api import thaw
+    from asmh.verify.api import evidence_tests
+    out: dict[str, dict] = {}
+    try:
+        engine = _EventLog(store) if records else None
+    except Exception as e:                           # noqa: BLE001 - no event log: every binding unconfirmed
+        engine, why = None, f"the run's event log is unreadable ({type(e).__name__})"
+    for eid, rec in records.items():
+        if engine is None:
+            out[eid] = {"attempt_id": None, "obligation_id": (rec or {}).get("obligation_id"), "tests": [],
+                        "suite": {}, "problems": [why]}
+            continue
+        try:
+            b = evidence_tests(engine, project_id, thaw(rec))
+        except Exception as e:                       # noqa: BLE001 - recorded as a problem, never as a binding
+            b = {"attempt_id": None, "obligation_id": (rec or {}).get("obligation_id"), "tests": [], "suite": {},
+                 "problems": [f"the test binding could not be read ({type(e).__name__})"]}
+        out[eid] = {k: thaw(b.get(k)) for k in BINDING_KEYS}
+    return {"binding_authority": BINDING_AUTHORITY if records else None, "tests": out}
+
+
 def _plain(o: Any) -> Any:
     if isinstance(o, Mapping):
         return dict(o)
@@ -187,7 +226,8 @@ def load(d: Path) -> dict:
         raise ValueError(f"{d}: not a run archive")
     rows = [json.loads(line) for line in (d / "projections.jsonl").read_text(encoding="utf-8").splitlines() if line]
     ev = d / "evidence.json"
-    evidence = json.loads(ev.read_text(encoding="utf-8")) if meta.get("format") == FORMAT and ev.is_file() else None
+    evidence = json.loads(ev.read_text(encoding="utf-8")) \
+        if meta.get("format") not in NO_EVIDENCE_FORMATS and ev.is_file() else None
     return {**meta, "rows": rows, "tests": json.loads((d / "protected-tests.json").read_text(encoding="utf-8")),
             "evidence": evidence}
 
@@ -280,43 +320,8 @@ def _invalidated(inv: Iterable[Mapping], run: str, case: Mapping) -> list[Mappin
     return hits
 
 
-def _suite_pairs(tests: Iterable[Mapping]) -> list[list[str]]:
-    """[handle, digest of the ARCHIVED body] of every archived protected test, in admission order (created_at)."""
-    rows = sorted(tests, key=lambda t: (str((t.get("record") or {}).get("created_at") or ""), t["handle"]))
-    return [[t["handle"], _digest(t["body"])] for t in rows]
-
-
-def _suite_composition(want: Any, pairs: list[list[str]], cache: dict) -> tuple[frozenset | None, bool]:
-    """The set of archived (handle, body digest) pairs whose protected-suite digest (D's ``suite_digest``:
-    record_digest of the sorted pairs) is ``want``, and whether the search was exhaustive. A match is a SHA-256 over
-    the canonical composition, so a found set is exactly the suite the signed record names; the search order only
-    decides how fast it is found. Exhaustive up to SUITE_SEARCH_LIMIT tests, else the whole set and admission-order
-    prefixes (the protected store is append-only)."""
-    if want in cache:
-        return cache[want]
-    from asmh.core.api import record_digest
-    found, exhaustive = None, len(pairs) <= SUITE_SEARCH_LIMIT
-    if isinstance(want, str):
-        if exhaustive:
-            subsets: Iterable = (sub for k in range(len(pairs), 0, -1) for sub in combinations(pairs, k))
-        else:
-            subsets = (pairs[:k] for k in range(len(pairs), 0, -1))
-        for sub in subsets:
-            if record_digest(sorted(sub)) == want:
-                found = frozenset(tuple(x) for x in sub)
-                break
-    cache[want] = (found, exhaustive)
-    return cache[want]
-
-
-def _names_pass(details: Any, handle: str) -> bool:
-    """The signed result details name ``handle`` as a PASS check (EvidencePublisher: "<check>: <outcome> ..." joined by
-    "; ", the check of a level 2 protected-test result being its handle)."""
-    return isinstance(details, str) and (details.startswith(f"{handle}: PASS") or f"; {handle}: PASS" in details)
-
-
-def _authority(a: Mapping, t: Mapping, case: Mapping, attempts: Mapping[str, Mapping], suites: dict,
-               pairs: list[list[str]]) -> tuple[str, list[str], list[str]]:
+def _authority(a: Mapping, t: Mapping, case: Mapping,
+               attempts: Mapping[str, Mapping]) -> tuple[str, list[str], list[str]]:
     """(PASS | UNCONFIRMED | EXCLUDED, why not PASS (missing authority), why excluded) of one case (module text)."""
     from asmh.verify.api import evidence_attempt_problems
     missing: list[str] = []
@@ -326,6 +331,9 @@ def _authority(a: Mapping, t: Mapping, case: Mapping, attempts: Mapping[str, Map
         missing.append("no signed evidence archived with the run (no evidence authority)")
     if a.get("revoked_evidence") is None:
         missing.append("the run's revocations were not archived (never read as none revoked)")
+    bindings = ev.get("tests") if isinstance(ev, Mapping) and a.get("format") == FORMAT else None
+    if isinstance(ev, Mapping) and ev.get("authority") and not isinstance(bindings, Mapping):
+        missing.append(f"archive format {a.get('format')!r} carries no direct test binding (legacy: unconfirmed)")
     revoked = set(a.get("revoked_evidence") or ())
     ids = list(case.get("evidence_ids") or ())
     if not ids:
@@ -366,18 +374,39 @@ def _authority(a: Mapping, t: Mapping, case: Mapping, attempts: Mapping[str, Map
             excluded.append(f"evidence {eid} is for another candidate")
         if att is not None:
             excluded += [f"evidence {eid}: {p}" for p in evidence_attempt_problems(rec, att)]
-        comp, exhaustive = _suite_composition((rec.get("test_suite") or {}).get("digest"), pairs, suites)
-        if comp is None and exhaustive:
-            excluded.append(f"evidence {eid} ran a protected suite that the archived test bodies do not compose (the "
-                            "archived body is not a body it ran)")
-        elif comp is None:
-            missing.append(f"evidence {eid}: its suite digest could not be reconstructed from {len(pairs)} archived "
-                           "tests (no per-test body digest in the signed record)")
-        elif (handle, digest) not in comp:
-            excluded.append(f"evidence {eid} ran a suite without this archived test body")
-        elif not _names_pass((rec.get("result") or {}).get("details"), handle):
-            missing.append(f"evidence {eid} does not name test {handle} as a PASS check")
+        if isinstance(bindings, Mapping):
+            m, x = _binding(eid, bindings.get(eid), case, handle, digest)
+            missing += m
+            excluded += x
     return ("EXCLUDED" if excluded else "UNCONFIRMED" if missing else "PASS", missing, excluded)
+
+
+def _binding(eid: str, b: Any, case: Mapping, handle: str, digest: str) -> tuple[list[str], list[str]]:
+    """(missing, excluded) of D's archived test binding of evidence ``eid`` for the case's test (module text): any
+    problem D reported is missing authority (never inferred, never read as a contradiction either); a binding that
+    names another attempt or obligation, lists no test with this handle, another body digest of it, or an outcome
+    other than PASS contradicts the case."""
+    if not isinstance(b, Mapping):
+        return [f"evidence {eid}: no test binding archived"], []
+    probs = [str(p) for p in b.get("problems") or ()]
+    if probs or not isinstance(b.get("tests"), list):
+        return [f"evidence {eid}: test binding unconfirmed: {p}" for p in probs or ["no test list"]], []
+    excluded = []
+    if b.get("attempt_id") != case.get("attempt"):
+        excluded.append(f"evidence {eid} was published by attempt {b.get('attempt_id')!r}, not the build task's "
+                        f"attempt {case.get('attempt')!r}")
+    if b.get("obligation_id") != case["obligation"]:
+        excluded.append(f"evidence {eid} is bound to obligation {b.get('obligation_id')!r}")
+    mine = [x for x in b["tests"] if isinstance(x, Mapping) and x.get("handle") == handle]
+    if not mine:
+        excluded.append(f"evidence {eid}: its attempt ran no test {handle} for {case['obligation']}")
+    for x in mine:
+        if x.get("test_digest") != digest:
+            excluded.append(f"evidence {eid}: its attempt ran another body of test {handle} (test digest differs "
+                            "from the archived body)")
+        elif x.get("outcome") != "PASS":
+            excluded.append(f"evidence {eid}: test {handle} was {x.get('outcome')!r} in its attempt, not PASS")
+    return [], excluded
 
 
 def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = ()) -> dict:
@@ -392,7 +421,6 @@ def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = ()) -> dict:
     approved = _approved_versions(a["rows"])
     revoked = a.get("revoked_evidence")
     attempts = {r["id"]: r for r in a["rows"] if r["type"] == ATTEMPT}
-    pairs, suites = _suite_pairs(a["tests"]), {}
     obligations = {o["id"]: o for o in (comp or {}).get("test_obligations") or ()}
     out = []
     for t in a["tests"]:
@@ -413,7 +441,7 @@ def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = ()) -> dict:
             excluded.append("the test's requirement version is not the APPROVED one of its run (stale test)")
         if not case["verified_obligation"] or not case["candidate"] or not case["evidence_ids"]:
             unbound.append("no verified candidate with PASS evidence for the test's obligation")
-        auth, missing, contra = _authority(a, t, case, attempts, suites, pairs)
+        auth, missing, contra = _authority(a, t, case, attempts)
         unbound += missing
         excluded += contra
         hits = _invalidated(inv, a["run"], case)
@@ -464,7 +492,7 @@ def archive_problems(d: Path) -> list[str]:
             if (d / "archive.json").is_file() else FORMAT
     except (ValueError, AttributeError) as e:
         return [f"unreadable: {type(e).__name__}"]
-    missing = [f for f in (LEGACY_FILES if fmt in LEGACY_FORMATS else FILES) if not (d / f).is_file()]
+    missing = [f for f in (LEGACY_FILES if fmt in NO_EVIDENCE_FORMATS else FILES) if not (d / f).is_file()]
     if missing:
         return [f"missing {', '.join(missing)}"]
     try:
@@ -476,7 +504,7 @@ def archive_problems(d: Path) -> list[str]:
         out.append(f"{len(a['rows'])} projections archived, {a.get('projections')} recorded")
     if a.get("protected_tests") != len(a["tests"]):
         out.append(f"{len(a['tests'])} protected tests archived, {a.get('protected_tests')} recorded")
-    if fmt in LEGACY_FORMATS:
+    if fmt in NO_EVIDENCE_FORMATS:
         return out                       # format 1 declares no contents and no evidence: replayed, all UNCONFIRMED
     exp = a.get("expected")
     if not isinstance(exp, Mapping):
@@ -500,6 +528,11 @@ def archive_problems(d: Path) -> list[str]:
         undeclared = sorted(set(_referenced_evidence(a["rows"])) - declared)
         if undeclared:
             out.append(f"evidence named by archived projections but not declared: {', '.join(undeclared)}")
+        if fmt == FORMAT:                # format 3: every archived record carries D's test binding
+            bound = ev.get("tests") if isinstance(ev.get("tests"), Mapping) else {}
+            unbound = sorted(set(ev.get("records") or {}) - set(bound))
+            if unbound:
+                out.append(f"evidence without its archived test binding: {', '.join(unbound)}")
     return out
 
 
@@ -537,5 +570,5 @@ def write_private_report(root: Path, r: Mapping) -> Path:
     return f
 
 
-__all__ = ["AUTHORITY", "FORMAT", "INCOMPLETE", "INVALIDATIONS_FORMAT", "archive_problems", "load",
+__all__ = ["AUTHORITY", "FORMAT", "LEGACY_FORMATS", "INCOMPLETE", "INVALIDATIONS_FORMAT", "archive_problems", "load",
            "load_invalidations", "public_summary", "replay", "replay_archive", "write_archive", "write_private_report"]
