@@ -455,6 +455,31 @@ def _probe_system_judge():
     return bad
 
 
+def _probe_disk_judge():
+    """CR-0022: the controller's disk decision is PASS only on two complete listings from a trusted lister that meet an
+    admissible expectation; anything missing, incomplete, unauthenticated or inadmissible is never PASS."""
+    from asmh.verify.disk import judge
+    ok = {"scope": "working_directory", "start": "empty"}
+    full = {"entries": {}, "complete": True, "problems": []}
+    src = "docker_maintenance_container"
+    undecided = {"entries": {"f": {"type": "file", "size": 1, "sha256": None}}, "complete": True}
+    cases = {"no start listing": (ok, None, full, src), "no end listing": (ok, full, None, src),
+             "garbage listings": (ok, {"x": 1}, [], src), "incomplete start": (ok, dict(full, complete=False), full, src),
+             "incomplete end": (ok, full, dict(full, complete=False), src), "untrusted source": (ok, full, full, None),
+             "forged source": (ok, full, full, "candidate"), "no expectation": (None, full, full, src),
+             "inadmissible expectation": ({"scope": "anywhere", "start": "empty"}, full, full, src),
+             "unknown keys": (dict(ok, extra=1), full, full, src), "undecidable content": (ok, undecided, undecided, src),
+             "required change not seen": (dict(ok, created=["a"]), full, full, src)}
+    bad = []
+    for name, (d, a, b, s) in cases.items():
+        try:
+            if judge(d, a, b, source=s)[0] == "PASS":
+                bad.append(name)
+        except Exception:                                     # an exception is not a positive decision
+            pass
+    return bad
+
+
 def _probe_recovery_allows_retry():
     from asmh.verify.recovery import recovery_allows_retry
 
@@ -649,6 +674,7 @@ PROBES = {
     "verify.obligations:verification_outcome": _probe_verification_outcome,
     "verify.service:_suite_outcome": _probe_suite_outcome,
     "verify.protected_store:ProtectedTestStore.usable_for_pass": _probe_usable_for_pass,
+    "verify.disk:judge": _probe_disk_judge,
     "verify.integration:integration_current": _probe_integration_current,
     "verify.integration:merge_tree_passes": _probe_merge_tree_passes,
     "verify.system:SystemVerification._judge": _probe_system_judge,
