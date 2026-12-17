@@ -102,3 +102,7 @@ __all__ += ["dependency_committers", "run_subject"]
 from asmh.security.tools import ToolRegistry, tool_list_digest  # noqa: F401,E402
 
 __all__ += ["ToolRegistry", "tool_list_digest"]
+from asmh.security.arm_sessions import (ArmSession, ArmSessionPolicy, ArmSessions,  # noqa: F401,E402
+                                        arm_session_permissions, arm_session_problems)
+
+__all__ += ["ArmSession", "ArmSessionPolicy", "ArmSessions", "arm_session_permissions", "arm_session_problems"]
