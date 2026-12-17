@@ -139,6 +139,9 @@ def test_a_session_whose_sandbox_would_expose_a_protected_root_never_starts(make
     s = r["sessions"][0]
     assert s["outcome"] == "ISOLATION_REFUSED" and s["run_id"] is None and w.provider.calls == []
     assert r["refusals"][0]["kind"] == "exposure" and "evaluator_store" in r["refusals"][0]["problems"][0]
+    # P1-6: the harness's isolation would have exposed a protected root: an infrastructure failure, never graded
+    assert (r["result"], r["error_class"], r["grading"]) == ("INFRASTRUCTURE_FAILURE", "IsolationRefused", None)
+    assert w.grader.calls == []
 
 
 def test_the_model_credential_never_reaches_a_session_and_credential_paths_are_refused(make):
@@ -472,7 +475,12 @@ def test_a_closed_session_is_refused_and_one_closed_under_a_running_trial_execut
     assert len(decided_for(w, ended["run_id"])) == 1                             # only the call before the end
     assert any(x["kind"] == "identity" and "close:" in x["problems"][0] for x in r["refusals"])
     assert w.identities.record(ended["run_id"])["outcome"] == "ended by the operator"
-    assert r["grading"]["criteria"] == {"C1": "FAIL", "C2": "FAIL"}            # nothing was written
+    # P1-6: an identity refused under a running trial is the harness's failure, never the agent's: the session stops
+    # there (nothing more is asked of the model), the trial is FINISHED as an INFRASTRUCTURE_FAILURE, never graded
+    assert (r["status"], r["result"], r["error_class"]) == ("FINISHED", "INFRASTRUCTURE_FAILURE", "Conflict")
+    assert r["grading"] is None and r["candidate"] is None and r["infrastructure_failure"] is True
+    assert h["outcome"] == "HARNESS_ERROR" and h["harness_error"]["kind"] == "identity"
+    assert len(w.provider.calls) == 2 and w.grader.calls == []
 
 
 def test_a_k2_run_token_is_never_an_arm_session_token_nor_the_reverse(make):
@@ -553,3 +561,349 @@ def test_qa_runs_as_a_verifier_job_and_cannot_change_the_product_copy_outside_it
     planner = w.history(r["sessions"][0]["run_id"])
     assert planner["k5"]["role"] == "planner" and planner["tool_calls"][0]["executed"]
     assert r["grading"]["criteria"] == {"C1": "PASS", "C2": "PASS"}
+
+
+# ------------------------------------------- cold review 1 P1-6: a harness error is never an eligible failed trial
+def infra(w, r, error_class, *, graded=False, composed=None, graded_before=0):
+    """The trial is FINISHED as an INFRASTRUCTURE_FAILURE (the preregistered outcome name), with the error class; no
+    grading, no candidate, never ELIGIBLE; every session it opened is CLOSED (none left OPEN with a live lease)."""
+    stored = dict(thaw(w.record("arm_trial", r["project_id"]).data))
+    assert stored == r and (r["status"], r["result"]) == ("FINISHED", "INFRASTRUCTURE_FAILURE")
+    assert r["error_class"] == error_class and r["error"] and r["infrastructure_failure"] is True
+    assert r["grading"] is None and r["candidate"] is None and r["harness_errors"]
+    assert graded or len(w.grader.calls) == graded_before
+    assert open_sessions(w) == []
+    for s in r["sessions"]:
+        if s["run_id"]:
+            assert w.identities.record(s["run_id"])["status"] == "CLOSED"
+            assert w.identities.sessions.lease(s["run_id"]) is None
+    assert "the trial was recorded INFRASTRUCTURE_FAILURE, not ELIGIBLE" in w.runner.result_problems(r["project_id"])
+    n = len(w.provider.calls)
+    assert w.run(r["arm"], composed or StandaloneAgent(), trial=r["trial_id"]) == r
+    assert len(w.provider.calls) == n                   # a finished trial is returned, never re-run
+
+
+@pytest.mark.parametrize("exc", [PolicyDenied("identity service refused"), ValidationError("bad session record"),
+                                 OSError("store unavailable")])
+def test_an_identity_failure_at_session_open_is_an_infrastructure_failure_not_a_failed_trial(make, exc):
+    w = make(steps(write("calc.py", GOOD), {"text": "done"}))
+
+    def refuse(**kw):
+        raise exc
+    w.identities.open = refuse
+    r = w.run("A", StandaloneAgent())
+    infra(w, r, type(exc).__name__)
+    assert r["sessions"][0]["outcome"] == "IDENTITY_REFUSED" and w.provider.calls == []
+    assert r["harness_errors"][0]["kind"] == "identity"
+
+
+def test_a_workspace_failure_is_an_infrastructure_failure(make):
+    w = make(steps(write("calc.py", GOOD), {"text": "done"}))
+
+    def no_space(key, source):
+        raise OSError(28, "No space left on device")
+    w.controls.isolation.workspace = no_space
+    r = w.run("A", StandaloneAgent())
+    infra(w, r, "OSError")
+    assert r["sessions"] == [] and w.provider.calls == []
+
+
+def test_a_record_write_failure_mid_session_is_an_infrastructure_failure_and_the_session_is_closed(make):
+    w = make(steps(tool("list_dir", path="."), write("calc.py", GOOD), {"text": "done"}))
+    put = w.eng.put_record
+
+    def failing(rtype, rid, data, **kw):
+        if rtype == "arm_session_history" and kw.get("expected_version") == 1:
+            raise ValidationError("record store rejected the write")
+        return put(rtype, rid, data, **kw)
+    w.eng.put_record = failing
+    r = w.run("A", StandaloneAgent())
+    infra(w, r, "ValidationError")
+    sid = r["sessions"][0]["run_id"]
+    assert w.identities.record(sid)["outcome"] == "INTERRUPTED"
+    assert len(w.provider.calls) == 1                   # nothing was asked of the model after the failed write
+
+
+def test_isolation_unavailable_during_a_session_is_an_infrastructure_failure(make):
+    w = make(steps(tool("shell", argv=["true"]), write("calc.py", GOOD), {"text": "done"}))
+    w.controls.isolation._available = False             # the namespace isolation cannot run on this host
+    r = w.run("A", StandaloneAgent())
+    infra(w, r, "IsolationUnavailable")
+    h = w.history(r["sessions"][0]["run_id"])
+    assert h["outcome"] == "HARNESS_ERROR" and h["tool_calls"][0]["isolation_refused"]
+    assert w.identities.record(r["sessions"][0]["run_id"])["outcome"] == "INTERRUPTED"
+    assert len(w.provider.calls) == 1
+
+
+@pytest.mark.parametrize("failure,error_class", [("raise", "HTTP502"), ("status500", "HTTP500"),
+                                                 ("garbage", "JSONDecodeError")])
+def test_a_transport_or_provider_error_is_an_infrastructure_failure_even_for_a_non_scaling_arm(make, failure,
+                                                                                            error_class):
+    """The reviewer's case: a non-scaling arm whose harness failed would have been an ELIGIBLE all-FAIL at low spend."""
+    w = make(steps())
+    good = steps(write("calc.py", GOOD), {"text": "done"})
+
+    def transport(path, headers, body):
+        if json.loads(body)["system"].rsplit("Session: ", 1)[1].startswith("trial-B-1.s2"):
+            if failure == "raise":
+                raise ConnectionError("connection reset by the provider")
+            if failure == "status500":
+                return 500, "application/json", b'{"error": {"type": "api_error"}}'
+            return 200, "application/json", b"<html>not json</html>"
+        return w.provider(path, headers, body)
+    w.provider.plan = good
+    w.controls.transports["scripted"] = transport
+    r = w.run("B", SpecDrivenAgent())
+    infra(w, r, error_class, composed=SpecDrivenAgent())
+    assert [s["outcome"] for s in r["sessions"]] == ["COMPLETED", "MODEL_ERROR"]   # the plan phase never continued
+    assert r["harness_errors"][0]["session"] == "trial-B-1.s2.spec_plan"
+
+
+@pytest.mark.parametrize("grader_fault", ["raises", "not_the_frozen_grader"])
+def test_a_grader_port_failure_after_the_mechanism_finishes_the_trial_as_an_infrastructure_failure(make,
+                                                                                                grader_fault):
+    w = make(steps(write("calc.py", GOOD), tool("run_tests"), {"text": "done"}))
+    real = w.controls.grader
+
+    def faulty(task, commit, suite):
+        real(task, commit, suite)
+        if grader_fault == "raises":
+            raise RuntimeError("grader worker crashed")
+        return {"suite_digest": "sha256:" + "0" * 64, "task": task, "candidate": commit, "criteria": {}}
+    w.controls.grader = faulty
+    r = w.run("A", StandaloneAgent())
+    infra(w, r, "RuntimeError" if grader_fault == "raises" else "PolicyDenied", graded=True)
+    assert r["sessions"][0]["outcome"] == "COMPLETED"   # the agent's work was fine; the harness failed
+
+
+# --------------------------------------------------- cold review 1 P2-6: paid routes and the development sandbox
+class QualifiedStub:
+    """A stand-in naming itself QUALIFIED, only to show which paid-route checks pass (never run here)."""
+    CLASS, QUALIFIED = "MICROVM_STUB", True
+
+
+def test_a_paid_route_is_refused_without_qualified_isolation_and_a_secret_inventory(make):
+    from tests.dev.cp21_arms_world import PROTOCOL
+    w = make(steps(write("calc.py", GOOD), {"text": "done"}))
+    paid = SharedControls.from_plane(w.cp, run_keys=RUN_KEYS, run_kid="k1", **{**w.kw, "transports": {}})
+    assert paid.paid() and not w.controls.paid()
+    assert w.controls.paid_route_problems() == []        # the scripted route spends nothing
+    why = paid.paid_route_problems()
+    assert len(why) == 1 and "qualified (microVM) session isolation, not NAMESPACE_NOT_MICROVM" in why[0]
+    from asmh.evals.arm_runner import ArmRunner
+    m = w.mechanism(StandaloneAgent())
+    with pytest.raises(PolicyDenied, match="paid model route is refused") as e:
+        ArmRunner(paid).run(w.spec("A"), m, protocol=PROTOCOL, preregistered=w.prereg(m))
+    assert "microVM" in " ".join(e.value.extensions["issues"])
+    assert w.record("arm_trial", w.projects["trial-A-1"]) is None and w.provider.calls == []
+    with pytest.raises(PolicyDenied, match="paid model route refused"):
+        paid.gateway(1.0)                                # and per session (defence in depth)
+    no_secrets = SharedControls.from_plane(w.cp, run_keys=RUN_KEYS, run_kid="k1",
+                                           **{**w.kw, "transports": {}, "isolation": QualifiedStub(),
+                                              "secret_paths": ()})
+    assert no_secrets.paid_route_problems() == ["a paid model route runs only with a non-empty inventory of "
+                                                "absolute secret locations (cold review 1 P2-6)"]
+    relative = SharedControls.from_plane(w.cp, run_keys=RUN_KEYS, run_kid="k1",
+                                         **{**w.kw, "transports": {}, "isolation": QualifiedStub(),
+                                            "secret_paths": ("secrets",)})
+    assert len(relative.paid_route_problems()) == 1
+    ok = SharedControls.from_plane(w.cp, run_keys=RUN_KEYS, run_kid="k1",
+                                   **{**w.kw, "transports": {}, "isolation": QualifiedStub()})
+    assert ok.paid_route_problems() == []
+
+
+@pytest.fixture
+def ns(tmp_path):
+    from asmh.evals.arm_runner import NamespaceIsolation
+    src = tmp_path / "src"
+    (src / "d").mkdir(parents=True)
+    (src / "d" / "f.txt").write_text("inside")
+    (src / "calc.py").write_text(GOOD)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "f.txt").write_text("OUTSIDE-SECRET")
+    iso = NamespaceIsolation(tmp_path / "iso")
+    assert iso.available()
+    ws = iso.workspace("t.w1", src)
+    return iso.open("t.w1.s1", ws, masked=[]), ws, outside
+
+
+def test_file_tools_never_follow_a_link_on_the_path_or_at_the_end(ns):
+    import os
+    from asmh.evals.arm_runner import IsolationRefused
+    box, ws, outside = ns
+    os.symlink(outside, ws / "out")
+    os.symlink(outside / "f.txt", ws / "leaf.txt")
+    os.link(outside / "f.txt", ws / "hard.txt")
+    for op in (lambda: box.read("out/f.txt"), lambda: box.read("leaf.txt"), lambda: box.read("hard.txt"),
+               lambda: box.write("out/new.txt", "x"), lambda: box.write("leaf.txt", "x"),
+               lambda: box.write("hard.txt", "x"), lambda: box.list("out"), lambda: box.read("d/../../outside/f.txt"),
+               lambda: box.read(str(outside / "f.txt"))):
+        with pytest.raises(IsolationRefused):
+            op()
+    assert sorted(p.name for p in outside.iterdir()) == ["f.txt"] and (outside / "f.txt").read_text() == \
+        "OUTSIDE-SECRET"
+    assert box.read("d/f.txt") == "inside" and box.read(str(ws / "d" / "f.txt")) == "inside"
+    box.write("new/dir/x.txt", "ok")
+    assert (ws / "new" / "dir" / "x.txt").read_text() == "ok"
+    assert box.list(".") == sorted(["calc.py", "d/", "hard.txt", "leaf.txt", "new/", "out"])
+    os.mkfifo(ws / "fifo")                               # a FIFO never blocks the harness
+    with pytest.raises(IsolationRefused):
+        box.read("fifo")
+
+
+def test_a_symlink_swapped_in_during_file_tool_calls_is_never_followed(ns):
+    """The TOCTOU attack of the review: a background process swaps a workspace directory for a link to the outside
+    while the harness reads and writes through it. No call ever reads or writes outside."""
+    import ctypes
+    import os
+    import threading
+    from asmh.evals.arm_runner import IsolationRefused
+    box, ws, outside = ns
+    stop, swaps = threading.Event(), [0]
+    os.symlink(outside, ws / "lnk")
+    libc = ctypes.CDLL(None, use_errno=True)
+
+    def swapper():                                      # atomic: d is always either the real directory or the link
+        while not stop.is_set():
+            if libc.renameat2(-100, str(ws / "d").encode(), -100, str(ws / "lnk").encode(), 2) != 0:   # EXCHANGE
+                raise OSError(ctypes.get_errno(), "renameat2")
+            swaps[0] += 1
+    th = threading.Thread(target=swapper, daemon=True)
+    th.start()
+    seen = set()
+    try:
+        for i in range(3000):
+            try:
+                seen.add(box.read("d/f.txt"))
+                box.write("d/f.txt", "inside")
+                box.write(f"d/n{i % 7}.txt", "inside")
+            except IsolationRefused:                     # the link was in place: refused, never followed
+                seen.add("refused")
+    finally:
+        stop.set()
+        th.join()
+    assert swaps[0] > 100 and seen == {"inside", "refused"}        # the race happened both ways
+    assert "OUTSIDE-SECRET" not in seen
+    assert sorted(p.name for p in outside.iterdir()) == ["f.txt"] and (outside / "f.txt").read_text() == \
+        "OUTSIDE-SECRET"
+
+
+def test_a_background_process_left_by_a_shell_call_does_not_outlive_it(ns):
+    """`unshare --fork --pid`: the command is its namespace's init; whatever it leaves running is killed when it
+    returns, so no later swap or write can race the harness, and no host process is visible to it."""
+    import time
+    box, ws, outside = ns
+    later = (f"(sleep 1; ln -s {outside} {ws}/late-link; echo leaked > {ws}/leaked.txt) </dev/null >/dev/null 2>&1 &"
+             " echo started")
+    t0 = time.monotonic()
+    code, out = box.run(["sh", "-c", later], 30)
+    assert code == 0 and "started" in out and time.monotonic() - t0 < 1.0
+    time.sleep(2.5)
+    assert not (ws / "leaked.txt").exists() and not (ws / "late-link").exists()
+    code, out = box.run(["sh", "-c", "ls /proc | grep -c '^[0-9]'"], 30)
+    assert code == 0 and int(out.split()[0]) <= 3       # sh, ls, grep: only the namespace's own processes
+
+
+# ------------------------------------------------ cold review 1 P2-7: selection runs the task's own visible tests
+CHEAT_TEST = "print('visible ok')\n"
+
+
+def test_best_of_n_selection_runs_the_tasks_original_visible_tests_not_the_workspaces(make):
+    def plan(key, role, turn, req):
+        n = int(key.split(".")[1][1:])
+        if n == 1:                                      # a wrong product whose visible test was rewritten to pass
+            return [write("calc.py", BAD), write("tests/test_visible.py", CHEAT_TEST), tool("run_tests"),
+                    {"text": "done"}][min(turn, 3)]
+        if n == 2:                                      # a wrong product whose tests dir is a link to a fake suite
+            return [write("calc.py", BAD), write("fake/test_visible.py", CHEAT_TEST),
+                    tool("shell", argv=["sh", "-c", "rm -rf tests && ln -s fake tests"]), {"text": "done"}][min(turn, 3)]
+        return [write("calc.py", GOOD), {"text": "done"}][min(turn, 1)]
+    w = make(plan)
+    r = w.run("C", BestOfN(samples=3, max_samples=3))
+    samples = r["mechanism_record"]["samples"]
+    assert [s["visible"]["passed"] for s in samples] == [False, False, True]
+    assert all("add(2, 3) != 5" in s["visible"]["output"] for s in samples[:2])
+    assert r["mechanism_record"]["selected_index"] == 2 and r["grading"]["criteria"] == {"C1": "PASS", "C2": "PASS"}
+    # the agent ran its own (rewritten) test and saw it pass; the harness's run did not change its workspace
+    h = w.history(r["sessions"][0]["run_id"])
+    assert [c["exit_code"] for c in h["tool_calls"] if c["tool"] == "run_tests"] == [0, 1]
+    ws1 = w.controls.isolation.root / "ws" / "trial-C-1.w1"
+    assert (ws1 / "tests" / "test_visible.py").read_text() == CHEAT_TEST
+    assert r["visible_tests"]["files"] == {"tests/test_visible.py": "sha256:" + __import__("hashlib").sha256(
+        w.task.start.joinpath("tests/test_visible.py").read_bytes()).hexdigest()}
+
+
+def test_refinement_feedback_comes_from_the_tasks_original_visible_tests(make):
+    prompts = []
+
+    def plan(key, role, turn, req):
+        if turn == 0:
+            prompts.append(req["messages"][0]["content"])
+        if key.split(".")[1] == "s1":
+            return [write("calc.py", BAD), write("tests/test_visible.py", CHEAT_TEST), {"text": "done"}][min(turn, 2)]
+        return {"text": "done"}
+    w = make(plan)
+    w.run("D", SequentialRefinement(max_rounds=1))
+    assert "Result: FAIL" in prompts[1] and "add(2, 3) != 5" in prompts[1]
+
+
+def test_a_task_without_its_visible_test_files_is_refused_before_anything_starts(make):
+    from dataclasses import replace
+    w = make(steps())
+    m = w.mechanism(StandaloneAgent())
+    for files in ((), ("tests/missing.py",), ("../outside.py",)):
+        spec = replace(w.spec("A"), task=replace(w.task, visible_test_files=files))
+        with pytest.raises(PolicyDenied, match="visible test file"):
+            w.runner.run(spec, m, protocol={"arms": [{"id": "A", "kind": "STANDALONE"}], "slices": []},
+                         preregistered=w.prereg(m))
+    assert w.record("arm_trial", w.projects["trial-A-1"]) is None and w.provider.calls == []
+
+
+# --------------------------------------------------- cold review 1 P2-8: an unknown source digest fails closed
+def test_a_mechanism_whose_source_cannot_be_read_has_no_identity_and_is_refused(make, monkeypatch):
+    import inspect as inspect_module
+    from asmh.evals.arms import comparison_mechanism_problems
+    w = make(steps())
+    assert comparison_mechanism_problems(w.mechanism(StandaloneAgent())) == []
+    monkeypatch.setattr(StandaloneAgent, "IMPLEMENTATION_SOURCES",
+                        StandaloneAgent.IMPLEMENTATION_SOURCES + ("asmh.evals.no_such_module",))
+    m = w.mechanism(StandaloneAgent())
+    assert m.identity()["implementation_sources"]["asmh.evals.no_such_module"] == "UNKNOWN"
+    why = refused(w, "A", m)                            # preregistered with the same identity: still refused
+    assert "no source digest of ['asmh.evals.no_such_module']" in why
+    monkeypatch.undo()
+    monkeypatch.setattr(inspect_module, "getsourcefile", lambda obj: "/nonexistent/source.py")
+    m = w.mechanism(StandaloneAgent())
+    assert m.identity()["source_digest"] == "UNKNOWN"
+    why = refused(w, "A", m)
+    assert "asmh.evals.arm_mechanisms.StandaloneAgent" in why and "unreadable source" in why
+    monkeypatch.undo()
+    monkeypatch.setattr(StandaloneAgent, "IMPLEMENTATION_SOURCES", ())
+    assert "names no implementation sources" in refused(w, "A", w.mechanism(StandaloneAgent()))
+
+
+def test_a_sandbox_that_never_started_or_a_host_io_error_is_the_harnesss_failure_not_the_agents(make, monkeypatch):
+    """A command whose sandbox could not be set up never ran (its exit code is not the agent's), and a file tool that
+    fails because the host failed (no space) is not the agent's doing; a path the agent got wrong still is."""
+    import errno
+    from asmh.evals.arm_runner import NamespaceSandbox
+    w = make(steps(tool("read_file", path="no/such/file.py"), write("calc.py", GOOD), {"text": "done"}))
+    r = w.run("A", StandaloneAgent())                    # the agent's own error is returned to it: not infrastructure
+    assert r["result"] == "DIAGNOSTIC" and session(w, r)["tool_calls"][0]["error"] == "FileNotFoundError"
+    assert r["grading"]["criteria"] == {"C1": "PASS", "C2": "PASS"}
+
+    w.provider.plan = steps(tool("shell", argv=["true"]), write("calc.py", GOOD), {"text": "done"})
+    w.controls.isolation.unshare = "false"               # the sandbox setup fails before the command
+    r = w.run("A", StandaloneAgent(), trial="trial-A-2")
+    infra(w, r, "IsolationUnavailable", graded_before=1)
+    assert "could not be set up" in r["error"]
+
+    def no_space(self, path, content):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(NamespaceSandbox, "write", no_space)
+    w.controls.isolation.unshare = "unshare"
+    w.provider.plan = steps(write("calc.py", GOOD), {"text": "done"})
+    r = w.run("A", StandaloneAgent(), trial="trial-A-3")
+    infra(w, r, "OSError", graded_before=1)
+    assert r["harness_errors"][0]["kind"] == "tool"

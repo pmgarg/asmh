@@ -152,7 +152,8 @@ class World:
             subprocess.run(["git", *a], cwd=self.start, env=env, check=True)
         self.task = TaskSpec("S1-T1-build", "Implement add(a, b) in calc.py so that it returns the sum.", self.start,
                              (sys.executable, "tests/test_visible.py"),
-                             {"suite_digest": "sha256:" + "5" * 64, "criteria": ["C1", "C2"]})
+                             {"suite_digest": "sha256:" + "5" * 64, "criteria": ["C1", "C2"]},
+                             visible_test_files=("tests/test_visible.py",))
 
     def close(self):
         self.reg.close()
