@@ -884,7 +884,8 @@
     "tests/dev/test_dev_qa_standin_cr0017.py::test_rm44_each_check_names_only_criteria_it_observes",
     "tests/dev/test_verification_history.py::test_a_per_criterion_record_binds_an_attempt_only_under_its_own_obligation_and_criterion",
     "tests/dev/test_cr0024_operator_test_review.py::test_missing_or_failed_analysis_never_passes",
-    "tests/dev/test_cr0024_operator_test_review.py::test_a_test_that_passes_a_null_candidate_is_refused_unless_it_checks_the_disk",
+    "tests/dev/test_cr0024_operator_test_review.py::test_a_test_that_passes_a_null_candidate_is_refused_even_with_a_disk_expectation",
+    "tests/dev/test_cr0024_operator_test_review.py::test_missing_unavailable_or_stale_vacuity_results_refuse",
     "tests/dev/test_cr0024_test_review_packet.py::test_a_decision_for_another_packet_candidate_or_signer_is_refused",
     "tests/dev/test_cr0024_test_review_packet.py::test_a_test_without_candidate_evidence_or_an_approved_criterion_is_refused",
     "tests/dev/test_cr0024_constraint_rewrite.py::test_a_rewrite_that_changes_the_meaning_is_refused_and_escalates_never_looping",
@@ -892,7 +893,7 @@
     "tests/dev/test_cr0024_constraint_rewrite.py::test_unknown_or_foreign_citations_and_the_composition_escalation",
     "tests/dev/test_obligation_sibling_criteria.py::test_a_sibling_criterion_fails_with_its_obligation_and_its_claim_is_a_gap",
     "tests/dev/test_obligation_sibling_criteria.py::test_without_a_covering_obligation_the_criterion_is_not_run_never_pass",
-    "tests/dev/test_run_archive_replay.py::test_a_current_check_that_refuses_a_verified_test_fails_the_replay_gate",
+    "tests/dev/test_run_archive_replay.py::test_replay_classifies_each_refusal_against_its_bound_case",
     "tests/dev/test_cr0024_test_analysis.py::test_a_positive_check_is_still_not_a_negative_case",
     "tests/dev/test_cr0024_test_analysis.py::test_a_success_status_through_a_helper_is_still_not_a_negative_case",
     "tests/dev/test_cr0024_test_analysis.py::test_a_missing_or_constant_assertion_is_reported"
@@ -1088,7 +1089,7 @@
     "tests/dev/test_conductor_lease_blockers.py::test_a_budget_stop_reports_which_budget_the_suspended_task_ran_out_of",
     "tests/dev/test_cr0022_capability_gap.py::test_a_routable_design_raises_no_gap",
     "tests/dev/test_trial_runtime.py::test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_ins",
-    "tests/dev/test_cr0024_operator_test_review.py::test_rule_version_5_lists_the_cr0024_checks_and_the_automated_label",
+    "tests/dev/test_cr0024_operator_test_review.py::test_rule_version_6_lists_the_cr0024_checks_and_the_automated_label",
     "tests/dev/test_cr0024_constraint_rewrite.py::test_a_refused_constraint_is_kept_and_blocks_elicitation_until_rewritten_once",
     "tests/dev/test_obligation_sibling_criteria.py::test_a_sibling_criterion_passes_with_its_obligation_and_its_claim_is_supported",
     "tests/dev/test_obligation_sibling_criteria.py::test_the_obligation_is_run_for_a_sibling_even_when_its_own_criterion_is_not_in_the_plan",
@@ -1096,7 +1097,7 @@
     "tests/dev/test_cr0024_test_analysis.py::test_a_design_path_pattern_is_named_by_any_concrete_path_it_covers",
     "tests/dev/test_cr0024_test_analysis.py::test_assertions_through_same_module_helpers_count",
     "tests/dev/test_cr0024_test_analysis.py::test_a_refusal_asserted_through_a_parametrised_helper_is_a_negative_case",
-    "tests/dev/test_run_archive_replay.py::test_a_done_trial_is_archived_privately_and_replays_with_no_false_refusal",
+    "tests/dev/test_run_archive_replay.py::test_a_done_trial_is_archived_privately_and_replays_with_bound_positive_cases",
     "tests/dev/test_run_archive_replay.py::test_the_replay_command_passes_with_no_archive_and_never_prints_a_body"
    ]
   },
@@ -1421,6 +1422,154 @@
     "EVIDENCE_READINESS classes and per-owner production-path tests pending."
    ],
    "equivalent_search": ""
+  },
+  {
+   "id": "CP19-01",
+   "title": "durable resume of a real-model trial after AWAITING_HUMAN",
+   "owners": [
+    "A",
+    "EXIT"
+   ],
+   "root_cause": "the real-model trial kept its plane state in memory, so a trial waiting for the owner's source review ended with the process and a later decision had nothing to resume; on a persistent store the resumed plane's frozen clock never let retry backoff elapse, and agent-run failures were never diagnosed (T14 refused for good)",
+   "builder_status": "CORRECTED",
+   "correction": "kvm_real_model_trial keeps its plane on a persistent store with a run-state file; a new process re-opens the same trial under the committed limits (a changed max_rounds is refused, M08), reads a decision written while it was gone, verifies the signer against the reviewer register and continues to merge, trace and system gates; the Pi wait advances the plane clock; each conductor round diagnoses failed agent runs first (D cp68 diagnose_run_failures composed in ControlPlane). Exercised with development credentials and no model spend (tests/dev/cp19_resume_drill.py)",
+   "code": [
+    "tests/dev/kvm_real_model_trial.py",
+    "tests/dev/cp19_resume_drill.py",
+    "asmh/evals/conductor.py",
+    "asmh/sched/composition.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp19_durable_human_wait.py::test_a_decision_by_an_unregistered_key_is_refused_by_the_new_process_and_the_trial_keeps_waiting"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp19_durable_human_wait.py::test_a_trial_waiting_for_the_source_review_resumes_in_a_new_process_after_the_decision"
+   ],
+   "production_evidence": [],
+   "limitations": [
+    "run 45 (50006116994) kept its state in memory (InMemory store): it cannot be resumed, and signing its packets would not complete it; its owner review applies to a new run",
+    "no paid run has yet waited for and resumed on the owner's real decision"
+   ],
+   "equivalent_search": "every human port the conductor answers (source review, test review, spec, escalation) re-asks while open; no wait counts as progress"
+  },
+  {
+   "id": "CP19-02",
+   "title": "operator rule refuses missing, unavailable or vacuous null-candidate results (EXIT part)",
+   "owners": [
+    "D",
+    "EXIT"
+   ],
+   "root_cause": "operator rule v5 passed a test whose null-candidate result was NOT_RUN and exempted tests with a disk expectation",
+   "builder_status": "CORRECTED",
+   "correction": "operator rule v6 reads D's vacuity_verdict: only a verified result passes (OK, or INAPPLICABLE for an in-process test); NOT_RUN, UNAVAILABLE, VACUOUS, an old analysis version or an unstated mode refuse; no disk exemption; the protocol pins the v6 digest",
+   "code": [
+    "asmh/evals/operator.py",
+    "asmh/evals/contracts/eval-operator-rule.yaml",
+    "asmh/evals/contracts/vertical-slice-protocol.yaml"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cr0024_operator_test_review.py::test_a_test_that_passes_a_null_candidate_is_refused_even_with_a_disk_expectation",
+    "tests/dev/test_cr0024_operator_test_review.py::test_missing_unavailable_or_stale_vacuity_results_refuse",
+    "tests/dev/test_cr0024_operator_test_review.py::test_inapplicable_never_passes_a_black_box_test_or_a_test_of_unstated_mode",
+    "tests/dev/test_integration_flow.py::test_trial_without_verification_composed_fails_closed_at_the_increment"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cr0024_operator_test_review.py::test_only_a_verified_vacuity_result_passes",
+    "tests/dev/test_cr0024_operator_test_review.py::test_rule_version_6_lists_the_cr0024_checks_and_the_automated_label"
+   ],
+   "production_evidence": [],
+   "limitations": [
+    "rule v6 changes the protocol v3 digest: owner approval needed before any qualified trial"
+   ],
+   "equivalent_search": "every operator check that reads a result which can be absent"
+  },
+  {
+   "id": "CP19-04",
+   "title": "replay evidence authority",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "the replay gate judged a refusal against any SUCCEEDED build task of the run, not against the exact test, requirement version, candidate and verification evidence, and could not tell a correct rejection from a regression",
+   "builder_status": "CORRECTED",
+   "correction": "each replay case binds test digest, requirement version, candidate and the PASS evidence ids of the obligation set; evidence revoked at archive time and evals/replay/invalidated.json entries (runs 40, 41, 43's TO-ADD-NOPERSIST) unbind cases; classes ACCEPTED, CORRECT_REJECTION, STILL_REFUSED, STRENGTHENED, REGRESSION, UNCONFIRMED, NOT_REPLAYABLE; only REGRESSION and incomplete archives fail the gate, reported apart; the public summary carries counts only, details go to a 0600 private report",
+   "code": [
+    "asmh/evals/run_archive.py",
+    "tools/replay_checks.py",
+    "evals/replay/invalidated.json"
+   ],
+   "negative_tests": [
+    "tests/dev/test_run_archive_replay.py::test_replay_classifies_each_refusal_against_its_bound_case",
+    "tests/dev/test_run_archive_replay.py::test_an_incomplete_archive_blocks_and_is_reported_apart_and_nothing_confidential_is_printed"
+   ],
+   "positive_tests": [
+    "tests/dev/test_run_archive_replay.py::test_a_done_trial_is_archived_privately_and_replays_with_bound_positive_cases",
+    "tests/dev/test_run_archive_replay.py::test_the_replay_command_passes_with_no_archive_and_never_prints_a_body"
+   ],
+   "production_evidence": [],
+   "limitations": [
+    "only run 45 has an archive; runs before it kept state in memory"
+   ],
+   "equivalent_search": "every consumer of archived evidence (replay gate, run report)"
+  },
+  {
+   "id": "CP19-05",
+   "title": "qualified human TEST_REVIEW path composed on the production path",
+   "owners": [
+    "A",
+    "B",
+    "D",
+    "EXIT"
+   ],
+   "root_cause": "the CR-0024 packet, B's qualifying_test_review and D's qualification evidence existed as components; no trial path requested the human review, waited for it, or gated success on it",
+   "builder_status": "CORRECTED",
+   "correction": "asmh/evals/test_review_packet.QualificationTestReview: once a candidate is verified it builds the packet (refused while any test's vacuity is unverified or its evidence is not current, signed, of this candidate and obligation), requests TEST_REVIEW per critical test bound to the evidence, waits durably, applies only a decision signed by a registered human reviewer that verifies against the rebuilt packet, and reports B's qualifying_test_review problems as the completion fact protected_tests_qualified; QualifiedTrialRunner refuses to run without it and composes it as human port, worker and gate",
+   "code": [
+    "asmh/evals/test_review_packet.py",
+    "asmh/evals/conductor.py",
+    "asmh/evals/production.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp19_qualification_test_review.py::test_the_qualification_review_waits_for_the_person_and_only_their_signed_decision_qualifies",
+    "tests/dev/test_cp19_qualification_test_review.py::test_a_denied_or_superseded_qualification_review_never_qualifies",
+    "tests/dev/test_cr0024_test_review_packet.py::test_no_packet_while_any_test_lacks_verified_vacuity_and_nothing_is_recorded",
+    "tests/dev/test_cr0024_test_review_packet.py::test_foreign_stale_or_revoked_evidence_refuses_the_packet",
+    "tests/dev/test_cr0024_test_review_packet.py::test_a_decision_for_another_packet_candidate_or_signer_is_refused",
+    "tests/dev/test_production_runner.py::test_a_registered_trial_cannot_run_without_the_human_test_review_qualification_path"
+   ],
+   "positive_tests": [
+    "tests/dev/test_production_runner.py::test_the_runner_composes_the_qualification_port_as_human_worker_and_gate",
+    "tests/dev/test_cr0024_test_review_packet.py::test_the_evidence_check_accepts_only_current_evidence_of_this_candidate_and_obligation"
+   ],
+   "production_evidence": [],
+   "limitations": [
+    "tested with isolated development reviewer keys only; no qualified trial has run (protocol v3 and arms A-E pending)"
+   ],
+   "equivalent_search": "source review (same once-per-binds re-ask), operator TEST_REVIEW (labelled AUTOMATED_RULE, never qualifies)"
+  },
+  {
+   "id": "CP19-06",
+   "title": "production runner finished a trial waiting for a person",
+   "owners": [
+    "A",
+    "EXIT"
+   ],
+   "root_cause": "QualifiedTrialRunner.run treated every conductor outcome as final",
+   "builder_status": "CORRECTED",
+   "correction": "AWAITING_HUMAN (and other waiting outcomes) leave the trial open with no execution record; a new runner resumes it once answered and finishes it once; a wait past the committed wall limit is finished as such",
+   "code": [
+    "asmh/evals/production.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_production_runner.py::test_a_waiting_trial_past_its_committed_wall_limit_is_finished_not_kept_open"
+   ],
+   "positive_tests": [
+    "tests/dev/test_production_runner.py::test_a_trial_waiting_for_a_person_stays_open_and_a_new_runner_finishes_it_once_answered"
+   ],
+   "production_evidence": [],
+   "limitations": [
+    "no qualified trial has run on the evaluator deployment yet; composed-runner tests only"
+   ],
+   "equivalent_search": "every conductor outcome mapped in WAITING_OUTCOMES"
   }
  ]
 }

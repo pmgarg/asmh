@@ -516,11 +516,36 @@ def _probe_level4():
     return bad
 
 
+def _probe_accuracy_report():
+    """S1.9.5: the failure-classifier report qualifies only a REAL_RUN, human-labelled corpus measured against an owner
+    threshold decision; without one (or with a malformed one, or any synthetic case) it is never qualifying."""
+    from asmh.core.api import ValidationError
+    from asmh.verify.recovery_qualification import CORPUS_FORMAT, accuracy_report
+    case = {"case_id": "a", "source": "REAL_RUN", "input": {"observed_failures": ["TEST_FAILED"]},
+            "expected_class": "LOCAL_DEFECT", "labelled_by": {"id": "q", "kind": "human"}}
+    corpus = {"format": CORPUS_FORMAT, "id": "c", "cases": [case]}
+    owner = {"threshold": 0.5, "approved_by": {"id": "o", "kind": "human"}, "decision_ref": "card"}
+    bad = []
+    for dec in (None, dict(owner, approved_by={"id": "b", "kind": "agent_role"}), dict(owner, decision_ref=""),
+                dict(owner, threshold=0), dict(owner, threshold="0.5"), dict(owner, threshold=2)):
+        if accuracy_report(corpus, threshold_decision=dec)["qualifying"]:
+            bad.append(f"threshold decision {dec!r}")
+    if accuracy_report(dict(corpus, cases=[dict(case, source="SYNTHETIC")]), threshold_decision=owner)["qualifying"]:
+        bad.append("synthetic corpus")
+    for c in (dict(corpus, cases=[]), dict(corpus, cases=[dict(case, labelled_by={"id": "x", "kind": "service"})])):
+        try:
+            accuracy_report(c, threshold_decision=owner)
+            bad.append(f"accepted corpus {c!r:.60}")
+        except ValidationError:
+            pass
+    return bad
+
+
 def _probe_level_gaps():
-    """Checkpoint 19 (S1.9.6): a selected level 3, 4 or 5 result that is not PASS is always a gap."""
+    """Checkpoint 19 (S1.9.6): a selected level 1, 3, 4 or 5 result that is not PASS is always a gap."""
     from asmh.verify.service import CheckResult, level_gaps
     bad = []
-    for lv in (3, 4, 5):
+    for lv in (1, 3, 4, 5):
         for o in ("FAIL", "ERROR", "UNVERIFIABLE", "OK", "", None):
             if not level_gaps([CheckResult(lv, "x", o, None)]):
                 bad.append(f"level {lv} {o!r}")
@@ -683,6 +708,7 @@ def _probe_test_plan():
 
 
 PROBES = {
+    "verify.recovery_qualification:accuracy_report": _probe_accuracy_report,
     "verify.test_plan:profile_check_outcomes": _probe_test_plan,
     "verify.test_plan:profile_gate_evidence_outcomes": _probe_test_plan,
     "verify.test_plan:plan_current": _probe_test_plan,

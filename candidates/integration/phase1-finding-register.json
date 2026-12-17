@@ -2608,7 +2608,8 @@
    "history": [
     "CP16:OPEN",
     "CP17:OPEN",
-    "CP18:OPEN"
+    "CP18:OPEN",
+    "CP19:OPEN"
    ],
    "id": "CP16-02",
    "limitations": [
@@ -2632,7 +2633,7 @@
     }
    ],
    "raised_in": "CP16",
-   "review_at": "CP18",
+   "review_at": "CP19",
    "review_status": "OPEN",
    "root_cause": "RC2: property asserted, not observed",
    "source": "ws-exit.json",
@@ -2649,7 +2650,8 @@
    "history": [
     "CP16:OPEN",
     "CP17:OPEN",
-    "CP18:OPEN"
+    "CP18:OPEN",
+    "CP19:OPEN"
    ],
    "id": "CP16-03",
    "limitations": [
@@ -2672,7 +2674,7 @@
     }
    ],
    "raised_in": "CP16",
-   "review_at": "CP18",
+   "review_at": "CP19",
    "review_status": "OPEN",
    "root_cause": "RC1",
    "source": "ws-exit.json",
@@ -2838,7 +2840,8 @@
    "equivalent_search": "CP18-01",
    "history": [
     "CP17:OPEN",
-    "CP18:OPEN"
+    "CP18:OPEN",
+    "CP19:OPEN"
    ],
    "id": "CP17-01",
    "limitations": [
@@ -2963,7 +2966,8 @@
     "tests/dev/test_dev_qa_standin_cr0017.py::test_rm44_each_check_names_only_criteria_it_observes",
     "tests/dev/test_verification_history.py::test_a_per_criterion_record_binds_an_attempt_only_under_its_own_obligation_and_criterion",
     "tests/dev/test_cr0024_operator_test_review.py::test_missing_or_failed_analysis_never_passes",
-    "tests/dev/test_cr0024_operator_test_review.py::test_a_test_that_passes_a_null_candidate_is_refused_unless_it_checks_the_disk",
+    "tests/dev/test_cr0024_operator_test_review.py::test_a_test_that_passes_a_null_candidate_is_refused_even_with_a_disk_expectation",
+    "tests/dev/test_cr0024_operator_test_review.py::test_missing_unavailable_or_stale_vacuity_results_refuse",
     "tests/dev/test_cr0024_test_review_packet.py::test_a_decision_for_another_packet_candidate_or_signer_is_refused",
     "tests/dev/test_cr0024_test_review_packet.py::test_a_test_without_candidate_evidence_or_an_approved_criterion_is_refused",
     "tests/dev/test_cr0024_constraint_rewrite.py::test_a_rewrite_that_changes_the_meaning_is_refused_and_escalates_never_looping",
@@ -2971,7 +2975,7 @@
     "tests/dev/test_cr0024_constraint_rewrite.py::test_unknown_or_foreign_citations_and_the_composition_escalation",
     "tests/dev/test_obligation_sibling_criteria.py::test_a_sibling_criterion_fails_with_its_obligation_and_its_claim_is_a_gap",
     "tests/dev/test_obligation_sibling_criteria.py::test_without_a_covering_obligation_the_criterion_is_not_run_never_pass",
-    "tests/dev/test_run_archive_replay.py::test_a_current_check_that_refuses_a_verified_test_fails_the_replay_gate",
+    "tests/dev/test_run_archive_replay.py::test_replay_classifies_each_refusal_against_its_bound_case",
     "tests/dev/test_cr0024_test_analysis.py::test_a_positive_check_is_still_not_a_negative_case",
     "tests/dev/test_cr0024_test_analysis.py::test_a_success_status_through_a_helper_is_still_not_a_negative_case",
     "tests/dev/test_cr0024_test_analysis.py::test_a_missing_or_constant_assertion_is_reported"
@@ -3026,7 +3030,7 @@
     "tests/dev/test_conductor_lease_blockers.py::test_a_budget_stop_reports_which_budget_the_suspended_task_ran_out_of",
     "tests/dev/test_cr0022_capability_gap.py::test_a_routable_design_raises_no_gap",
     "tests/dev/test_trial_runtime.py::test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_ins",
-    "tests/dev/test_cr0024_operator_test_review.py::test_rule_version_5_lists_the_cr0024_checks_and_the_automated_label",
+    "tests/dev/test_cr0024_operator_test_review.py::test_rule_version_6_lists_the_cr0024_checks_and_the_automated_label",
     "tests/dev/test_cr0024_constraint_rewrite.py::test_a_refused_constraint_is_kept_and_blocks_elicitation_until_rewritten_once",
     "tests/dev/test_obligation_sibling_criteria.py::test_a_sibling_criterion_passes_with_its_obligation_and_its_claim_is_supported",
     "tests/dev/test_obligation_sibling_criteria.py::test_the_obligation_is_run_for_a_sibling_even_when_its_own_criterion_is_not_in_the_plan",
@@ -3034,7 +3038,7 @@
     "tests/dev/test_cr0024_test_analysis.py::test_a_design_path_pattern_is_named_by_any_concrete_path_it_covers",
     "tests/dev/test_cr0024_test_analysis.py::test_assertions_through_same_module_helpers_count",
     "tests/dev/test_cr0024_test_analysis.py::test_a_refusal_asserted_through_a_parametrised_helper_is_a_negative_case",
-    "tests/dev/test_run_archive_replay.py::test_a_done_trial_is_archived_privately_and_replays_with_no_false_refusal",
+    "tests/dev/test_run_archive_replay.py::test_a_done_trial_is_archived_privately_and_replays_with_bound_positive_cases",
     "tests/dev/test_run_archive_replay.py::test_the_replay_command_passes_with_no_archive_and_never_prints_a_body"
    ],
    "production_evidence": [
@@ -3155,7 +3159,7 @@
     }
    ],
    "raised_in": "CP17",
-   "review_at": "CP18",
+   "review_at": "CP19",
    "review_status": "OPEN",
    "root_cause": "agent stages lacked enforced deliverables, in-run feedback and bounded rework (see CP18-01)",
    "source": "ws-exit.json",
@@ -3207,7 +3211,8 @@
    "equivalent_search": "CP18-03, CP18-05",
    "history": [
     "CP17:OPEN",
-    "CP18:OPEN"
+    "CP18:OPEN",
+    "CP19:OPEN"
    ],
    "id": "CP17-03",
    "limitations": [
@@ -3231,7 +3236,7 @@
     }
    ],
    "raised_in": "CP17",
-   "review_at": "CP18",
+   "review_at": "CP19",
    "review_status": "OPEN",
    "root_cause": "RC2",
    "source": "ws-exit.json",
@@ -3325,7 +3330,8 @@
    "equivalent_search": "CP18-03..06",
    "history": [
     "CP17:OPEN",
-    "CP18:OPEN"
+    "CP18:OPEN",
+    "CP19:OPEN"
    ],
    "id": "CP17-06",
    "limitations": [
@@ -3348,7 +3354,7 @@
     }
    ],
    "raised_in": "CP17",
-   "review_at": "CP18",
+   "review_at": "CP19",
    "review_status": "OPEN",
    "root_cause": "runner pieces composed only in tests",
    "source": "ws-exit.json",
@@ -3363,7 +3369,8 @@
    ],
    "correction": "[ws-d.json] CR-0016 revision 2 pattern (A's design_stage): ProtectedTestJobs.bind_reviews orders ONE rework TEST_AUTHORING job for the most recent DENIED review of a test as it is now, with reason {type REVIEW_DENIED, id, record: handle, digest, requirement, findings} (findings = record:operator_decision checks when the operator denied); record:test_rework per (order key, attempt slot) created with expected_version 0 and the job in the same transaction; at most MAX_REWORK=2 per order key, counted from committed records; then an ESCALATION approval for the owner (no task). Waits while a newer test is under review or a job of the key is open; a rework job that ended without a usable test takes the next slot. [ws-exit.json] CR-0016 rev 2 (owner approved): record:stage_rework attempt slots keyed (project, kind, slot), expected_version 0 (no duplicates), MAX_REWORK 2 then ESCALATED, durable across restarts and task versions, findings + deliverable version + decision checks carried, rework shares the project budget; C's stage-obligation table (composed, cp16b); D's TEST_REVIEW rework part is in ws-d.json.",
    "history": [
-    "CP18:OPEN"
+    "CP18:OPEN",
+    "CP19:OPEN"
    ],
    "id": "CP18-01",
    "limitations": [
@@ -3431,7 +3438,7 @@
     }
    ],
    "raised_in": "CP18",
-   "review_at": "CP18",
+   "review_at": "CP19",
    "review_status": "OPEN",
    "root_cause": "[ws-d.json] asmh/verify/test_jobs.py reported a DENIED TEST_REVIEW and never asked again, and JOB_ENDED_TEST_MISSING was never re-ordered: in an evaluation project the operator decides TEST_REVIEW (CR-0012 amendment 2), so one denial left P07 protected_suite_ready unsatisfiable and the trial stalled (same class as run 6's DISCOVERY stall). [ws-exit.json] deliverables, validation, feedback and rework defined per stage ad hoc instead of from one contract",
    "source": "ws-d.json, ws-exit.json",
@@ -3445,7 +3452,8 @@
    "correction": "CR-0016 original, amendment 1, revision 2 and the dev QA option approved by the owner on cards 2026-12-15 01:37 UTC; CR-0012 amendment 4 approved 02:20 UTC; governance texts on governance/phase1-controls (21db082, ce537cd, 27b0170). Synthetic QA keys are use DEVELOPMENT and refused by every qualified path.",
    "equivalent_search": "every CR-gated behaviour checked against approved CR status",
    "history": [
-    "CP18:OPEN"
+    "CP18:OPEN",
+    "CP19:CLOSED"
    ],
    "id": "CP18-02",
    "limitations": [
@@ -3466,8 +3474,8 @@
     }
    ],
    "raised_in": "CP18",
-   "review_at": "CP18",
-   "review_status": "OPEN",
+   "review_at": "CP19",
+   "review_status": "CLOSED",
    "root_cause": "code ran ahead of the owner decision",
    "source": "ws-exit.json",
    "title": "unapproved CR-0016 behaviour"
@@ -3481,7 +3489,8 @@
    "correction": "asmh/evals/arms.py ArmMechanism: identity = settings + kind + implementation + source digest; config digest derived from it; mechanism re-checked at start, every round and finish; relabelling and foreign planes refused; signed controls = B's observed_controls from committed enforcement records.",
    "equivalent_search": "N04, CP17-03",
    "history": [
-    "CP18:OPEN"
+    "CP18:OPEN",
+    "CP19:OPEN"
    ],
    "id": "CP18-03",
    "limitations": [
@@ -3504,7 +3513,7 @@
    ],
    "production_evidence": [],
    "raised_in": "CP18",
-   "review_at": "CP18",
+   "review_at": "CP19",
    "review_status": "OPEN",
    "root_cause": "configuration identity was a registered digest, not derived from what ran",
    "source": "ws-exit.json",
@@ -3519,7 +3528,8 @@
    "correction": "resume at each boundary from committed records (registration, authorization, project, execution record before register finish), per-trial lock, register flock + head check.",
    "equivalent_search": "conductor recovery CP15-05",
    "history": [
-    "CP18:OPEN"
+    "CP18:OPEN",
+    "CP19:CLOSED"
    ],
    "id": "CP18-04",
    "limitations": [
@@ -3542,8 +3552,8 @@
     }
    ],
    "raised_in": "CP18",
-   "review_at": "CP18",
-   "review_status": "OPEN",
+   "review_at": "CP19",
+   "review_status": "CLOSED",
    "root_cause": "runner state was process-local",
    "source": "ws-exit.json",
    "title": "production trial lifecycle recovery"
@@ -3557,7 +3567,8 @@
    "correction": "asmh-protected-roots/1 inventory (4 purposes) from the evaluator deployment; probe plants the canary in every root; qualification /3 and TrialAuthorization bind its digest; runner requires it and re-reads it at finish.",
    "equivalent_search": "C's declaration, D's protected store",
    "history": [
-    "CP18:OPEN"
+    "CP18:OPEN",
+    "CP19:CLOSED"
    ],
    "id": "CP18-05",
    "limitations": [
@@ -3586,8 +3597,8 @@
     }
    ],
    "raised_in": "CP18",
-   "review_at": "CP18",
-   "review_status": "OPEN",
+   "review_at": "CP19",
+   "review_status": "CLOSED",
    "root_cause": "protected roots were assumed, not inventoried",
    "source": "ws-exit.json",
    "title": "mandatory protected-root inventory"
@@ -3600,7 +3611,8 @@
    "correction": "candidate None only when the outcome is not DONE and every criterion FAILs; success 0; cost and history kept; no CR needed.",
    "equivalent_search": "every stage of failure (DISCOVERY..IMPLEMENTATION)",
    "history": [
-    "CP18:OPEN"
+    "CP18:OPEN",
+    "CP19:CLOSED"
    ],
    "id": "CP18-06",
    "limitations": [],
@@ -3623,8 +3635,8 @@
     }
    ],
    "raised_in": "CP18",
-   "review_at": "CP18",
-   "review_status": "OPEN",
+   "review_at": "CP19",
+   "review_status": "CLOSED",
    "root_cause": "result contract required a candidate commit",
    "source": "ws-exit.json",
    "title": "unsuccessful trial with no verified product"
@@ -3640,7 +3652,8 @@
    "correction": "Signed id derived from (attempt, obligation) (evidence_id_for) inside the signed record with K5 obligation_id; evidence_attempt_problems checks derived id, full-SHA source_commit == attempt candidate, environment digest, attempt listing; start_attempt refuses a non-40-hex candidate; attempts_of flags unbound ids. No CR (no schema change).",
    "equivalent_search": "All verification-evidence producers: only EvidencePublisher.records (called by flow.py and system.py, both pass attempt_id). Other evd_ ids (revocations, consultations, probes, privacy proofs) are not verification evidence.",
    "history": [
-    "CP18:OPEN"
+    "CP18:OPEN",
+    "CP19:CLOSED"
    ],
    "id": "CP18-07",
    "limitations": "CI of the composed head (ws-exit-realmodel d689045 with ws-d-cp25 1be6f6f) and real-model run 9 not yet recorded. publish() without attempt_id still yields an unbound random id (no production caller does; attempts_of flags it).",
@@ -3661,8 +3674,8 @@
    ],
    "production_evidence": [],
    "raised_in": "CP18",
-   "review_at": "CP18",
-   "review_status": "OPEN",
+   "review_at": "CP19",
+   "review_status": "CLOSED",
    "root_cause": "Evidence ids were random (new_id) and the attempt listed them, so an attempt could claim evidence signed for another attempt of the same candidate; a short or missing candidate commit was accepted.",
    "source": "ws-d.json",
    "title": "Signed evidence must bind the exact verification attempt and a mandatory source commit"
@@ -3676,7 +3689,8 @@
    "correction": "tools/traceability_register.py register; this finding register added.",
    "equivalent_search": "",
    "history": [
-    "CP18:OPEN"
+    "CP18:OPEN",
+    "CP19:OPEN"
    ],
    "id": "CP18-08",
    "limitations": [
@@ -3691,11 +3705,347 @@
    ],
    "production_evidence": [],
    "raised_in": "CP18",
-   "review_at": "CP18",
+   "review_at": "CP19",
    "review_status": "OPEN",
    "root_cause": "register classes did not show evidence readiness",
    "source": "ws-exit.json",
    "title": "traceability evidence completeness"
+  },
+  {
+   "builder_status": "CORRECTED",
+   "code": [
+    "asmh/verify/run_failures.py",
+    "asmh/verify/recovery.py",
+    "tests/dev/kvm_real_model_trial.py",
+    "tests/dev/cp19_resume_drill.py",
+    "asmh/evals/conductor.py",
+    "asmh/sched/composition.py"
+   ],
+   "correction": "[ws-d.json] asmh.verify.api.diagnose_run_failure(s): records last_failure (source run) and a persisted RULE-label diagnosis (recovery.RUN_FAILURE_LABELS); unlabelled classes are UNKNOWN (one retry, the second escalates); replan and suspension classes keep their own rules; idempotent and crash-safe. [ws-exit.json] kvm_real_model_trial keeps its plane on a persistent store with a run-state file; a new process re-opens the same trial under the committed limits (a changed max_rounds is refused, M08), reads a decision written while it was gone, verifies the signer against the reviewer register and continues to merge, trace and system gates; the Pi wait advances the plane clock; each conductor round diagnoses failed agent runs first (D cp68 diagnose_run_failures composed in ControlPlane). Exercised with development credentials and no model spend (tests/dev/cp19_resume_drill.py)",
+   "history": [
+    "CP19:OPEN"
+   ],
+   "id": "CP19-01",
+   "limitations": [
+    "A composes the worker step in the production conductor.",
+    "run 45 (50006116994) kept its state in memory (InMemory store): it cannot be resumed, and signing its packets would not complete it; its owner review applies to a new run",
+    "no paid run has yet waited for and resumed on the owner's real decision"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp19_run_failure_diagnosis.py::test_an_unlabelled_failure_retries_once_and_the_second_escalates_never_loops",
+    "tests/dev/test_cp19_run_failure_diagnosis.py::test_a_replan_class_is_left_to_t16_and_an_unknown_task_or_state_is_ignored",
+    "tests/dev/test_cp19_durable_human_wait.py::test_a_decision_by_an_unregistered_key_is_refused_by_the_new_process_and_the_trial_keeps_waiting"
+   ],
+   "owners": [
+    "A",
+    "D",
+    "EXIT"
+   ],
+   "parts": [
+    {
+     "builder_status": "CORRECTED",
+     "source": "ws-d.json"
+    },
+    {
+     "builder_status": "CORRECTED",
+     "source": "ws-exit.json"
+    }
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp19_run_failure_diagnosis.py::test_a_failed_run_without_a_diagnosis_was_stuck_and_is_retried_once_diagnosed",
+    "tests/dev/test_cp19_durable_human_wait.py::test_a_trial_waiting_for_the_source_review_resumes_in_a_new_process_after_the_decision"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "note": "C's real runtime path (RunPlatform) and A's composed T14/T15 guards",
+     "ref": "tests/dev/test_cp19_run_failure_diagnosis.py::test_a_failed_run_without_a_diagnosis_was_stuck_and_is_retried_once_diagnosed"
+    }
+   ],
+   "raised_in": "CP19",
+   "review_at": "CP19",
+   "review_status": "OPEN",
+   "root_cause": "[ws-d.json] T14 needs a current diagnosis of the current failure and only the verification failure route wrote last_failure and a diagnosis; an agent run that failed (R13 -> T09, e.g. OUTPUT_INVALID) left none, so T14 and T15 were refused for good. [ws-exit.json] the real-model trial kept its plane state in memory, so a trial waiting for the owner's source review ended with the process and a later decision had nothing to resume; on a persistent store the resumed plane's frozen clock never let retry backoff elapse, and agent-run failures were never diagnosed (T14 refused for good)",
+   "source": "ws-d.json, ws-exit.json",
+   "title": "[ws-d.json] A failed agent run was never diagnosed, so the task stalled in FAILED_RETRYABLE (D part of A's recovery drill) / [ws-exit.json] durable resume of a real-model trial after AWAITING_HUMAN"
+  },
+  {
+   "builder_status": "CORRECTED",
+   "code": [
+    "asmh/verify/test_analysis.py",
+    "asmh/verify/protected_store.py",
+    "asmh/evals/operator.py",
+    "asmh/evals/contracts/eval-operator-rule.yaml",
+    "asmh/evals/contracts/vertical-slice-protocol.yaml"
+   ],
+   "correction": "[ws-d.json] test_analysis /4: null modules for IN_PROCESS tests, disk expectation applied, statuses OK/VACUOUS/UNAVAILABLE/INAPPLICABLE/NOT_RUN, vacuity_verdict as the one rule; store.vacuity_check/vacuity_verified (batch 85). [ws-exit.json] operator rule v6 reads D's vacuity_verdict: only a verified result passes (OK, or INAPPLICABLE for an in-process test); NOT_RUN, UNAVAILABLE, VACUOUS, an old analysis version or an unstated mode refuse; no disk exemption; the protocol pins the v6 digest",
+   "history": [
+    "CP19:OPEN"
+   ],
+   "id": "CP19-02",
+   "limitations": [
+    "Null candidates are generic HTTP and module shapes; a domain-specific vacuous test can still need human review (CR-0024 qualification packet).",
+    "rule v6 changes the protocol v3 digest: owner approval needed before any qualified trial"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp19_02_vacuity.py::test_no_application_response_and_no_disk_writes_is_detected",
+    "tests/dev/test_cp19_02_vacuity.py::test_incorrect_functional_output_with_correct_disk_state_is_detected",
+    "tests/dev/test_cp19_02_vacuity.py::test_an_irrelevant_assertion_is_detected",
+    "tests/dev/test_cr0024_operator_test_review.py::test_a_test_that_passes_a_null_candidate_is_refused_even_with_a_disk_expectation",
+    "tests/dev/test_cr0024_operator_test_review.py::test_missing_unavailable_or_stale_vacuity_results_refuse",
+    "tests/dev/test_cr0024_operator_test_review.py::test_inapplicable_never_passes_a_black_box_test_or_a_test_of_unstated_mode",
+    "tests/dev/test_integration_flow.py::test_trial_without_verification_composed_fails_closed_at_the_increment"
+   ],
+   "owners": [
+    "D",
+    "EXIT"
+   ],
+   "parts": [
+    {
+     "builder_status": "CORRECTED",
+     "source": "ws-d.json"
+    },
+    {
+     "builder_status": "CORRECTED",
+     "source": "ws-exit.json"
+    }
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp19_02_vacuity.py::test_a_functional_no_persistence_test_is_not_vacuous",
+    "tests/dev/test_cr0024_operator_test_review.py::test_only_a_verified_vacuity_result_passes",
+    "tests/dev/test_cr0024_operator_test_review.py::test_rule_version_6_lists_the_cr0024_checks_and_the_automated_label"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "note": "composed TEST_REVIEW path runs it via cp.vacuity_executor (set by verification_plane)",
+     "ref": "tests/dev/test_cp19_02_vacuity.py::test_the_store_records_the_result_and_answers_the_verdict"
+    }
+   ],
+   "raised_in": "CP19",
+   "review_at": "CP19",
+   "review_status": "OPEN",
+   "root_cause": "[ws-d.json] The CR-0024 null-candidate run covered only black-box null servers and reported one undifferentiated status, so an in-process test or an unavailable executor could read as verified. [ws-exit.json] operator rule v5 passed a test whose null-candidate result was NOT_RUN and exempted tests with a disk expectation",
+   "source": "ws-d.json, ws-exit.json",
+   "title": "[ws-d.json] Vacuity check was not operation-aware: distinct statuses, null modules for in-process tests (D) / [ws-exit.json] operator rule refuses missing, unavailable or vacuous null-candidate results (EXIT part)"
+  },
+  {
+   "builder_status": "CORRECTED",
+   "code": [
+    "asmh/verify/disk.py",
+    "asmh/verify/capabilities.py"
+   ],
+   "correction": "disk.side_effect_class (WORKING_DIRECTORY, DATABASE, NETWORK, TRANSIENT, PROCESS_STATE, BROAD_PERSISTENCE, UNCLASSIFIED fails closed); only WORKING_DIRECTORY routes, the rest is a capability gap at every tier (batch 86).",
+   "equivalent_search": "Every obligation_route tier checked.",
+   "history": [
+    "CP19:OPEN"
+   ],
+   "id": "CP19-03",
+   "limitations": "Database and network effects stay capability gaps in phase 1.",
+   "negative_tests": [
+    "tests/dev/test_cp19_03_side_effect_routing.py"
+   ],
+   "owners": [
+    "D"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp19_03_side_effect_routing.py"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "note": "routing used by the composed design-stage route check",
+     "ref": "tests/dev/test_cp19_03_side_effect_routing.py"
+    }
+   ],
+   "raised_in": "CP19",
+   "review_at": "CP19",
+   "review_status": "OPEN",
+   "root_cause": "obligation_route treated any side effect as a black-box disk check, so database, network, transient and broad persistence effects got a vacuous or unverifiable route instead of a capability gap.",
+   "source": "ws-d.json",
+   "title": "Side effects other than working-directory files were routed as if verifiable (D)"
+  },
+  {
+   "builder_status": "CORRECTED",
+   "code": [
+    "asmh/evals/run_archive.py",
+    "tools/replay_checks.py",
+    "evals/replay/invalidated.json"
+   ],
+   "correction": "each replay case binds test digest, requirement version, candidate and the PASS evidence ids of the obligation set; evidence revoked at archive time and evals/replay/invalidated.json entries (runs 40, 41, 43's TO-ADD-NOPERSIST) unbind cases; classes ACCEPTED, CORRECT_REJECTION, STILL_REFUSED, STRENGTHENED, REGRESSION, UNCONFIRMED, NOT_REPLAYABLE; only REGRESSION and incomplete archives fail the gate, reported apart; the public summary carries counts only, details go to a 0600 private report",
+   "equivalent_search": "every consumer of archived evidence (replay gate, run report)",
+   "history": [
+    "CP19:OPEN"
+   ],
+   "id": "CP19-04",
+   "limitations": [
+    "only run 45 has an archive; runs before it kept state in memory"
+   ],
+   "negative_tests": [
+    "tests/dev/test_run_archive_replay.py::test_replay_classifies_each_refusal_against_its_bound_case",
+    "tests/dev/test_run_archive_replay.py::test_an_incomplete_archive_blocks_and_is_reported_apart_and_nothing_confidential_is_printed"
+   ],
+   "owners": [
+    "EXIT"
+   ],
+   "positive_tests": [
+    "tests/dev/test_run_archive_replay.py::test_a_done_trial_is_archived_privately_and_replays_with_bound_positive_cases",
+    "tests/dev/test_run_archive_replay.py::test_the_replay_command_passes_with_no_archive_and_never_prints_a_body"
+   ],
+   "production_evidence": [],
+   "raised_in": "CP19",
+   "review_at": "CP19",
+   "review_status": "OPEN",
+   "root_cause": "the replay gate judged a refusal against any SUCCEEDED build task of the run, not against the exact test, requirement version, candidate and verification evidence, and could not tell a correct rejection from a regression",
+   "source": "ws-exit.json",
+   "title": "replay evidence authority"
+  },
+  {
+   "builder_status": "CORRECTED",
+   "code": [
+    "asmh/verify/protected_store.py",
+    "asmh/evals/test_review_packet.py",
+    "asmh/evals/conductor.py",
+    "asmh/evals/production.py"
+   ],
+   "correction": "[ws-d.json] record_qualification_evidence(..., candidate, evidence_problems) refuses without verified vacuity, without the callback or when it reports problems; the note carries obligation_id (batch 87). [ws-exit.json] asmh/evals/test_review_packet.QualificationTestReview: once a candidate is verified it builds the packet (refused while any test's vacuity is unverified or its evidence is not current, signed, of this candidate and obligation), requests TEST_REVIEW per critical test bound to the evidence, waits durably, applies only a decision signed by a registered human reviewer that verifies against the rebuilt packet, and reports B's qualifying_test_review problems as the completion fact protected_tests_qualified; QualifiedTrialRunner refuses to run without it and composes it as human port, worker and gate",
+   "history": [
+    "CP19:OPEN"
+   ],
+   "id": "CP19-05",
+   "limitations": [
+    "Qualification itself needs the human reviewer (owner).",
+    "tested with isolated development reviewer keys only; no qualified trial has run (protocol v3 and arms A-E pending)"
+   ],
+   "negative_tests": [
+    "tests/dev/test_qualification_evidence.py",
+    "tests/dev/test_cp19_qualification_test_review.py::test_the_qualification_review_waits_for_the_person_and_only_their_signed_decision_qualifies",
+    "tests/dev/test_cp19_qualification_test_review.py::test_a_denied_or_superseded_qualification_review_never_qualifies",
+    "tests/dev/test_cr0024_test_review_packet.py::test_no_packet_while_any_test_lacks_verified_vacuity_and_nothing_is_recorded",
+    "tests/dev/test_cr0024_test_review_packet.py::test_foreign_stale_or_revoked_evidence_refuses_the_packet",
+    "tests/dev/test_cr0024_test_review_packet.py::test_a_decision_for_another_packet_candidate_or_signer_is_refused",
+    "tests/dev/test_production_runner.py::test_a_registered_trial_cannot_run_without_the_human_test_review_qualification_path"
+   ],
+   "owners": [
+    "A",
+    "B",
+    "D",
+    "EXIT"
+   ],
+   "parts": [
+    {
+     "builder_status": "CORRECTED",
+     "source": "ws-d.json"
+    },
+    {
+     "builder_status": "CORRECTED",
+     "source": "ws-exit.json"
+    }
+   ],
+   "positive_tests": [
+    "tests/dev/test_qualification_evidence.py",
+    "tests/dev/test_production_runner.py::test_the_runner_composes_the_qualification_port_as_human_worker_and_gate",
+    "tests/dev/test_cr0024_test_review_packet.py::test_the_evidence_check_accepts_only_current_evidence_of_this_candidate_and_obligation"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "note": "B's qualifying_test_review guard",
+     "ref": "tests/dev/test_qualification_evidence.py"
+    }
+   ],
+   "raised_in": "CP19",
+   "review_at": "CP19",
+   "review_status": "OPEN",
+   "root_cause": "[ws-d.json] store.record_qualification_evidence accepted a packet without a verified vacuity result and without a current-evidence check. [ws-exit.json] the CR-0024 packet, B's qualifying_test_review and D's qualification evidence existed as components; no trial path requested the human review, waited for it, or gated success on it",
+   "source": "ws-d.json, ws-exit.json",
+   "title": "[ws-d.json] Qualification evidence did not require verified vacuity and checked evidence (D part) / [ws-exit.json] qualified human TEST_REVIEW path composed on the production path"
+  },
+  {
+   "builder_status": "CORRECTED",
+   "code": [
+    "asmh/evals/production.py"
+   ],
+   "correction": "AWAITING_HUMAN (and other waiting outcomes) leave the trial open with no execution record; a new runner resumes it once answered and finishes it once; a wait past the committed wall limit is finished as such",
+   "equivalent_search": "every conductor outcome mapped in WAITING_OUTCOMES",
+   "history": [
+    "CP19:OPEN"
+   ],
+   "id": "CP19-06",
+   "limitations": [
+    "no qualified trial has run on the evaluator deployment yet; composed-runner tests only"
+   ],
+   "negative_tests": [
+    "tests/dev/test_production_runner.py::test_a_waiting_trial_past_its_committed_wall_limit_is_finished_not_kept_open"
+   ],
+   "owners": [
+    "A",
+    "EXIT"
+   ],
+   "positive_tests": [
+    "tests/dev/test_production_runner.py::test_a_trial_waiting_for_a_person_stays_open_and_a_new_runner_finishes_it_once_answered"
+   ],
+   "production_evidence": [],
+   "raised_in": "CP19",
+   "review_at": "CP19",
+   "review_status": "OPEN",
+   "root_cause": "QualifiedTrialRunner.run treated every conductor outcome as final",
+   "source": "ws-exit.json",
+   "title": "production runner finished a trial waiting for a person"
+  },
+  {
+   "builder_status": "CORRECTED",
+   "code": [
+    "asmh/sched/integration/plane.py",
+    "asmh/verify/service.py",
+    "asmh/verify/failure_route.py",
+    "asmh/verify/build_jobs.py",
+    "asmh/verify/flow.py",
+    "asmh/verify/integration.py",
+    "asmh/verify/system.py"
+   ],
+   "correction": "asmh/sched/integration/plane.py verification_plane(cp, project_id, ...) composes them from the control plane's ports; missing ports fail closed; the A patch batch-88-a-owned-tests.patch makes IF.Platform use it.",
+   "equivalent_search": "grep for every D component constructed outside asmh/: RubricScorer, JudgeRegistry, derive_test_plan and the gate-item producers have no production caller; classified in candidates/integration/ws-d-cp19-reconciliation.md. The same search found selected levels 3 and 4 not reaching T12 (fail open for HIGH/CRITICAL tasks): corrected in batch 89, tests tests/dev/test_cp19_s196_levels.py (see S1.9.6 in the reconciliation doc).",
+   "history": [
+    "CP19:OPEN"
+   ],
+   "id": "CP19-07",
+   "limitations": "A still has to call verification_plane from the production runner.",
+   "negative_tests": [
+    "tests/dev/test_verification_plane.py::test_a_missing_port_fails_at_composition",
+    "tests/dev/test_verification_plane.py::test_no_policy_digest_or_no_protected_store_fails_closed",
+    "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_with_a_weak_suite_is_refused_at_t12_on_level_3_never_passed_silently",
+    "tests/dev/test_cp19_s196_levels.py::test_level_4_without_a_review_port_or_project_stays_unverifiable_never_pass",
+    "tests/dev/test_cp19_s196_levels.py::test_a_human_fail_verdict_fails_level_4",
+    "tests/dev/test_cp19_s196_levels.py::test_the_route_waits_only_when_the_open_human_review_is_the_last_open_item"
+   ],
+   "owners": [
+    "A",
+    "D"
+   ],
+   "positive_tests": [
+    "tests/dev/test_verification_plane.py::test_the_plane_composes_every_component_on_the_real_control_plane",
+    "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12",
+    "tests/dev/test_cp19_s196_levels.py::test_level_4_asks_one_human_review_bound_to_the_candidate_and_the_verdict_decides"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "note": "whole file 254/0 with IF.Platform on verification_plane (A patch)",
+     "ref": "tests/dev/test_integration_flow.py"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "note": "A's composed Platform, B's ApprovalService and signed evidence store, Docker black-box executor",
+     "ref": "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12"
+    }
+   ],
+   "raised_in": "CP19",
+   "review_at": "CP19",
+   "review_status": "OPEN",
+   "root_cause": "VerifierService, EvidencePublisher, build_jobs, SystemVerification, ProductValidation, merge_checks and IntegrationWorker were wired together only in tests/dev/test_integration_flow.py (the harness the real-model trial imports); the production ControlPlane offered the ports but nothing composed them.",
+   "source": "ws-d.json",
+   "title": "The verification and integration plane was composed only in the test harness, not by production code (D part)"
   }
  ],
  "problems": []
