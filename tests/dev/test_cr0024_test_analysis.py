@@ -141,7 +141,7 @@ def test_notes_survive_a_restart_and_are_sealed(tmp_path):
 # ------------------------------------------------------------------ vacuity (condition 4)
 def test_an_in_process_test_has_no_null_candidate():
     v = TA.null_candidate_runs(object(), _rec(mode="IN_PROCESS"), GOOD, port=8080)
-    assert v["status"] == "NOT_APPLICABLE" and v["passed_on"] == []
+    assert v["status"] == "NO_NULL_CANDIDATE" and v["passed_on"] == []
 
 
 class _Down:

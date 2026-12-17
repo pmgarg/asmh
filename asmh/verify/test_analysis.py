@@ -20,7 +20,7 @@ controller's own executor against NULL candidates written by the controller (one
 that fails every call with 500, one that answers every call 200 with an empty body), each on the port the test would be
 launched on. A test that PASSES against any of them passes regardless of the candidate's behaviour: ``vacuous``. A
 null candidate cannot be built for an IN_PROCESS test (it imports the candidate's own modules): ``status``
-NOT_APPLICABLE, never a pass. The candidate's recorded mutants (asmh/verify/mutation.py, level 3) exist only once a
+NO_NULL_CANDIDATE, never a pass. The candidate's recorded mutants (asmh/verify/mutation.py, level 3) exist only once a
 candidate does, so they are not part of the review-time check.
 """
 from __future__ import annotations
@@ -395,11 +395,11 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
 def null_candidate_runs(executor: Any, record: Mapping, body: bytes, *, port: int, timeout_s: int = 60,
                         launch_env: Mapping[str, str] | None = None, workdir: Path | None = None) -> dict:
     """Run a BLACK_BOX test against the controller's NULL candidates (see the module doc) through ``executor``.
-    ``{"status": "OK" | "VACUOUS" | "NOT_APPLICABLE" | "UNAVAILABLE", "passed_on": [...], "runs": {name: outcome}}``.
-    UNAVAILABLE (the executor could not run one) and NOT_APPLICABLE are never a pass of the vacuity check."""
+    ``{"status": "OK" | "VACUOUS" | "NO_NULL_CANDIDATE" | "UNAVAILABLE", "passed_on": [...], "runs": {name: outcome}}``.
+    UNAVAILABLE (the executor could not run one) and NO_NULL_CANDIDATE are never a pass of the vacuity check."""
     from asmh.verify.service import ExecutorUnavailable, declared_tests, _suite_outcome, expected_test_ids
     if record.get("mode") != "BLACK_BOX":
-        return {"version": ANALYSIS_VERSION, "status": "NOT_APPLICABLE", "passed_on": [], "runs": {},
+        return {"version": ANALYSIS_VERSION, "status": "NO_NULL_CANDIDATE", "passed_on": [], "runs": {},
                 "detail": "an IN_PROCESS test imports the candidate's own modules; no null candidate is defined"}
     base = Path(tempfile.mkdtemp(prefix="asmh-null-", dir=workdir))
     runs, passed = {}, []
