@@ -11,15 +11,20 @@ run with the run's data classes, taken from the task's context bundle:
 * **Pinned models.** A route's price table is its pinned model list; a request for any other model id is refused.
 * **Redaction.** Secret-shaped strings and e-mail addresses in text blocks are replaced before forwarding, and the
   cost is bounded on the redacted body.
-* **Budget.** The run's inner budget must be covered by an OPEN entry for this run in the aggregate ledger
-  (the single authority across workstreams and runners): an entry with this run, no recorded actual spend and
-  `reserved_usd >= budget` (`aggregate_cover`, on the mapping the caller passed, at construction). Before every call on
-  a route that forwards to its real upstream (a paid path) the gateway re-reads the ledger FILE the composition names
+* **Budget.** Before every call on a PAID route the gateway re-reads the ledger FILE the composition names
   (`ledger_path`, required for a paid route: the protected governance ref's copy the workflow fetched, never a file
   next to this source or in the dispatched checkout) and admits the call only under the exact reservation of the
   composition's `reservation_purpose` (trial, smoke, benchmark) by `reservation_rules.evaluate`, the ONE
   implementation tools/model_budget.py check --reservation uses too, so the two refuse the same cases (cold review
-  cp21 P1-1/P1-2; CP20-06).
+  cp21 P1-1/P1-2; CP20-06). There is no second, weaker cover rule (cold review 2 N2-17: the construction-time
+  `aggregate_cover` on the caller's mapping is gone; the mapping `ledger` is kept in the signature and decides nothing).
+* **Paid.** A route is paid unless the transport that forwards its calls DECLARES itself unpaid (`paid = False`, e.g.
+  `ScriptedTransport`): the route's own upstream (no injected transport, PinnedHTTPS) and any undeclared injected
+  transport (such as tools/pipeline_baseline.py `_Upstream`, a real provider behind another object) are paid
+  (`transport_paid`, the one rule B's gateway and the arm runner's SharedControls use; cold review 2 N2-09).
+* **Runtime single use.** Before the first paid call of a process the gateway claims the reservation in the
+  runner-local consumed-reservation registry (asmh.security.reservation_registry): an id claimed by one process is
+  refused to every other process, crash or not, for every purpose (cold review 2 N2-10).
 """
 from __future__ import annotations
 
@@ -32,7 +37,8 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError
-from asmh.security.gateway import GatewayConfig, ModelGateway, Transport
+from asmh.security.gateway import GatewayConfig, ModelGateway, PinnedHTTPS, Transport
+from asmh.security import reservation_registry
 from asmh.security.reservation_rules import Purpose, evaluate
 
 DATA_CLASSES = ("SOURCE_CODE", "SPEC", "PROMPT_TRACE", "PROJECT_MEMORY", "TEST_DATA", "SECRET", "CUSTOMER_DATA",
@@ -133,16 +139,33 @@ def redact_request(body: bytes) -> tuple[bytes, int]:
     return (json.dumps(req, ensure_ascii=False, separators=(",", ":")).encode() if count else body), count
 
 
-def aggregate_cover(ledger: Mapping[str, Any], run: str, budget_usd: float) -> None:
-    """Refuse unless the aggregate ledger holds an OPEN reservation for this run that covers the inner budget."""
-    entries = [e for e in ledger.get("entries", []) if e.get("run") == run]
-    if len(entries) != 1:
-        raise PolicyDenied(f"the aggregate model budget has no single reservation for run {run}")
-    e = entries[0]
-    if e.get("usd") is not None:
-        raise PolicyDenied(f"the reservation for run {run} is already settled")
-    if not isinstance(e.get("reserved_usd"), (int, float)) or budget_usd > e["reserved_usd"] + 1e-9:
-        raise PolicyDenied(f"run budget {budget_usd} exceeds its aggregate reservation {e.get('reserved_usd')}")
+class ScriptedTransport:
+    """Marks a transport that never reaches a paid provider (a scripted model, a test double, a sink): it declares
+    `paid = False`. Wrapping a PinnedHTTPS is refused (that is the provider). Attribute reads go to the wrapped
+    callable (its name and qualified name stay visible to model provenance)."""
+    paid = False
+
+    def __init__(self, fn: Transport):
+        if isinstance(fn, PinnedHTTPS) or not callable(fn):
+            raise ValidationError("a scripted transport wraps a callable that is not the provider's PinnedHTTPS")
+        self.fn = fn
+
+    def __call__(self, path: str, headers: Mapping[str, str], body: bytes) -> tuple[int, str, bytes]:
+        return self.fn(path, headers, body)
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "fn":
+            raise AttributeError(name)
+        return getattr(self.fn, name)
+
+
+def transport_paid(transport: Any) -> bool:
+    """Cold review 2 N2-09: the ONE rule for whether a model route spends money. None (the route's own upstream),
+    the provider's PinnedHTTPS, and any transport that does not declare `paid` exactly False are PAID; only a
+    transport that declares itself unpaid (`paid = False`, ScriptedTransport) is not."""
+    if transport is None or isinstance(transport, PinnedHTTPS):
+        return True
+    return getattr(transport, "paid", True) is not False
 
 
 def load_ledger(path: str | Path) -> dict[str, Any]:
@@ -192,13 +215,33 @@ class RoutedGateway:
             raise ValidationError("a run budget needs the run id it reserves for")
         self._calls = 0
         self.route = choose_route(self.routes, self.requirements)
-        aggregate_cover(self.ledger, self.run, self.route.gateway.budget_usd)
         self.gateway = ModelGateway(self.route.gateway, transport=self.transports.get(self.route.name))
         self.redactions = 0
 
     def paid(self) -> bool:
-        """The route forwards to its real upstream (no injected transport): every call may spend."""
-        return self.transports.get(self.route.name) is None
+        """The transport that forwards this route's calls may spend money (`transport_paid`: unless it declares
+        itself unpaid, it is paid)."""
+        return transport_paid(self.gateway.transport)
+
+    @property
+    def records(self) -> list:
+        return self.gateway.records
+
+    def serve(self, host: str, port: int):
+        """Serve this routed gateway over HTTP as ModelGateway.serve does (the route's request size limit); a refusal
+        before forwarding (PolicyDenied: reservation, registry, inventory) answers 403 and forwards nothing."""
+        outer = self
+
+        class _Served:
+            cfg = outer.route.gateway
+
+            def handle(self, path: str, headers: Mapping[str, str], body: bytes) -> tuple[int, str, bytes]:
+                try:
+                    return outer.handle(path, headers, body)
+                except PolicyDenied as e:
+                    return 403, "application/json", json.dumps({"error": {"type": "gateway_refused",
+                                                                          "message": str(e)}}).encode()
+        return ModelGateway.serve(_Served(), host, port)      # type: ignore[arg-type]  # uses .cfg and .handle only
 
     def _reservation_current(self) -> None:
         """Before EVERY paid call: the ledger file the composition named, as it is now (never only the mapping the
@@ -221,6 +264,9 @@ class RoutedGateway:
     def handle(self, path: str, headers: Mapping[str, str], body: bytes) -> tuple[int, str, bytes]:
         if self.paid():
             self._reservation_current()
+            # N2-10: runtime single use. The reservation is claimed for this process before its first paid call;
+            # another process (a second dispatch, a retry after a crash) on the same id is refused here
+            reservation_registry.claim(self.run, self.reservation_purpose.name)
         if self.inventory is not None:
             from asmh.security.ai_governance import request_model
             model = request_model(body)

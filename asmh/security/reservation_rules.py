@@ -55,6 +55,9 @@ that record the trial itself binds the id: a reservation id is consumed by exact
 (asmh/evals/trial_resume.py, tests/dev/kvm_real_model_trial.py) writes the reservation id into the trial identity
 record of the generation it starts and refuses an id that any earlier generation of that trial already consumed, so a
 second dispatch on the same still-open `-resume-<N>` spends nothing. `continuation_of(run)` gives (base, N) for that.
+For EVERY purpose (trial, smoke, benchmark) B's RoutedGateway also claims the reservation id for its process in the
+runner-local consumed-reservation registry before the first paid call (asmh.security.reservation_registry; cold
+review 2 N2-10): another process on the same id is refused, after a crash too.
 """
 from __future__ import annotations
 
@@ -141,6 +144,8 @@ def lint(d: Mapping[str, Any]) -> list[str]:
         if e.get("run") in runs:
             errs.append(f"entry {i}: run {e.get('run')} listed twice")
         runs.add(e.get("run"))
+        if isinstance(e.get("run"), str) and (not e["run"].isprintable() or any(c.isspace() for c in e["run"])):
+            errs.append(f"entry {i}: run {e['run']!r} has whitespace or control characters")
         if _num(e.get("usd")) and _num(e.get("reserved_usd")) and e["usd"] > e["reserved_usd"] + EPS:
             errs.append(f"entry {i}: actual spend {e['usd']} exceeds its reservation {e.get('reserved_usd')}")
     if _num(d.get("cap_usd")) and committed(d) > d["cap_usd"] + EPS:
