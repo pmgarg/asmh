@@ -31,6 +31,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from asmh.security.gateway import GatewayConfig, ModelGateway, Price  # noqa: E402
+from asmh.security.model_routes import ModelRoute, RoutedGateway, RunRequirements, load_ledger  # noqa: E402
+from asmh.security.reservation_rules import BENCHMARK, evaluate  # noqa: E402
 from asmh.security.secrets import DEFAULT_KEY_FILE, file_secret, read_secret_file  # noqa: E402
 from asmh.security.sandbox import (BOOT_ARGS_BASE, BenchmarkEnvironment, TrialNetwork,  # noqa: E402
                                    check_firecracker_config, file_sha256, firecracker_config)
@@ -190,6 +192,50 @@ def boot(artefacts: Path, rootfs: Path, out: Path, timeout_s: int = 300, slot: i
     return 0 if ok else 1
 
 
+# ------------------------------------------------------------------ paid benchmark steps: reservation-bound gateway
+# Cold review 2 N2-05: every paid step of kvm-bench-env.yml (this tool's `trial`, tools/pipeline_baseline.py
+# calibrate/run) spends only under ONE open BENCHMARK reservation of the authoritative ledger: the governance ref's
+# copy the workflow fetched (ASMH_MODEL_LEDGER) and the dispatch's reservation id (ASMH_LEDGER_RUN). The step checks
+# the reservation for its whole budget before anything starts (`benchmark_reservation`), and B's RoutedGateway re-checks
+# it before every call and claims it for this process (runtime single use). At most MAX_RUN_USD (USD 10) per run.
+MAX_RUN_USD = BENCHMARK.max_run_usd
+LEDGER_ENV, RESERVATION_ENV = "ASMH_MODEL_LEDGER", "ASMH_LEDGER_RUN"
+# the benchmark sends the task's code, specification and tests; it declares no provider terms (any residency, training
+# and retention): the binding here is the spend reservation, not the data-class route
+_BENCH_CLASSES = frozenset({"SOURCE_CODE", "SPEC", "TEST_DATA", "PROMPT_TRACE"})
+_BENCH_REQUIREMENTS = RunRequirements(_BENCH_CLASSES, require_no_training=False, max_retention_days=36500)
+
+
+def benchmark_reservation(budget_usd: float) -> tuple[str, Path]:
+    """The dispatch's benchmark reservation and authoritative ledger file, checked for the step's whole budget by the
+    one rule set (reservation_rules.evaluate, purpose BENCHMARK). SystemExit with the refusal otherwise: nothing runs,
+    nothing is spent."""
+    ledger, run = os.environ.get(LEDGER_ENV, ""), os.environ.get(RESERVATION_ENV, "")
+    if not ledger or not run:
+        raise SystemExit(f"refused: a paid benchmark step needs {LEDGER_ENV} (the governance ref's ledger copy) and "
+                         f"{RESERVATION_ENV} (the dispatch's OPEN benchmark reservation); nothing was spent")
+    try:
+        d = load_ledger(ledger)
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"refused: [LEDGER] the ledger {ledger} cannot be read: {type(e).__name__}") from e
+    v = evaluate(d, run, budget_usd, BENCHMARK)
+    if not v.ok:
+        raise SystemExit(f"refused: [{v.code}] {v.reason}")
+    return run, Path(ledger)
+
+
+def benchmark_gateway(cfg: GatewayConfig, reservation: str, ledger_path: Path, transport=None,
+                      route_name: str = "provider") -> RoutedGateway:
+    """B's RoutedGateway for one paid benchmark gateway (budget cfg.budget_usd, at most the reservation): before every
+    call the reservation is re-read from `ledger_path` under the BENCHMARK purpose and claimed for this process."""
+    if not 0 < cfg.budget_usd <= MAX_RUN_USD:
+        raise SystemExit(f"refused: a benchmark gateway budget must be in (0, {MAX_RUN_USD}]")
+    route = ModelRoute(route_name, cfg, _BENCH_CLASSES, "UNDECLARED", False, 36500)
+    return RoutedGateway(reservation, _BENCH_REQUIREMENTS, (route,), {},
+                         {} if transport is None else {route_name: transport},
+                         ledger_path=ledger_path, reservation_purpose=BENCHMARK)
+
+
 # ------------------------------------------------------------------ stage 3: one real agent trial through the gateway
 TRIAL_MODEL = "claude-haiku-5-5"
 # Worst-case rates (USD per million tokens) for the reservation: Haiku 5.5's rates for prompts over 100K tokens,
@@ -235,7 +281,9 @@ def _pi_models(host_ip: str, model: str) -> str:
 def trial(artefacts: Path, rootfs: Path, out: Path, slot: int, budget_usd: float, key_file: str,
           timeout_s: int = 900) -> int:
     """One real agent trial (Pi, pinned in the rootfs) on a tiny synthetic task, through the gateway to the
-    provider. Spends real money, capped by `budget_usd` (the gateway reserves the worst case before every call)."""
+    provider. Spends real money, capped by `budget_usd` (the gateway reserves the worst case before every call), only
+    under the dispatch's open benchmark reservation (`benchmark_reservation`, checked again before every call)."""
+    reservation, ledger_path = benchmark_reservation(budget_usd)
     out.mkdir(parents=True, exist_ok=True)
     fc, kernel = artefacts / "firecracker", artefacts / "vmlinux"
     for p, want in ((fc, FC_BINARY_SHA256), (kernel, PINS["vmlinux"][1])):
@@ -269,8 +317,8 @@ def trial(artefacts: Path, rootfs: Path, out: Path, slot: int, budget_usd: float
         print(f"FAIL: generated VM config: {problems}", file=sys.stderr)
         return 1
     (out / "vm-config.json").write_text(json.dumps(cfg, indent=1))
-    gw = ModelGateway(GatewayConfig("api.anthropic.com", {TRIAL_MODEL: TRIAL_PRICE}, budget_usd, secret,
-                                    usage_log=str(out / "usage.jsonl")))
+    gw = benchmark_gateway(GatewayConfig("api.anthropic.com", {TRIAL_MODEL: TRIAL_PRICE}, budget_usd, secret,
+                                         usage_log=str(out / "usage.jsonl")), reservation, ledger_path)
     subprocess.run(["sudo", "-n", NET_HELPER, "down", str(slot)], capture_output=True)
     subprocess.run(["sudo", "-n", NET_HELPER, "up", str(slot)], check=True)
     srv = gw.serve(net.host_ip, GATEWAY_PORT)
@@ -429,7 +477,8 @@ def main(argv=None) -> int:
     t.add_argument("--rootfs", type=Path, required=True)
     t.add_argument("--out", type=Path, required=True)
     t.add_argument("--net-slot", type=int, choices=range(64), metavar="0..63", required=True)
-    t.add_argument("--budget-usd", type=float, required=True)
+    t.add_argument("--budget-usd", type=float, required=True,
+                   help=f"at most {MAX_RUN_USD}; needs {LEDGER_ENV} and {RESERVATION_ENV} (open benchmark reservation)")
     t.add_argument("--key-file", default=DEFAULT_KEY_FILE, help="private key file on this host (never the key)")
     t.add_argument("--timeout", type=int, default=900)
     k = sub.add_parser("check-key", help="free check that the gateway key file is private and accepted")
@@ -438,8 +487,8 @@ def main(argv=None) -> int:
     if a.cmd == "check-key":
         return check_key(a.key_file)
     if a.cmd == "trial":
-        if not 0 < a.budget_usd <= 20:
-            ap.error("--budget-usd must be in (0, 20]")
+        if not 0 < a.budget_usd <= MAX_RUN_USD:
+            ap.error(f"--budget-usd must be in (0, {MAX_RUN_USD:g}] (per-run maximum of a benchmark reservation)")
         return trial(a.artefacts, a.rootfs, a.out, a.net_slot, a.budget_usd, a.key_file, a.timeout)
     if a.cmd == "fetch":
         return fetch(a.dir)

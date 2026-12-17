@@ -17,7 +17,7 @@ from asmh.adapters.endpoints import RunEndpoints
 from asmh.adapters.pi.adapter import IMAGE, PiAdapter
 from asmh.adapters.pi.model_channel import unix_transport
 from asmh.security.gateway import GatewayConfig, Price
-from asmh.security.model_routes import ModelRoute, RoutedGateway, RunRequirements
+from asmh.security.model_routes import ModelRoute, RoutedGateway, RunRequirements, ScriptedTransport
 from asmh.adapters.sdk import start_idempotency_key
 from asmh.core.api import InMemoryStateStore
 from asmh.core.interfaces import bytes_digest, new_id
@@ -94,7 +94,8 @@ class Env:
 
         def gateway_for(request):          # what the control plane builds per run: B's gateway, run budget bound
             g = RoutedGateway(LEDGER_RUN, RunRequirements(frozenset({"SOURCE_CODE"})), (ROUTE,), LEDGER,
-                              {"public": unix_transport(sockdir / "model.sock")}, run_budget=self.budget,
+                              {"public": ScriptedTransport(unix_transport(sockdir / "model.sock"))},
+                              run_budget=self.budget,
                               run_id=request["run_id"])
             self.gateways.append(g)
             return g

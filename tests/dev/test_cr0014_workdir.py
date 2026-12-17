@@ -25,7 +25,7 @@ from asmh.adapters.sdk import LaunchRefused
 from asmh.core.api import InMemoryStateStore, new_id, thaw
 from asmh.req.api import proposal_committers
 from asmh.sched.proposals import Committed, ProposalPipeline, planner_committers
-from asmh.security.api import RunRequirements
+from asmh.security.api import RunRequirements, ScriptedTransport
 from asmh.verify.api import order_verification_job
 from tests.dev.greenfield import AllowStandIn
 from tests.dev.k1_support import POLICY_BUNDLE
@@ -183,7 +183,7 @@ def trial(tmp_path, pi_image, base_registry):  # noqa: F811
     cs.update({"protected_test.submit": protected_test, "research_plan.update": research_plan})
     t.bind(p.cp, model_gateway_for=p.cp.model_gateway_for(
                ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
-               transports={ROUTE.name: unix_transport(tmp_path / "model" / "model.sock")},
+               transports={ROUTE.name: ScriptedTransport(unix_transport(tmp_path / "model" / "model.sock"))},
                requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"}))),
            run_identity=p.cp.run_identity(RUN_KEYS, "k1"), policy=real_decider(base_registry, store),
            policy_bundle=lambda r: POLICY_BUNDLE,

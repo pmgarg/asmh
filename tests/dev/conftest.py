@@ -13,6 +13,18 @@ def _dev_policy_register(request, monkeypatch):
     monkeypatch.setattr(floors, "approved_policies", lambda: DEV_POLICIES)
 
 
+@pytest.fixture(autouse=True)
+def _runner_reservation_registry(request, monkeypatch, tmp_path_factory):
+    """Cold review 2 N2-10: B's gateway claims a reservation in the runner-local consumed-reservation registry before
+    the first paid call of a process. Every builder test gets its own registry (a test's recorded paid calls never
+    consume a reservation of the runner or of another test run). The real-model development runs the paid workflow
+    executes (tests/dev/kvm_real_*.py, kvm_rm_*.py) keep the runner's registry."""
+    if request.node.path.name.startswith(("kvm_real_", "kvm_rm_")):
+        return
+    monkeypatch.setenv("ASMH_RESERVATION_REGISTRY",
+                       str(tmp_path_factory.mktemp("reservation-registry") / "consumed-reservations.json"))
+
+
 @pytest.fixture
 def real_policy_register():
     return None

@@ -437,7 +437,7 @@ def test_model_channel_reserves_on_the_control_planes_budget_before_any_call(pla
     the task through T07 (run R05 coupled). The adapter has no other model path (tests/dev/test_pi_adapter.py)."""
     from asmh.adapters.pi.channel import _UnixConn
     from asmh.adapters.pi.model_channel import serve_model_channel
-    from asmh.security.model_routes import RoutedGateway, RunRequirements
+    from asmh.security.model_routes import RoutedGateway, RunRequirements, ScriptedTransport
     from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, ROUTE
 
     impl, run, tok = started(plat)
@@ -447,7 +447,7 @@ def test_model_channel_reserves_on_the_control_planes_budget_before_any_call(pla
         calls.append(body)
         return 200, "application/json", json.dumps({"usage": {"input_tokens": 10, "output_tokens": 5}}).encode()
     gw = RoutedGateway(LEDGER_RUN, RunRequirements(frozenset({"SOURCE_CODE"})), (ROUTE,), LEDGER,
-                       {"public": upstream}, run_budget=plat.cp.budget, run_id=run)
+                       {"public": ScriptedTransport(upstream)}, run_budget=plat.cp.budget, run_id=run)
     srv = serve_model_channel(tmp_path / "model.sock", gw.handle)
 
     def call(n):

@@ -55,6 +55,9 @@ that record the trial itself binds the id: a reservation id is consumed by exact
 (asmh/evals/trial_resume.py, tests/dev/kvm_real_model_trial.py) writes the reservation id into the trial identity
 record of the generation it starts and refuses an id that any earlier generation of that trial already consumed, so a
 second dispatch on the same still-open `-resume-<N>` spends nothing. `continuation_of(run)` gives (base, N) for that.
+For EVERY purpose (trial, smoke, benchmark) B's RoutedGateway also claims the reservation id for its process in the
+runner-local consumed-reservation registry before the first paid call (asmh.security.reservation_registry; cold
+review 2 N2-10): another process on the same id is refused, after a crash too.
 """
 from __future__ import annotations
 

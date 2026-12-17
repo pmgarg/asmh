@@ -49,7 +49,9 @@ PROTOCOL = {"arms": [{"id": "A", "kind": "STANDALONE"}, {"id": "B", "kind": "SPE
 
 class ScriptedProvider:
     """The model, replaced: `plan(key, role, turn, request) -> {"tools": [{"name", "input"}]} | {"text": ...}` and an
-    optional "output_tokens" (what the scripted model reports it generated)."""
+    optional "output_tokens" (what the scripted model reports it generated). Declares itself unpaid (cold review 2
+    N2-09: an undeclared transport is paid)."""
+    paid = False
 
     def __init__(self, plan: Callable[[str, str, int, dict], dict]):
         self.plan, self.calls, self.headers, self.bodies = plan, [], [], []

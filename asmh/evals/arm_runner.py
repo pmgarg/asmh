@@ -103,7 +103,8 @@ from asmh.evals.arms import ArmMechanism, mechanism_problems
 from asmh.evals.protocol import MATCHED_SPEND_KINDS
 from asmh.security.api import (RESERVATION_BENCHMARK, ArmSessionPolicy, ArmSessions, RoutedGateway,
                                WorkloadIdentityIssuer,
-                               arm_session_permissions, arm_session_problems, exposure_problems, observed_controls)
+                               arm_session_permissions, arm_session_problems, exposure_problems, observed_controls,
+                               transport_paid)
 
 ARM_SESSION_HISTORY_RECORD = "arm_session_history"   # the runner's history; record:arm_session is B's identity
 ARM_TRIAL_RECORD = "arm_trial"
@@ -608,9 +609,10 @@ class SharedControls:
         return self.model.max_tokens * price.rates(0)[1] / 1e6
 
     def paid(self) -> bool:
-        """The session route forwards to its real upstream (no injected transport, as B's RoutedGateway.paid): every
-        call may spend money. A scripted transport is the only unpaid route."""
-        return self.transports.get(self.route_for_model().name) is None
+        """The session route may spend money: B's one rule (`transport_paid`, as RoutedGateway.paid; cold review 2
+        N2-09). Only a transport that declares itself unpaid (`paid = False`, ScriptedTransport) is not paid; the
+        route's own upstream and any undeclared injected transport (a real provider behind another object) are."""
+        return transport_paid(self.transports.get(self.route_for_model().name))
 
     def paid_route_problems(self) -> list[str]:
         """Cold review 1 P2-6: why a PAID (non-scripted) model route may not run on these controls (empty: it may, or
