@@ -29,6 +29,44 @@ BUILD_TASK_KINDS = ("IMPLEMENTATION", "REPAIR")
 HTTP_VERBS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 
 
+def _path_of(text: Any) -> str | None:
+    """The fixed path of an HTTP binding written as "/p", "VERB /p", a URL or "/p?query": no query or fragment, and cut
+    before the first placeholder segment ({id}, <id>, :id). None when the text holds no path."""
+    from urllib.parse import urlsplit
+    if not isinstance(text, str) or not text.strip():
+        return None
+    w = text.split()
+    t = w[1] if len(w) >= 2 and w[0].upper() in HTTP_VERBS else w[0]
+    path = urlsplit(t).path if "://" in t else t.split("?", 1)[0].split("#", 1)[0]
+    if not path.startswith("/"):
+        return None
+    keep = []
+    for seg in path.split("/")[1:]:
+        if seg.startswith((":", "<")) or "{" in seg:
+            break
+        keep.append(seg)
+    return ("/" + "/".join(keep)).rstrip("/") or "/"
+
+
+def http_paths(interface: Mapping) -> list[str]:
+    """Every fixed HTTP path an APPROVED design interface names, from the same sources ``served_over_network`` reads:
+    signature path/route/url/http, the interface's own ``http`` binding, and "VERB /path" operations (signature
+    operation, semantics operation, name). One reader for both, so a served interface's operation is always nameable."""
+    sig = interface.get("signature") if isinstance(interface.get("signature"), Mapping) else {}
+    sem = interface.get("semantics") if isinstance(interface.get("semantics"), Mapping) else {}
+    texts: list[Any] = [sig.get(k) for k in ("path", "route", "url")]
+    for h in (sig.get("http"), interface.get("http")):
+        if isinstance(h, Mapping):
+            texts += [h.get(k) for k in ("path", "route", "url")]
+        else:
+            texts.append(h)
+    for op in (sig.get("operation"), sem.get("operation"), interface.get("name")):
+        w = str(op or "").split()
+        if w and w[0].upper() in HTTP_VERBS:
+            texts.append(op)
+    return list(dict.fromkeys(p for p in map(_path_of, texts) if p))
+
+
 def served_over_network(interface: Mapping) -> bool:
     """Whether an APPROVED design interface is reachable through the running service (an HTTP binding, method or path, or
     an operation named by an HTTP verb): such an interface is never CLI-only, whatever kind it is labelled (CR-0018)."""
@@ -40,7 +78,7 @@ def served_over_network(interface: Mapping) -> bool:
         w = str(op or "").split()
         if w and w[0].upper() in HTTP_VERBS:
             return True
-    return False
+    return bool(http_paths(interface))
 
 
 def cli_only_criteria(interfaces: Iterable[Mapping] | None) -> frozenset[str]:
