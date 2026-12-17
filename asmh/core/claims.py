@@ -189,6 +189,10 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "review_binding_problems (the approval binds this exact test body digest and its requirement at the version "
         "in force now, intact binds_digest; D 48b00ab). CR-0012 amendment 2: the evaluation operator's decision is "
         "accepted only where the store's operator_allowed port says the project is an evaluation project (D 3a4349e)"),
+    "asmh/evals/test_review_packet.py::_approvals": (
+        "NON_AUTHORITY", "CP19-05 qualification test review: lists the project's REQUESTED, GRANTED or DENIED "
+        "qualification approvals only so a second packet is never opened while one exists; the decision itself is "
+        "accepted by ProtectedTestStore.record_review, which re-checks the approver and the binding"),
     "asmh/verify/test_jobs.py::bind_reviews": (
         "NON_AUTHORITY", "finds GRANTED TEST_REVIEW approvals of the project's critical protected tests and hands each to "
         "ProtectedTestStore.record_review, which re-checks the approver and the binding itself (D 3a4349e)"),
