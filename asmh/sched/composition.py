@@ -1086,6 +1086,14 @@ class ControlPlane:
                 seal_key=self.protected_seal_key)
         return self._persistent_stores[project_id]
 
+    def diagnose_run_failures(self, project_id: str) -> list[dict]:
+        """CP19-01 drill (D cp68): the verification controller diagnoses every FAILED_RETRYABLE task whose AGENT RUN
+        failed (R13 -> T09) and has no diagnosis of that failure yet, from the run's accepted K1 result (C's
+        run_result_of), so T14 can retry it (or the second UNKNOWN escalates by T15) instead of stalling for good."""
+        from asmh.adapters.api import run_result_of
+        from asmh.verify.api import diagnose_run_failures
+        return diagnose_run_failures(self.engine, project_id, clock=self.clock.iso, run_result_of=run_result_of)
+
     def progress_sources(self, project_id: str) -> dict[str, Callable[[str], Any]]:
         """Durable progress outside the event log (checkpoint 12 review E08), as tokens of committed state for the
         trial conductor: D's protected test store (suite digest and the critical tests still awaiting their review:

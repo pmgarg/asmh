@@ -564,6 +564,11 @@ class Conductor:
         self._turn(rec, "dispatcher", lambda: _dispatched(self.cp.dispatcher.drain()))
         self._turn(rec, "triggers", lambda: [f"{m} {e} {t}" for m, e, t in self.cp.triggers.advance(pid)])
         self._turn(rec, "design_stage", lambda: self.cp.design_stage.step(pid))
+        if callable(getattr(self.cp, "diagnose_run_failures", None)):
+            # CP19-01: a failed agent run is diagnosed before the scheduler's tick, so its retry (T14) or escalation
+            # (T15) can fire; without it the task stayed FAILED_RETRYABLE for good and the trial stalled
+            self._turn(rec, "run failures", lambda: [f"{a.get('action')} {a.get('task')}"
+                                                     for a in self.cp.diagnose_run_failures(pid)])
         self._turn(rec, "scheduler", lambda: [f"{t} {tid}" for t, ids in self.cp.scheduler(pid).tick().items()
                                               for tid in ids])
         if self.launcher is not None:
