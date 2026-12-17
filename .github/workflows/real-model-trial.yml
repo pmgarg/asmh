@@ -14,7 +14,10 @@
 # 2026-12-15 14:02 UTC; was USD 5). Cold review 2 N2-14: a USD 0 step first computes this generation's ALLOWANCE from
 # the trial's kept identity record on the runner (tools/trial_allowance.py: the dispatch budget on a first generation,
 # min(dispatch, what the trial has left) on a resume); the reservation gate, the strict scale preflight and the trial
-# itself all get that amount, never the dispatch input.
+# itself all get that amount, never the dispatch input. Cold review 3 N3-04: the reviewer register every owner
+# signature of the trial is verified against (a signed trial reconciliation, OWNER_APPROVER only; the person's source
+# review) is ALSO read from the protected governance ref (fetched to the runner's temp directory and passed as
+# ASMH_REVIEWER_REGISTER); the trial refuses to run without it and never reads the dispatched checkout's register.
 name: real-model-trial
 on:
   workflow_dispatch:
@@ -56,6 +59,12 @@ jobs:
           git fetch --no-tags --depth=1 origin +refs/heads/governance/phase1-controls:refs/remotes/origin/governance/phase1-controls
           git show origin/governance/phase1-controls:governance/budget/model-spend.json > "$ASMH_MODEL_LEDGER"
           test -s "$ASMH_MODEL_LEDGER"
+      - name: Reviewer register from the protected governance ref (verifies the owner's signatures; never the checkout's copy)
+        env:
+          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
+        run: |
+          git show origin/governance/phase1-controls:governance/reviewers/register.json > "$ASMH_REVIEWER_REGISTER"
+          test -s "$ASMH_REVIEWER_REGISTER"
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - run: uv sync --frozen
       - name: This generation's allowance from the trial's kept identity record (USD 0; a resume's is what the trial has left)
@@ -101,6 +110,7 @@ jobs:
           ASMH_MODEL_BUDGET_USD: ${{ steps.allowance.outputs.allowance_usd }}
           ASMH_LEDGER_RUN: ${{ inputs.ledger_run }}
           ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
+          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
           ASMH_MODEL_ID: ${{ inputs.model }}
           RUN_TEST: ${{ inputs.test }}
         run: |
