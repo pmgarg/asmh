@@ -1,0 +1,38 @@
+# Temporary $0 check that every self-hosted KVM runner can run the microVM checks (no model calls, no secrets).
+# Two matrix jobs run at once so both runners are used. Triggered only by a push to the runner-check branch.
+name: runner-check
+on:
+  push:
+    branches: ["runner-check"]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'pmgarg/asmh'
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2]
+    runs-on: [self-hosted, linux, kvm]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Runner facts (no secrets printed)
+        run: |
+          echo "runner=$RUNNER_NAME os=$(uname -sr) cpus=$(nproc) mem=$(free -g | awk '/Mem/{print $2}')G"
+          df -h "$HOME" | tail -1
+          ls -l /dev/kvm && test -r /dev/kvm && test -w /dev/kvm && echo "kvm=ok"
+          docker version --format 'docker={{.Server.Version}}' || echo "docker=MISSING"
+          for f in anthropic-api-key; do test -r "$HOME/.config/asmh/$f" && echo "$f=present" || echo "$f=absent"; done
+          python3 --version
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - run: uv sync --frozen
+      - name: Pinned Firecracker and guest kernel
+        run: uv run --frozen python tools/bench_env.py fetch "$HOME/.cache/asmh-bench"
+      - name: Trial rootfs
+        run: bash tools/build_trial_rootfs.sh "$RUNNER_TEMP/rootfs"
+      - name: MicroVM selftest
+        run: |
+          uv run --frozen python -m asmh.verify.microvm_selftest --artefacts "$HOME/.cache/asmh-bench" \
+            --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$RUNNER_TEMP/microvm-selftest.json"
+          grep -q '"MICROVM_VERIFICATION_EXECUTOR_OK"' "$RUNNER_TEMP/microvm-selftest.json" && echo "RUNNER_CHECK_OK $RUNNER_NAME"
