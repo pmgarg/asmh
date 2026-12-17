@@ -40,8 +40,10 @@ enforcement components the ASMH plane composes for arm F, never on copies of the
   feedback    best-of-N selection and refinement feedback run the task definition's ORIGINAL visible test files
               (TaskSpec.visible_test_files, read from the task's starting tree before any session), never the
               session's own test files (cold review 1 P2-7), in a HARNESS-OWNED directory that holds only those
-              files, the session's copy of the task's product modules (TaskSpec.product_root/product_modules) and the
-              harness's pytest configuration (cold review 2 N2-12): nothing else the session wrote (conftest.py,
+              files, the session's copy of the task's product modules (TaskSpec.product_root/product_modules:
+              declared, or derived from the visible tests' own imports and the starting tree, cold review 3 N3-06)
+              and declared product data (TaskSpec.product_files) and the harness's pytest configuration (cold review
+              2 N2-12): nothing else the session wrote (conftest.py,
               pytest.ini, tox.ini, setup.cfg, pyproject.toml, pytest.toml, sitecustomize.py, usercustomize.py, .pth
               files, a module shadowing a test import or the test runner, bytecode) is there; it is ignored and
               reported. The command runs with a scrubbed environment (`env -i`, PYTHONPATH the product's import root
@@ -90,8 +92,10 @@ the gateway's transport) is how every arm is demonstrated before any benchmark c
 """
 from __future__ import annotations
 
+import ast
 import errno
 import hashlib
+import importlib.metadata
 import json
 import os
 import re
@@ -738,6 +742,7 @@ class _Trial:
         self.harness_errors: list[dict[str, Any]] = []   # P1-6: any entry makes the trial an INFRASTRUCTURE_FAILURE
         self.visible_originals: dict[str, bytes] = {}    # P2-7: the task's own visible test files, read at the start
         self.product: tuple[str, tuple[str, ...]] = ("", ())   # N2-12: the product's import root and module names
+        self.product_files: tuple[str, ...] = ()        # N3-06: the product's data paths the visible tests read
 
     def remaining(self) -> float:
         return max(self.spec.budget_usd - self.allocated, 0.0)
@@ -848,13 +853,67 @@ def _clean_rel(rel: str) -> list[str] | None:
     return None if ".." in parts or os.path.isabs(str(rel)) or "\x00" in str(rel) else parts
 
 
+def _test_tree_names(originals: Mapping[str, bytes]) -> set[str]:
+    """Every name the visible test tree itself provides to an import: each directory of a visible file and each
+    visible file's module name (a test helper such as tests/vcheck.py is the tree's, never the product's)."""
+    out: set[str] = set()
+    for rel in originals:
+        parts = rel.split("/")
+        out.update(parts[:-1])
+        out.add(parts[-1].removesuffix(".py"))
+    return out
+
+
+def _imported_modules(originals: Mapping[str, bytes]) -> list[str]:
+    """The top-level module names the visible test files import (absolute `import x` / `from x import y`, and
+    `importlib.import_module('x')` / `__import__('x')` with a literal name), in file and source order. A relative
+    import is the test tree's own. A file that does not parse imports nothing (its run fails on its own)."""
+    out: list[str] = []
+    for rel, data in sorted(originals.items()):
+        if not rel.endswith(".py"):
+            continue
+        try:
+            tree = ast.parse(data, filename=rel)
+        except (SyntaxError, ValueError):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                out += [a.name.split(".")[0] for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                out.append(node.module.split(".")[0])
+            elif isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant) and \
+                    isinstance(node.args[0].value, str) and (
+                        (isinstance(node.func, ast.Name) and node.func.id == "__import__") or
+                        (isinstance(node.func, ast.Attribute) and node.func.attr == "import_module")):
+                out.append(node.args[0].value.split(".")[0])
+    return list(dict.fromkeys(out))
+
+
+def _installed_modules() -> frozenset[str]:
+    """Top-level import names of the third-party distributions installed for the harness's interpreter: libraries the
+    visible tests may use (as an oracle, too), never a session's product: a session's module of that name is never
+    put on the visible tests' path unless the task declares it."""
+    try:
+        return frozenset(importlib.metadata.packages_distributions())
+    except Exception:                                   # noqa: BLE001  (a broken distribution: nothing is known)
+        return frozenset()
+
+
 def _product(task: "TaskSpec", originals: Mapping[str, bytes]) -> tuple[str, tuple[str, ...]]:
-    """N2-12: the task's product, the only code of a session the visible tests import: (import root relative to the
-    workspace, top-level module names under it). Declared by the task definition (TaskSpec.product_modules), else
-    derived from the task's STARTING tree (never a session's workspace): every `<name>.py` and every package directory
-    (with __init__.py) at the import root that is not part of the visible test tree. A name that would shadow the
-    interpreter's modules, the test runner, a start-up hook or the visible test tree is refused (declared) or left out
-    (derived); a task with no product module is refused before anything starts."""
+    """N2-12 / cold review 3 N3-06: the task's product, the only code of a session the visible tests import: (import
+    root relative to the workspace, top-level module names under it), fixed by the TASK DEFINITION, never by a
+    session's workspace:
+      declared   TaskSpec.product_modules;
+      derived    otherwise: the top-level modules the task's own visible test files import (minus the interpreter's
+                 standard library, the test runner and start-up hooks, the visible test tree itself and installed
+                 third-party libraries), together with every `<name>.py` and package directory (with __init__.py) of
+                 the STARTING tree at the import root that is not part of the visible test tree. A greenfield task
+                 (its tests import a package the session creates: expenses, notes, ratelimit) therefore gets the
+                 package its tests import, not only what its starting tree held. A product root other than the
+                 workspace top must be a directory of the starting tree for a derivation.
+    A declared name that would shadow the interpreter's modules, the test runner, a start-up hook or the visible test
+    tree is refused (a derived one is left out); a task with no product module is refused before anything starts:
+    its visible tests would import nothing of a session's product, so selection and feedback would carry no signal."""
     root_parts = _clean_rel(task.product_root)
     if root_parts is None:
         raise PolicyDenied(f"product root {task.product_root!r} is not a path inside the workspace")
@@ -868,26 +927,105 @@ def _product(task: "TaskSpec", originals: Mapping[str, bytes]) -> tuple[str, tup
         if bad:
             raise PolicyDenied(f"product module(s) {bad} are not plain module names, or would shadow the interpreter, "
                                f"the test runner, a start-up hook or the visible test tree (N2-12)")
-    else:
-        base = Path(task.start).joinpath(*root_parts)
-        found = []
-        try:
-            entries = sorted(os.listdir(base))
-        except OSError:
-            entries = []
-        for n in entries:
-            p = base / n
-            if p.is_symlink():
-                continue
-            name = n.removesuffix(".py") if n.endswith(".py") and p.is_file() else \
-                n if p.is_dir() and (p / "__init__.py").is_file() else None
-            if name and _IDENT.fullmatch(name) and name not in RESERVED_MODULES and name not in tree:
-                found.append(name)
-        names = tuple(dict.fromkeys(found))
+        return root, names
+    base = Path(task.start).joinpath(*root_parts)
+    try:
+        root_ok = stat.S_ISDIR(os.lstat(base).st_mode) and not any(
+            os.path.islink(Path(task.start).joinpath(*root_parts[:i + 1])) for i in range(len(root_parts)))
+    except OSError:
+        root_ok = False
+    if not root_ok:
+        raise PolicyDenied(f"the task names no product module (TaskSpec.product_modules) and none can be derived: its "
+                           f"product root {root!r} is not a directory of its starting tree")
+    found = []
+    for n in sorted(os.listdir(base)):
+        p = base / n
+        if p.is_symlink():
+            continue
+        name = n.removesuffix(".py") if n.endswith(".py") and p.is_file() else \
+            n if p.is_dir() and (p / "__init__.py").is_file() else None
+        if name and _IDENT.fullmatch(name) and name not in RESERVED_MODULES and name not in tree:
+            found.append(name)
+    test_tree = _test_tree_names(originals) | tree
+    installed = _installed_modules()
+    imported = [n for n in _imported_modules(originals) if _IDENT.fullmatch(n) and n not in RESERVED_MODULES
+                and n not in test_tree and (n not in installed or n in found)]
+    names = tuple(sorted(set(found) | set(imported)))
     if not names:
-        raise PolicyDenied("the task names no product module (TaskSpec.product_modules) and its starting tree has none "
-                           "at the product root: the visible tests would import nothing of a session's product")
+        raise PolicyDenied("the task names no product module (TaskSpec.product_modules), its visible tests import "
+                           "none and its starting tree has none at the product root: the visible tests would import "
+                           "nothing of a session's product")
     return root, names
+
+
+# a product data file never has these: code, bytecode, an import hook, or a name a test collector picks up
+_DATA_REFUSED_SUFFIXES = (".py", ".pyc", ".pyo", ".pyd", ".so", ".pth")
+
+
+def _data_name_refused(name: str, *, file: bool = False) -> bool:
+    """A name no product data path may have: a steering file, code, bytecode, an import hook, the harness's ini, a
+    package name of the interpreter or test runner; and, for a file, a test-looking name (a collector such as pytest's
+    doctest `test*.txt` would run it)."""
+    return _steering(name) or name.endswith(_DATA_REFUSED_SUFFIXES) or name in RESERVED_MODULES or \
+        name in ("__pycache__", ".git", VISIBLE_INI) or (file and name.startswith("test"))
+
+
+def _product_files(task: "TaskSpec", originals: Mapping[str, bytes], product: tuple[str, tuple[str, ...]]
+                   ) -> tuple[str, ...]:
+    """N3-06: the data paths of a session's product that the visible tests read (TaskSpec.product_files, relative to
+    the workspace top): copied into the harness directory at the same place, the way the product modules are. Refused
+    unless each is a plain path inside the workspace that is no visible test file (nor holds one), no product module,
+    and whose every component is a name no import, start-up hook or test collector acts on."""
+    out: list[str] = []
+    root, modules = product
+    root_parts = root.split("/") if root else []
+    module_entries = {n for m in modules for n in (m, f"{m}.py")}
+    for rel in task.product_files:
+        parts = _clean_rel(rel) if isinstance(rel, str) else None
+        if not parts:
+            raise PolicyDenied(f"product file {rel!r} is not a path inside the workspace")
+        clean = "/".join(parts)
+        bad = [x for x in parts if _data_name_refused(x)]
+        under_root = parts[:len(root_parts)] == root_parts and len(parts) > len(root_parts)
+        top = parts[len(root_parts)] if under_root else None
+        if any(o == clean or o.startswith(clean + "/") or clean.startswith(o + "/") for o in originals):
+            raise PolicyDenied(f"product file {rel!r} is, holds or lies under a visible test file: the visible tests "
+                               f"are the task's own, never a session's (P2-7)")
+        if bad or (top is not None and top in module_entries):
+            raise PolicyDenied(f"product file {rel!r} is code, a start-up hook, a reserved name or a product module: "
+                               f"product files are data the visible tests read (N3-06)")
+        out.append(clean)
+    return tuple(dict.fromkeys(out))
+
+
+def _copy_data(src: Path, dst: Path, rel: str, copied: list[str], ignored: list[str]) -> None:
+    """Copy one product data path of the session's workspace into the harness directory: regular files and
+    directories only (a link, socket, FIFO or device is left out and reported), never a refused name (code, bytecode,
+    a start-up hook or a test-looking file) and never over a file already there (a visible test file)."""
+    st = os.lstat(src)
+    if _data_name_refused(os.path.basename(rel), file=stat.S_ISREG(st.st_mode)):
+        ignored.append(rel)
+    elif stat.S_ISREG(st.st_mode):
+        if os.path.lexists(dst):
+            ignored.append(rel)
+            return
+        fd = os.open(src, os.O_RDONLY | _LEAF)
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                ignored.append(rel)
+                return
+            data = f.read()
+        dst.write_bytes(data)
+        copied.append(rel)
+    elif stat.S_ISDIR(st.st_mode):
+        if os.path.lexists(dst) and not stat.S_ISDIR(os.lstat(dst).st_mode):
+            ignored.append(rel)
+            return
+        dst.mkdir(exist_ok=True)
+        for n in sorted(os.listdir(src)):
+            _copy_data(src / n, dst / n, f"{rel}/{n}", copied, ignored)
+    else:
+        ignored.append(rel)
 
 
 def _copy_product(src: Path, dst: Path, rel: str, ignored: list[str]) -> None:
@@ -1002,6 +1140,7 @@ class ArmRunner:
                                f"start-up hooks; the harness runs the visible tests under its own configuration "
                                f"(--noconftest, its own ini, no site hooks)")
         product = _product(spec.task, originals)
+        product_files = _product_files(spec.task, originals, product)
         prior = self._record(ARM_TRIAL_RECORD, spec.project_id)     # one trial project per trial (persistent id)
         if prior is not None:
             if (prior[0].get("trial_id"), prior[0].get("arm")) != (spec.trial_id, spec.arm):
@@ -1021,13 +1160,15 @@ class ArmRunner:
                 "visible_tests": {"argv_digest": record_digest({"argv": list(spec.task.visible_tests)}),
                                   "files": {k: "sha256:" + hashlib.sha256(v).hexdigest()
                                             for k, v in sorted(originals.items())},
-                                  "product": {"root": product[0], "modules": list(product[1])}},
+                                  "product": {"root": product[0], "modules": list(product[1])},
+                                  **({"product_files": list(product_files)} if product_files else {})},
                 "started_at": self.now()}
         self._put(ARM_TRIAL_RECORD, spec.project_id, {**head, "status": "STARTED"}, spec.project_id, 0)
         t = _Trial(self, spec)
         t.mechanism_digest = start_identity
         t.visible_originals = originals
         t.product = product
+        t.product_files = product_files
         # P1-6: from here on the trial is always FINISHED by this call (an in-process exception included). Anything
         # that is not the agent's own product failing (the harness's identity, isolation, workspace, records, model
         # route or transport, the grader port, the candidate store) makes it an INFRASTRUCTURE_FAILURE: no grading,
@@ -1453,6 +1594,30 @@ class ArmRunner:
                             continue
                         if not (len(ignored) > n_ignored and ignored[-1] == rel):
                             copied.append(rel)
+                data_copied: list[str] = []
+                for rel in t.product_files if problem is None else ():   # N3-06: the product's declared data
+                    parts = rel.split("/")
+                    missing, linked = False, ""
+                    for i in range(len(parts) - 1):     # real directories of the workspace only, no link
+                        try:
+                            if not stat.S_ISDIR(os.lstat(ws.joinpath(*parts[:i + 1])).st_mode):
+                                linked = "/".join(parts[:i + 1])
+                        except FileNotFoundError:
+                            missing = True
+                        if missing or linked:
+                            break
+                    if linked:
+                        ignored.append(linked)
+                    if missing or linked or not os.path.lexists(ws.joinpath(*parts)):
+                        continue
+                    dst = src.joinpath(*parts)
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    try:
+                        _copy_data(ws.joinpath(*parts), dst, rel, data_copied, ignored)
+                    except OSError as e:        # what the session left there cannot be read: no pass
+                        if e.errno not in AGENT_ERRNOS:
+                            raise
+                        problem = f"{rel}: {type(e).__name__}"
                 tree = {rel.split("/", 1)[0].removesuffix(".py") for rel in t.visible_originals}
                 ignored = list(dict.fromkeys(_steering_report(ws, root, modules, tree) + ignored))
                 hdir = self.c.isolation.workspace(key, src)
@@ -1468,6 +1633,8 @@ class ArmRunner:
         entry["visible_tests"] = {"workspace": "harness", "files": sorted(t.visible_originals),
                                   "product": {"root": root, "modules": list(modules), "copied": copied},
                                   "argv": command, "ignored": ignored}
+        if t.product_files:
+            entry["visible_tests"]["product_files"] = {"declared": list(t.product_files), "copied": data_copied}
         if problem is not None:
             entry["overlay_refused"] = problem
             return VisibleFeedback(False, None, f"the session's product could not be copied for the visible tests: "
@@ -1532,7 +1699,8 @@ class TaskSpec:
     the frozen grading suite (only the grader reads it; it never reaches a mechanism). `visible_test_files` are the
     task definition's visible test files (and their support files) relative to `start`: the harness reads them at
     the trial's start and runs THESE, never a session's copy, for selection and feedback (cold review 1 P2-7), with
-    the session's `product_modules` (under `product_root`) and nothing else of its workspace (cold review 2 N2-12)."""
+    the session's `product_modules` (under `product_root`) and declared `product_files` and nothing else of its
+    workspace (cold review 2 N2-12, cold review 3 N3-06)."""
     task_id: str
     request: str
     start: Path
@@ -1540,10 +1708,15 @@ class TaskSpec:
     suite: Mapping[str, Any]
     visible_test_files: tuple[str, ...] = ()     # P2-7: the task's own visible test files, relative to `start`
     # N2-12: the product the visible tests import: its import root relative to the workspace ("" = the top) and its
-    # top-level module / package names there (() = every module and package of the STARTING tree at that root that is
-    # not part of the visible test tree). Only these are copied from a session's workspace for selection/feedback.
+    # top-level module / package names there. () = derived from the task definition (cold review 3 N3-06): the modules
+    # the visible test files import (minus the standard library, the test runner, the test tree and installed
+    # libraries) and every module and package of the STARTING tree at that root that is not part of the visible test
+    # tree. Only these are copied from a session's workspace for selection/feedback.
     product_root: str = ""
     product_modules: tuple[str, ...] = ()
+    # N3-06: data paths of the product (relative to the workspace top) that the visible tests read, copied from the
+    # session's workspace to the same place in the harness directory: regular files and directories only, never code.
+    product_files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
