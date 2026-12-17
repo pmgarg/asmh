@@ -7,6 +7,7 @@ import json
 import pytest
 
 from asmh.core.interfaces import PolicyDenied, ValidationError
+from asmh.security.api import RESERVATION_TRIAL
 from asmh.security.gateway import GatewayConfig, Price
 from asmh.security.model_routes import (ModelRoute, RoutedGateway, RunRequirements, aggregate_cover, choose_route,
                                         redact_request, reservation_cover)
@@ -104,6 +105,9 @@ def test_inner_budget_still_refuses_beyond_the_run_cap():
 
 
 # ------------------------------------------------------------------------------------- CP20-06 exact reservation
+# cold review cp21 P1-1/P1-2: the rules are asmh.security.reservation_rules (shared with tools/model_budget.py), the
+# purpose and the ledger file are composed by the caller; tests/dev/test_cp21_reservation_authority.py runs every
+# refusal through both the tool and this gateway.
 REAL = "reservation:exit-cp17-real-model-trial-90"
 PURPOSE = "real-model composed development run (workflow real-model-trial.yml); development evidence"
 
@@ -112,16 +116,20 @@ def _real(**kw):
     return {"run": REAL, "purpose": PURPOSE, "workstream": "A", "reserved_usd": 5.0, "usd": None, **kw}
 
 
-def _paid(tmp_path, entries, run=REAL, budget=1.0):
+def _file(entries, cap=69.7):
+    return json.dumps({"cap_usd": cap, "cap_decision": "owner card (test)", "entries": entries})
+
+
+def _paid(tmp_path, entries, run=REAL, budget=1.0, purpose=RESERVATION_TRIAL):
     """A gateway on the real upstream route (no injected transport) whose ledger FILE holds `entries`. The mapping
     passed at construction covers the run, so only the file decides; the forwarding transport is swapped after
     construction for a recorder, so nothing ever leaves the test."""
     path = tmp_path / "model-spend.json"
-    path.write_text(json.dumps({"cap_usd": 69.7, "entries": entries}))
+    path.write_text(_file(entries))
     route = ModelRoute("public", GatewayConfig("api.anthropic.com", {"claude-haiku-5-5": Price(1.0, 5.0)}, budget,
                                                lambda: "k"), PUBLIC.data_classes, "US", True, 30)
     g = RoutedGateway(run, RunRequirements(frozenset({"SOURCE_CODE"})), (route,), {"entries": [_real(run=run)]},
-                      ledger_path=path)
+                      ledger_path=path, reservation_purpose=purpose)
     up = Upstream()
     g.gateway.transport = up
     return g, up, path
@@ -131,7 +139,7 @@ def test_a_paid_route_forwards_only_under_its_exact_open_real_model_reservation(
     g, up, path = _paid(tmp_path, [_real()])
     assert g.paid() and g.handle("/v1/messages", {}, req("claude-haiku-5-5"))[0] == 200 and len(up.calls) == 1
     # the ledger file is re-read before every call: a reservation closed mid-run stops the next call
-    path.write_text(json.dumps({"entries": [_real(usd=0.7)]}))
+    path.write_text(_file([_real(usd=0.7)]))
     with pytest.raises(PolicyDenied, match="is closed"):
         g.handle("/v1/messages", {}, req("claude-haiku-5-5"))
     assert len(up.calls) == 1
@@ -142,14 +150,14 @@ def test_a_paid_route_forwards_only_under_its_exact_open_real_model_reservation(
 
 
 @pytest.mark.parametrize("entries, match", [
-    ([], "unknown reservation"),
-    ([_real(run=REAL + "x")], "unknown reservation"),
-    ([_real(), _real()], "duplicated"),
-    ([_real(usd=1.2)], "is closed"),
-    ([_real(workstream="B")], "workstream"),
-    ([_real(purpose="pi plumbing (scripted model, no spend)")], "real-model trial"),
-    ([_real(reserved_usd=0.5)], "exceeds the reservation"),
-    ([_real(reserved_usd="5")], "exceeds the reservation"),
+    ([], r"\[UNKNOWN\].*not in the ledger"),
+    ([_real(run=REAL + "x")], r"\[UNKNOWN\]"),
+    ([_real(), _real()], r"\[LEDGER_LINT\].*listed twice"),
+    ([_real(usd=1.2)], r"\[CLOSED\].*is closed"),
+    ([_real(workstream="B")], r"\[PURPOSE\].*workstream"),
+    ([_real(purpose="pi plumbing (scripted model, no spend)")], r"\[PURPOSE\].*real-model trial"),
+    ([_real(reserved_usd=0.5)], r"\[OVER_RESERVATION\].*exceeds reservation"),
+    ([_real(reserved_usd="5")], r"\[LEDGER_LINT\].*reserved_usd"),
 ])
 def test_unknown_closed_duplicated_and_mismatched_reservations_refuse_before_forwarding(tmp_path, entries, match):
     g, up, _ = _paid(tmp_path, entries)
@@ -170,17 +178,19 @@ def test_an_unreadable_ledger_file_refuses_a_paid_call(tmp_path):
 
 
 def test_a_resume_continues_its_closed_base_without_resetting_the_budget(tmp_path):
-    resume = REAL + "-resume"
+    resume = REAL + "-resume-1"
     ok = [_real(usd=2.0, reserved_usd=4.5), _real(run=resume, reserved_usd=2.5)]
-    assert reservation_cover({"entries": ok}, resume, 2.5) is None
+    assert reservation_cover({"cap_usd": 69.7, "cap_decision": "t", "entries": ok}, resume, 2.5,
+                             RESERVATION_TRIAL) is None
     g, up, _ = _paid(tmp_path, ok, run=resume, budget=2.5)
     assert g.handle("/v1/messages", {}, req("claude-haiku-5-5"))[0] == 200
     for entries, budget, match in (
-            ([_real(run=resume)], 1.0, "is unknown"),                                       # no base
-            ([_real(usd=2.0), _real(usd=2.0), _real(run=resume)], 1.0, "duplicated"),       # base twice
+            ([_real(run=resume)], 1.0, "RESUME_BASE"),                                      # no base
+            ([_real(usd=2.0), _real(usd=2.0), _real(run=resume)], 1.0, "listed twice"),     # base twice
             ([_real(), _real(run=resume)], 1.0, "still open"),                              # base not closed
-            ([_real(usd=2.0, reserved_usd=4.5), _real(run=resume, reserved_usd=5.0)], 3.0, "exceeds min"),
-            ([_real(usd=8.0, reserved_usd=20.0), _real(run=resume, reserved_usd=5.0)], 2.5, "exceeds min"),  # USD 10
+            ([_real(usd=2.0, reserved_usd=4.5), _real(run=resume, reserved_usd=5.0)], 3.0, "RESUME_OVER_TRIAL"),
+            ([_real(usd=8.0, reserved_usd=20.0), _real(run=resume, reserved_usd=5.0)], 2.5, "RESUME_OVER_TRIAL"),
             ([_real(usd=None, reserved_usd=4.5), _real(run=resume, usd=1.0)], 1.0, "is closed")):
         with pytest.raises(PolicyDenied, match=match):
-            reservation_cover({"entries": entries}, resume, budget)
+            reservation_cover({"cap_usd": 69.7, "cap_decision": "t", "entries": entries}, resume, budget,
+                              RESERVATION_TRIAL)

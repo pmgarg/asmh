@@ -12,11 +12,14 @@ run with the run's data classes, taken from the task's context bundle:
 * **Redaction.** Secret-shaped strings and e-mail addresses in text blocks are replaced before forwarding, and the
   cost is bounded on the redacted body.
 * **Budget.** The run's inner budget must be covered by an OPEN entry for this run in the aggregate ledger
-  (`governance/budget/model-spend.json`, the single authority across workstreams and runners): an entry with this run,
-  no recorded actual spend and `reserved_usd >= budget`. The cap arithmetic across entries is the ledger's own check
-  (tools/model_budget.py); the gateway refuses to start for a run the ledger does not cover. Before every call on a
-  route that forwards to its real upstream (a paid path) the gateway re-reads the ledger file and needs the run's exact
-  real-model reservation, still open (`reservation_cover`, CP20-06).
+  (the single authority across workstreams and runners): an entry with this run, no recorded actual spend and
+  `reserved_usd >= budget` (`aggregate_cover`, on the mapping the caller passed, at construction). Before every call on
+  a route that forwards to its real upstream (a paid path) the gateway re-reads the ledger FILE the composition names
+  (`ledger_path`, required for a paid route: the protected governance ref's copy the workflow fetched, never a file
+  next to this source or in the dispatched checkout) and admits the call only under the exact reservation of the
+  composition's `reservation_purpose` (trial, smoke, benchmark) by `reservation_rules.evaluate`, the ONE
+  implementation tools/model_budget.py check --reservation uses too, so the two refuse the same cases (cold review
+  cp21 P1-1/P1-2; CP20-06).
 """
 from __future__ import annotations
 
@@ -30,6 +33,7 @@ from typing import Any, Iterable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError
 from asmh.security.gateway import GatewayConfig, ModelGateway, Transport
+from asmh.security.reservation_rules import Purpose, evaluate
 
 DATA_CLASSES = ("SOURCE_CODE", "SPEC", "PROMPT_TRACE", "PROJECT_MEMORY", "TEST_DATA", "SECRET", "CUSTOMER_DATA",
                 "EVIDENCE_AUDIT")
@@ -145,52 +149,16 @@ def load_ledger(path: str | Path) -> dict[str, Any]:
     return json.loads(Path(path).read_text("utf-8"))
 
 
-# CP20-06: the reservation a PAID model path spends under, checked at the gateway as well as by the workflow gate
-# (tools/model_budget.py check --reservation, A's), with the ledger's own fields.
-LEDGER_FILE = Path(__file__).resolve().parents[2] / "governance" / "budget" / "model-spend.json"
-REAL_MODEL_WORKFLOW = "real-model-trial.yml"
-REAL_MODEL_WORKSTREAMS = ("A", "EXIT")
-RESUME_SUFFIX = "-resume"
-RESUME_CAP_USD = 10.0
-
-
-def reservation_cover(ledger: Mapping[str, Any], run: str, budget_usd: float) -> None:
-    """Refuse unless `run` names exactly one OPEN real-model reservation that authorises this budget: usd null,
-    workstream A or EXIT, a purpose that names the real-model workflow, reserved_usd >= the budget. A `-resume`
-    reservation continues its base run: the base must exist exactly once and be closed, and its recorded spend plus
-    this budget stays within min(base reserved_usd, USD 10), so a resume never resets the trial's budget."""
-    entries = [e for e in ledger.get("entries", []) if isinstance(e, Mapping)]
-    mine = [e for e in entries if e.get("run") == run]
-    if not mine:
-        raise PolicyDenied(f"unknown reservation {run!r}: the model-spend ledger has no such entry")
-    if len(mine) > 1:
-        raise PolicyDenied(f"reservation {run!r} is duplicated in the model-spend ledger")
-    e = mine[0]
-    if e.get("usd") is not None:
-        raise PolicyDenied(f"reservation {run!r} is closed (actual spend {e.get('usd')} recorded)")
-    if e.get("workstream") not in REAL_MODEL_WORKSTREAMS:
-        raise PolicyDenied(f"reservation {run!r} belongs to workstream {e.get('workstream')!r}, not a real-model "
-                           f"trial workstream {list(REAL_MODEL_WORKSTREAMS)}")
-    if REAL_MODEL_WORKFLOW not in str(e.get("purpose") or ""):
-        raise PolicyDenied(f"reservation {run!r} is not for the real-model trial ({REAL_MODEL_WORKFLOW})")
-    reserved = e.get("reserved_usd")
-    if isinstance(reserved, bool) or not isinstance(reserved, (int, float)) or budget_usd > reserved + 1e-9:
-        raise PolicyDenied(f"run budget {budget_usd} exceeds the reservation {reserved!r} of {run!r}")
-    if run.endswith(RESUME_SUFFIX):
-        base_id = run[: -len(RESUME_SUFFIX)]
-        base = [b for b in entries if b.get("run") == base_id]
-        if len(base) != 1:
-            raise PolicyDenied(f"resume reservation {run!r}: its base {base_id!r} is "
-                               f"{'unknown' if not base else 'duplicated'}")
-        b = base[0]
-        spent, b_reserved = b.get("usd"), b.get("reserved_usd")
-        if spent is None:
-            raise PolicyDenied(f"resume reservation {run!r}: its base {base_id!r} is still open")
-        if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (spent, b_reserved)):
-            raise PolicyDenied(f"resume reservation {run!r}: its base {base_id!r} has no numeric spend/reservation")
-        if spent + budget_usd > min(b_reserved, RESUME_CAP_USD) + 1e-9:
-            raise PolicyDenied(f"resume reservation {run!r}: base spend {spent} + budget {budget_usd} exceeds "
-                               f"min({b_reserved}, {RESUME_CAP_USD})")
+# CP20-06 / cold review cp21 P1-2: the reservation a PAID model path spends under, by the same rules as the workflow
+# gate (tools/model_budget.py check --reservation): one implementation, asmh.security.reservation_rules, with the
+# purpose passed by the composition (no rule here is hard-coded to the real-model trial).
+def reservation_cover(ledger: Mapping[str, Any], run: str, budget_usd: float, purpose: Purpose) -> None:
+    """Refuse (PolicyDenied, message `[CODE] reason`) unless `run` names exactly one OPEN reservation of `purpose`
+    that admits this budget under every rule of `reservation_rules.evaluate` (lint, single use, purpose, amount,
+    per-run maximum, numbered continuation, aggregate cap counting the run's own reservation once)."""
+    v = evaluate(ledger, run, budget_usd, purpose)
+    if not v.ok:
+        raise PolicyDenied(f"[{v.code}] {v.reason}")
 
 
 @dataclass
@@ -212,8 +180,12 @@ class RoutedGateway:
     run_budget: Any = None
     run_id: str | None = None
     max_wall_seconds: float = 600.0
-    # CP20-06: the ledger file re-read for a paid route (default: the repository's governance/budget/model-spend.json)
-    ledger_path: Path | None = None
+    # CP20-06 / cold review cp21 P1-1, P1-2: for a PAID route both are required and composed by the caller: the
+    # authoritative ledger file re-read before every paid call (no default: never the file next to this source or in
+    # a dispatched checkout) and the kind of paid run the reservation must serve (reservation_rules TRIAL, SMOKE,
+    # BENCHMARK). A paid call without them is refused before anything is forwarded.
+    ledger_path: Path | str | None = None
+    reservation_purpose: Purpose | None = None
 
     def __post_init__(self):
         if self.run_budget is not None and not (isinstance(self.run_id, str) and self.run_id.startswith("run_")):
@@ -229,15 +201,22 @@ class RoutedGateway:
         return self.transports.get(self.route.name) is None
 
     def _reservation_current(self) -> None:
-        """CP20-06, before EVERY paid call: the ledger file as it is now (never only the mapping the caller passed)
-        still holds this run's exact real-model reservation, open (`reservation_cover`). A reservation closed or
-        changed mid-run stops the next call."""
-        path = self.ledger_path or LEDGER_FILE
+        """Before EVERY paid call: the ledger file the composition named, as it is now (never only the mapping the
+        caller passed), still holds this run's exact reservation of the composed purpose, open, admitting the route
+        budget (`reservation_cover`). A reservation closed or changed mid-run stops the next call."""
+        if self.ledger_path is None or not str(self.ledger_path):
+            raise PolicyDenied("[LEDGER] a paid route needs the authoritative ledger path composed by the caller "
+                               "(ledger_path); there is no default (fail closed)")
+        if not isinstance(self.reservation_purpose, Purpose):
+            raise PolicyDenied("[PURPOSE] a paid route needs the reservation purpose composed by the caller "
+                               "(reservation_purpose); there is no default (fail closed)")
+        path = Path(self.ledger_path)
         try:
             current = load_ledger(path)
         except (OSError, ValueError) as e:
-            raise PolicyDenied(f"the model-spend ledger {path} cannot be read: {e!r} (fail closed)") from e
-        reservation_cover(current, self.run, self.route.gateway.budget_usd)
+            raise PolicyDenied(f"[LEDGER] the model-spend ledger {path} cannot be read: {type(e).__name__} "
+                               f"(fail closed)") from e
+        reservation_cover(current, self.run, self.route.gateway.budget_usd, self.reservation_purpose)
 
     def handle(self, path: str, headers: Mapping[str, str], body: bytes) -> tuple[int, str, bytes]:
         if self.paid():

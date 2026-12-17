@@ -113,7 +113,7 @@ def test_wrong_purpose_or_workstream_refused(tmp_path):
     for entry in (e("reservation:t-1", 5.0, purpose=smoke), e("reservation:t-1", 5.0, ws="C"),
                   e("reservation:t-1", 5.0, ws="B"), e("reservation:t-1", 5.0, purpose="benchmark baseline")):
         rc, out = gate(tmp_path, ledger(entry), "reservation:t-1", 1.0)
-        assert rc == 1 and "not a real-model trial reservation" in out, (entry, out)
+        assert rc == 1 and "[PURPOSE]" in out and "not a real-model trial reservation" in out, (entry, out)
     assert gate(tmp_path, ledger(e("reservation:t-1", 5.0, ws="EXIT")), "reservation:t-1", 1.0)[0] == 0
 
 
@@ -152,7 +152,8 @@ def test_resume_refusals(tmp_path):
     rc, out = gate(tmp_path, ledger(e("reservation:t-7", 5.0, usd=1.0), e("reservation:t-7-resume", 1.0, usd=0.4)),
                    "reservation:t-7-resume", 0.5)
     assert rc == 1 and "closed" in out, out
-    # one continuation per trial: a resume of a resume is refused
+    # a resume of a resume is refused (cp21: continuations are numbered on the original trial, <base>-resume-<N>,
+    # tests/dev/test_cp21_reservation_authority.py)
     d = ledger(e("reservation:t-7", 5.0, usd=1.0), e("reservation:t-7-resume", 1.0, usd=0.4),
                e("reservation:t-7-resume-resume", 1.0))
     rc, out = gate(tmp_path, d, "reservation:t-7-resume-resume", 1.0)

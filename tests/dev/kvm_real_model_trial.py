@@ -19,7 +19,8 @@ and reconciled with current signed verification evidence, i.e. a verified baseli
 project reached DONE). QUALIFIED is never reached here.
 
   ASMH_BENCH_ARTEFACTS=<dir> ASMH_TRIAL_ROOTFS=<rootfs.ext4> ASMH_KVM_REPORT=<out.json> ASMH_MODEL_BUDGET_USD=<usd> \\
-  ASMH_LEDGER_RUN=<reservation> [ASMH_MODEL_KEY_FILE=~/.config/asmh/anthropic-api-key] \\
+  ASMH_LEDGER_RUN=<reservation> ASMH_MODEL_LEDGER=<governance ref's model-spend.json> \\
+  [ASMH_MODEL_KEY_FILE=~/.config/asmh/anthropic-api-key] \\
     python -m pytest -q -p no:cacheprovider tests/dev/kvm_real_model_trial.py
 """
 from __future__ import annotations
@@ -126,7 +127,14 @@ def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list, lim
                                                                     if MODEL_ID in CACHE_READ else {}))}, budget,
                                                   lambda: key_file.read_text().strip()),
                        frozenset({"SOURCE_CODE", "SPEC", "PROMPT_TRACE", "TEST_DATA", "PROJECT_MEMORY"}), "US", True, 30)
-    ledger = json.loads((Path(__file__).resolve().parents[2] / "governance/budget/model-spend.json").read_text())
+    # cold review cp21 P1-1: the AUTHORITATIVE ledger is the protected governance ref's copy the workflow fetched to the
+    # runner (ASMH_MODEL_LEDGER), never the dispatched checkout's file; the gateway re-reads it before every paid call
+    # and checks the trial's exact reservation under the TRIAL purpose (asmh.security.reservation_rules)
+    from asmh.security.api import RESERVATION_TRIAL
+    ledger_path = os.environ.get("ASMH_MODEL_LEDGER", "")
+    if not ledger_path:
+        raise RuntimeError("ASMH_MODEL_LEDGER is not set: the trial reads the ledger only from the governance ref's copy")
+    ledger = json.loads(Path(ledger_path).read_text())
 
     def tap(gateway_for):
         def build(req):
@@ -136,6 +144,7 @@ def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list, lim
             return g
         return build
     return {"route": route, "ledger": ledger, "ledger_run": ledger_run, "tap": tap,
+            "ledger_path": Path(ledger_path), "reservation_purpose": RESERVATION_TRIAL,
             "budget_usd": budget if limits_budget is None else limits_budget,
             "model_id": MODEL_ID,
             "profile": documented_profile(MODEL_ID, route.gateway.prices[MODEL_ID], route.data_classes)}
