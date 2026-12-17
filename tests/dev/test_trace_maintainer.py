@@ -324,12 +324,17 @@ def test_a_side_effect_obligation_links_only_through_a_controller_disk_record(tm
     signed digest links criterion and interface; a tampered diff links nothing."""
     from asmh.core.api import record_digest
     from asmh.thread.api import disk_observation_digest
-    diff = {"created": [{"path": "out/a.json", "type": "file", "size": 2, "sha256": "ab" * 32}], "changed": [],
-            "removed": []}
-    exp, got = record_digest({"scope": "working_directory", "start": "empty", "created": ["out/*"]}), \
-        disk_observation_digest(diff)
+    exp = record_digest({"scope": "working_directory", "start": "empty", "created": ["out/*"]})
+    t1 = {"observes": "final_state", "source": "microvm_guest_agent", "test_digest": "sha256:" + "1" * 64,
+          "start_digest": "sha256:" + "2" * 64, "end_digest": "sha256:" + "3" * 64,
+          "created": [{"path": "out/a.json", "type": "file", "size": 2, "sha256": "ab" * 32}], "changed": [],
+          "removed": [], "complete": True, "problems": []}
     disk = record(id="evd_01J00000000000000000000301")
-    disk.update(disk_expectation_digest=exp, disk_observation_digest=got)
+    diff = {"evidence_id": disk["id"], "candidate": disk["subject"]["source_commit"], "obligation_id": "TO-1",
+            "disk_expectation_digest": exp, "complete": True, "tests": [t1]}
+    got = disk_observation_digest(diff)
+    disk.update(disk_expectation_digest=exp, disk_observation_digest=got,
+                disk_snapshots=[{k: t1[k] for k in ("test_digest", "start_digest", "end_digest")}])
     ev = EvidenceStore(tmp_path / "ev.sqlite", verifier, project_id=PRJ)
     ev.append_evidence(producer.produce(record()))
     ev.append_evidence(producer.produce(disk))
@@ -356,4 +361,4 @@ def test_a_side_effect_obligation_links_only_through_a_controller_disk_record(tm
     r = world(None)
     assert r["verdict"] == "INCOMPLETE" and r["unimplemented_interfaces"] == ["IF-SUBMIT"]
     assert world(diff)["verdict"] == "COMPLETE"
-    assert world({**diff, "created": []})["unimplemented_interfaces"] == ["IF-SUBMIT"]
+    assert world({**diff, "complete": False})["unimplemented_interfaces"] == ["IF-SUBMIT"]     # tampered/incomplete

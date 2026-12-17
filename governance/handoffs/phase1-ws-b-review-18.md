@@ -179,6 +179,19 @@ Owner-approved 02:17 UTC (gov ec8e3b1). Field names from D (phase1/ws-d-batch-75
 
 Tests: tests/dev/test_disk_observation_binding.py (15, signed store included) and tests/dev/test_trace_maintainer.py::test_a_side_effect_obligation_links_only_through_a_controller_disk_record. D: if the T12 expected[] entries do not carry the obligation's side effects, copy `side_effects` from the design contract onto them (as with `launch_settings`); otherwise the guard cannot know an obligation is side-effecting and only the trace maintainer (which reads the design) enforces coverage.
 
+Revision (same day, owner conditions 7 and 8, D's names from phase1/ws-d-batch-75 37c7ffb, asmh/verify/disk.py): `disk_observation` is D's per-obligation object {evidence_id, candidate, obligation_id, disk_expectation_digest, complete, tests: [{observes, source, test_digest, start_digest, end_digest, created, changed, removed, complete, problems}]}. The signed record also binds `disk_snapshots` [{test_digest, start_digest, end_digest}]. Signing accepts the shape, including an empty list, so an incomplete observation still gives a signed FAIL/UNVERIFIABLE record. `obligation_disk_problem` now also refuses, so the evidence is never current, when:
+  * the observation's evidence_id is not the record's id (another verification attempt);
+  * its obligation_id is not the observation's;
+  * its candidate is not the record's source_commit;
+  * its expectation digest differs;
+  * `complete` is not true, or any test is not complete;
+  * any test's source is not one of the two trusted listers (docker_maintenance_container, microvm_guest_agent);
+  * any test's `observes` is not final_state;
+  * any test lacks a test, start or end digest;
+  * the record's disk_snapshots are empty, malformed or not exactly the observed (test, start, end) digests;
+  * the record has disk_snapshots but there is no disk observation.
+Secondary `<ob>#<crit>` records have no observation of their own. Like CR-0020 launch records, they link nothing on their own when they bind disk fields. Tests: tests/dev/test_disk_observation_binding.py (32: per-condition negatives, cross-attempt and cross-candidate substitution, snapshot mismatch, incomplete and untrusted observations, signed store); trace maintainer case updated.
+
 ## Addendum (2026-12-17): CR-0024 B part (owner-approved 02:37 UTC, gov cb497b6)
 
 * `ApprovalGuards.test_review_semantic(approval)`: AUTOMATED_RULE when the CR-0012 evaluation operator decided the TEST_REVIEW (or the record says `semantic_review: AUTOMATED_RULE`), HUMAN when a registered human holding a TEST_REVIEW role decided it, None otherwise (no label is claimed for an unknown decider). For A's report labels (C1).

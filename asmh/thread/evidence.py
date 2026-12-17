@@ -52,7 +52,8 @@ _LAUNCH_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 def validate_evidence_record(record: Any) -> None:
     """K5 entities/verification-evidence plus the overlays: optional top-level `launch_configuration_digest`
-    (CR-0020), `disk_expectation_digest` and `disk_observation_digest` (CR-0022), each ^sha256:[0-9a-f]{64}$. The rest
+    (CR-0020), `disk_expectation_digest` and `disk_observation_digest` (CR-0022), each ^sha256:[0-9a-f]{64}$, and
+    `disk_snapshots` [{test_digest, start_digest, end_digest}] (CR-0022, D's overlay). The rest
     of the record is checked against the frozen schema unchanged (D's overlay asmh.verify.api.schema_errors states the
     same)."""
     if isinstance(record, Mapping):
@@ -61,7 +62,11 @@ def validate_evidence_record(record: Any) -> None:
                 v = record[field]
                 if not isinstance(v, str) or not _LAUNCH_DIGEST.match(v):
                     raise ValidationError(f"{field} must match ^sha256:[0-9a-f]{{64}}$")
-        record = {k: x for k, x in record.items() if k not in OVERLAY_FIELDS}
+        if "disk_snapshots" in record:
+            sp = _disk_snapshot_problem(record["disk_snapshots"], allow_empty=True)
+            if sp:
+                raise ValidationError(sp)
+        record = {k: x for k, x in record.items() if k not in OVERLAY_FIELDS + ("disk_snapshots",)}
     _schema().validate("entities/verification-evidence.schema.json", record)
 
 
@@ -279,6 +284,8 @@ DEFAULT_LAUNCH = launch_configuration_digest({})
 DISK_EXPECTATION_FIELD = "disk_expectation_digest"
 DISK_OBSERVATION_FIELD = "disk_observation_digest"
 OVERLAY_FIELDS = (LAUNCH_FIELD, DISK_EXPECTATION_FIELD, DISK_OBSERVATION_FIELD)
+DISK_SNAPSHOT_KEYS = ("test_digest", "start_digest", "end_digest")
+DISK_SOURCES = ("docker_maintenance_container", "microvm_guest_agent")     # D's trusted listers (asmh/verify/disk.py)
 
 
 def side_effect_obligation(item: Mapping[str, Any] | None) -> bool:
@@ -297,17 +304,75 @@ def side_effect_obligation(item: Mapping[str, Any] | None) -> bool:
 
 
 def disk_observation_digest(observation: Mapping[str, Any]) -> str:
-    """The digest every party computes for a controller's disk observation (record_digest)."""
-    if not isinstance(observation, Mapping) or not all(
-            isinstance(observation.get(k), (list, tuple)) for k in ("created", "changed", "removed")):
-        raise ValidationError("a disk observation is an object with created, changed and removed lists")
+    """The digest every party computes for a controller's disk observation (record_digest of D's per-obligation
+    {evidence_id, candidate, obligation_id, disk_expectation_digest, complete, tests: [...]})."""
+    if not isinstance(observation, Mapping) or not isinstance(observation.get("tests"), (list, tuple)):
+        raise ValidationError("a disk observation is an object with a tests list")
     return record_digest(dict(observation))
+
+
+def _disk_snapshot_problem(snaps: Any, *, allow_empty: bool = False) -> str | None:
+    """Shape of `disk_snapshots`. Signing accepts an empty list (an incomplete observation still yields a signed
+    FAIL/UNVERIFIABLE record); currency never does."""
+    if not isinstance(snaps, (list, tuple)) or not (snaps or allow_empty):
+        return "disk_snapshots must be a non-empty list"
+    for x in snaps:
+        if not (isinstance(x, Mapping) and set(x) == set(DISK_SNAPSHOT_KEYS)
+                and all(isinstance(x[k], str) and _LAUNCH_DIGEST.match(x[k]) for k in DISK_SNAPSHOT_KEYS)):
+            return "each disk_snapshots entry is exactly {test_digest, start_digest, end_digest}, each a sha256 digest"
+    return None
+
+
+def _disk_content_problem(record: Mapping[str, Any], observation: Mapping[str, Any]) -> str | None:
+    """CR-0022 conditions 7 and 8: the observation's disk_observation is about THIS record (evidence id from the
+    verification attempt, obligation, candidate commit, expectation), is complete, comes only from the two trusted
+    listers, observes the final state, carries start and end listing digests for every test, and those are exactly
+    the snapshots the signed record binds."""
+    do = observation.get("disk_observation")
+    try:
+        if disk_observation_digest(do) != observation.get(DISK_OBSERVATION_FIELD):
+            return "the observation's disk_observation does not recompute to its digest"
+    except AsmhError as e:
+        return f"the observation's disk_observation is unreadable ({e})"
+    subj = record.get("subject") or {}
+    for key, want in (("evidence_id", record.get("id")), ("obligation_id", observation.get("obligation_id")),
+                      ("candidate", subj.get("source_commit")),
+                      (DISK_EXPECTATION_FIELD, record.get(DISK_EXPECTATION_FIELD))):
+        if do.get(key) != want:
+            return f"the disk observation's {key} is {do.get(key)!r}, the record's is {want!r} (another attempt, " \
+                   "obligation, candidate or expectation)"
+    if do.get("complete") is not True:
+        return "the disk observation is incomplete (never current)"
+    tests = do.get("tests")
+    if not isinstance(tests, (list, tuple)) or not tests:
+        return "the disk observation names no test"
+    snaps = []
+    for t in tests:
+        if not isinstance(t, Mapping) or t.get("complete") is not True:
+            return "a test's disk observation is incomplete (never current)"
+        if t.get("source") not in DISK_SOURCES:
+            return f"a test's disk observation comes from {t.get('source')!r}, not a trusted lister"
+        if t.get("observes") != "final_state":
+            return f"a test's disk observation observes {t.get('observes')!r}, not final_state"
+        if not all(isinstance(t.get(k), str) and _LAUNCH_DIGEST.match(t[k]) for k in DISK_SNAPSHOT_KEYS):
+            return "a test's disk observation lacks its test, start or end listing digest"
+        snaps.append({k: t[k] for k in DISK_SNAPSHOT_KEYS})
+    bound = record.get("disk_snapshots")
+    sp = _disk_snapshot_problem(bound)
+    if sp:
+        return f"the signed record: {sp}"
+    key = lambda x: (x["test_digest"], x["start_digest"], x["end_digest"])  # noqa: E731
+    if sorted(map(key, snaps)) != sorted(map(key, bound)):
+        return "the signed record binds other disk snapshots than the observation's start and end listings"
+    return None
 
 
 def obligation_disk_problem(record: Mapping[str, Any], observation: Mapping[str, Any] | None) -> str | None:
     """Whether a record and the controller's observation agree on the disk check (CR-0022): both bind the same
-    `disk_expectation_digest` and `disk_observation_digest` (both absent: no disk check), never one without the
-    other, and the observation's `disk_observation` recomputes to the digest. None = they agree."""
+    `disk_expectation_digest` and `disk_observation_digest` (both absent, and no `disk_snapshots`: no disk check),
+    never one without the other, and the observation's `disk_observation` recomputes to the digest and passes
+    `_disk_content_problem` (same attempt, obligation, candidate and expectation; complete; trusted listers; start and
+    end snapshots equal to the signed record's `disk_snapshots`). None = they agree."""
     o = observation or {}
     for field in (DISK_EXPECTATION_FIELD, DISK_OBSERVATION_FIELD):
         if record.get(field) != o.get(field):
@@ -319,13 +384,9 @@ def obligation_disk_problem(record: Mapping[str, Any], observation: Mapping[str,
     exp, got = o.get(DISK_EXPECTATION_FIELD), o.get(DISK_OBSERVATION_FIELD)
     if (exp is None) != (got is None):
         return "a disk expectation without a disk observation, or the reverse"
-    if got is not None:
-        try:
-            if disk_observation_digest(o.get("disk_observation")) != got:
-                return "the observation's disk_observation does not recompute to its digest"
-        except AsmhError as e:
-            return f"the observation's disk_observation is unreadable ({e})"
-    return None
+    if got is None:
+        return "evidence binds disk_snapshots without a disk observation" if "disk_snapshots" in record else None
+    return _disk_content_problem(record, o)
 
 
 def disk_coverage_problem(obligation: Mapping[str, Any] | None,
