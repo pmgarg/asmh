@@ -67,8 +67,9 @@ DEVELOPER_SYSTEM = (
     "PLAN.md. There is no network. When done, reply with a short summary and no tool call.")
 QA_SYSTEM = (
     "You are the independent QA of a three-person team. You did not write this code and you cannot change the "
-    "product: you work on a copy. Write your own checks of the request under qa_checks/, run them (and the visible "
-    "tests), and end with exactly one line 'VERDICT: PASS' or 'VERDICT: FAIL' followed by your findings.")
+    "product: you work on a copy, and the only files you can write are under outputs/. Write your own checks of the "
+    "request under outputs/, run them (and the visible tests), and end with exactly one line 'VERDICT: PASS' or "
+    "'VERDICT: FAIL' followed by your findings.")
 REWORK_PROMPT = (
     "Independent QA found problems in your implementation of this request.\n\nRequest:\n{request}\n\nQA findings:\n"
     "{findings}\n\nFix them, following PLAN.md.")

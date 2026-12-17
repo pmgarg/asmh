@@ -4,8 +4,9 @@ end to end, through the SAME mandatory enforcement components (B's policy engine
 gateway with its reservation budget and host-side credential, the session isolation, the frozen grader port, B's
 observed-controls reader), driven by a scripted model at zero model cost (owner condition 10).
 
-What is real and what stands in is listed in tests/dev/cp21_arms_world.py. Results here are DIAGNOSTIC by
-construction: no microVM session isolation and no B session identity exist yet, so no arm execution qualifies.
+What is real and what stands in is listed in tests/dev/cp21_arms_world.py: every session runs on B's real
+arm-session identity composed on the plane (no stand-in). Results here are DIAGNOSTIC by construction: no microVM
+session isolation exists yet, so no arm execution qualifies.
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ import pytest
 
 from asmh.evals import arm_mechanisms, arm_runner
 from asmh.evals.arm_mechanisms import BestOfN, MinimalHoH, SequentialRefinement, SpecDrivenAgent, StandaloneAgent
-from asmh.evals.arm_runner import MICROVM_SESSION_GAP, spend_problems
+from asmh.evals.arm_runner import MICROVM_SESSION_GAP, SESSION_ROLES, spend_problems
 from asmh.evals.arms import registered_mechanisms
 from asmh.security.api import OBSERVABLE_CONTROLS
 from tests.dev.cp21_arms_world import BAD, F_BUDGET, GOOD, World, tool, write
@@ -56,9 +57,9 @@ def plan(key: str, role: str, turn: int, req: dict) -> dict:
             return [tool("read_file", path="PLAN.md"), write("calc.py", GOOD), {"text": "built"}][min(turn, 2)]
         if role == "qa":
             import sys
-            return [write("qa_checks/check_add.py", "import os, sys\nsys.path.insert(0, os.getcwd())\n"
+            return [write("outputs/check_add.py", "import os, sys\nsys.path.insert(0, os.getcwd())\n"
                                                            "from calc import add\nassert add(0, 0) == 0\n"),
-                    tool("shell", argv=[sys.executable, "qa_checks/check_add.py"]),
+                    tool("shell", argv=[sys.executable, "outputs/check_add.py"]),
                     {"text": "checked add\nVERDICT: PASS"}][min(turn, 2)]
     raise AssertionError(key)
 
@@ -77,7 +78,7 @@ def all_arms(tmp_path_factory, policy_trust, policy_keys):
 
 
 def sessions_of(w, r):
-    return [dict(w.record("arm_session", s["run_id"]).data) for s in r["sessions"]]
+    return [dict(w.record("arm_session_history", s["run_id"]).data) for s in r["sessions"]]
 
 
 @pytest.mark.parametrize("arm", list(ARMS))
@@ -89,11 +90,24 @@ def test_every_arm_runs_end_to_end_through_the_shared_controls_and_is_graded(all
     # graded once, by the frozen grader port, on the published candidate
     assert re.fullmatch(r"[0-9a-f]{40}", r["candidate"])
     assert r["grading"]["candidate"] == r["candidate"] and r["grading"]["criteria"] == {"C1": "PASS", "C2": "PASS"}
-    # every session ran on a B session identity; every tool call (agent's or harness's) was decided by the real policy
-    # engine and logged under that session's run id BEFORE it executed
+    # every session ran on B's arm-session identity (its own record, CLOSED with the session's outcome, this arm and
+    # this mechanism identity, its K5 role and task kind from SESSION_ROLES); every tool call (agent's or harness's)
+    # was decided by the real policy engine through the session's bearer and logged under its run id BEFORE it executed
     logged = {d["decision_id"]: d for d in w.decided()}
     for s in sessions_of(w, r):
         assert s["run_id"] and s["outcome"] in ("COMPLETED", "BUDGET_EXHAUSTED")
+        ident = w.controls.identities.record(s["run_id"])
+        assert (ident["status"], ident["outcome"], ident["arm"], ident["mechanism_digest"], ident["trial_id"]) == \
+            ("CLOSED", s["outcome"], arm, r["config_digest"], r["trial_id"])
+        assert (ident["role"], ident["task_kind"]) == SESSION_ROLES[s["role"]] \
+            == (s["k5"]["role"], s["k5"]["task_kind"])
+        assert ident["project_id"] == r["project_id"] and w.p.proj("task", ident["task_id"]) is None
+        conf = ident["confinement"]
+        assert conf["outputs_root"] == conf["workspace_root"] + "/outputs" and "/ws/trial-" in conf["workspace_root"]
+        for c in s["tool_calls"]:
+            subj = logged[c["decision_id"]]["input_redacted"]["subject"]
+            assert (subj["run_id"], subj["task_id"], subj["role"], subj["task_kind"]) == \
+                (s["run_id"], ident["task_id"], ident["role"], ident["task_kind"])
         assert s["isolation"]["class"] == "NAMESPACE_NOT_MICROVM" and s["isolation"]["network"].startswith("none")
         for c in s["tool_calls"]:
             d = logged[c["decision_id"]]
@@ -110,6 +124,10 @@ def test_every_arm_runs_end_to_end_through_the_shared_controls_and_is_graded(all
     missing = sorted(set(OBSERVABLE_CONTROLS) - {"policy_floor"})
     assert all(f"control {c} was not observed for every session" in r["qualification_problems"] for c in missing)
     assert MICROVM_SESSION_GAP in r["qualification_problems"] and r["result"] == "DIAGNOSTIC"
+    assert r["arm_session_problems"] == []
+    assert not any(q.startswith("arm sessions") for q in r["qualification_problems"])
+    assert w.controls.identities.problems([x["run_id"] for x in r["sessions"]], arm=arm,
+                                          mechanism_digest=r["config_digest"]) == []
     assert r["budget_rule"] == [] and r["spend"]["model_usd"] <= r["budget_usd"]
     stored = w.record("arm_trial", w.projects[f"trial-{arm}-1"])
     assert stored.version == 2 and dict(stored.data)["status"] == "FINISHED"
@@ -159,7 +177,7 @@ def test_each_arm_executes_its_own_session_structure(all_arms):
     import subprocess
     files = subprocess.run(["git", "--git-dir", str(w.tmp / "candidates.git"), "ls-tree", "-r", "--name-only",
                             results["E"]["candidate"]], capture_output=True, text=True, check=True).stdout.split()
-    assert "PLAN.md" in files and not any(f.startswith("qa_checks/") for f in files)
+    assert "PLAN.md" in files and not any(f.startswith("outputs/") for f in files)
 
 
 def test_compute_scaling_arms_spend_within_five_percent_of_f_and_the_others_at_most_f(all_arms):
