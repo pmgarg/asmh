@@ -587,6 +587,13 @@ class Conductor:
             # a job run writes its own claim and finish records (MaintenanceJobs): not progress by themselves, only
             # what the job changed (a reaped lease, an expired approval) is
             bookkeeping = 2 * sum(1 for v in ran.values() if v == "RAN" or str(v).startswith("FAILED"))
+        if callable(getattr(self.cp, "checkpoint_live_runs", None)):
+            # FR-CP-04: live runs are checkpointed during RUNNING. Bookkeeping, not progress: a stuck run checkpointed
+            # every interval must still be classified as stuck
+            before = self._seq()
+            self._turn(rec, "checkpoints", lambda: [" ".join(str(a.get(k)) for k in ("action", "run", "why")
+                                                             if a.get(k)) for a in self.cp.checkpoint_live_runs(pid)])
+            bookkeeping += self._seq() - before
         moved = max(0, self._seq() - seq0 - bookkeeping)
         now = rec.actions[n0:]
         tokens = self._read_tokens(rec)

@@ -26,7 +26,7 @@ from asmh.core.budget import DIMENSIONS as BUDGET_DIMENSIONS  # noqa: F401
 from asmh.core.budget import BudgetExhausted, BudgetLedger  # noqa: F401
 from asmh.core.budget import account as budget_account, amounts as budget_amounts  # noqa: F401
 from asmh.core.budget import headroom as budget_headroom, resume_headroom as budget_resume_headroom  # noqa: F401
-from asmh.core.checkpoints import Checkpoints, last_good_ref, shadow_ref  # noqa: F401
+from asmh.core.checkpoints import LAST_GOOD, Checkpoints, checkpoint_id, last_good_ref, shadow_ref  # noqa: F401
 from asmh.core.statemachines import K2Model, k2  # noqa: F401
 from asmh.core.intents import (INTENT_GUARDS, IntentOwner, OutcomeUnknown, Reconciler,  # noqa: F401
                                SideEffectExecutor, TargetAdapter, intent_binds, intent_guards, operations,
@@ -44,7 +44,7 @@ __all__ = list(_if_all) + ["EVALUATION_KEYS", "TRIAL_RUNNER", "evaluation_of", "
                            "UnitOfWork", "projection", "DISABLED", "RELEASE_INTENTS", "RUNTIME_PHASE", "refusal",
                            "subject_refusal", "OPERATIONS_RUN_STATES",
                            "BUDGET_DIMENSIONS", "BudgetExhausted", "BudgetLedger", "budget_account", "budget_amounts",
-                           "budget_headroom", "budget_resume_headroom", "Checkpoints", "last_good_ref", "shadow_ref",
+                           "budget_headroom", "budget_resume_headroom", "Checkpoints", "LAST_GOOD", "checkpoint_id", "last_good_ref", "shadow_ref",
                            "Command", "EffectContext", "GuardContext", "ReadView",
                            "RecoveryReport", "TransitionEngine", "TransitionResult", "pair_consistent", "rebuild",
                            "recover", "DispatchReport", "OutboxDispatcher", "INTENT_GUARDS", "IntentOwner",

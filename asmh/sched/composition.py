@@ -30,6 +30,8 @@ Rules
 """
 from __future__ import annotations
 
+import subprocess
+
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Callable, Mapping
@@ -205,6 +207,9 @@ class ControlPlane:
     # C batch 22: run id -> the run's host Git work tree, for the RUN checkpoint a blocking consultation takes just
     # before T07 (None for a run without one, e.g. a store-profile run). Absent = no checkpoint port: T07 stays refused
     run_work_tree_of: Callable[[str], Any] | None = None
+    # FR-CP-04 (CP19-07, S1.3.1): a RUNNING run is checkpointed when its task changed since its last checkpoint (the
+    # first one once the task is RUNNING) and at least every `checkpoint_every_s` seconds of plane time while it runs
+    checkpoint_every_s: float = 300.0
     review_budget: Mapping[str, Any] | None = None                 # D's review jobs; None = not composed
     runtime_guards: Mapping[str, Callable] = field(default_factory=dict)   # C RuntimeGuards(catalogue).guards()
     runtime_for: Callable[[Mapping], Any] | None = None            # C catalogue.select(task).runtime
@@ -1104,6 +1109,50 @@ class ControlPlane:
                 operator_allowed=self.operator_allowed, sandbox_roots=self.sandbox_roots,
                 seal_key=self.protected_seal_key)
         return self._persistent_stores[project_id]
+
+    def checkpoint_live_runs(self, project_id: str) -> list[dict]:
+        """FR-CP-04 (LLD C02.4; CP19-07 S1.3.1): RUN checkpoints during RUNNING, through the plane's run-checkpoint
+        port (C's run_checkpointer over the run's host work tree, or a bundle-only checkpoint of a read-only run). A
+        run of a RUNNING task is checkpointed when it has none yet (the task's change to RUNNING), when the task
+        changed after its latest checkpoint, or when `checkpoint_every_s` of plane time passed since it. A refused
+        checkpoint (lease gone, stale token, no work tree) is reported, never retried in a loop within one call.
+        No checkpoint port composed: [] (nothing to snapshot with; T07 still refuses a suspension without one)."""
+        if self.run_checkpoint is None and getattr(self.requirements, "checkpoint", None) is None:
+            return []
+        now = self.clock.ts()
+        due: list[tuple[str, str]] = []
+        with self.store.read() as u:
+            latest: dict[str, dict] = {}
+            for p in u.projections.list("record:checkpoint"):
+                d = p.data
+                if d.get("scope") == "RUN" and d.get("project_id") == project_id:
+                    k = d.get("key")
+                    if k not in latest or d.get("seq", 0) > latest[k].get("seq", 0):
+                        latest[k] = thaw(d)
+            for t in u.projections.list("task"):
+                if t.state != "RUNNING" or t.data.get("project_id") != project_id:
+                    continue
+                rid = t.data.get("current_run_id")
+                run = u.projections.get("execution_run", rid) if isinstance(rid, str) else None
+                if run is None or run.state != "RUNNING":
+                    continue
+                last = latest.get(rid)
+                if last is None:
+                    due.append((rid, "first"))
+                elif last.get("task_version") != t.version:
+                    due.append((rid, "task_changed"))
+                elif not isinstance(last.get("written_at"), (int, float)) or \
+                        now - float(last["written_at"]) >= self.checkpoint_every_s:
+                    due.append((rid, "interval"))
+        out = []
+        for rid, why in due:
+            try:
+                rec = self._checkpoint_run(rid)
+                out.append({"action": "CHECKPOINT", "run": rid, "why": why, "seq": (rec or {}).get("seq")})
+            except (AsmhError, OSError, subprocess.SubprocessError) as exc:     # a git failure is reported too
+                out.append({"action": "CHECKPOINT_REFUSED", "run": rid, "why": why,
+                            "reason": f"{type(exc).__name__}: {exc}"})
+        return out
 
     def diagnose_run_failures(self, project_id: str) -> list[dict]:
         """CP19-01 drill (D cp68): the verification controller diagnoses every FAILED_RETRYABLE task whose AGENT RUN
