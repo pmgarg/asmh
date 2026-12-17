@@ -713,6 +713,45 @@ def test_a_paid_route_is_refused_without_qualified_isolation_and_a_secret_invent
     assert ok.paid_route_problems() == []
 
 
+def test_an_injected_real_upstream_transport_is_paid_and_refused_on_namespace_isolation(make):
+    """Cold review 2 N2-09: "paid" is derived from the transport, never from "a transport was injected". The
+    production real-upstream transport of tools/pipeline_baseline.py (`_Upstream`, PinnedHTTPS to the provider), or
+    any transport that does not declare itself unpaid, injected into the session route is PAID: the QUALIFIED-isolation
+    and secret-inventory rule refuses it on namespace isolation before any session or call."""
+    import importlib.util
+    from pathlib import Path
+
+    from tests.dev.cp21_arms_world import PROTOCOL
+    root = Path(__file__).resolve().parents[2]
+    sys.path.insert(0, str(root / "tools"))
+    spec = importlib.util.spec_from_file_location("pipeline_baseline_n209", root / "tools/pipeline_baseline.py")
+    pb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pb)
+    w = make(steps(write("calc.py", GOOD), {"text": "done"}))
+    real = pb._Upstream(pb.UPSTREAMS["anthropic"])
+
+    def undeclared(path, headers, body):                      # a plain function forwarding to the scripted model
+        return w.provider(path, headers, body)
+    for transport in (real, undeclared):
+        c = SharedControls.from_plane(w.cp, run_keys=RUN_KEYS, run_kid="k1", **{**w.kw, "transports":
+                                                                                {"scripted": transport}})
+        assert c.paid()
+        assert any("qualified (microVM) session isolation" in x for x in c.paid_route_problems())
+        with pytest.raises(PolicyDenied, match="paid model route refused"):
+            c.gateway(1.0)
+    c = SharedControls.from_plane(w.cp, run_keys=RUN_KEYS, run_kid="k1", **{**w.kw, "transports": {"scripted": real}})
+    from asmh.evals.arm_runner import ArmRunner
+    m = w.mechanism(StandaloneAgent())
+    with pytest.raises(PolicyDenied, match="paid model route is refused"):
+        ArmRunner(c).run(w.spec("A"), m, protocol=PROTOCOL, preregistered=w.prereg(m))
+    assert w.record("arm_trial", w.projects["trial-A-1"]) is None and w.provider.calls == []
+    # the same function DECLARED scripted is unpaid; the provider's PinnedHTTPS can never be declared scripted
+    assert not SharedControls.from_plane(w.cp, run_keys=RUN_KEYS, run_kid="k1",
+                                         **{**w.kw, "transports": {"scripted": ScriptedTransport(undeclared)}}).paid()
+    with pytest.raises(ValidationError):
+        ScriptedTransport(real.https)
+
+
 @pytest.fixture
 def ns(tmp_path):
     from asmh.evals.arm_runner import NamespaceIsolation

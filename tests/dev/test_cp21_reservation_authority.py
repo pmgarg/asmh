@@ -388,15 +388,33 @@ def test_pi_smoke_composes_the_smoke_purpose_with_its_ledger_file():
 
 
 # ------------------------------------------------------------------------------------------------ the workflow (CI)
-def workflow_problems(text: str) -> list[str]:
-    """Why the real-model trial workflow does not bind the paid run to the governance ref's ledger: the ledger must
-    be written from `git show origin/governance/phase1-controls:governance/budget/model-spend.json` (after a fetch
-    of that ref) to a runner path, and that path must reach `model_budget.py check --reservation ... --purpose trial
-    --ledger` and the trial step (ASMH_MODEL_LEDGER); no step may hand the checkout's ledger to either."""
+# Cold review 2 N2-05: every workflow with a PAID step is checked, each under its own purpose. A paid step runs a
+# paid entry point: the real-model development run file, tools/pi_smoke.py, tools/bench_env.py trial, or
+# tools/pipeline_baseline.py calibrate/run (not regrade, which spends nothing).
+PAID_WORKFLOWS = {"real-model-trial.yml": "trial", "pi-smoke.yml": "smoke", "kvm-bench-env.yml": "benchmark"}
+PAID_STEP = re.compile(r"pytest[^\n]*(\$RUN_TEST|kvm_real_|kvm_rm_)|python[^\n]*tools/pi_smoke\.py"
+                       r"|python[^\n]*tools/bench_env\.py\s+trial\b"
+                       r"|python[^\n]*tools/pipeline_baseline\.py\s+(?!regrade\b)")
+
+
+def _steps(text: str):
     wf = yaml.safe_load(text)
     steps = [st for job in (wf.get("jobs") or {}).values() for st in job.get("steps") or []]
-    runs = [(i, str(st.get("run") or ""), {k: str(v) for k, v in (st.get("env") or {}).items()})
+    return [(i, str(st.get("run") or ""), {k: str(v) for k, v in (st.get("env") or {}).items()})
             for i, st in enumerate(steps)]
+
+
+def paid_steps(text: str) -> list[tuple[int, str, dict]]:
+    return [(i, r, env) for i, r, env in _steps(text) if PAID_STEP.search(r) or "ASMH_LEDGER_RUN" in env]
+
+
+def workflow_problems(text: str, purpose: str = "trial") -> list[str]:
+    """Why a paid workflow does not bind its paid steps to the governance ref's ledger: the ledger must be written
+    from `git show origin/governance/phase1-controls:governance/budget/model-spend.json` (after a fetch of that ref)
+    to a runner path, and that path must reach `model_budget.py check --reservation ... --purpose <purpose> --ledger`
+    and every paid step (ASMH_MODEL_LEDGER, with the reservation id), which runs after the gate; no step may hand the
+    checkout's ledger to either, and no unbound check remains."""
+    runs = _steps(text)
     out = []
     fetch = [i for i, r, _ in runs if "git fetch" in r and "governance/phase1-controls" in r]
     show = [(i, r, env) for i, r, env in runs
@@ -411,7 +429,7 @@ def workflow_problems(text: str) -> list[str]:
         out.append("the paid run is not gated by model_budget.py check --reservation")
     commands = [c for _, r, _ in gate for c in re.split(r"\n|;|&&|\|\|", r) if "model_budget.py check" in c]
     if any("--reservation" not in c for c in commands):
-        out.append("an unbound model_budget.py check remains in the trial workflow")
+        out.append("an unbound model_budget.py check remains in the workflow")
     target = None
     if show:
         i, r, env = show[0]
@@ -424,18 +442,39 @@ def workflow_problems(text: str) -> list[str]:
         if fetch and fetch[0] > i:
             out.append("the ledger is shown before the governance ref is fetched")
     for i, r, env in bound:
-        if "--purpose trial" not in r:
-            out.append("the reservation check does not name the trial purpose")
+        if f"--purpose {purpose}" not in r:
+            out.append(f"the reservation check does not name the {purpose} purpose")
         if '--ledger "$ASMH_MODEL_LEDGER"' not in r or env.get("ASMH_MODEL_LEDGER") != target:
             out.append("the reservation check does not read the governance ledger (--ledger \"$ASMH_MODEL_LEDGER\")")
         if show and i < show[0][0]:
             out.append("the reservation check runs before the governance ledger is fetched")
-    trial = [(i, r, env) for i, r, env in runs if "ASMH_LEDGER_RUN" in env]
-    if not trial or any(env.get("ASMH_MODEL_LEDGER") != target for _, _, env in trial):
-        out.append("the trial step does not receive the governance ledger (ASMH_MODEL_LEDGER)")
+    paid = paid_steps(text)
+    if not paid:
+        out.append("no paid step found")
+    for i, r, env in paid:
+        if env.get("ASMH_MODEL_LEDGER") != target:
+            out.append(f"paid step {i} does not receive the governance ledger (ASMH_MODEL_LEDGER)")
+        if "ASMH_LEDGER_RUN" not in env and "--ledger-run" not in r:
+            out.append(f"paid step {i} is not given the dispatch's reservation (ASMH_LEDGER_RUN or --ledger-run)")
+        if not bound or i < bound[0][0]:
+            out.append(f"paid step {i} runs before the reservation gate")
     if any("governance/budget/model-spend.json" in r and f"{GOV_REF}:" not in r for _, r, _ in runs):
         out.append("a step reads the dispatched checkout's ledger")
     return out
+
+
+def test_every_workflow_with_a_paid_step_is_checked():
+    """A new workflow that runs a paid entry point must be added to PAID_WORKFLOWS (and so be checked)."""
+    found = {p.name for p in (ROOT / ".github/workflows").glob("*.yml") if paid_steps(p.read_text())}
+    assert found == set(PAID_WORKFLOWS), found
+
+
+@pytest.mark.parametrize("name", sorted(PAID_WORKFLOWS))
+def test_every_paid_workflow_on_the_candidate_binds_the_governance_ledger(name):
+    """Fails for kvm-bench-env.yml until the governance patch (fetch the governance ledger, check --reservation
+    --purpose benchmark --ledger, ASMH_MODEL_LEDGER and ASMH_LEDGER_RUN to the paid steps) lands on the candidate:
+    workflows are a protected path (cold review 2 N2-05)."""
+    assert workflow_problems((ROOT / ".github/workflows" / name).read_text(), PAID_WORKFLOWS[name]) == []
 
 
 def test_the_trial_workflow_on_the_candidate_binds_the_governance_ledger():
@@ -490,3 +529,34 @@ def test_the_workflow_check_accepts_the_bound_form_and_refuses_the_unbound_and_c
     # the pre-patch candidate form (check --reservation on the checkout's ledger) is refused
     pre = GOOD.replace(' --purpose trial --ledger "$ASMH_MODEL_LEDGER"', "")
     assert workflow_problems(pre)
+
+
+def test_the_workflow_check_refuses_an_unbound_paid_step_of_every_kind():
+    """Cold review 2 N2-05: a paid benchmark step (bench_env.py trial, pipeline_baseline.py calibrate/run) without the
+    governance ledger or the reservation, or before the gate, is refused; a no-spend regrade is not a paid step."""
+    bench = GOOD.replace("--purpose trial", "--purpose benchmark").replace(
+        "run: uv run --frozen python -m pytest -q tests/dev/kvm_real_model_trial.py",
+        'run: uv run --frozen python tools/pipeline_baseline.py "$MODE" --budget-usd "$BUDGET"')
+    assert bench != GOOD and paid_steps(bench) and workflow_problems(bench, "benchmark") == []
+    assert workflow_problems(bench, "trial")                                       # another purpose
+    for old, new in (("          ASMH_LEDGER_RUN: ${{ inputs.ledger_run }}\n", ""),
+                     ("          ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json\n        run: uv",
+                      "        run: uv")):
+        bad = bench.replace(old, new)
+        assert bad != bench, old
+        assert workflow_problems(bad, "benchmark"), old
+    extra = bench + """      - name: second paid step, unbound
+        run: uv run --frozen python tools/bench_env.py trial --budget-usd 5
+"""
+    assert any("paid step" in p for p in workflow_problems(extra, "benchmark"))
+    early = bench.replace("      - name: gate", """      - name: early
+        env:
+          ASMH_LEDGER_RUN: ${{ inputs.ledger_run }}
+          ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
+        run: uv run --frozen python tools/bench_env.py trial --budget-usd 5
+      - name: gate""")
+    assert any("before the reservation gate" in p for p in workflow_problems(early, "benchmark"))
+    regrade = bench + """      - name: regrade (no spend)
+        run: uv run --frozen python tools/pipeline_baseline.py regrade --run-dir x --report y --out z
+"""
+    assert workflow_problems(regrade, "benchmark") == []

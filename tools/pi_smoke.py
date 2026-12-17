@@ -10,8 +10,10 @@ BudgetControl, settlement from the provider's usage), and the task must end VERI
   python tools/pi_smoke.py --budget-usd 0.05 [--model claude-haiku-5-5] [--key-file PATH] [--ledger-run URL]
 
 Before dispatch the run must have an OPEN entry in governance/budget/model-spend.json (reserved_usd >= budget),
-added by workstream A on a governance branch; the gateway refuses to start otherwise (aggregate_cover), and
-tools/model_budget.py check --usd <budget> is the workflow's own first step. Prints one JSON report; exit 0 only
+added by workstream A on a governance branch; the gateway refuses every paid call otherwise (reservation_rules.evaluate
+on the governance ledger copy, SMOKE purpose) and claims the reservation for this process in the runner's
+consumed-reservation registry before the first call (single use: a second dispatch on it is refused), and
+tools/model_budget.py check --reservation is the workflow's own gate. Prints one JSON report; exit 0 only
 when the task reached VERIFYING within budget and the run's recorded model provenance is PROVIDER (real model).
 """
 from __future__ import annotations

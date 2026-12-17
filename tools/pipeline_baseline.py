@@ -51,6 +51,7 @@ from asmh.evals.scoring import interface_breaks, multi_step_scores, project_metr
 from asmh.evals.validity import (grader_identity, require_grader, run_build_check, run_hidden_tests,  # noqa: E402
                                  run_repo_suite)
 from asmh.security.gateway import GatewayConfig, ModelGateway, Price  # noqa: E402
+from asmh.security.model_routes import ScriptedTransport  # noqa: E402
 from asmh.security.secrets import file_secret, read_secret_file  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -134,7 +135,10 @@ def _pi_models(host_ip: str, model: str) -> str:
 
 class _Upstream:
     """Transport for the gateway: the guest's /v1/messages goes to the profile's host and path prefix, with the
-    profile's credential header (the key is injected by the gateway's secret source, never seen by the guest)."""
+    profile's credential header (the key is injected by the gateway's secret source, never seen by the guest). It is
+    the provider: PAID (B's gateway checks and claims the benchmark reservation before every call; cold review 2
+    N2-09 — any transport not declared unpaid is paid, and this one says so explicitly)."""
+    paid = True
 
     def __init__(self, profile: dict):
         self.profile = profile
@@ -248,7 +252,14 @@ def grade_attempt(task, snaps: dict[int, Path], start: Path, admitted: tuple[str
 # ------------------------------------------------------------------ executor
 class VmExecutor:
     def __init__(self, artefacts: Path, rootfs: Path, out: Path, model: str, price: Price, upstream: str,
-                 cache: Path, slot: int = 2, timeout_s: int = 1800, session=None, parallel: int = 1):
+                 cache: Path, slot: int = 2, timeout_s: int = 1800, session=None, parallel: int = 1,
+                 reservation: str | None = None, ledger_path: Path | None = None):
+        # cold review 2 N2-05: the real (paid) path spends only under the dispatch's open benchmark reservation in the
+        # governance ledger copy (bench_env.benchmark_reservation, checked by main for the whole budget first)
+        if session is None and not (reservation and ledger_path):
+            raise SystemExit("refused: the paid baseline needs the benchmark reservation and the governance ledger "
+                             "(bench_env.benchmark_reservation); nothing was spent")
+        self.reservation, self.ledger_path = reservation, ledger_path
         self.artefacts, self.rootfs, self.out, self.model, self.price = artefacts, rootfs, out, model, price
         self.profile = UPSTREAMS[upstream]
         self.secret = file_secret(self.profile["key_file"]) if session is None else (lambda: "unused")
@@ -276,9 +287,12 @@ class VmExecutor:
         slot = self.slot if slot is None else slot
         d = self.out / c.id / task.id / f"trial-{k}" / f"sample-{n}"
         d.mkdir(parents=True, exist_ok=True)
-        gw = ModelGateway(GatewayConfig(self.profile["host"], {self.model: self.price}, budget, self.secret,
-                                        max_output_tokens=MAX_TOKENS, usage_log=str(d / "usage.jsonl")),
-                          transport=_Upstream(self.profile) if self.session is be.agent_vm_session else None)
+        cfg = GatewayConfig(self.profile["host"], {self.model: self.price}, budget, self.secret,
+                            max_output_tokens=MAX_TOKENS, usage_log=str(d / "usage.jsonl"))
+        if self.session is be.agent_vm_session:      # paid: B's RoutedGateway on the benchmark reservation
+            gw = be.benchmark_gateway(cfg, self.reservation, self.ledger_path, transport=_Upstream(self.profile))
+        else:                                        # builder tests (injected session): nothing can be forwarded
+            gw = ModelGateway(cfg, transport=ScriptedTransport(be._no_upstream))
         start = self._start(task, self.out / "_start" / task.id)
         snaps: dict[int, Path] = {}
         digests: dict[str, str] = {}
@@ -389,7 +403,8 @@ COST_FACTORS = {"PLAIN_AGENT": 1, "BEST_OF_N": N_SAMPLES, "SEQUENTIAL_REFINEMENT
 def calibrate(a, price: Price, ex: "VmExecutor | None" = None) -> int:
     """One plain-agent sample per task in the real environment, each capped at budget/len(tasks): measures what one
     sample costs, so the owner can set the baseline cap from data. Not a baseline: no grading, no report claim."""
-    ex = ex or VmExecutor(a.artefacts, a.rootfs, a.out, a.model, price, a.upstream, a.cache)
+    ex = ex or VmExecutor(a.artefacts, a.rootfs, a.out, a.model, price, a.upstream, a.cache,
+                          reservation=a.reservation, ledger_path=a.ledger_path)
     cfg = SimpleNamespace(id="calibration")             # _sample only names the output directory with it
     cap = a.budget_usd / len(a.tasks)
     rows, leaked = [], False
@@ -524,7 +539,9 @@ def main(argv=None) -> int:
         p.add_argument("--tasks", nargs="+", required=True)
         p.add_argument("--trials", type=int, default=5)
         p.add_argument("--model", required=True)
-        p.add_argument("--budget-usd", type=float, required=True, help="TOTAL cap over all four configurations")
+        p.add_argument("--budget-usd", type=float, required=True,
+                       help="TOTAL cap over all four configurations (at most USD 10; calibrate and run need "
+                            "ASMH_MODEL_LEDGER and ASMH_LEDGER_RUN, an open benchmark reservation)")
         p.add_argument("--price", nargs=2, type=float, required=True, metavar=("IN", "OUT"),
                        help="worst-case USD per million input/output tokens for the reservation")
         p.add_argument("--long-price", nargs=3, type=float, metavar=("IN", "OUT", "ABOVE_TOKENS"),
@@ -541,8 +558,8 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "regrade":
         return regrade(a)
-    if not 0 < a.budget_usd <= 20:
-        ap.error("--budget-usd must be in (0, 20] (owner-approved cap)")
+    if not 0 < a.budget_usd <= be.MAX_RUN_USD:
+        ap.error(f"--budget-usd must be in (0, {be.MAX_RUN_USD:g}] (per-run maximum of a benchmark reservation)")
     lp = a.long_price
     price = Price(*a.price, *(lp[:2] if lp else ()), *((int(lp[2]),) if lp else ()))
     per_cfg = a.budget_usd / len(ROLES)
@@ -553,11 +570,15 @@ def main(argv=None) -> int:
     if a.cmd == "plan":
         print(json.dumps(plan, indent=1))
         return 0 if per_trial > 2 * worst_call else 1
+    # cold review 2 N2-05: a paid mode spends only under the dispatch's open benchmark reservation, checked for the
+    # whole budget here before anything starts (and by B's gateway before every call)
+    a.reservation, a.ledger_path = be.benchmark_reservation(a.budget_usd)
     if a.cmd == "calibrate":
         return calibrate(a, price)
     spec, verifier = build_spec(a.tasks, a.model, per_cfg, a.trials, UPSTREAMS[a.upstream]["host"],
                                 environment_digest(be.session_environment(a.rootfs).digest(), grader_identity()))
-    ex = VmExecutor(a.artefacts, a.rootfs, a.out, a.model, price, a.upstream, a.cache, parallel=a.parallel)
+    ex = VmExecutor(a.artefacts, a.rootfs, a.out, a.model, price, a.upstream, a.cache, parallel=a.parallel,
+                    reservation=a.reservation, ledger_path=a.ledger_path)
     report = run_comparison(spec, ex, verifier, parallel=a.parallel)
     report["pipeline_baseline"] = {"cr": "CR-0006", "plan": plan, "model": a.model, "upstream": a.upstream,
                                    "definitions": {"BEST_OF_N": f"{N_SAMPLES} samples, visible-feedback selection",
