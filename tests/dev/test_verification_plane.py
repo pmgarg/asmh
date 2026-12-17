@@ -48,6 +48,8 @@ def test_the_plane_composes_every_component_on_the_real_control_plane(p, evidenc
     # S1.9.6: level 4 falls back to the human semantic review; CP19-02: TEST_REVIEW gets the null-candidate run
     assert plane.verifier.semantic_review is not None
     assert p.cp.vacuity_executor is not None and p.cp.vacuity_port == int(IF.TRIAL_PRODUCT.get("service_port", 8080))
+    # S1.3.1 / FR-CP-04: verifying tasks get VERIFICATION checkpoints through A's Checkpoints.write
+    assert plane.controller.checkpoint == p.cp.checkpoints.write
     for name, work in plane.workers().items():                         # one round with nothing to do yet
         assert isinstance(work(p.prj), list), name
     with pytest.raises(Exception):                                     # one verification controller per control plane

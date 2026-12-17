@@ -115,6 +115,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     publisher = EvidencePublisher(evidence_producer, evidence_store_of(project_id), project_id, cp.clock.iso,
                                   {"version": policy["version"], "digest": policy["digest"]}, harness_version)
     vc = controller if controller is not None else cp.verification(verifier, publisher)
+    if getattr(vc, "checkpoint", None) is None and getattr(cp, "checkpoints", None) is not None:
+        vc.checkpoint = cp.checkpoints.write          # S1.3.1: VERIFICATION checkpoints of verifying tasks
     build_job = build_jobs(cp.engine, repo_of=repo_of, product_of=product_of, protected_store_of=store_of,
                            run_result_of=run_result_of)
     system = SystemVerification(cp.engine, verifier, publisher, cp.clock.iso)
