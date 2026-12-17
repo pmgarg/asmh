@@ -68,9 +68,11 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         (DIR: its state directory). Reads the trial's identity record (with the runner's trial-state key) and the
         change a refused resume met (DIR/reconciliation-request.json, checked against the record), shows every changed
         field (old -> new) and the lost process's charge (its full allowance unless --lost-process-charged-usd lowers
-        it), asks for the confirmation phrase, and signs with your own INDEPENDENT_VERIFIER or OWNER_APPROVER key into
-        DIR/reconciliation.json (default; never overwritten). The resume verifies it against the reviewer register and
-        the exact identity record: it applies once, to this generation only
+        it), asks for the confirmation phrase, and signs with your own OWNER_APPROVER key (cold review 3 N3-04: the
+        owner's role only; an INDEPENDENT_VERIFIER key is refused) into DIR/reconciliation.json (default; never
+        overwritten). The resume verifies it against the reviewer register of the PROTECTED governance ref (the
+        workflow's $ASMH_REVIEWER_REGISTER, never the dispatched checkout's) and the exact identity record: it applies
+        once, to this generation only. The key must be registered ACTIVE on governance/phase1-controls
 
 The credential file path may also come from ASMH_REVIEWER_CREDENTIAL_FILE (a path, never a key).
 """
@@ -311,8 +313,12 @@ def test_review(cred, packet: dict, *, verdicts: list[str], notes: str, confirm,
 
 def reconcile(cred, state: Path, *, reason: str, lost_process_charged_usd: float | None, confirm) -> dict:
     """The owner's signed reconciliation of the trial kept in `state` (see asmh.evals.trial_resume, N2-08). The change
-    is the one the refused resume recorded, accepted only when it answers the CURRENT identity record."""
+    is the one the refused resume recorded, accepted only when it answers the CURRENT identity record. Cold review 3
+    N3-04: the owner's OWNER_APPROVER key only (TR.RECONCILIATION_SIGNER_ROLES), refused before anything is read."""
     from asmh.evals import trial_resume as TR
+    if cred.role not in TR.RECONCILIATION_SIGNER_ROLES:
+        raise PolicyDenied(f"{cred.identity} holds {cred.role}: a trial reconciliation is signed with the owner's "
+                           f"{'/'.join(TR.RECONCILIATION_SIGNER_ROLES)} key only")
     rec = TR.read_record(state)                       # authenticated with the runner's trial-state key
     req_path = Path(state) / TR.RECONCILIATION_REQUEST
     accept: dict = {}

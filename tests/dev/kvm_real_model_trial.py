@@ -20,6 +20,7 @@ project reached DONE). QUALIFIED is never reached here.
 
   ASMH_BENCH_ARTEFACTS=<dir> ASMH_TRIAL_ROOTFS=<rootfs.ext4> ASMH_KVM_REPORT=<out.json> ASMH_MODEL_BUDGET_USD=<usd> \\
   ASMH_LEDGER_RUN=<reservation> ASMH_MODEL_LEDGER=<governance ref's model-spend.json> \\
+  ASMH_REVIEWER_REGISTER=<governance ref's governance/reviewers/register.json, outside the checkout> \\
   [ASMH_MODEL_KEY_FILE=~/.config/asmh/anthropic-api-key] [ASMH_TRIAL_STATE_KEY_FILE=~/.config/asmh/trial-state-key] \\
     python -m pytest -q -p no:cacheprovider tests/dev/kvm_real_model_trial.py
 
@@ -528,9 +529,10 @@ def _environment(variant: str, artefacts: Path, rootfs: Path, pi_image: str) -> 
 def _reconciliation(state: Path) -> tuple[dict | None, Path | None]:
     """CP20-05: an explicit reconciliation record the owner put on the runner, at $ASMH_RESUME_RECONCILIATION or
     <state>/reconciliation.json; None when there is none. Checkpoint 21 cold review 2 N2-08: it must be SIGNED
-    (asmh-trial-reconciliation/2, tools/reviewer_cli.py reconcile --state <state>) by an ACTIVE registered owner key;
-    TR.resume verifies it against the reviewer register (_reconciliation_trust) and the exact identity record, and
-    refuses plain JSON, an edited, foreign-trial or replayed record."""
+    (asmh-trial-reconciliation/2, tools/reviewer_cli.py reconcile --state <state>) by an ACTIVE registered
+    OWNER_APPROVER key (cold review 3 N3-04); TR.resume verifies it against the PROTECTED governance ref's reviewer
+    register (_reconciliation_trust) and the exact identity record, and refuses plain JSON, an edited, foreign-trial or
+    replayed record."""
     path = Path(os.environ.get("ASMH_RESUME_RECONCILIATION") or state / "reconciliation.json")
     if not path.is_file():
         return None, None
@@ -540,25 +542,38 @@ def _reconciliation(state: Path) -> tuple[dict | None, Path | None]:
         raise TR.TrialStateError(f"reconciliation record {path.name} is not valid JSON: {exc}") from None
 
 
+def _governance_register():
+    """Cold review 3 N3-04: the reviewer register every owner signature of this trial is verified against (a
+    reconciliation, the person's source review): the copy the workflow fetched from the PROTECTED governance ref
+    (origin/governance/phase1-controls:governance/reviewers/register.json) to $RUNNER_TEMP, named by
+    $ASMH_REVIEWER_REGISTER. Never ROOT/governance/reviewers/register.json: the dispatched checkout is whatever branch
+    was dispatched, so a key added there would sign. Missing, or a path inside the checkout: TR.TrialStateError."""
+    return TR.governance_register(os.environ.get(TR.REVIEWER_REGISTER_ENV), checkout=ROOT)
+
+
 def _reconciliation_trust(rec_doc: dict | None):
-    """The register a signed reconciliation is verified against: the repository's owner-registered reviewer register,
-    as for the person's source and test reviews (None when there is no reconciliation to verify)."""
-    from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
+    """The register a signed reconciliation is verified against: the protected governance ref's reviewer register
+    (_governance_register; None when there is no reconciliation to verify). Fail closed: with a reconciliation on the
+    runner and no governance register the resume is refused before anything is loaded or written: nothing the record
+    states takes effect (remove it to resume with the lost process charged its whole allowance; an environment change
+    stays refused)."""
+    from asmh.evals.reviewers import ReviewerTrust
     if rec_doc is None:
         return None
-    return ReviewerTrust(ReviewerRegister.load(ROOT / "governance/reviewers/register.json"))
+    return ReviewerTrust(_governance_register())
 
 
 def _source_review(report: dict):
     """CR-0017 part 2 (owner card 2026-12-16): the person reviews the source of a run with prohibitions on this runner.
     Packets go to $ASMH_SOURCE_REVIEW_DIR (default ~/asmh-source-reviews/<run>); the person signs with their own
-    registered key (tools/reviewer_cli.py source-review --wait); the register is the repository's owner-registered one."""
-    from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
+    registered key (tools/reviewer_cli.py source-review --wait). Cold review 3 N3-04: the register is the PROTECTED
+    governance ref's (_governance_register), never the dispatched checkout's."""
+    from asmh.evals.reviewers import ReviewerTrust
     from asmh.evals.source_review import SourceReviewPort
     root = Path(os.environ.get("ASMH_SOURCE_REVIEW_DIR") or Path.home() / "asmh-source-reviews")
     review_dir = Path(report["source_review_dir"]) if report.get("source_review_dir") else \
         root / f"run-{os.environ.get('GITHUB_RUN_ID') or 'local'}"
-    trust = ReviewerTrust(ReviewerRegister.load(ROOT / "governance/reviewers/register.json"))
+    trust = ReviewerTrust(_governance_register())
     report["source_review"] = {"dir": f"~/{review_dir.relative_to(Path.home())}" if review_dir.is_relative_to(Path.home())
                                else str(review_dir), "wait_s": F.SOURCE_REVIEW_WAIT_S}
 
@@ -594,6 +609,7 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     key_file = Path(os.environ.get("ASMH_MODEL_KEY_FILE", Path.home() / ".config/asmh/anthropic-api-key"))
     assert key_file.is_file(), "the model key lives only on the self-hosted runner"
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
+    _governance_register()      # N3-04: no governance reviewer register, no trial (refused before the trial opens)
 
     def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
         return {"pi": True, "microvm": {"artefacts": artefacts, "rootfs": rootfs},

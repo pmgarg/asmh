@@ -7,7 +7,13 @@ task is leased by the composed control plane, a real Pi container makes the edit
 model call goes through B's RoutedGateway (pinned model, aggregate-ledger cover, per-call reservation on A's
 BudgetControl, settlement from the provider's usage), and the task must end VERIFYING with calc.py fixed.
 
-  python tools/pi_smoke.py --budget-usd 0.05 [--model claude-haiku-5-5] [--key-file PATH] [--ledger-run URL]
+  python tools/pi_smoke.py --budget-usd 0.05 --ledger-file PATH [--model claude-haiku-5-5] [--key-file PATH]
+      [--ledger-run URL]
+
+--ledger-file (or $ASMH_MODEL_LEDGER) is REQUIRED: the copy of governance/budget/model-spend.json the workflow
+fetched from the protected governance/phase1-controls ref to the runner's temp directory (cold review cp21 P1-1,
+cold review 3 residual). There is no fallback to the dispatched checkout's ledger, and a path inside the checkout is
+refused.
 
 Before dispatch the run must have an OPEN entry in governance/budget/model-spend.json (reserved_usd >= budget),
 added by workstream A on a governance branch; the gateway refuses every paid call otherwise (reservation_rules.evaluate
@@ -53,17 +59,36 @@ def gateway_price(model: str):
     return Price(*PRICES[model], **extra)
 
 
+def ledger_file_problem(path: str | None) -> str | None:
+    """Why `path` is not the governance ref's ledger copy this smoke may spend against (None: it may be used): no path
+    given (no fallback to the checkout's governance/budget/model-spend.json), a path inside the dispatched checkout,
+    or no such file."""
+    if not path or not str(path).strip():
+        return ("refused: no ledger file: give --ledger-file or ASMH_MODEL_LEDGER (the protected governance ref's "
+                "model-spend.json as fetched by the workflow); the checkout's ledger is never used")
+    p = Path(path).expanduser()
+    if p.resolve().is_relative_to(ROOT.resolve()):
+        return ("refused: the ledger file is inside the dispatched checkout; spend is authorised only by the protected "
+                "governance ref's copy (fetched to the runner's temp directory)")
+    if not p.is_file():
+        return "refused: the ledger file does not exist"
+    return None
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--budget-usd", type=float, required=True)
     ap.add_argument("--model", default="claude-haiku-5-5")
     ap.add_argument("--key-file", default=str(Path.home() / ".config/asmh/anthropic-api-key"))
     ap.add_argument("--ledger-run", default=None, help="aggregate-ledger run URL (default: this Actions run)")
-    # cold review cp21 P1-1: the authoritative ledger is the governance ref's copy the workflow fetched
-    # (ASMH_MODEL_LEDGER); the checkout's file remains the fallback only until pi-smoke.yml passes it
-    ap.add_argument("--ledger-file", default=os.environ.get("ASMH_MODEL_LEDGER")
-                    or str(ROOT / "governance/budget/model-spend.json"))
+    # cold review cp21 P1-1 (residual in cold review 3): the authoritative ledger is the governance ref's copy the
+    # workflow fetched (pi-smoke.yml passes --ledger-file "$ASMH_MODEL_LEDGER"); never the dispatched checkout's file
+    ap.add_argument("--ledger-file", default=os.environ.get("ASMH_MODEL_LEDGER"))
     a = ap.parse_args(argv)
+    problem = ledger_file_problem(a.ledger_file)
+    if problem:
+        print(problem, file=sys.stderr)
+        return 2
     if not 0 < a.budget_usd <= 1.0:
         print("budget must be in (0, 1] USD for a smoke run", file=sys.stderr)
         return 2
