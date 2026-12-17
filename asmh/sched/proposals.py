@@ -120,7 +120,8 @@ class ProposalPipeline:
                                             if isinstance(o, dict) else o for o in comp["test_obligations"]]
             env["body"] = dict(body, compilation=comp)
         elif env.get("kind") == "protected_test.submit" and isinstance(body, dict) and isinstance(body.get("test"), dict):
-            env["body"] = dict(body, test={k: v for k, v in body["test"].items() if k != "launch"})
+            # CR-0022: the protected test's `disk` expectation is D's overlay too (validate_protected_test)
+            env["body"] = dict(body, test={k: v for k, v in body["test"].items() if k not in ("launch", "disk")})
         errs = sorted({f"{'/'.join(map(str, e.absolute_path)) or '(root)'}: {e.message}"
                        for e in self._envelope.iter_errors(env)})
         if errs:

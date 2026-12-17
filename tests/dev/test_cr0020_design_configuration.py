@@ -7,6 +7,7 @@ from __future__ import annotations
 from asmh.sched import design_stage as DS
 from tests.dev.test_design_stage import World, preds
 from tests.dev.test_proposals import wd  # noqa: F401
+from tests.dev.test_design_stage import _no_request_in_these_fixtures  # noqa: F401  (autouse: no accepted request here; CR-0021 gates are tested in test_run41_approved_coverage)
 
 
 def _comp(**over):

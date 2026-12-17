@@ -394,7 +394,12 @@ def compilation(p, interfaces=("IF-APPROVE",), kind=None):
     if kind:                                 # a read-only operation of the given kind (GET: no durable state)
         iface = dict(iface, kind=kind, semantics=dict(iface["semantics"], operation="GET /add"),
                      signature={"operation": "GET /add"})
-    base.update(project_id=p.prj, interfaces=[dict(iface, id=i, realises=crits) for i in interfaces],
+    # D's capability register (composed at protected_test.submit): a tier-2 obligation is verified by a controller-
+    # observed black-box test only when its interface is served over the network and its trigger is a call (the K5
+    # example's UI_VIEW "x" with an EVENT trigger has no phase 1 route, so its tests were refused)
+    served = (lambda i: {}) if kind else (lambda i: {"signature": {"operation": f"POST /{i[3:].lower()}"}})
+    ob = dict(ob, contract=dict(ob["contract"], trigger={"kind": "CALL", "ref": "x"}))
+    base.update(project_id=p.prj, interfaces=[dict(iface, id=i, realises=crits, **served(i)) for i in interfaces],
                 test_obligations=[dict(ob, id=f"TO-{i[3:]}", interfaces=[i], criteria=crits, tier=2)
                                   for i in interfaces],
                 implementation_order=[{"interfaces": list(interfaces), "layer": "api", "step": 1}])

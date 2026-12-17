@@ -42,12 +42,13 @@ from asmh.core.api import (budget_account, Reconciler, SideEffectExecutor, inten
                            evaluation_of, k2, record_digest, thaw)
 
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark
-from asmh.adapters.api import (IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
+from asmh.adapters.api import (run_checkpointer, IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
                                RunEndpoints, TrajectoryRecorder, register_runtime_effects)
 from asmh.policy.api import EngineBundleHighWater, PolicyBundleRegistry
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, PolicyEnforcementPoint, compose_binds,
                              dispatch_by_machine, make_effects, run_permission_decider)
-from asmh.req.api import REQUIREMENT_GUARDS, RequirementsService, requirement_binds
+from asmh.req.api import (REQUIREMENT_GUARDS, RESOLUTION_RECORD, RESOLUTION_SUBJECT, RequirementsService,
+                           compose_resolution_reader, request_resolution_binds, requirement_binds)
 from asmh.req.api import proposal_committers as req_committers
 from asmh.sched.integration.controller import (BASELINE_RECORD, INTEGRATION_CONTROLLER, BaselineSources,
                                                IntegrationController, latest_verified_baseline)
@@ -71,13 +72,13 @@ from asmh.sched.recovery import RecoveryManager
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.security.api import (DependencyController, EngineRunLeases, IsolationRecorder, RoutedGateway, RunCredentials,
                                SandboxManager, WorkloadIdentityIssuer, api_token_verifier, broker_effects,
-                               sandbox_effects)
+                               dependency_committers, sandbox_effects)
 from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, evidence_node_versions, evidence_status,
                              thread_effects, trace_guards,
                              trace_impact)
 from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
-from asmh.verify.api import persistent_protected_store, requirements_view
+from asmh.verify.api import judged_review_binds, persistent_protected_store, requirements_view
 from asmh.thread.api import proposal_committers as thread_committers
 from asmh.verify.api import (task_verification_guards, DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
                              EVAL_OPERATOR, MonitorEnforcer, ProtectedTestJobs, ReviewJobService, VerificationController,
@@ -200,6 +201,9 @@ class ControlPlane:
     revoked_evidence: Callable[[], Any] | None = None              # signed revocations over the project stores (A11)
     waiver_authority: Any = None                                   # B WaiverAuthority (signed owner authorization)
     workspace_of: Callable[[Mapping], Any] | None = None           # run data -> its Git work tree (checkpoints)
+    # C batch 22: run id -> the run's host Git work tree, for the RUN checkpoint a blocking consultation takes just
+    # before T07 (None for a run without one, e.g. a store-profile run). Absent = no checkpoint port: T07 stays refused
+    run_work_tree_of: Callable[[str], Any] | None = None
     review_budget: Mapping[str, Any] | None = None                 # D's review jobs; None = not composed
     runtime_guards: Mapping[str, Callable] = field(default_factory=dict)   # C RuntimeGuards(catalogue).guards()
     runtime_for: Callable[[Mapping], Any] | None = None            # C catalogue.select(task).runtime
@@ -235,6 +239,8 @@ class ControlPlane:
                                                            threat_model.spec_binds_provider(self.profiles_of)),
                               "protected_test": protected_test_binds(                   # D: TEST_REVIEW (FR-VR-06)
                                   lambda pid: self.protected_store_of(pid) if self.protected_store_of else None),
+                              "judged_review": judged_review_binds,     # D: human judged review (CR-0017 part 2)
+                              RESOLUTION_SUBJECT: request_resolution_binds,   # C: owner resolution (CR-0021)
                               **dict(self.binds)}
         self.leases = LeaseManager(None, clock=self.clock.ts, ttl=self.lease_ttl)
         self.lifecycle = ProjectLifecycle()
@@ -251,6 +257,9 @@ class ControlPlane:
                                               merge_binding_current=self._merge_binding_current,
                                               policy_engine=self.policy_engine,
                                               decision_context=self._intent_decision_context)
+        # CR-0021: a request part's exclusion, ambiguity or conflict counts as resolved only through B's owner-only
+        # reader (a GRANTED owner ASK decided by a human owner, bound to the current resolution record)
+        compose_resolution_reader(self.approval_guards.owner_resolution_current)
         self._books: dict[str, DiagnosisBook] = {}
         self.owners: dict[str, str] = {}
         guards: dict[str, Callable] = {}
@@ -316,7 +325,13 @@ class ControlPlane:
             self.review_jobs = ReviewJobService(self.engine, self.clock.iso, dict(self.review_budget))
         self.requirements = RequirementsService(self.engine, approvals=ApprovalsPort(self.approvals, self._project_of),
                                                 jobs=self.review_jobs or _NoReviewJobs(), clock=self.clock.iso,
-                                                operator_allowed=self.operator_allowed)   # CR-0012 amendment 1
+                                                operator_allowed=self.operator_allowed,   # CR-0012 amendment 1
+                                                # C batch 22: a blocking consultation checkpoints its run just
+                                                # before T07 (guard checkpoint_current); without a work tree port
+                                                # nothing is checkpointed and T07 stays refused (fail closed)
+                                                checkpoint=run_checkpointer(self.engine, self.checkpoints.write,
+                                                                            workspace_path_of=self.run_work_tree_of)
+                                                if self.run_work_tree_of is not None else None)
         self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts)
         self._reconciler: Reconciler | None = None
         self._gates: dict[str, GateService] = {}
@@ -474,7 +489,8 @@ class ControlPlane:
 
     def _project_of(self, subject: Mapping) -> str:
         with self.store.read() as u:
-            p = u.projections.get(subject["type"], subject["id"])
+            kind = f"record:{RESOLUTION_RECORD}" if subject["type"] == RESOLUTION_SUBJECT else subject["type"]
+            p = u.projections.get(kind, subject["id"])
         pid = None if p is None else p.data.get("project_id")
         if not isinstance(pid, str):
             raise ValidationError(f"{subject['type']} {subject['id']} has no project")
@@ -956,7 +972,8 @@ class ControlPlane:
                           verify_ports: Mapping[str, Callable] | None = None,
                           owners: Mapping[str, Mapping[str, Callable]] | None = None) -> ProposalPipeline:
         """The proposal validation pipeline (C02.9) for C's run sink, with every owner's committers: A (task graph,
-        design-stage records), B (memory.propose, trace_link.propose over this plane's node versions), C (requirement
+        design-stage records), B (memory.propose, trace_link.propose over this plane's node versions, dependency
+        proposals to the project's DependencyController), C (requirement
         drafts, derivations, clarifications, discovery and elicitation reports, constraints, consultations) and D
         (protected tests, merge requests, rubric scores: each only when all its ports are supplied in `verify_ports`;
         the protected store, the current design's obligations and the approved criteria come from this plane).
@@ -965,6 +982,10 @@ class ControlPlane:
         ports = {"protected_store_of": self.protected_store_of, "obligation_of": self._obligation,
                  "approved_criteria_of": self._approved_criteria, "critical_of": self._critical,
                  "integration_of": self._integration.get,
+                 "configuration_of": self._configuration,
+                 # D's capability register at protected_test.submit (runs 40, 41, 43: a BLACK_BOX test was admitted for
+                 # an obligation whose declared side effects no controller-observed test can see, and reported PASS)
+                 "compilation_of": self._compilation,
                  **({"request_test_review": review_request_port(self.approvals, self.protected_store_of)}
                     if self.protected_store_of else {}),
                  **dict(verify_ports or {})}
@@ -975,6 +996,9 @@ class ControlPlane:
                                                      call_reservation_of=lambda: self.call_reservation_for)),
                             ("A", design_committers(self.engine, self.clock.dt)),
                             ("B", thread_committers(self.engine, current_of=self._trace_versions, clock=self.clock.iso)),
+                            # CP18 policy signing 9.1: the agent's dependency proposals reach the project's composed
+                            # DependencyController (admission, never installation); none composed: fail closed
+                            ("B", dependency_committers(self._dependencies.get)),
                             ("C", req_committers(self.requirements)),
                             ("D", verify_committers(**ports)),
                             *sorted((owners or {}).items())):
@@ -1004,6 +1028,21 @@ class ControlPlane:
             if o.get("id") == obligation_id:
                 return o
         return None
+
+    def _compilation(self, project_id: str) -> Mapping[str, Any] | None:
+        """D's compilation_of port (capability register): the project's CURRENT, valid design compilation (None: no
+        valid design, so D judges the test by its mode alone)."""
+        with self.store.read() as u:
+            content, _ = compilation_of(current_design_record(ReadView(u), project_id))
+        return content
+
+    def _configuration(self, project_id: str) -> list | None:
+        """D's configuration_of port (CR-0020): the startup settings the project's CURRENT, valid design compilation
+        declares (None: no valid design or none declared, so only default-launch tests are admitted)."""
+        with self.store.read() as u:
+            content, _ = compilation_of(current_design_record(ReadView(u), project_id))
+        conf = (content or {}).get("configuration")
+        return list(conf) if conf else None
 
     def _critical(self, project_id: str, ref: Mapping[str, Any]) -> bool:
         """D's critical_of port: the requirement's K5 ``critical`` (C sets it for MANDATORY requirements) at the

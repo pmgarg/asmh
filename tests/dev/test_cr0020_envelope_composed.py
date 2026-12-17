@@ -48,6 +48,8 @@ CASES = [("design_compilation.submit", {"compilation": compilation()}),
          ("design_compilation.submit", {"compilation": dict(compilation(), extra=1)}),
          ("protected_test.submit", {"test": launched()}),
          ("protected_test.submit", {"test": example("protected-test")}),
+         ("protected_test.submit", {"test": dict(launched(), disk={"scope": "working_directory", "start": "empty",
+                                                                   "created": [], "changed": [], "removed": []})}),
          ("task_graph.update", {"x": 1})]
 
 
