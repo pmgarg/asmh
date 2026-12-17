@@ -180,6 +180,7 @@ class Runtime:
         self.loop = LoopDetector(wall_clock_cap_s=cfg.get("wall_clock_cap_s"))
         self.suspended: str | None = None
         self.config_refused: str | None = None    # a workspace-supplied Pi configuration was found (never applied)
+        self.start_failed: str | None = None      # Pi could not be started at all (the reason, for the K1 result)
         self.calls: list[dict[str, Any]] = []
         self._lock = threading.Lock()
         self.run_span = secrets.token_hex(8)          # K1 section 9: every runtime span hangs under asmh.run
@@ -431,12 +432,19 @@ class Runtime:
 
     # ------------------------------------------------------------------------------------------- run
     def _pi_argv(self, feedback: str | None = None) -> list[str]:
-        """The Pi command. `feedback` continues the run's own session with one new user turn (a refused
-        completion); the session lives in the sandbox's /tmp and ends with it."""
+        """The Pi command (print mode). `feedback` continues the run's own session with one new user turn (a refused
+        completion); the session lives in the sandbox's /tmp and ends with it. The prompt itself is never an argument:
+        `_pi_input` gives it to Pi on stdin (real-model run 46: a research prompt over the kernel's 128 KiB limit for
+        one argument, MAX_ARG_STRLEN, made the start fail with E2BIG before Pi existed)."""
         argv = ["pi", "--provider", "asmh-gateway", "--model", self.cfg["model_id"], "--session-dir", SESSION_DIR,
                 "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-themes",
                 "--no-builtin-tools", "-e", str(EXT), "--tools", ",".join(self.cfg.get("tools", T.TOOLS))]
-        return argv + (["--continue", "-p", feedback] if feedback is not None else ["-p", self.cfg["prompt"]])
+        return argv + (["--continue", "-p"] if feedback is not None else ["-p"])
+
+    def _pi_input(self, feedback: str | None = None) -> bytes:
+        """Pi's first user turn, sent on its stdin (Pi 0.73 print mode reads piped stdin as the initial message, with
+        surrounding whitespace trimmed): the run's prompt (the whole context bundle), or the completion feedback."""
+        return (feedback if feedback is not None else self.cfg["prompt"]).encode("utf-8")
 
     def _run_pi(self, env: Mapping[str, str], timeout_s: float, feedback: str | None = None) -> tuple[bytes, bool]:
         found = workspace_pi_config(self.ws)
@@ -445,10 +453,17 @@ class Runtime:
                                    f"{PI_CONFIG_DIR}/ over the harness settings (compaction, retry, packages), so "
                                    "the run is refused (remove it; the harness configures the runtime)")
             return f"asmh: {self.config_refused}".encode(), False
-        self.pi = subprocess.Popen(self._pi_argv(feedback), cwd=self.ws, stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, env=env)
         try:
-            out, _ = self.pi.communicate(timeout=max(1.0, timeout_s))
+            self.pi = subprocess.Popen(self._pi_argv(feedback), cwd=self.ws, stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+                                       env=env)
+        except OSError as e:
+            # run 46: the runtime died here and the control plane learnt nothing until the run's lease expired.
+            # A Pi that cannot be started ends the run FAILED with the reason (_outcome), like any other Pi failure
+            self.start_failed = f"pi could not be started: {type(e).__name__}: {e}"[:2000]
+            return f"asmh: {self.start_failed}".encode(), False
+        try:
+            out, _ = self.pi.communicate(input=self._pi_input(feedback), timeout=max(1.0, timeout_s))
             return out, False
         except subprocess.TimeoutExpired:
             self._kill_pi()
@@ -531,11 +546,14 @@ class Runtime:
             print(f"asmh: claims naming no criterion of this task were dropped: {refused[:5]}", file=sys.stderr)
         usage = {"tokens_in": 0, "tokens_out": 0, "cost_usd": 0, "wall_seconds": round(time.monotonic() - t0, 3)}
         failure, commit = None, None
-        if not self.config_refused and not self.suspended and not timed_out and self.pi.returncode == 0:
+        if not self.config_refused and not self.start_failed and not self.suspended and not timed_out \
+                and self.pi.returncode == 0:
             commit = commit_workspace(self.ws, f"asmh run {self.cfg['run_id']}",
                                       read_only=self.cfg.get("workspace_mode") == "ro")
         if self.config_refused:
             status, failure = "FAILED", {"class": "POLICY", "detail": self.config_refused[:2000]}
+        elif self.start_failed:
+            status, failure = "FAILED", {"class": "ENVIRONMENT", "detail": self.start_failed[:2000]}
         elif self.suspended:
             status, failure = "FAILED", {"class": "REPEATED_FAILURE", "detail": f"suspended: {self.suspended}"}
         elif timed_out:
