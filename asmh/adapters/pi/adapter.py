@@ -123,6 +123,21 @@ def context_strategy(config: Mapping[str, Any], *, model_id: str, task_kind: str
             "pi_settings": {"compaction": dict(PI_STRATEGIES[rec["strategy"]])}}
 
 
+def context_config_identity(config: Mapping[str, Any], *, task_kinds: Sequence[str],
+                            model_ids: Sequence[str]) -> dict[str, Any]:
+    """The identity of a PiTrial(context_config=...) setting, for an arm that varies the context strategy (protocol
+    F-minus-context-strategy, OI-4): {"config", "digest", "strategies": {"<model>/<kind>": strategy record digest}}.
+    Every (model, kind) the arm can run must resolve to a strategy this runtime applies, else the setting is refused
+    here (not at a run's start). The adapter digest does not cover context_config, so the arm binds this digest, and
+    each run's record:run_context_strategy digest must be the one listed for its model and kind."""
+    cfg = json.loads(json.dumps(dict(config)))
+    out = {}
+    for m in model_ids:
+        for k in task_kinds:
+            out[f"{m}/{k}"] = context_strategy(cfg, model_id=m, task_kind=k)["digest"]
+    return {"config": cfg, "digest": record_digest(cfg), "strategies": out}
+
+
 class PiAdapter(ContainerAdapter):
     def __init__(self, *, workspace_root: Path, model_profiles: Sequence[str], bundle_resolver: Callable[[str], bytes],
                  endpoints: RunEndpoints, token_for: Callable[[str], str],
