@@ -87,6 +87,7 @@ class InstalledDependencies:
 NONE = InstalledDependencies(Path("/nonexistent"), (), ())
 
 GUEST_ROOT = "/ws"                                  # the step's workspace inside every executor
+PRODUCT_DEPS_ROOT = "/opt/asmh-product"             # product validation: <root>/.asmh-deps mounted read-only
 # interpreter options that take a separate argument (python --help)
 _ARG_OPTIONS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
 # run the product's script / module exactly as the interpreter would, with the admitted directories first on sys.path.
@@ -110,12 +111,16 @@ def _is_python(word: str) -> bool:
     return name == "python" or (name.startswith("python3") and all(ch.isdigit() or ch == "." for ch in name[7:]))
 
 
-def with_dependencies(argv: list[str] | tuple[str, ...], deps: "InstalledDependencies | None") -> list[str]:
-    """The step command with the admitted dependencies importable (see the module docstring). Unchanged without any."""
+def with_dependencies(argv: list[str] | tuple[str, ...], deps: "InstalledDependencies | None", *,
+                      root: str | None = None) -> list[str]:
+    """The step command with the admitted dependencies importable (see the module docstring). Unchanged without any.
+    ``root`` is where the step sees the directory holding ``.asmh-deps`` (the workspace; product validation mounts it
+    at PRODUCT_DEPS_ROOT)."""
     argv = list(argv)
     if deps is None or not deps.admissions or not argv:
         return argv
-    paths = [f"{GUEST_ROOT}/{p}" for p in deps.pythonpath]
+    root = GUEST_ROOT if root is None else root
+    paths = [f"{root}/{p}" for p in deps.pythonpath]
     if not _is_python(argv[0]):
         return ["env", "PYTHONPATH=" + ":".join(paths), *argv]
     opts, i = [], 1
@@ -161,5 +166,5 @@ def install_declared(candidate_root: Path, files: Mapping[str, str], install: In
     return InstalledDependencies(target, tuple(ids), tuple(reports))
 
 
-__all__ = ["DEPS_DIR", "FAILURE", "GUEST_ROOT", "INSTALL_SUBJECT", "InstalledDependencies", "declared_admissions",
-           "install_declared", "with_dependencies"]
+__all__ = ["DEPS_DIR", "FAILURE", "GUEST_ROOT", "INSTALL_SUBJECT", "PRODUCT_DEPS_ROOT", "InstalledDependencies",
+           "declared_admissions", "install_declared", "with_dependencies"]

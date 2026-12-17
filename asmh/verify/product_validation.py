@@ -90,6 +90,7 @@ class ProductValidationService:
     browser_image: str | None = BROWSER_IMAGE   # S1.18.3: pages are captured in a real browser; None only for API-only products
     judge: Callable | None = None
     runner: Callable | None = None          # (snapshot, manifest, packaged) -> (obs, verdict, separation, artifact, log); default: sandbox
+    dependencies: Callable | None = None    # B's DependencyController.install: the product's admitted dependencies (section 9)
     sessions: list[Session] = field(default_factory=list)
     tickets: dict[str, Ticket] = field(default_factory=dict)
     _seq: int = 0
@@ -149,6 +150,8 @@ class ProductValidationService:
         if self.runner is not None:
             return self.runner(snapshot, manifest, packaged)
         kw = {"image": self.image} if self.image else {}
+        if self.dependencies is not None:
+            kw["dependencies"] = self.dependencies
         with ProductSandbox(snapshot, manifest, self.services, packaged=packaged, browser_image=self.browser_image, **kw) as sb:
             judge = self.judge.bind(self.project_id, snapshot) if hasattr(self.judge, "bind") else self.judge
             obs = J.validate(manifest, sb.act, judge)
