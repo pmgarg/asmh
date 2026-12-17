@@ -3210,7 +3210,11 @@
      "item": "FR-VR-09 regression path: restore last-good and block dependants when a regression is detected (replanner / D's diagnosis)",
      "exercised": "tests/dev/test_checkpoints.py::test_a_regression_repair_restarts_from_the_last_good_checkpoint"
     },
-    "D: the verification controller writes VERIFICATION checkpoints (completed levels, evidence ids) during a level run, so a T07-suspended VERIFYING task resumes without re-running finished levels (LLD C02.4); no producer on the production path yet"
+    {
+     "item": "D: the verification controller writes VERIFICATION checkpoints (completed levels, evidence ids) during a level run, so a T07-suspended VERIFYING task resumes without re-running finished levels (LLD C02.4); no producer on the production path yet",
+     "exercised": "tests/dev/test_cp19_verification_checkpoints.py::test_a_verifying_task_gets_a_current_checkpoint_and_t07_is_no_longer_refused_for_it",
+     "how": "D cp72 8a57eb0: asmh.verify.api.checkpoint_verifying via VerificationController.checkpoint after every worker turn; verification_plane composes cp.checkpoints.write (test_verification_plane asserts the wiring)"
+    }
    ],
    "integrated_tests": [
     "tests/dev/test_cp19_live_run_checkpoints.py::test_a_refused_checkpoint_is_reported_and_nothing_is_written",
