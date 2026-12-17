@@ -64,6 +64,7 @@ class World:
                                                           "task": task, "candidate": cand,
                                                           "criteria": {c: "PASS" for c in CRITERIA}})
         self.mechanisms = mechanisms(p, self.pre.slices, plane=self.cp)
+        self.test_review = TestReviewPort()
         self.runner = self._runner()
 
     def restart(self):
@@ -85,7 +86,7 @@ class World:
             grader=self._grade, sign=lambda fmt, body: _sign(SERVICE, R.EVALUATION_SERVICE, fmt, body),
             service=SERVICE, costs_of=lambda pid: {"infra_usd": 0.25}, human_minutes_of=lambda pid: {
                 "approval_review": 1.0, "fallback_qa": 0.0}, human=None, protected_roots_of=lambda: self.roots,
-            max_rounds=3, wait=lambda s: None)
+            test_review=self.test_review, max_rounds=3, wait=lambda s: None)
 
     def _grade(self, task, cand, suite):
         self.graded.append((task, cand))
@@ -99,6 +100,26 @@ class World:
                                              "arm": a.arm, "registration": registration}})
         self.created.append(pid)
         return pid
+
+
+class TestReviewPort:
+    """The CP19-05 qualification port as the runner composes it (the composed path itself is exercised end to end in
+    tests/dev/test_cp19_qualification_test_review.py): records what it is asked."""
+    __test__ = False
+
+    def __init__(self, problems=()):
+        self.inner, self.asked, self.stepped, self._problems = None, [], [], list(problems)
+
+    def step(self, pid):
+        self.stepped.append(pid)
+        return []
+
+    def decide(self, a):
+        self.asked.append(a)
+        return self.inner.decide(a) if self.inner is not None else None
+
+    def problems(self, pid):
+        return list(self._problems)
 
 
 @pytest.fixture
@@ -211,7 +232,7 @@ def test_the_runner_refuses_a_runtime_that_is_not_an_evaluation_runtime(p):
             protocol_of=lambda: p, trust_of=trust, candidate_of=dict, environment_digest_of=str,
             mechanism_of=w.mechanisms.get, secret_paths_of=list, create_project=w.create, protected_sources=dict,
             grader=w._grade, sign=lambda f, b: {}, service=SERVICE, costs_of=dict, human_minutes_of=dict, human=None,
-            protected_roots_of=lambda: w.roots))
+            protected_roots_of=lambda: w.roots, test_review=w.test_review))
 
 
 def test_the_batch_register_is_sealed_with_the_services_signed_head(p, conducted):
@@ -670,3 +691,30 @@ def test_a_waiting_trial_past_its_committed_wall_limit_is_finished_not_kept_open
     waiting["answered"] = True                                             # too late: the trial is over
     assert verify_execution(w.runner.run(trial), trust()) == body
     assert w.runtime.launches == 0
+
+
+def test_a_registered_trial_cannot_run_without_the_human_test_review_qualification_path(p):
+    """CP19-05: the runner refuses to be composed without the qualification path (fail closed), and composes it as
+    the conductor's human port, worker and completion gate."""
+    w = World(p)
+    w.test_review = None
+    with pytest.raises(PolicyDenied, match="test-review qualification path"):
+        w._runner()
+    w.test_review = object()
+    with pytest.raises(PolicyDenied, match="test-review qualification path"):
+        w._runner()
+
+
+def test_the_runner_composes_the_qualification_port_as_human_worker_and_gate(p, conducted, monkeypatch):
+    w = World(p)
+    seen = {}
+    real = Conductor.__init__
+
+    def capture(self, cp, pid, **kw):
+        seen.update(kw)
+        real(self, cp, pid, **kw)
+    monkeypatch.setattr(Conductor, "__init__", capture)
+    w.runner.run(_f(w)["trial_id"])
+    assert seen["human"] is w.test_review and w.test_review.inner is None      # the runner's own human: none here
+    assert seen["workers"]["qualification test review"] == w.test_review.step
+    assert seen["qualification"] == w.test_review.problems

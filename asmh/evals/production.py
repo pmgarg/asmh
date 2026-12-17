@@ -136,12 +136,21 @@ class QualifiedTrialRunner:
                  sign: Callable[[str, Mapping[str, Any]], Mapping[str, Any]], service: str,
                  costs_of: Callable[[str], Mapping[str, float]], human_minutes_of: Callable[[str], Mapping[str, float]],
                  human: Any, protected_roots_of: Callable[[], Mapping[str, Any]],
-                 clock: Callable[[], datetime] | None = None, **conductor_kw: Any):
+                 test_review: Any = None, clock: Callable[[], datetime] | None = None, **conductor_kw: Any):
         if not getattr(runtime, "evaluation", False) or not getattr(runtime, "require_qualification", False):
             raise PolicyDenied("a registered trial runs only on an evaluation runtime that requires its composed "
                                "qualification (CP15-01, C1)")
         if not callable(protected_roots_of):
             raise PolicyDenied("a registered trial runs only with the deployment's protected-root inventory (CP18-05)")
+        # checkpoint 19 review CP19-05: a registered trial qualifies only through the human TEST_REVIEW qualification
+        # path (asmh.evals.test_review_packet.QualificationTestReview): its worker requests the person's review of the
+        # verified candidate's protected tests, its port decides them from the person's signed file, and its gate is a
+        # completion fact, so the trial waits (WAITING, CP19-06) and is never DONE on development reviews
+        if test_review is None or not all(callable(getattr(test_review, n, None))
+                                          for n in ("step", "decide", "problems")):
+            raise PolicyDenied("a registered trial runs only with the human test-review qualification path composed "
+                               "(CP19-05)")
+        self.test_review = test_review
         self.cp, self.runtime, self.register = cp, runtime, register
         self.review, self.qualifications, self.pre = review, dict(qualifications), preregistration
         self.protocol_of, self.trust_of = protocol_of, trust_of
@@ -212,10 +221,13 @@ class QualifiedTrialRunner:
             record = self._saved_execution(a, registration, pid)          # boundaries 4/5: never signed twice
             if record is None:
                 execution_of = self._observed(a, lambda: project_budget_usd(self.cp, pid))
-                conductor = Conductor(self.cp, pid, human=self.human, launcher=self.runtime,
+                kw = dict(self.conductor_kw)
+                self.test_review.inner = self.human                       # every other approval: the runner's human
+                workers = {**dict(kw.pop("workers", None) or {}), "qualification test review": self.test_review.step}
+                conductor = Conductor(self.cp, pid, human=self.test_review, launcher=self.runtime,
                                       protected_sources=self.protected_sources(pid), authorization=a,
                                       protocol_of=self.protocol_of, trust_of=self.trust_of, execution_of=execution_of,
-                                      **self.conductor_kw)
+                                      workers=workers, qualification=self.test_review.problems, **kw)
                 rec = conductor.run()                                     # boundaries 2/3: continues its limits
                 if rec.outcome in WAITING_OUTCOMES:                       # CP19-06: open, resumable, not finished
                     return {"status": "WAITING", "trial_id": trial_id, "project_id": pid,

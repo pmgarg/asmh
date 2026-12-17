@@ -3103,7 +3103,7 @@ class TrialSourceReviewer:
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
-          policy_bundle=None, source_review=None, conductor_opts=None):
+          policy_bundle=None, source_review=None, conductor_opts=None, test_review=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3128,6 +3128,9 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     state (no create, no P01, the product repository already exists). Only the model double's memory is carried.
     The C02.7 recovery runs before the conductor's first round.
     `conductor_opts`: extra Conductor arguments (CP19-01: `durable_limits`, `human_wait_s`).
+    `test_review`: fn(p, inner human port) -> asmh.evals.test_review_packet.QualificationTestReview (CP19-05): the
+    human TEST_REVIEW qualification path composed as on the production runner (its worker requests the reviews of
+    the verified candidate, it decides them from the person's signed file, and its gate is a completion fact).
     `host_factory(path)`: the product repository's GitHost (a crash drill wraps it). `world`: a list that receives
     (platform, agents) before the conductor runs, so a drill that crashes the process can still carry its state.
     `microvm` (with `pi`, KVM runner only): {"artefacts": pinned firecracker + kernel dir, "rootfs": D's trial rootfs}:
@@ -3153,10 +3156,12 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     clock = resume["clock"] if resume else Clock()
     work = work or Path(tempfile.mkdtemp())
     runtime = PiRuntime(work, clock, microvm=microvm, real_model=real_model) if pi else None
-    # a composed source review (SourceReviewPort) adds the owner-registered reviewers to the identity directory
+    # a composed source review (SourceReviewPort) or qualification test review (CP19-05) adds the owner-registered
+    # reviewers to the identity directory
+    extra = {**getattr(source_review, "principals", {}), **getattr(test_review, "principals", {})}
     directory = Directory({**{k: dict(v) for k, v in OPERATOR_DIRECTORY.principals.items()},
-                           **{k: dict(v) for k, v in getattr(source_review, "principals", {}).items()
-                              if k not in OPERATOR_DIRECTORY.principals}}) if source_review else OPERATOR_DIRECTORY
+                           **{k: dict(v) for k, v in extra.items()
+                              if k not in OPERATOR_DIRECTORY.principals}}) if extra else OPERATOR_DIRECTORY
     p = Platform(store, clock, directory=directory, operator_rule_current=rule, evidence=evidence,
                  current_versions_of=lambda pid, d: versions[0](pid, d),
                  system_evidence=lambda view, pid: sysev[0](view, pid) if sysev else [],
@@ -3196,7 +3201,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     p.microvm = microvm
     return _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human,
                        merges, merge_ports, policy_registry, versions, resume, dev_qa=dev_qa, source_review=source_review,
-                       conductor_opts=conductor_opts)
+                       conductor_opts=conductor_opts, test_review=test_review)
 
 
 @pytest.fixture
@@ -3374,7 +3379,8 @@ def _new_trial_project(p, proto, runtime):
 
 
 def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human, merges,
-                merge_ports, policy_registry, versions, resume, dev_qa=False, source_review=None, conductor_opts=None):
+                merge_ports, policy_registry, versions, resume, dev_qa=False, source_review=None, conductor_opts=None,
+                test_review=None):
     from asmh.evals.conductor import Conductor
     from asmh.evals.operator import EvaluationOperator
     from tests.dev.k1_support import POLICY_BUNDLE
@@ -3465,7 +3471,14 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
     reviewer = source_review(p, op) if source_review else op if real else TrialSourceReviewer(p, op)
     p.source_reviewer = reviewer if source_review else None
     extra = SOURCE_REVIEW_WAIT_S if p.source_reviewer is not None else 0.0
-    p.conductor = Conductor(p.cp, p.prj, human=human(op) if human else reviewer, launcher=agents[0], workers=workers,
+    port = human(op) if human else reviewer
+    qualification = {}
+    p.test_reviewer = None
+    if test_review is not None:                            # CP19-05: the qualification path, as production composes it
+        p.test_reviewer = port = test_review(p, port)
+        workers["qualification test review"] = p.test_reviewer.step
+        qualification = {"qualification": p.test_reviewer.problems}
+    p.conductor = Conductor(p.cp, p.prj, human=port, launcher=agents[0], workers=workers, **qualification,
                             max_rounds=rounds, **(({"poll_s": 5.0, "wall_limit_s": REAL_MODEL_WALL_S + extra, "idle_limit_s": REAL_MODEL_IDLE_S, "human_wait_s": REAL_MODEL_HUMAN_WAIT_S + extra,
                                                      # run 23: the plane's clock moves with the runner's while the
                                                      # conductor waits, so a retry backoff elapses (C03.5)
@@ -3505,26 +3518,27 @@ def carried(p, agents):
 
 def test_trial_without_verification_composed_fails_closed_at_the_increment(store):
     """S1.15.1 / CR-0012 negative: the same trial with no evidence store, verifier, merge path or system verification
-    composed. The operator still decides exactly its rule's steps (and submits the spec, amendment 1), but no task
-    is ever SUCCEEDED without independent verification, so the conductor STALLS in IMPLEMENTATION and P10 names why:
-    the build task is not SUCCEEDED, the capability register has no evidence store, the trace has no behavioural
-    evidence. Nothing passes for lack of a component."""
+    composed. The operator still decides exactly its rule's steps (and submits the spec, amendment 1), but nothing
+    passes for lack of a component. Checkpoint 19 review CP19-02 (operator rule v6), before/after: without the
+    verification controller's executor no protected test's vacuity can be verified, so the operator DENIES every
+    TEST_REVIEW (vacuity NOT_RUN, rule version 5 granted them) and the trial STALLS at P07 naming the unreviewed
+    tests; no task is SUCCEEDED without independent verification."""
     p, rec, op, agents = trial(store)
-    assert not rec.errors and rec.outcome == "STALLED" and rec.final_state == "IMPLEMENTATION"
+    assert not rec.errors and rec.outcome == "STALLED" and rec.final_state == "DESIGN", (rec.outcome, rec.final_state)
     reqs = p.listing("requirement")        # CR-0021: one requirement per group of TRIAL_REQUEST parts (7)
     reviews = [a for a in p.listing("approval") if a.data.get("kind") == "TEST_REVIEW"]
     assert [(d.kind, d.outcome) for d in op.log] == ([("DISCOVERY", "GRANT")] + [("SPEC_SUBMIT", "SUBMIT")] * len(reqs)
                                                     + [("SPEC", "GRANT")] * len(reqs) + [("REVIEW", "GRANT")] * 2
-                                                    + [("TEST_REVIEW", "GRANT")] * len(reviews))
+                                                    + [("TEST_REVIEW", "DENY")] * len(reviews))
     assert len(reqs) == 7 and len(reviews) == 2
+    assert all(d.checks.get("vacuity_verified", "").startswith("NOT_RUN") for d in op.log if d.kind == "TEST_REVIEW")
     assert {t.state for t in p.tasks()} == {"VERIFYING"}
     specs = [a for a in p.listing("approval") if a.data.get("kind") == "SPEC"]
     assert len(specs) == len(reqs) and all(
         a.state == "GRANTED" and a.data["approver"] == {"id": "asmh-eval-operator", "kind": "service"} for a in specs)
     assert all(r.data["spec_submitted_by"] == {"id": "asmh-eval-operator", "kind": "service"} for r in reqs)
-    p10 = next(b for b in rec.blockers if b.get("transition") == "P10")
-    assert [f.split(":")[0] for f in p10["failed"]] == ["increment_tasks_succeeded", "capabilities_verified",
-                                                       "trace_report_complete"], p10
+    p07 = next(b for b in rec.blockers if b.get("transition") == "P07")
+    assert any("protected_suite_ready" in f and "unreviewed" in f for f in p07["failed"]), p07
 
 
 def test_the_plane_composes_the_consultation_checkpoint_only_with_a_work_tree_port(store, tmp_path):

@@ -170,7 +170,7 @@ class Conductor:
                  authorization: Any = None, authority: Callable[[], list[str]] | None = None,
                  protocol_of: Callable[[], Mapping[str, Any]] | None = None, trust_of: Callable[[], Any] | None = None,
                  execution_of: Callable[[], Mapping[str, Any]] | None = None, idle_limit_s: float | None = None,
-                 durable_limits: bool = False):
+                 durable_limits: bool = False, qualification: Callable[[str], list[str]] | None = None):
         if jobs is None and callable(getattr(cp, "maintenance", None)):
             jobs = cp.maintenance(project_id)
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
@@ -193,6 +193,10 @@ class Conductor:
         # limits and counts in committed state too (record:trial_limits), so a restart after AWAITING_HUMAN continues
         # them, never resets them. A registered trial always does (M08).
         self.durable_limits = bool(durable_limits)
+        # checkpoint 19 review CP19-05: the qualification gate of a trial that qualifies (a registered trial, or a
+        # development drill of that path): fn(project_id) -> problems. While any remains the trial is not DONE (an
+        # extra completion fact); its open human TEST_REVIEW requests make the conductor wait for the person.
+        self.qualification = qualification
         # A4/E09: the trial's wall limit is anchored on committed state (the project's first event), measured on the
         # plane's clock, so a crash and restart never extends a trial's deadline
         self.clock = clock if clock is not None else getattr(getattr(cp, "clock", None), "dt", None)
@@ -585,7 +589,10 @@ class Conductor:
         rec.progress += [{"round": rec.rounds, "source": k, "token": tokens[k]} for k in changed]
         self._tokens = tokens
         rec.human_decisions += sum(1 for a in now if a["actor"] == "human" and a["action"].startswith(("granted", "denied")))
-        return moved + len(changed) + sum(1 for a in now if a["actor"] in ("dispatcher", "launcher", "human"))
+        # an approval left open is not progress (a port re-asked every round would otherwise never let the trial
+        # wait); a decision a port made itself is progress through its committed events
+        return moved + len(changed) + sum(1 for a in now if a["actor"] in ("dispatcher", "launcher")
+                                          or (a["actor"] == "human" and not a["action"].startswith("left open")))
 
     def _read_tokens(self, rec: TrialRecord) -> dict[str, Any]:
         out = {}
@@ -622,6 +629,11 @@ class Conductor:
             self._answered.add(key)
             d = self.human.decide(a)
             if d is None:
+                if getattr(self.human, "reask_open", False):
+                    # checkpoint 19 review CP19-01/05: a port that reads the person's signed decision from a file
+                    # (source review, qualification test review) is asked again every round, so a decision signed
+                    # while the trial runs is taken without a restart
+                    self._answered.discard(key)
                 out.append(f"left open {a['id']}")
                 continue
             if d.grant:
@@ -677,8 +689,12 @@ class Conductor:
         return not any(self.completion().values())
 
     def completion(self) -> dict[str, str]:
-        """The phase 1 completion facts of this project (completion_facts)."""
-        return completion_facts(self.cp, self.project_id)
+        """The phase 1 completion facts of this project (completion_facts), plus, with a qualification gate composed
+        (CP19-05), protected_tests_qualified: every current critical protected test has a qualifying HUMAN review."""
+        facts = completion_facts(self.cp, self.project_id)
+        if self.qualification is not None:
+            facts["protected_tests_qualified"] = "; ".join(self.qualification(self.project_id) or ())[:2000]
+        return facts
 
     def blockers(self) -> list[dict]:
         """Why the project does not move: the failed guards of each condition transition from its current state
