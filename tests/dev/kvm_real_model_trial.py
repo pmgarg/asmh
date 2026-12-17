@@ -526,8 +526,11 @@ def _environment(variant: str, artefacts: Path, rootfs: Path, pi_image: str) -> 
 
 
 def _reconciliation(state: Path) -> tuple[dict | None, Path | None]:
-    """CP20-05: an explicit reconciliation record (asmh-trial-reconciliation/1) the owner put on the runner, at
-    $ASMH_RESUME_RECONCILIATION or <state>/reconciliation.json; None when there is none."""
+    """CP20-05: an explicit reconciliation record the owner put on the runner, at $ASMH_RESUME_RECONCILIATION or
+    <state>/reconciliation.json; None when there is none. Checkpoint 21 cold review 2 N2-08: it must be SIGNED
+    (asmh-trial-reconciliation/2, tools/reviewer_cli.py reconcile --state <state>) by an ACTIVE registered owner key;
+    TR.resume verifies it against the reviewer register (_reconciliation_trust) and the exact identity record, and
+    refuses plain JSON, an edited, foreign-trial or replayed record."""
     path = Path(os.environ.get("ASMH_RESUME_RECONCILIATION") or state / "reconciliation.json")
     if not path.is_file():
         return None, None
@@ -535,6 +538,15 @@ def _reconciliation(state: Path) -> tuple[dict | None, Path | None]:
         return json.loads(path.read_text()), path
     except ValueError as exc:
         raise TR.TrialStateError(f"reconciliation record {path.name} is not valid JSON: {exc}") from None
+
+
+def _reconciliation_trust(rec_doc: dict | None):
+    """The register a signed reconciliation is verified against: the repository's owner-registered reviewer register,
+    as for the person's source and test reviews (None when there is no reconciliation to verify)."""
+    from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
+    if rec_doc is None:
+        return None
+    return ReviewerTrust(ReviewerRegister.load(ROOT / "governance/reviewers/register.json"))
 
 
 def _source_review(report: dict):
@@ -631,7 +643,7 @@ def _open_generation(state: Path, *, ledger_run: str, budget: float, environment
     try:
         res = TR.resume(state, reservation=reservation, reservation_id=ledger_run, env=environment(variant),
                         dispatch_budget_usd=budget, process=process, reconciliation=rec_doc,
-                        store_spent_usd=TR.store_spend_of(store))
+                        store_spent_usd=TR.store_spend_of(store), trust=_reconciliation_trust(rec_doc))
     except BaseException:
         store.close()
         raise

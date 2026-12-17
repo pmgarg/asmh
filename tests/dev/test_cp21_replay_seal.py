@@ -30,7 +30,7 @@ from asmh.evals.run_archive import archive_problems, load, public_summary, repla
 from asmh.verify.api import CONTROLLER, evidence_id_for
 from tests.dev.test_cp20_replay_authority import (AID, BODY, COMMIT, CRIT, EID, H, OB, XENV, _archive, _case,
                                                   _evidence, _Engine, _Protected, _rows, _suite, _test_record,
-                                                  run, seal_key, unseal)  # noqa: F401 (fixtures)
+                                                  legacy, run, seal_key, unseal)  # noqa: F401 (fixtures)
 from tests.dev.test_evidence import PRJ, REQ, producer, record, signer, verifier  # noqa: F401 (B's fixtures)
 
 CRIT2 = REQ + ".AC2"
@@ -161,6 +161,7 @@ def test_an_archive_of_format_3_written_before_the_seal_is_unconfirmed(run):
     meta = json.loads((d / "archive.json").read_text())
     (d / "archive.json").write_text(json.dumps({**meta, "format": "asmh-run-archive/3"}))
     unseal(d)
+    legacy(d)                                                       # recorded as a pre-seal archive (N2-07)
     assert archive_problems(d) == [] and load(d)["seal"]["status"] == "UNSEALED"
     c = _case(d)
     assert c["evidence_authority"] == "UNCONFIRMED" and "archive seal UNSEALED" in " ".join(c["unbound"])
@@ -176,7 +177,7 @@ def test_an_unusable_seal_key_refuses_the_archive_and_writes_nothing(run, seal_k
     with pytest.raises(RA.SealKeyError) as e:
         _archive(run, "second")
     assert "mode 0600" in str(e.value) and str(seal_key) not in str(e.value)
-    assert sorted(p.name for p in (run.tmp / "archive").iterdir()) == ["run-first"]
+    assert sorted(p.name for p in (run.tmp / "archive").iterdir()) == [RA.LEGACY_MANIFEST, "run-first"]
     assert seal_status(run.tmp / "archive" / "run-first")["status"] == "KEY_UNAVAILABLE"
     os.chmod(seal_key, 0o600)
 
@@ -263,23 +264,33 @@ def test_a_crash_between_the_two_renames_restores_the_old_archive(run, monkeypat
     assert {p.name: p.read_bytes() for p in old.iterdir()} == before and r["ok"] and r["bound_positives"] == 1
 
 
-def test_an_interrupted_write_of_the_earlier_writer_or_an_uncommitted_archive_is_quarantined_not_blocking(run):
+def test_a_torn_directory_of_the_earlier_writer_is_quarantined_but_a_format_4_archive_without_its_seal_blocks(run):
+    """The earlier, non-atomic writer died before archive.json: its torn directory predates the runner's seal key, so
+    the first sealed archive records it in the legacy manifest and the replay quarantines it (not blocking). A format 4
+    archive without its seal is never a crash (sealed before it is renamed into place): its seal was removed, so it is
+    ARCHIVE_INCOMPLETE and stays in place (CP21 cold review 2 N2-07); so is a torn-looking directory that appeared
+    after the key (not recorded)."""
     run.ev.append_evidence(_evidence(run.producer))
     root = run.tmp / "archive"
-    good = _archive(run, "good")
+    root.mkdir(mode=0o700)
     torn = root / "run-torn"                                        # the non-atomic writer died before archive.json
     torn.mkdir()
     (torn / "projections.jsonl").write_text('{"type": "task"')
-    uncommitted = _archive(run, "uncommitted")                      # format 4 without its seal (the commit point)
+    good = _archive(run, "good")                                    # the runner's first key: torn is recorded
+    assert set(RA.legacy_manifest(root)["archives"]) == {"run-torn"}
+    late = root / "run-late"                                        # appeared after the key: not pre-seal
+    late.mkdir()
+    (late / "projections.jsonl").write_text('{"type": "task"')
+    uncommitted = _archive(run, "uncommitted")                      # format 4 whose seal was removed
     unseal(uncommitted)
-    assert archive_problems(uncommitted) == ["not committed: a format 4 archive without its seal"]
+    assert archive_problems(uncommitted) == [
+        "a format 4 archive without its seal (removed: an archive is renamed into place only once sealed)"]
     r = replay(root)
-    assert sorted(q["archive"] for q in r["quarantined"]) == ["run-torn", "run-uncommitted"]
-    assert not r["incomplete"] and r["archives"] == 1 and good.is_dir()
-    assert not torn.exists() and not uncommitted.exists()
-    reasons = {json.loads((root / q["moved_to"] / "QUARANTINED.json").read_text())["from"]:
-               json.loads((root / q["moved_to"] / "QUARANTINED.json").read_text())["reason"] for q in r["quarantined"]}
-    assert "no archive.json" in reasons["run-torn"] and "no seal" in reasons["run-uncommitted"]
+    assert [q["archive"] for q in r["quarantined"]] == ["run-torn"] and not torn.exists()
+    reason = json.loads((root / r["quarantined"][0]["moved_to"] / "QUARANTINED.json").read_text())["reason"]
+    assert "no archive.json" in reason
+    assert not r["ok"] and r["archives"] == 1 and good.is_dir() and uncommitted.is_dir() and late.is_dir()
+    assert {x["archive"] for x in r["incomplete"]} == {"run-late", "run-uncommitted"}
     assert [x["handle"] for x in r["false_refusals"]] == [H]        # the good archive is still replayed (REGRESSION)
 
 
@@ -296,9 +307,178 @@ def test_a_failed_write_leaves_no_staging_and_keeps_the_old_archive(run):
         write_archive(root, "z", _Engine(_rows()), PRJ, Broken({H: (_test_record(), BODY)}), CONTROLLER,
                       evidence_store=run.ev)
     assert {p.name: p.read_bytes() for p in old.iterdir()} == before
-    assert sorted(p.name for p in root.iterdir()) == ["run-z"]
+    assert sorted(p.name for p in root.iterdir()) == [RA.LEGACY_MANIFEST, "run-z"]
     with pytest.raises(ValueError):
         write_archive(root, "../escape", _Engine(_rows()), PRJ, None, CONTROLLER)
+
+
+# ------------------------------------------- 2b. a removed or downgraded seal never hides (CP21 cold review 2 N2-07)
+def _strip(d: Path, fmt: str | None = None) -> None:
+    """Remove an archive's seal and, with ``fmt``, rewrite its format to an earlier one (what someone without the
+    runner's key can do to an archive whose case regressed)."""
+    unseal(d)
+    if fmt:
+        meta = json.loads((d / "archive.json").read_text())
+        (d / "archive.json").write_text(json.dumps({**meta, "format": fmt}))
+
+
+def _blocked(root: Path, name: str, want: str) -> None:
+    r = replay(root)
+    assert not r["ok"] and r["quarantined"] == [] and not (root / "quarantine").exists()
+    assert [x["archive"] for x in r["incomplete"]] == [name] and want in " ".join(r["incomplete"][0]["problems"])
+    assert (root / name).is_dir() and r["archives"] == 0
+
+
+def test_a_removed_seal_does_not_turn_a_regression_into_a_quarantined_archive(run):
+    """Reviewer probe test_seal_removed_regression_becomes_non_blocking: the seal of an archive whose case is a
+    REGRESSION is removed. It was quarantined as an interrupted write and the gate passed."""
+    run.ev.append_evidence(_evidence(run.producer))
+    root = run.tmp / "archive"
+    d = _archive(run, "seal")
+    r = replay(root)
+    assert not r["ok"] and [x["handle"] for x in r["false_refusals"]] == [H]
+    _strip(d)
+    _blocked(root, "run-seal", "a format 4 archive without its seal")
+    _blocked(root, "run-seal", "a format 4 archive without its seal")       # every later replay too
+    assert _replay_checks().main([str(root)]) == 1
+
+
+@pytest.mark.parametrize("fmt", ["asmh-run-archive/3", "asmh-run-archive/2", "asmh-run-archive/1"])
+def test_a_removed_seal_with_a_downgraded_format_is_archive_incomplete(run, fmt):
+    """Reviewer probe test_seal_removed_and_format_downgraded_regression_hidden: the seal is removed and the format
+    rewritten to an earlier one. It was replayed as a legacy archive (UNCONFIRMED) and the gate passed."""
+    run.ev.append_evidence(_evidence(run.producer))
+    root = run.tmp / "archive"
+    d = _archive(run, "seal2")
+    _strip(d, fmt)
+    assert load(d)["seal"]["status"] == "UNSEALED"
+    _blocked(root, "run-seal2", "not recorded in the sealed legacy manifest")
+
+
+@pytest.mark.parametrize("keep_seal", [True, False])
+def test_a_sealed_archive_stripped_of_its_index_is_archive_incomplete_not_a_torn_write(run, keep_seal):
+    run.ev.append_evidence(_evidence(run.producer))
+    root = run.tmp / "archive"
+    d = _archive(run, "noindex")
+    (d / "archive.json").unlink()
+    if not keep_seal:
+        unseal(d)
+    _blocked(root, "run-noindex", "missing archive.json")
+
+
+def test_without_a_runner_key_a_format_4_archive_without_its_seal_still_blocks(run, tmp_path):
+    run.ev.append_evidence(_evidence(run.producer))
+    root = run.tmp / "archive"
+    d = _archive(run, "nokey")
+    _strip(d)
+    os.environ[RA.SEAL_KEY_ENV] = str(tmp_path / "no-such-config" / "seal.key")
+    _blocked(root, "run-nokey", "a format 4 archive without its seal")
+
+
+def _pre_seal_runner(run, tmp_path, name="old", fmt="asmh-run-archive/3"):
+    """An archive of the pre-seal writer on a runner that holds no seal key yet: built with a scratch key, its seal
+    removed and its format set to the earlier one, then the runner's key path pointed at a file that does not exist."""
+    d = _archive(run, name)
+    _strip(d, fmt)
+    os.environ[RA.SEAL_KEY_ENV] = str(tmp_path / "runner2" / "asmh" / "run-archive-seal.key")
+    return d
+
+
+def test_a_pre_seal_archive_is_recorded_by_the_runners_first_key_and_replayed_unconfirmed(run, tmp_path):
+    run.ev.append_evidence(_evidence(run.producer))
+    root = run.tmp / "archive"
+    old = _pre_seal_runner(run, tmp_path)
+    (root / RA.LEGACY_MANIFEST).unlink()                            # the scratch key's (this runner had none)
+    r = replay(root)                                                # no key held: as before the seal
+    assert r["ok"] and r["archives"] == 1 and _case(old)["evidence_authority"] == "UNCONFIRMED"
+    new = _archive(run, "new", evidence_store=None)                 # the first sealed archive creates the key ...
+    m = RA.legacy_manifest(root)                                    # ... and records the pre-seal archive, sealed
+    assert m["status"] == "VALID" and set(m["archives"]) == {"run-old"}
+    assert stat.S_IMODE(os.stat(root / RA.LEGACY_MANIFEST).st_mode) == 0o600
+    r = replay(root)
+    assert r["ok"] and r["archives"] == 2 and r["seals"] == {"UNSEALED": 1, "SEALED": 1} and not r["incomplete"]
+    c = _case(old)
+    assert c["evidence_authority"] == "UNCONFIRMED" and "archive seal UNSEALED" in " ".join(c["unbound"])
+    assert new.is_dir() and archive_problems(old) == []
+
+    meta = json.loads((old / "archive.json").read_text())           # a recorded archive changed after it was recorded
+    (old / "archive.json").write_text(json.dumps({**meta, "revoked_evidence": [], "edited": True}))
+    _blocked_with(root, {"run-old": "changed after the legacy manifest recorded it"})
+
+
+def _blocked_with(root: Path, want: dict) -> None:
+    r = replay(root)
+    assert not r["ok"] and r["quarantined"] == []
+    got = {x["archive"]: " ".join(x["problems"]) for x in r["incomplete"]}
+    assert set(got) == set(want) and all(w in got[k] for k, w in want.items())
+
+
+def test_an_altered_foreign_or_removed_legacy_manifest_admits_no_unsealed_archive(run, tmp_path):
+    run.ev.append_evidence(_evidence(run.producer))
+    root = run.tmp / "archive"
+    old = _pre_seal_runner(run, tmp_path)
+    (root / RA.LEGACY_MANIFEST).unlink()
+    _archive(run, "new", evidence_store=None)                       # records run-old
+    assert replay(root)["ok"]
+    late = _archive(run, "late")                                    # a later sealed archive whose case regressed
+    _strip(late, "asmh-run-archive/3")
+    _blocked_with(root, {"run-late": "not recorded in the sealed legacy manifest"})
+
+    f = root / RA.LEGACY_MANIFEST                                   # the downgraded archive added to the manifest
+    saved = f.read_bytes()
+    m = json.loads(saved)
+    m["archives"]["run-late"] = RA._legacy_digest(late)
+    f.write_text(json.dumps(m))
+    _blocked_with(root, {"run-old": "MAC does not verify", "run-late": "MAC does not verify"})
+
+    f.write_bytes(saved)                                            # another runner's key (or none usable)
+    assert RA.legacy_manifest(root)["status"] == "VALID"
+    key_path = os.environ[RA.SEAL_KEY_ENV]
+    other = tmp_path / "other-runner" / "seal.key"
+    other.parent.mkdir(mode=0o700)
+    fd = os.open(other, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.write(fd, os.urandom(32))
+    os.close(fd)
+    os.environ[RA.SEAL_KEY_ENV] = str(other)
+    assert RA.legacy_manifest(root)["status"] == "INVALID" and archive_problems(old)
+    os.chmod(key_path, 0o644)                                       # the runner's key unusable: still held
+    os.environ[RA.SEAL_KEY_ENV] = key_path
+    assert RA.legacy_manifest(root)["status"] == "INVALID" and "cannot be verified" in " ".join(archive_problems(old))
+    os.chmod(key_path, 0o600)
+
+    f.unlink()                                                      # the manifest removed
+    _blocked_with(root, {"run-old": "no legacy manifest", "run-late": "no legacy manifest"})
+    _archive(run, "later", evidence_store=None)                     # the key exists: no manifest is written again
+    assert not f.exists()
+
+
+def test_the_legacy_manifest_is_written_once_by_the_owners_command(run, tmp_path, capsys):
+    run.ev.append_evidence(_evidence(run.producer))
+    root = run.tmp / "archive"
+    key_path = Path(os.environ[RA.SEAL_KEY_ENV])
+    old = _pre_seal_runner(run, tmp_path)
+    os.environ[RA.SEAL_KEY_ENV] = str(key_path)                     # a runner that already held its key: no manifest
+    (root / RA.LEGACY_MANIFEST).unlink()
+    _blocked_with(root, {"run-old": "no legacy manifest"})
+    rc = _replay_checks()
+    assert rc.main(["--record-legacy", str(root)]) == 0             # dry run: lists, writes nothing
+    out = capsys.readouterr().out
+    assert "LEGACY: run-old sha256:" in out and "DRY RUN" in out and not (root / RA.LEGACY_MANIFEST).exists()
+    assert rc.main(["--record-legacy", "--yes", str(root)]) == 0
+    out += capsys.readouterr().out
+    assert "RECORDED 1" in out and RA.legacy_manifest(root)["archives"] == {"run-old": RA._legacy_digest(old)}
+    assert replay(root)["ok"] and _case(old)["evidence_authority"] == "UNCONFIRMED"
+    late = _archive(run, "late")
+    _strip(late, "asmh-run-archive/3")
+    assert rc.main(["--record-legacy", "--yes", str(root)]) == 2   # written once: never extended
+    out += capsys.readouterr().out
+    assert "REFUSED" in out and "run-late" not in RA.legacy_manifest(root)["archives"]
+    with pytest.raises(RA.LegacyManifestError):
+        RA.record_legacy(root, write=True)
+    _blocked_with(root, {"run-late": "not recorded in the sealed legacy manifest"})
+    key = key_path.read_bytes()
+    for form in (key.hex(), str(key_path), key_path.name):
+        assert form not in out and form not in (root / RA.LEGACY_MANIFEST).read_text()
 
 
 # -------------------------------------------------------------------------- 3. multi-criterion obligation records

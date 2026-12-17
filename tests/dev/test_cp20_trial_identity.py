@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from asmh.evals import trial_resume as TR
+from asmh.evals.reviewers import INDEPENDENT_VERIFIER, ReviewerRegister, ReviewerTrust, load_credential, provision
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import needs_grader
 
@@ -32,6 +33,29 @@ def runner_key_file(tmp_path, monkeypatch):
     path = tmp_path / "runner-config" / "asmh" / "trial-state-key"
     monkeypatch.setenv(TR.KEY_ENV, str(path))
     return path
+
+
+OWNER: dict = {}
+
+
+@pytest.fixture(autouse=True)
+def owner_key(tmp_path):
+    """Checkpoint 21 cold review 2 N2-08: a reconciliation is signed by a registered owner key and verified through
+    ReviewerTrust. A synthetic owner key (HMAC, held by the verifier here) and its register, one per test."""
+    path = tmp_path / "owner-config" / "owner.cred"
+    entry = provision(path, "owner-test-verifier", INDEPENDENT_VERIFIER)
+    cred = load_credential(path)
+    OWNER.update(cred=cred, entry=entry, trust=ReviewerTrust(ReviewerRegister([entry]), [cred]))
+    yield OWNER
+    OWNER.clear()
+
+
+def sign_raw(body: dict, cred=None) -> dict:
+    """A reconciliation body signed as given (with its confirmation), bypassing reconciliation_body's own checks, so
+    the resume's checks are what is tested."""
+    cred = cred or OWNER["cred"]
+    return {"body": dict(body), "confirmation": {"phrase": TR.reconciliation_phrase(body), "method": "interactive"},
+            "signature": cred.sign(dict(body))}
 
 
 def env(**over) -> TR.Environment:
@@ -78,7 +102,7 @@ def next_id(d: Path, reservation: str = RES) -> str:
 def resume(d: Path, loader=None, **kw):
     args = {"reservation": RES, "reservation_id": next_id(d, kw.get("reservation", RES)), "env": env(),
             "dispatch_budget_usd": 5.0, "process": {"github_run": "2"}, "load_carry": loader or Loader(),
-            "store_spent_usd": lambda project: 0.0}
+            "store_spent_usd": lambda project: 0.0, "trust": OWNER.get("trust")}
     args.update(kw)
     return TR.resume(d, **args)
 
@@ -203,10 +227,16 @@ def test_a_changed_runtime_or_verification_environment_is_refused_without_reconc
     refused(d, "different environment", env=env(runtime={**env().runtime, key: value}))
 
 
-def _reconciliation(rec: dict, **accept) -> dict:
-    return {"format": TR.RECONCILIATION_FORMAT, "reservation": RES, "project_id": PRJ,
-            "generation": rec["generation"], "reason": "harness fix merged while the trial waited", "by": "owner",
-            "accept": accept}
+def _reconciliation(rec: dict, lost: float | None = None, **accept) -> dict:
+    """The owner's signed reconciliation of the identity record `rec` (as tools/reviewer_cli.py reconcile makes it)."""
+    c = OWNER["cred"]
+    body = TR.reconciliation_body(rec, accept=accept, reason="harness fix merged while the trial waited",
+                                  identity=c.identity, role=c.role, key_id=c.key_id, lost_process_charged_usd=lost)
+    return TR.sign_reconciliation(body, c, lambda summary: TR.reconciliation_phrase(body))
+
+
+def _resigned(signed: dict, **change) -> dict:
+    return sign_raw({**signed["body"], **change})
 
 
 def test_an_explicit_reconciliation_accepts_exactly_the_named_change_and_is_recorded(tmp_path):
@@ -217,22 +247,30 @@ def test_an_explicit_reconciliation_accepts_exactly_the_named_change_and_is_reco
     new = env(harness=new_harness, runtime=new_runtime)
     ok = _reconciliation(rec, harness={"from": rec["harness"], "to": new_harness},
                          runtime={"from": rec["runtime"], "to": new_runtime})
-    # not enough: a change the record does not accept, a wrong from/to, another identity, a stale generation
-    refused(d, "does not accept", env=new, reconciliation={**ok, "accept": {"harness": ok["accept"]["harness"]}})
-    refused(d, "does not accept", env=new, reconciliation={**ok, "accept": {
-        **ok["accept"], "harness": {"from": new_harness, "to": new_harness}}})
-    refused(d, "identity is never reconciled", env=new, reconciliation={**ok, "reservation": RES + "x"})
-    refused(d, "identity is never reconciled", env=new, reconciliation={**ok, "project_id": "prj_other"})
-    refused(d, "stale or premature", env=new, reconciliation={**ok, "generation": 7})
-    refused(d, "reason", env=new, reconciliation={**ok, "reason": " "})
-    refused(d, "did not happen", env=new, reconciliation={**ok, "accept": {
-        **ok["accept"], "model_id": {"from": "claude-haiku-5-5", "to": "claude-opus-5-5"}}})
-    refused(d, "format", env=new, reconciliation={**ok, "format": "x"})
+    acc = ok["body"]["accept"]
+    # not enough (each SIGNED by the owner): a change the record does not accept, a wrong from/to, another identity,
+    # a stale generation, no reason, a change that did not happen, another format
+    refused(d, "does not accept", env=new, reconciliation=_resigned(ok, accept={"harness": acc["harness"]}))
+    refused(d, "does not accept", env=new, reconciliation=_resigned(ok, accept={
+        **acc, "harness": {"from": new_harness, "to": new_harness}}))
+    refused(d, "identity is never reconciled", env=new, reconciliation=_resigned(ok, reservation=RES + "x"))
+    refused(d, "identity is never reconciled", env=new, reconciliation=_resigned(ok, project_id="prj_other"))
+    refused(d, "stale or premature", env=new, reconciliation=_resigned(ok, generation=7))
+    refused(d, "reason", env=new, reconciliation=_resigned(ok, reason=" "))
+    refused(d, "did not happen", env=new, reconciliation=_resigned(ok, accept={
+        **acc, "model_id": {"from": "claude-haiku-5-5", "to": "claude-opus-5-5"}}))
+    refused(d, "format", env=new, reconciliation=_resigned(ok, format="x"))
+    # and unsigned or edited after signing (N2-08)
+    refused(d, "unsigned plain JSON", env=new, reconciliation={**ok["body"], "format": "asmh-trial-reconciliation/1"})
+    refused(d, "signature invalid", env=new, reconciliation={**ok, "body": {**ok["body"], "reason": "edited"},
+                                                              "confirmation": {"phrase": TR.reconciliation_phrase(
+                                                                  {**ok["body"], "reason": "edited"})}})
     r = resume(d, env=new, reconciliation=ok)
     assert r.reconciled == ("harness", "runtime") and r.recovery == TR.ORDERLY_SUSPENSION
     assert r.record["harness"] == new_harness and r.record["runtime"] == new_runtime
     log = r.record["reconciliations"][-1]
-    assert log["by"] == "owner" and log["from"]["harness"] == rec["harness"] and log["to"]["harness"] == new_harness
+    assert log["by"] == "owner-test-verifier" and log["signer"]["key_id"] == OWNER["cred"].key_id
+    assert log["from"]["harness"] == rec["harness"] and log["to"]["harness"] == new_harness
     # applied once: the same record is stale for the next generation
     TR.finalize(d, reservation=RES, outcome="AWAITING_HUMAN", charged_usd=0.1, project_id=PRJ,
                 carry_bytes=carry_bytes())
@@ -354,14 +392,15 @@ def test_abrupt_termination_before_normal_finalization(tmp_path):
     rec = suspended(f, budget=5.0, charged=1.0)
     resume(f, dispatch_budget_usd=3.0)
     lost = TR.read_record(f)
-    over = {**_reconciliation(lost), "lost_process_charged_usd": 3.5}
+    over = _resigned(_reconciliation(lost), lost_process_charged_usd=3.5)
     refused(f, "exceeds that process's allowance", reconciliation=over)
-    r = resume(f, reconciliation={**_reconciliation(lost), "lost_process_charged_usd": 0.4})
+    r = resume(f, reconciliation=_reconciliation(lost, lost=0.4))
     assert r.recovery == TR.ABRUPT_PROCESS_LOSS and r.unaccounted_usd == 0.4 and r.charged_usd == 1.4
     # a lost-process spend is refused when the previous process ended in order
     TR.finalize(f, reservation=RES, outcome="AWAITING_HUMAN", charged_usd=0.1, project_id=PRJ,
                 carry_bytes=carry_bytes())
-    refused(f, "ended in order", reconciliation={**_reconciliation(TR.read_record(f)), "lost_process_charged_usd": 0})
+    refused(f, "ended in order", reconciliation=_resigned(_reconciliation(TR.read_record(f)),
+                                                          lost_process_charged_usd=0))
 
 
 def test_a_final_outcome_is_never_resumed(tmp_path):
