@@ -190,16 +190,20 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "in force now, intact binds_digest; D 48b00ab). CR-0012 amendment 2: the evaluation operator's decision is "
         "accepted only where the store's operator_allowed port says the project is an evaluation project (D 3a4349e)"),
     "asmh/evals/test_review_packet.py::_approvals": (
-        "NON_AUTHORITY", "CP19-05 qualification test review: lists the project's REQUESTED, GRANTED or DENIED "
-        "qualification approvals only so a second packet is never opened while one exists; the decision itself is "
-        "accepted by ProtectedTestStore.record_review, which re-checks the approver and the binding"),
-    "asmh/evals/test_review_packet.py::_of_test": (
-        "NON_AUTHORITY", "CP20-01: lists the qualification approvals (any state) that answer one test of a packet "
-        "generation (its subject and the binds digest the generation recorded) so none is requested twice"),
+        "NON_AUTHORITY", "CP19-05/CP20-01 qualification test review: lists the project's qualification approvals "
+        "(any K2 state, GRANTED among them) to find the request a packet generation records for each test, to take an "
+        "open one nobody records, and to mark a superseded or duplicate REQUESTED one STALE (it only invalidates); "
+        "the decision is accepted by ProtectedTestStore.record_review and qualifies only through B's "
+        "qualifying_test_review"),
+    "asmh/evals/test_review_packet.py::_still_answers": (
+        "NON_AUTHORITY", "cold review CP21 P1-4/P2-9: decides only whether a test of the packet generation must be "
+        "asked again (a GRANTED approval keeps it unasked only while B's qualifying_test_review accepts it for the "
+        "evidence the generation bound); authorises nothing"),
     "asmh/evals/test_review_packet.py::_apply": (
-        "NON_AUTHORITY", "CP20-01: reads GRANTED/DENIED only to keep a decision committed earlier and to refuse a "
-        "contradicting one; it decides REQUESTED approvals through ApprovalService.grant/deny (binds digest and "
-        "approver checked there); B's qualifying_test_review decides what qualifies"),
+        "NON_AUTHORITY", "CP20-01 / cold review CP21 P1-4: reads GRANTED/DENIED of the request each test's generation "
+        "records only to keep a decision committed earlier and to refuse a contradicting one before anything is "
+        "decided; it decides REQUESTED approvals through ApprovalService.grant/deny (binds digest and approver checked "
+        "there); B's qualifying_test_review decides what qualifies"),
     "asmh/verify/test_jobs.py::bind_reviews": (
         "NON_AUTHORITY", "finds GRANTED TEST_REVIEW approvals of the project's critical protected tests and hands each to "
         "ProtectedTestStore.record_review, which re-checks the approver and the binding itself (D 3a4349e)"),
