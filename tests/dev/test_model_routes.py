@@ -68,6 +68,20 @@ def test_secrets_and_emails_are_redacted_before_forwarding():
     assert redact_request(b"not json") == (b"not json", 0)
 
 
+def test_reserved_harness_addresses_pass_and_a_redacted_body_is_not_inflated():
+    """cp21 scale preflight: builder@asmh.invalid (every build run's pinned commit command) is no one's mailbox and
+    reaches the model unchanged; a body re-serialised after a redaction stays UTF-8 and compact."""
+    text = "git -c user.email=builder@asmh.invalid commit; caf\u00e9 \u0141ukasz mail jane.doe@example.com"
+    body = req("claude-haiku-5-5", text)
+    out, n = redact_request(body)
+    sent = json.loads(out)
+    assert n == 1 and "builder@asmh.invalid" in out.decode() and "jane.doe" not in out.decode()
+    assert "caf\u00e9 \u0141ukasz" in json.dumps(sent, ensure_ascii=False) and b"\\u00e9" not in out
+    assert len(out) <= len(body)
+    assert redact_request(req("claude-haiku-5-5", "only builder@asmh.invalid here")) == \
+        (req("claude-haiku-5-5", "only builder@asmh.invalid here"), 0)
+
+
 def test_aggregate_budget_must_cover_the_run():
     aggregate_cover(LEDGER, RUN, 2.0)
     for ledger, budget in ((LEDGER, 2.5), ({"entries": []}, 0.1),

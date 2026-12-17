@@ -38,6 +38,10 @@ _SECRETS = re.compile(r"(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0
                       r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"
                       r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})")
 _EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+# addresses under the RFC 2606 / RFC 6761 reserved top-level names that never resolve (.invalid, .test, .localhost)
+# are no one's mailbox: the harness's own git identity (builder@asmh.invalid in every build run's pinned commit
+# command) reaches the model unchanged (cp21 scale preflight). example.com-style addresses are still redacted.
+_RESERVED_MAIL = re.compile(r"@(?:[A-Za-z0-9-]+\.)+(?:invalid|test|localhost)$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -84,7 +88,15 @@ def redact_text(s: str) -> tuple[str, int]:
         out, k = pattern.subn(label, text)
         n += k
         return out
-    return sub(_EMAIL, "[REDACTED_EMAIL]", sub(_SECRETS, "[REDACTED_SECRET]", s)), n
+    s = sub(_SECRETS, "[REDACTED_SECRET]", s)
+
+    def mail(m: re.Match[str]) -> str:
+        nonlocal n
+        if _RESERVED_MAIL.search(m.group(0)):
+            return m.group(0)
+        n += 1
+        return "[REDACTED_EMAIL]"
+    return _EMAIL.sub(mail, s), n
 
 
 def redact_request(body: bytes) -> tuple[bytes, int]:
@@ -112,7 +124,9 @@ def redact_request(body: bytes) -> tuple[bytes, int]:
     for key in ("system", "messages"):
         if key in req:
             req[key] = walk(req[key])
-    return (json.dumps(req).encode() if count else body), count
+    # re-serialised only when something was redacted; UTF-8 and compact separators, so the body is not inflated
+    # (ensure_ascii would make each non-ASCII character 6 bytes against the gateway's byte limit)
+    return (json.dumps(req, ensure_ascii=False, separators=(",", ":")).encode() if count else body), count
 
 
 def aggregate_cover(ledger: Mapping[str, Any], run: str, budget_usd: float) -> None:
