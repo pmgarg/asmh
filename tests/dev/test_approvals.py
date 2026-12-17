@@ -295,6 +295,18 @@ def test_subject_changed_while_reading_refuses_the_grant_and_marks_it_stale(w):
     assert w.svc.record(rid)["state"] == "STALE"
 
 
+def test_a_subject_that_can_no_longer_be_bound_makes_the_approval_stale(w):
+    """FR-GT-05: a superseded or withdrawn requirement version (its binds provider returns None) is a change of the
+    bound version: A04 applies. A subject type with no provider stays unknown (A04 refused)."""
+    rid, (_, req) = w.ask("SPEC")
+    w.svc.grant(rid, H("olivia"), w.svc.record(rid)["binds_digest"])
+    with guard_fails("dependency_new_version"):
+        w.svc.mark_stale(rid)
+    w.binds["requirement"][req] = None                                 # e.g. SUPERSEDED: nothing binds it now
+    w.svc.mark_stale(rid)
+    assert w.svc.record(rid)["state"] == "STALE"
+
+
 def test_grant_stops_counting_when_the_subject_changes(w):
     req = w.requirement()
     rid, _ = w.ask("SPEC", subject=("requirement", req))
