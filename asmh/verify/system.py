@@ -34,7 +34,7 @@ from asmh.verify.build_jobs import SUITE_ID
 from asmh.verify.environments import record_environment
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation, derive_obligations, expected_obligations
-from asmh.verify.service import VerificationPlan
+from asmh.verify.service import VerificationPlan, without_level4
 from asmh.verify.signed_evidence import PRODUCT_SUITE_ID
 from asmh.verify.test_jobs import _compilation
 
@@ -217,8 +217,8 @@ class SystemVerification:
         errors = sorted({f"{r.check}:{r.criterion or r.obligation_id or ''}" for r in run.results if r.outcome == "ERROR"})
         if errors:
             problems.append(f"ERROR: {errors}")
-        if run.gaps:
-            problems.append(f"gaps: {list(run.gaps)}")
+        if without_level4(run.gaps):          # level 4 is decided on each task's candidate (checkpoint 19, S1.9.6)
+            problems.append(f"gaps: {list(without_level4(run.gaps))}")
         if not any(r.level == 1 and r.check == "build" and r.outcome == "PASS" for r in run.results):
             problems.append("the clean build did not PASS")
         if uncovered:

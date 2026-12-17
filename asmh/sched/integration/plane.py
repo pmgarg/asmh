@@ -99,8 +99,12 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
         raise ValidationError(f"verification plane: no protected test store for project {project_id} (fail closed)")
     work = Path(workdir)
     (work / "verify").mkdir(parents=True, exist_ok=True)
+    # S1.9.6 (checkpoint 19): level 4 falls back to a human semantic review (no calibrated judge before phase 4); with
+    # no human role records there is no reviewer and level 4 stays UNVERIFIABLE (never PASS)
+    semantic = HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles) if human_roles is not None else None
     verifier = VerifierService(executor, store, work / "verify",
-                               **({"dependencies": dependencies} if dependencies is not None else {}))
+                               **({"dependencies": dependencies} if dependencies is not None else {}),
+                               semantic_review=semantic)
     publisher = EvidencePublisher(evidence_producer, evidence_store_of(project_id), project_id, cp.clock.iso,
                                   {"version": policy["version"], "digest": policy["digest"]}, harness_version)
     vc = controller if controller is not None else cp.verification(verifier, publisher)

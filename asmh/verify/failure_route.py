@@ -34,6 +34,7 @@ from asmh.verify.jobs import CONTROLLER
 from asmh.verify.obligations import BUILD_TASK_KINDS, derive_obligations
 from asmh.verify.recovery import DiagnosisBook, FailureFacts
 from asmh.verify.sanitizer import CapReached, Observation, ProtectedMaterial
+from asmh.verify.service import LEVEL4_AWAITING_PREFIX
 
 DELIVER_EFFECT, DELIVER_OWNER = "defect_report.deliver", "C13.sanitizer"
 REPORT_RECORD, DELIVERY_RECORD = "defect_report", "defect_report_delivery"
@@ -210,6 +211,33 @@ def _set_aside(engine: Any, p: Any, obs: Mapping, disputed: list[str], clock: Ca
     return {"task": p.entity_id, "action": "TESTS_DISPUTED", "disputed": list(disputed)}
 
 
+def awaiting_semantic_review(obs: Mapping) -> list[dict] | None:
+    """Checkpoint 19 (S1.9.6): the run's ONLY open item is a level 4 human semantic review still being asked (every
+    expected obligation decided, nothing failed, every gap a level 4 awaiting gap): the reviews it waits for, else None.
+    Waiting is not a defect of the candidate, so it is neither reported to the builder nor ended by T10."""
+    waiting = [dict(w) for w in obs.get("awaiting_review") or [] if isinstance(w, Mapping)
+               and w.get("review") and w.get("approval")]
+    gaps = [str(g) for g in obs.get("gaps") or []]
+    if not waiting or not gaps or undecided_obligations(obs) or failed_obligations(obs):
+        return None
+    if not all(g.startswith(LEVEL4_AWAITING_PREFIX) for g in gaps):
+        return None
+    return waiting
+
+
+def _await_review(engine: Any, p: Any, obs: Mapping, waiting: list[dict], clock: Callable[[], str]) -> dict:
+    """Set the run's obligation set aside while the human semantic review is open; build_jobs serves the pending
+    verification request again on the same frozen candidate once every awaited approval is decided (or lapsed), and
+    the decided review then decides level 4."""
+    prior = [x for x in thaw(p.data.get("superseded_obligation_sets")) or [] if isinstance(x, Mapping)]
+    entry = dict(thaw(obs), superseded_at=clock(), awaiting_review=list(waiting))
+    engine.record_data("task", p.entity_id, {"obligation_set": None, "superseded_obligation_sets": prior + [entry]},
+                       expected_version=p.version, project_id=p.data["project_id"], actor=dict(CONTROLLER),
+                       note="verification controller: level 4 awaits a human semantic review; verify again once decided")
+    return {"task": p.entity_id, "action": "AWAITING_HUMAN_REVIEW",
+            "approvals": [w["approval"] for w in waiting], "reviews": [w["review"] for w in waiting]}
+
+
 def _t10(engine: Any, p: Any, failure_class: str, why: str, clock: Callable[[], str]) -> dict:
     engine.record_data("task", p.entity_id, {"verification_refusal": {
         "by": CONTROLLER["id"], "run_id": p.data.get("current_run_id"), "reason": why[:2000],
@@ -238,6 +266,9 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
         return {"task": task_id, "action": "NONE", "reason": "the verification job of this run was stopped (T19 decides)"}
     failed = failed_obligations(obs)
     if not failed:
+        waiting = awaiting_semantic_review(obs)
+        if waiting is not None:
+            return _await_review(engine, p, obs, waiting, clock)
         undecided = undecided_obligations(obs)
         if undecided:
             again = _reverify(engine, p, obs, undecided, clock)
