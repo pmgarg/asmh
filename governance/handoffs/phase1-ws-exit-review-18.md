@@ -55,6 +55,24 @@ installer file writes are product state (cli journey step + file expectation) an
 human review of the source (D's HumanJudgedReview, composed as ProductValidation's judge). The stand-in is
 DEVELOPMENT evidence and never qualified.
 
+### Verifier capability corrections after run 43 (owner, Dec 17)
+
+The owner required the full verifier capability inventory before further paid runs (CR-0022 conditions, 02:22 UTC)
+and approved three focused CRs. Inventory: https://claude.ai/artifact/KnUM86VRPuhEwbv6o3ZFTe (gaps G1-G5 with fixes).
+
+| CR / finding | What changed | Owners |
+|---|---|---|
+| CR-0022 (RM-43) | black-box tests may declare a `disk` expectation; the controller gives the candidate a fresh writable working directory, diffs its final state and records CONTROLLER_OBSERVED; unreadable = UNVERIFIABLE; an obligation no route can observe is escalated once per design digest as `record:verifier_capability_gap` and P07 refuses, never sent back as design rework | D cp54, B 51fdd6e/48efcaa, C cp17m/n, A P07 + escalation |
+| G4 register limits | timing, concurrency, dependency services, non-Python bindings, PROTOCOL_CONFORMANCE/HIL levels are unroutable; TEMPORAL/PERFORMANCE oracles refused (uncalibrated) | D cp55, cp57 |
+| CR-0023 (RM-47) | `constraint.add` refused in run (no phase 1 evaluator) | C cp17o |
+| CR-0024 (RM-46) | development TEST_REVIEW stays automated but records `semantic_review: AUTOMATED_RULE`; the operator denies unless D's deterministic analysis (traceability, explicit Then values, assertion on candidate output, the obligation's operation, negative case) passes and the null-candidate run is not vacuous; reports list every test without human semantic review; only a HUMAN review binding test digest, requirement version and evidence qualifies; a refused constraint may be rewritten once with its meaning checked by C's facet comparison, else escalated | D cp56/cp58, C cp17p, B 6a41f11, A operator rule v5 |
+| RM-44 | the DEV QA stand-in checks and journey now name only the criteria they observe | A |
+| RM-45 | EXIT trial history accepted only one evidence key per obligation and refused D's per-criterion records | A |
+| RM-48 | a builder claim on a sibling criterion of a multi-criterion obligation was an unsupported claim though its per-criterion evidence was signed | D cp59 |
+
+Operator rule v5 moves the protocol's operator_rule_digest to sha256:6c20eb06...; the owner approves it before any
+qualified trial. Development TEST_REVIEW approvals never satisfy qualification (CR-0024 C2).
+
 ## CP18-02 unapproved CR-0016 behaviour (A)
 
 CR-0016 original, amendment 1, revision 2 and CR-0012 amendment 4 are owner-approved (cards 01:37 and 02:20 UTC) and
