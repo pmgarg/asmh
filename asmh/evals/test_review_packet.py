@@ -42,19 +42,22 @@ def _now() -> str:
 def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate: str,
                  criterion_of: Callable[[str], Mapping | None],
                  evidence_ids_of: Callable[[str], Iterable[str]]) -> dict:
-    """One packet for every current protected test of the project that has no HUMAN semantic review.
+    """One packet for every current critical protected test of the project that has no HUMAN semantic review.
 
     ``criterion_of(criterion_id)`` -> the APPROVED criterion (given/when/then) or None; ``evidence_ids_of(handle)`` ->
     the candidate evidence ids the qualification uses for that test. A test the qualification uses with no evidence id
     is refused: a review must be bound to the evidence it was shown (condition 8)."""
     if not candidate:
         raise ValidationError("a qualification packet names the candidate it is for")
-    tests = []
+    tests, unreviewable = [], []
     for row in store.inventory(controller, purpose=PURPOSE):
         if row["stale"] or row.get("semantic_review") == HUMAN:
             continue
         h = row["handle"]
         facts = store.review_facts(controller, h, purpose=PURPOSE)
+        if not facts.get("critical"):
+            unreviewable.append(h)          # FR-VR-06: TEST_REVIEW exists for tests of critical requirements only
+            continue
         crit = criterion_of(row["criterion"])
         if crit is None:
             raise ValidationError(f"protected test {h}: criterion {row['criterion']} is not APPROVED now")
@@ -70,10 +73,18 @@ def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate:
             "analysis": facts.get("analysis"), "vacuity": facts.get("vacuity"),
             **{k: facts[k] for k in ("launch", "disk") if k in facts}, "evidence_ids": evidence})
     if not tests:
-        raise ValidationError("every current protected test already has a HUMAN semantic review: nothing to review")
+        raise ValidationError("no current critical protected test lacks a HUMAN semantic review: nothing to review")
+    # condition 8: the store records the evidence each test is shown with, so the human TEST_REVIEW of the
+    # ("protected_test_qualification", handle) subject binds exactly it (D's qualification_test_binds); a later packet
+    # replaces it, so only the latest packet's decision can be current
+    for t in tests:
+        store.record_qualification_evidence(controller, t["handle"], t["evidence_ids"], candidate=str(candidate),
+                                            purpose=PURPOSE)
     return {"format": PACKET_FORMAT, "project_id": str(project_id), "candidate": str(candidate),
             "suite_digest": store.suite_digest(), "tests": tests,
-            "checklist": [{"item": t["handle"], "critical": True} for t in tests]}
+            "checklist": [{"item": t["handle"], "critical": True} for t in tests],
+            # non-critical tests have no TEST_REVIEW path (FR-VR-06); they stay listed as not human-reviewed
+            "not_reviewable": sorted(unreviewable)}
 
 
 def packet_digest(packet: Mapping[str, Any]) -> str:

@@ -31,10 +31,10 @@ def owner(tmp_path):
 
 
 def _store(review_second=None):
-    """Two admitted tests; with `review_second` the second gets a GRANTED TEST_REVIEW decided by that approver."""
+    """Two admitted critical tests; with `review_second` the second gets a GRANTED TEST_REVIEW by that approver."""
     s = T.store()
-    h1 = T.admit(s)
-    h2 = T.admit(s, T.ptest(criterion=T.CRIT2, body=NEG), body=NEG, critical=review_second is not None)
+    h1 = T.admit(s, critical=True)
+    h2 = T.admit(s, T.ptest(criterion=T.CRIT2, body=NEG), body=NEG, critical=True)
     if review_second is not None:
         f = s.review_facts(CONTROLLER, h2, purpose="t")
         from asmh.core.api import record_digest
@@ -161,3 +161,37 @@ def test_the_cli_signs_a_packet_with_given_verdicts_and_verifies_it(owner, tmp_p
                              confirm=lambda summary: summary.rsplit("Type exactly: ", 1)[1].strip(),
                              ask=lambda t: asked.append(t["handle"]) or "APPROVE")
     assert asked == [h2]
+
+
+def test_a_non_critical_test_has_no_review_path_and_is_listed_not_reviewable():
+    s = T.store()
+    h1 = T.admit(s, critical=True)
+    h2 = T.admit(s, T.ptest(criterion=T.CRIT2, body=NEG), body=NEG, critical=False)
+    p = _packet(s)
+    assert [t["handle"] for t in p["tests"]] == [h1] and p["not_reviewable"] == [h2]
+
+
+def test_the_packet_records_the_evidence_shown_and_the_qualification_binds_match_it():
+    """Condition 8 end to end through D's provider: the human TEST_REVIEW of ("protected_test_qualification", h) must
+    bind exactly the packet's binds for h, and the development ("protected_test") binds stay unchanged."""
+    from asmh.verify.api import QUALIFICATION_SUBJECT, protected_test_binds, qualification_test_binds
+    s, h1, h2 = _store()
+    dev_before = s.review_binds_now(CONTROLLER, h1, purpose="t")
+    assert s.qualification_evidence(h1) is None
+    p = _packet(s, evidence=lambda h: [f"evd_{h}_b", f"evd_{h}_a"])
+    assert s.qualification_evidence(h1) == sorted([f"evd_{h1}_b", f"evd_{h1}_a"])
+
+    class _P:
+        def __init__(self, subject):
+            self.data = {"subject": subject, "project_id": T.PROJECT}
+
+    class _V:
+        def __init__(self, subject):
+            self.rows = [_P(subject)]
+
+        def projections(self, kind):
+            return self.rows if kind == "approval" else []
+    view = _V({"type": QUALIFICATION_SUBJECT, "id": h1})
+    assert qualification_test_binds(lambda pid: s)(view, h1) == approval_binds(p, h1)
+    assert s.review_binds_now(CONTROLLER, h1, purpose="t") == dev_before
+    assert protected_test_binds(lambda pid: s)(_V({"type": "protected_test", "id": h1}), h1) == dev_before
