@@ -79,6 +79,7 @@ from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, 
 from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
 from asmh.verify.api import judged_review_binds, persistent_protected_store, requirements_view
+from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds
 from asmh.thread.api import proposal_committers as thread_committers
 from asmh.verify.api import (task_verification_guards, DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
                              EVAL_OPERATOR, MonitorEnforcer, ProtectedTestJobs, ReviewJobService, VerificationController,
@@ -242,6 +243,10 @@ class ControlPlane:
                               "requirement": compose_binds(requirement_binds,
                                                            threat_model.spec_binds_provider(self.profiles_of)),
                               "protected_test": protected_test_binds(                   # D: TEST_REVIEW (FR-VR-06)
+                                  lambda pid: self.protected_store_of(pid) if self.protected_store_of else None),
+                              # D/B: the human TEST_REVIEW after EXIT's qualification packet (CR-0024 C7/C8): the
+                              # test's current binds plus the candidate evidence ids the person was shown
+                              QUALIFICATION_SUBJECT: qualification_test_binds(
                                   lambda pid: self.protected_store_of(pid) if self.protected_store_of else None),
                               "judged_review": judged_review_binds,     # D: human judged review (CR-0017 part 2)
                               RESOLUTION_SUBJECT: request_resolution_binds,   # C: owner resolution (CR-0021)
