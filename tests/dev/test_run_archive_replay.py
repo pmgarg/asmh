@@ -75,6 +75,9 @@ def test_a_done_trial_is_archived_privately_and_replays_with_bound_positive_case
     for t in cases:                                   # bound to the exact test, requirement, candidate and evidence
         assert t["test_digest"].startswith("sha256:") and t["requirement"]["version"] >= 1
         assert len(t["candidate"]) == 40 and t["evidence_ids"]
+        # CP20-04: by the signed records of the real flow (suite digest, attempt, named PASS check), not projections
+        assert t["evidence_authority"] == "PASS" and t["attempt"].startswith("art_"), t["unbound"]
+    assert set(a["evidence"]["records"]) == set(a["expected"]["evidence_ids"]) and not a["evidence"]["not_in_store"]
 
 
 def test_replay_classifies_each_refusal_against_its_bound_case(store, evidence, base_registry, tmp_path,
