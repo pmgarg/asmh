@@ -168,6 +168,11 @@ class VerificationController:
     clock: Callable[[], str]
     stop_wait_s: float = 900.0    # how long stop() waits for a running job to end (a step ends at its time limit)
     defects: Any = None           # DefectReportDesk (the only builder-facing report path); default: one on this engine
+    # S1.3.1 / FR-CP-04 (CP19-07): A's Checkpoints.write. After each worker turn every VERIFYING task of the project whose
+    # VERIFICATION checkpoint is missing or behind the task gets one (asmh.verify.verification_checkpoints). None: none
+    # is written and T07 from VERIFYING stays refused (fail closed)
+    checkpoint: Any = None
+    checkpoint_report: list = field(default_factory=list, init=False, repr=False)
     _jobs: dict = field(default_factory=dict, init=False, repr=False)
     _live: set = field(default_factory=set, init=False, repr=False)
     _lock: Any = field(default_factory=threading.Lock, init=False, repr=False)
@@ -268,7 +273,9 @@ class VerificationController:
                    "awaiting_review": [dict(r.facts) for r in run.results
                                        if r.level == 4 and r.failure_class == LEVEL4_PENDING and r.facts],
                    # level 1 checks the candidate failed (rebuild, its own tests): repaired like a failing obligation
-                   "own_test_failures": own_test_failures(run.results)}
+                   "own_test_failures": own_test_failures(run.results),
+                   # the levels this run completed (a VERIFICATION checkpoint records them: FR-CP-04, S1.3.1)
+                   "levels": sorted(int(x) for x in run.levels)}
             p = self._task(task_id)
             why = self._late(p, run_id) or ("verification stopped by the controller" if job.stop.is_set() else None)
             if why:
@@ -462,6 +469,9 @@ class VerificationController:
             except AsmhError as e:
                 res = {"task": tid, "action": "ERROR", "reason": f"{type(e).__name__}: {e}"}
             out.append(res)
+        if self.checkpoint is not None:
+            from asmh.verify.verification_checkpoints import checkpoint_verifying
+            self.checkpoint_report = checkpoint_verifying(self.engine, self.checkpoint, project_id)
         return out
 
     def _verification_error(self, task_id: str, error: Exception) -> dict:

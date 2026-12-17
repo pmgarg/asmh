@@ -225,3 +225,5 @@ __all__ += ["UNCALIBRATED_ORACLES"]
 from asmh.verify.run_failures import diagnose_run_failure, diagnose_run_failures  # noqa: E402,F401
 
 __all__ += ["diagnose_run_failure", "diagnose_run_failures"]
+from asmh.verify.verification_checkpoints import checkpoint_verifying, verification_checkpoint  # noqa: E402,F401
+__all__ += ["checkpoint_verifying", "verification_checkpoint"]
