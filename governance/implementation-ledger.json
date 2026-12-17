@@ -4357,9 +4357,10 @@
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    },
    "integrated_tests": [
-    "tests/dev/test_model_routing.py::test_a_run_starts_on_the_routed_model_and_its_route_is_recorded_before_it_runs",
     "tests/dev/test_model_routing.py::test_a_routing_change_with_a_covering_report_is_recorded_with_its_previous_table",
-    "tests/dev/test_scripted_agent.py::test_a_routed_run_starts_on_the_table_s_pinned_model_and_profile_on_the_composed_path"
+    "tests/dev/test_model_routing.py::test_a_run_starts_on_the_routed_model_and_its_route_is_recorded_before_it_runs",
+    "tests/dev/test_scripted_agent.py::test_a_routed_run_starts_on_the_table_s_pinned_model_and_profile_on_the_composed_path",
+    "tests/dev/test_trial_runtime.py::test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_ins"
    ],
    "integration_pending": [
     {
@@ -4368,10 +4369,12 @@
      "how": "CP19-07 (C, Dec 17): PiTrial.bind(routing=) makes asmh.router.api.RoutedModels the run path's model port (RequestBuilder, TaskContext, RunLauncher), checked at composition against the C05.2 profile store and the gateway's served models; RunLauncher writes model + model_profile on the ExecutionRun before R01; runflow.routing_gate refuses a start on an unreported routing change (check_routing_change against record:model_routing <project>, else the deployed accepted table) and records record:run_route <run>. The gateway's routes are B's data-class routes; the table chooses the model within them."
     },
     {
-     "item": "A's real-model and production trial helpers (tests/dev/test_integration_flow.py PiRuntime.bind, tests/dev/kvm_real_model_trial.py) still bind model=<fixed model, profile>; they must bind routing={table, data_classes_of, accepted, reports, verify_report, served} for the production trial path to consult the table"
+     "item": "A's real-model and production trial helpers (tests/dev/test_integration_flow.py PiRuntime.bind, tests/dev/kvm_real_model_trial.py) still bind model=<fixed model, profile>; they must bind routing={table, data_classes_of, accepted, reports, verify_report, served} for the production trial path to consult the table",
+     "exercised": "tests/dev/test_trial_runtime.py::test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_ins",
+     "how": "CP19-07 (A, Dec 17): tests/dev/test_integration_flow.py PiRuntime.bind passes routing=trial_routing(...) (one K5 pin per task kind, the gateway's served models), never model=; kvm_real_model_trial.py runs through the same trial(). The Pi trial asserts every run started on a recorded record:run_route of one recorded record:model_routing table"
     }
    ],
-   "limitations": "The routing table is on the composed run path when the trial binds routing= (C's composed tests); A's trial helpers still bind a fixed model, so real-model runs to date did not consult it. A refused start leaves the run STARTING with the outbox start effect failing (the existing refusal path for any start-build error); no model call is made. FR-MR-02 escalation (alternatives after repeated failures) is phase 5 and not wired."
+   "limitations": "The routing table is the run path's model port in C's composed tests and in A's trial helpers (PiRuntime.bind routing=, so kvm_real_model_trial too). Real-model runs before A's checkpoint 20 helpers bound a fixed model and did not consult it. A refused start leaves the run STARTING with the outbox start effect failing (the existing refusal path for any start-build error); no model call is made. FR-MR-02 escalation (alternatives after repeated failures) is phase 5 and not wired."
   },
   "S1.6.6": {
    "status": "CANDIDATE_READY",
