@@ -53,6 +53,14 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
   reviewer_cli.py source-review-verify --packet PACKET.json --decision DECISION.json [--register PATH]
         check a signed source review against its packet and the reviewer register (default
         governance/reviewers/register.json): prints the reviewer and verdicts; non-zero exit when it does not verify
+  reviewer_cli.py test-review --packet PACKET.json --out DECISION.json --credential-file PATH
+        [--verdict "HANDLE=APPROVE" ...] [--notes TEXT]
+        CR-0024 condition 7 (owner card 2026-12-17): the consolidated human review of the protected tests a candidate
+        relies on at qualification. Each test's criterion and body are shown; give APPROVE or DENY for every test
+        (asked on the terminal when --verdict is not given), type the confirmation phrase, and the decision is signed
+        with your own INDEPENDENT_VERIFIER or OWNER_APPROVER key and written to DECISION.json
+  reviewer_cli.py test-review-verify --packet PACKET.json --decision DECISION.json [--register PATH]
+        check a signed test review against its packet and the reviewer register
 
 The credential file path may also come from ASMH_REVIEWER_CREDENTIAL_FILE (a path, never a key).
 """
@@ -258,6 +266,39 @@ def source_review(cred, packet: dict, *, verdicts: list[str], notes: str, confir
     return sign_decision(body, cred, confirm)
 
 
+def _ask_test_verdict(test: dict) -> str:
+    if not sys.stdin.isatty():
+        raise PolicyDenied("give --verdict HANDLE=VERDICT for every test, or run on an interactive terminal")
+    c = test.get("criterion") or {}
+    sys.stderr.write(f"\nTest {test['handle']} (obligation {test.get('obligation_id')}, {test.get('mode')})\n"
+                     f"Criterion {c.get('id')}\n  Given {c.get('given')}\n  When  {c.get('when')}\n  Then  {c.get('then')}\n"
+                     f"Controller analysis: {json.dumps(test.get('analysis'), sort_keys=True)}\n"
+                     f"Null-candidate run: {json.dumps(test.get('vacuity'), sort_keys=True)}\n"
+                     f"Evidence it supports: {', '.join(test.get('evidence_ids') or ())}\n"
+                     f"--- body ---\n{test.get('body')}\n--- end ---\n"
+                     "Does this test check the criterion, with its exact values, and fail a wrong product?\n"
+                     "  (APPROVE or DENY) ")
+    sys.stderr.flush()
+    return input("> ").strip().upper()
+
+
+def test_review(cred, packet: dict, *, verdicts: list[str], notes: str, confirm, ask=_ask_test_verdict) -> dict:
+    """The person's signed review of a qualification test-review packet (see asmh.evals.test_review_packet)."""
+    from asmh.evals.test_review_packet import decision_body, sign_decision
+    given = {}
+    for v in verdicts:
+        item, sep, verdict = v.rpartition("=")
+        if not sep or not item:
+            raise ValidationError(f"--verdict {v!r}: expected HANDLE=VERDICT")
+        given[item] = verdict.strip().upper()
+    items = {t["handle"]: given[t["handle"]] if t["handle"] in given else ask(t) for t in packet.get("tests") or ()}
+    extra = sorted(set(given) - set(items))
+    if extra:
+        raise ValidationError(f"verdicts for tests not in the packet: {extra}")
+    body = decision_body(packet, items, identity=cred.identity, role=cred.role, key_id=cred.key_id, notes=notes)
+    return sign_decision(body, cred, confirm)
+
+
 def main(argv=None, confirm=_tty_confirm) -> int:
     ap = argparse.ArgumentParser(prog="reviewer_cli.py", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -321,6 +362,16 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--wait", nargs="?", const=str(Path.home() / "asmh-source-reviews"))
     p.add_argument("--verdict", action="append", default=[])
     p.add_argument("--notes", default="")
+    p = sub.add_parser("test-review-verify")
+    p.add_argument("--packet", required=True)
+    p.add_argument("--decision", required=True)
+    p.add_argument("--register", default=str(ROOT / "governance/reviewers/register.json"))
+    p = sub.add_parser("test-review")
+    p.add_argument("--credential-file")
+    p.add_argument("--packet", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--verdict", action="append", default=[])
+    p.add_argument("--notes", default="")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "provision":
@@ -354,6 +405,21 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             _write_new(args.out + ".partial", signed)        # a running trial reads only the complete file
             os.rename(args.out + ".partial", args.out)
             print(f"signed source review written to {args.out}")
+        elif args.cmd == "test-review-verify":
+            from asmh.evals.test_review_packet import verify_decision as verify_tests
+            body = verify_tests(json.loads(Path(args.decision).read_text(encoding="utf-8")),
+                                json.loads(Path(args.packet).read_text(encoding="utf-8")),
+                                ReviewerTrust(ReviewerRegister.load(Path(args.register))))
+            print(json.dumps({"verified": True, "reviewer": body["reviewer"], "items": body["items"],
+                              "candidate": body["candidate"], "reviewed_at": body["reviewed_at"]}, indent=1))
+        elif args.cmd == "test-review":
+            cred = load_credential(_cred_path(args))
+            signed = test_review(cred, json.loads(Path(args.packet).read_text(encoding="utf-8")),
+                                 verdicts=args.verdict, notes=args.notes, confirm=confirm)
+            if Path(args.out).exists():
+                raise ValidationError(f"{args.out} exists: nothing written")
+            _write_new(args.out, signed)
+            print(f"signed test review written to {args.out}")
         elif args.cmd == "sign":
             cred = load_credential(_cred_path(args))
             rec = json.loads(Path(args.record).read_text(encoding="utf-8"))
