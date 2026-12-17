@@ -742,3 +742,10 @@ Tests: tests/dev/test_model_routing.py (13, memory + sqlite), test_scripted_agen
 Context strategy (for A's F-minus-context-strategy arm): `PiTrial(context_config=...)`. Keys: `context.strategy` = "compact" (default, Pi auto-compaction on) | "continue" (auto-compaction off) | {default, per_model, per_task_kind}; "reset" is refused (CONTEXT_STRATEGY_UNSUPPORTED). `context.compaction_thresholds` and `context.output_cap_tokens` are recorded but Pi 0.73 does not apply the thresholds. The adapter digest does not cover context_config, so the new `asmh.adapters.api.context_config_identity(config, task_kinds=, model_ids=)` gives the arm's identity {config, digest, strategies per model/kind}; each run's record:run_context_strategy digest must match its entry.
 
 Limitations: A's trial helpers still bind a fixed `model=`; until they bind `routing=`, real runs do not consult the table. A refused start leaves the run STARTING (the existing start-build refusal path).
+
+## cp17r: scripted agent carries a propose's ack between turns (A's ask for B's section 9 scenario, Dec 17)
+
+- asmh/adapters/scripted_agent.py: after a propose action its tool result is {{ack}}; when it is (or holds) a JSON object, {{ack:<field>}} gives a field, nested fields dotted ({{ack:committed.id}}), non-strings as compact JSON. The latest propose wins; same expansion as {{shell}}.
+- The ack the runtime returns is the pipeline's {proposal_id, status, committed {entity, id, version}} (or REJECTED with errors).
+- Tests: test_scripted_agent unit (preamble line, nested, latest wins, non-JSON) and a real Pi run that writes {{ack:status}}/{{ack:committed.id}} into its workspace and reads them back (ACCEPTED, the committer's id).
+- Based on cp17q, without the local S1.5.5 commit (waits on B's ToolRegistry export).
