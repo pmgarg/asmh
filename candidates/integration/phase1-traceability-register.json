@@ -10,9 +10,9 @@
  "evidence_readiness": {
   "COMPONENT_ONLY": 4,
   "COMPOSED_EVIDENCED": 54,
-  "EXECUTION_EVIDENCED": 19,
+  "EXECUTION_EVIDENCED": 21,
   "NO_EVIDENCE": 2,
-  "OPEN_INTEGRATION": 26
+  "OPEN_INTEGRATION": 24
  },
  "rows": [
   {
@@ -1897,9 +1897,9 @@
    "evidence_scope": "INTEGRATED",
    "ledger_status": "CANDIDATE_READY",
    "candidate": {
-    "branch": "phase1/ws-b-cp41",
-    "commit": "3d564e6378843ef3f7fd46ea414b20a92f3bdbd5",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49963904408"
+    "branch": "phase1/ws-b-cp42",
+    "commit": "4d14cbdd602284a5763b4404c165b5edcc2235bb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49985718535"
    },
    "open_integration": [],
    "limitations": null,
@@ -2552,19 +2552,24 @@
     "tests/dev/test_model_routes.py::test_at_nfr_se_05_route_per_data_class_and_private_route",
     "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models",
     "tests/dev/test_model_routes.py::test_secrets_and_emails_are_redacted_before_forwarding",
-    "tests/dev/test_model_routes.py::test_aggregate_budget_must_cover_the_run",
+    "tests/dev/test_model_routes.py::test_aggregate_budget_must_cover_the_run_by_the_one_rule",
     "tests/dev/test_model_routes.py::test_inner_budget_still_refuses_beyond_the_run_cap",
     "tests/dev/test_gateway_run_budget.py::test_forwarded_call_reserves_then_settles_with_provider_figures",
     "tests/dev/test_gateway_run_budget.py::test_gateway_refusal_releases_and_spends_nothing",
     "tests/dev/test_gateway_run_budget.py::test_exhausted_run_budget_suspends_the_task_and_forwards_nothing",
-    "tests/dev/test_gateway_run_budget.py::test_a_run_budget_needs_its_run_id"
+    "tests/dev/test_gateway_run_budget.py::test_a_run_budget_needs_its_run_id",
+    "tests/dev/test_model_routes.py::test_a_paid_route_forwards_only_under_its_exact_open_real_model_reservation",
+    "tests/dev/test_model_routes.py::test_unknown_closed_duplicated_and_mismatched_reservations_refuse_before_forwarding",
+    "tests/dev/test_model_routes.py::test_an_unreadable_ledger_file_refuses_a_paid_call",
+    "tests/dev/test_model_routes.py::test_a_resume_continues_its_closed_base_without_resetting_the_budget",
+    "tests/dev/test_model_routes.py::test_reserved_harness_addresses_pass_and_a_redacted_body_is_not_inflated"
    ],
    "evidence_scope": "INTEGRATED",
    "ledger_status": "CANDIDATE_READY",
    "candidate": {
-    "branch": "phase1/ws-b-cp40",
-    "commit": "52d0aaec037bbd9ed985fec360a602e41efea54b",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49853082867"
+    "branch": "phase1/ws-b-cp43",
+    "commit": "5e876dd8931f01926d01a552f9e03e7b13e4081a",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50092546168"
    },
    "open_integration": [],
    "limitations": null,
@@ -2576,11 +2581,16 @@
      "tests/dev/test_gateway_run_budget.py::test_exhausted_run_budget_suspends_the_task_and_forwards_nothing",
      "tests/dev/test_gateway_run_budget.py::test_forwarded_call_reserves_then_settles_with_provider_figures",
      "tests/dev/test_gateway_run_budget.py::test_gateway_refusal_releases_and_spends_nothing",
-     "tests/dev/test_model_routes.py::test_aggregate_budget_must_cover_the_run",
+     "tests/dev/test_model_routes.py::test_a_paid_route_forwards_only_under_its_exact_open_real_model_reservation",
+     "tests/dev/test_model_routes.py::test_a_resume_continues_its_closed_base_without_resetting_the_budget",
+     "tests/dev/test_model_routes.py::test_aggregate_budget_must_cover_the_run_by_the_one_rule",
+     "tests/dev/test_model_routes.py::test_an_unreadable_ledger_file_refuses_a_paid_call",
      "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models",
      "tests/dev/test_model_routes.py::test_at_nfr_se_05_route_per_data_class_and_private_route",
      "tests/dev/test_model_routes.py::test_inner_budget_still_refuses_beyond_the_run_cap",
-     "tests/dev/test_model_routes.py::test_secrets_and_emails_are_redacted_before_forwarding"
+     "tests/dev/test_model_routes.py::test_reserved_harness_addresses_pass_and_a_redacted_body_is_not_inflated",
+     "tests/dev/test_model_routes.py::test_secrets_and_emails_are_redacted_before_forwarding",
+     "tests/dev/test_model_routes.py::test_unknown_closed_duplicated_and_mismatched_reservations_refuse_before_forwarding"
     ],
     "COMPOSED": [
      "tests/dev/test_integration_flow.py::test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port",
@@ -2612,7 +2622,9 @@
     "asmh/security/contracts/tool-registry.json",
     "tools/gen_tool_registry.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_tool_registry_composed.py::test_the_plane_allows_only_registered_tools_and_logs_every_decision"
+   ],
    "tests": [
     "tests/dev/test_identity_tools.py::test_packaged_registry_matches_its_generator_and_the_policy_bundle",
     "tests/dev/test_identity_tools.py::test_at_nfr_se_04_unregistered_or_changed_tools_denied",
@@ -2628,7 +2640,7 @@
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48959463446"
    },
    "open_integration": [
-    "the runtime tool registry (asmh/security/tools.py) is not composed: the plane enforces tools only through the bundle's generated tools.registered data"
+    "no runtime admits its tool definitions by digest at load (ToolRegistry.admit); C's adapter is the loader"
    ],
    "limitations": "Integration (CP18-08): Tool enforcement in composed runs comes from the bundle data generated from the registry (tools.rego); the registry object itself is used only by the generator and its tests.",
    "class": "CANDIDATE_READY",
@@ -2643,6 +2655,9 @@
      "tests/dev/test_identity_tools.py::test_packaged_registry_matches_its_generator_and_the_policy_bundle",
      "tests/dev/test_identity_tools.py::test_registry_entries_are_validated",
      "tests/dev/test_identity_tools.py::test_third_party_quarantined_until_scanned_and_reviewed_by_another_human"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_tool_registry_composed.py::test_the_plane_allows_only_registered_tools_and_logs_every_decision"
     ]
    },
    "evidence_readiness": "OPEN_INTEGRATION"
@@ -2671,7 +2686,9 @@
     "tools/signer_exercise.py",
     "asmh/security/project_signer.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/kvm_dep_mediation.py (run 50086037471): signer_deploy serve with an mTLS client for the trial project is the trial's evidence path (evidence_path_from_client); 14 EVIDENCE rows verified by an independent EvidenceVerifier over the live key register, signer asmh-verification-controller, key_project = the trial project"
+   ],
    "tests": [
     "tests/dev/test_signer_endpoint.py::test_signs_for_the_identity_of_the_connection_only",
     "tests/dev/test_signer_endpoint.py::test_unmapped_caller_is_refused_and_logged",
@@ -2693,17 +2710,14 @@
    "evidence_scope": "COMPONENT",
    "ledger_status": "CANDIDATE_READY",
    "candidate": {
-    "branch": "phase1/ws-b-policy",
-    "commit": "6dd17785ad049d6d1a65463936309c196a107dc5",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49378487355"
+    "branch": "phase1/ws-b-cp43",
+    "commit": "5e876dd8931f01926d01a552f9e03e7b13e4081a",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50092546168"
    },
-   "open_integration": [
-    "CP18 section 10 item 9.3: the deployed signer (signer_deploy serve) is not yet the composed plane's evidence signer; D's EvidencePublisher accepts the evidence_path_from_client producer (ws-d-cp25), the composed KVM dependency scenario will run it"
-   ],
+   "open_integration": [],
    "limitations": "Local development signer: cosign keys on disk encrypted with passwords released by the local KMS only to the signer identity; caller identity from Unix peer credentials. NOT the normative mTLS + external-KMS/HSM boundary (K3 s2 step 3, A-VER-10); full conformity not claimed until it exists (owner review 2026-12-12 A11e, B01).",
    "class": "CANDIDATE_READY",
    "class_reasons": [
-    "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
    "evidence_kinds": {
@@ -2725,12 +2739,15 @@
      "tests/dev/test_signer_endpoint.py::test_socket_directory_must_be_closed_to_others",
      "tests/dev/test_signer_endpoint.py::test_unmapped_caller_is_refused_and_logged"
     ],
+    "COMPOSED": [
+     "tests/dev/kvm_dep_mediation.py (run 50086037471): signer_deploy serve with an mTLS client for the trial project is the trial's evidence path (evidence_path_from_client); 14 EVIDENCE rows verified by an independent EvidenceVerifier over the live key register, signer asmh-verification-controller, key_project = the trial project"
+    ],
     "EXECUTION": [
-     "https://github.com/pmgarg/asmh/actions/runs/49378487343",
-     "https://github.com/pmgarg/asmh/actions/runs/49444243324"
+     "https://github.com/pmgarg/asmh/actions/runs/50086037471",
+     "https://github.com/pmgarg/asmh/actions/runs/50092546550"
     ]
    },
-   "evidence_readiness": "OPEN_INTEGRATION"
+   "evidence_readiness": "EXECUTION_EVIDENCED"
   },
   {
    "story": "S1.5.7",
@@ -5447,7 +5464,9 @@
     "asmh/thread/proposals.py"
    ],
    "production_path": [
-    "tests/dev/test_integration_flow.py::test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_composed_plane"
+    "tests/dev/test_integration_flow.py::test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_composed_plane",
+    "tests/dev/test_project_memory_composed.py::test_a_builder_run_writes_memory_only_through_the_pipeline_and_poisoned_entries_are_rejected",
+    "tests/dev/test_project_memory_composed.py::test_reads_serve_only_the_run_identitys_own_project"
    ],
    "tests": [
     "tests/dev/test_project_memory.py::test_accepted_proposal_is_readable_only_in_its_project",
@@ -5487,7 +5506,9 @@
      "tests/dev/test_thread_proposals.py::test_memory_refusals_are_recorded_and_stay_refused_on_retry"
     ],
     "COMPOSED": [
-     "tests/dev/test_integration_flow.py::test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_composed_plane"
+     "tests/dev/test_integration_flow.py::test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_composed_plane",
+     "tests/dev/test_project_memory_composed.py::test_a_builder_run_writes_memory_only_through_the_pipeline_and_poisoned_entries_are_rejected",
+     "tests/dev/test_project_memory_composed.py::test_reads_serve_only_the_run_identitys_own_project"
     ]
    },
    "evidence_readiness": "OPEN_INTEGRATION"
@@ -5514,7 +5535,9 @@
    "implementation": [
     "asmh/security/privacy.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_data_lifecycle_composed.py::test_expired_records_are_shredded_by_the_planes_job_with_a_signed_proof_and_holds_win"
+   ],
    "tests": [
     "tests/dev/test_privacy.py::test_at_nfr_pr_01_untagged_writes_rejected",
     "tests/dev/test_privacy.py::test_secret_class_never_stored",
@@ -5530,7 +5553,7 @@
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
    },
    "open_integration": [
-    "ProtectedStore (wrapped DEKs, AES-GCM) is not composed as the plane's store for protected data classes"
+    "LifecycleJob runs retention on the plane's MaintenanceJobs in the composed test; the production runner composes no ProtectedStore/Kms and writes no phase 1 data class there yet (A decides which data, e.g. prompt-trace bodies from C's collector)"
    ],
    "limitations": "Integration (CP18-08): Component tests only (tests/dev/test_privacy.py); no composed store uses envelope encryption.",
    "class": "CANDIDATE_READY",
@@ -5545,6 +5568,9 @@
      "tests/dev/test_privacy.py::test_at_nfr_pr_04_tls_probe_refuses_plaintext_and_pre_13",
      "tests/dev/test_privacy.py::test_encrypted_at_rest_with_per_project_keys_and_isolation",
      "tests/dev/test_privacy.py::test_secret_class_never_stored"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_data_lifecycle_composed.py::test_expired_records_are_shredded_by_the_planes_job_with_a_signed_proof_and_holds_win"
     ]
    },
    "evidence_readiness": "OPEN_INTEGRATION"
@@ -5567,7 +5593,9 @@
    "implementation": [
     "asmh/security/privacy.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_data_lifecycle_composed.py::test_expired_records_are_shredded_by_the_planes_job_with_a_signed_proof_and_holds_win"
+   ],
    "tests": [
     "tests/dev/test_privacy.py::test_at_nfr_pr_03_legal_hold_and_crypto_shred",
     "tests/dev/test_privacy.py::test_class_hold_covers_every_record_of_the_class"
@@ -5580,7 +5608,7 @@
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
    },
    "open_integration": [
-    "legal holds and signed deletion proofs are not composed (no plane operation calls them); TLS 1.3 probe not run against the composed API server"
+    "legal holds and signed deletion proofs run through LifecycleJob on the plane's MaintenanceJobs in the composed test; same production composition as S1.13.1 (A); TLS 1.3 probe not run against the composed API server"
    ],
    "limitations": "Integration (CP18-08): Component tests only.",
    "class": "CANDIDATE_READY",
@@ -5592,6 +5620,9 @@
     "COMPONENT": [
      "tests/dev/test_privacy.py::test_at_nfr_pr_03_legal_hold_and_crypto_shred",
      "tests/dev/test_privacy.py::test_class_hold_covers_every_record_of_the_class"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_data_lifecycle_composed.py::test_expired_records_are_shredded_by_the_planes_job_with_a_signed_proof_and_holds_win"
     ]
    },
    "evidence_readiness": "OPEN_INTEGRATION"
@@ -5679,7 +5710,10 @@
    "implementation": [
     "asmh/security/restore.py"
    ],
-   "production_path": [],
+   "production_path": [
+    "tests/dev/test_restore_drill_composed.py::test_a_drill_with_no_backup_a_corrupt_one_or_a_stale_one_fails_and_is_recorded",
+    "tests/dev/test_restore_drill_composed.py::test_the_planes_jobs_back_up_and_the_monthly_drill_restores_into_a_clean_directory"
+   ],
    "tests": [
     "tests/dev/test_restore_drill.py::test_at_nfr_pr_07_restore_into_clean_environment_reports_rpo_and_rto",
     "tests/dev/test_restore_drill.py::test_events_after_the_backup_count_against_rpo",
@@ -5694,7 +5728,7 @@
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
    },
    "open_integration": [
-    "restore_drill is not registered as a composed maintenance job (A's MaintenanceJobs, 30 days)"
+    "BackupSchedule (backup daily, drill monthly) runs on the plane's MaintenanceJobs in the composed test; the production runner does not yet pass ControlPlane.maintenance(restore=BackupSchedule(...).drill) nor register its backup job (A)"
    ],
    "limitations": "Integration (CP18-08): backup_all/restore_drill are component-tested on real SQLite stores; no composed schedule runs them.",
    "class": "CANDIDATE_READY",
@@ -5708,6 +5742,10 @@
      "tests/dev/test_restore_drill.py::test_corrupt_backup_fails_the_drill",
      "tests/dev/test_restore_drill.py::test_events_after_the_backup_count_against_rpo",
      "tests/dev/test_restore_drill.py::test_restore_target_must_be_clean"
+    ],
+    "COMPOSED": [
+     "tests/dev/test_restore_drill_composed.py::test_a_drill_with_no_backup_a_corrupt_one_or_a_stale_one_fails_and_is_recorded",
+     "tests/dev/test_restore_drill_composed.py::test_the_planes_jobs_back_up_and_the_monthly_drill_restores_into_a_clean_directory"
     ]
    },
    "evidence_readiness": "OPEN_INTEGRATION"
@@ -5741,7 +5779,12 @@
     "asmh/security/dep_proposals.py"
    ],
    "production_path": [
-    "tests/dev/test_dependency_build_merge_composed.py::test_an_admitted_dependency_is_built_verified_and_merged_on_the_exact_tree"
+    "tests/dev/kvm_dep_mediation.py::test_an_agent_dependency_is_mediated_end_to_end_with_the_deployed_signer (kvm-dep-mediation run 50086037471 on 3fa0e5a6, an ancestor of cp43 with the same scenario and dependency code: KVM_DEP_MEDIATION_OK, all agent runs and verification MICROVM; registry is a local approved test registry behind the guarded fetcher, not pypi.org)",
+    "tests/dev/test_dependency_build_merge_composed.py::test_an_admitted_dependency_is_built_verified_and_merged_on_the_exact_tree",
+    "tests/dev/test_dependency_proposal_composed.py::test_a_builder_runs_dependency_proposals_are_admitted_through_the_composed_pipeline_and_install",
+    "tests/dev/test_dependency_proposal_composed.py::test_a_proposed_hash_that_is_not_the_registrys_commits_no_admission",
+    "tests/dev/test_dependency_proposal_composed.py::test_an_ask_closure_opens_one_security_review_and_admits_nothing",
+    "tests/dev/test_dependency_proposal_composed.py::test_another_source_a_stale_token_or_a_project_without_a_controller_commits_nothing"
    ],
    "tests": [
     "tests/dev/test_dependency_admission.py::test_clean_dependency_is_allowed",
@@ -5792,27 +5835,27 @@
     "tests/dev/test_dep_proposals.py::test_another_runs_members_are_not_part_of_this_runs_lock",
     "tests/dev/test_dep_proposals.py::test_an_ask_closure_is_rejected_with_the_pending_security_review",
     "tests/dev/test_dep_proposals.py::test_without_a_controller_or_from_another_source_the_proposal_fails_closed",
-    "tests/dev/test_dep_proposals.py::test_run_subject_is_the_pipelines_subject_shape"
+    "tests/dev/test_dep_proposals.py::test_run_subject_is_the_pipelines_subject_shape",
+    "tests/dev/test_dep_sources.py::test_the_merge_boundary_recheck_runs_inside_a_committing_transaction_and_writes_nothing",
+    "tests/dev/test_dep_sources.py::test_the_merge_boundary_recheck_needs_a_granted_ask_and_never_requests_one",
+    "tests/dev/kvm_dep_mediation.py::test_an_agent_dependency_is_mediated_end_to_end_with_the_deployed_signer"
    ],
    "evidence_scope": "COMPONENT",
    "ledger_status": "CANDIDATE_READY",
    "candidate": {
-    "branch": "phase1/ws-b-policy",
-    "commit": "f09a7f530bcc0665a43a83825d7c2b5cec6cd834",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49444243332"
+    "branch": "phase1/ws-b-cp43",
+    "commit": "5e876dd8931f01926d01a552f9e03e7b13e4081a",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50092546168"
    },
-   "open_integration": [
-    "CP18 section 10: dependency.add committer composed in ControlPlane.proposal_pipeline (ws-exit-realmodel 6fe0988) but no composed test sends an agent dependency.add proposal through the pipeline yet",
-    "CP18 section 10: composed KVM dependency-mediation scenario (agent proposal in a microVM, registry facts from pypi.org, admission, hash-bound install, dependency-bearing build, verification, merge-tree admission, sandbox refusal, deployed signer) not yet run (A, B, D)"
-   ],
-   "limitations": "Integration (CP18-08): Composed (D, ws-d-cp25/ws-exit-realmodel): tests/dev/test_dependency_build_merge_composed.py runs the real plane controller from admission to merge, revocation and unmediated manifests. Missing: the agent's own proposal through the pipeline, and the KVM run with real pypi.org and the deployed signer.",
+   "open_integration": [],
+   "limitations": "Integration (CP18-08): Composed (D, ws-d-cp25/ws-exit-realmodel): tests/dev/test_dependency_build_merge_composed.py runs the real plane controller from admission to merge, revocation and unmediated manifests. Missing: the agent's own proposal through the pipeline, and the KVM run with real pypi.org and the deployed signer. Section 9 KVM scenario green (run 50086037471); its registry is a local approved test registry (real HTTP, production guarded fetcher), pypi.org itself is covered by tools/dep_registry_probe.py.",
    "class": "CANDIDATE_READY",
    "class_reasons": [
-    "2 open integration item(s)",
     "evidence scope COMPONENT"
    ],
    "evidence_kinds": {
     "COMPONENT": [
+     "tests/dev/kvm_dep_mediation.py::test_an_agent_dependency_is_mediated_end_to_end_with_the_deployed_signer",
      "tests/dev/test_dep_controller.py::test_a_review_covers_only_the_view_it_saw",
      "tests/dev/test_dep_controller.py::test_admission_ask_needs_a_human_review_of_the_exact_view",
      "tests/dev/test_dep_controller.py::test_allow_path_controller_to_installed_files",
@@ -5853,6 +5896,8 @@
      "tests/dev/test_dep_sources.py::test_proposal_admission_install_build_merge_path",
      "tests/dev/test_dep_sources.py::test_publisher_provenance_is_a_verified_fact_of_admission",
      "tests/dev/test_dep_sources.py::test_the_api_is_reached_only_at_the_approved_base_path",
+     "tests/dev/test_dep_sources.py::test_the_merge_boundary_recheck_needs_a_granted_ask_and_never_requests_one",
+     "tests/dev/test_dep_sources.py::test_the_merge_boundary_recheck_runs_inside_a_committing_transaction_and_writes_nothing",
      "tests/dev/test_dep_sources.py::test_the_merge_boundary_refuses_unadmitted_transitive_and_unmediated_dependencies",
      "tests/dev/test_dependency_admission.py::test_ask_rules_never_allow",
      "tests/dev/test_dependency_admission.py::test_clean_dependency_is_allowed",
@@ -5864,13 +5909,19 @@
      "tests/dev/test_dependency_admission.py::test_young_legitimate_package_is_ask_not_deny"
     ],
     "COMPOSED": [
-     "tests/dev/test_dependency_build_merge_composed.py::test_an_admitted_dependency_is_built_verified_and_merged_on_the_exact_tree"
+     "tests/dev/kvm_dep_mediation.py::test_an_agent_dependency_is_mediated_end_to_end_with_the_deployed_signer (kvm-dep-mediation run 50086037471 on 3fa0e5a6, an ancestor of cp43 with the same scenario and dependency code: KVM_DEP_MEDIATION_OK, all agent runs and verification MICROVM; registry is a local approved test registry behind the guarded fetcher, not pypi.org)",
+     "tests/dev/test_dependency_build_merge_composed.py::test_an_admitted_dependency_is_built_verified_and_merged_on_the_exact_tree",
+     "tests/dev/test_dependency_proposal_composed.py::test_a_builder_runs_dependency_proposals_are_admitted_through_the_composed_pipeline_and_install",
+     "tests/dev/test_dependency_proposal_composed.py::test_a_proposed_hash_that_is_not_the_registrys_commits_no_admission",
+     "tests/dev/test_dependency_proposal_composed.py::test_an_ask_closure_opens_one_security_review_and_admits_nothing",
+     "tests/dev/test_dependency_proposal_composed.py::test_another_source_a_stale_token_or_a_project_without_a_controller_commits_nothing"
     ],
     "EXECUTION": [
-     "https://github.com/pmgarg/asmh/actions/runs/49444243324"
+     "https://github.com/pmgarg/asmh/actions/runs/50086037471",
+     "https://github.com/pmgarg/asmh/actions/runs/50092546550"
     ]
    },
-   "evidence_readiness": "OPEN_INTEGRATION"
+   "evidence_readiness": "EXECUTION_EVIDENCED"
   },
   {
    "story": "S1.14.1",
