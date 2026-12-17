@@ -28,7 +28,7 @@ the owner accepts phase 1. CI passing is not a closure argument (owner rule).
 | 5 | Comparison arms A-E and ablation settings composed in the plane | CP18-03, CP17-03, S1.17.9 | build work (EXIT, B, C, D); trials of uncomposed arms are refused today | EXIT + owners |
 | 6 | Phase 1 exit report: mandatory-control suites plus the core-loop comparison on a fresh sealed set; baselines 1-3 re-measured under the phase 1 controls | S1.15.1, S1.15.2 | items 3-5, plus a separate owner budget approval for the phase 1 benchmark (the dev cap does not cover it) | EXIT, owner |
 | 7 | Evidence-readiness classes and per-owner production-path tests | CP18-08 | owners fill their register entries | A, B, C, D |
-| 8 | Human-review packet for protected tests at qualification (CR-0024 C7), and qualification binds bound to evidence ids (C8) | RM-46 | EXIT packet (like the source review) + B's binds provider | EXIT, B |
+| 8 | Human review of protected tests at qualification (CR-0024 C7/C8) | RM-46 | built: packet + `reviewer_cli.py test-review`, evidence-bound qualification subject; a qualified trial path that requests the human TEST_REVIEW is still to compose (with item 5) | EXIT |
 | 9 | D stories S1.9.5, S1.9.6, S1.9.9 IN_PROGRESS; 14 IMPLEMENTED stories need integrated evidence | ledger | owners | C, D |
 
 Items 1 and 2 are the primary objective (CP17-01). Items 3-6 gate a qualified benchmark and the phase 1 exit report,

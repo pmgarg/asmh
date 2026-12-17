@@ -885,6 +885,8 @@
     "tests/dev/test_verification_history.py::test_a_per_criterion_record_binds_an_attempt_only_under_its_own_obligation_and_criterion",
     "tests/dev/test_cr0024_operator_test_review.py::test_missing_or_failed_analysis_never_passes",
     "tests/dev/test_cr0024_operator_test_review.py::test_a_test_that_passes_a_null_candidate_is_refused_unless_it_checks_the_disk",
+    "tests/dev/test_cr0024_test_review_packet.py::test_a_decision_for_another_packet_candidate_or_signer_is_refused",
+    "tests/dev/test_cr0024_test_review_packet.py::test_a_test_without_candidate_evidence_or_an_approved_criterion_is_refused",
     "tests/dev/test_cr0024_constraint_rewrite.py::test_a_rewrite_that_changes_the_meaning_is_refused_and_escalates_never_looping",
     "tests/dev/test_cr0024_constraint_rewrite.py::test_a_reversed_prohibition_is_refused",
     "tests/dev/test_cr0024_constraint_rewrite.py::test_unknown_or_foreign_citations_and_the_composition_escalation",
@@ -1023,7 +1025,7 @@
     "D built CR-0022 (cp54 37c7ffb: controller disk listing, judge, Docker + microVM stop paths) and B the evidence binding (ws-b-policy 48efcaa); A composed D and added owner condition 12 (P07 escalates unroutable obligations as record:verifier_capability_gap, no rework). Not yet exercised by a real-model run; transient or attempted writes and files outside the working directory stay unroutable (owner conditions 1/2)",
     "DEVELOPMENT stand-in only (never qualified); production journeys are human-QA authored and attested",
     "real-model run reports since run 32 showed these attempts UNAUTHENTICATED; the evidence itself was signed and bound, only EXIT's classification was wrong",
-    "the new rule digest changes the protocol digest (owner approval before any qualified trial); the vacuity run needs the controller executor composed (absent: reported NOT_RUN); the human-review packet for qualification (C7) and the evidence-bound human TEST_REVIEW (C8) are still to build",
+    "the new rule digest changes the protocol digest (owner approval before any qualified trial); the vacuity run needs the controller executor composed (absent: reported NOT_RUN); C7/C8 are built (EXIT asmh/evals/test_review_packet.py + reviewer_cli test-review; D cp60 qualification evidence and binds provider; B 4d14cbd subject protected_test_qualification, composed) but no qualified trial path requests the resulting human TEST_REVIEW yet (qualified trials wait on protocol v3 and arms A-E)",
     "constraints recorded by earlier development runs are historical and not counted as verified",
     "no real-model run has exercised it yet",
     "no real-model run has yet produced an independently verified, merged and product-validated product end to end: run 37 passed P10 (partly on DEVELOPMENT stand-in evidence that did not exercise every CLI criterion, RM-44) and stopped at system verification; run 43 built the product with 7 supported obligation PASS results (its no-persistence PASS is invalidated, RM-43) and waits on the owner's human source review before it can merge"
