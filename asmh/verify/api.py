@@ -105,22 +105,24 @@ from asmh.verify.proposals import proposal_committers  # noqa: E402
 
 __all__ += ["proposal_committers"]
 # Protected-test authoring orders for P07 (batch 27)
-from asmh.verify.test_jobs import ProtectedTestJobs, protected_test_binds, review_request_port  # noqa: E402
+from asmh.verify.test_jobs import (QUALIFICATION_SUBJECT, ProtectedTestJobs, protected_test_binds,  # noqa: E402
+                                   qualification_test_binds, review_request_port)
 
-__all__ += ["ProtectedTestJobs", "protected_test_binds", "review_request_port"]
+__all__ += ["QUALIFICATION_SUBJECT", "ProtectedTestJobs", "protected_test_binds", "qualification_test_binds",
+            "review_request_port"]
 __all__ += ["EVAL_OPERATOR"]
 # build_job port of VerificationController.work (batch 27)
 from asmh.verify.build_jobs import build_jobs, verification_versions  # noqa: E402
 
 __all__ += ["build_jobs", "verification_versions"]
 # system-level verification (K2 P10 effect, P11/P12 readers; batch 27)
-from asmh.verify.system import SystemVerification, system_evidence, system_failed, system_jobs  # noqa: E402
+from asmh.verify.system import SystemVerification, system_evidence, system_failed, system_jobs, system_scope  # noqa: E402
 
-__all__ += ["SystemVerification", "system_evidence", "system_failed", "system_jobs"]
+__all__ += ["SystemVerification", "system_evidence", "system_failed", "system_jobs", "system_scope"]
 # product validation inside the build loop (durable sessions, merge-tree session; batch 27)
-from asmh.verify.product_loop import RUNTIME_INTERFACE_KINDS, ProductValidation, requirements_view  # noqa: E402
+from asmh.verify.product_loop import PRODUCT_SUITE_ID, RUNTIME_INTERFACE_KINDS, ProductValidation, requirements_view  # noqa: E402
 
-__all__ += ["RUNTIME_INTERFACE_KINDS", "ProductValidation", "requirements_view"]
+__all__ += ["PRODUCT_SUITE_ID", "RUNTIME_INTERFACE_KINDS", "ProductValidation", "requirements_view"]
 # for the integration worker (asmh.sched.integration.worker; batch 27)
 from asmh.verify.enforcement import MONITOR as MONITOR_AUDIT  # noqa: E402
 from asmh.verify.test_jobs import _compilation as design_compilation  # noqa: E402
@@ -132,6 +134,8 @@ from asmh.verify.qa_signers import (QaSignerRegister, attestation_body, register
 
 __all__ += ["QaSignerRegister", "attestation_body", "register_entry", "sign_attestation", "template_digests",
             "verify_attestation"]
+from asmh.verify.manifest import manifest_attestation  # noqa: E402  (owner point 8: QA use of the active manifest)
+__all__ += ["manifest_attestation"]
 # persistent tier-2 protected test store (checkpoint 12 review RC3/A4; batch 29)
 from asmh.verify.protected_persist import PersistentProtectedTestStore, persistent_protected_store  # noqa: E402
 
@@ -152,6 +156,63 @@ from asmh.verify.microvm import FirecrackerExecutor, verification_executor  # no
 
 __all__ += ["FirecrackerExecutor", "verification_executor"]
 # verification attempts: complete execution history (review CP16-01; batch 42)
-from asmh.verify.attempts import attempts_of, job_attempt_problems  # noqa: E402
+from asmh.verify.attempts import attempts_of, evidence_attempt_problems, evidence_id_for, job_attempt_problems  # noqa: E402,E501
 
-__all__ += ["attempts_of", "job_attempt_problems"]
+__all__ += ["attempts_of", "evidence_attempt_problems", "evidence_id_for", "job_attempt_problems"]
+# human judged review of the source for JUDGED checks (owner decision 2026-12-15 09:03 UTC; batch 52)
+from asmh.verify.judged_review import HumanJudgedReview, judged_review_binds  # noqa: E402
+
+__all__ += ["HumanJudgedReview", "judged_review_binds"]
+
+# real-model run 19: a refused T12 routes to T13 (one sanitized defect report) or T10; defect_report.deliver owner
+from asmh.verify.failure_route import (DELIVERY_RECORD, DefectDelivery, delivered_reports, failed_obligations,  # noqa: E402
+                                       route_failed_verification)
+from asmh.verify.build_jobs import task_expected  # noqa: E402
+
+__all__ += ["DELIVERY_RECORD", "DefectDelivery", "delivered_reports", "failed_obligations", "route_failed_verification",
+            "task_expected"]
+from asmh.verify.proposals import BLACKBOX_TARGET_VARS, blackbox_target_problem, mode_problem  # noqa: E402
+
+__all__ += ["BLACKBOX_TARGET_VARS", "blackbox_target_problem", "mode_problem"]
+
+from asmh.verify.obligations import cli_only_criteria, cli_only_obligation, served_over_network  # noqa: E402
+
+__all__ += ["cli_only_criteria", "cli_only_obligation", "served_over_network"]  # CR-0018: for A's SR-01 / P07
+
+# CR-0020: test-specific product launch configuration (design `configuration`, obligation `launch_settings`, test `launch`)
+from asmh.verify.launch import (DEFAULT_LAUNCH, OVERLAY_KEYS, RESERVED_LAUNCH_MARKERS, RESERVED_LAUNCH_NAMES,  # noqa: E402
+                                RESERVED_LAUNCH_PREFIXES, declaration_problems, launch_configuration_digest,
+                                launch_problems, launch_settings, overlay_schemas, reserved_launch_name, schema_errors,
+                                validate_design_compilation, validate_protected_test, value_problem)
+from asmh.verify.failure_route import DISPUTE_RECORD, dispute_id  # noqa: E402
+
+__all__ += ["DEFAULT_LAUNCH", "OVERLAY_KEYS", "RESERVED_LAUNCH_MARKERS", "RESERVED_LAUNCH_NAMES",
+            "RESERVED_LAUNCH_PREFIXES", "declaration_problems", "launch_configuration_digest", "launch_problems",
+            "launch_settings", "overlay_schemas", "reserved_launch_name", "schema_errors", "validate_design_compilation",
+            "validate_protected_test", "value_problem", "DISPUTE_RECORD", "dispute_id"]
+
+# verifier capability register (A's capability-gap review): obligation -> route or the missing capability
+from asmh.verify.capabilities import (BLACK_BOX_TEST, CAPABILITIES, HUMAN_REVIEW, IN_PROCESS_TEST,  # noqa: E402
+                                      PRODUCT_JOURNEY, UNRESOLVED, design_routes, obligation_route, register,
+                                      route_problem_for_test, unroutable)
+
+__all__ += ["UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "design_routes",
+            "obligation_route", "register", "route_problem_for_test", "unroutable"]
+
+# CR-0022: controller view of the candidate's disk (protected-test `disk` expectation)
+from asmh.verify.disk import (SCOPES as DISK_SCOPES, STARTS as DISK_STARTS, disk_expectation,  # noqa: E402
+                              disk_expectation_digest, disk_expectation_problems, side_effects)
+
+__all__ += ["DISK_SCOPES", "DISK_STARTS", "disk_expectation", "disk_expectation_digest", "disk_expectation_problems",
+            "side_effects"]
+
+# CR-0024: deterministic analysis of a protected test for the automated (development-run) TEST_REVIEW
+from asmh.verify.test_analysis import (ANALYSIS_VERSION, NULL_CANDIDATES, analyse as analyse_test,  # noqa: E402
+                                       null_candidate_runs)
+
+__all__ += ["ANALYSIS_VERSION", "NULL_CANDIDATES", "analyse_test", "null_candidate_runs"]
+
+# A's capability inventory: oracles refused at runtime-manifest registration in phase 1
+from asmh.verify.manifest import UNCALIBRATED_ORACLES  # noqa: E402
+
+__all__ += ["UNCALIBRATED_ORACLES"]

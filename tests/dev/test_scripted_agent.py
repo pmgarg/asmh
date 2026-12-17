@@ -24,7 +24,8 @@ from tests.dev.test_pi_composed import BUDGET, pi_image, wait_for  # noqa: F401 
 from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, PROFILE, ROUTE
 from tests.dev.test_runflow import MINE, MODEL, AllowAll
 
-PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"]}
+PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"],
+               "max_output_tokens": 128000, "context_window": 1000000}   # run 20: Pi limits come from it
 APP = "def approve(expense):\n    expense['status'] = 'APPROVED'\n    return expense\n"
 
 
@@ -66,14 +67,14 @@ def trial(tmp_path, pi_image):  # noqa: F811
     yield from _trial(tmp_path, lambda store: AllowAll())
 
 
-def _trial(tmp_path, policy_of):
+def _trial(tmp_path, policy_of, context_config=None, usage_of=None, profiles=None):
     clock = Clock()
     store = InMemoryStateStore(clock=clock.dt)
     (tmp_path / "model").mkdir()
     (tmp_path / "model").chmod(0o777)
     agent = ScriptedAgent(tmp_path / "model" / "model.sock", plan)
     t = PiTrial(root=tmp_path / "trial", model_profiles=[PROFILE], clock=lambda: clock.at,
-                require_qualification=False)  # not a conformance test: see test_pi_composed_qualification
+                require_qualification=False, context_config=context_config)  # not a conformance test: see test_pi_composed_qualification
     p = TrialPlatform(store, clock, workspace_of=lambda run: None, **t.control_plane_kwargs())
     merges = []
     bare, seed = tmp_path / "product.git", tmp_path / "seed"
@@ -87,7 +88,7 @@ def _trial(tmp_path, policy_of):
 
     def merge_request(ctx):                      # A/D compose the real merge-request committer; this one records
         merges.append(thaw(ctx.body))
-        return Committed("record:merge_request", f"mr-{ctx.run.run_id}", 1)
+        return Committed("record:merge_request", "art_" + ctx.run.run_id[4:], 1)    # a K5 id, as D's committer
     cs = planner_committers(p.eng, p.leases)
     cs.update(proposal_committers(p.req))
     cs["merge.request"] = merge_request
@@ -100,7 +101,8 @@ def _trial(tmp_path, policy_of):
            state_dirs=(str(tmp_path / "state"),),
            pipeline=ProposalPipeline(store, committers=cs, decide=AllowStandIn(), clock=lambda: clock.at),
            repo_of=lambda pid: bare,
-           qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [])
+           qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [],
+           usage=usage_of(p) if usage_of is not None else None, profiles=profiles)
     t.bare = bare
     yield t, p, agent, merges
     t.close()
@@ -204,7 +206,9 @@ def test_write_and_edit_run_through_b_s_real_decider_on_the_signed_base_bundle(d
         ("edit", "app/approve.py", [[1, 1, "def approve(expense):  # manager approval"]]),
         ("view", "app/approve.py"),
         ("shell", "git status --short"),
-        ("text", "done")]                    # the runtime commits the run's changes for its K1 result
+        ("commit", "manager approval"),      # the builder's deliverable (stage obligations: an ACCEPTED merge.request)
+        ("merge.request", None, {"source_branch": f"task/{task_id}", "target_branch": "main", "commit": "{{commit}}"}),
+        ("text", "done")]
     p.tick()
     run = p.proj("task", impl).data["current_run_id"]
     t.launcher.launch(run)
@@ -222,7 +226,7 @@ def test_write_and_edit_run_through_b_s_real_decider_on_the_signed_base_bundle(d
                and e.payload.get("run_id") == run]
     asked = [(d["input_redacted"]["action"]["target"], d["decision"]) for d in decided]
     assert asked == [("write_file", "ALLOW"), ("edit_file", "ALLOW"), ("edit_file", "ALLOW"), ("read_file", "ALLOW"),
-                     ("shell", "ALLOW")], asked
+                     ("shell", "ALLOW"), ("shell", "ALLOW")], asked                  # the last one is the commit
     assert thaw(decided[4]["input_redacted"]["action"]["params"]) == {"argv": ["bash", "-c", "git status --short"]}
     assert [thaw(d["input_redacted"]["action"]["params"]) for d in decided[1:3]] == [   # no root in params
         {"path": "app/approve.py", "old": "'APPROVED'", "new": "'APPROVED_BY_MANAGER'"},

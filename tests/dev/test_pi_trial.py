@@ -24,7 +24,8 @@ from tests.dev.test_pi_composed import BUDGET, pi_image, wait_for  # noqa: F401 
 from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, PROFILE, ROUTE
 from tests.dev.test_runflow import MINE, MODEL, AllowAll
 
-PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"]}
+PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"],
+               "max_output_tokens": 128000, "context_window": 1000000}   # run 20: Pi limits come from it
 REQUEST = "Build an expense approval API: employees submit expenses, their manager approves or rejects them."
 
 
@@ -62,6 +63,14 @@ def trial(tmp_path, pi_image):  # noqa: F811
 def test_launch_all_runs_a_real_pi_planner_whose_proposal_commits_on_the_plane(trial):
     t, cp, model = trial
     caps = {r.capability: r.passed for r in t.probes.records()}
+    # run 14: the planner is offered only the policies this trial's catalogue serves (what T03 leases on)
+    assert t.context.policies_served == t.catalogue.served_policies
+    from asmh.verify import api as verify_api                   # run 19: D's defect-report reader, when composed
+    assert t.context.delivered_reports is getattr(verify_api, "delivered_reports", None)
+    # run 20: Pi's per-call output limit is the pinned profile's
+    assert t.adapter.model_profile_of({"model_profile": PROFILE})["max_output_tokens"] == 128000
+    served = t.context._policies_view()["policies_by_runtime"]
+    assert served and all(t.catalogue.select({"required_policies": ps}).runtime for ps in served.values())
     pid, rid = new_id("prj"), new_id("art")
     ref = request_ref_of(cp.engine.put_record("project_request", rid, {"artifact_type": "PROJECT_REQUEST",
                                                                        "project_id": pid, "status": "ACCEPTED",
@@ -74,6 +83,8 @@ def test_launch_all_runs_a_real_pi_planner_whose_proposal_commits_on_the_plane(t
     cp.scheduler(pid).tick()
     r = discovery_report(pid)
     r["report"]["request_ref"] = ref                                            # cites the accepted request
+    from tests.dev.stage_fixtures import as_this_run
+    r = as_this_run(r)                                                         # produced_by = this run and task
     model.script += [{"tools": [{"name": "propose", "input": {"kind": "discovery_report.submit", "body": r}}]},
                      {"text": "done"}]
     assert t.launch_all(new_id("prj")) == []                                    # another project: nothing
@@ -98,6 +109,8 @@ def test_launch_all_runs_a_real_pi_planner_whose_proposal_commits_on_the_plane(t
     assert [a["status"] for a in acks] == ["ACCEPTED"] and proj["discovery_report"]["project_id"] == pid
     first = json.dumps(model.requests[0])
     assert REQUEST in first and "discovery_report.submit" in first             # the TaskContext bundle
+    # run 20: the pinned profile's 128000, lowered only to the route gateway's own max_output_tokens (B's 64000 floor)
+    assert {r["max_tokens"] for r in model.requests} == {min(128000, ROUTE.gateway.max_output_tokens)}
     # real sandbox probes passed; capabilities without an implemented trial probe (cancel needs a live start
     # request) are recorded as failed, i.e. absent: never assumed
     assert {c for c, ok in caps.items() if ok} >= {"egress_control", "fs_confinement", "secret_isolation"}, caps

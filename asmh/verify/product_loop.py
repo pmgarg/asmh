@@ -18,6 +18,14 @@ every project, built from committed state on each call so a restarted conductor 
   the candidate alone), run by the integration worker before it authorises; nothing is run while a CURRENT session of that tree
   exists.
 
+* ``product_suite(pid)``: (digest of the ACTIVE manifest, digest of ``environment(pid)``) for B's CurrentVersions
+  (``suites`` / ``suite_environments`` under PRODUCT_SUITE_ID; D's verification_versions(product_suite_of=));
+* ``publish_cli_evidence(pid, session, candidate=, task_id=)`` (run 32, CR-0018): with ``publisher`` composed, after a
+  MERGE_CANDIDATE session PASSed on the merge tree AND on the candidate alone, one signed CONTROLLER_OBSERVED CRITERION
+  record per CLI-only criterion of the task, per CLI-only obligation covering it, bound to the verified candidate (the
+  task's verification job), the manifest (suite PRODUCT_SUITE_ID) and the product-validation environment. Only a
+  criterion whose mandatory journeys that run a declared CLI command and then check the file it wrote all PASSED counts.
+
 ``runtime_interfaces(pid)``: the runtime interface kinds of the current design. With any, a merge needs an ACTIVE manifest
 bound to the current requirements (K04); the integration worker waits for QA's registration instead of refusing the request.
 """
@@ -31,12 +39,14 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.arch.api import current_design_record
 from asmh.core.api import PolicyDenied, ReadView, evaluation_of, thaw
-from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry
+from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, runs_cli_then_file
+from asmh.verify.obligations import cli_only_criteria, cli_only_obligation
 from asmh.verify.product_runtime import BROWSER_IMAGE, ServiceSpec
 from asmh.verify.product_store import ProductEvidenceStore
 from asmh.verify.product_validation import ProductValidationService, Session, digest
 from asmh.verify.qa_signers import QaSignerRegister
 from asmh.verify.service import freeze
+from asmh.verify.signed_evidence import PRODUCT_SUITE_ID
 from asmh.verify.test_jobs import _compilation
 from asmh.verify.threat_model import requirements_digest
 
@@ -89,8 +99,10 @@ class ProductValidation:
                  human_roles: Callable[[str], Iterable[str]] = lambda _id: (), image: str | None = None,
                  browser_image: str = BROWSER_IMAGE, judge: Callable | None = None,
                  store_of: Callable[[str], ProductEvidenceStore | None] = lambda _pid: None, workdir: Path | None = None,
-                 runner: Callable | None = None, qa_signers: Callable[[], QaSignerRegister | None] = lambda: None):
+                 runner: Callable | None = None, qa_signers: Callable[[], QaSignerRegister | None] = lambda: None,
+                 publisher: Any = None):
         self.engine, self.clock, self.services_of, self.human_roles = engine, clock, services_of, human_roles
+        self.publisher = publisher       # asmh.verify.signed_evidence.EvidencePublisher (CLI-only criterion evidence)
         # the owner-maintained QA signer register (protected file; QaSignerRegister.load). None: no QA key is
         # registered, so every pre-attestation is refused and the project waits for a human QA (fail closed)
         self.qa_signers = qa_signers
@@ -153,29 +165,252 @@ class ProductValidation:
                                                               approved_digests=approved_digests,
                                                               protocol_digest=ev["protocol_digest"],
                                                               scope=ev["slice"], signers=self.qa_signers(),
-                                                              operator_allowed=operator_allowed, criteria_texts=texts)
+                                                              operator_allowed=operator_allowed, criteria_texts=texts,
+                                                              require_use="QUALIFIED" if ev.get("registration")
+                                                              else None)
 
     def manifest_ready(self, project_id: str) -> tuple[bool, str]:
-        req = self.requirements(project_id)
-        if self.registry(project_id).active(req.digest) is None:
-            return False, ("no ACTIVE runtime manifest bound to the current requirements: QA registers it (FR-VR-36, K04)")
-        return True, ""
+        """An ACTIVE manifest bound to the current requirements that still meets every registration rule over the
+        requirements and design in force now (run 33: registered before the design, it had no CR-0018 journey and the
+        merge was authorised); otherwise (False, why): the worker waits and QA registers a new version."""
+        why = self.registry(project_id).current_problems(self.requirements(project_id), signers=self.qa_signers())
+        return (False, "; ".join(why)) if why else (True, "")
 
     def merge_check(self, project_id: str) -> Callable[[str, str], tuple]:
         def check(task_id: str, tree: str) -> tuple:
-            svc = self.service(project_id)
-            return svc.merge_check(self.requirements(project_id), self.environment(project_id))(task_id, tree)
+            req = self.requirements(project_id)
+            why = self.registry(project_id).current_problems(req, signers=self.qa_signers())
+            if why:
+                return False, "K04: " + "; ".join(why), None
+            return self.service(project_id).merge_check(req, self.environment(project_id))(task_id, tree)
         return check
 
     def current_merge_session(self, project_id: str, tree: str) -> Session | None:
         return self.service(project_id).current(tree, "MERGE_CANDIDATE", self.requirements(project_id),
                                                 self.environment(project_id))
 
+    def product_suite(self, project_id: str) -> tuple[str, str] | None:
+        """(ACTIVE manifest digest, product-validation environment digest) in force now; None without an ACTIVE manifest
+        bound to the current requirements (then no product-validation evidence is current)."""
+        ma = self.registry(project_id).active(self.requirements(project_id).digest)
+        return None if ma is None else (ma.digest, digest(dict(self.environment(project_id))))
+
+    def publish_cli_evidence(self, project_id: str, session: Session, *, candidate: str, task_id: str
+                             ) -> tuple[list[str], list[str]]:
+        """(evidence ids published or already held, reasons nothing was published for a criterion). See the module doc."""
+        if self.publisher is None:
+            return [], []
+        if session.record.get("stage") != "MERGE_CANDIDATE" or session.verdict != "PASS":
+            return [], [f"session {session.id} is {session.record.get('stage')} {session.verdict}, not a PASSing merge session"]
+        alone = (session.record.get("comparisons") or {}).get("candidate_alone") or {}
+        if alone.get("verdict") != "PASS":
+            return [], [f"session {session.id}: the candidate alone is {alone.get('verdict')}, not PASS"]
+
+        def read(v):
+            t = v.projection("task", task_id)
+            comp, _why = _compilation(current_design_record(v, project_id))
+            reqs = {p.entity_id: int(p.data.get("version", 1)) for p in v.projections("requirement")
+                    if p.data.get("project_id") == project_id and p.state == "APPROVED" and not p.data.get("stale")}
+            return (None if t is None else thaw(t.data)), (thaw(comp) if comp else None), reqs
+        task, comp, reqs = self._view(read)
+        job = (task or {}).get("verification_job") if isinstance((task or {}).get("verification_job"), Mapping) else {}
+        if not task or task.get("project_id") != project_id:
+            return [], [f"task {task_id} is not a task of {project_id}"]
+        if job.get("run_id") is None or job.get("run_id") != task.get("current_run_id") or job.get("candidate") != candidate \
+                or not job.get("candidate_digest"):
+            return [], [f"task {task_id}: no verification job of its current run for candidate {candidate[:12]}"]
+        if comp is None:
+            return [], ["no current design compilation"]
+        cli = cli_only_criteria(comp.get("interfaces"))
+        targets = sorted(set(task.get("acceptance_criteria_refs") or ()) & cli)
+        if not targets:
+            return [], []
+        ma = self.registry(project_id).active(self.requirements(project_id).digest)
+        if ma is None or ma.digest != session.manifest_digest:
+            return [], [f"session {session.id} is not bound to the ACTIVE manifest"]
+        env = digest(dict(self.environment(project_id)))
+        if env != session.environment:
+            return [], [f"session {session.id} ran in another product-validation environment"]
+        published, why = self._journey_records(
+            session, comp, reqs, ma, env, targets, candidate=candidate, candidate_digest=job["candidate_digest"],
+            details=lambda js: (f"product validation session {session.id} (MERGE_CANDIDATE): mandatory journeys "
+                                f"{js} PASS on the merge tree {session.record['binding']['artifact']} and on the "
+                                f"candidate alone {candidate} (CR-0018)"))
+        ids = [eid for _ob, _crit, eid in published]
+        if published:
+            why += self._observe(task_id, [(ob, eid) for ob, _crit, eid in published], candidate)
+        return ids, why
+
+    def _journey_records(self, session: Session, comp: Mapping, reqs: Mapping[str, int], ma: Any, env: str,
+                         targets: Iterable[str], *, candidate: str, candidate_digest: str,
+                         details: Callable[[list[str]], str]) -> tuple[list[tuple[str, str, str]], list[str]]:
+        """One signed PASS record per (CLI-only obligation, criterion) of ``targets`` whose mandatory journeys that run a
+        declared CLI command and then check its file all PASSED in ``session``: [(obligation, criterion, evidence id)]
+        and the reasons a criterion got none."""
+        cli = cli_only_criteria(comp.get("interfaces"))
+        m = ma.manifest
+        ran = {j.get("id"): j.get("verdict") for j in session.record.get("journeys") or []}
+        out, why = [], []
+        for crit in sorted(targets):
+            rid = crit.partition(".")[0]
+            if rid not in reqs:
+                why.append(f"{crit}: its requirement has no APPROVED version")
+                continue
+            js = [j for j in m.get("journeys") or [] if j.get("mandatory", True) and crit in (j.get("criteria") or ())
+                  and runs_cli_then_file(j, m)]
+            if not js:
+                why.append(f"{crit}: no mandatory journey runs a declared CLI command and then checks its file")
+                continue
+            failed = [j["id"] for j in js if ran.get(j["id"]) != "PASS"]
+            if failed:
+                why.append(f"{crit}: journeys {failed} did not PASS in session {session.id}")
+                continue
+            obs = sorted(o["id"] for o in comp.get("test_obligations") or []
+                         if isinstance(o, Mapping) and crit in (o.get("criteria") or ()) and cli_only_obligation(o, cli))
+            if not obs:
+                why.append(f"{crit}: no CLI-only test obligation covers it in the current design")
+                continue
+            for ob in obs:
+                out.append((ob, crit, self.publisher.publish_journey(
+                    requirement={"id": rid, "version": reqs[rid], "criterion_id": crit}, candidate=candidate,
+                    candidate_digest=candidate_digest, suite={"suite_id": PRODUCT_SUITE_ID, "digest": ma.digest},
+                    environment_digest=env, obligation_id=ob, logs_digest=session.record["evidence_digest"],
+                    details=details(sorted(j["id"] for j in js)))))
+        return out, why
+
+    def publish_system_cli_evidence(self, project_id: str, *, tree: str | None, candidate: str, candidate_digest: str,
+                                    criteria: Iterable[str]) -> tuple[dict[str, str], list[str]]:
+        """Run 37: the CLI-only criteria of a SYSTEM verification of the integrated candidate (the merge commit of the
+        latest verified baseline, whose tree is ``tree``). They have no protected test (CR-0018), so level 2 never
+        observes them; their evidence is the CURRENT MERGE_CANDIDATE session of exactly that tree (same tree, ACTIVE
+        manifest bound to the current requirements, same product-validation environment) in which every mandatory CLI
+        journey of the criterion PASSED. One signed PASS record per (CLI-only obligation, criterion), bound to the
+        integrated candidate and its digest (not to the task's candidate), so the system record and P12 read it against
+        the candidate they verify. Returns ({"<obligation>#<criterion>": evidence id}, reasons a criterion has none);
+        every criterion without a record is a reason (fail closed: the system run is then not PASS)."""
+        targets = sorted(set(criteria))
+        if not targets:
+            return {}, []
+        if self.publisher is None:
+            return {}, [f"{c}: no evidence publisher is composed for product validation" for c in targets]
+        if not tree:
+            return {}, [f"{c}: the integrated candidate has no verified baseline tree (no merge session can cover it)"
+                        for c in targets]
+        req, envmap = self.requirements(project_id), self.environment(project_id)
+        session = self.service(project_id).current(tree, "MERGE_CANDIDATE", req, envmap)
+        if session is None:
+            return {}, [f"{c}: no CURRENT MERGE_CANDIDATE product validation session of tree {tree}" for c in targets]
+        if session.verdict != "PASS":
+            return {}, [f"{c}: session {session.id} of tree {tree} is {session.verdict}" for c in targets]
+
+        def read(v):
+            comp, _why = _compilation(current_design_record(v, project_id))
+            reqs = {p.entity_id: int(p.data.get("version", 1)) for p in v.projections("requirement")
+                    if p.data.get("project_id") == project_id and p.state == "APPROVED" and not p.data.get("stale")}
+            return (thaw(comp) if comp else None), reqs
+        comp, reqs = self._view(read)
+        if comp is None:
+            return {}, ["no current design compilation"]
+        ma = self.registry(project_id).active(req.digest)
+        if ma is None or ma.digest != session.manifest_digest:
+            return {}, [f"session {session.id} is not bound to the ACTIVE manifest"]
+        env = digest(dict(envmap))
+        if env != session.environment:
+            return {}, [f"session {session.id} ran in another product-validation environment"]
+        cli = cli_only_criteria(comp.get("interfaces"))
+        why = [f"{c}: not a CLI-only criterion of the current design" for c in targets if c not in cli]
+        published, more = self._journey_records(
+            session, comp, reqs, ma, env, [c for c in targets if c in cli], candidate=candidate,
+            candidate_digest=candidate_digest,
+            details=lambda js: (f"product validation session {session.id} (MERGE_CANDIDATE) of tree {tree}: mandatory "
+                                f"journeys {js} PASS; system verification of the integrated candidate {candidate} "
+                                "(run 37, CR-0018)"))
+        return {f"{ob}#{crit}": eid for ob, crit, eid in published}, why + more
+
+    def _observe(self, task_id: str, pairs: list[tuple[str, str]], candidate: str) -> list[str]:
+        """Run 36: the trace maintainer links ``implements`` only from a controller observation of an obligation, so each
+        CLI-only record gets one in the task's obligation set (the set the controller recorded for its run; T12 has
+        already decided, and the entries are of CLI-only obligations, which are never in a build task's expected set).
+        CONTROLLER_OBSERVED PASS of the verified candidate, default launch; idempotent per evidence id. A task without
+        a controller-recorded obligation set gets none (fail closed: no implements link)."""
+        from asmh.verify.jobs import CONTROLLER
+        p = self._view(lambda v: v.projection("task", task_id))
+        os_ = thaw((p.data if p is not None else {}).get("obligation_set"))
+        if not isinstance(os_, dict) or os_.get("by") != CONTROLLER["id"]:
+            return [f"task {task_id} has no obligation set recorded by the verification controller: CLI-only evidence "
+                    "is not observed"]
+        seen = {o.get("evidence_id") for o in os_.get("observed") or [] if isinstance(o, Mapping)}
+        new = [{"obligation_id": ob, "evidence_id": eid, "outcome": "PASS", "current": True,
+                "channel": "CONTROLLER_OBSERVED", "candidate": candidate} for ob, eid in pairs if eid not in seen]
+        if new:
+            os_["observed"] = list(os_.get("observed") or []) + new
+            self.engine.record_data("task", task_id, {"obligation_set": os_}, expected_version=p.version,
+                                    project_id=p.data["project_id"], actor=dict(CONTROLLER),
+                                    note=f"product validation: CLI-only journeys observed for {[o['obligation_id'] for o in new]}")
+        return []
+
+    def awaiting_review(self, project_id: str, session: Session) -> list[str]:
+        """Run 39: the human judged-review approvals (source review, CR-0017) that ``session`` ended without and that are
+        still REQUESTED: while any is, a non-PASS session waits for the human instead of refusing the merge."""
+        if session.verdict == "PASS" or not session.judged_pending:
+            return []
+        live = getattr(self.judge, "live_requests", None)
+        return sorted(set(session.judged_pending) & set(live(project_id))) if callable(live) else []
+
+    def prohibition_review(self, task_id: str, tree: str) -> str | None:
+        """Phase 1 ``constraint_graph_of(task_id, tree)`` for merge_checks (P13/FR-RQ-09 as CR-0017 decides it until
+        phase 4: a specification prohibition is checked by a human judged review of the source). None when the task's
+        requirements carry no prohibition, or when, for every prohibition, the CURRENT MERGE_CANDIDATE session of exactly
+        this merge tree ran a mandatory JUDGED source review naming it as a critical item and every such check PASSED (the
+        human's verdict is bound to that tree's snapshot by asmh.verify.judged_review). Otherwise the reason: "FAIL: ..."
+        when such a check FAILED or a prohibition has no such check in the ACTIVE manifest, else
+        "AWAITING_HUMAN_REVIEW: ..." (no current session of the tree, or the review undecided)."""
+        def read(v):
+            t = v.projection("task", task_id)
+            if t is None:
+                return None, []
+            d = thaw(t.data)
+            out = []
+            for r in d.get("requirement_refs") or []:
+                p = v.projection("requirement", r.get("id")) if isinstance(r, Mapping) else None
+                if p is not None:
+                    out += [x["id"] for x in p.data.get("prohibitions") or [] if isinstance(x, Mapping) and x.get("id")]
+            return d.get("project_id"), sorted(set(out))
+        pid, prohibitions = self._view(read)
+        if not prohibitions:
+            return None
+        req, env = self.requirements(pid), self.environment(pid)
+        ma = self.registry(pid).active(req.digest)
+        if ma is None:
+            return "AWAITING_HUMAN_REVIEW: no ACTIVE runtime manifest bound to the current requirements (CR-0017)"
+        checks = {p: sorted(str(j.get("id")) for j in list(ma.manifest.get("checks") or []) + list(ma.manifest.get("journeys") or [])
+                            if isinstance(j, Mapping) and j.get("mandatory", True)
+                            and (j.get("oracle") or {}).get("type") == "JUDGED"
+                            and any(isinstance(a, Mapping) and a.get("op") == "source" for a in j.get("corroborate") or [])
+                            and any(isinstance(i, Mapping) and i.get("critical") and i.get("prohibition") == p
+                                    for i in (j.get("oracle") or {}).get("checklist") or []))
+                  for p in prohibitions}
+        none = sorted(p for p, ids in checks.items() if not ids)
+        if none:
+            return f"FAIL: prohibitions {none} have no mandatory judged source review in the ACTIVE manifest (CR-0017)"
+        s = self.service(pid).current(tree, "MERGE_CANDIDATE", req, env)
+        if s is None:
+            return f"AWAITING_HUMAN_REVIEW: no CURRENT MERGE_CANDIDATE session of tree {tree} (CR-0017)"
+        got = {str(c.get("id")): c.get("verdict") for c in s.record.get("checks") or [] if isinstance(c, Mapping)}
+        failed = sorted({i for ids in checks.values() for i in ids if got.get(i) == "FAIL"})
+        if failed:
+            return f"FAIL: judged source reviews {failed} of tree {tree} FAILED (session {s.id}, CR-0017)"
+        open_ = sorted({i for ids in checks.values() for i in ids if got.get(i) != "PASS"})
+        if open_:
+            return (f"AWAITING_HUMAN_REVIEW: judged source reviews {open_} of tree {tree} are not PASS in session {s.id} "
+                    "(a human reviewer decides; CR-0017)")
+        return None
+
     def validate_merge_tree(self, project_id: str, host: Any, *, tree: str, target_revision: str, candidate: str) -> Session:
         """The MERGE_CANDIDATE session of ``tree`` (the tested merge tree of ``target_revision`` and ``candidate``)."""
         svc, req, env = self.service(project_id), self.requirements(project_id), self.environment(project_id)
         s = svc.current(tree, "MERGE_CANDIDATE", req, env)
-        if s is not None:
+        if s is not None and not svc.judged_review_decided(s):     # run 39: a decided source review is read anew
             return s
         mc = host.commit_tree(tree, [target_revision, candidate], f"prospective merge of {candidate[:12]} at "
                               f"{target_revision[:12]} (product validation)\n")
@@ -188,4 +423,4 @@ class ProductValidation:
             _rm(work)
 
 
-__all__ = ["ProductValidation", "RUNTIME_INTERFACE_KINDS", "criteria_texts", "requirements_view"]
+__all__ = ["PRODUCT_SUITE_ID", "ProductValidation", "RUNTIME_INTERFACE_KINDS", "criteria_texts", "requirements_view"]

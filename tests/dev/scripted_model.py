@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socketserver
 import threading
 from http.server import BaseHTTPRequestHandler
@@ -34,7 +35,7 @@ def turn_events(turn: dict[str, Any], n: int) -> list[dict[str, Any]]:
         ev += [{"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}},
                {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": turn["text"]}},
                {"type": "content_block_stop", "index": i}]
-    stop = "tool_use" if turn.get("tools") else "end_turn"
+    stop = turn.get("stop") or ("tool_use" if turn.get("tools") else "end_turn")   # "stop": e.g. max_tokens
     ev += [{"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None},
             "usage": {"output_tokens": 5}}, {"type": "message_stop"}]
     return ev
@@ -79,12 +80,18 @@ class ScriptedModel:
 
     def _next(self, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
         """The next turn. A `{"retry": tool_call, "on": text, "max": k}` entry re-issues the tool call (as a real model
-        would after a transient refusal) while the last tool result contains `on`, at most k times, then is skipped."""
+        would after a transient refusal) while the last tool result contains `on`, at most k times, then is skipped.
+        A turn with `"fill_sha": true` has `{{sha}}` replaced by the 40-hex commit id in the last tool result."""
         while True:
             n = self._n
             turn = self.script[n] if n < len(self.script) else {"text": "done"}
             if "retry" not in turn:
                 self._n += 1
+                turn = _fill_ids(turn, body)
+                if turn.get("fill_sha"):            # {{sha}} = the commit the last tool result printed (git rev-parse)
+                    m = re.search(r"\b[0-9a-f]{40}\b", _last_tool_result(body))
+                    turn = json.loads(json.dumps({k: v for k, v in turn.items() if k != "fill_sha"})
+                                      .replace("{{sha}}", m.group(0) if m else "{{sha}}"))
                 return turn, n
             last = _last_tool_result(body)
             if turn["on"] in last and turn.setdefault("_tries", 0) < turn["max"]:
@@ -122,3 +129,21 @@ def _last_tool_result(body: dict[str, Any]) -> str:
                 c = res[-1].get("content")
                 return c if isinstance(c, str) else "".join(x.get("text", "") for x in c or [])
     return ""
+
+
+ID_LINE = {"run_id": re.compile(r"\brun_id = (run_[0-9A-HJKMNP-TV-Z]{26})"),
+           "task_id": re.compile(r"\btask_id = (tsk_[0-9A-HJKMNP-TV-Z]{26})")}
+
+
+def _fill_ids(turn: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """`{{run_id}}` / `{{task_id}}` in a turn are what a real model copies from the context item `id-references`
+    (`run_id = ..., task_id = ...`) in the prompt it was sent; left as they are when the prompt does not state them."""
+    raw = json.dumps(turn)
+    if "{{run_id}}" not in raw and "{{task_id}}" not in raw:
+        return turn
+    text = json.dumps(body)
+    for k, rx in ID_LINE.items():
+        m = rx.search(text)
+        if m:
+            raw = raw.replace("{{" + k + "}}", m.group(1))
+    return json.loads(raw)

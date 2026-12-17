@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import Conflict, PolicyDenied, ValidationError, record_digest, thaw
 
 HUMAN_COST_PARTS = ("approval_review", "fallback_qa", "owner_audit", "qa_preparation")
 PER_TRIAL_PARTS = ("approval_review", "fallback_qa")
@@ -208,7 +208,19 @@ class TrialRegister:
         line = {"prev": self.head, "batch_id": self.batch_id, **body}
         line["hash"] = record_digest(line)
         if self.path is not None:
-            with self.path.open("a", encoding="utf-8") as f:
+            import fcntl
+            with self.path.open("a+", encoding="utf-8") as f:
+                # CP18-04: one writer at a time, and only on the head this register replayed; another process's
+                # line (a concurrent start, a second runner) makes this write a Conflict: reload and look again
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+                f.seek(0)
+                last = None
+                for raw in f:
+                    last = raw if raw.strip() else last
+                on_disk = json.loads(last)["hash"] if last else GENESIS
+                if on_disk != self.head:
+                    raise Conflict(f"trial register {self.path} was written by another writer: reload it (CP18-04)")
+                f.seek(0, os.SEEK_END)
                 f.write(json.dumps(line, sort_keys=True) + "\n")
                 f.flush()
                 os.fsync(f.fileno())

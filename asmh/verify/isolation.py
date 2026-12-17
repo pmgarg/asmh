@@ -9,6 +9,8 @@ Profiles (design/baseline/05-contracts/trust-zones.yaml):
   candidate_in_process  frozen candidate + ONE per-criterion test subset ro + the trusted runner ro, network none,
                         result directory written by the trusted runner (ISO-2 exception); only CAP_SETUID/CAP_SETGID
   candidate_blackbox    frozen candidate ro, network = a per-run internal network (test_interface_only), no protected
+                        store; CR-0022: plus /work rw, only the controller's size-capped per-test volume (a test
+                        with a disk expectation), which the controller lists after it stopped the candidate
   blackbox_driver       the controller's test driver (Z3 side): protected subset ro + result directory, same network
 """
 from __future__ import annotations
@@ -24,7 +26,7 @@ MOUNTS = {
     "candidate_build": {"/ws": "rw"},
     "candidate_own_tests": {"/ws": "rw", "/out": "rw"},
     "candidate_in_process": {"/ws": "rw", "/protected": "ro", "/runner/inproc_runner.py": "ro", "/out": "rw"},
-    "candidate_blackbox": {"/ws": "ro"},
+    "candidate_blackbox": {"/ws": "ro", "/work": "rw"},      # /work: CR-0022, only the controller's per-test volume
     "blackbox_driver": {"/protected": "ro", "/out": "rw"},
 }
 REQUIRED_MOUNTS = {"candidate_build": {"/ws"}, "candidate_own_tests": {"/ws", "/out"},
@@ -34,8 +36,9 @@ CAP_ADD = {"candidate_in_process": {"SETUID", "SETGID"}}
 USERS = {"candidate_in_process": "0:0"}                       # the trusted runner drops the candidate side to 10001
 DEFAULT_USER = "10001:10001"
 ENV_ALLOWED = frozenset({"PYTHONHASHSEED", "PYTHONDONTWRITEBYTECODE", "PYTEST_DISABLE_PLUGIN_AUTOLOAD", "TZ", "HOME",
-                         "ASMH_TARGET_HOST", "ASMH_TARGET_PORT", "ASMH_TARGET", "ASMH_READY_S"})
-ENV_DRIVER_ONLY = frozenset({"ASMH_TARGET_HOST", "ASMH_TARGET_PORT", "ASMH_TARGET", "ASMH_READY_S"})
+                         "ASMH_TARGET_HOST", "ASMH_TARGET_PORT", "ASMH_TARGET", "ASMH_READY_S", "ASMH_TARGET_PORTS"})
+ENV_DRIVER_ONLY = frozenset({"ASMH_TARGET_HOST", "ASMH_TARGET_PORT", "ASMH_TARGET", "ASMH_READY_S",
+                             "ASMH_TARGET_PORTS"})
 FORBIDDEN_FLAGS = ("--privileged", "--pid", "--uts", "--userns", "--device", "--volumes-from", "--mount",
                    "--add-host", "--dns", "--link", "--publish", "-p", "--publish-all", "-P", "--security-opt=seccomp",
                    "--cgroupns", "--gpus", "--runtime", "--sysctl", "--group-add", "--env-file=")
@@ -84,8 +87,13 @@ def parse_run(argv: list[str] | tuple[str, ...]) -> RunSpec:
     raise PolicyDenied("docker run without an image")
 
 
-def problems(argv, profile: str, *, internal_networks: frozenset[str] | set[str] = frozenset()) -> list[str]:
-    """Every way the argv departs from the profile (empty = conforms)."""
+def problems(argv, profile: str, *, internal_networks: frozenset[str] | set[str] = frozenset(),
+             launch_names: frozenset[str] | set[str] = frozenset(),
+             work_volumes: frozenset[str] | set[str] = frozenset()) -> list[str]:
+    """Every way the argv departs from the profile (empty = conforms). `launch_names` (CR-0020): the startup settings
+    the controller validated for this candidate launch; allowed only in candidate_blackbox, never a reserved name or a
+    variable the profile sets itself. `work_volumes` (CR-0022): the size-capped volume the controller created for this
+    test's writable working directory; the only named-volume source allowed, only at /work of candidate_blackbox."""
     if profile not in PROFILES:
         return [f"unknown isolation profile {profile!r}"]
     try:
@@ -136,6 +144,9 @@ def problems(argv, profile: str, *, internal_networks: frozenset[str] | set[str]
         name = (v or "").split("=", 1)[0]
         if "=" not in (v or ""):
             p.append(f"environment variable {name!r} inherited from the host")
+        elif name in launch_names and profile == "candidate_blackbox" and name not in ENV_ALLOWED \
+                and _reserved(name) is None:
+            continue
         elif name not in ENV_ALLOWED or (name in ENV_DRIVER_ONLY and profile != "blackbox_driver"):
             p.append(f"environment variable {name!r} not allowed for {profile}")
     seen: dict[str, str] = {}
@@ -145,14 +156,17 @@ def problems(argv, profile: str, *, internal_networks: frozenset[str] | set[str]
             p.append(f"mount {v!r} must be host:container[:mode]")
             continue
         src, dst, mode = parts[0], parts[1], (parts[2] if len(parts) == 3 else "rw")
-        if "docker.sock" in src or src in ("/", "/var/run", "/run", "/proc", "/sys", "/dev") or not src.startswith("/"):
+        if dst == "/work" and not (profile == "candidate_blackbox" and src in work_volumes and mode == "rw,nocopy"):
+            p.append(f"mount /work must be the controller's per-test working-directory volume (CR-0022), got {src!r}")
+        elif dst != "/work" and ("docker.sock" in src or src in ("/", "/var/run", "/run", "/proc", "/sys", "/dev")
+                                 or not src.startswith("/")):
             p.append(f"mount source {src!r} forbidden")
         allowed = MOUNTS[profile]
         if dst not in allowed:
             p.append(f"mount target {dst!r} not in the {profile} profile")
         elif allowed[dst] == "ro" and mode != "ro":
             p.append(f"mount {dst} must be read-only")
-        elif mode not in ("ro", "rw"):
+        elif mode not in ("ro", "rw") and not (dst == "/work" and mode == "rw,nocopy"):
             p.append(f"mount mode {mode!r} not allowed")
         if dst in seen:
             p.append(f"mount target {dst} twice")
@@ -168,8 +182,15 @@ def problems(argv, profile: str, *, internal_networks: frozenset[str] | set[str]
     return p
 
 
-def enforce(argv, profile: str, *, internal_networks=frozenset()) -> None:
+def _reserved(name: str) -> str | None:
+    from asmh.verify.launch import reserved_launch_name
+    return reserved_launch_name(name, ENV_ALLOWED)
+
+
+def enforce(argv, profile: str, *, internal_networks=frozenset(), launch_names=frozenset(),
+            work_volumes=frozenset()) -> None:
     """Refuse (PolicyDenied) a container whose argv departs from its profile. Called before every docker run."""
-    p = problems(argv, profile, internal_networks=internal_networks)
+    p = problems(argv, profile, internal_networks=internal_networks, launch_names=launch_names,
+                 work_volumes=work_volumes)
     if p:
         raise PolicyDenied(f"isolation profile {profile} violated: " + "; ".join(p))

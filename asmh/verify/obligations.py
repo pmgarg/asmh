@@ -20,11 +20,86 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, ValidationError
-from asmh.schemas import k5
 
 CONTROLLER = "CONTROLLER_OBSERVED"
 CANDIDATE = "CANDIDATE_REPORTED"
 BUILD_TASK_KINDS = ("IMPLEMENTATION", "REPAIR")
+
+
+HTTP_VERBS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+
+
+def _path_of(text: Any) -> str | None:
+    """The fixed path of an HTTP binding written as "/p", "VERB /p", a URL or "/p?query": no query or fragment, and cut
+    before the first pattern segment ({id}, <id>, :id, or a wildcard such as * or *.json): "/*" is "/" (any path),
+    "/files/*" is "/files" (any path under it). None when the text holds no path."""
+    from urllib.parse import urlsplit
+    if not isinstance(text, str) or not text.strip():
+        return None
+    w = text.split()
+    t = w[1] if len(w) >= 2 and w[0].upper() in HTTP_VERBS else w[0]
+    path = urlsplit(t).path if "://" in t else t.split("?", 1)[0].split("#", 1)[0]
+    if not path.startswith("/"):
+        return None
+    keep = []
+    for seg in path.split("/")[1:]:
+        if seg.startswith((":", "<")) or "{" in seg or "*" in seg:
+            break
+        keep.append(seg)
+    return ("/" + "/".join(keep)).rstrip("/") or "/"
+
+
+def http_paths(interface: Mapping) -> list[str]:
+    """Every fixed HTTP path an APPROVED design interface names, from the same sources ``served_over_network`` reads:
+    signature path/route/url/http, the interface's own ``http`` binding, and "VERB /path" operations (signature
+    operation, semantics operation, name). One reader for both, so a served interface's operation is always nameable."""
+    sig = interface.get("signature") if isinstance(interface.get("signature"), Mapping) else {}
+    sem = interface.get("semantics") if isinstance(interface.get("semantics"), Mapping) else {}
+    texts: list[Any] = [sig.get(k) for k in ("path", "route", "url")]
+    for h in (sig.get("http"), interface.get("http")):
+        if isinstance(h, Mapping):
+            texts += [h.get(k) for k in ("path", "route", "url")]
+        else:
+            texts.append(h)
+    for op in (sig.get("operation"), sem.get("operation"), interface.get("name")):
+        w = str(op or "").split()
+        if w and w[0].upper() in HTTP_VERBS:
+            texts.append(op)
+    return list(dict.fromkeys(p for p in map(_path_of, texts) if p))
+
+
+def served_over_network(interface: Mapping) -> bool:
+    """Whether an APPROVED design interface is reachable through the running service (an HTTP binding, method or path, or
+    an operation named by an HTTP verb): such an interface is never CLI-only, whatever kind it is labelled (CR-0018)."""
+    sig = interface.get("signature") if isinstance(interface.get("signature"), Mapping) else {}
+    sem = interface.get("semantics") if isinstance(interface.get("semantics"), Mapping) else {}
+    if any(k in sig for k in ("method", "path", "http", "route", "url")) or isinstance(interface.get("http"), Mapping):
+        return True
+    for op in (sig.get("operation"), sem.get("operation"), interface.get("name")):
+        w = str(op or "").split()
+        if w and w[0].upper() in HTTP_VERBS:
+            return True
+    return bool(http_paths(interface))
+
+
+def cli_only_criteria(interfaces: Iterable[Mapping] | None) -> frozenset[str]:
+    """CR-0018: criteria whose realising interfaces in the APPROVED design are all CLI_COMMAND interfaces the running
+    service does not expose (packaging, build and install scripts). They are verified by a mandatory controller-observed
+    product-validation journey (cli step, then the file it writes), not by a protected test."""
+    realisers: dict[str, list[Mapping]] = {}
+    for i in interfaces or ():
+        if isinstance(i, Mapping):
+            for c in i.get("realises") or ():
+                realisers.setdefault(str(c), []).append(i)
+    return frozenset(c for c, its in realisers.items()
+                     if its and all(i.get("kind") == "CLI_COMMAND" and not served_over_network(i) for i in its))
+
+
+def cli_only_obligation(obligation: Mapping, cli_only: Iterable[str]) -> bool:
+    """An obligation all of whose criteria are CLI-only (CR-0018): no protected test is ordered for it and it is not part
+    of a build task's T12 expected set; the product-validation journey covers it."""
+    crit = set(obligation.get("criteria") or ())
+    return bool(crit) and crit <= set(cli_only)
 
 
 def expected_obligations(compilation: Mapping | None, criteria: Iterable[str],
@@ -35,12 +110,21 @@ def expected_obligations(compilation: Mapping | None, criteria: Iterable[str],
     for o in (compilation or {}).get("test_obligations", []) if compilation else []:
         if set(o.get("criteria", [])) & crit:
             out[o["id"]] = {"id": o["id"], "kind": "CRITERION", "ref": ",".join(sorted(set(o["criteria"]) & crit)),
-                            "mandatory": True, "requires_controller_observation": o.get("tier") == 2}
+                            "mandatory": True, "requires_controller_observation": o.get("tier") == 2,
+                            # CR-0020: the settings its tests launch the candidate with (B's currency check reads it)
+                            **({"launch_settings": sorted(o["launch_settings"])} if o.get("launch_settings") else {}),
+                            # CR-0022: side-effecting obligations (B's T12 guard needs the disk observation for them)
+                            **({"side_effects": sorted(map(str, se))} if (se := ((o.get("contract") or {}).get(
+                                "expected") or {}).get("side_effects")) else {})}
     for f in frozen:                       # frozen at lease: kept even if a later compilation drops or weakens them
         cur = out.get(f["id"])
         if cur is None:
             out[f["id"]] = dict(f)
         else:                              # never weaker than either version
+            if f.get("launch_settings") and sorted(f["launch_settings"]) != cur.get("launch_settings"):
+                cur["launch_settings"] = sorted(set(cur.get("launch_settings") or ()) | set(f["launch_settings"]))
+            if f.get("side_effects"):
+                cur["side_effects"] = sorted(set(cur.get("side_effects") or ()) | set(f["side_effects"]))
             cur["mandatory"] = cur["mandatory"] or bool(f["mandatory"])
             cur["requires_controller_observation"] = (cur["requires_controller_observation"]
                                                       or bool(f["requires_controller_observation"]))
@@ -146,15 +230,23 @@ def build_obligation_set(*, project_id: str, version: int, created_at: str, task
     rec = {"artifact_type": "ObligationSet", "schema_version": "1.0.0-draft.3", "project_id": project_id,
            "version": version, "created_at": created_at, "produced_by": prod, "task_id": task_id,
            "candidate": dict(candidate), "expected": [dict(e) for e in expected],
-           "observed": [{k: v for k, v in o.items() if k != "candidate"} for o in observed],
+           "observed": [{k: v for k, v in o.items() if k not in ("candidate",)} for o in observed],
            "missing": list(d.missing), "complete": d.complete, "mandatory_pass": d.mandatory_pass}
-    k5().validate("artifacts/obligation-set.schema.json", rec)
+    _validate(rec)
     return rec
+
+
+def _validate(rec: Mapping) -> None:
+    """K5 obligation-set with the CR-0020 overlay (expected launch_settings, observed launch_configuration_digest)."""
+    from asmh.verify.launch import schema_errors
+    errs = schema_errors("obligation-set", rec)
+    if errs:
+        raise ValidationError(f"not a valid K5 obligation-set: {errs[:3]}")
 
 
 def check_obligation_set(rec: Mapping, task_kind: str | None = None) -> list[str]:
     """SR-10 on a stored or proposed record: schema, derived fields recomputed, non-empty set for build tasks."""
-    k5().validate("artifacts/obligation-set.schema.json", dict(rec))
+    _validate(dict(rec))
     d = derive_obligations(rec["expected"], rec["observed"])
     e = []
     if task_kind in BUILD_TASK_KINDS and not rec["expected"]:

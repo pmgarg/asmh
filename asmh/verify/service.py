@@ -31,6 +31,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import io
+import json
 import os
 import secrets
 import shutil
@@ -43,9 +44,11 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
-from asmh.core.api import Conflict, PolicyDenied, ValidationError, record_digest
+from asmh.core.api import Conflict, PolicyDenied, ValidationError, bytes_digest, record_digest
 from asmh.schemas import k5
+from asmh.verify import disk as DISK
 from asmh.verify import isolation as ISO
+from asmh.verify import launch as LAUNCH
 from asmh.verify import mutation as MU
 from asmh.verify import product_deps as PD
 from asmh.verify.policy import in_domain, policy_threshold
@@ -71,14 +74,18 @@ ISOLATION_CLASS = "CONTAINER_NOT_MICROVM"
 BLACKBOX_FLAGS = ("--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "1g", "--memory-swap", "1g",
                   "--cpus", "1", "--pids-limit", "256", "--ipc", "none", "--read-only", "--tmpfs", "/tmp:rw,size=128m",
                   "--user", "10001:10001", "--env-file", "/dev/null")
+SERVICE_NOT_READY = "SERVICE_NOT_READY"
+DRIVER_READY_S = 30          # how long the driver probes the candidate's test interface before giving up (exit 3)
 DRIVER_BOOT = ("import os, socket, sys, time\n"
                "h, p = os.environ['ASMH_TARGET_HOST'], int(os.environ['ASMH_TARGET_PORT'])\n"
+               "ps = [p] + [int(x) for x in os.environ.get('ASMH_TARGET_PORTS', '').split(',') if x]\n"
                "end = time.time() + float(os.environ.get('ASMH_READY_S', '30'))\n"
-               "while True:\n"
-               "    try:\n        socket.create_connection((h, p), timeout=1).close(); break\n"
-               "    except OSError:\n"
-               "        if time.time() > end: sys.exit(3)\n"
-               "        time.sleep(0.2)\n"
+               "def up(q):\n"
+               "    try:\n        socket.create_connection((h, q), timeout=1).close(); return True\n"
+               "    except OSError:\n        return False\n"
+               "while not any(up(q) for q in ps):\n"
+               "    if time.time() > end: sys.exit(3)\n"
+               "    time.sleep(0.2)\n"
                "import pytest\nsys.exit(pytest.main(sys.argv[1:]))\n")
 BOOT = ("import sys; sys.path[:0] = [p for p in sys.argv[1].split(':') if p]; import pytest; "
         "sys.exit(pytest.main(sys.argv[2:]))")
@@ -230,6 +237,13 @@ class ExecResult:
     timed_out: bool
     junit: str | None
     log_tail: str
+    # run 24: a black-box run whose candidate service never accepted a connection on its test interface (the driver
+    # sent it nothing), with the tail of the CANDIDATE's own output only (never the driver's or pytest's)
+    service_not_ready: bool = False
+    candidate_log: str = ""
+    # CR-0022: the controller's listings of the candidate's working directory {"start": listing, "end": listing} (a
+    # listing as asmh/verify/guest/disk_list.py prints it), or {"error": why}; None when the test has no disk expectation
+    disk_listing: Mapping | None = None
 
 
 class Executor(Protocol):
@@ -237,7 +251,8 @@ class Executor(Protocol):
     def pytest(self, workspace: Path, targets: list[str], pythonpath: list[str], timeout_s: int,
                protected: Path | None = None) -> ExecResult: ...
     def blackbox(self, workspace: Path, service_command: list[str], port: int, protected: Path, targets: list[str],
-                 timeout_s: int) -> ExecResult: ...
+                 timeout_s: int, launch_env: Mapping[str, str] | None = None,
+                 disk: Mapping | None = None) -> ExecResult: ...
     def identity(self) -> dict: ...
 
 
@@ -316,31 +331,90 @@ class DockerExecutor:
             raise ExecutorUnavailable("could not release sandbox-written files under " + str(root) + ": "
                                       + r.stderr.decode(errors="replace")[-300:])
 
+    def _disk_tool(self, vol: str, argv: list[str], extra: list[str], env: Mapping[str, str], *, role: str,
+                   timeout_s: int = 300) -> subprocess.CompletedProcess:
+        """CR-0022: a trusted maintenance container on the per-test working-directory volume (no network, no candidate
+        code executed). ``role`` "list": root holding only CAP_DAC_READ_SEARCH, volume read-only (reads what the
+        candidate made unreadable to others); "populate": the sandbox uid (copies the candidate tree in)."""
+        user, ro = {"list": (["--user", "0:0", "--cap-add", "DAC_READ_SEARCH"], True),
+                    "populate": (["--user", "10001:10001"], False)}[role]
+        return subprocess.run(["docker", "run", "--rm", "--network", "none", "--cap-drop", "ALL", *user,
+                               "--security-opt", "no-new-privileges", "--read-only", "--env-file", "/dev/null",
+                               "-v", f"{vol}:/work:" + ("ro,nocopy" if ro else "rw,nocopy"), *extra, self.image, *argv],
+                              capture_output=True, timeout=timeout_s, env=dict(env))
+
+    def _disk_list(self, vol: str, env: Mapping[str, str]) -> Mapping:
+        r = self._disk_tool(vol, ["python", "-I", "/opt/asmh/disk_list.py", "/work", str(DISK.LIST_MAX_ENTRIES),
+                                  str(DISK.LIST_MAX_HASH_BYTES)],
+                            ["-v", f"{DISK.GUEST_SCRIPT}:/opt/asmh/disk_list.py:ro"], env, role="list")
+        if r.returncode != 0:
+            raise ExecutorUnavailable("listing the working directory failed: " + r.stderr.decode(errors="replace")[-300:])
+        return json.loads(r.stdout.decode())
+
     def blackbox(self, workspace: Path, service_command: list[str], port: int, protected: Path, targets: list[str],
-                 timeout_s: int) -> ExecResult:
+                 timeout_s: int, launch_env: Mapping[str, str] | None = None,
+                 disk: Mapping | None = None) -> ExecResult:
         """candidate_blackbox: start the candidate's service, drive it with the protected test from a separate driver
-        container over a per-run internal network. The candidate holds no test file and no route anywhere else."""
+        container over a per-run internal network. The candidate holds no test file and no route anywhere else.
+        `launch_env` (CR-0020): the startup settings the controller validated for this test, set as environment
+        variables of this (fresh, per-test) candidate instance only; the profile check refuses any other name.
+        `disk` (CR-0022): the test's disk expectation. The candidate then runs with its working directory on a fresh
+        size-capped volume at /work (empty or a copy of the candidate, per ``start``); after the driver finished the
+        controller stops the candidate (SIGTERM, writes at shutdown count) and lists the volume with its own program.
+        Both listings come back in ``disk_listing``; :func:`asmh.verify.disk.judge` decides."""
         import uuid
         self.identity()
         tag = uuid.uuid4().hex[:12]
         net, cand = f"asmh-vb-{tag}", f"asmh-vb-{tag}-cand"
+        vol = f"asmh-vb-{tag}-work" if disk is not None else None
+        listing: dict | None = None
         env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(Path.home())}
         out = Path(tempfile.mkdtemp(prefix="asmh-vout-"))
         out.chmod(0o777)
         nets = frozenset({net})
+        # CR-0020: a setting may move the service's port; readiness accepts the default port or any port-shaped
+        # integer value the launch applied (the test itself decides where it must answer: ASMH_TARGET_HOST + port)
+        extra_ports = sorted({int(v) for v in (launch_env or {}).values() if str(v).isdigit()
+                              and 1 <= int(v) <= 65535 and int(v) != int(port)})[:8]
         try:
+            work = ["-v", f"{vol}:/work:rw,nocopy", "-w", "/work"] if vol else ["-w", "/ws"]
+            command = DISK.service_command_for(service_command, disk, workspace) if vol else list(service_command)
             cand_cmd = ["docker", "run", "-d", "--name", cand, "--network", net, "--network-alias", "candidate",
-                        "--label", "asmh.verify-run=1", *BLACKBOX_FLAGS, "-v", f"{workspace}:/ws:ro", "-w", "/ws",
-                        "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1", self.image, "timeout", "-s", "KILL",
-                        str(timeout_s + 30), *service_command]
-            ISO.enforce(cand_cmd, "candidate_blackbox", internal_networks=nets)
+                        "--label", "asmh.verify-run=1", *BLACKBOX_FLAGS, "-v", f"{workspace}:/ws:ro", *work,
+                        "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
+                        *[x for k, v in sorted((launch_env or {}).items()) for x in ("-e", f"{k}={v}")],
+                        self.image, "timeout", "-s", "KILL", str(timeout_s + 30), *command]
+            ISO.enforce(cand_cmd, "candidate_blackbox", internal_networks=nets,
+                        launch_names=frozenset(launch_env or ()), work_volumes=frozenset({vol} if vol else ()))
             subprocess.run(["docker", "network", "create", "--internal", "--label", "asmh.verify-run=1", net],
                            check=True, capture_output=True, env=env, timeout=60)
+            if vol:
+                subprocess.run(["docker", "volume", "create", "--label", "asmh.verify-run=1", "--driver", "local",
+                                "--opt", "type=tmpfs", "--opt", "device=tmpfs", "--opt",
+                                f"o=size={DISK.WORK_MIB}m,mode=1777,nosuid,nodev", vol],
+                               check=True, capture_output=True, env=env, timeout=60)
+                # a tmpfs volume lives only while a container mounts it: a trusted holder (no network, no capability,
+                # read-only, nothing executed but sleep) keeps it from the copy until the final listing
+                subprocess.run(["docker", "run", "-d", "--name", f"{vol}-hold", "--label", "asmh.verify-run=1",
+                                "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                                "--user", "10001:10001", "--read-only", "--env-file", "/dev/null", "-v",
+                                f"{vol}:/work:ro,nocopy", self.image, "sleep", str(timeout_s + 600)],
+                               check=True, capture_output=True, env=env, timeout=60)
+                # the volume's root is world-writable and sticky (the sandbox uid is the only other user that mounts it)
+                if DISK.disk_expectation({"disk": disk}).get("start") == "candidate":
+                    r = self._disk_tool(vol, ["sh", "-c", "cd /src && find . -mindepth 1 -maxdepth 1 -exec "
+                                                   "cp -R --preserve=mode,timestamps,links -t /work {} +"],
+                                        ["-v", f"{workspace}:/src:ro"], env, role="populate")
+                    if r.returncode != 0:
+                            raise ExecutorUnavailable("could not prepare the candidate's working directory: "
+                                                  + r.stderr.decode(errors="replace")[-300:])
+                listing = {"source": "docker_maintenance_container", "start": self._disk_list(vol, env)}
             subprocess.run(cand_cmd, check=True, capture_output=True, env=env, timeout=60)
             cmd = ["docker", "run", "--rm", "--stop-timeout", "1", "--network", net, *BLACKBOX_FLAGS,
                    "-v", f"{protected}:/protected:ro", "-v", f"{out}:/out", "-w", "/tmp",
                    "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "ASMH_TARGET_HOST=candidate",
                    "-e", f"ASMH_TARGET_PORT={int(port)}", "-e", f"ASMH_TARGET=http://candidate:{int(port)}",
+                   *(["-e", "ASMH_TARGET_PORTS=" + ",".join(map(str, extra_ports))] if extra_ports else []),
                    self.image, "timeout", "-s", "KILL", str(timeout_s), "python", "-I", "-c", DRIVER_BOOT,
                    "-q", "-p", "no:cacheprovider", "-o", "junit_family=xunit1", "--noconftest", "-c", "/dev/null",
                    "--rootdir", "/protected", "--junitxml=/out/junit.xml", *targets]
@@ -349,15 +423,28 @@ class DockerExecutor:
                 r = subprocess.run(cmd, capture_output=True, timeout=timeout_s + 90, env=env)
             except subprocess.TimeoutExpired:
                 return ExecResult(None, True, None, "host timeout")
+            if vol:
+                # CR-0022: stop the candidate (SIGTERM through timeout(1), 5 s grace), then list what it left behind
+                subprocess.run(["docker", "stop", "-t", "5", cand], capture_output=True, env=env, timeout=60)
+                try:
+                    listing["end"] = self._disk_list(vol, env)
+                except (ExecutorUnavailable, ValueError, subprocess.TimeoutExpired) as e:
+                    listing = {"error": f"the controller could not list the working directory: {e}"[:300]}
             logs = subprocess.run(["docker", "logs", "--tail", "50", cand], capture_output=True, env=env, timeout=60)
             junit = (out / "junit.xml").read_text(errors="replace") if (out / "junit.xml").is_file() else None
             tail = (r.stdout + r.stderr + logs.stdout + logs.stderr).decode(errors="replace")[-2000:]
-            if r.returncode == 3 and junit is None:
+            not_ready = r.returncode == 3 and junit is None
+            if not_ready:
                 tail = "candidate service never became ready on its test interface\n" + tail
-            return ExecResult(r.returncode, r.returncode in (124, 137), junit, tail)
+            return ExecResult(r.returncode, r.returncode in (124, 137), junit, tail, not_ready,
+                              (logs.stdout + logs.stderr).decode(errors="replace")[-1000:] if not_ready else "",
+                              listing)
         finally:
             subprocess.run(["docker", "rm", "-f", cand], capture_output=True, env=env, timeout=60)
             subprocess.run(["docker", "network", "rm", net], capture_output=True, env=env, timeout=60)
+            if vol:
+                subprocess.run(["docker", "rm", "-f", f"{vol}-hold"], capture_output=True, env=env, timeout=60)
+                subprocess.run(["docker", "volume", "rm", "-f", vol], capture_output=True, env=env, timeout=60)
             shutil.rmtree(out, ignore_errors=True)
 
     def pytest(self, workspace: Path, targets: list[str], pythonpath: list[str], timeout_s: int,
@@ -483,6 +570,11 @@ class CheckResult:
     obligation_id: str | None = None
     criterion: str | None = None
     profile: str | None = None     # C13.1 execution profile of a level 2 result: candidate_in_process | candidate_blackbox
+    facts: Mapping | None = None   # builder-observable facts of a SERVICE_NOT_READY run (no protected material)
+    launch: str | None = None      # CR-0020: launch configuration digest the result was observed under (black-box)
+    settings: Mapping | None = None  # CR-0020: the applied launch settings (recompute to `launch`)
+    disk: str | None = None        # CR-0022: disk expectation digest of the test (black-box tests that declare one)
+    disk_observation: Mapping | None = None  # CR-0022: the controller's diff of the working directory
 
 
 # LLD C13.1/C13.3: results produced in the candidate's process are CANDIDATE_REPORTED with integrity CANARY_AND_COUNT.
@@ -525,6 +617,10 @@ def _suite_outcome(res: ExecResult, declared: int, cases: list | None = None,
     failure is FAIL whatever else is wrong with the report; a report that does not bind is UNVERIFIABLE, never PASS."""
     if res.timed_out:
         return "FAIL", "TIMEOUT", "time limit reached"
+    if res.service_not_ready and res.junit is None:
+        # the candidate's service never accepted a connection on its declared test interface: the product does not
+        # serve what it must (no test ran, nothing was sent to it)
+        return "FAIL", SERVICE_NOT_READY, "candidate service never became ready on its test interface"
     cases = parse_junit(res.junit) if cases is None else cases
     if cases is None:
         return "UNVERIFIABLE", "UNPARSEABLE_OUTPUT", res.log_tail[-300:]
@@ -558,6 +654,12 @@ class VerificationPlan:
     service_port: int = 8080
     max_mutants: int = MU.MAX_MUTANTS           # level 3 mutant cap (controller record)
     min_mutation_score: float | None = None     # may only raise the policy minimum
+    configuration: tuple[Mapping, ...] = ()     # CR-0020: the APPROVED design's declared startup settings
+    service_port_setting: str | None = None     # run 38: the declared setting that moves service_port (product config)
+    # A's composed trial (cp58): (obligation id, the criteria its evidence is signed for) per expected obligation, the
+    # same ``obligation_criteria`` the publisher signs "<ob>#<crit>" records with; a criterion its obligation's test is
+    # not filed under is judged by that obligation's tests (see _level2)
+    obligation_criteria: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -577,15 +679,36 @@ class VerificationRun:
         observation); black-box and controller-decided results are CONTROLLER_OBSERVED."""
         per: dict[str, str] = {}
         inproc: set[str] = set()
+        launches: dict[str, set] = {}
+        applied: dict[str, dict] = {}
         for r in self.results:
             if r.obligation_id:
                 cur = per.get(r.obligation_id, "PASS")
                 per[r.obligation_id] = r.outcome if WORST[r.outcome] > WORST[cur] else cur
                 if r.profile == "candidate_in_process":
                     inproc.add(r.obligation_id)
-        return [{"obligation_id": o, "evidence_id": evidence_ids[o], "outcome": out, "current": True,
-                 "channel": "CANDIDATE_REPORTED" if o in inproc else "CONTROLLER_OBSERVED",
-                 "candidate": self.candidate.commit} for o, out in sorted(per.items()) if o in evidence_ids]
+                launches.setdefault(r.obligation_id, set()).add(r.launch or LAUNCH.DEFAULT_LAUNCH)
+                if r.launch and r.launch != LAUNCH.DEFAULT_LAUNCH:
+                    applied[r.obligation_id] = dict(r.settings or {})
+        out = []
+        for o, res in sorted(per.items()):
+            if o not in evidence_ids:
+                continue
+            # CR-0020: the configuration the obligation's tests ran under (one per obligation; admission keeps it so);
+            # named only for a non-default launch (no field = the default launch, as before CR-0020)
+            launch = LAUNCH.run_launch(o, launches[o])
+            if launch != LAUNCH.DEFAULT_LAUNCH and LAUNCH.launch_configuration_digest(applied.get(o)) != launch:
+                raise ValidationError(f"obligation {o}: applied launch settings do not recompute to their digest")
+            dsk = DISK.obligation_disk(o, [r for r in self.results if r.obligation_id == o],
+                                       evidence_id=evidence_ids[o], candidate=self.candidate.commit)
+            out.append({"obligation_id": o, "evidence_id": evidence_ids[o], "outcome": res, "current": True,
+                        "channel": "CANDIDATE_REPORTED" if o in inproc else "CONTROLLER_OBSERVED",
+                        **({"launch_configuration_digest": launch, "launch_settings": applied[o]}
+                           if launch != LAUNCH.DEFAULT_LAUNCH else {}),
+                        **({k: dsk[k] for k in ("disk_expectation_digest", "disk_observation_digest",
+                                                "disk_observation")} if dsk else {}),
+                        "candidate": self.candidate.commit})
+        return out
 
 
 class VerificationStopped(Conflict):
@@ -772,47 +895,131 @@ class VerifierService:
                             f"{r.mutants}; {len(suites)} criteria run separately)")]
 
     def _level2(self, fc, base, plan, build_ok, handles) -> list[CheckResult]:
-        out = []
+        """Level 2 per criterion. One protected test per obligation is filed under ONE of its criteria; a criterion of
+        the plan with no test of its own that an expected obligation covers (``plan.obligation_criteria``, the criteria
+        its evidence is signed for) is judged by that obligation's tests on this candidate: their worst outcome, as a
+        result named "<obligation>#<criterion>" without an obligation id (the obligation's own results stay filed under
+        one criterion). Its tests are run here if their own criterion is not in the plan. No such obligation, or none
+        of its tests ran: UNVERIFIABLE NOT_RUN as before, never PASS."""
+        out: list[CheckResult] = []
+        covers = {ob: tuple(cs) for ob, cs in plan.obligation_criteria}
+        done: set[str] = set()
+        missing: list[str] = []
         for crit in plan.criteria:
-            files = self.store.criterion_subset(CONTROLLER, crit, purpose=f"level 2 run of task {plan.task_id}")
-            files.update(self.store.blackbox_subset(CONTROLLER, crit, purpose=f"level 2 black-box run of task "
-                                                    f"{plan.task_id}"))
-            files = {h: b for h, b in files.items() if not handles or h in handles}
-            if not files:
+            got = self._level2_criterion(fc, base, plan, build_ok, handles, crit)
+            done.add(crit)
+            if got:
+                out += got
+            else:
+                missing.append(crit)
+        for crit in missing:
+            obs = sorted(ob for ob, cs in covers.items() if crit in cs)
+            for ob in obs:
+                if not any(r.obligation_id == ob for r in out):
+                    for c in covers[ob]:
+                        if c not in done:
+                            done.add(c)
+                            out += self._level2_criterion(fc, base, plan, build_ok, handles, c, only=ob)
+            ran = [r for r in out if r.obligation_id in obs]
+            if not ran:
                 out.append(CheckResult(2, crit, "UNVERIFIABLE", "NOT_RUN", "no current protected test for the "
-                                       "criterion", criterion=crit))
+                                       "criterion" + (f" or for obligation(s) {obs} that cover it" if obs else ""),
+                                       criterion=crit))
                 continue
-            for h, body in sorted(files.items()):
-                rec = self.store.record_of(CONTROLLER, h, purpose=f"level 2 run of task {plan.task_id}")
-                if not build_ok:
-                    out.append(CheckResult(2, h, "FAIL", "BUILD_ERROR", "candidate did not build",
-                                           rec["obligation_id"], crit))
+            for ob in obs:
+                rs = [r for r in ran if r.obligation_id == ob]
+                if not rs:
                     continue
-                prot = base / f"prot-{h}"
-                prot.mkdir()
-                (prot / f"test_{h}.py").write_bytes(body)
-                nonce = secrets.token_hex(8)
-                if rec.get("mode") != "BLACK_BOX":
-                    (prot / f"test_zcanary_{nonce}.py").write_bytes(canary_source(nonce))
-                for p in (prot, *prot.iterdir()):
-                    p.chmod(0o555 if p.is_dir() else 0o444)
-                if rec.get("mode") == "BLACK_BOX":
-                    if not plan.service_command:
-                        out.append(CheckResult(2, h, "UNVERIFIABLE", "NOT_RUN", "black-box test but the task declares no "
-                                               "test interface (service command)", rec["obligation_id"], crit))
+                worst = max(rs, key=lambda r: WORST.get(r.outcome, 3))
+                out.append(CheckResult(2, f"{ob}#{crit}", worst.outcome, worst.failure_class,
+                                       f"covered by obligation {ob} (protected test(s) {sorted(r.check for r in rs)})",
+                                       None, crit))
+        return out
+
+    def _level2_criterion(self, fc, base, plan, build_ok, handles, crit, *, only: str | None = None) -> list[CheckResult]:
+        out: list[CheckResult] = []
+        files = self.store.criterion_subset(CONTROLLER, crit, purpose=f"level 2 run of task {plan.task_id}")
+        files.update(self.store.blackbox_subset(CONTROLLER, crit, purpose=f"level 2 black-box run of task "
+                                                f"{plan.task_id}"))
+        files = {h: b for h, b in files.items() if not handles or h in handles}
+        for h, body in sorted(files.items()):
+            rec = self.store.record_of(CONTROLLER, h, purpose=f"level 2 run of task {plan.task_id}")
+            if only is not None and rec.get("obligation_id") != only:
+                continue
+            if not build_ok:
+                out.append(CheckResult(2, h, "FAIL", "BUILD_ERROR", "candidate did not build",
+                                       rec["obligation_id"], crit))
+                continue
+            prot = base / f"prot-{h}"
+            prot.mkdir()
+            (prot / f"test_{h}.py").write_bytes(body)
+            nonce = secrets.token_hex(8)
+            if rec.get("mode") != "BLACK_BOX":
+                (prot / f"test_zcanary_{nonce}.py").write_bytes(canary_source(nonce))
+            for p in (prot, *prot.iterdir()):
+                p.chmod(0o555 if p.is_dir() else 0o444)
+            if rec.get("mode") == "BLACK_BOX":
+                if not plan.service_command:
+                    out.append(CheckResult(2, h, "UNVERIFIABLE", "NOT_RUN", "black-box test but the task declares no "
+                                           "test interface (service command)", rec["obligation_id"], crit))
+                    continue
+                # CR-0020: the controller re-checks the test's launch settings against the approved design's
+                # declarations and the sandbox profile before it applies them (never trusted from admission alone)
+                try:
+                    env = LAUNCH.launch_env(rec, plan.configuration, sandbox_names=ISO.ENV_ALLOWED)
+                except ValidationError as e:
+                    out.append(CheckResult(2, h, "UNVERIFIABLE", "LAUNCH_REFUSED", str(e)[:300],
+                                           rec["obligation_id"], crit, "candidate_blackbox"))
+                    continue
+                launch = LAUNCH.launch_configuration_digest(env)
+                kw = {"launch_env": env} if env else {}
+                # CR-0022: a test with a disk expectation gets the controller's view of its working directory
+                disk = rec.get("disk")
+                if disk is not None:
+                    why = DISK.disk_expectation_problems(rec)
+                    if why:
+                        out.append(CheckResult(2, h, "UNVERIFIABLE", "DISK_REFUSED", "; ".join(why)[:300],
+                                               rec["obligation_id"], crit, "candidate_blackbox"))
                         continue
-                    res = self.executor.blackbox(self._ws(fc, base / f"l2-{h}"), list(plan.service_command),
-                                                 plan.service_port, prot, [f"/protected/test_{h}.py"], plan.timeout_s)
-                    src = body.decode(errors="replace")
-                    o, fcls, d = _suite_outcome(res, declared_tests(src),
-                                                expected=expected_test_ids(f"test_{h}", src) or frozenset())
-                    out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_blackbox"))
-                    continue
-                res = self.executor.pytest(self._ws(fc, base / f"l2-{h}"), [f"/protected/test_{h}.py",
-                                                                          f"/protected/test_zcanary_{nonce}.py"],
-                                           list(plan.pythonpath), plan.timeout_s, protected=prot)
+                    kw["disk"] = dict(disk)
+                # run 38: a launch that sets the declared port setting moves the test interface; the driver's
+                # ASMH_TARGET / ASMH_TARGET_PORT name the port this instance was told to serve on
+                port = LAUNCH.launch_port(env, plan.configuration, plan.service_port, plan.service_port_setting)
+                res = self.executor.blackbox(self._ws(fc, base / f"l2-{h}"), list(plan.service_command),
+                                             port, prot, [f"/protected/test_{h}.py"], plan.timeout_s, **kw)
                 src = body.decode(errors="replace")
-                o, fcls, d = _canary_outcome(res, declared_tests(src), nonce,
-                                             expected_test_ids(f"test_{h}", src) or frozenset())
-                out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_in_process"))
+                o, fcls, d = _suite_outcome(res, declared_tests(src),
+                                            expected=expected_test_ids(f"test_{h}", src) or frozenset())
+                dd, dobs = None, None
+                if disk is not None:
+                    dd = DISK.disk_expectation_digest(rec)
+                    lst = res.disk_listing or {}
+                    if lst.get("error") or not lst:
+                        dv, dwhy, dobs = "UNVERIFIABLE", str(lst.get("error") or f"{DISK.CR}: no listing of the "
+                                                             "working directory"), None
+                    else:
+                        dv, dwhy, dobs = DISK.judge(disk, lst.get("start"), lst.get("end"), source=lst.get("source"),
+                                                    test_digest=bytes_digest(body))
+                    # PASS needs the driver's PASS AND the controller's observation; a seen violation is a FAIL
+                    if dv == "FAIL" and o in ("PASS", "UNVERIFIABLE"):
+                        o, fcls, d = "FAIL", "TEST_FAILED", dwhy
+                    elif dv == "FAIL":
+                        d = f"{d}; {dwhy}"[:2000]
+                    elif dv == "UNVERIFIABLE" and o == "PASS":
+                        o, fcls, d = "UNVERIFIABLE", "DISK_UNOBSERVED", dwhy
+                facts = None
+                if fcls == SERVICE_NOT_READY:
+                    facts = {"service_command": list(plan.service_command), "port": port,
+                             "ready_s": int(getattr(self.executor, "ready_s", DRIVER_READY_S)),
+                             "candidate_log": res.candidate_log[-600:], "launch_settings": sorted(env)}
+                out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_blackbox", facts,
+                                       launch, dict(env), dd, dobs))
+                continue
+            res = self.executor.pytest(self._ws(fc, base / f"l2-{h}"), [f"/protected/test_{h}.py",
+                                                                      f"/protected/test_zcanary_{nonce}.py"],
+                                       list(plan.pythonpath), plan.timeout_s, protected=prot)
+            src = body.decode(errors="replace")
+            o, fcls, d = _canary_outcome(res, declared_tests(src), nonce,
+                                         expected_test_ids(f"test_{h}", src) or frozenset())
+            out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_in_process"))
         return out

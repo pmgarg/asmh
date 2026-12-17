@@ -42,6 +42,13 @@ BUDGET = {"tokens": 400000, "cost_usd": 1.0, "wall_seconds": 3600}       # each 
 OBJECTIVE = b'{"manifest": {}, "contents": {"objective": "Fix calc.py so add() adds."}}'
 
 
+# the builder's deliverable (stage obligations, IMPLEMENTATION row): commit, then merge.request naming that commit
+DELIVER = [{"tools": [{"name": "shell", "input": {"command": "git add -A && git -c user.name=pi -c user.email=pi@asmh "
+                                                       "commit -qm 'fix add' && git rev-parse HEAD"}}]},
+           {"fill_sha": True, "tools": [{"name": "propose", "input": {"kind": "merge.request", "body": {
+               "commit": "{{sha}}", "source_branch": "asmh/run", "target_branch": "main"}}}]}]
+
+
 class PiPlatform(RunPlatform):
     """`script` drives the scripted model double. tools/pi_smoke.py passes script=None with a real route instead
     (route=, ledger=, ledger_run=, transport=None: B's gateway then reaches the provider through PinnedHTTPS)."""
@@ -66,7 +73,8 @@ class PiPlatform(RunPlatform):
                        bundle_resolver=bundles.resolve if bundles is not None else lambda ref: OBJECTIVE, endpoints=None, token_for=lambda rid: "wl-" + rid,
                        manifest_resolver=lambda ref: MANIFEST if ref == MREF else None,
                        model_gateway_for=lambda req: self.gateway_for(req), clock=lambda: clock.at,
-                       run_timeout_s=240, sandbox_plan=lambda run_id: sandbox_plan(self.eng, run_id))
+                       run_timeout_s=240, sandbox_plan=lambda run_id: sandbox_plan(self.eng, run_id),
+                       model_profile_of=lambda req: {"max_output_tokens": 4096, "context_window": 200000})
         decl = pi.declare()
         super().__init__(store, clock, _workspace(root), adapter=pi, probes_for=decl["capabilities"],
                          tools=lambda task: PI_TOOLS, middleware=lambda task: MREF, telemetry=self.collector,
@@ -140,6 +148,7 @@ def pip(request, tmp_path, pi_image):
     script = [
         {"tools": [{"name": "view", "input": {"path": "calc.py"}}]},
         {"tools": [{"name": "edit", "input": {"path": "calc.py", "old": "return a - b", "new": "return a + b"}}]},
+        *DELIVER,
         {"text": "Fixed add()."},
     ]
     clock = Clock()
@@ -177,23 +186,24 @@ def test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_contro
 
     # the edit was made by Pi's harness tools, in the task's workspace, under permission decisions
     assert (p.wt / "calc.py").read_text() == "def add(a, b):\n    return a + b\n"
-    assert len(p.model.requests) == 3
+    assert len(p.model.requests) == 5                                        # view, edit, commit, propose, end
     sb = sandbox_plan(p.eng, run)                                            # B's C19 plan, created by the outbox
     assert sb["status"] == "ACTIVE" and sb["profile"] == "builder" and sb["stores"] == {
         "workspace": "rw", "context_bundle": "ro"} and sb["backend"]["paths"]["workspace"] == str(p.wt.resolve())
     # every model call was reserved and settled on the run's budget account (A's ledger, via B's gateway)
     with p.store.read() as u:
         acc = budget_account(ReadView(u), "run", run)
-    assert acc["spent"]["tokens"] == 3 * 15 and acc["reserved"]["tokens"] == 0, acc
+    assert acc["spent"]["tokens"] == 5 * 15 and acc["reserved"]["tokens"] == 0, acc
     # the trajectory is the controller's record of the tool calls, and the builder run was audited
     traj = p.trajectory.events(run)
-    assert len(traj) == 2, traj                                              # view + edit, as permitted
+    assert [(e["kind"], e["value"][:10]) for e in traj] == [("FILE_READ", "calc.py"), ("FILE_WRITE", "calc.py"),
+                                                           ("COMMAND", "git add -A")], traj   # propose: no K6
     audit = thaw(p.proj("task", impl).data["monitor_audit"])
     assert [(a["run_id"], a["outcome"]) for a in audit] == [(run, "PASS")]   # D's MonitorEnforcer audited the run
     # telemetry arrived through the composed endpoint into the collector: one complete trace tree for the task
     assert completeness(p.collector.spans, tasks=[impl], runs={run: impl}) == []
     names = [s.name for s in p.collector.trace(impl)]
-    assert names.count("asmh.run") == 1 and names.count("gen_ai.client") == 3 and names.count("asmh.tool") == 2
+    assert names.count("asmh.run") == 1 and names.count("gen_ai.client") == 5 and names.count("asmh.tool") == 4
     p.adapter.finished(run)
 
 
@@ -252,7 +262,7 @@ def test_a_real_pi_run_edits_the_increment_worktree_of_the_verified_baseline(tmp
     from asmh.sched.integration.controller import INTEGRATION_CONTROLLER
     from tests.dev.test_integration_flow import CONTROLLER_OBSERVED, Evidence
     script = [{"tools": [{"name": "edit", "input": {"path": "calc.py", "old": "return a - b", "new": "return a + b"}}]},
-              {"text": "Fixed add()."}]
+              *DELIVER, {"text": "Fixed add()."}]
     repo = tmp_path / "repo"
     repo.mkdir()
     g = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *a],  # noqa: E731

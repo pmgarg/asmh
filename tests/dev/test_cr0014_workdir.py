@@ -36,7 +36,8 @@ from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, PROFILE, ROUTE
 from tests.dev.test_runflow import MINE, MODEL
 from tests.dev.test_scripted_agent import TrialPlatform, real_decider
 
-PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"]}
+PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"],
+               "max_output_tokens": 128000, "context_window": 1000000}   # run 20: Pi limits come from it
 RUN = "run_01M9QZZZZZZZZZZZZZZZZZZZZZ"
 CANDIDATE_MARK = "CANDIDATE-CODE-MARK-7f3a"
 CONTROLLER = {"id": "asmh-verification-controller", "kind": "service"}
@@ -130,17 +131,13 @@ PROBE = ("awk '{print $2}' /proc/self/mounts | grep -E '^/(workspace|task|candid
 
 
 RESEARCH_PLAN: dict = {}             # task id -> the research_plan.update body its run proposes
+RESEARCH_BAD: dict = {}              # task id -> a plan the run proposes first, refused by the submission checks
 
 
 def _research_plan(p):
     """A level 2 research plan for the trial's project (the run's deliverable: mw.completion_gate, CP17-01)."""
-    from pathlib import Path
-    root = Path(__file__).resolve().parents[2]
-    body = json.loads((root / "asmh/schemas/examples/proposals/research-plan-update/valid-min.json").read_text())
-    body["plan"]["project_id"] = p.prj
-    for i, r in enumerate(body["plan"]["persistent_rubric"]):
-        r["id"] = f"R{i + 1}"
-    return body
+    from tests.dev.stage_fixtures import research_plan_body
+    return research_plan_body(p.prj)
 
 
 def plan(kind, task_id):
@@ -148,6 +145,7 @@ def plan(kind, task_id):
         return [("shell", "pwd; ls -A; awk '{print $2}' /proc/self/mounts | grep -E '^/workspace' | sed 's/^/SEEN:/'; "
                           "touch x 2>/dev/null && echo WROTE; "
                           "python3 -c \"open('/task/y', 'w')\" 2>/dev/null && echo WROTE"),
+                *([("research_plan.update", None, RESEARCH_BAD[task_id])] if task_id in RESEARCH_BAD else []),
                 ("research_plan.update", None, RESEARCH_PLAN[task_id]),   # its deliverable (completion gate)
                 ("text", "research probe: {{shell}}")]
     if kind == "VERIFICATION_JOB":
@@ -175,7 +173,7 @@ def trial(tmp_path, pi_image, base_registry):  # noqa: F811
     def protected_test(ctx):                 # D composes the real committer; this one reads the body like D's does
         body = thaw(ctx.body)
         submitted.append((body, t.test_body_of(ctx, body["test"]["body"]["content_digest"])))
-        return Committed("record:protected_test", f"pt-{ctx.run.run_id}", 1)
+        return Committed("record:protected_test", "art_" + ctx.run.run_id.split("_", 1)[1], 1)   # a K5 id
 
     def research_plan(ctx):
         submitted.append((thaw(ctx.body), None))
@@ -247,7 +245,13 @@ def test_a_test_author_runs_in_its_read_only_inputs_and_sees_no_candidate(trial)
                          "expected": {}, "assertions": [{"subject": "status", "operator": "EQUALS",
                                                          "expected": "APPROVED"}],
                          "polarity": "POSITIVE", "cleanup": []}}})
-        return steps
+        # run 11: a typed digest (even the right one) that names no file written to outputs/ is refused in-run,
+        # with how to hand the file back; the run then sends the placeholder
+        import copy
+        import hashlib
+        typed = copy.deepcopy(steps[2])
+        typed[2]["test"]["body"]["content_digest"] = "sha256:" + hashlib.sha256(TEST_BODY.encode()).hexdigest()
+        return steps[:2] + [typed] + steps[2:]
     plans["VERIFICATION_JOB"] = job_plan
     from asmh.core.api import Command
     t0 = p.proj("task", tid)
@@ -273,6 +277,7 @@ def test_a_test_author_runs_in_its_read_only_inputs_and_sees_no_candidate(trial)
     seen = "\n".join(agent.tool_results(tid))
     assert "PROBE-END" in seen and "SEEN:" not in seen and CANDIDATE_MARK not in seen and "WROTE" not in seen, seen
     assert "assurance-inputs.json" in seen
+    assert "is not the digest of a file this run wrote to outputs/" in seen and "{{output:<name>}}" in seen, seen
     assert p.state("execution_run", run) == "COMPLETED", result
     got = [s for s in submitted if "test" in s[0]]
     assert len(got) == 1, (submitted, agent.tool_results(tid)[1:])
@@ -297,6 +302,9 @@ def test_a_research_run_completes_in_its_read_only_context_store(trial):
     task = p.task_of("RESEARCH")
     assert task.state == "LEASED", task.state
     RESEARCH_PLAN[task.entity_id] = _research_plan(p)
+    bad = _research_plan(p)                     # CP18-01: findings at submit, in the run, nothing committed
+    bad["plan"]["subtasks"] = bad["plan"]["subtasks"][:1]
+    RESEARCH_BAD[task.entity_id] = bad
     run = task.data["current_run_id"]
     assert t.workspace_of(run) == k1_workspace_of(p.store)(run) == {"ref": "context_bundle", "mode": "ro"}
     assert t.confinement_of(run) == {"workspace_root": "/task", "outputs_root": "/tmp/asmh-outputs"}
@@ -306,6 +314,9 @@ def test_a_research_run_completes_in_its_read_only_context_store(trial):
     assert p.state("execution_run", run) == "COMPLETED", result
     out = "\n".join(agent.tool_results(task.entity_id))
     assert "/task" in out and "context-bundle" in out and "SEEN:" not in out and "WROTE" not in out, out
+    assert "REJECTED" in out and "exactly one SYNTHESIS subtask" in out, out        # the model saw the finding
+    plans_committed = [b for b, _ in submitted if "plan" in b]
+    assert plans_committed == [RESEARCH_PLAN[task.entity_id]], plans_committed    # the refused plan never committed
 
 
 @pytest.mark.parametrize("hostile", [

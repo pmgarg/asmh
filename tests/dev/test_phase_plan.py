@@ -232,7 +232,7 @@ def _scoped(sid="S1.1.1", **fields):
 
 def test_evidence_scope_values_and_integrated_needs_real_integrated_tests():
     assert any("is not one of" in e for e in _scoped(evidence_scope="END_TO_END"))
-    assert any("without integrated_tests" in e for e in _scoped(evidence_scope="INTEGRATED"))
+    assert any("without integrated_tests" in e for e in _scoped(evidence_scope="INTEGRATED", integrated_tests=[]))
     assert any("does not exist" in e for e in _scoped(evidence_scope="INTEGRATED",
                                                       integrated_tests=["tests/dev/test_integration_flow.py::nope"]))
     ok = "tests/dev/test_phase_plan.py::test_real_plan_passes_and_covers_every_phase1_story_once"

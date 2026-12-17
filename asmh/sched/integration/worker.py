@@ -13,7 +13,8 @@ controller's merge decision (at authorisation and again at the I01 claim) reads 
   without it, every dependency manifest the candidate changed against its merge base with the target counts as never
   admitted (fail closed; nothing changed = nothing undeclared);
 * ``constraint_graph``: the port ``constraint_graph_of(task_id, tree)``; without it, a task whose requirements carry
-  prohibitions gets "UNEVALUATED" (refused) and a task with none has no constraint graph (None);
+  prohibitions gets "UNEVALUATED" (refused) and a task with none has no constraint graph (None). Phase 1 composes
+  ``ProductValidation.prohibition_review`` (CR-0017: the human judged source review of this merge tree);
 * ``product_validation``: the port ``product_validation_of(project_id)`` (D's ProductValidationService.merge_check);
   without it the check refuses unless every interface of the CURRENT design is of a kind a running product does not
   expose (library, numeric routine, data entity, state machine, configuration: nothing runnable to validate); a design
@@ -42,7 +43,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record
-from asmh.core.api import AsmhError, PolicyDenied, ReadView, new_id, thaw
+from asmh.core.api import AsmhError, PolicyDenied, ReadView, Unavailable, new_id, thaw
 from asmh.sched.integration.controller import (DEPENDENCY_MANIFESTS, DEPS_FILE, INTEGRATION_CONTROLLER,
                                                IntegrationController, MergeChecks, is_dependency_manifest)
 from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
@@ -55,6 +56,8 @@ INTENT_DONE = ("CONFIRMED", "RECONCILED")
 # K6 subject of the merge-boundary dependency re-check (B's policy fixtures use the same shape for this controller)
 MERGE_SUBJECT = {"principal": INTEGRATION_CONTROLLER["id"], "kind": "service", "role": "integration_controller"}
 INTENT_FAILED = ("ABORTED", "MISMATCH")
+RETURN_RECORD = "integration_return"     # a refused merge request whose SUCCEEDED task went back to planning (T20)
+MAX_INTEGRATION_RETURNS = 2              # per project; past it the owner decides (ESCALATION_NEEDED)
 
 
 def monitor_findings(task_data: Mapping) -> list[str]:
@@ -267,16 +270,21 @@ class IntegrationWorker:
             try:
                 ctl.bring_candidate(mr_id, src)
             except PolicyDenied as e:
-                return {"action": "REFUSED", "reasons": list((e.extensions or {}).get("issues") or [str(e)])}
+                return self._refused(ctl, project_id, mr_id, mr,
+                                     list((e.extensions or {}).get("issues") or [str(e)]))
         cur = mr.integration
         if cur is None or cur.record["target_revision"] != ctl.host.head(mr.target_branch):
-            job = self.job_of(mr.task)
+            try:
+                job = self.job_of(mr.task)
+            except Unavailable as e:
+                return {"action": "WAITING", "reason": str(e)}
             if not job:
                 return {"action": "WAITING", "reason": "no verification inputs for the candidate yet"}
             iv = verify_merge_tree(ctl.host, self.verifier, project_id=project_id, version=1, created_at=self.clock(),
                                    merge_request=mr_id, task_id=mr.task, candidate=mr.requested_commit,
                                    target_branch=mr.target_branch, plan=job["plan"], builder=job["builder"],
-                                   candidate_run=job.get("candidate_run"), verifying_run=new_id("run"))
+                                   candidate_run=job.get("candidate_run"), verifying_run=new_id("run"),
+                                   expected=job.get("expected"))
             ctl.record_integration(mr_id, iv)
             cur = iv
         if self.product is not None and cur.outcome == "PASS" and self.product.runtime_interfaces(project_id):
@@ -284,13 +292,64 @@ class IntegrationWorker:
             if not ok:
                 return {"action": "WAITING", "reason": why}
             # a non-PASS session makes authorise refuse below (merge_check reads the same persisted session)
-            self.product.validate_merge_tree(project_id, ctl.host, tree=cur.record["tree"],
-                                             target_revision=cur.record["target_revision"], candidate=mr.requested_commit)
+            s = self.product.validate_merge_tree(project_id, ctl.host, tree=cur.record["tree"],
+                                                 target_revision=cur.record["target_revision"],
+                                                 candidate=mr.requested_commit)
+            # run 39 (CR-0017): a session left UNVERIFIABLE by a human source review still REQUESTED waits for the human
+            # (authorise would refuse the request for good); once decided, validate_merge_tree runs the session again
+            pending = self.product.awaiting_review(project_id, s)
+            if pending:
+                return {"action": "WAITING", "reason": f"awaiting the human judged review of the source (approvals "
+                                                       f"{pending}) on merge-tree session {s.id}"}
+            # run 32 (CR-0018): a PASSing session is the evidence of the task's CLI-only criteria (signed, per criterion)
+            ids, why = self.product.publish_cli_evidence(project_id, s, candidate=mr.requested_commit, task_id=mr.task)
+            note = {k: v for k, v in (("cli_evidence", ids), ("cli_evidence_missing", why)) if v}
+        else:
+            note = {}
         try:
             iid = ctl.authorise(mr_id)
         except PolicyDenied as e:
-            return {"action": "REFUSED", "reasons": list((e.extensions or {}).get("issues") or [str(e)])}
-        return {"action": "AUTHORISED", "intent": iid}
+            return {"action": "REFUSED", "reasons": list((e.extensions or {}).get("issues") or [str(e)]), **note}
+        return {"action": "AUTHORISED", "intent": iid, **note}
+
+    def _refused(self, ctl: IntegrationController, project_id: str, mr_id: str, mr, reasons: list) -> dict:
+        """Run 29: a merge request whose candidate commit could not be brought into the host after its task SUCCEEDED
+        (the builder's workspace lacks it, or its branch was taken) never waits silently. The refusal is recorded on the
+        task (``integration_refusal``: merge request and reasons, which the planner reads) and the task is invalidated by
+        K2 T20, whose effect opens a PLANNING task for it (LLD C03.4). Bounded: at most MAX_INTEGRATION_RETURNS such
+        returns per project; past that the request stays REFUSED and the action is ESCALATION_NEEDED (the owner
+        decides); nothing is retried automatically."""
+        from asmh.core.api import Command
+        out = {"action": "REFUSED", "reasons": reasons}
+        if ctl.engine is None:
+            return out
+        with ctl.engine.store.read() as u:
+            view = ReadView(u)
+            t = view.projection("task", mr.task)
+            spent = sum(1 for r in view.projections(f"record:{RETURN_RECORD}") if r.data.get("project_id") == project_id)
+            done = any(r.data.get("merge_request") == mr_id for r in view.projections(f"record:{RETURN_RECORD}"))
+        if t is None or t.state != "SUCCEEDED" or done:
+            return out
+        if spent >= MAX_INTEGRATION_RETURNS:
+            return dict(out, action="ESCALATION_NEEDED",
+                        reason=f"{spent} refused merge requests already went back to planning (bound "
+                               f"{MAX_INTEGRATION_RETURNS}); the owner decides")
+        try:
+            ctl.engine.record_data("task", mr.task, {"integration_refusal": {"merge_request": mr_id,
+                                                                              "reasons": list(reasons)[:10]}},
+                                   expected_version=t.version, project_id=project_id, actor=dict(INTEGRATION_CONTROLLER),
+                                   note="integration controller: merge request refused after the task succeeded")
+            t = _task(ctl.engine, mr.task)
+            ctl.engine.transition(Command("task", mr.task, "T20", t.version, dict(INTEGRATION_CONTROLLER),
+                                          f"integration-return:{mr_id}", project_id,
+                                          guard_inputs={"changed": [mr.task, mr_id]}))
+            ctl.engine.put_record(RETURN_RECORD, new_id("art"), {"project_id": project_id, "merge_request": mr_id,
+                                                                  "task": mr.task, "reasons": list(reasons)[:10]},
+                                  project_id=project_id, actor=dict(INTEGRATION_CONTROLLER),
+                                  idempotency_key=f"integration-return:{mr_id}")
+        except AsmhError as e:
+            return dict(out, action="REFUSED", return_error=f"{type(e).__name__}: {e}")
+        return dict(out, action="RETURNED_TO_PLANNING", transition="T20")
 
     def _settle(self, ctl: IntegrationController, mr_id: str, mr) -> dict:
         st = self._intent_state(ctl.engine, mr.intent)

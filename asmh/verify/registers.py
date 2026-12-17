@@ -130,6 +130,9 @@ COMPARATORS = {
     "verify.service:_suite_outcome": "PASS",
     "verify.protected_store:ProtectedTestStore.usable_for_pass": True,
     "verify.integration:integration_current": True,
+    "verify.integration:merge_tree_passes": True,
+    "verify.system:SystemVerification._judge": "PASS",
+    "verify.disk:judge": "PASS",                       # CR-0022: the controller's disk observation decision
     "verify.recovery:recovery_allows_retry": True,
     "verify.monitor:audit_run": "PASS",
     "verify.mutation:mutation_outcome": "PASS",
@@ -170,6 +173,7 @@ NOT_DECISIONS = {
     "verify.oracles:_differential": "as above",
     "verify.product_runtime:ProductSandbox._build": "an observation of the product; runtime_verdict and derive_product_verdict decide",
     "verify.product_runtime:ProductSandbox._install": "as above",
+    "verify.product_runtime:ProductSandbox._cli": "as above (CR-0017: a declared CLI command; the journey decides)",
     "verify.product_runtime:ProductSandbox._wait_started": "as above",
     "verify.product_runtime:ProductSandbox._restart": "as above",
     "verify.product_runtime:ProductSandbox._probe": "as above",

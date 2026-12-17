@@ -84,6 +84,11 @@ class GitHost:
         env = dict(IDENT, GIT_AUTHOR_DATE="1970-01-01T00:00:00Z", GIT_COMMITTER_DATE="1970-01-01T00:00:00Z")
         return self._git(*args, env=env, stdin=message).stdout.strip()
 
+    def branch_name_ok(self, branch: str) -> bool:
+        """Git's own branch-name rules (check-ref-format --branch), never an option-like name."""
+        return isinstance(branch, str) and bool(branch) and not branch.startswith("-") and \
+            self._git("check-ref-format", "--branch", branch, ok=(0, 1, 128)).returncode == 0
+
     def fetch_commit(self, source: Path | str, sha: str, branch: str) -> dict:
         """Bring exactly the commit ``sha`` from the builder's workspace repository ``source`` into this host as the NEW
         branch ``branch`` (refs/heads/<branch>). Only that object graph is fetched (no tags, no other refs, no

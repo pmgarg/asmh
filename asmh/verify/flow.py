@@ -30,12 +30,14 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import (AsmhError, Command, Conflict, NotFound, PreconditionFailed, Unavailable, ValidationError, new_id,
-                           record_digest, thaw)
+from asmh.core.api import (AsmhError, Command, Conflict, NotFound, PolicyDenied, PreconditionFailed, Unavailable,
+                           ValidationError, new_id, record_digest, thaw)
 from asmh.verify.attempts import executor_of, finish_attempt, recover_attempts, start_attempt
 from asmh.verify.environments import record_environment
 from asmh.verify.jobs import CONTROLLER, order_verification_job
 from asmh.verify.obligations import BUILD_TASK_KINDS
+
+MAX_VERIFY_ERRORS = 2     # controller refusals of one run's verification job before T10 (run 31)
 
 # rubric family -> assurance type of the job that applies it (C13.14 table)
 REVIEW_FAMILIES = {"derivation_scope": "REQUIREMENT_REVIEW", "requirement_quality": "REQUIREMENT_REVIEW"}
@@ -164,6 +166,7 @@ class VerificationController:
     publisher: Any                # EvidencePublisher
     clock: Callable[[], str]
     stop_wait_s: float = 900.0    # how long stop() waits for a running job to end (a step ends at its time limit)
+    defects: Any = None           # DefectReportDesk (the only builder-facing report path); default: one on this engine
     _jobs: dict = field(default_factory=dict, init=False, repr=False)
     _live: set = field(default_factory=set, init=False, repr=False)
     _lock: Any = field(default_factory=threading.Lock, init=False, repr=False)
@@ -189,7 +192,8 @@ class VerificationController:
 
     def verify_task(self, task_id: str, *, candidate: str, repo: Any, plan: Any, builder: Mapping,
                     candidate_run: str | None, verifying_run: str, expected: Iterable[Mapping],
-                    requirement_versions: Mapping[str, int], suite: Mapping[str, str], **verify_kw) -> Any:
+                    requirement_versions: Mapping[str, int], suite: Mapping[str, str],
+                    obligation_criteria: Mapping[str, Iterable[str]] | None = None, **verify_kw) -> Any:
         p = self._task(task_id)
         if plan.task_id != task_id:
             raise ValidationError("the verification plan is for another task")
@@ -227,14 +231,14 @@ class VerificationController:
             return self._execute(task_id, aid, pid, job, run_id, candidate=candidate, repo=repo, plan=plan,
                                  builder=builder, candidate_run=candidate_run, verifying_run=verifying_run,
                                  expected=expected, requirement_versions=requirement_versions, suite=suite,
-                                 **verify_kw)
+                                 obligation_criteria=obligation_criteria, **verify_kw)
         finally:
             job.done.set()
             with self._lock:
                 self._live.discard(locals().get("aid"))
 
     def _execute(self, task_id, aid, pid, job, run_id, *, candidate, repo, plan, builder, candidate_run,
-                 verifying_run, expected, requirement_versions, suite, **verify_kw) -> Any:
+                 verifying_run, expected, requirement_versions, suite, obligation_criteria=None, **verify_kw) -> Any:
         run, ids = None, None
 
         def abort(reason: str):
@@ -246,10 +250,18 @@ class VerificationController:
                                        stop=job.stop.is_set, **verify_kw)
             if job.stop.is_set():
                 raise Conflict("verification stopped by the controller: the result is discarded (A02)")
-            ids = self.publisher.publish(run, requirement_versions=requirement_versions, suite=suite)
+            ids = self.publisher.publish(run, requirement_versions=requirement_versions, suite=suite,
+                                         attempt_id=aid, obligation_criteria=obligation_criteria)
             obs = {"by": CONTROLLER["id"], "candidate": run.candidate.commit, "expected": [dict(e) for e in expected],
                    "observed": run.observations(ids), "gaps": list(run.gaps), "run_outcome": run.outcome,
-                   "verified_at": self.clock(), "run_id": run_id, "attempt_id": aid}
+                   "verified_at": self.clock(), "run_id": run_id, "attempt_id": aid,
+                   "requirement_versions": dict(requirement_versions),      # what the evidence binds (run 31)
+                   # run 19: the verifier's failure class per failing obligation (no detail text: it names protected
+                   # tests), which the failure route diagnoses (rule labels) when T12 is refused
+                   "failures": [{"obligation_id": r.obligation_id, "criterion": r.criterion, "level": r.level,
+                                 "outcome": r.outcome, "failure_class": r.failure_class,
+                                 **({"facts": dict(r.facts)} if r.facts else {})}
+                                for r in run.results if r.obligation_id and r.outcome != "PASS"]}
             p = self._task(task_id)
             why = self._late(p, run_id) or ("verification stopped by the controller" if job.stop.is_set() else None)
             if why:
@@ -409,6 +421,13 @@ class VerificationController:
         :meth:`complete`. A request it cannot serve stays pending and is reported (action WAITING), never settled."""
         out = []
         self.recover(project_id)                 # CP16-01: no STARTED attempt outlives a controller crash unrecorded
+        for tid in self.settled_unfinished(project_id):
+            # a build task whose obligation set of the current run is recorded but which is still VERIFYING (the
+            # controller stopped between recording and T12, or an earlier T12 was refused without a route)
+            res = self.complete(tid)
+            if res["action"] == "T12_REFUSED":
+                res["route"] = self.route_failure(tid, f"{res.get('reason')}: {res.get('failed')}")
+            out.append(res)
         for r in self.pending(project_id):
             tid = r["subject"]["id"]
             try:
@@ -418,9 +437,16 @@ class VerificationController:
                     if kw is None:
                         out.append({"task": tid, "action": "WAITING", "reason": "no build verification job composed for it"})
                         continue
-                    run = self.verify_task(tid, **kw)
+                    try:
+                        run = self.verify_task(tid, **kw)
+                    except (ValidationError, PolicyDenied) as e:
+                        out.append(self._verification_error(tid, e))
+                        continue
                     res = self.complete(tid)
                     res["run_outcome"] = getattr(run, "outcome", None)
+                    if res["action"] == "T12_REFUSED":
+                        # run 19: a refused T12 never leaves the task VERIFYING (T13 with a defect report, or T10)
+                        res["route"] = self.route_failure(tid, f"{res.get('reason')}: {res.get('failed')}")
                 else:
                     self.settle_non_build(tid, expected_of=expected_of)
                     res = self.complete(tid)
@@ -431,9 +457,66 @@ class VerificationController:
             out.append(res)
         return out
 
+    def _verification_error(self, task_id: str, error: Exception) -> dict:
+        """Run 31: a verification job that the controller itself refuses (the evidence cannot be published, the plan is
+        inconsistent) is deterministic: repeating it would wait forever. Each refusal is recorded on the task
+        (``verification_errors``); the first MAX_VERIFY_ERRORS - 1 of a run wait (an input may still change), the next
+        one ends the task by T10 with the reason (UNRECOVERABLE, escalated by T10's effects)."""
+        from asmh.verify.failure_route import _t10
+        p = self._task(task_id)
+        run_id = p.data.get("current_run_id")
+        why = f"{type(error).__name__}: {error}"
+        errs = [dict(e) for e in thaw(p.data.get("verification_errors")) or [] if isinstance(e, Mapping)]
+        errs.append({"run_id": run_id, "reason": why[:1000], "at": self.clock()})
+        n = sum(1 for e in errs if e.get("run_id") == run_id)
+        if n >= MAX_VERIFY_ERRORS and p.state == "VERIFYING":
+            p = self._task(task_id)
+            self.engine.record_data("task", task_id, {"verification_errors": errs}, expected_version=p.version,
+                                    project_id=p.data["project_id"], actor=dict(CONTROLLER),
+                                    note="verification controller: verification job refused again")
+            r = _t10(self.engine, self._task(task_id), "UNRECOVERABLE",
+                     f"the verification job was refused {n} times for run {run_id}: {why}", self.clock)
+            return dict(r, action="T10", reason=r["reason"])
+        self.engine.record_data("task", task_id, {"verification_errors": errs}, expected_version=p.version,
+                                project_id=p.data["project_id"], actor=dict(CONTROLLER),
+                                note="verification controller: verification job refused")
+        return {"task": task_id, "action": "WAITING", "reason": why, "verification_error": n,
+                "limit": MAX_VERIFY_ERRORS}
+
+    def settled_unfinished(self, project_id: str) -> list[str]:
+        """Build tasks of the project still VERIFYING whose current run already has the controller's obligation set
+        (and was not stopped): T12 must be decided for them, then the failure route if refused."""
+        out = []
+        with self.engine.store.read() as u:
+            for t in u.projections.list("task"):
+                d = t.data
+                if t.state != "VERIFYING" or d.get("project_id") != project_id or d.get("kind") not in BUILD_TASK_KINDS:
+                    continue
+                obs, stop = d.get("obligation_set"), d.get("verification_stop")
+                run_id = d.get("current_run_id")
+                if isinstance(obs, Mapping) and obs.get("by") == CONTROLLER["id"] and obs.get("run_id") == run_id \
+                        and not (isinstance(stop, Mapping) and stop.get("run_id") == run_id):
+                    out.append(t.entity_id)
+        return sorted(out)
+
+    def route_failure(self, task_id: str, refusal: str = "") -> dict:
+        """K2 T13 (with one sanitized defect report) or T10 for a build task whose T12 was refused
+        (asmh.verify.failure_route)."""
+        from asmh.verify.enforcement import DefectReportDesk
+        from asmh.verify.failure_route import route_failed_verification
+        desk = self.defects if self.defects is not None else DefectReportDesk(self.engine, self.clock)
+        try:
+            return route_failed_verification(self.engine, task_id, desk=desk, clock=self.clock, refusal=refusal,
+                                             store=getattr(self.verifier, "store", None))
+        except (Conflict, PreconditionFailed, ValidationError) as e:
+            return {"task": task_id, "action": "ROUTE_ERROR", "reason": f"{type(e).__name__}: {e}"}
+
     def register(self, dispatcher: Any) -> None:
-        """Own the K2 ``verification.enqueue`` outbox effect (C13.controller) on A's dispatcher."""
+        """Own the K2 outbox effects ``verification.enqueue`` (C13.controller) and ``defect_report.deliver``
+        (C13.sanitizer) on A's dispatcher."""
+        from asmh.verify.failure_route import DefectDelivery
         dispatcher.register(ENQUEUE_EFFECT, ENQUEUE_OWNER, self.enqueue)
+        DefectDelivery(self.engine, self.clock).register(dispatcher)
 
 
 __all__ = ["ENQUEUE_EFFECT", "REVIEW_FAMILIES", "ReviewJobService", "VerificationController", "task_verification_guards"]

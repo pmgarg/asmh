@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 
 import pytest
 
 from asmh.adapters.api import proposal_kinds_for
-from asmh.context.api import CONSUMES, DELIVERABLES, BundleStore, TaskContext, objective_text
+from asmh.context.api import ADR_RULE, CONSUMES, DELIVERABLES, BundleStore, TaskContext, objective_text
+from asmh.context.task_context import (BUILDER_LAUNCH_RULE, DISK_FIELDS, STARTUP_SETTINGS_RULE, TEST_DISK_RULE,
+                                       TEST_LAUNCH_RULE)
 from asmh.core.api import NotFound, ValidationError, new_id, thaw
 from asmh.core.interfaces import bytes_digest
 from asmh.req.api import request_ref_of
@@ -101,6 +104,29 @@ def test_design_and_planning_bundles_carry_only_approved_requirements_and_the_de
     assert "Deliver exactly one `design_compilation.submit`" in c["contents"]["objective"]
     assert any(k.startswith(f"requirement/{rid}@") and "[state: APPROVED]" in v for k, v in c["contents"].items())
     assert "discovery-report" in c["contents"]
+    ids = c["contents"]["id-references"]                           # run 9: what each id field may hold, pinned
+    crit = p.proj("requirement", rid).data["criteria"]
+    first = crit[0]["id"] if isinstance(crit[0], dict) else crit[0]
+    assert "adr.draft options[].evidence_claims[]" in ids and "There are none in this project now" in ids
+    assert first in ids and f"project_id = {p.prj}" in ids and f"task_id = {design.entity_id}" in ids
+    # run 12: the ADR acceptance rule (SR-04) and "no claim: no ADR" are stated before the agent submits
+    assert ADR_RULE in c["contents"]["objective"] and "do not submit an ADR" in ids
+    assert ADR_RULE in DELIVERABLES["RESEARCH"]
+    assert [k for k, v in DELIVERABLES.items() if "adr.draft" in v] == ["DESIGN", "RESEARCH"]
+    # run 16: interface contracts only after the accepted compilation, interface copied exactly
+    from asmh.context.task_context import INTERFACE_RULE
+    assert INTERFACE_RULE in c["contents"]["objective"]
+    from asmh.context.task_context import CLI_CRITERION_RULE        # CR-0018: packaging criteria, CLI_COMMAND
+    assert CLI_CRITERION_RULE in c["contents"]["objective"] and "tier 1" in CLI_CRITERION_RULE
+    assert "CLI_COMMAND" in CLI_CRITERION_RULE and "No protected test" in CLI_CRITERION_RULE
+    assert [k for k, v in DELIVERABLES.items() if "interface_contract.update" in v] == ["DESIGN"]
+    assert "startup-settings" not in c["contents"]                     # CR-0020 overlay not composed: no item
+    p.ctx.launch_configuration = True
+    rule = contents(p, design)["contents"]["startup-settings"]
+    assert rule == STARTUP_SETTINGS_RULE and "`configuration`" in rule and '`channel`: "ENV"' in rule
+    assert "`criteria`" in rule and "`interfaces`" in rule and "`sensitive`: false" in rule
+    assert "never both" in rule and "`launch_settings`" in rule and "KEY, TOKEN, SECRET" in rule
+    p.ctx.launch_configuration = False
     did = manual_design(p, {"interfaces": ["POST /expenses/{id}:approve"], "requirements": [rid]})
     c = contents(p, p.proj("task", design.entity_id))
     assert any(k.startswith(f"design_compilation/{did}@") for k in c["contents"])
@@ -537,8 +563,9 @@ def test_a_rework_design_context_states_the_verified_denial_its_findings_and_whe
 
 def test_a_rework_context_is_only_for_the_stage_kinds_that_are_reviewed():
     from asmh.context.api import REWORK_RECORDS
-    assert set(REWORK_RECORDS) == {"DESIGN", "RESEARCH"}
-    assert all(REWORK_RECORDS[k][2] in proposal_kinds_for("research" if k == "RESEARCH" else "planner", k)
+    assert set(REWORK_RECORDS) == {"DESIGN", "RESEARCH", "DISCOVERY", "VERIFICATION_JOB/TEST_AUTHORING"}
+    role = {"RESEARCH": "research", "VERIFICATION_JOB/TEST_AUTHORING": "verifier"}
+    assert all(REWORK_RECORDS[k][2] in proposal_kinds_for(role.get(k, "planner"), k.split("/")[0])
                for k in REWORK_RECORDS)
 
 
@@ -564,3 +591,569 @@ def test_only_composed_kinds_are_offered_and_named_in_the_objective():
     text = objective_text({"kind": "RESEARCH", "role": "research"}, offered)
     assert "research_evidence.add" not in text and "`research_plan.update`" in text
     assert proposal_kinds_for("research", "RESEARCH", frozenset()) == []
+
+
+def test_the_discovery_instruction_states_what_the_discovery_approval_checks():
+    """Real-model run 6: a schema-valid report with no journeys or seeds was DENIED by a rule the agent never saw, and
+    an instruction naming "risks" led to a top-level `risks` field. The instruction names only schema fields and the
+    approval's checks (asmh.evals.operator discovery_report_has_journeys_and_seeds; asmh.req intake persona rule)."""
+    text = DELIVERABLES["DISCOVERY"]
+    for must in ("journey", "`persona`", "`users[].persona`", "`requirement_seeds`", "`journey_ids`", "`metric_ids`",
+                 "no other top-level field", "denied"):
+        assert must in text, must
+    props = json.loads((Path(__file__).resolve().parents[2]
+                        / "asmh/schemas/k5/artifacts/discovery-report.schema.json").read_text())["properties"]
+    assert "risks" not in props and "and risks" not in text
+
+
+def test_a_rework_discovery_context_states_the_verified_denial_and_the_approval_checks(p):
+    """CR-0016 amendment 1: a DENIED DISCOVERY approval of the project's current discovery_report_digest opens a
+    rework DISCOVERY task (A); its context pins the verified denial and points at the denied report."""
+    from tests.dev.test_integration_flow import (OWNER, PROJECT_BUDGET, accept_request, discovery_report,
+                                                 fire_project)
+    p.prj = new_id("prj")
+    ref = accept_request(p.eng, p.prj)
+    p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
+                 data={"project_id": p.prj, "request_accepted": True, "request_ref": ref, "owner": "olivia",
+                       "risk_class": "LOW", "budget": PROJECT_BUDGET})
+    fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
+    p.tick()
+    disc = p.task_of("DISCOVERY")
+    apr = p.req.submit_discovery({**thaw(disc.data), "id": disc.entity_id}, discovery_report(p.prj), brownfield=False)
+    p.approvals.deny(apr, OWNER)
+    dig = p.proj("project", p.prj).data["discovery_report_digest"]
+    reason = [{"type": "REVIEW_DENIED", "id": apr, "record": p.prj, "digest": dig, "findings": {}}]
+    t = {**thaw(disc.data), "id": disc.entity_id, "reason": reason}
+    c = json.loads(p.bundles.resolve(p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, t)["ref"]))
+    text = c["contents"][f"rework/{apr}"]
+    assert "DENIED DISCOVERY approval" in text and dig in text and "still the denied version" in text
+    assert "discovery-report" in text and "approval records no reasons" in text
+    assert "`discovery_report.submit`" in text and "discovery-report" in c["contents"]
+    assert "requirement_seeds" in c["contents"]["objective"]                  # the checks it is pointed to
+    for bad in ({"digest": "sha256:" + "0" * 64}, {"record": new_id("prj")}, {"id": new_id("apr")}):
+        t2 = {**t, "reason": [{**reason[0], **bad}]}
+        c = json.loads(p.bundles.resolve(p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, t2)["ref"]))
+        assert not [k for k in c["contents"] if k.startswith("rework/")], bad
+
+
+def test_the_elicitation_instruction_names_the_review_rules_and_the_schemas_checkers():
+    """Real-model run 7: drafts failed the spec review the run never saw, constraint.add bodies used checker names
+    outside the K5 enum, and drafts cited assumptions no earlier report recorded."""
+    text = DELIVERABLES["ELICITATION"]
+    ent = json.loads((Path(__file__).resolve().parents[2]
+                      / "asmh/schemas/k5/entities/constraint.schema.json").read_text())
+    assert ent["properties"]["checker"]["properties"]["name"]["enum"]
+    assert "Do not send `constraint.add`" in text and "CR-0023" in text          # CR-0023: refused in phase 1
+    for must in ("Given", "When", "Then", "observable outcome", "vague", "`quality_characteristic`", "`target`",
+                 "title", "`assumption_ids`", "first report", "UNANSWERED"):
+        assert must in text, must
+
+
+def _spec_review_failure(view, project_id):
+    """A's asmh.sched.design_stage.spec_review_failure (phase1/ws-a-cp18d 9fcdf0c), copied for this C branch until
+    asmh.sched.api exports it: (digest, {verdicts, findings}) of the attached review of a non-PASS DRAFT set."""
+    from asmh.sched.design_stage import content_digest       # test only: the digest A's function uses
+    drafts = sorted((q for q in view.projections("requirement") if q.data.get("project_id") == project_id
+                     and q.state == "DRAFT" and not q.data.get("derived_from")), key=lambda q: q.entity_id)
+    if not drafts:
+        return None
+    reviews = {content_digest({"review": thaw(q.data).get("review") or {},
+                               "set": sorted(thaw(q.data).get("review_set") or ())}) for q in drafts}
+    if len(reviews) != 1:
+        return None
+    d = thaw(drafts[0].data)
+    review, members = d.get("review") or {}, sorted(d.get("review_set") or ())
+    if members != [q.entity_id for q in drafts]:
+        return None
+    verdicts = {k: review.get(k) for k in ("unambiguity", "completeness", "consistency", "testability")}
+    if all(v == "PASS" for v in verdicts.values()):
+        return None
+    return reviews.pop(), {"verdicts": verdicts, "findings": list(review.get("findings") or [])}
+
+
+def test_a_spec_review_rework_context_is_verified_against_the_recomputed_failure_and_names_the_drafts(p, monkeypatch):
+    """CP18-01 / CR-0016 rev 2: an ELICITATION rework task whose reason is SPEC_REVIEW_FAILED {record <project>,
+    digest} gets a pinned item with the verdicts, the findings, the drafts to revise and how to revise them, only when
+    recomputing spec_review_failure from committed state gives the same digest. Without the function: fail closed."""
+    import asmh.sched.api as sched
+    from tests.dev.test_req_proposals import draft_body
+    elic = to_requirements(p)
+    t = {**thaw(elic.data), "id": elic.entity_id}
+    a = p.req.draft(t, draft_body(), idempotency_key="d1")
+    b = p.req.draft(t, draft_body(statement="A manager approves an expense of a direct report quickly."),
+                    idempotency_key="d2")                                     # same title + a vague term
+    p.req.attach_review(p.prj)
+    run = {"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}
+
+    def rework(reason):
+        c = json.loads(p.bundles.resolve(p.ctx(run, {**t, "reason": reason})["ref"]))
+        return {k: v for k, v in c["contents"].items() if k.startswith("rework/")}
+
+    monkeypatch.delattr(sched, "spec_review_failure", raising=False)
+    with p.store.read() as u:
+        from asmh.core.api import ReadView
+        dig, found = _spec_review_failure(ReadView(u), p.prj)
+    reason = [{"type": "SPEC_REVIEW_FAILED", "record": p.prj, "digest": dig, "findings": found}]
+    assert rework(reason) == {}                                         # no recomputation available: not shown
+    monkeypatch.setattr(sched, "spec_review_failure", _spec_review_failure, raising=False)
+    (text,) = rework(reason).values()
+    assert found["verdicts"]["consistency"] == "FAIL" and '"consistency": "FAIL"' in text
+    assert all(f in text for f in found["findings"]) and "same title" in text
+    assert a in text and b in text and "Drafts to revise" in text and "SAME title" in text
+    for bad in ({"digest": "sha256:" + "0" * 64}, {"record": new_id("prj")}, {"type": "REVIEW_DENIED"}):
+        assert rework([{**reason[0], **bad}]) == {}, bad
+
+
+def test_a_spec_denial_rework_context_is_verified_by_recomputation_and_names_each_denied_requirement(p, monkeypatch):
+    """A's bounded ELICITATION rework after a DENIED SPEC approval (cp18f): the reason {type SPEC_DENIED, record
+    <project>, digest, findings} is shown only when asmh.sched.api.spec_denial recomputed from committed state gives the
+    same digest; the item names each denied requirement, its approval and the recorded failed checks (none for a human
+    denial) and says how to revise (same-title requirement.draft). A's real spec_denial is exercised on its composed
+    branch (test_integration_flow); here a stand-in reads the same committed denials."""
+    import asmh.sched.api as sched
+    from asmh.core.api import ReadView
+    from asmh.core.interfaces import record_digest
+    from tests.dev.test_integration_flow import OWNER
+    elic = to_requirements(p)
+    t = {**thaw(elic.data), "id": elic.entity_id}
+    rid, apr = approved_requirement(p, elic)
+    p.approvals.deny(apr, OWNER)
+    checks = {apr: {"testability": "criterion AC1 has no observable outcome"}}
+
+    def spec_denial(view, project_id):                   # stand-in: the committed DENIED SPEC approvals
+        found = {}
+        for a in view.projections("approval"):
+            d = thaw(a.data)
+            if a.state == "DENIED" and d.get("kind") == "SPEC" and d.get("project_id") == project_id:
+                found[d["subject"]["id"]] = {"approval": a.entity_id, "checks": checks.get(a.entity_id, {})}
+        return (record_digest({"spec_denied": {r: f["approval"] for r, f in found.items()}}), found) if found else None
+
+    run = {"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}
+
+    def rework(reason):
+        c = json.loads(p.bundles.resolve(p.ctx(run, {**t, "reason": reason})["ref"]))
+        return {k: v for k, v in c["contents"].items() if k.startswith("rework/")}
+
+    monkeypatch.delattr(sched, "spec_denial", raising=False)
+    with p.store.read() as u:
+        dig, found = spec_denial(ReadView(u), p.prj)
+    reason = [{"type": "SPEC_DENIED", "record": p.prj, "digest": dig, "version": 1, "findings": found}]
+    assert rework(reason) == {}                                          # nothing to recompute with: not shown
+    monkeypatch.setattr(sched, "spec_denial", spec_denial, raising=False)
+    (key, text), = rework(reason).items()
+    assert key.startswith("rework/spec-denied/") and rid in text and apr in text and '"Approve expense"' in text
+    assert "no observable outcome" in text and "SAME title" in text and "elicitation_report.submit" in text
+    checks.clear()                                                       # a human denial records no reasons
+    with p.store.read() as u:
+        dig2, _ = spec_denial(ReadView(u), p.prj)
+    (text,) = rework([{**reason[0], "digest": dig2}]).values()
+    assert "recorded no reasons" in text
+    for bad in ({"digest": "sha256:" + "0" * 64}, {"record": new_id("prj")}, {"type": "SPEC_REVIEW_FAILED"}):
+        assert rework([{**reason[0], **bad}]) == {}, bad
+
+
+
+def test_a_test_review_rework_context_shows_the_verified_denial_and_never_the_test(p):
+    """CR-0016 rev 2 (D cp27): a rework TEST_AUTHORING job after a DENIED TEST_REVIEW. Its reason is shown only when
+    the approval is a DENIED TEST_REVIEW of this project for that test handle, binding that body digest and
+    requirement, and D's controller record:test_rework named by the task's test_order.rework agrees for this task;
+    the item names the denial, requirement and findings, never the protected test body."""
+    from asmh.verify.jobs import CONTROLLER, order_verification_job
+    from tests.dev.test_integration_flow import REVIEWER
+    elic = to_requirements(p)
+    with_request(p)
+    rid, apr = approved_requirement(p, elic)
+    p.grant(apr)
+    p.fire("requirement", rid, "Q02")
+    handle, body_digest = "pt_handle_1", "sha256:" + "5" * 64
+    req = {"id": rid, "version": p.proj("requirement", rid).version}
+    review = p.approvals.request(project_id=p.prj, kind="TEST_REVIEW",
+                                 scope={"action": "approve.TEST_REVIEW", "target": f"protected_test/{handle}"},
+                                 binds={"artifact_digests": [body_digest], "requirement_versions": [req]},
+                                 subject=("protected_test", handle), requested_by=SVC, required_role="reviewer")
+    p.approvals.deny(review, REVIEWER)
+    tid, rec_id = new_id("tsk"), new_id("art")
+    findings = {"assertions": "the test asserts only the status code"}
+    p.eng.put_record("test_rework", rec_id, {"id": rec_id, "key": "k", "obligation_id": "TO-1", "handle": handle,
+                                             "approval": review, "digest": body_digest, "findings": findings,
+                                             "attempt": 1, "status": "REWORK_TASK", "task": tid},
+                     project_id=p.prj, actor=dict(CONTROLLER), idempotency_key="rw-1")
+    reason = [{"type": "REVIEW_DENIED", "id": review, "record": handle, "digest": body_digest, "requirement": req,
+               "findings": findings}]
+    job = order_verification_job(
+        ordered_by=CONTROLLER, task_id=tid, project_id=p.prj, assurance_type="TEST_AUTHORING",
+        subject_ref={"artifact_id": rid, "digest": "sha256:" + "1" * 64},
+        request_ref={"artifact_id": rid, "digest": "sha256:" + "2" * 64},
+        objective="rework the protected test", completion_check="protected_test.submit accepted",
+        requirement_refs=[req], risk_class="LOW", budget={"tokens": 1000, "cost_usd": 1.0, "wall_seconds": 60},
+        created_at="2026-12-15T03:00:00Z")
+    t = {**{k: v for k, v in job.items() if k not in ("version", "state")}, "id": tid,
+         "test_order": {"key": "k", "obligation_id": "TO-1", "rework": {"attempt": 1, "record": rec_id}},
+         "reason": reason}
+    run = {"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}
+
+    def rework(task):
+        c = json.loads(p.bundles.resolve(p.ctx(run, task)["ref"]))
+        return {k: v for k, v in c["contents"].items() if k.startswith("rework/")}
+    (key, text), = rework(t).items()
+    assert key == f"rework/{review}" and "DENIED TEST_REVIEW" in text and handle in text and body_digest in text
+    assert rid in text and "TO-1" in text and "only the status code" in text and "protected_test.submit" in text
+    assert "is not shown" in text
+    for bad in ({"digest": "sha256:" + "6" * 64}, {"record": "pt_other"}, {"id": new_id("apr")},
+                {"id": apr}, {"requirement": {"id": rid, "version": req["version"] + 1}}, {"type": "OTHER"}):
+        assert rework({**t, "reason": [{**reason[0], **bad}]}) == {}, bad
+    assert rework({**t, "test_order": {**t["test_order"], "rework": {"attempt": 2, "record": rec_id}}}) == {}
+    assert rework({**t, "id": new_id("tsk")}) == {}                     # the record names another task
+    # the protected-leak scan covers the denial item: a finding quoting the denied protected test refuses the context
+    from asmh.context.api import plane_protected_of
+    from asmh.core.api import PolicyDenied
+    from asmh.verify.protected_store import ProtectedTestStore
+    body = "def test_second_approval_by_same_manager(client): assert client.post('/x').status_code == 409"
+    ps = ProtectedTestStore(p.prj, lambda: "2026-12-15T03:00:00Z")
+    p.ctx.protected_of = plane_protected_of(p.store, lambda pid: ps, CONTROLLER, qa_reference_of=lambda pid: [],
+                                            grader_material_of=lambda pid: [body])
+    rework(t)                                                        # clean findings: built, and the scan was recorded
+    assert p.ctx.last_scan["inventory"]["grader_material"]["count"] == 1
+    rec = p.proj("record:test_rework", rec_id)
+    p.eng.put_record("test_rework", rec_id, {**thaw(rec.data), "findings": {"quote": body}}, project_id=p.prj,
+                     actor=dict(CONTROLLER), idempotency_key="rw-2", expected_version=rec.version)
+    with pytest.raises(PolicyDenied, match="protected test, reference-criterion or grader material"):
+        rework(t)
+    p.ctx.protected_of = None                                        # no protected-source port: no rework context
+    with pytest.raises(PolicyDenied, match="protected-source port"):
+        rework(t)
+
+
+def test_a_disputed_test_rework_context_shows_the_verified_dispute_and_never_the_test(p):
+    """Run 35 (D cp44): a protected test that failed TEST_FAILED on distinct candidates is DISPUTED and one rework
+    TEST_AUTHORING job is ordered with reason TEST_DISPUTED. Its context shows the dispute only when D's
+    record:test_dispute of this project is DISPUTED for that handle, digest and obligation and D's record:test_rework
+    agrees for this task; never the test body, the candidates or their runs."""
+    from asmh.verify.jobs import CONTROLLER, order_verification_job
+    elic = to_requirements(p)
+    with_request(p)
+    rid, apr = approved_requirement(p, elic)
+    p.grant(apr)
+    p.fire("requirement", rid, "Q02")
+    handle, body_digest = "pt_handle_9", "sha256:" + "7" * 64
+    req = {"id": rid, "version": p.proj("requirement", rid).version}
+    cands = ["a" * 40, "b" * 40]
+    did, tid, rec_id = new_id("art"), new_id("tsk"), new_id("art")
+    p.eng.put_record("test_dispute", did, {"id": did, "obligation_id": "TO-1", "task": new_id("tsk"),
+                                           "candidates": cands, "runs": ["run_x", "run_y"], "tests": [body_digest],
+                                           "handles": [handle], "criteria": [f"{rid}.AC1"], "status": "DISPUTED"},
+                     project_id=p.prj, actor=dict(CONTROLLER), idempotency_key="dis-1")
+    findings = {"failed_on_distinct_candidates": 2}
+    p.eng.put_record("test_rework", rec_id, {"id": rec_id, "key": "k", "obligation_id": "TO-1", "handle": handle,
+                                             "dispute": did, "digest": body_digest, "findings": findings,
+                                             "attempt": 1, "status": "REWORK_TASK", "task": tid},
+                     project_id=p.prj, actor=dict(CONTROLLER), idempotency_key="rw-d1")
+    reason = [{"type": "TEST_DISPUTED", "id": did, "record": handle, "digest": body_digest, "requirement": req,
+               "findings": findings}]
+    job = order_verification_job(
+        ordered_by=CONTROLLER, task_id=tid, project_id=p.prj, assurance_type="TEST_AUTHORING",
+        subject_ref={"artifact_id": rid, "digest": "sha256:" + "1" * 64},
+        request_ref={"artifact_id": rid, "digest": "sha256:" + "2" * 64},
+        objective="rework the disputed test", completion_check="protected_test.submit accepted",
+        requirement_refs=[req], risk_class="LOW", budget={"tokens": 1000, "cost_usd": 1.0, "wall_seconds": 60},
+        created_at="2026-12-16T13:00:00Z")
+    t = {**{k: v for k, v in job.items() if k not in ("version", "state")}, "id": tid,
+         "test_order": {"key": "k", "obligation_id": "TO-1", "rework": {"attempt": 1, "record": rec_id, "dispute": did}},
+         "reason": reason}
+    run = {"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}
+
+    def rework(task):
+        c = json.loads(p.bundles.resolve(p.ctx(run, task)["ref"]))
+        return {k: v for k, v in c["contents"].items() if k.startswith("rework/")}
+    (key, text), = rework(t).items()
+    assert key == f"rework/{did}" and "DISPUTED protected test" in text and handle in text and body_digest in text
+    assert rid in text and "TO-1" in text and "2 distinct candidates" in text and f"{rid}.AC1" in text
+    assert "is not shown" in text and "protected_test.submit" in text and "stays mandatory" in text
+    assert not any(c in text for c in cands) and "run_x" not in text
+    for bad in ({"digest": "sha256:" + "6" * 64}, {"record": "pt_other"}, {"id": new_id("art")},
+                {"requirement": None}, {"type": "OTHER"}):
+        assert rework({**t, "reason": [{**reason[0], **bad}]}) == {}, bad
+    assert rework({**t, "test_order": {**t["test_order"], "obligation_id": "TO-2"}}) == {}
+    assert rework({**t, "test_order": {**t["test_order"], "rework": {"attempt": 2, "record": rec_id}}}) == {}
+    assert rework({**t, "id": new_id("tsk")}) == {}                     # the rework record names another task
+    d = p.proj("record:test_dispute", did)
+    p.eng.put_record("test_dispute", did, {**thaw(d.data), "status": "RESOLVED"}, project_id=p.prj,
+                     actor=dict(CONTROLLER), idempotency_key="dis-2", expected_version=d.version)
+    assert rework(t) == {}                                              # no longer DISPUTED: not shown
+
+
+def test_a_test_authoring_context_carries_its_obligation_interface_and_every_delivery_rule(p):
+    """Run 11: 22 protected_test.submit were refused because the test author was never told how to hand back the
+    test file (outputs/<name> and {{output:<name>}}) or which values the test fields take. The job's context now
+    carries the obligation and interfaces it was ordered on (AUTH-4 allow-list) and a pinned item with every rule
+    and this job's exact values; a design record changed since the order gives no obligation item."""
+    from asmh.arch.api import design_record_digest
+    from asmh.verify.jobs import CONTROLLER, order_verification_job
+    from tests.dev.test_integration_flow import DESIGNER, compilation
+    elic = to_requirements(p)
+    with_request(p)
+    rid, apr = approved_requirement(p, elic)
+    p.grant(apr)
+    p.fire("requirement", rid, "Q02")
+    content = compilation(p, ("IF-APPROVE",))
+    did = new_id("art")
+    rec = p.eng.put_record("design_compilation", did, {"project_id": p.prj, "content": content}, project_id=p.prj,
+                           actor=DESIGNER, idempotency_key=new_id("evt"))
+    ob = next(o for o in content["test_obligations"] if o.get("tier") == 2)
+    tid = new_id("tsk")
+    version = p.proj("requirement", rid).data["version"]
+    job = order_verification_job(
+        ordered_by=CONTROLLER, task_id=tid, project_id=p.prj, assurance_type="TEST_AUTHORING",
+        subject_ref={"artifact_id": did, "digest": design_record_digest(rec.data)},
+        request_ref={"artifact_id": did, "digest": "sha256:" + "2" * 64}, objective=f"author the test for {ob['id']}",
+        completion_check="protected_test.submit accepted", requirement_refs=[{"id": rid, "version": version}],
+        risk_class="LOW", budget={"tokens": 1000, "cost_usd": 1.0, "wall_seconds": 60},
+        created_at="2026-12-15T09:00:00Z")
+    order = {"key": "k", "obligation_id": ob["id"], "design_record": did, "design_digest": design_record_digest(rec.data),
+             "criteria": list(ob["criteria"]), "interfaces": list(ob.get("interfaces") or [])}
+    t = {**{k: v for k, v in job.items() if k not in ("version", "state")}, "test_order": order}
+    run = {"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}
+    c = json.loads(p.bundles.resolve(p.ctx(run, t)["ref"]))["contents"]
+    how = c["test-authoring"]
+    assert f"test-obligation/{ob['id']}" in c and all(f"interface/{i}" in c for i in order["interfaces"])
+    assert "`outputs/<name>`" in how and "{{output:<name>}}" in how and "Never compute or type a digest" in how
+    assert f"test.obligation_id = {ob['id']}" in how and f"job_task_id: {tid}" in how and str(ob["criteria"]) in how
+    assert f"'id': '{rid}', 'version': {version}" in how and "inputs_digest: sha256:" in how
+    assert "contract.polarity NEGATIVE" in how and "saw_candidate: false" in how
+    assert "test-environment" not in c                                  # no driver mapping composed: no item
+    # run 25: how D's driver runs a black-box test (environment facts), pinned for the job
+    p.ctx.test_environment = lambda task: {"runner": "pytest", "target_env": "ASMH_TARGET",
+                                           "host_env": "ASMH_TARGET_HOST", "port_env": "ASMH_TARGET_PORT"}
+    env = json.loads(p.bundles.resolve(p.ctx(run, t)["ref"]))["contents"]["test-environment"]
+    assert 'os.environ["ASMH_TARGET"]' in env and 'int(os.environ["ASMH_TARGET_PORT"])' in env
+    assert "Never localhost, 127.0.0.1, a fixed port" in env and "urllib.error.HTTPError" in env
+    assert "already up" in env and "standard library only" in env and "pytest" in env
+    assert "launch_settings" not in env                                 # CR-0020 not composed: never told
+    p.ctx.launch_configuration = True                                   # CR-0020: D's overlay composed
+    env = json.loads(p.bundles.resolve(p.ctx(run, t)["ref"]))["contents"]["test-environment"]
+    assert TEST_LAUNCH_RULE in env and '`launch` = {"settings": {NAME: "value"}}' in env and "BLACK_BOX" in env
+    assert "one fresh product instance per distinct configuration" in env and "default launch" in env
+    assert "invalid value" in env and "vacuous" in env and "LD_, PYTHON, ASMH_, DOCKER_, SSL_" in env
+    assert TEST_DISK_RULE not in env                                    # CR-0022 not composed: never told
+    p.ctx.candidate_disk = True                                         # CR-0022: D's `disk` overlay composed
+    env = json.loads(p.bundles.resolve(p.ctx(run, t)["ref"]))["contents"]["test-environment"]
+    assert TEST_DISK_RULE in env and TEST_LAUNCH_RULE in env
+    p.ctx.candidate_disk = False
+    p.ctx.launch_configuration = False
+    p.ctx.test_environment = lambda task: {"runner": "pytest"}
+    with pytest.raises(ValidationError, match="target_env"):
+        p.ctx(run, t)
+    p.ctx.test_environment = None
+    stale = {**t, "test_order": {**order, "design_digest": "sha256:" + "9" * 64}}
+    c = json.loads(p.bundles.resolve(p.ctx(run, stale)["ref"]))["contents"]
+    assert not [k for k in c if k.startswith(("test-obligation/", "interface/"))] and "test-authoring" in c
+
+
+def test_the_planner_sees_observed_run_spend_per_task_kind_and_the_free_project_budget(store):
+    """Real-model run 15: an IMPLEMENTATION task budgeted with no evidence was suspended BUDGET_EXHAUSTED. The planner's
+    project-parameters item carries this project's run spend per task kind (from the ledger's own run accounts,
+    spent + reserved) and the project budget still free (limit - spent - reserved)."""
+    from asmh.context.task_context import _spend_view
+    from tests.dev.test_budget_ledger import BUDGET, CALL, world
+    from tests.dev.test_task_run_machines import PRJ
+    w, ctl = world(store)
+    def run_of(kind):
+        t = w.task("RUNNING", "RUNNING", lease_token=1, lease_id="x#1", lease_expires=2000.0, budget=BUDGET, kind=kind)
+        return w.get("task", t).data["current_run_id"]
+    runs = [run_of("DESIGN"), run_of("DESIGN"), run_of("PLANNING")]
+    for i, (r, tok, usd) in enumerate(zip(runs, (300, 500, 100), (0.2, 0.4, 0.1))):
+        a = ctl.ledger.reserve(r, CALL, purpose="model", idempotency_key=f"k{i}")
+        ctl.ledger.settle(a, {"tokens": tok, "cost_usd": usd, "wall_seconds": 30})
+    ctl.ledger.reserve(runs[2], CALL, purpose="model", idempotency_key="held")      # in flight: counted at its maximum
+    with store.read() as u:
+        v = _spend_view(u, PRJ)
+    d, p = v["observed_run_spend_by_task_kind"]["DESIGN"], v["observed_run_spend_by_task_kind"]["PLANNING"]
+    assert d["runs"] == 2 and d["runs_ended"] == 0 and d["max"] == {"tokens": 500, "cost_usd": 0.4, "wall_seconds": 30}
+    assert d["total"] == {"tokens": 800, "cost_usd": 0.6, "wall_seconds": 60} and p["max"]["tokens"] == 500
+    assert v["project_budget_remaining"] == {"tokens": 3700, "cost_usd": 4.0, "wall_seconds": 3450}
+    assert "BUDGET_EXHAUSTED" in v["task_budget_rule"] and "project_budget_remaining" in v["task_budget_rule"]
+    # run 22: the gateway's per-call worst-case reservation, from its own reservations, and the rule that a task
+    # budget holds at least one on top of the expected spend
+    r = v["model_call_reservation"]
+    assert r["by_task_kind"]["DESIGN"] == {"calls": 2, "tokens": 400, "cost_usd": 0.3}
+    assert r["by_task_kind"]["PLANNING"]["calls"] == 2 and r["largest"]["cost_usd"] == 0.3
+    assert "PLUS at least one `model_call_reservation`" in v["task_budget_rule"]
+    assert "refuses the call" in v["task_budget_rule"]
+    prof = {"max_output_tokens": 64000, "pricing": {"input_per_mtok": 3.0, "output_per_mtok": 15.0}}
+    with store.read() as u:
+        empty = _spend_view(u, "prj_01ARZ3NDEKTSV4RRFFQ69G5FAX", prof)["model_call_reservation"]
+    assert empty["largest"]["tokens"] == 4096 + 64000
+    assert empty["largest"]["cost_usd"] == round((4096 * 3.0 * 1.25 + 64000 * 15.0) / 1e6, 6)
+    assert empty["profile"]["max_output_tokens"] == 64000
+    with store.read() as u:
+        assert _spend_view(u, "prj_01ARZ3NDEKTSV4RRFFQ69G5FAX")["observed_run_spend_by_task_kind"] == {}
+    with store.read() as u:                                    # the planner's item carries it
+        item = TaskContext(store, bundles=None, model_of=None, gateway_allows=None,
+                           proposal_kinds_of=None)._parameters(u, PRJ, {}, {})[0]
+    assert "observed_run_spend_by_task_kind" in item.text and "project_budget_remaining" in item.text
+    assert '"first_increment": true' in item.text                    # CR-0019: no verified baseline yet
+    w.eng.put_record("verified_baseline", new_id("art"), {"project_id": PRJ}, project_id=PRJ,
+                     actor={"id": "asmh-integration-controller", "kind": "service"}, idempotency_key="vb")
+    with store.read() as u:
+        item = TaskContext(store, bundles=None, model_of=None, gateway_allows=None,
+                           proposal_kinds_of=None)._parameters(u, PRJ, {}, {})[0]
+    assert '"first_increment": false' in item.text                   # after the first merged increment
+    from asmh.context.task_context import FIRST_INCREMENT_RULE
+    assert FIRST_INCREMENT_RULE in DELIVERABLES["PLANNING"] and "CR-0019" in FIRST_INCREMENT_RULE
+    assert "EVERY acceptance criterion" in FIRST_INCREMENT_RULE and "depends_on" in FIRST_INCREMENT_RULE
+
+
+def _delivered(view, task_id):
+    """The reader shape of D's asmh.verify.api.delivered_reports (ws-d-cp31): delivered records -> report bodies."""
+    out = []
+    for r in view.projections("record:defect_report_delivery"):
+        if r.data.get("task_id") == task_id:
+            rep = view.projection("record:defect_report", r.data.get("report_id"))
+            if rep is not None:
+                out.append(thaw(rep.data))
+    return sorted(out, key=lambda x: (x.get("report_no") or 0, x.get("id")))
+
+
+def test_a_build_task_retried_after_failed_verification_sees_its_delivered_defect_reports(p):
+    """Real-model run 19: D routes a candidate that fails verification to a sanitized defect report and T13; the next
+    run of the build task sees the delivered reports, pinned, with the failing criteria's own text and the statement
+    that the protected tests are not visible. Undelivered reports, other tasks' and other projects' are not shown."""
+    from asmh.verify.api import CONTROLLER
+    elic = to_requirements(p)
+    with_request(p)
+    rid, apr = approved_requirement(p, elic)
+    p.grant(apr)
+    p.fire("requirement", rid, "Q02")
+    rq = p.proj("requirement", rid)
+    crit = rq.data["acceptance_criteria"][0]
+    tid = new_id("tsk")
+
+    def report(n, task=tid, deliver=True, project=None):
+        rep_id = new_id("art")
+        p.eng.put_record("defect_report", rep_id, {
+            "id": rep_id, "version": 1, "project_id": project or p.prj, "data_class": "SPEC",
+            "created_at": "2026-12-15T17:00:00Z", "created_by": dict(CONTROLLER), "task_id": task, "attempt": n,
+            "report_no": n, "requirement_ref": {"id": rid, "version": rq.data["version"]},
+            "criterion_ref": crit["id"], "failure_class": "LOCAL_DEFECT", "error_class": "HTTP_500",
+            "failing_criteria": [crit["id"]]}, project_id=project or p.prj, actor=dict(CONTROLLER),
+            idempotency_key=f"r{rep_id}")
+        if deliver:
+            p.eng.put_record("defect_report_delivery", new_id("art"), {"task_id": task, "report_id": rep_id},
+                             project_id=p.prj, actor=dict(CONTROLLER), idempotency_key=f"d{rep_id}")
+    p.ctx.delivered_reports = _delivered
+    t = {"id": tid, "project_id": p.prj, "kind": "IMPLEMENTATION", "role": "builder", "objective": "build approve",
+         "completion_check": "tests pass", "requirement_refs": [{"id": rid, "version": rq.data["version"]}]}
+    run = {"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}
+
+    def defects(task):
+        c = json.loads(p.bundles.resolve(p.ctx(run, task)["ref"]))
+        return {k: v for k, v in c["contents"].items() if k.startswith("defects/")}
+    assert defects(t) == {}
+    report(1, deliver=False)
+    report(1, task=new_id("tsk"))
+    report(1, project="prj_01ARZ3NDEKTSV4RRFFQ69G5FAX")
+    assert defects(t) == {}                                   # undelivered, another task's, another project's
+    report(1)
+    report(2)
+    (text,) = defects(t).values()
+    assert "Independent verification refused your previous candidate" in text and "2 defect report(s)" in text
+    assert "report 1 (attempt 1)" in text and "report 2 (attempt 2)" in text and "LOCAL_DEFECT" in text
+    assert f"criterion {crit['id']} of requirement {rid}" in text and "HTTP_500" in text
+    assert f"- {crit['id']}: given {crit['given']}, when {crit['when']}, then {crit['then']}" in text
+    assert "protected acceptance tests that found these defects are not visible" in text
+    p.ctx.delivered_reports = None
+    assert defects(t) == {}                                   # no reader composed: nothing shown
+
+
+def test_a_build_run_is_told_how_independent_verification_runs_its_product(p):
+    """Real-model run 24: the builder's server bound 127.0.0.1 and passed its own checks, but the verifier reaches it
+    from another container at http://candidate:8080, so every obligation failed. Every IMPLEMENTATION/REPAIR run gets
+    the environment facts from the verifier's product mapping, pinned; other kinds never; a half mapping is refused."""
+    env = {"service_command": ["python", "-I", "/ws/server.py"], "service_port": 8080, "host": "candidate",
+           "workspace": "/ws", "read_only": True, "user": "non-root"}
+    p.ctx.verification_environment = lambda task: env
+    to_requirements(p)
+    with_request(p)
+    t = {"id": new_id("tsk"), "project_id": p.prj, "kind": "IMPLEMENTATION", "role": "builder", "objective": "build",
+         "completion_check": "tests pass", "requirement_refs": []}
+    run = {"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}
+
+    def item(task):
+        return json.loads(p.bundles.resolve(p.ctx(run, task)["ref"]))["contents"].get("verification-environment")
+    text = item(t)
+    assert "`python -I /ws/server.py`" in text and "READ-ONLY" in text and "http://candidate:8080" in text
+    assert "0.0.0.0" in text and "never only on 127.0.0.1 or localhost" in text and "No PORT" in text
+    assert "write nothing under /ws" in text and "/tmp" in text and "non-root" in text
+    assert "Startup settings" not in text                               # CR-0020 not composed: never told
+    p.ctx.launch_configuration = True
+    assert BUILDER_LAUNCH_RULE in item(t) and item(t).startswith(text)
+    assert "fresh instance" in item(t) and "declared default when it is unset" in item(t)
+    p.ctx.launch_configuration = False
+    assert item({**t, "kind": "REPAIR"}) == text
+    # run 29: the merge rule with this run's own source branch, never the target
+    c = json.loads(p.bundles.resolve(p.ctx(run, t)["ref"]))["contents"]
+    rule = c["merge-request-rule"]
+    assert f"`source_branch` = `task/{t['id']}/{run['id']}`" in rule and "`target_branch` = `main`" in rule
+    assert "Never check out, create, reset or commit to `main`" in rule and "git rev-parse HEAD" in rule
+    assert "-c user.name=asmh-builder -c user.email=builder@asmh.invalid commit" in rule
+    assert "merge-request-rule" not in json.loads(p.bundles.resolve(
+        p.ctx(run, {**t, "kind": "PLANNING", "role": "planner"})["ref"]))["contents"]
+    assert item({**t, "kind": "PLANNING", "role": "planner"}) is None
+    p.ctx.verification_environment = lambda task: {**env, "host": ""}
+    with pytest.raises(ValidationError, match="host"):
+        item(t)
+    p.ctx.verification_environment = None
+    assert item(t) is None
+
+
+def test_the_planner_sees_why_the_integration_controller_refused_a_verified_build(store):
+    """D batch 58: a build task whose candidate the integration controller refused after it SUCCEEDED carries
+    integration_refusal {merge_request, reasons} and is invalidated (T20), opening a PLANNING task. The planner's
+    context lists each such task of the project with the reasons; tasks without one, or of another project, are not."""
+    from tests.dev.test_budget_ledger import world
+    from tests.dev.test_task_run_machines import PRJ
+    w, _ = world(store)
+    bad = w.task("INVALIDATED", kind="IMPLEMENTATION", objective="approve expenses",
+                 integration_refusal={"merge_request": "art_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                                      "reasons": ["the source branch of a merge request is never its target branch"]})
+    w.task("SUCCEEDED", kind="IMPLEMENTATION", objective="other")
+    ctx = TaskContext(store, bundles=None, model_of=None, gateway_allows=None, proposal_kinds_of=None)
+    with store.read() as u:
+        (item,) = ctx._integration_refusals(u, PRJ, {}, {})
+        assert ctx._integration_refusals(u, "prj_01ARZ3NDEKTSV4RRFFQ69G5FAX", {}, {}) == []
+    assert item.ref == "integration-refusals" and item.pinned and bad in item.text and "INVALIDATED" in item.text
+    assert "art_01ARZ3NDEKTSV4RRFFQ69G5FAV" in item.text and "never its target branch" in item.text
+    assert "approve expenses" in item.text and '"other"' not in item.text
+    assert "integration_refusals" in CONSUMES["PLANNING"]
+
+
+def test_the_launch_setting_texts_name_every_reserved_launch_name_class_of_the_verifier():
+    """CR-0020: the reserved names the agents are told match D's asmh.verify.api lists, once D's overlay is composed
+    (D batch 66); until then the words in RESERVED_LAUNCH_NAMES are the contract D announced."""
+    import asmh.verify.api as verify
+    from asmh.context.task_context import RESERVED_LAUNCH_NAMES
+    words = " ".join(RESERVED_LAUNCH_NAMES)
+    names = getattr(verify, "RESERVED_LAUNCH_NAMES", ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "OLDPWD",
+                                                      "TMPDIR", "HOSTNAME", "TZ", "TERM", "HTTP_PROXY"))
+    prefixes = getattr(verify, "RESERVED_LAUNCH_PREFIXES", ("LD_", "PYTHON", "ASMH_", "DOCKER_"))
+    markers = getattr(verify, "RESERVED_LAUNCH_MARKERS", ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD",
+                                                          "CREDENTIAL"))
+    assert all(n in words for n in names)
+    assert all(x in words for x in (*prefixes, *markers)) and "proxy" in words
+    for rule in (STARTUP_SETTINGS_RULE, TEST_LAUNCH_RULE):
+        assert all(x in rule for x in (*prefixes, *markers))
+
+
+def test_the_disk_rule_names_exactly_the_cr0022_fields_and_the_no_files_shape():
+    """CR-0022 (owner 2026-12-17 02:17 UTC): the test author declares the file effect in `disk` (D's names); the
+    controller observes it. The rule states the "0 new files" shape and that the test never asserts files itself."""
+    rule = TEST_DISK_RULE
+    assert '`disk`' in rule
+    for word in (DISK_FIELDS["scope"], *DISK_FIELDS["starts"], *DISK_FIELDS["lists"], DISK_FIELDS["allow_other"]):
+        assert f'"{word}"' in rule, word
+    assert '"allow_other": false' in rule and "expected.side_effects" in rule and "BLACK_BOX only" in rule
+    assert '"created": [], "changed": [] and "removed": []' in rule and "refused at submit" in rule
+    assert "never files" in rule
+    # owner conditions 1 and 2: final state of the working directory only, never "nothing was ever written"
+    assert "only the FINAL state of the working directory" in rule and "never an attempted write" in rule
+    assert "nothing outside the working directory" in rule and "transient or attempted writes" in rule

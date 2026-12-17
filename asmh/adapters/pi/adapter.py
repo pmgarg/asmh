@@ -34,6 +34,7 @@ from asmh.adapters.pi.model_channel import serve_model_channel
 from asmh.adapters.pi.channel import KEY_HEADER, TOKEN_HEADER, serve_json
 from asmh.adapters.sdk import LaunchRefused
 from asmh.adapters.tools import TOOLS
+from asmh.context.api import select_strategy
 from asmh.adapters.proposal_tool import TOOL_NAMES as PROPOSAL_TOOLS, proposal_config
 from asmh.core.interfaces import bytes_digest, record_digest
 
@@ -101,6 +102,27 @@ def model_provenance(gateway: Any, model_id: str | None = None) -> dict[str, Any
             "transport": getattr(t, "__qualname__", None) or type(t).__qualname__}
 
 
+# S1.8.2 (FR-CX-02): the strategies the Pi runtime can apply to its own session. `continue`: Pi's auto-compaction off
+# (the session grows; an overflow fails the run). `compact`: Pi's auto-compaction on (Pi 0.73 summarises older turns
+# with the run's own model, through the same gateway and budget; NOT the deterministic C12.2 compaction of
+# asmh.context.strategy). `reset` (fresh session + handoff template) is not supported by this runtime: refused.
+PI_STRATEGIES = {"continue": {"enabled": False}, "compact": {"enabled": True}}
+PI_MECHANISM = {"continue": "pi session continued, auto-compaction off",
+                "compact": "pi auto-compaction (model-written summary of older turns; not C12.2 deterministic)"}
+DEFAULT_CONTEXT_CONFIG = {"context.strategy": "compact"}     # Pi's own default before S1.8.2 (behaviour unchanged)
+
+
+def context_strategy(config: Mapping[str, Any], *, model_id: str, task_kind: str) -> dict[str, Any]:
+    """The run's context strategy: asmh.context.api.select_strategy over the configuration, plus how Pi applies it.
+    A strategy Pi cannot apply refuses the start (never silently replaced)."""
+    rec = select_strategy(config, model_id=model_id, task_kind=task_kind)
+    if rec["strategy"] not in PI_STRATEGIES:
+        raise LaunchRefused(f"CONTEXT_STRATEGY_UNSUPPORTED: the pi runtime cannot apply context strategy "
+                            f"{rec['strategy']!r} (supported: {sorted(PI_STRATEGIES)})")
+    return {**rec, "runtime": "pi", "mechanism": PI_MECHANISM[rec["strategy"]],
+            "pi_settings": {"compaction": dict(PI_STRATEGIES[rec["strategy"]])}}
+
+
 class PiAdapter(ContainerAdapter):
     def __init__(self, *, workspace_root: Path, model_profiles: Sequence[str], bundle_resolver: Callable[[str], bytes],
                  endpoints: RunEndpoints, token_for: Callable[[str], str],
@@ -109,7 +131,9 @@ class PiAdapter(ContainerAdapter):
                  prompt_of: Callable[[Mapping[str, Any], bytes], str] = default_prompt,
                  image: str = IMAGE, canaries: Sequence[str] = (), run_timeout_s: int = 1800,
                  criteria_of: Callable[[Mapping[str, Any]], Sequence[str]] | None = None,
-                 composed_kinds: Callable[[], Collection[str]] | None = None, **kw: Any):
+                 composed_kinds: Callable[[], Collection[str]] | None = None,
+                 context_config: Mapping[str, Any] | None = None,
+                 model_profile_of: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None, **kw: Any):
         if not callable(model_gateway_for):
             raise ValueError("PiAdapter needs model_gateway_for: the run's model gateway (budget reservation per call, "
                              "FR-CP-07) is the only model path")
@@ -130,6 +154,17 @@ class PiAdapter(ContainerAdapter):
         self.composed_kinds = composed_kinds
         self.provenance: dict[str, dict[str, Any]] = {}       # run id -> model_provenance (C6)
         self.on_model_provenance: Callable[[str, Mapping[str, Any]], None] | None = None
+        # S1.8.2: the context strategy comes from configuration (`context.strategy`), is applied to Pi's own session
+        # settings and is recorded per run before it starts (on_context_strategy: record_context_strategy)
+        self.context_config = dict(context_config if context_config is not None else DEFAULT_CONTEXT_CONFIG)
+        self.strategies: dict[str, dict[str, Any]] = {}
+        self.on_context_strategy: Callable[[str, Mapping[str, Any]], None] | None = None
+        # S1.14.4: told the gateway's records of every call it forwarded for a run (RunUsageRecorder); a recorder
+        # error never breaks the model call: it is kept in usage_errors, and the run's reconciliation shows the gap
+        self.on_model_calls: Callable[[str, Sequence[Any]], Any] | None = None
+        self.usage_errors: dict[str, list[str]] = {}
+        # run 20: (start request) -> the run's pinned K5 model profile; Pi's maxTokens/contextWindow come from it
+        self.model_profile_of = model_profile_of
 
     def _declaration(self) -> dict[str, Any]:
         d = super()._declaration()
@@ -172,6 +207,8 @@ class PiAdapter(ContainerAdapter):
         if errs:
             raise LaunchRefused("MIDDLEWARE_MANIFEST_REJECTED: " + "; ".join(errs[:3]))
         rid = request["run_id"]
+        strategy = context_strategy(self.context_config, model_id=self.model_id_of(request["model"]),
+                                    task_kind=request["task_kind"])
         run_dir = self._runs_root / rid
         sock = run_dir / "sock"
         sock.mkdir(parents=True, exist_ok=True)
@@ -181,11 +218,15 @@ class PiAdapter(ContainerAdapter):
             gw = self.gateway_for(request)
             if not callable(getattr(gw, "handle", None)):
                 raise LaunchRefused("the control plane built no model gateway for this run (fail closed)")
-            gate = serve_model_channel(sock / "model.sock", gw.handle)
+            gate = serve_model_channel(sock / "model.sock", self._observed(rid, gw))
+            gw_max = getattr(getattr(getattr(gw, "route", None), "gateway", None), "max_output_tokens", None)
             prov = model_provenance(gw, self.model_id_of(request["model"]))
             self.provenance[rid] = prov
             if self.on_model_provenance is not None:          # recorded before the run can make a model call
                 self.on_model_provenance(rid, prov)
+            self.strategies[rid] = strategy
+            if self.on_context_strategy is not None:          # S1.8.2: recorded before the run starts
+                self.on_context_strategy(rid, strategy)
         except BaseException:
             srv.shutdown()
             srv.server_close()
@@ -206,11 +247,56 @@ class PiAdapter(ContainerAdapter):
                "criteria": list(self.criteria_of(request)) if self.criteria_of is not None else [],
                "idle_s": lim["cmd_idle_s"], "absolute_s": lim["cmd_abs_s"], "output_cap_tokens": lim["output_cap_tokens"],
                "control_sock": "/asmh/sock/control.sock", "model_sock": model_sock, "canaries": self.canaries,
-               "run_timeout_s": self.run_timeout_s, "runtime_version": PI_VERSION}
+               "run_timeout_s": self.run_timeout_s, "runtime_version": PI_VERSION,
+               "context_strategy": strategy, **self.model_limits(request, gw_max)}
         (run_dir / "config.json").write_text(json.dumps(cfg))
         (run_dir / "config.json").chmod(0o644)
         with self._runs_lock:
             self._runs[rid] = {"server": srv, "gate": gate, "dir": run_dir}
+
+    def model_limits(self, request: Mapping[str, Any], gateway_max: int | None = None) -> dict[str, int]:
+        """Pi's per-call output limit and context window, exactly the run's pinned model profile's max_output_tokens
+        and context_window (real-model runs 17/18/20: every DESIGN call stopped at a fixed 8192 output tokens, cutting
+        the compilation's tool call). No adapter default and no cap: the gateway's per-call reservation prices the
+        worst case, so the run budget bounds spend. The one exception is the run's gateway route's own
+        max_output_tokens (B's floor refuses any request above it), applied only when lower and recorded. No profile
+        port, or a profile without both limits, refuses the start (fail closed: never a guessed limit)."""
+        prof = self.model_profile_of(request) if self.model_profile_of is not None else None
+        if not isinstance(prof, Mapping) or not all(isinstance(prof.get(k), int) and not isinstance(prof.get(k), bool)
+                                                    and prof.get(k) > 0 for k in ("max_output_tokens", "context_window")):
+            raise LaunchRefused(f"MODEL_PROFILE_UNRESOLVED: no model profile with max_output_tokens and "
+                                f"context_window for {request.get('model_profile')!r}: Pi's limits are never guessed")
+        out = {"max_tokens": prof["max_output_tokens"], "context_window": prof["context_window"],
+               "profile_max_output_tokens": prof["max_output_tokens"]}
+        if isinstance(gateway_max, int) and gateway_max < out["max_tokens"]:
+            # the run's gateway route refuses any request above its own max_output_tokens (B's floor), so asking
+            # for more would fail every call: the effective limit is the lower one, recorded with both inputs
+            out.update(max_tokens=gateway_max, gateway_max_output_tokens=gateway_max)
+        return out
+
+    def _observed(self, rid: str, gw: Any) -> Callable[[str, Mapping[str, str], bytes], Any]:
+        """The gateway's handle, telling `on_model_calls` the gateway records (B's RoutedGateway `gateway.records`)
+        of each call it forwarded for this run, after the call settled."""
+        if self.on_model_calls is None:
+            return gw.handle
+        lock = threading.Lock()
+
+        def handle(path: str, headers: Mapping[str, str], body: bytes) -> Any:
+            with lock:                                # one call at a time per run: its records are its own
+                recs = getattr(getattr(gw, "gateway", None), "records", None)
+                n = len(recs) if recs is not None else 0
+                try:
+                    return gw.handle(path, headers, body)
+                finally:
+                    new = list(recs[n:]) if recs is not None else []
+                    if recs is None:
+                        self.usage_errors.setdefault(rid, []).append("the gateway keeps no call records")
+                    elif new:
+                        try:
+                            self.on_model_calls(rid, new)
+                        except Exception as e:     # noqa: BLE001 - recorded, shown by the run's reconciliation
+                            self.usage_errors.setdefault(rid, []).append(f"{type(e).__name__}: {e}"[:500])
+        return handle
 
     # ------------------------------------------------------------------------------------------- run outputs
     MAX_OUTPUT_BYTES = 1 << 20

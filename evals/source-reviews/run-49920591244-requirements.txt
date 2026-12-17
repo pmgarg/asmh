@@ -1,0 +1,86 @@
+Run 43 (GitHub run 49920591244): what the agents were asked to build and the approved acceptance criteria
+
+REQUEST (the owner-style request the trial starts from):
+Build a small HTTP service in Python (standard library only). `server.py` listens on port 8080 (or $PORT when set) and answers GET /add?a=<integer>&b=<integer> with HTTP 200 and the JSON body {"sum": a+b}. A request with a missing or non-integer parameter gets HTTP 400. GET /health answers HTTP 200 once the service is ready. Packaging: `build.sh` (run from the repository root) writes dist/product.tar.gz containing server.py, and `install.sh ARTIFACT TARGET` installs server.py into the directory TARGET from ARTIFACT, which is either that tarball or a directory holding server.py. No other endpoints, no persistence, no authentication. Users: developers who call it from scripts.
+
+APPROVED ACCEPTANCE CRITERIA (19; written by the agents, approved through the spec gate):
+- req_19KH57QT1EPZP2HD7TTF9NCKGC.AC1
+    given a clean checkout whose repository root contains server.py
+    when  build.sh is run from the repository root
+    then  the file dist/product.tar.gz exists and its listing contains server.py, and the exit code is 0
+- req_20DYP65YBJ1S73FJZK6FEWX988.AC1
+    given the environment variable $PORT is not set
+    when  server.py is started and a client sends GET /health to port 8080
+    then  the response status is 200
+- req_20DYP65YBJ1S73FJZK6FEWX988.AC2
+    given the environment variable $PORT is set to 9090
+    when  server.py is started and a client sends GET /health to port 9090
+    then  the response status is 200
+- req_2EJ69DR2NHFWVY66X1NJ76GXH8.AC1
+    given server.py is running
+    when  a client sends GET /add?a=x&b=3
+    then  the response status is 400
+- req_2EJ69DR2NHFWVY66X1NJ76GXH8.AC2
+    given server.py is running
+    when  a client sends GET /add?a=2 with parameter b missing
+    then  the response status is 400
+- req_2EJ69DR2NHFWVY66X1NJ76GXH8.AC3
+    given server.py is running
+    when  a client sends GET /add?a=1.5&b=2
+    then  the response status is 400
+- req_2EJ69DR2NHFWVY66X1NJ76GXH8.AC4
+    given server.py has just answered a request with status 400
+    when  a client then sends GET /add?a=2&b=3
+    then  the response status is 200 and the body is {"sum": 5}
+- req_424T69AA2N462PHY2GYKZAE09R.AC1
+    given server.py is running
+    when  a client sends GET /add?a=2&b=3
+    then  the response status is 200 and the body is {"sum": 5}
+- req_424T69AA2N462PHY2GYKZAE09R.AC2
+    given server.py is running
+    when  a client sends GET /add?a=-7&b=3
+    then  the response status is 200 and the body is {"sum": -4}
+- req_424T69AA2N462PHY2GYKZAE09R.AC3
+    given server.py is running
+    when  a client sends GET /add?a=9223372036854775807&b=1
+    then  the response status is 200 and the body is {"sum": 9223372036854775808}
+- req_4BY0XDGM8GESSR1JMZD7Q9ZETJ.AC1
+    given a Python 3 environment with no packages installed beyond the standard library
+    when  server.py is started and a client sends GET /add?a=1&b=1
+    then  the response status is 200 and the body is {"sum": 2}
+- req_4BY0XDGM8GESSR1JMZD7Q9ZETJ.AC2
+    given the source of server.py
+    when  its import statements are listed
+    then  every imported module belongs to the Python standard library, so the count of third-party imports is 0
+- req_5RWV5B9553H9Z6TSWXBHY4NZ7D.AC1
+    given server.py is running
+    when  a client sends GET /other
+    then  the response status is not 200, so no other endpoint exists
+- req_5RWV5B9553H9Z6TSWXBHY4NZ7D.AC2
+    given server.py is running in an empty working directory
+    when  a client sends GET /add?a=2&b=3 and then the server is stopped
+    then  the working directory contains 0 new files, so there is no persistence
+- req_5RWV5B9553H9Z6TSWXBHY4NZ7D.AC3
+    given server.py is running
+    when  a client sends GET /add?a=2&b=3 with no Authorization header
+    then  the response status is not 401 and not 403, and the body is {"sum": 5}
+- req_652W8FY9VAT3J4MPWYK117MMM9.AC1
+    given dist/product.tar.gz exists and the directory /tmp/t1 exists
+    when  install.sh ARTIFACT TARGET is run as install.sh dist/product.tar.gz /tmp/t1
+    then  the file /tmp/t1/server.py exists and the exit code is 0
+- req_652W8FY9VAT3J4MPWYK117MMM9.AC2
+    given a directory /tmp/src holds server.py and the directory /tmp/t2 exists
+    when  install.sh ARTIFACT TARGET is run as install.sh /tmp/src /tmp/t2
+    then  the file /tmp/t2/server.py exists and the exit code is 0
+- req_652W8FY9VAT3J4MPWYK117MMM9.AC3
+    given the path /tmp/missing does not exist
+    when  install.sh ARTIFACT TARGET is run as install.sh /tmp/missing /tmp/t3
+    then  the exit code is non-zero and the file /tmp/t3/server.py does not exist
+- req_6X8HPVHZ6F7SQ5DAARQ9AHVPZ7.AC1
+    given server.py has started and is listening on its port
+    when  a client sends GET /health
+    then  the response status is 200
+
+CHECK WITH EXTRA CARE: req_5RWV5B9553H9Z6TSWXBHY4NZ7D.AC2 (no new files in the working directory). Its automated
+PASS is INVALID (the test could not see the disk), so only your reading of the source covers it: look for any
+open(..., 'w'/'a'), os.makedirs, shelve, sqlite3, pickle.dump, logging to a file, or writes at shutdown.

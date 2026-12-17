@@ -20,6 +20,16 @@ from asmh.sched import design_stage as DS
 from asmh.sched.proposals import (Committed, ProposalPipeline, agent_of, design_committers, planner_committers)
 from tests.dev.test_planner_admission import World
 
+
+@pytest.fixture(autouse=True)
+def _no_request_in_these_fixtures(monkeypatch):
+    """These unit fixtures build projects without an accepted request, so CR-0021's approved-set coverage (P03/P04,
+    P07, the design committer) would fail closed on every one. They test the other rules with the coverage pass off;
+    tests/dev/test_run41_approved_coverage.py and the scripted trials test the gates with it on."""
+    import asmh.req.coverage as cov
+    monkeypatch.setattr(cov, "REQUEST_COVERAGE", False)
+
+
 ROOT = Path(__file__).resolve().parents[2]
 EX = ROOT / "asmh/schemas/examples"
 NOW = datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc)
@@ -79,9 +89,15 @@ def graph(w, *items):
     return {"objectives": ["o1"], "add_tasks": [w.item(i) for i in items] or [w.item("a")], "remove_task_ids": []}
 
 
-def compilation(pid):
+def compilation(pid, world=None):
+    """The K5 example compilation for `pid`; with the world, compiled against its APPROVED requirement versions."""
     c = json.loads((EX / "artifacts/design-compilation/valid-min.json").read_text())
     c["project_id"] = pid
+    if world is not None:
+        from asmh.core.api import ReadView
+        with world.store.read() as u:
+            c["requirement_versions"] = [{"id": k, "version": v} for k, v in
+                                         sorted(DS.approved_requirement_versions(ReadView(u), pid).items())]
     return c
 
 
@@ -164,7 +180,7 @@ def test_a_revoked_run_a_dead_run_or_a_superseded_lease_token_commits_nothing(w)
 
 def test_a_kind_not_listed_for_the_role_and_task_kind_is_rejected(w):
     run = live_run(w)                                             # planner on a PLANNING task
-    ack = pipeline(w).accept(run, proposal(run, "design_compilation.submit", {"compilation": compilation(w.prj)}))
+    ack = pipeline(w).accept(run, proposal(run, "design_compilation.submit", {"compilation": compilation(w.prj, w)}))
     assert "not permitted for role 'planner' on a PLANNING task" in errors(ack)
 
 
@@ -218,9 +234,9 @@ def test_committers_only_for_kinds_the_contract_lists():
 def test_a_design_compilation_is_one_versioned_record_authored_by_the_run_and_decides_nothing(wd):
     run = live_run(wd)
     p = pipeline(wd)
-    first = p.accept(run, proposal(run, "design_compilation.submit", {"compilation": compilation(wd.prj)}))
+    first = p.accept(run, proposal(run, "design_compilation.submit", {"compilation": compilation(wd.prj, wd)}))
     assert first["status"] == "ACCEPTED" and first["committed"]["entity"] == "record:design_compilation"
-    again = p.accept(run, proposal(run, "design_compilation.submit", {"compilation": compilation(wd.prj)}))
+    again = p.accept(run, proposal(run, "design_compilation.submit", {"compilation": compilation(wd.prj, wd)}))
     assert again["committed"]["id"] == first["committed"]["id"] and again["committed"]["version"] == 2
     rec = wd.proj("record:design_compilation", first["committed"]["id"])
     ev = [e.envelope for e in wd.store.iter_events() if e.envelope["subject"]["id"] == rec.entity_id][-1]
@@ -232,12 +248,39 @@ def test_a_design_compilation_is_one_versioned_record_authored_by_the_run_and_de
 
 def test_an_adr_draft_is_stored_proposed_and_only_accept_adr_can_accept_it(wd):
     run = live_run(wd)
+    led = json.loads((EX / "artifacts/claim-ledger/valid-full.json").read_text())
+    led["project_id"] = wd.prj
+    led["claims"] = [dict(led["claims"][0], id="CLM-1", status="SUPPORTED")]
+    stored = DS.put_artifact(wd.eng, DS.CLAIM_LEDGER, led, project_id=wd.prj, actor={"id": "erin", "kind": "human"},
+                             idempotency_key="ledger")
     body = json.loads((EX / "proposals/adr-draft/valid-min.json").read_text())
+    body["options"] = [dict(body["options"][0], name="sqlite", evidence_claims=["CLM-1"]),
+                       dict(body["options"][1], name="postgres")]
+    body.update(choice="sqlite", evidence_refs=[{"id": stored.entity_id, "version": stored.version}])
     ack = pipeline(wd).accept(run, proposal(run, "adr.draft", body))
-    assert ack["status"] == "ACCEPTED"
+    assert ack["status"] == "ACCEPTED"                 # the ledger's review is still pending: curable, so stored
     adr = wd.proj(f"record:{DS.ADR}", ack["committed"]["id"])
     assert adr.data["status"] == "PROPOSED" and thaw(adr.data["created_by"])["kind"] == "agent_role"
     assert adr.data["project_id"] == wd.prj
+
+
+def test_an_adr_draft_that_no_later_step_could_accept_is_refused_in_run_with_its_findings(wd):
+    """Real-model run 49504066819 stalled at P07 on two PROPOSED ADRs that cited no claim (phase 1 has no claim
+    ledger producer). The agent now hears it while it can still correct: every SR-04 error only the author can fix."""
+    run = live_run(wd)
+    p = pipeline(wd)
+    body = json.loads((EX / "proposals/adr-draft/valid-min.json").read_text())     # duplicate names, no claims
+    msg = errors(p.accept(run, proposal(run, "adr.draft", body)))
+    for f in ("duplicate option names", "no option cites a claim", "without evidence_refs",
+              "claims in the project's ledgers now: none", "do not submit an ADR"):
+        assert f in msg, (f, msg)
+    cited = dict(body, choice="a", options=[dict(body["options"][0], name="a", evidence_claims=["CLM-7"]),
+                                            dict(body["options"][1], name="b")],
+                 evidence_refs=[{"id": new_id("art"), "version": 1}])
+    msg = errors(p.accept(run, proposal(run, "adr.draft", cited)))
+    assert "cited claims not SUPPORTED: ['CLM-7']" in msg and "is not a stored artifact version" in msg
+    with wd.store.read() as u:
+        assert not list(u.projections.list(f"record:{DS.ADR}"))                       # nothing stored
 
 
 def test_a_research_plan_needs_a_research_run(wd):
@@ -358,3 +401,46 @@ def test_cr_0013_k1_validators_split_the_planning_members_off_the_envelope(wu):
     assert any("'DESCOPED' was expected" in p for p in split_planning_proposal(bad)[1])
     other = {"kind": "requirement.draft", "body": {"capabilities": []}}
     assert split_planning_proposal(other) == (other, [])
+
+
+def test_an_interface_contract_that_differs_from_the_compilation_is_refused_in_run(wd):
+    """Real-model run 49555651867 stalled at P07: four interface contracts differed from the design compilation's own
+    definition of their interfaces, so each needed a REVIEW nothing requests. The agent now hears it in run."""
+    run = live_run(wd)
+    p = pipeline(wd)
+    comp = compilation(wd.prj, wd)
+    contract = json.loads((EX / "artifacts/interface-contract/valid-min.json").read_text())
+    contract["project_id"] = wd.prj
+    same = comp["interfaces"][0]
+    # run 49580153320: before any compilation is accepted, a contract is refused (it would be a second source)
+    msg = errors(p.accept(run, proposal(run, "interface_contract.update", {"contract": dict(contract, interface=same)})))
+    assert "no design compilation of this project is accepted yet" in msg
+    assert p.accept(run, proposal(run, "design_compilation.submit", {"compilation": comp}))["status"] == "ACCEPTED"
+    changed = dict(same, signature={"key0": "y"})
+    msg = errors(p.accept(run, proposal(run, "interface_contract.update", {"contract": dict(contract, interface=changed)})))
+    assert f"interface {same['id']}" in msg and "['signature']" in msg and "revised design_compilation" in msg
+    with wd.store.read() as u:
+        assert not list(u.projections.list(f"record:{DS.INTERFACE_CONTRACT}"))        # nothing stored
+    msg = errors(p.accept(run, proposal(run, "interface_contract.update",
+                                        {"contract": dict(contract, interface=dict(same, id="IF-NEW"))})))
+    assert "defines no interface with this id" in msg                                 # not in the compilation
+    ack = p.accept(run, proposal(run, "interface_contract.update", {"contract": dict(contract, interface=same)}))
+    assert ack["status"] == "ACCEPTED", ack                                           # identical: accepted
+
+
+def test_a_design_compilation_must_bind_exactly_the_approved_requirement_versions(wd):
+    """Phase 2 w2 finding: P07 never compared the versions a design claims to be compiled from. The author is told in
+    run: a missing, older or unapproved requirement version is refused, nothing is stored."""
+    run = live_run(wd)
+    p = pipeline(wd)
+    good = compilation(wd.prj, wd)
+    (ref,) = good["requirement_versions"]
+    for bad, why in ((dict(good, requirement_versions=[dict(ref, version=ref["version"] - 1)]), "the APPROVED version is"),
+                     (dict(good, requirement_versions=[{"id": "req_01J00000000000000000000009", "version": 1}]),
+                      "not an APPROVED requirement"),
+                     (compilation(wd.prj), "omits APPROVED requirement")):
+        assert why in errors(p.accept(run, proposal(run, "design_compilation.submit", {"compilation": bad})))
+    with wd.store.read() as u:
+        assert not list(u.projections.list("record:design_compilation"))
+    assert p.accept(run, proposal(run, "design_compilation.submit", {"compilation": good}))["status"] == "ACCEPTED"
+

@@ -8,8 +8,16 @@ hand-entered: a gap in the ledger shows as a gap.
 Classes (the review's): CANDIDATE_READY, IMPLEMENTED_CONNECTED (IMPLEMENTED with integrated evidence and no open
 integration item), IMPLEMENTED_NOT_COMPOSED (IMPLEMENTED, component evidence or an open integration item), UNVERIFIED
 (IMPLEMENTED with no CI run recorded for its candidate), INCOMPLETE (IN_PROGRESS / NOT_STARTED) and
-BLOCKED_ON_OWNER (incomplete, and its ledger entry names an owner-controlled prerequisite). No story is ACCEPTED here:
-acceptance is the owner's, after independent review.
+BLOCKED_ON_OWNER (incomplete, and its ledger entry says `blocked_on: OWNER`; a note that only names an owner
+prerequisite stays INCOMPLETE, because implementation work may also be open: checkpoint 18 review CP18-08 on S1.15.1).
+No story is ACCEPTED here: acceptance is the owner's, after independent review.
+
+Evidence readiness (CP18-08), kept apart from the class: the kinds of evidence recorded for the story, never merged
+into one level: COMPONENT (its own tests), CONTRACT (tests pinning a frozen contract: K1-K6 conformance, parity,
+schemas), COMPOSED (ControlPlane tests on the production call path), RUNTIME (tests that launch the real runtime or
+sandbox in CI) and EXECUTION (a recorded KVM or real-model workflow run). Readiness: OPEN_INTEGRATION whenever a
+mandatory integration item is open (whatever else is recorded: never concealed), else EXECUTION_EVIDENCED (composed and
+an execution run), COMPOSED_EVIDENCED, COMPONENT_ONLY or NO_EVIDENCE.
 
   python tools/traceability_register.py [--out-dir candidates/integration]   # writes .md and .json
   python tools/traceability_register.py --check                               # exit 1 if a story is missing
@@ -19,6 +27,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -68,9 +77,11 @@ def classify(e: dict) -> tuple[str, list[str]]:
         later = [w for w in ("phase 2", "phase 3", "phase 4") if w in text]
         if later:
             return "INCOMPLETE", [f"ledger status {status}; depends on a {later[0]} capability (read the note)"]
+        if e.get("blocked_on") == "OWNER":
+            return "BLOCKED_ON_OWNER", ["incomplete; the ledger records blocked_on OWNER"]
         if any(w in text for w in OWNER_WORDS):
-            return "BLOCKED_ON_OWNER", ["incomplete; the ledger names an owner-controlled prerequisite (keyword match: "
-                                        "read the note)"]
+            return "INCOMPLETE", [f"ledger status {status}; the note names an owner-controlled prerequisite, but "
+                                  "implementation work is not recorded as finished (read the note)"]
         return "INCOMPLETE", [f"ledger status {status}"]
     open_items = _open_items(e.get("integration_pending"))
     if status == "CANDIDATE_READY":
@@ -98,6 +109,40 @@ def production_path(e: dict) -> list[str]:
     return sorted(set(out))
 
 
+CONTRACT_TEST = re.compile(r"tests/dev/test_(k[0-9]_|.*contract|.*conformance|.*parity|.*schemas)")
+LEVEL_KIND = {"component": "COMPONENT", "contract": "CONTRACT", "engine": "COMPOSED", "composed": "COMPOSED",
+              "runtime": "RUNTIME", "evidence": "COMPONENT"}
+
+
+def evidence_kinds(e: dict) -> dict[str, list[str]]:
+    """Every kind of evidence the ledger records for the story, with its references (CP18-08)."""
+    out: dict[str, list[str]] = {}
+    for t in e.get("acceptance_tests") or []:
+        out.setdefault("CONTRACT" if CONTRACT_TEST.match(str(t)) else "COMPONENT", []).append(str(t))
+    for lvl, refs in ((e.get("evidence_levels") or {}).get("levels") or {}).items():
+        out.setdefault(LEVEL_KIND.get(lvl, "COMPONENT"), []).extend(str(r) for r in refs or [])
+    if (comp := production_path(e)):
+        out.setdefault("COMPOSED", []).extend(comp)
+    cand = e.get("candidate") or {}
+    runs = [str(r) for r in (cand.get("extra_runs") or []) + (cand.get("runner_runs") or [])]
+    if runs:
+        out.setdefault("EXECUTION", []).extend(runs)
+    return {k: sorted(set(v)) for k, v in sorted(out.items())}
+
+
+def readiness(e: dict) -> str:
+    kinds = evidence_kinds(e)
+    if _open_items(e.get("integration_pending")):
+        return "OPEN_INTEGRATION"
+    if "COMPOSED" in kinds and "EXECUTION" in kinds:
+        return "EXECUTION_EVIDENCED"
+    if "COMPOSED" in kinds:
+        return "COMPOSED_EVIDENCED"
+    if kinds:
+        return "COMPONENT_ONLY"
+    return "NO_EVIDENCE"
+
+
 def build() -> dict:
     stories, req, led = backlog_stories(), rtm(), json.loads(LEDGER.read_text(encoding="utf-8"))
     ledger = led["stories"]
@@ -120,12 +165,15 @@ def build() -> dict:
             "evidence_scope": e.get("evidence_scope"), "ledger_status": e.get("status"),
             "candidate": {k: cand.get(k) for k in ("branch", "commit", "ci_run") if cand.get(k)},
             "open_integration": _open_items(e.get("integration_pending")),
-            "limitations": e.get("limitations"), "class": cls, "class_reasons": why})
+            "limitations": e.get("limitations"), "class": cls, "class_reasons": why,
+            "evidence_kinds": evidence_kinds(e), "evidence_readiness": readiness(e) if e else "NO_EVIDENCE"})
     counts: dict[str, int] = {}
+    ready: dict[str, int] = {}
     for x in rows:
         counts[x["class"]] = counts.get(x["class"], 0) + 1
-    return {"format": "asmh-phase1-traceability/1", "stories": len(rows), "missing_from_ledger": missing,
-            "classes": dict(sorted(counts.items())), "rows": rows}
+        ready[x["evidence_readiness"]] = ready.get(x["evidence_readiness"], 0) + 1
+    return {"format": "asmh-phase1-traceability/2", "stories": len(rows), "missing_from_ledger": missing,
+            "classes": dict(sorted(counts.items())), "evidence_readiness": dict(sorted(ready.items())), "rows": rows}
 
 
 def markdown(reg: dict) -> str:
@@ -134,11 +182,12 @@ def markdown(reg: dict) -> str:
            "ledger. No story is ACCEPTED here. A production path lists the composed (ControlPlane) tests the ledger "
            "records; `none recorded` means component evidence only.", "",
            f"Stories: {reg['stories']}. Classes: " + ", ".join(f"{k} {v}" for k, v in reg["classes"].items()) + ".",
-           ""]
+           "Evidence readiness: " + ", ".join(f"{k} {v}" for k, v in reg["evidence_readiness"].items()) + ". "
+           "CANDIDATE_READY is a builder submission status, not acceptance.", ""]
     if reg["missing_from_ledger"]:
         out += [f"Missing from the ledger: {', '.join(reg['missing_from_ledger'])}", ""]
     out += ["| Story | Title | Requirements | Design | Contracts | Implementation | Production path | Tests | "
-            "Evidence | Class |", "|---|---|---|---|---|---|---|---|---|---|"]
+            "Evidence | Class | Evidence readiness (kinds) |", "|---|---|---|---|---|---|---|---|---|---|---|"]
     for x in reg["rows"]:
         cand = x["candidate"]
         ev = (f"{x['ledger_status']}, {x['evidence_scope'] or 'scope unrecorded'}"
@@ -148,7 +197,8 @@ def markdown(reg: dict) -> str:
         cell = lambda v: "<br>".join(f"`{i}`" for i in v) if v else "none recorded"  # noqa: E731
         out.append(f"| {x['story']} | {x['title']} | {', '.join(x['requirements'])} | {' '.join(x['design'])} | "
                    f"{' '.join(x['contracts'])} | {cell(x['implementation'])} | {cell(x['production_path'])} | "
-                   f"{len(x['tests'])} acceptance test(s) | {ev} | {cls} |")
+                   f"{len(x['tests'])} acceptance test(s) | {ev} | {cls} | {x['evidence_readiness']} "
+                   f"({', '.join(f'{k} {len(v)}' for k, v in x['evidence_kinds'].items()) or 'none'}) |")
     pend = [x for x in reg["rows"] if x["open_integration"]]
     if pend:
         out += ["", "## Open integration items", ""]
@@ -164,12 +214,12 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     reg = build()
     if a.check:
-        print(json.dumps({k: reg[k] for k in ("stories", "missing_from_ledger", "classes")}, indent=1))
+        print(json.dumps({k: reg[k] for k in ("stories", "missing_from_ledger", "classes", "evidence_readiness")}, indent=1))
         return 1 if reg["missing_from_ledger"] or reg["stories"] != 105 else 0
     a.out_dir.mkdir(parents=True, exist_ok=True)
     (a.out_dir / "phase1-traceability-register.json").write_text(json.dumps(reg, indent=1) + "\n", encoding="utf-8")
     (a.out_dir / "phase1-traceability-register.md").write_text(markdown(reg), encoding="utf-8")
-    print(json.dumps({k: reg[k] for k in ("stories", "missing_from_ledger", "classes")}, indent=1))
+    print(json.dumps({k: reg[k] for k in ("stories", "missing_from_ledger", "classes", "evidence_readiness")}, indent=1))
     return 0
 
 

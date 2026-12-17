@@ -38,7 +38,7 @@ from asmh.core.api import PolicyDenied, SqliteStateStore  # noqa: E402
 from asmh.core.transitions import rebuild  # noqa: E402
 from tests.dev.test_crash_recovery import KillStore, Killer  # noqa: E402
 from tests.dev.test_integration_flow import Clock, _workspace, to_implementation  # noqa: E402
-from tests.dev.test_runflow import RunPlatform, post, result, started  # noqa: E402
+from tests.dev.test_runflow import RunPlatform, deliver, post, result, started  # noqa: E402
 
 KILLS = int(os.environ.get("ASMH_COMPOSED_CRASH_KILLS", "20"))
 # K2 outbox effects whose owner is composed by a ControlPlane method (checkpoint 8): credentials.revoke (B's broker,
@@ -88,6 +88,7 @@ class _DrillBackend:
 def drive(p) -> str:
     """Intake to a build task in VERIFYING through the composed runtime path. Returns the build task id."""
     impl, run, _tok = started(p)
+    deliver(p, run, impl)              # the IMPLEMENTATION row's deliverable (C's stage-obligation table, CR-0016 rev 2)
     r = post(p, run, "result", result(impl))
     assert r.status < 300, r.body
     assert p.state("task", impl) == "VERIFYING", p.state("task", impl)

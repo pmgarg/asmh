@@ -37,7 +37,7 @@ from asmh.adapters.conformance import PROBE_MAX_AGE, ProbeLedger, run_suite
 from asmh.adapters.sdk import rfc3339
 from asmh.adapters.container.sandbox import ContainerSandboxBackend
 from asmh.adapters.container.stores import PRIMARY_STORE, expected_workspace
-from asmh.adapters.runflow import record_model_provenance, record_run_context, run_checkpointer
+from asmh.adapters.runflow import record_context_strategy, record_model_provenance, record_run_context, run_checkpointer
 from asmh.adapters.workspaces import container_confinement_of, k1_workspace_of, run_profile
 from asmh.adapters.pi.adapter import IMAGE, PiAdapter
 from asmh.adapters.proposal_tool import kinds_for
@@ -87,11 +87,19 @@ def record_context_scan(engine: Any, run: Mapping[str, Any], scan: Mapping[str, 
                              expected_version=0 if p is None else p.version)
 
 
+def _delivered_reports():
+    """D's reader of the defect reports delivered to a task (ws-d-cp31, asmh.verify.api.delivered_reports). Absent on
+    a branch without D's failure route: then no task has delivered reports, and none are shown."""
+    from asmh.verify import api as verify_api
+    return getattr(verify_api, "delivered_reports", None)
+
+
 class PiTrial:
     def __init__(self, *, root: Path, model_profiles: Sequence[str], image: str = IMAGE, canaries: Sequence[str] = (),
                  run_timeout_s: int = 1800, clock: Callable[[], datetime] | None = None, probe: bool = True,
                  require_qualification: bool = True, runtime: Any = None,
-                 sandbox_backend: Callable[..., Any] | None = None, evaluation: bool = False):
+                 sandbox_backend: Callable[..., Any] | None = None, evaluation: bool = False,
+                 context_config: Mapping[str, Any] | None = None):
         """`runtime`: the launcher the adapter starts its sandbox with (compat = local container, or B's
         asmh.security.agent_vm.MicrovmRuntime). `sandbox_backend(adapter, workspace_ref_of=)`: B's SandboxManager
         backend (default ContainerSandboxBackend). `evaluation=True` (CP15-01): an evaluation trial's agent runs must
@@ -117,7 +125,7 @@ class PiTrial:
                                  bundle_resolver=self.bundles.resolve, endpoints=None, token_for=self._token,
                                  manifest_resolver=self._manifest_of, model_gateway_for=self._gateway,
                                  image=image, canaries=canaries, run_timeout_s=run_timeout_s, clock=self.clock,
-                                 criteria_of=self._criteria_of, runtime=runtime)
+                                 criteria_of=self._criteria_of, runtime=runtime, context_config=context_config)
         if evaluation and self.adapter.isolation != "microvm":
             raise PolicyDenied("an evaluation trial's adapter is not microVM-isolated (CP15-01)")
         self.adapter.profile_of = self._profile_of_request     # CR-0014: the adapter's own start check
@@ -225,11 +233,26 @@ class PiTrial:
              repo_of: Callable[[str], Any] | None = None,
              protected_of: Callable[[str], Sequence[Any]] | None = None,
              qa_reference_of: Callable[[str], Sequence[Any]] | None = None,
-             grader_material_of: Callable[[str], Sequence[Any]] | None = None) -> "PiTrial":
+             grader_material_of: Callable[[str], Sequence[Any]] | None = None,
+             usage: Callable[[str, Sequence[Any]], Any] | None = None,
+             profiles: Any = None,
+             verification_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
+             test_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
+             launch_configuration: bool = False, candidate_disk: bool = False) -> "PiTrial":
         from asmh.security.api import sandbox_plan
         self.cp, self.run_identity, self.gateway_for = cp, run_identity, model_gateway_for
         # C6: what answers each run's model calls is recorded from the composed gateway before the run starts
         self.adapter.on_model_provenance = lambda rid, prov: record_model_provenance(cp.engine, rid, prov)
+        # S1.8.2: the context strategy each run was started with, recorded before it starts
+        self.adapter.on_context_strategy = lambda rid, rec: record_context_strategy(cp.engine, rid, rec)
+        # S1.14.4: one usage record per answered model call, priced from the model-profile store (C05.2)
+        # S1.6.8: `profiles` is the model-profile store (C05.2, asmh.router.api.ModelProfiles); negotiation checks the
+        # routed model's normalised features against it, and usage records are priced from it by default
+        if usage is None and profiles is not None:
+            from asmh.api.api import RunUsageRecorder
+            usage = RunUsageRecorder(cp.engine, profiles)
+        if usage is not None:
+            self.adapter.on_model_calls = usage
         if policy is None:                    # B's real decider, its floor confined by this runtime's write roots
             policy = cp.run_permissions(confinement_of=self.confinement_of)
         self.b2 = cp.run_endpoints(policy=policy, policy_bundle=policy_bundle, run_identity=run_identity,
@@ -264,10 +287,21 @@ class PiTrial:
                                               require_declaration=self.evaluation)
         elif self.evaluation:
             raise PolicyDenied("an evaluation trial scans contexts with the plane's own protected inventory (C4)")
+        # run 20: Pi's maxTokens/contextWindow are the run's pinned profile's: from the profile store when one is
+        # composed, else the profile document. Without both limits the start is refused (never a guessed limit).
+        self.adapter.model_profile_of = lambda req: (
+            profiles(req.get("model_profile")) if profiles is not None and req.get("model_profile") else
+            None if profiles is not None else profile_document)
         self.context = TaskContext(cp.store, bundles=self.bundles, model_of=lambda t: (model(t)[0], profile_document),
                                    gateway_allows=gateway_allows, proposal_kinds_of=lambda role, kind: kinds_for(role, kind, composed),
                                    protected_of=protected_of,      # C4: D's protected bodies, reference criteria
-                                   scan_evidence=lambda run, scan: record_context_scan(cp.engine, run, scan))
+                                   scan_evidence=lambda run, scan: record_context_scan(cp.engine, run, scan),
+                                   policies_served=self.catalogue.served_policies,   # run 14: what T03 can lease
+                                   delivered_reports=_delivered_reports(),          # run 19: D's defect reports
+                                   verification_environment=verification_environment,   # run 24: how D runs it
+                                   test_environment=test_environment,               # run 25: how D runs a test
+                                   launch_configuration=launch_configuration,       # CR-0020, once D composes it
+                                   candidate_disk=candidate_disk)                   # CR-0022, once D composes it
         builder = RequestBuilder(cp.store, context=self.context, tools=tools or (lambda t: list(TOOLS)),
                                  middleware=self._middleware_ref, credentials=credentials or (lambda r: "trial-runtime"),
                                  policy_bundle=lambda r: policy_bundle(r.get("id", "")), model=model,
@@ -275,12 +309,20 @@ class PiTrial:
                                  checkpoint_context=self.bundles.find, started=record_run_context(cp.engine))
         self.request_builder = builder
         # batch 22: a control-plane suspension (consultation T07) first checkpoints the run (checkpoint_current)
-        self.checkpoint = run_checkpointer(cp.engine, cp.checkpoints.write, workspace_path_of=self.run_workspace_path)
+        self.checkpoint = run_checkpointer(cp.engine, cp.checkpoints.write, workspace_path_of=self.run_workspace_path,
+                                           workspace_mode_of=lambda rid: self.workspace_of(rid).get("mode"))
         reqs = getattr(cp, "requirements", None)
         if reqs is not None and getattr(reqs, "checkpoint", None) is None:     # until A composes the port
             reqs.checkpoint = self.checkpoint
+        cp.run_checkpoint = self.checkpoint     # A's plane port (BudgetControl checkpoints before T07, ws-a-cp18i)
+        path_extra = {}
+        if profiles is not None:
+            if "profiles" not in inspect.signature(cp.runtime_path).parameters:
+                raise PolicyDenied("this control plane's runtime_path takes no model-profile store (S1.6.8): "
+                                   "compose A's runtime_path(profiles=) first")
+            path_extra["profiles"] = profiles
         self.manager = cp.runtime_path(adapters=self.catalogue.adapters, probes=self.probes, sandbox=sandbox,
-                                       request_builder=builder)
+                                       request_builder=builder, **path_extra)
         # C1: start/resume refuse an unqualified runtime at the manager (set here until A's runtime_path takes it)
         self.manager.qualification_of = lambda adapter: self._qualification_of_decl(adapter.declare())
         self.launcher = RunLauncher(cp.engine, self.catalogue)

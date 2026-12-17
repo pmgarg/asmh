@@ -12,6 +12,16 @@ from asmh.sched.leases import LeaseManager
 from asmh.sched.project import ProjectLifecycle, approved_requirement_refs, fire_project
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, allowed_task_kinds
 
+
+@pytest.fixture(autouse=True)
+def _no_request_in_these_fixtures(monkeypatch):
+    """These unit fixtures build projects without an accepted request, so CR-0021's approved-set coverage (P03/P04,
+    P07, the design committer) would fail closed on every one. They test the other rules with the coverage pass off;
+    tests/dev/test_run41_approved_coverage.py and the scripted trials test the gates with it on."""
+    import asmh.req.coverage as cov
+    monkeypatch.setattr(cov, "REQUEST_COVERAGE", False)
+
+
 K2 = k2()
 SVC = {"id": "asmh-control-plane", "kind": "service"}
 OWNER = {"id": "usr-owner", "kind": "human"}

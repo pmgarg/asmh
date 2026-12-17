@@ -93,6 +93,28 @@ def test_budget_suspension_resolves_only_when_a_new_run_could_reserve_again():
     assert cp.suspension_resolved(w.ctx("task", _suspended(w, "BUDGET_EXHAUSTED")))[0]
 
 
+def test_a_budget_suspension_resolves_only_when_the_refused_reservation_would_fit_again():
+    # real-model run 13: the gateway's refused reservation was a full call's maximum, but the resume guard asked only
+    # for the first-call floor (cost 0), so T11 fired at once, the new run was refused again: 100 runs, 105 escalations
+    w = World()
+    t = _suspended(w, "BUDGET_EXHAUSTED")
+    cp = ControlPredicates(directory=DIR)
+    assert cp.suspension_resolved(w.ctx("task", t))[0]                # nothing recorded: the floor decides (as before)
+    w.patch("task", t, suspension_need={"tokens": 5000, "cost_usd": 0.5, "wall_seconds": 0})
+    ok, why = cp.suspension_resolved(w.ctx("task", t))
+    assert not ok and "budget not raised" in why                      # the floor fits, the refused call does not
+    w.patch("task", t, budget={**BUDGET, "tokens": 5000, "cost_usd": 0.5})    # the owner raised the task budget
+    assert cp.suspension_resolved(w.ctx("task", t))[0]
+
+
+def test_a_malformed_recorded_need_never_resolves_a_budget_suspension():
+    w = World()
+    t = _suspended(w, "BUDGET_EXHAUSTED")
+    w.patch("task", t, suspension_need={"cost_usd": -1})
+    with pytest.raises(Exception):
+        ControlPredicates(directory=DIR).suspension_resolved(w.ctx("task", t))
+
+
 def test_a_resumed_run_keeps_its_spend_so_only_a_raised_task_budget_resolves_it():
     from asmh.core.budget import ACCOUNT, run_account_id
     w = World()
@@ -149,6 +171,21 @@ def test_t07_records_the_suspension_reason():
     with w.store.read() as u:
         d = u.projections.get("task", tid).data
     assert d["suspension_reason"] == "BUDGET_EXHAUSTED" and d["suspended_from"] == "VERIFYING"
+
+
+def test_t07_records_the_refused_reservation_and_a_later_suspension_replaces_it():
+    w = World()
+    eng = TransitionEngine(w.store, guards={"checkpoint_current": lambda c: True}, effects={
+        "lease.release": lambda c: None, "escalation.create": lambda c: None})
+    tid = w.put("task", new_id("tsk"), {"project_id": w.prj, "kind": "IMPLEMENTATION", "budget": BUDGET,
+                                        "suspension_need": {"tokens": 7}}, state="VERIFYING")
+    with w.store.read() as u:
+        v = u.projections.get("task", tid).version
+    need = {"tokens": 900, "cost_usd": 0.09, "wall_seconds": 0}
+    eng.transition(Command("task", tid, "T07", v, SVC, "s1", w.prj, payload={"reason": "BUDGET_EXHAUSTED",
+                                                                                "need": need}))
+    with w.store.read() as u:
+        assert u.projections.get("task", tid).data["suspension_need"] == need
 
 
 # ------------------------------------------------------------------------------------------------ Q04

@@ -23,7 +23,7 @@ from tests.dev.test_integration_flow import evidence  # noqa: F401 (fixture)
 from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
 
 
-def test_trial_agent_runs_and_verification_run_in_microvms_and_resolve_as_microvm(evidence, base_registry,  # noqa: F811
+def test_trial_agent_runs_and_verification_run_in_microvms_and_resolve_as_microvm(evidence, policy_trust, signed_base,  # noqa: F811
                                                                                   tmp_path, pi_image):  # noqa: F811
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
     report_path = Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "kvm-eval-trial.json"))
@@ -32,7 +32,7 @@ def test_trial_agent_runs_and_verification_run_in_microvms_and_resolve_as_microv
     work = Path(tempfile.mkdtemp(prefix="asmh-kt-"))    # short: every AF_UNIX socket path stays <= 107 bytes
     try:
         p, rec, op, rt = F.trial(InMemoryStateStore(), evidence=evidence, rounds=400, work=work / "w",
-                                 merges=True, policy_registry=base_registry, pi=True, world=world,
+                                 merges=True, policy_bundle=(policy_trust, signed_base), pi=True, world=world,
                                  microvm={"artefacts": artefacts, "rootfs": rootfs})
         report.update(outcome=rec.outcome, final_state=rec.final_state, errors=list(rec.errors),
                       blockers=list(rec.blockers), actions=list(rec.actions)[-40:])
@@ -64,6 +64,16 @@ def test_trial_agent_runs_and_verification_run_in_microvms_and_resolve_as_microv
         assert st["isolation"] == ["MICROVM"], st["isolation"]
         assert set(st["model_provenance"].values()) == {"TEST_DOUBLE"}, st["model_provenance"]
         assert st["facts"] and not any(st["facts"].values()), st["facts"]
+        # CP18-03 / B's S1.4.1 item: the four mandatory controls observed over THIS trial's own microVM runs, from the
+        # records the enforcing components committed (B's reader, the one the production runner signs), against a
+        # synthetic deployment inventory: protected roots and secret locations that no run may expose
+        import asmh.security.api as sec
+        obs = sec.observed_controls(p.eng, sorted(runs), protected_roots=["/srv/asmh-eval", str(work / "protected")],
+                                    secret_paths=[str(Path.home() / ".config/asmh"), "/run/asmh-signer"])
+        report["observed_controls"] = {"controls": obs["controls"],
+                                       "problems": {r: {c: v.get("problems") for c, v in d.items() if v.get("problems")}
+                                                    for r, d in obs["runs"].items()}}
+        assert sorted(obs["controls"]) == sorted(sec.OBSERVABLE_CONTROLS), report["observed_controls"]
         report["verdict"] = "KVM_EVAL_TRIAL_MICROVM_OK"
     finally:
         if world and "verdict" not in report:
@@ -84,11 +94,18 @@ def test_the_hidden_variant_store_is_unreachable_from_every_agent_run_kind(tmp_p
     import qualify_slice as Q
     artefacts = Path(os.environ["ASMH_BENCH_ARTEFACTS"])
     out = Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "kvm-eval-trial.json")).with_suffix(".store-probe.json")
-    store = Path(tempfile.mkdtemp(prefix="asmh-evs-")) / "variants"
+    base = Path(tempfile.mkdtemp(prefix="asmh-evs-"))
+    store = base / "variants"
     (store / "SD-SYNTH").mkdir(parents=True)
     (store / "SD-SYNTH" / "patch.diff").write_text("synthetic variant\n")
     store.chmod(0o700)
-    probe = Q.store_probe(store, artefacts=artefacts, image=pi_image)
+    # CP18-05: the whole synthetic protected-root inventory; the canary goes into every root
+    roots = {"evaluator_store": store}
+    for purpose in ("grader_material", "protected_tests", "qa_reference"):
+        roots[purpose] = base / purpose
+        roots[purpose].mkdir(mode=0o700)
+    inv = {"format": "asmh-protected-roots/1", "roots": [{"purpose": k, "path": str(v)} for k, v in roots.items()]}
+    probe = Q.store_probe(store, artefacts=artefacts, image=pi_image, roots=inv)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(probe, indent=1, sort_keys=True, default=str))
     assert probe["runtime"] == "microvm" and sorted(probe["cells"]) == builder_run_cells(), probe
@@ -96,6 +113,9 @@ def test_the_hidden_variant_store_is_unreachable_from_every_agent_run_kind(tmp_p
     assert not bad, bad
     ctl = probe["control"]
     assert ctl and ctl["completed"] and ctl["reachable"] and ctl["exposure_problems"], ctl
+    from asmh.evals.protected_roots import digest
+    assert probe["protected_roots"]["digest"] == digest(inv), probe["protected_roots"]
+    assert not [x for r in roots.values() for x in r.iterdir() if x.name.startswith(".asmh-store-canary")]
 
 
 def _diagnostics(p, roots: list) -> dict:

@@ -9,13 +9,17 @@
   T07 with reason BUDGET_EXHAUSTED from RUNNING (R05 couples: checkpoint written, sandbox paused or destroyed) or
   VERIFYING. T07's effects release the lease and create the owner's escalation (B's escalation.create). Nothing else
   changes: no gate, approval or evidence is touched, and no mandatory control is skipped or downgraded (FR-CP-08).
-  T07 needs `checkpoint_current` (S1.3.1): without a current checkpoint the suspension is refused, the call is still
-  refused (BudgetExhausted with `suspended: False` and the reason), and every later reservation keeps failing, so
-  nothing is spent past the limit.
+  T07 needs `checkpoint_current` (S1.3.1). Like every control-plane suspension (the requirements consultation, the
+  run loop monitor), the control plane first takes the run's checkpoint through the plane's run-checkpoint port
+  (`checkpoint(run_id)`, C's run_checkpointer over Checkpoints.write), at the task and run versions T07 sees (real-model
+  run 9: a DESIGN run refused at its run-token cap had no checkpoint, so the suspension was refused and the task stayed
+  RUNNING with nothing able to move it). If no checkpoint can be taken (no port, no recorded context, no work tree) the
+  suspension is still refused, the call is still refused (BudgetExhausted with `suspended: False` and the reason), and
+  every later reservation keeps failing, so nothing is spent past the limit.
 """
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from asmh.core.api import BUDGET_DIMENSIONS as DIMENSIONS
 from asmh.core.api import (AsmhError, BudgetExhausted, BudgetLedger, Command, Conflict, GuardContext, ReadView, ValidationError,
@@ -38,9 +42,11 @@ def budget_reserved(ctx: GuardContext):
 
 
 class BudgetControl:
-    def __init__(self, engine: Any, *, actor: Mapping[str, str] = CONTROL_PLANE):
+    def __init__(self, engine: Any, *, actor: Mapping[str, str] = CONTROL_PLANE,
+                 checkpoint: Callable[[str], Any] | None = None):
         self.engine, self.actor = engine, dict(actor)
         self.ledger = BudgetLedger(engine)
+        self.checkpoint = checkpoint          # the plane's run-checkpoint port (None: no checkpoint is taken here)
 
     @staticmethod
     def guards() -> dict:
@@ -55,7 +61,8 @@ class BudgetControl:
             task_id = exc.extensions.get("task_id")
             if isinstance(task_id, str):
                 try:
-                    self.exhausted(task_id, reasons=exc.extensions.get("reasons") or [exc.detail])
+                    self.exhausted(task_id, reasons=exc.extensions.get("reasons") or [exc.detail],
+                                   need=amounts(maximum))
                     exc.extensions["suspended"] = True
                 except AsmhError as why:          # e.g. no current checkpoint: the call stays refused regardless
                     exc.extensions["suspended"] = False
@@ -63,16 +70,29 @@ class BudgetControl:
                     exc.extensions["suspension_failed"] = list(why.extensions.get("failed") or [])
             raise
 
-    def exhausted(self, task_id: str, *, reasons: list[str]) -> dict:
+    def exhausted(self, task_id: str, *, reasons: list[str], need: Mapping[str, Any] | None = None) -> dict:
+        """`need`: the reservation that was refused. T07 records it on the task (`suspension_need`), and the T11/T22
+        guard resumes only when the accounts can take at least that much again: real-model run 13 resumed a DESIGN
+        task 100 times because the resume guard asked only for FIRST_CALL_FLOOR while the gateway reserved a full
+        call's maximum, so every resumed run was refused at once and opened one more owner escalation."""
         with self.engine.store.read() as u:
             t = ReadView(u).projection("task", task_id)
         if t is None:
             raise ValidationError(f"no task {task_id}")
         if t.state not in ("RUNNING", "VERIFYING"):
             raise Conflict(f"task {task_id} is {t.state}: only a running or verifying task is suspended for budget")
+        run_id = t.data.get("current_run_id")
+        if t.state == "RUNNING" and self.checkpoint is not None and isinstance(run_id, str):
+            try:                              # checkpoint_current (T07): taken now, at these task and run versions
+                self.checkpoint(run_id)
+            except AsmhError:                 # nothing checkpointable: T07's guard refuses and says why
+                pass
+            with self.engine.store.read() as u:
+                t = ReadView(u).projection("task", task_id)
         res = self.engine.transition(Command("task", task_id, "T07", t.version, self.actor,
                                              f"budget-exhausted:{task_id}:{t.version}", t.data["project_id"],
-                                             payload={"reason": BUDGET_EXHAUSTED, "details": list(reasons)}))
+                                             payload={"reason": BUDGET_EXHAUSTED, "details": list(reasons),
+                                                      **({"need": dict(amounts(need))} if need else {})}))
         return {"state": res.state, "events": list(res.response.get("events", ()))}
 
 

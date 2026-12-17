@@ -43,20 +43,22 @@ def keys(tmp_path_factory):
 
 
 def _kid(pub):
-    return register_entry(pub, "x", registered_by="t")["key_id"]
+    return register_entry(pub, "x", use="QUALIFIED", registered_by="t")["key_id"]
 
 
 @pytest.fixture(scope="module")
 def register(keys):
-    e = [register_entry(keys["qa"][1], QA_ID, registered_by="owner-prateek", now="2026-12-13T10:00:00Z"),
-         dict(register_entry(keys["revoked"][1], "qa-rex", registered_by="owner-prateek", now="2026-12-13T10:00:00Z"),
+    e = [register_entry(keys["qa"][1], QA_ID, use="QUALIFIED", registered_by="owner-prateek", now="2026-12-13T10:00:00Z"),
+         dict(register_entry(keys["revoked"][1], "qa-rex", use="QUALIFIED", registered_by="owner-prateek",
+                             now="2026-12-13T10:00:00Z"),
               status="REVOKED")]
     return QaSignerRegister(e)
 
 
-def attest(keys, template=TEMPLATE, criteria=REF, *, who=QA_ID, key="qa", protocol=PROTOCOL, scope=SLICE):
+def attest(keys, template=TEMPLATE, criteria=REF, *, who=QA_ID, key="qa", protocol=PROTOCOL, scope=SLICE,
+           use="QUALIFIED"):
     body = attestation_body(template, qa_identity=who, key_id=_kid(keys[key][1]), criteria=criteria,
-                            protocol_digest=protocol, scope=scope, attested_at=clock())
+                            protocol_digest=protocol, scope=scope, attested_at=clock(), use=use)
     return sign_attestation(body, keys[key][0])
 
 
@@ -104,7 +106,8 @@ def test_the_operator_registers_the_signed_template_for_this_project_and_its_cur
     assert row["attestation"] == {"qa": {"kind": "human", "id": QA_ID}, "key_id": _kid(keys["qa"][1]),
                                   "attested_at": clock(), "body_digest": record_digest(att["body"]),
                                   "signature": att["signature"], "template_digest": template_digest(TEMPLATE),
-                                  "protocol_digest": PROTOCOL, "scope": {"slice": SLICE, "projects": "EVALUATION"}}
+                                  "protocol_digest": PROTOCOL, "scope": {"slice": SLICE, "projects": "EVALUATION"},
+                                  "use": "QUALIFIED"}
     assert row["registrar"] == EVAL_OPERATOR
     assert row["mappings"] == [{"requirement": {"id": t.rid, "version": 1}, "criterion": f"{t.rid}.AC1",
                                 "reference_criterion": SLICE_CRIT, "obligations": [att["body"]["obligations"]["J-add"]],
@@ -165,7 +168,7 @@ def test_only_a_human_qa_attests_never_the_operator(keys, register):
         with pytest.raises(PolicyDenied, match="not a human in the QA role"):
             t.register(attest(keys, who=who))
         with pytest.raises(ValidationError, match="not a human QA identity"):
-            QaSignerRegister([register_entry(keys["rogue"][1], who, registered_by="owner")])
+            QaSignerRegister([register_entry(keys["rogue"][1], who, use="QUALIFIED", registered_by="owner")])
     svc = attest(keys)
     svc["body"]["qa"]["kind"] = "service"
     with pytest.raises(PolicyDenied, match="not a human in the QA role"):

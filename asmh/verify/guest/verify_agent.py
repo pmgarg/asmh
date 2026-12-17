@@ -12,9 +12,15 @@ Modes (job["mode"]):
   build / own_tests  the candidate's command as uid 10001 (no capabilities, no_new_privs) in /ws
   in_process         the trusted runner (/runner/inproc_runner.py) as uid 0 holding ONLY CAP_SETUID/CAP_SETGID; its
                      child drops to 10001 before importing candidate code; the report goes to /out/res (uid 0)
-  service            the candidate's service as uid 10001 on 127.0.0.1:<port>; once it accepts connections, the
+  service            the candidate's service as uid 10001 on 127.0.0.1:<port> (environment: ENV plus the validated
+                     startup settings ``env`` of the job, CR-0020); once it accepts connections, the
                      agent serves it on vsock port <vsock_port> (the declared test interface, LLD C19.1
-                     test_interface_only) and nothing else; the host ends the VM
+                     test_interface_only) and nothing else; the host ends the VM. CR-0022: with a job ``disk``
+                     the service runs in a size-capped tmpfs /mnt/work (empty or a copy of the candidate); the agent
+                     lists it (/opt/asmh/disk_list.py, as root) to out/disk_start.json before the start and, when
+                     the HOST asks on the privileged vsock port DISK_CONTROL_PORT (bound before the candidate
+                     runs; the host relay never forwards it), stops every candidate process (SIGTERM, 5 s, KILL)
+                     and lists it again to out/disk_end.json
   driver             the controller's black-box driver (protected tests, no candidate code) as uid 10001; "candidate"
                      resolves to 127.0.0.1, where the agent forwards each connection to the host on vsock CID 2
                      <vsock_port> (the host relays it to the candidate VM). It listens only once the host relay answers.
@@ -39,6 +45,9 @@ ENV = {"PATH": f"{VENV}:/usr/local/bin:/usr/bin:/bin", "PYTHONHASHSEED": "0", "P
 DROP = ["setpriv", f"--reuid={CAND_UID}", f"--regid={CAND_UID}", "--clear-groups", "--inh-caps=-all",
         "--bounding-set=-all", "--no-new-privs"]
 RUNNER_CAPS = ["setpriv", "--inh-caps=-all", "--bounding-set=-all,+setuid,+setgid", "--no-new-privs"]
+DISK_CONTROL_PORT = 1022            # < 1024: only the root agent can bind it (CR-0022 stop-and-list request)
+DISK_LIST = "/opt/asmh/disk_list.py"
+WORK = "/mnt/work"                  # the rootfs is read-only: under the agent's /mnt tmpfs
 
 
 def run(*a, **kw):
@@ -132,13 +141,92 @@ def wait_tcp(port, deadline):
     return False
 
 
+def service_env(job):
+    """The candidate service's environment: the agent's fixed ENV plus the startup settings the host's verification
+    controller validated for this test (CR-0020 ``launch_env``). A setting may never replace an ENV variable, and a name
+    or value that is not a plain single-line string is refused (ValueError: the agent reports an error, never a result)."""
+    extra = job.get("env") or {}
+    if not isinstance(extra, dict):
+        raise ValueError("launch env must be a mapping")
+    env = dict(ENV)
+    for k, v in sorted(extra.items()):
+        if not isinstance(k, str) or not isinstance(v, str) or not k or not k.replace("_", "").isalnum() \
+                or not k[0].isalpha() or any(c in v for c in "\0\r\n"):
+            raise ValueError(f"launch setting {k!r} refused (names [A-Za-z][A-Za-z0-9_]*, single-line string values)")
+        if k in env:
+            raise ValueError(f"launch setting {k} would replace the verifier's own {k}")
+        env[k] = v
+    return env
+
+
+def disk_job(job):
+    """The job's CR-0022 disk request {start, mib, max_entries, max_hash_bytes} (None: none); ValueError if malformed."""
+    d = job.get("disk")
+    if d is None:
+        return None
+    if not isinstance(d, dict) or d.get("start") not in ("empty", "candidate") or not isinstance(d.get("mib"), int) \
+            or not 1 <= d["mib"] <= 1024:
+        raise ValueError("disk request must be {start: empty|candidate, mib: 1..1024}")
+    return d
+
+
+def list_work(d, name):
+    r = subprocess.run(["python3", "-I", DISK_LIST, WORK, str(int(d.get("max_entries", 10000))),
+                        str(int(d.get("max_hash_bytes", 32 << 20)))], capture_output=True, env=dict(ENV), timeout=300)
+    write(name, r.stdout.decode() if r.returncode == 0 else json.dumps(
+        {"error": "listing failed: " + r.stderr.decode(errors="replace")[-300:]}))
+
+
+def prepare_work(d):
+    os.makedirs(WORK, exist_ok=True)
+    run("mount", "-t", "tmpfs", "-o", f"mode=0755,size={int(d['mib'])}m,nosuid,nodev", "work", WORK)
+    if d["start"] == "candidate":
+        run("cp", "-a", "/ws/.", WORK + "/")
+    run("chown", "-R", "-h", f"{CAND_UID}:{CAND_UID}", WORK)
+    list_work(d, "disk_start.json")
+
+
+def stop_and_list(proc, d, control):
+    """Serve the host's single stop-and-list request on the control port, then return."""
+    c, _ = control.accept()
+    try:
+        c.settimeout(30)
+        if c.recv(16).strip() != b"stop":
+            return
+        try:
+            os.killpg(proc.pid, 15)
+        except OSError:
+            pass
+        end = time.time() + 5
+        while proc.poll() is None and time.time() < end:
+            time.sleep(0.1)
+        subprocess.run(["pkill", "-KILL", "-u", str(CAND_UID)], capture_output=True)   # also any detached process
+        proc.wait()
+        list_work(d, "disk_end.json")
+        os.sync()
+        c.sendall(b"done\n")
+    finally:
+        c.close()
+
+
 def service(job):
+    d = disk_job(job)
+    if d is not None:
+        prepare_work(d)
     run("mount", "-o", "remount,ro", "/ws")           # the candidate under black-box test holds its code read-only
     port, vport = int(job["port"]), int(job["vsock_port"])
-    env = dict(ENV)
+    env = service_env(job)
+    control = None
+    if d is not None:                                 # bound before the candidate runs: it can never take the port
+        control = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+        control.bind((socket.VMADDR_CID_ANY, DISK_CONTROL_PORT))
+        control.listen(1)
     log = open(os.path.join(OUT, "log"), "wb")
-    subprocess.Popen([*DROP, "timeout", "-s", "KILL", str(int(job["timeout_s"])), *job["argv"]], cwd="/ws", env=env,
-                     stdout=log, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen([*DROP, "timeout", "-s", "KILL", str(int(job["timeout_s"])), *job["argv"]],
+                            cwd=WORK if d is not None else "/ws", env=env, stdout=log, stderr=subprocess.STDOUT,
+                            start_new_session=True)
+    if control is not None:
+        threading.Thread(target=stop_and_list, args=(proc, d, control), daemon=True).start()
     ready = wait_tcp(port, time.time() + float(job.get("ready_s", 60)))
     write("ready", "1\n" if ready else "0\n")
     if not ready:

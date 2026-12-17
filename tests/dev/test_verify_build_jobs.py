@@ -127,7 +127,8 @@ def test_an_unsupported_claim_is_a_gap_and_t12_is_refused(b):
     b.result = dict(b.result, claims=["everything works"])
     (act,) = b.vc.work(b.p.prj, build_job=b.jobs())
     assert act["action"] == "T12_REFUSED" and any("no_unresolved_gap" in f for f in act["failed"]), act
-    assert b.p.state("task", b.task) == "VERIFYING"
+    # run 19 (D cp31): a refusal that is no failure of the candidate escalates by T10, never stays VERIFYING
+    assert act["route"]["action"] == "T10" and b.p.state("task", b.task) == "FAILED_TERMINAL"
 
 
 def test_missing_inputs_leave_the_request_waiting_with_nothing_recorded(b):

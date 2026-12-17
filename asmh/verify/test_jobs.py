@@ -19,6 +19,13 @@ requirement stays PROPOSED until a human TEST_REVIEW is granted (FR-VR-06), whic
   GRANTED review into the store (``record_review`` re-checks the binding and that a human decided), re-requests one when
   a critical test has no live request bound to it as it is now (requirement changed, request expired), and reports a
   DENIED review without asking again.
+* Bounded rework (CR-0016 revision 2, APPROVED 2026-12-15; review CP18-01): a DENIED TEST_REVIEW of a test as it is
+  now (the binding unchanged) gets ONE rework TEST_AUTHORING job carrying the denial (reason ``{type REVIEW_DENIED, id,
+  record: handle, digest: body digest, findings}``, findings = the deciding service's recorded checks when the CR-0012
+  evaluation operator denied). At most :data:`MAX_REWORK` rework jobs per order key, counted from committed
+  ``record:test_rework`` records (one per (key, attempt slot), created with expected_version 0, so restarts, duplicate
+  steps and concurrent steps never exceed the bound); then the obligation is ESCALATED to the owner (an ESCALATION
+  approval, no task). Nothing is granted, no reviewer or check changes: the new test needs its own TEST_REVIEW.
 * Fail closed: no current design record or no valid compilation -> nothing to order (P07 refuses anyway); no protected
   store composed -> ``NO_STORE`` and nothing ordered.
 """
@@ -28,18 +35,25 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record, design_record_digest
-from asmh.core.api import AsmhError, ReadView, Unavailable, new_id, record_digest, thaw
+import hashlib
+
+from asmh.core.api import AsmhError, Conflict, NotFound, ReadView, Unavailable, new_id, record_digest, thaw
 from asmh.policy.api import binds_digest
-from asmh.schemas import k5
+from asmh.verify.failure_route import DISPUTE_RECORD
+from asmh.verify import launch as LAUNCH
 from asmh.verify.jobs import CONTROLLER, order_verification_job
+from asmh.verify.obligations import cli_only_criteria, cli_only_obligation
 
 REVIEW_SUBJECT = "protected_test"
 REVIEW_EXPIRES_S = 7 * 86400
 
 
 def review_binds(item: Mapping) -> dict:
-    """What a TEST_REVIEW of an awaiting test must bind (ProtectedTestStore.review_binding_problems checks the same)."""
-    return {"artifact_digests": [item["body_digest"]], "requirement_versions": [dict(item["requirement"])]}
+    """What a TEST_REVIEW of an awaiting test must bind (ProtectedTestStore.review_binding_problems checks the same):
+    the body digest and, for a test with launch settings, their configuration digest (CR-0020) and, for a test with a
+    disk expectation, its digest (CR-0022)."""
+    extra = [item[k] for k in ("launch_configuration_digest", "disk_expectation_digest") if item.get(k)]
+    return {"artifact_digests": [item["body_digest"], *extra], "requirement_versions": [dict(item["requirement"])]}
 
 
 def _request_review(approvals: Any, project_id: str, item: Mapping, requested_by: Mapping, required_role: str,
@@ -49,7 +63,11 @@ def _request_review(approvals: Any, project_id: str, item: Mapping, requested_by
                              scope={"action": "approve.TEST_REVIEW", "target": f"{REVIEW_SUBJECT}/{h}"},
                              binds=review_binds(item), subject=(REVIEW_SUBJECT, h), requested_by=dict(requested_by),
                              required_role=required_role, expires_in_s=REVIEW_EXPIRES_S,
-                             idempotency_key=f"test-review:{h}:{r['id']}@{r['version']}:{item['body_digest']}:{attempt}")
+                             idempotency_key=f"test-review:{h}:{r['id']}@{r['version']}:{item['body_digest']}"
+                                             + (f":{item['launch_configuration_digest']}"
+                                                if item.get("launch_configuration_digest") else "")
+                                             + (f":{item['disk_expectation_digest']}"
+                                                if item.get("disk_expectation_digest") else "") + f":{attempt}")
 
 
 def protected_test_binds(store_of: Callable[[str], Any]) -> Callable[[Any, str], dict | None]:
@@ -67,6 +85,34 @@ def protected_test_binds(store_of: Callable[[str], Any]) -> Callable[[Any, str],
     return binds
 
 
+QUALIFICATION_SUBJECT = "protected_test_qualification"     # = B's asmh.policy.api.TEST_REVIEW_QUALIFICATION_SUBJECT
+
+
+def qualification_test_binds(store_of: Callable[[str], Any]) -> Callable[[Any, str], dict | None]:
+    """Binds provider for approval subject type ``protected_test_qualification`` (CR-0024 condition 8, B ws-b-policy
+    4d14cbd): (view, handle) -> what a human qualification review of that test binds NOW: the TEST_REVIEW binds (body
+    digest + requirement at the version in force, launch/disk digests) plus the candidate evidence ids recorded for its
+    packet (store.record_qualification_evidence). None when no single project requests it, there is no store, the test
+    is unknown or not critical, or no evidence is recorded (B fails closed). ``protected_test`` binds stay unchanged."""
+    def binds(view: Any, handle: str) -> dict | None:
+        pids = {p.data.get("project_id") for p in view.projections("approval")
+                if (p.data.get("subject") or {}) == {"type": QUALIFICATION_SUBJECT, "id": handle}}
+        if len(pids) != 1:
+            return None
+        store = store_of(pids.pop())
+        if store is None:
+            return None
+        try:
+            ids = store.qualification_evidence(handle)
+        except NotFound:
+            return None
+        now = store.review_binds_now(CONTROLLER, handle, purpose="qualification review binds (CR-0024 C8)")
+        if now is None or not ids:
+            return None
+        return dict(now, evidence_ids=list(ids))
+    return binds
+
+
 def review_request_port(approvals: Any, store_of: Callable[[str], Any], *, requested_by: Mapping = CONTROLLER,
                      required_role: str = "reviewer") -> Callable[[str, str, Mapping, Mapping], str]:
     """``request_test_review`` for :func:`asmh.verify.proposals.proposal_committers`: (project_id, handle, test, task) ->
@@ -75,13 +121,47 @@ def review_request_port(approvals: Any, store_of: Callable[[str], Any], *, reque
         store = store_of(project_id)
         if store is None:
             raise Unavailable(f"no protected test store for project {project_id} (fail closed)")
-        req = test["requirement"]
-        item = {"handle": handle, "body_digest": test["body"]["content_digest"],
-                "requirement": {"id": req["id"], "version": store.current_requirement_version(req["id"], req["version"])}}
+        # the admitted test as the store holds it now (never the caller's copy): body digest, requirement at the version
+        # in force and, CR-0020 (run 39), a launched test's launch configuration, which review_binding_problems and
+        # review_binds_now require with the body (else every requested review of a launched test is refused)
+        f = store.review_facts(CONTROLLER, handle, purpose="TEST_REVIEW request (FR-VR-06)")
+        if f["body_digest"] != test["body"]["content_digest"]:
+            raise Conflict(f"protected test {handle}: the admitted body is not the submitted one")
+        item = {"handle": handle, "body_digest": f["body_digest"], "requirement": dict(f["requirement"]),
+                **({"launch": f["launch"], "launch_configuration_digest": f["launch_configuration_digest"]}
+                   if f.get("launch_configuration_digest") else {}),
+                **({"disk": f["disk"], "disk_expectation_digest": f["disk_expectation_digest"]}    # CR-0022
+                   if f.get("disk_expectation_digest") else {})}
         return _request_review(approvals, project_id, item, requested_by, required_role)
     return request
 
 ORDER_KEY = "test_order"
+REWORK_RECORD = "test_rework"
+MAX_REWORK = 2          # CR-0016 revision 2: rework jobs per order key before the obligation escalates to the owner
+OPERATOR_ID = "asmh-eval-operator"
+
+
+def rework_id(project_id: str, key: str, slot: int) -> str:
+    """Stable art_ id of the rework record of attempt slot `slot` of order key `key` (one per slot)."""
+    h = hashlib.sha256(f"test-rework\0{project_id}\0{key}\0{slot}".encode()).digest()
+    return new_id("art", ms=int.from_bytes(h[10:16], "big"), rand=h[:10])
+
+
+def rework_task_id(record_id: str) -> str:
+    h = hashlib.sha256(f"test-rework-task\0{record_id}".encode()).digest()
+    return new_id("tsk", ms=int.from_bytes(h[10:16], "big"), rand=h[:10])
+
+
+def decision_checks(view: Any, approval_id: str) -> dict:
+    """The failed checks the deciding service recorded for this denial: the CR-0012 evaluation operator's durable
+    record:operator_decision (outcome DENY, decided_by asmh-eval-operator). A human denial records no reasons: empty."""
+    rec = view.projection("record:operator_decision", approval_id)
+    if rec is None:
+        return {}
+    d = thaw(rec.data)
+    if d.get("outcome") != "DENY" or d.get("decided_by") != OPERATOR_ID:
+        return {}
+    return {k: v for k, v in (d.get("checks") or {}).items() if v}
 ENDED = frozenset({"SUCCEEDED", "FAILED_TERMINAL", "CANCELLED", "INVALIDATED"})
 PURPOSE = "protected test authoring order (P07 protected_suite_ready)"
 
@@ -92,7 +172,7 @@ def _compilation(rec) -> tuple[dict | None, str]:
     content = thaw(rec.data).get("content")
     if not isinstance(content, dict):
         return None, "the design record has no design-compilation content"
-    errs = sorted(e.message for e in k5().validator("artifacts/design-compilation.schema.json").iter_errors(content))
+    errs = LAUNCH.validate_design_compilation(content)       # K5 + the CR-0020 overlay (startup settings)
     if errs:
         return None, f"the design record is not a K5 design-compilation: {errs[:3]}"
     return content, ""
@@ -118,27 +198,48 @@ class ProtectedTestJobs:
             view = ReadView(u)
             rec = current_design_record(view, project_id)
             reqs = {p.entity_id: p for p in view.projections("requirement") if p.data.get("project_id") == project_id}
-            jobs = {}
-            for t in view.projections("task"):
+            jobs: dict = {}
+            for t in sorted(view.projections("task"), key=lambda t: t.entity_id):
                 o = t.data.get(ORDER_KEY)
                 if t.data.get("project_id") == project_id and o is not None:
-                    jobs[o["key"]] = t
+                    prior = jobs.get(o["key"])
+                    if prior is None or prior.state in ENDED:     # an open job (order or rework) of the key wins
+                        jobs[o["key"]] = t
         return rec, reqs, jobs
+
+    @staticmethod
+    def _refs_key(o: Mapping, reqs: Mapping, ddig: str) -> tuple[list, str]:
+        refs = sorted(({"id": r, "version": int(reqs[r].data.get("version", 1))}
+                       for r in {criterion_requirement(c) for c in o["criteria"]}), key=lambda x: x["id"])
+        return refs, record_digest({"obligation": o["id"], "design": ddig, "requirements": refs})
 
     def order_missing(self, project_id: str) -> list[dict]:
         rec, reqs, jobs = self._read(project_id)
         comp, why = _compilation(rec)
         if comp is None:
             return [{"action": "NO_COMPILATION", "reason": why}]
-        tier2 = [o for o in comp["test_obligations"] if o.get("tier") == 2]
+        cli_only = cli_only_criteria(comp.get("interfaces"))          # CR-0018: covered by a product-validation journey
+        tier2 = [o for o in comp["test_obligations"] if o.get("tier") == 2 and not cli_only_obligation(o, cli_only)]
+        ddig = design_record_digest(rec.data)
+        current = {self._refs_key(o, reqs, ddig)[1] for o in tier2 if o.get("criteria")
+                   and not {criterion_requirement(c) for c in o["criteria"]} - set(reqs)}
+        out = self._supersede(project_id, rec, jobs, current)
+        jobs = {k: t for k, t in jobs.items() if k in current}
         if not tier2:
-            return []
+            return out
         store = self.protected_store_of(project_id)
         if store is None:
-            return [{"action": "NO_STORE", "reason": "no protected test store composed for the project (fail closed)"}]
+            return out + [{"action": "NO_STORE", "reason": "no protected test store composed for the project (fail closed)"}]
         status = store.obligation_status(CONTROLLER, purpose=PURPOSE, obligation_ids=[o["id"] for o in tier2])
-        ddig = design_record_digest(rec.data)
-        out = []
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            reworks = [thaw(p.data) for p in view.projections(f"record:{REWORK_RECORD}")
+                       if p.data.get("project_id") == project_id]
+            answered = {r.get("dispute") for r in reworks if r.get("dispute")}
+            spent = {r["key"]: r["id"] for r in reworks if r.get("status") == "ESCALATED"}
+            # run 35: a dispute the failure route raised and no rework slot answered yet (one per obligation)
+            disputes = {p.data["obligation_id"]: thaw(p.data) for p in view.projections(f"record:{DISPUTE_RECORD}")
+                        if p.data.get("project_id") == project_id and p.entity_id not in answered}
         for o in tier2:
             oid, st = o["id"], status.get(o["id"], "MISSING")
             if st == "READY":
@@ -152,10 +253,16 @@ class ProtectedTestJobs:
                 out.append({"obligation": oid, "action": "WAITING",
                             "reason": f"criteria name no requirement of the project: {unknown or 'none'}"})
                 continue
-            refs = sorted(({"id": r, "version": int(reqs[r].data.get("version", 1))}
-                           for r in {criterion_requirement(c) for c in o["criteria"]}), key=lambda x: x["id"])
-            key = record_digest({"obligation": oid, "design": ddig, "requirements": refs})
+            refs, key = self._refs_key(o, reqs, ddig)
             prior = jobs.get(key)
+            if key in spent:                    # the rework bound of this key is spent: the owner decides, no new job
+                out.append({"obligation": oid, "action": "REWORK_ESCALATED", "rework": spent[key],
+                            "reason": "the rework bound of this obligation is spent; the owner's escalation decides"})
+                continue
+            dispute = disputes.get(oid)
+            if dispute is not None and (prior is None or prior.state in ENDED):
+                out.append(self._after_dispute(project_id, rec, ddig, o, refs, key, dispute, reworks))
+                continue
             if prior is not None:
                 ended = prior.state in ENDED
                 out.append({"obligation": oid, "task": prior.entity_id,
@@ -163,6 +270,39 @@ class ProtectedTestJobs:
                             "reason": f"authoring job is {prior.state}"})
                 continue
             out.append({"obligation": oid, "task": self._order(project_id, rec, ddig, o, refs, key), "action": "ORDERED"})
+        return out
+
+    def _supersede(self, project_id: str, rec, jobs: Mapping, current: set) -> list[dict]:
+        """An open authoring job (first order or rework) whose order key is not a key of the current design record
+        (the design was replaced, the obligation was split or removed, or a requirement version changed) is ended:
+        T18 (cancel.request) while no worker holds a lease, otherwise T20 (dependency.new_version: the design record it
+        was ordered from is no longer current; the live run is cancelled by the coupled run transition). Its late
+        submissions are refused by the committer anyway (SR-15: unknown obligation). Real-model run 11."""
+        from asmh.core.api import Command
+        out = []
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            stale = [t for t in view.projections("task") if t.data.get("project_id") == project_id
+                     and t.data.get(ORDER_KEY) is not None and t.state not in ENDED
+                     and t.data[ORDER_KEY]["key"] not in current]
+        for t in sorted(stale, key=lambda t: t.entity_id):
+            order = t.data[ORDER_KEY]
+            changed = sorted({str(order.get("design_record")), t.entity_id} - {"None"})
+            done = None
+            for tr in (("T18", "T20") if t.state in ("PENDING", "BLOCKED", "READY", "FAILED_RETRYABLE",
+                                                       "FAILED_TERMINAL", "SUSPENDED") else ("T20",)):
+                try:
+                    self.engine.transition(Command("task", t.entity_id, tr, t.version, dict(CONTROLLER),
+                                                   f"supersede:{t.entity_id}:{tr}", project_id,
+                                                   guard_inputs={"changed": changed}))
+                    done = tr
+                    break
+                except AsmhError as e:
+                    why = str(e)
+            out.append({"obligation": order.get("obligation_id"), "task": t.entity_id,
+                        **({"action": "SUPERSEDED", "transition": done} if done else
+                           {"action": "SUPERSEDE_REFUSED", "reason": why}),
+                        "design_record": rec.entity_id})
         return out
 
     def bind_reviews(self, project_id: str) -> list[dict]:
@@ -180,13 +320,17 @@ class ProtectedTestJobs:
             aps = [(p.entity_id, p.state, thaw(p.data)) for p in ReadView(u).projections("approval")
                    if p.data.get("project_id") == project_id and p.data.get("kind") == "TEST_REVIEW"
                    and (p.data.get("subject") or {}).get("type") == REVIEW_SUBJECT]
-        out = []
+        out, denied = [], []
         for it in items:
             h = it["handle"]
             mine = [(rid, st, d) for rid, st, d in aps if (d.get("subject") or {}).get("id") == h
                     and d.get("binds_digest") == binds_digest(review_binds(it))]
             by = {st: rid for rid, st, d in sorted(mine, key=lambda x: x[2].get("created_at", ""))}
-            if "GRANTED" in by:
+            launch_why = self._launch_problems(project_id, it)
+            if "GRANTED" in by and launch_why:
+                out.append({"handle": h, "approval": by["GRANTED"], "action": "REFUSED",
+                            "reason": "test refused at TEST_REVIEW binding: " + "; ".join(launch_why)})
+            elif "GRANTED" in by:
                 rid = by["GRANTED"]
                 d = next(d for r, _, d in mine if r == rid)
                 view = {k: v for k, v in d.items() if k != "subject"}
@@ -199,34 +343,209 @@ class ProtectedTestJobs:
             elif "REQUESTED" in by:
                 out.append({"handle": h, "approval": by["REQUESTED"], "action": "REQUESTED"})
             elif "DENIED" in by:
-                out.append({"handle": h, "approval": by["DENIED"], "action": "DENIED",
-                            "reason": "the reviewer denied this test; it needs a new test or a person's decision"})
+                denied.append((it, by["DENIED"]))
+                continue
             elif self.approvals is None:
                 out.append({"handle": h, "action": "WAITING", "reason": "no approval service composed to request a review"})
             else:
                 rid = _request_review(self.approvals, project_id, it, CONTROLLER, self.review_role, attempt=len(mine))
                 out.append({"handle": h, "approval": rid, "action": "REQUESTED_NEW"})
+        oblig_of = {it["handle"]: it.get("obligation_id") for it in items}
+        pending = {oblig_of[o["handle"]] for o in out}          # obligations with a newer test under review
+        decided = {rid: (d.get("decided_at") or "", d.get("created_at") or "") for rid, _, d in aps}
+        latest: dict = {}                                       # per obligation, the most recently denied test
+        for it, rid in denied:
+            o = it.get("obligation_id")
+            if o not in latest or (decided.get(rid, ("", "")), rid) > (decided.get(latest[o][1], ("", "")), latest[o][1]):
+                latest[o] = (it, rid)
+        for it, rid in denied:
+            if latest[it.get("obligation_id")][1] != rid:
+                out.append({"handle": it["handle"], "approval": rid, "action": "DENIED",
+                            "reason": "a later test of this obligation was denied too; the rework answers that one"})
+                continue
+            out.append(self._after_denial(project_id, it, rid, newer_pending=it.get("obligation_id") in pending))
         return out
 
-    def _order(self, project_id: str, rec, ddig: str, obligation: Mapping, refs: list, key: str) -> str:
-        tid = new_id("tsk")
+    def _launch_problems(self, project_id: str, item: Mapping) -> list[str]:
+        """CR-0020 at TEST_REVIEW binding: the test's launch settings against the CURRENT approved design (a design
+        change after admission may have dropped or narrowed the setting). Default-launch tests: only the obligation's
+        launch_settings must be none."""
+        with self.engine.store.read() as u:
+            comp, why = _compilation(current_design_record(ReadView(u), project_id))
+        if comp is None:
+            return [why] if item.get("launch") else []
+        ob = next((o for o in comp.get("test_obligations") or () if o.get("id") == item.get("obligation_id")), None)
+        rec = {"mode": item.get("mode") or "BLACK_BOX", "criterion": item.get("criterion"), **({"launch": item["launch"]}
+                                                                          if item.get("launch") else {})}
+        if ob is not None and item.get("criterion") is None:
+            rec["criterion"] = next(iter(ob.get("criteria") or ()), None)
+        return LAUNCH.launch_problems(rec, ob, comp.get("configuration"))
+
+    # ------------------------------------------------------------------ bounded rework (CR-0016 revision 2)
+    def _after_denial(self, project_id: str, item: Mapping, approval_id: str, *, newer_pending: bool = False) -> dict:
+        """A DENIED TEST_REVIEW of the test as it is now: ONE rework job (or, past MAX_REWORK for the order key, the
+        owner's escalation). Never grants, re-requests the same review or changes the reviewer. Waits (DENIED) while a
+        newer test of the obligation is under review or an authoring job of its key is open; a rework job that ended
+        without a usable test takes the next slot of the same bound."""
+        h = item["handle"]
+        base = {"handle": h, "approval": approval_id}
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            rec = current_design_record(view, project_id)
+            comp, why = _compilation(rec)
+            reqs = {p.entity_id: p for p in view.projections("requirement") if p.data.get("project_id") == project_id}
+            reworks = [thaw(p.data) for p in view.projections(f"record:{REWORK_RECORD}")
+                       if p.data.get("project_id") == project_id]
+            findings = decision_checks(view, approval_id)
+        oblig = None if comp is None else next((o for o in comp["test_obligations"]
+                                                if o.get("id") == item.get("obligation_id") and o.get("tier") == 2), None)
+        if oblig is None or not oblig.get("criteria") \
+                or {criterion_requirement(c) for c in oblig["criteria"]} - set(reqs):
+            return {**base, "action": "DENIED",
+                    "reason": f"the denied test's obligation is not a tier-2 obligation of the current design "
+                              f"({why or 'not found'}); no rework ordered"}
+        _, _, jobs = self._read(project_id)
+        ddig = design_record_digest(rec.data)
+        refs, key = self._refs_key(oblig, reqs, ddig)
+        mine = [r for r in reworks if r.get("key") == key]
+        spent = next((r for r in mine if r.get("status") == "ESCALATED"), None)
+        if spent is not None:                                   # bound spent: the owner decides (recover a lost request)
+            return {**base, **self._escalate(project_id, spent, item), "rework": spent["id"]}
+        live = jobs.get(key)
+        if live is not None and live.state not in ENDED:
+            rw = (live.data.get(ORDER_KEY) or {}).get("rework") or {}
+            return {**base, "action": "REWORK_ORDERED" if rw else "DENIED", "task": live.entity_id,
+                    **({"attempt": rw["attempt"]} if rw else {}),
+                    "reason": f"an authoring job of this obligation is {live.state}"}
+        if newer_pending:
+            return {**base, "action": "DENIED", "reason": "a newer test of this obligation is under review"}
+        n = len(mine)
+        escalate = n >= MAX_REWORK
+        rid = rework_id(project_id, key, n + 1)
+        tid = None if escalate else rework_task_id(rid)
+        reason = [{"type": "REVIEW_DENIED", "id": approval_id, "record": h, "digest": item["body_digest"],
+                   "requirement": dict(item["requirement"]), "findings": dict(findings)}]
+        body = {"id": rid, "key": key, "obligation_id": oblig["id"], "handle": h, "approval": approval_id,
+                "digest": item["body_digest"], "findings": dict(findings), "attempt": n + 1,
+                "status": "ESCALATED" if escalate else "REWORK_TASK", "task": tid}
+        task_data = None if escalate else self._task_data(project_id, rec, ddig, oblig, refs, key,
+                                                          rework={"attempt": n + 1, "record": rid}, reason=reason)
+        initial = self.engine.k2.machine("task").initial
+
+        def then(ctx) -> None:
+            if task_data is not None:
+                ctx.put_entity("task", tid, initial, {**task_data, "project_id": project_id}, 0)
+
+        try:
+            # one record per (order key, attempt slot), created with expected_version 0: duplicate or concurrent steps
+            # collide on the slot, so the bound can never be exceeded; the job is created in the same transaction
+            self.engine.put_record(REWORK_RECORD, rid, body, project_id=project_id, actor=dict(CONTROLLER),
+                                   idempotency_key=f"test-rework:{key}:{n + 1}", expected_version=0, then=then)
+        except Conflict:
+            return {**base, "action": "DENIED", "reason": "another step took this rework slot; re-read next step"}
+        if escalate:
+            return {**base, **self._escalate(project_id, body, item), "rework": rid}
+        return {**base, "action": "REWORK_ORDERED", "rework": rid, "task": tid, "attempt": n + 1}
+
+    def _after_dispute(self, project_id: str, rec, ddig: str, oblig: Mapping, refs: list, key: str, dispute: Mapping,
+                       reworks: list) -> dict:
+        """Run 35: the failure route disputed the obligation's tests (the same tests failed on distinct candidates, so
+        they may not be satisfiable in the verification environment). The obligation stays mandatory and reads MISSING;
+        ONE rework TEST_AUTHORING job answers the dispute, taking the next slot of the same bound as a denial rework
+        (MAX_REWORK per order key, then the owner's ESCALATION). The new test is admitted and reviewed like any other."""
+        oid = oblig["id"]
+        base = {"obligation": oid, "dispute": dispute["id"]}
+        mine = [r for r in reworks if r.get("key") == key]
+        spent = next((r for r in mine if r.get("status") == "ESCALATED"), None)
+        item = {"handle": (dispute.get("handles") or [dispute["id"]])[0],
+                "body_digest": (dispute.get("tests") or [""])[0], "requirement": dict(refs[0])}
+        if spent is not None:
+            return {**base, **self._escalate(project_id, spent, item), "rework": spent["id"]}
+        n = len(mine)
+        escalate = n >= MAX_REWORK
+        rid = rework_id(project_id, key, n + 1)
+        tid = None if escalate else rework_task_id(rid)
+        reason = [{"type": "TEST_DISPUTED", "id": dispute["id"], "record": item["handle"], "digest": item["body_digest"],
+                   "requirement": dict(refs[0]), "findings": {"failed_on_distinct_candidates": len(dispute["candidates"])}}]
+        body = {"id": rid, "key": key, "obligation_id": oid, "handle": item["handle"], "dispute": dispute["id"],
+                "digest": item["body_digest"], "findings": dict(reason[0]["findings"]), "attempt": n + 1,
+                "status": "ESCALATED" if escalate else "REWORK_TASK", "task": tid}
+        task_data = None if escalate else self._task_data(project_id, rec, ddig, oblig, refs, key,
+                                                          rework={"attempt": n + 1, "record": rid, "dispute": dispute["id"]},
+                                                          reason=reason)
+        initial = self.engine.k2.machine("task").initial
+
+        def then(ctx) -> None:
+            if task_data is not None:
+                ctx.put_entity("task", tid, initial, {**task_data, "project_id": project_id}, 0)
+
+        try:
+            self.engine.put_record(REWORK_RECORD, rid, body, project_id=project_id, actor=dict(CONTROLLER),
+                                   idempotency_key=f"test-rework:{key}:{n + 1}", expected_version=0, then=then)
+        except Conflict:
+            return {**base, "action": "DISPUTED", "reason": "another step took this rework slot; re-read next step"}
+        if escalate:
+            return {**base, **self._escalate(project_id, body, item), "rework": rid}
+        return {**base, "action": "REWORK_ORDERED", "rework": rid, "task": tid, "attempt": n + 1}
+
+    def _escalate(self, project_id: str, body: Mapping, item: Mapping) -> dict:
+        """The owner's ESCALATION for an obligation whose rework bound is spent (no task). Requested after the
+        ESCALATED record commits; a later step re-requests it only when no ESCALATION names this record."""
+        target = f"{REWORK_RECORD}/{body['id']}"
+        with self.engine.store.read() as u:
+            have = [p.entity_id for p in ReadView(u).projections("approval")
+                    if p.data.get("project_id") == project_id and p.data.get("kind") == "ESCALATION"
+                    and (p.data.get("scope") or {}).get("target") == target]
+        if have:
+            return {"action": "REWORK_ESCALATED", "escalation": have[0]}
+        if self.approvals is None:
+            return {"action": "REWORK_ESCALATED", "reason": "no approval service composed to reach the owner"}
+        eid = self.approvals.request(
+            project_id=project_id, kind="ESCALATION", scope={"action": "approve.ESCALATION", "target": target},
+            binds=review_binds(item), subject=(REVIEW_SUBJECT, item["handle"]), requested_by=dict(CONTROLLER),
+            required_role="owner", expires_in_s=REVIEW_EXPIRES_S, idempotency_key=f"test-rework-escalation:{body['id']}")
+        return {"action": "REWORK_ESCALATED", "escalation": eid}
+
+    def _task_data(self, project_id: str, rec, ddig: str, obligation: Mapping, refs: list, key: str, *, tid: str = "",
+                   rework: Mapping | None = None, reason: list | None = None) -> dict:
         oid = obligation["id"]
+        objective = (f"author the protected test for obligation {oid} (criteria {list(obligation['criteria'])}) of the "
+                     f"current design compilation")
+        if rework is not None and rework.get("dispute"):
+            objective = (f"rework (attempt {rework['attempt']} of {MAX_REWORK}): the protected test of obligation {oid} "
+                         f"failed on distinct candidates of the build task and is disputed as possibly not satisfiable "
+                         f"in the verification environment. Author a new test of the same criteria that a correct "
+                         f"product passes there: each test gets its own candidate started ONCE with the design's service "
+                         f"command and the controller's fixed environment (no restart); the only environment a test may "
+                         f"add are startup settings the approved design declares and the obligation names in "
+                         f"launch_settings (test field launch.settings, CR-0020); the test reaches the candidate at "
+                         f"ASMH_TARGET (host ASMH_TARGET_HOST). The obligation stays mandatory (run 35)")
+        elif rework is not None:
+            objective = (f"rework (attempt {rework['attempt']} of {MAX_REWORK}): a reviewer DENIED the protected test of "
+                         f"obligation {oid}; author a new test that resolves the denial (CR-0016)")
         task = order_verification_job(
-            ordered_by=CONTROLLER, task_id=tid, project_id=project_id, assurance_type="TEST_AUTHORING",
+            ordered_by=CONTROLLER, task_id=tid or rework_task_id(rework["record"]), project_id=project_id,
+            assurance_type="TEST_AUTHORING",
             subject_ref={"artifact_id": rec.entity_id, "digest": ddig},
             request_ref={"artifact_id": rec.entity_id, "digest": key},
-            objective=f"author the protected test for obligation {oid} (criteria {list(obligation['criteria'])}) of the "
-                      f"current design compilation",
-            completion_check="protected_test.submit accepted by the protected test store",
+            objective=objective, completion_check="protected_test.submit accepted by the protected test store",
             requirement_refs=refs, risk_class=self.risk_class, budget=dict(self.budget), created_at=self.clock(),
             max_attempts=self.max_attempts)
         data = {k: v for k, v in task.items() if k not in ("id", "version", "state")}
         data[ORDER_KEY] = {"key": key, "obligation_id": oid, "design_record": rec.entity_id, "design_digest": ddig,
                            "criteria": list(obligation["criteria"]), "interfaces": list(obligation.get("interfaces") or [])}
+        if rework is not None:
+            data[ORDER_KEY]["rework"] = dict(rework)
+            data["reason"] = [dict(r) for r in reason or ()]
+        return data
+
+    def _order(self, project_id: str, rec, ddig: str, obligation: Mapping, refs: list, key: str) -> str:
+        tid = new_id("tsk")
+        data = self._task_data(project_id, rec, ddig, obligation, refs, key, tid=tid)
         self.engine.create("task", tid, project_id=project_id, actor=dict(CONTROLLER), idempotency_key=f"test-order:{key}",
                            data=data)
         return tid
 
 
-__all__ = ["ENDED", "ORDER_KEY", "ProtectedTestJobs", "criterion_requirement", "protected_test_binds", "review_binds",
-           "review_request_port"]
+__all__ = ["ENDED", "MAX_REWORK", "ORDER_KEY", "REWORK_RECORD", "ProtectedTestJobs", "decision_checks", "criterion_requirement", "protected_test_binds", "review_binds",
+           "review_request_port", "rework_id", "rework_task_id"]

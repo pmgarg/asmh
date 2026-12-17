@@ -99,3 +99,19 @@ def test_task_graph_update_is_offered_with_the_cr_0013_overlay_and_frozen_bodies
     for f in sorted((EXAMPLES / "task-graph-update").glob("*.json")):
         inst = json.loads(f.read_text())
         assert mine.is_valid(inst) == ref.is_valid(inst), f
+
+
+def test_a_typed_digest_for_a_handed_back_file_is_refused_in_run_with_how_to_hand_the_file_back():
+    """Run 11: test authors typed a sha256 of a file outside outputs/; the committer then found no such run output.
+    The tool refuses before sending, and names outputs/<name> and {{output:<name>}}; only kinds whose committer reads
+    run outputs (OUTPUT_FIELDS) are checked."""
+    from asmh.adapters.api import OUTPUT_FIELDS, output_field_problems, output_howto
+    up = "sha256:" + "a" * 64
+    body = {"test": {"body": {"content_digest": "sha256:" + "b" * 64}}}
+    (p,) = output_field_problems("protected_test.submit", body, {up})
+    assert p.startswith("test.body.content_digest: 'sha256:" + "b" * 64 + "' is not the digest of a file this run")
+    assert "`outputs/<name>`" in p and "{{output:<name>}}" in p and "Never compute or type a digest" in p
+    assert output_field_problems("protected_test.submit", {"test": {"body": {"content_digest": up}}}, {up}) == []
+    assert output_field_problems("protected_test.submit", body, set())       # nothing uploaded: still refused
+    assert output_field_problems("adr.draft", body, set()) == [] and output_howto("adr.draft") is None
+    assert set(OUTPUT_FIELDS) == {"protected_test.submit"}

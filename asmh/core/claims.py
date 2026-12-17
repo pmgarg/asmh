@@ -157,7 +157,8 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "owner, subject (request_resolution, id) of this project, approver a human owner, binds_digest == the "
         "subject's CURRENT binds digest (C's request_resolution_binds: resolution record, request and part digests)"),
     "asmh/policy/approvals.py::qualifying_test_review": (
-        "AUTHORITY", "B's CR-0024 qualification reader: GRANTED, unexpired TEST_REVIEW of (protected_test, handle) in "
+        "AUTHORITY", "B's CR-0024 qualification reader: GRANTED, unexpired TEST_REVIEW of (protected_test_qualification, "
+        "handle) in "
         "this project, decided by a HUMAN reviewer (never the CR-0012 operator), binds_digest == the test's CURRENT "
         "binds, bound evidence_ids include every candidate evidence id used, none revoked"),
     "asmh/sched/composition.py::approval_problems": (
@@ -174,6 +175,10 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/design_stage.py::_reviews": (
         "NON_AUTHORITY", "A's design-stage controller: which (artifact, digest) pairs already have a REQUESTED or "
         "GRANTED REVIEW, only to avoid requesting a second review; authorises nothing (P05/P07 use granted_on)"),
+    "asmh/sched/design_stage.py::spec_denial": (
+        "NON_AUTHORITY", "A's CR-0016 rev 2 rework trigger: a live (REQUESTED or GRANTED) SPEC approval that covers "
+        "the requirement's CURRENT binds only suppresses an ELICITATION rework task; authorises nothing (Q02 uses B's "
+        "approval_current)"),
     "asmh/arch/capabilities.py::manual_design_reviewed": (
         "AUTHORITY", "C's capability check: GRANTED REVIEW whose binds artifact_digests include the CURRENT design "
         "record digest"),
@@ -192,4 +197,8 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "params_digest: dep.add params digest or dep.admit view digest), binds_digest == digest of the bound policy "
         "bundle, kind ASK with role security_approver or owner, human approver, unexpired; re-checked at every "
         "install"),
+    "asmh/verify/judged_review.py::_decided": (
+        "AUTHORITY", "a human judged review of the source counts only when its REVIEW approval is GRANTED or DENIED by "
+        "the same human named in the record (never the eval operator) and binds_digest == digest of (frozen source "
+        "digest, checklist digest) of the session (D 02cc5cc, CR-0017 part 2)"),
 }

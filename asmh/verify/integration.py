@@ -13,10 +13,11 @@ candidate, and the tree Git computes now. `reconcile` compares the merged result
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Mapping
+from typing import Callable, Iterable, Mapping
 
 from asmh.core.api import record_digest
 from asmh.schemas import k5
+from asmh.verify.obligations import derive_obligations
 from asmh.verify.service import CONTROLLER, VerificationPlan, VerifierService
 
 
@@ -37,7 +38,8 @@ class IntegrationVerification:
 
 def verify_merge_tree(host, service: VerifierService, *, project_id: str, version: int, created_at: str,
                       merge_request: str, task_id: str, candidate: str, target_branch: str, plan: VerificationPlan,
-                      builder: Mapping, candidate_run: str | None, verifying_run: str) -> IntegrationVerification:
+                      builder: Mapping, candidate_run: str | None, verifying_run: str,
+                      expected: Iterable[Mapping] | None = None) -> IntegrationVerification:
     head = host.head(target_branch)
     if head is None:
         raise ValueError(f"target branch {target_branch!r} does not exist on the host")
@@ -55,9 +57,30 @@ def verify_merge_tree(host, service: VerifierService, *, project_id: str, versio
     full = VerificationPlan(**{**plan.__dict__, "task_kind": "IMPLEMENTATION"})
     run = service.verify(repo=host.repo, commit=prospective, plan=full, builder=builder, candidate_run=candidate_run,
                          verifying_run=verifying_run, impact_report=None)       # no impact report: FULL_SUITE
-    rec = dict(base, tree=mt.tree, outcome="PASS" if run.outcome == "PASS" else "FAIL")
+    rec = dict(base, tree=mt.tree, outcome="PASS" if merge_tree_passes(run, expected) else "FAIL")
     k5().validate("artifacts/integration-verification.schema.json", rec)
     return IntegrationVerification(rec, run.outcome, run.results)
+
+
+def merge_tree_passes(run, expected: Iterable[Mapping] | None) -> bool:
+    """J03 on the prospective merge (run 30). With the task's ``expected`` obligation set: the rule T12 applies to the
+    candidate (SR-10: every mandatory expected obligation observed PASS on this tree, through the channel it requires),
+    and in addition nothing in the run FAILed (clean rebuild, the merged tree's own full suite, any protected test or
+    mutation run) and no claimed criterion is unsupported. A result that only routes to HUMAN_REVIEW or is NOT_RUN outside
+    the obligations (level 4 before phase 4) does not fail the merge, exactly as it does not fail T12. Without
+    ``expected`` the whole run must PASS (the strict rule)."""
+    if expected is None:
+        return run.outcome == "PASS"
+    exp = [dict(e) for e in expected]
+    if not exp:
+        return False                                          # INV-14: a build candidate's set is never empty
+    if any(r.outcome in ("FAIL", "ERROR") for r in run.results) or run.gaps:
+        return False
+    if not any(r.level == 1 and r.check == "build" and r.outcome == "PASS" for r in run.results):
+        return False
+    ids = {r.obligation_id: f"merge-tree:{r.obligation_id}" for r in run.results if r.obligation_id}
+    d = derive_obligations(exp, run.observations(ids))
+    return d.complete and d.mandatory_pass
 
 
 def integration_current(iv: IntegrationVerification | None, host, *, candidate: str) -> tuple[bool, str]:
