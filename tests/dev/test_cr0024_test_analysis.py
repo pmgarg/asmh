@@ -179,3 +179,44 @@ def test_a_test_that_needs_the_specified_answer_is_not_vacuous(tmp_path):
     assert v["status"] == "OK" and v["passed_on"] == [], v
     assert set(v["runs"].values()) <= {"FAIL", "UNVERIFIABLE"}
     assert s.review_facts(CONTROLLER, h, purpose="TEST_REVIEW")["vacuity"]["status"] == "OK"
+
+
+# ------------------------------------------------------------------ A's equivalent defect: one reader of HTTP operations
+from asmh.verify.obligations import http_paths, served_over_network  # noqa: E402
+
+ADD = b"import os, urllib.request\n\n\ndef test_add():\n    r = urllib.request.urlopen(os.environ['ASMH_TARGET'] + '/add?a=1&b=2')\n    assert r.status == 200\n"
+SHAPES = [
+    ({"operation": "GET /add"}, {}, "x"),                          # signature.operation
+    ({}, {"operation": "GET /add?a=1&b=2"}, "x"),                  # semantics.operation, query dropped
+    ({"route": "GET /add/{id}"}, {}, "x"),                         # route with a placeholder
+    ({"url": "http://localhost:8080/add"}, {}, "x"),               # url
+    ({"method": "GET", "path": "/add/:id"}, {}, "x"),              # method + path
+    ({"http": {"method": "GET", "path": "/add"}}, {}, "x"),        # nested http binding
+    ({"argv": "x"}, {}, "GET /add"),                               # only the name says it
+]
+
+
+def _iface(sig, sem, name):
+    return {"id": "IF-ADD", "kind": "API_OPERATION", "name": name, "signature": sig,
+            "semantics": dict({"operation": "x"}, **sem), "realises": [T.CRIT]}
+
+
+@pytest.mark.parametrize("sig,sem,name", SHAPES)
+def test_every_way_a_design_names_an_http_operation_is_read_the_same_by_both(sig, sem, name):
+    i = _iface(sig, sem, name)
+    ob = dict(T.obligation(), interfaces=["IF-ADD"])
+    assert served_over_network(i) and http_paths(i) == ["/add"]
+    assert TA.operation_names(ob, {"interfaces": [i]})[0] == "/add"
+    a = TA.analyse(dict(_rec(ADD), interface="IF-ADD"), ADD, ob, {"interfaces": [i]})
+    assert a["checks"]["operation"]["ok"] is True, a["checks"]["operation"]
+
+
+def test_served_and_nameable_never_disagree():
+    corpus = [_iface(s, m, n) for s, m, n in SHAPES] + [
+        _iface({"method": "POST"}, {}, "submit"), _iface({"http": "POST /e"}, {}, "x"),
+        _iface({"argv": "./setup.sh TARGET"}, {}, "configure"), _iface({}, {}, "x")]
+    for i in corpus:
+        names = TA.operation_names({"interfaces": ["IF-ADD"]}, {"interfaces": [i]})
+        if served_over_network(i):
+            assert names and set(http_paths(i)) <= set(names), i
+        assert names, i

@@ -96,22 +96,26 @@ def _literals(tree: ast.AST) -> str:
 
 
 def operation_names(obligation: Mapping, compilation: Mapping | None) -> list[str]:
-    """What naming the obligation's interface operations looks like in a test body (paths, command words, functions)."""
+    """What naming the obligation's interface operations looks like in a test body: the HTTP paths the design names (the
+    same reader as obligations.served_over_network, so a served interface is never "unnameable"), CLI command words,
+    function names; an interface with none of these is named by its name's last word."""
+    from asmh.verify.obligations import http_paths
     want = set(obligation.get("interfaces") or ())
     names = []
     for i in (compilation or {}).get("interfaces") or ():
         if not isinstance(i, Mapping) or not (i.get("id") in want or i.get("name") in want):
             continue
         sig = i.get("signature") if isinstance(i.get("signature"), Mapping) else {}
-        if isinstance(sig.get("path"), str) and sig["path"]:
-            names.append(sig["path"].split("{", 1)[0].rstrip("/") or "/")
+        own = list(http_paths(i))
         argv = sig.get("argv")
+        argv = argv.split() if isinstance(argv, str) else argv
         if isinstance(argv, list) and argv:
-            names += [str(a) for a in argv if isinstance(a, str) and not a.startswith("-")][:2]
-        if isinstance(sig.get("function"), str):
-            names.append(sig["function"])
-        if not sig and isinstance(i.get("name"), str):
-            names.append(i["name"].split()[-1])
+            own += [str(a).rsplit("/", 1)[-1] for a in argv if isinstance(a, str) and a and not a.startswith("-")][:2]
+        if isinstance(sig.get("function"), str) and sig["function"]:
+            own.append(sig["function"])
+        if not own and isinstance(i.get("name"), str) and i["name"].split():
+            own.append(i["name"].split()[-1])
+        names += own
     return [n for n in dict.fromkeys(names) if n]
 
 
