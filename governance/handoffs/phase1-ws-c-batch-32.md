@@ -755,3 +755,9 @@ Limitations: A's trial helpers still bind a fixed `model=`; until they bind `rou
 - asmh/req/records.py requirement_binds returns None when the requirement is SUPERSEDED or WITHDRAWN (NOT_CURRENT). With B's A04 re-check, v1's SPEC approval goes STALE after Q04, although v1's own content never changes (a new version is a new entity).
 - Test: test_requirements::test_a_superseded_version_binds_no_approval_so_its_spec_approval_goes_stale (v1 still binds while v2 is a DRAFT; after v2 approval + Q04 it binds None; v2 binds version 2).
 - Consumers checked: test_requirements, test_req_proposals, test_request_coverage, test_threat_model, test_integration_flow, test_cr0024: 399 passed on realmodel + C (13 skips are runner-image tests, unrelated).
+
+## cp17t: a pending successor replaces its predecessor in the coverage set (B's FR-GT-05 follow-up, Dec 17)
+
+- Defect (B's composed test): v2's request-coverage report was taken while v1 was still APPROVED, so Q04 (v1 -> SUPERSEDED) changed the judged set and v2's own SPEC approval went STALE at the same Q04. The owner would have to approve every new version twice.
+- asmh/req/coverage.py project_requirements leaves out a version that a live (DRAFT/PROPOSED/APPROVED) successor supersedes, so the judged set is the spec as it will be after Q04. approved_report passes replaced_by=("APPROVED",), so a merely drafted v2 does not remove an approved v1 from the approved-set gate (P03/P04/P07). A WITHDRAWN successor replaces nothing.
+- Test: test_request_coverage::test_a_pending_successor_replaces_its_predecessor_in_the_judged_set_so_its_report_survives_q04. Requirement and integration suites: 476 passed on realmodel + C.
