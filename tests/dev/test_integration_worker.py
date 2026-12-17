@@ -92,14 +92,16 @@ def test_a_conflicting_merge_tree_is_recorded_and_refused(w):
 
 
 @needs_grader
-def test_a_target_that_moved_after_the_request_is_refused(w):
+def test_a_target_that_moved_after_the_request_is_judged_on_the_new_head(w):
     t = task()
     ca = w.repo.commit("a", A)
     mr = w.request(t, ca, "a")
     w.facts.ok(t, ca)
     w.repo.commit("main", B_CHANGE, new=False)                  # someone else's merge lands first
     (a,) = worker(w).work(TIC.PRJ)
-    assert a["action"] == "REFUSED" and any("moved" in x for x in a["reasons"]), a
+    # cp21: the worker re-integrates on the moved head; together with B's change the merge tree FAILs (J03)
+    assert a["action"] == "REFUSED" and any("J03" in x and "FAIL" in x for x in a["reasons"]), a
+    assert w.ctl.requests[mr].integration.record["target_revision"] == w.repo.host.head("main")
     assert w.ctl.requests[mr].intent is None
 
 

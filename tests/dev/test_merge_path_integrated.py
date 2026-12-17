@@ -206,5 +206,9 @@ def test_the_binding_carries_unreconciled_intents_and_an_open_intent_on_the_targ
                           idempotency_key="other")
     assert m.ctl.unreconciled_intents("main", m.mr) == 1
     (a,) = m.round()
-    assert a["action"] == "REFUSED" and any("not reconciled" in x for x in a["reasons"]), a
+    assert a["action"] == "WAITING" and "not reconciled" in a["reason"], a     # cp21: the worker waits
+    from asmh.core.api import PolicyDenied
+    with pytest.raises(PolicyDenied) as e:                                    # authorise itself still refuses
+        m.ctl.authorise(m.mr)
+    assert any("not reconciled" in x for x in e.value.extensions["issues"])
     assert other and m.host.head("main") == m.base
