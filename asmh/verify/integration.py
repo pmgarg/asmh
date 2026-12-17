@@ -18,7 +18,7 @@ from typing import Callable, Iterable, Mapping
 from asmh.core.api import record_digest
 from asmh.schemas import k5
 from asmh.verify.obligations import derive_obligations
-from asmh.verify.service import CONTROLLER, VerificationPlan, VerifierService
+from asmh.verify.service import CONTROLLER, VerificationPlan, VerifierService, without_level4
 
 
 @dataclass(frozen=True)
@@ -66,15 +66,15 @@ def merge_tree_passes(run, expected: Iterable[Mapping] | None) -> bool:
     """J03 on the prospective merge (run 30). With the task's ``expected`` obligation set: the rule T12 applies to the
     candidate (SR-10: every mandatory expected obligation observed PASS on this tree, through the channel it requires),
     and in addition nothing in the run FAILed (clean rebuild, the merged tree's own full suite, any protected test or
-    mutation run) and no claimed criterion is unsupported. A result that only routes to HUMAN_REVIEW or is NOT_RUN outside
-    the obligations (level 4 before phase 4) does not fail the merge, exactly as it does not fail T12. Without
+    mutation run) and no gap is unresolved (unsupported claims; a selected level 3 or 5 not PASS, checkpoint 19). Level 4
+    is decided by the human semantic review of the task's own candidate at T12, so it is not asked again here. Without
     ``expected`` the whole run must PASS (the strict rule)."""
     if expected is None:
         return run.outcome == "PASS"
     exp = [dict(e) for e in expected]
     if not exp:
         return False                                          # INV-14: a build candidate's set is never empty
-    if any(r.outcome in ("FAIL", "ERROR") for r in run.results) or run.gaps:
+    if any(r.outcome in ("FAIL", "ERROR") for r in run.results) or without_level4(run.gaps):
         return False
     if not any(r.level == 1 and r.check == "build" and r.outcome == "PASS" for r in run.results):
         return False

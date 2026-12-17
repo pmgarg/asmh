@@ -45,6 +45,9 @@ def test_the_plane_composes_every_component_on_the_real_control_plane(p, evidenc
     assert plane.integration is p.cp._integration[p.prj]               # the control plane's one controller of it
     assert plane.worker.controller_of(p.prj) is plane.integration and plane.worker.controller_of("prj_other") is None
     assert set(plane.workers()) == {"verification", "system", "integration"}
+    # S1.9.6: level 4 falls back to the human semantic review; CP19-02: TEST_REVIEW gets the null-candidate run
+    assert plane.verifier.semantic_review is not None
+    assert p.cp.vacuity_executor is not None and p.cp.vacuity_port == int(IF.TRIAL_PRODUCT.get("service_port", 8080))
     for name, work in plane.workers().items():                         # one round with nothing to do yet
         assert isinstance(work(p.prj), list), name
     with pytest.raises(Exception):                                     # one verification controller per control plane

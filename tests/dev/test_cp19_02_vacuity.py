@@ -122,3 +122,16 @@ def test_the_store_records_the_result_and_answers_the_verdict(tmp_path):
     assert s.vacuity_verified(h)[0] is False and s.vacuity_verified(h)[1].startswith("NOT_RUN")
     v = s.vacuity_check(CONTROLLER, h, Down())
     assert v["status"] == "UNAVAILABLE" and s.vacuity_verified(h)[1].startswith("UNAVAILABLE")
+
+
+def test_review_facts_name_the_test_mode_so_the_operator_rule_can_call_vacuity_verdict():
+    """A's operator rule v6 calls vacuity_verdict(review_facts, vacuity): without the mode it had to assume BLACK_BOX,
+    so a valid IN_PROCESS INAPPLICABLE result was refused."""
+    from tests.dev.test_cr0022_disk_view import admit, ob, store
+    s = store()
+    h = admit(s, rec_with(NONE_NEW, body=FUNCTIONAL), ob(), body=FUNCTIONAL)
+    f = s.review_facts(CONTROLLER, h, purpose="TEST_REVIEW")
+    assert f["mode"] == "BLACK_BOX"
+    v = dict(OKV, status="INAPPLICABLE", detail="the IN_PROCESS test imports no candidate module", body_digest=None)
+    assert vacuity_verdict(f, v)[0] is False                    # a black-box test is never INAPPLICABLE
+    assert vacuity_verdict(dict(f, mode="IN_PROCESS"), v) == (True, "")

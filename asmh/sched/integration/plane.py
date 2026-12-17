@@ -97,10 +97,21 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     store = store_of(project_id)
     if store is None:
         raise ValidationError(f"verification plane: no protected test store for project {project_id} (fail closed)")
+    # CP19-02 / A's ask: the composed TEST_REVIEW path runs the null-candidate vacuity check with the same isolated
+    # executor the verifier uses (and on the product's test interface port when the product is configured already)
+    if getattr(cp, "vacuity_executor", None) is None:
+        cp.vacuity_executor = executor
+    prod = product_of(project_id) if product_of is not None else None
+    if isinstance(prod, Mapping) and prod.get("service_port") is not None:
+        cp.vacuity_port = int(prod["service_port"])
     work = Path(workdir)
     (work / "verify").mkdir(parents=True, exist_ok=True)
+    # S1.9.6 (checkpoint 19): level 4 falls back to a human semantic review (no calibrated judge before phase 4); with
+    # no human role records there is no reviewer and level 4 stays UNVERIFIABLE (never PASS)
+    semantic = HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles) if human_roles is not None else None
     verifier = VerifierService(executor, store, work / "verify",
-                               **({"dependencies": dependencies} if dependencies is not None else {}))
+                               **({"dependencies": dependencies} if dependencies is not None else {}),
+                               semantic_review=semantic)
     publisher = EvidencePublisher(evidence_producer, evidence_store_of(project_id), project_id, cp.clock.iso,
                                   {"version": policy["version"], "digest": policy["digest"]}, harness_version)
     vc = controller if controller is not None else cp.verification(verifier, publisher)

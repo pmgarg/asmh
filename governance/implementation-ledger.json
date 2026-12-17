@@ -5327,7 +5327,10 @@
       "tests": [
        "tests/dev/test_verify_flow.py"
       ]
-     }
+     },
+     "exercised": [
+      "tests/dev/test_verify_flow.py::test_review_job_project_from_the_subject_or_refused"
+     ]
     },
     {
      "with": "A",
@@ -5342,7 +5345,10 @@
        "tests/dev/test_verify_flow.py"
       ]
      },
-     "exercised_note": "controller stop + composed run_cancelled + T19 run by tests/dev/test_verify_composed.py::test_s1_9_1_composed_stop_lets_t19_cancel_and_refuses_later_results; A's own cancel path must still call stop before T19"
+     "exercised_note": "controller stop + composed run_cancelled + T19 run by tests/dev/test_verify_composed.py::test_s1_9_1_composed_stop_lets_t19_cancel_and_refuses_later_results; A's own cancel path must still call stop before T19",
+     "exercised": [
+      "tests/dev/test_cancellation.py::test_verifying_task_waits_for_the_verification_stop"
+     ]
     },
     {
      "with": "A",
@@ -5358,17 +5364,33 @@
       "tests": [
        "tests/dev/test_verify_composed.py"
       ]
-     }
+     },
+     "exercised": [
+      "tests/dev/test_verify_composed.py::test_verification_enqueue_is_owned_by_the_controller_and_queues_the_run_once"
+     ]
     },
     {
      "with": "A",
      "item": "S1.16.1: compose asmh.verify.api.task_verification_guards(evidence_store_of=, current_versions_of=, evidence_status=) into ControlPlane._verification_guards (no_unresolved_gap T12, candidate_current T22) and drop the no_unresolved_gap stand-in",
-     "exercise": "checkpoint flow T12/T22 before phase 1 exit"
+     "exercise": "checkpoint flow T12/T22 before phase 1 exit",
+     "exercised": [
+      "tests/dev/test_verify_guards.py::test_no_unresolved_gap_reads_the_controllers_obligation_set_and_current_signed_evidence"
+     ]
     },
     {
      "with": "A+B",
      "item": "compose SystemVerification(engine, verifier, publisher, clock).work(pid, system_job=system_jobs(...)) as a conductor worker; system_evidence(...) into system_evidence_current (P12), system_failed into system_verification_failed (P11); P10 needs B's verifies trace links (trace_report_complete)",
-     "exercise": "checkpoint trial: project reaches VERIFICATION and P12's system_evidence_current holds"
+     "exercise": "checkpoint trial: project reaches VERIFICATION and P12's system_evidence_current holds",
+     "wired": {
+      "branch": "phase1/ws-d-batch-88",
+      "code": [
+       "asmh/sched/integration/plane.py:verification_plane"
+      ],
+      "tests": [
+       "tests/dev/test_verification_plane.py::test_the_plane_composes_every_component_on_the_real_control_plane"
+      ],
+      "note": "CP19-07: SystemVerification, system_jobs and system_evidence composed by production code (before: only in tests/dev/test_integration_flow.py); A calls verification_plane from the production runner"
+     }
     },
     {
      "with": "A+B",
@@ -5383,7 +5405,10 @@
       "tests": [
        "tests/dev/test_verify_product_deps.py"
       ]
-     }
+     },
+     "exercised": [
+      "tests/dev/test_dependency_build_merge_composed.py::test_an_admitted_dependency_is_built_verified_and_merged_on_the_exact_tree"
+     ]
     }
    ],
    "evidence_scope": "COMPONENT",
@@ -5466,22 +5491,34 @@
     {
      "with": "A",
      "item": "S1.16.1 P07 protected_suite_ready: ControlPlane port protected_store_of(project_id) composing D's ProtectedTestStore; guard reads obligation_readiness(CONTROLLER, purpose='P07', obligation_ids=<tier-2 test obligations of the current design compilation>) and requires all True",
-     "exercise": "checkpoint flow P07 before phase 1 exit"
+     "exercise": "checkpoint flow P07 before phase 1 exit",
+     "exercised": [
+      "tests/dev/test_design_stage.py::test_protected_suite_needs_a_usable_test_for_every_tier_2_obligation"
+     ]
     },
     {
      "with": "A",
      "item": "C02.9: compose asmh.verify.api.proposal_committers(...) into ControlPlane.proposal_pipeline() (ports: protected_store_of, obligation_of from the current design compilation, approved_criteria_of, critical_of, test_body_of from the run's output, request_test_review via B approvals, integration_of; scorer_of + judge_job_of for rubric_score.submit)",
-     "exercise": "phase 1 exit runs (QA run submits protected tests, builder requests a merge)"
+     "exercise": "phase 1 exit runs (QA run submits protected tests, builder requests a merge)",
+     "exercised": [
+      "tests/dev/test_run39_launched_test_review.py::test_a_launched_test_is_requested_granted_and_bound_end_to_end"
+     ]
     },
     {
      "with": "A",
      "item": "compose review_request_port(cp.approvals, protected_store_of) as proposal_committers(request_test_review=...), subject_binds['protected_test'] = protected_test_binds(protected_store_of), ProtectedTestJobs(..., approvals=cp.approvals).bind_reviews(pid) per conductor round; register asmh/verify/test_jobs.py::bind_reviews in GRANTED_USES (STR-08)",
-     "exercise": "phase 1 exit runs (critical requirement test reviewed by a human reviewer)"
+     "exercise": "phase 1 exit runs (critical requirement test reviewed by a human reviewer)",
+     "exercised": [
+      "tests/dev/test_run39_launched_test_review.py::test_a_launched_test_is_requested_granted_and_bound_end_to_end"
+     ]
     },
     {
      "with": "A",
      "item": "compose ControlPlane.protected_store_of from asmh.verify.api.persistent_protected_store(root, project_id, clock, human_roles=, operator_allowed=, sandbox_roots=<every sandbox/workspace root>, seal_key=<controller secret, optional>) under a controller-only state root; whole-loop restart drill (stop the composed trial at several rounds, recompose on the same files, resume to DONE)",
-     "exercise": "A restart drill (checkpoint 12 review RC3/A4)"
+     "exercise": "A restart drill (checkpoint 12 review RC3/A4)",
+     "exercised": [
+      "tests/dev/test_production_runner.py::test_the_runner_cannot_be_composed_without_the_deployments_protected_root_inventory"
+     ]
     }
    ]
   },
@@ -5642,7 +5679,8 @@
    "status": "IN_PROGRESS",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-10.md",
-    "tests/dev/test_verify_mutation.py"
+    "tests/dev/test_verify_mutation.py",
+    "tests/dev/test_cp19_s196_levels.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -5651,7 +5689,11 @@
    "code_refs": [
     "asmh/verify/mutation.py",
     "asmh/verify/service.py",
-    "asmh/verify/policy.py"
+    "asmh/verify/policy.py",
+    "asmh/verify/failure_route.py",
+    "asmh/verify/build_jobs.py",
+    "asmh/verify/judged_review.py",
+    "asmh/sched/integration/plane.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_verify_mutation.py::test_strong_suite_passes_level_3_and_level_4_routes_to_human_review",
@@ -5666,7 +5708,27 @@
     "branch": "phase1/ws-d-batch-17",
     "handoff": "governance/handoffs/phase1-ws-d-batch-17.md"
    },
-   "note": "level 3 (mutation testing of the tier 2 suite, threshold enforced) implemented; level 4 semantic judge needs the calibrated_judge capability (phase 4) and rubric scoring S1.9.8 (CR-0007 owner decision): routes to HUMAN_REVIEW, run stays UNVERIFIABLE (handoff batch 10)"
+   "note": "checkpoint 19 (batch 89): every selected level 3/4/5 result that is not PASS is an unresolved run gap, so T12 refuses it (before, level 3/4 results named no obligation and T12 ignored them); level 3 mutation-tests the black-box protected tests too; level 4 falls back to a human semantic review (HumanJudgedReview, capability calibrated_judge is phase 4) with a durable wait (AWAITING_HUMAN_REVIEW). Builder status only.",
+   "integration_pending": [
+    {
+     "with": "A",
+     "item": "compose verification_plane (semantic_review) in the production runner and apply batch-89-a-owned-tests.patch",
+     "exercise": "tests/dev/test_cp19_s196_levels.py on the composed plane before phase 1 exit",
+     "wired": {
+      "branch": "phase1/ws-d-batch-89",
+      "code": [
+       "asmh/verify/service.py:VerifierService._level4",
+       "asmh/verify/service.py:level_gaps",
+       "asmh/verify/failure_route.py:awaiting_semantic_review",
+       "asmh/verify/build_jobs.py:awaited_reviews_open"
+      ],
+      "tests": [
+       "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12",
+       "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_with_a_weak_suite_is_refused_at_t12_on_level_3_never_passed_silently"
+      ]
+     }
+    }
+   ]
   },
   "S1.9.7": {
    "status": "IMPLEMENTED",
@@ -7459,12 +7521,18 @@
     {
      "with": "A+C",
      "item": "compose IntegrationController(..., baseline=BaselineSources(config_digest, capability_register_digest, build_artifacts)); C's increment start reads latest_verified_baseline(engine, pid) and checks evidence against verified_commit and the checkout tree against tree",
-     "exercise": "checkpoint flow before phase 1 exit"
+     "exercise": "checkpoint flow before phase 1 exit",
+     "exercised": [
+      "tests/dev/test_merge_path_integrated.py::test_the_exact_merge_tree_is_verified_merged_under_i01_and_reconciled_on_current_signed_evidence"
+     ]
     },
     {
      "with": "A+C",
      "item": "CR-0010: compose IntegrationController.record_intake_baseline(approval_id, approvals=cp.approvals, approval_problems=<B currency check of a GRANTED approval>) after P02; C's start_increment accepts evidence [] only for sequence 0 with basis OWNER_ACCEPTED_INTAKE and checks approval_current(DISCOVERY)",
-     "exercise": "checkpoint 9 integrated test"
+     "exercise": "checkpoint 9 integrated test",
+     "exercised": [
+      "tests/dev/test_intake_baseline.py::test_greenfield_baseline_0_is_the_empty_initial_commit_bound_by_the_owners_discovery_approval"
+     ]
     },
     {
      "with": "A",
@@ -7474,7 +7542,11 @@
     {
      "with": "A+B",
      "item": "compose merge_checks(engine, evidence_store_of, evidence_status, current_versions_of=verification_versions, policy_allows, policy_version, product_validation_of=ProductValidationService.merge_check, host_of) into IntegrationController per project; B's ApprovalGuards(merge_binding_current=controller.intent_authorization_guard()); run IntegrationWorker(controller_of, verifier, job_of=build_jobs, clock).work(pid) each scheduler round",
-     "exercise": "checkpoint 12 trial: builder merge.request -> worker AUTHORISED -> SideEffectExecutor CONFIRMED -> worker MERGED + verified baseline"
+     "exercise": "checkpoint 12 trial: builder merge.request -> worker AUTHORISED -> SideEffectExecutor CONFIRMED -> worker MERGED + verified baseline",
+     "exercised": [
+      "tests/dev/test_merge_path_integrated.py::test_the_exact_merge_tree_is_verified_merged_under_i01_and_reconciled_on_current_signed_evidence",
+      "tests/dev/test_verification_plane.py::test_the_plane_composes_every_component_on_the_real_control_plane"
+     ]
     },
     {
      "with": "A+B",
@@ -7489,7 +7561,10 @@
       "tests": [
        "tests/dev/test_merge_dependency_admission.py"
       ]
-     }
+     },
+     "exercised": [
+      "tests/dev/test_dependency_build_merge_composed.py::test_an_admitted_dependency_is_built_verified_and_merged_on_the_exact_tree"
+     ]
     }
    ],
    "evidence_scope": "COMPONENT",
@@ -8319,12 +8394,30 @@
     {
      "with": "A",
      "item": "compose ProductValidation(engine, clock, services_of, human_roles=B role store) per control plane: merge_checks(product_validation_of=pv.merge_check), IntegrationWorker(product=pv); QA registers the runtime manifest through pv.registry(pid) (attest_obligations by a human with the qa role, register(manifest, pv.requirements(pid), produced_by=QA))",
-     "exercise": "checkpoint 12 trial: merge of the API-only trial product waits for the manifest, then a PASS MERGE_CANDIDATE session is bound into the MERGE"
+     "exercise": "checkpoint 12 trial: merge of the API-only trial product waits for the manifest, then a PASS MERGE_CANDIDATE session is bound into the MERGE",
+     "wired": {
+      "branch": "phase1/ws-d-batch-88",
+      "code": [
+       "asmh/sched/integration/plane.py:verification_plane"
+      ],
+      "tests": [
+       "tests/dev/test_verification_plane.py::test_the_plane_composes_every_component_on_the_real_control_plane"
+      ]
+     }
     },
     {
      "with": "A",
      "item": "CR-0017 part 2: compose ProductValidation(judge=HumanJudgedReview(engine, approvals, human_roles)) and subject_binds['judged_review'] = judged_review_binds; the deciding human needs B's reviewer role (REVIEW approval) and is never asmh-eval-operator",
-     "exercise": "composed run: a specification prohibition's JUDGED code review stays UNVERIFIABLE until a human reviewer decides it through B's approval path, then the session counts the verdict"
+     "exercise": "composed run: a specification prohibition's JUDGED code review stays UNVERIFIABLE until a human reviewer decides it through B's approval path, then the session counts the verdict",
+     "wired": {
+      "branch": "phase1/ws-d-batch-88",
+      "code": [
+       "asmh/sched/integration/plane.py:verification_plane"
+      ],
+      "tests": [
+       "tests/dev/test_verification_plane.py::test_the_plane_composes_every_component_on_the_real_control_plane"
+      ]
+     }
     },
     {
      "with": "A",
