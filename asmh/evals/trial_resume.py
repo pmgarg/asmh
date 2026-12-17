@@ -19,29 +19,56 @@ says whose state it is and under what it ran, and checks it before any carried s
   (a final outcome: never resumed). A resume that finds RUNNING knows the previous process was lost abruptly (killed,
   host loss): it reports ABRUPT_PROCESS_LOSS, and since that process never recorded its spend it is charged its whole
   allowance (an upper bound) unless the reconciliation record states the lost process's spend;
-* integrity: the record carries the SHA-256 of its own canonical body (a partial or edited record is refused) and
-  of the carried state file it names (a carried file that is not the one recorded is never unpickled). Every write is
-  durable and atomic: a temporary file in the same directory, fsync, rename, fsync of the directory. A carried state
-  file is written under a generation-specific name BEFORE the record that names it, so the record's rename is the
-  single commit point and a crash at any moment leaves a consistent previous record.
+* continuation (checkpoint 21 cold review P1-3): the trial begins on its base reservation and each later process is
+  dispatched on its own single-use continuation reservation ``<base>-resume-<N>`` (N >= 1; the legacy
+  ``<base>-resume`` is N 1). Every generation binds the exact reservation id it consumed into the record (its
+  ``process``, then its ``history`` entry, and the ``consumed`` list); a reservation already consumed by a generation
+  is refused, and N must equal the number of generations so far (no gap, no reuse);
+* integrity (checkpoint 21 cold review P2-1): the record is authenticated with HMAC-SHA256 under a RUNNER-HELD key
+  (``$ASMH_TRIAL_STATE_KEY_FILE``, default ``~/.config/asmh/trial-state-key``; made 0600 when absent; never in the
+  state directory, the repository or a log): an edited record, even with a recomputed digest, is refused. The record
+  also names the SHA-256 of the carried state file (a carried file that is not the one recorded is never unpickled).
+  The key protects against an edit of the runner's disk by anyone who cannot read the key; spend authority does not
+  rest on the record alone: a resume counts the larger of the record's cumulative spend and the project's budget
+  account in the hash-chained trial store (``store_spend_of``). Every write is durable and atomic: a temporary file
+  in the same directory, fsync, rename, fsync of the directory. A carried state file is written under a
+  generation-specific name BEFORE the record that names it, so the record's rename is the single commit point and a
+  crash at any moment leaves a consistent previous record;
+* exclusion (P2-3): a process holds an exclusive ``flock`` on ``<state>/.trial.lock`` for its whole life
+  (``lock_state``), so two processes never drive (or resume) the same trial at once; a RUNNING record found under the
+  lock therefore belongs to a process that is gone;
+* carried state vs committed state (P2-2): the carried plane clock comes from the last ORDERLY finalization while the
+  trial store may hold later commits (a process lost abruptly); ``reconcile_carry`` moves the clock forward to the
+  latest committed event time, never backwards.
 
 Development evidence only; the module decides nothing about qualification.
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
+import hmac
 import json
 import math
 import os
 import pickle
+import re
+import secrets
+import stat
 import subprocess
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-FORMAT = "asmh-trial-state/1"
+FORMAT = "asmh-trial-state/2"
+UNKEYED_FORMATS = ("asmh-trial-state/1",)          # checkpoint 20: unkeyed digest; never trusted again
 RECONCILIATION_FORMAT = "asmh-trial-reconciliation/1"
 IDENTITY_FILE = "trial-identity.json"
+LOCK_FILE = ".trial.lock"
+KEY_ENV = "ASMH_TRIAL_STATE_KEY_FILE"
+DEFAULT_KEY_FILE = "~/.config/asmh/trial-state-key"
+RESUME_MARK = "-resume"
 
 RUNNING = "RUNNING"
 SUSPENDED = "SUSPENDED_AWAITING_HUMAN"
@@ -57,7 +84,7 @@ ENVIRONMENT_FIELDS = ("harness", "model_id", "runtime", "config")
 _REQUIRED = {"format": str, "reservation": str, "project_id": (str, type(None)), "status": str, "generation": int,
              "harness": dict, "model_id": str, "runtime": dict, "config": dict, "budget_usd": (int, float),
              "charged_usd": (int, float), "process": dict, "carry": (dict, type(None)), "carried": dict,
-             "history": list, "reconciliations": list, "digest": str}
+             "history": list, "reconciliations": list, "consumed": list, "key_id": str, "mac": str}
 _EPS = 1e-9
 
 
@@ -89,6 +116,9 @@ class Resumption:
     unaccounted_usd: float                # a lost process's spend, charged at its upper bound unless reconciled
     allowance_usd: float                  # this process's cap: min(dispatch budget, budget_usd - charged_usd)
     reconciled: tuple[str, ...]           # environment fields an explicit reconciliation accepted
+    reservation_id: str = ""              # the continuation reservation this generation consumed
+    continuation: int = 0                 # its N (= this generation)
+    store_charged_usd: float = 0.0        # the trial store's project budget account (spent + reserved) at resume
 
 
 # ------------------------------------------------------------------------------------------------ durable files
@@ -141,20 +171,79 @@ def atomic_write(path: Path, data: bytes, mode: int = 0o600) -> None:
     _fsync_dir(path.parent)
 
 
-def _seal(body: dict) -> dict:
-    body = {k: v for k, v in body.items() if k != "digest"}
-    return {**body, "digest": sha256_bytes(canonical(body))}
+# ------------------------------------------------------------------------------------------------ runner key
+def key_file() -> Path:
+    """Where the runner keeps the record's MAC key: $ASMH_TRIAL_STATE_KEY_FILE, default ~/.config/asmh/trial-state-key
+    (the runner's config directory, next to its model key; never in the repository or a state directory)."""
+    return Path(os.path.expanduser(os.environ.get(KEY_ENV) or DEFAULT_KEY_FILE))
+
+
+def runner_key(state_dir: Path | str | None = None) -> bytes:
+    """The runner-held MAC key, made (0600, in a 0700 directory) when absent. Refused: a key inside `state_dir` (it
+    would travel with what it protects), a link, a file not owned by this user or open to group or others, or a key
+    shorter than 32 bytes. The key's value is never printed."""
+    path = key_file()
+    if state_dir is not None:
+        sd = Path(state_dir).resolve()
+        if path.resolve() == sd or path.resolve().is_relative_to(sd):
+            raise TrialStateError(f"the trial-state key file must be outside the state directory ({KEY_ENV})")
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if not os.path.lexists(path):
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o600)
+        except FileExistsError:
+            pass                                       # another process made it first: read theirs
+        else:
+            with os.fdopen(fd, "w") as f:
+                f.write(secrets.token_hex(32) + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+            _fsync_dir(path.parent)
+    try:
+        fd = os.open(path, os.O_RDONLY | nofollow)
+    except OSError as exc:
+        raise TrialStateError(f"the trial-state key file cannot be opened ({type(exc).__name__}; a link is never "
+                              f"followed): {KEY_ENV}") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise TrialStateError("the trial-state key file is not a regular file")
+        if st.st_uid != os.geteuid() or st.st_mode & 0o077:
+            raise TrialStateError("the trial-state key file must be owned by this user with mode 0600 (no group or "
+                                  "other access)")
+        with os.fdopen(os.dup(fd), "rb") as f:
+            key = f.read().strip()
+    finally:
+        os.close(fd)
+    if len(key) < 32:
+        raise TrialStateError("the trial-state key is shorter than 32 bytes")
+    return key
+
+
+def _key_id(key: bytes) -> str:
+    return "hmac-key:" + hashlib.sha256(b"asmh-trial-state-key-id\0" + key).hexdigest()[:16]
+
+
+def _mac(key: bytes, body: dict) -> str:
+    return "hmac-sha256:" + hmac.new(key, canonical(body), hashlib.sha256).hexdigest()
+
+
+def _seal(body: dict, key: bytes) -> dict:
+    body = {k: v for k, v in body.items() if k not in ("mac", "digest")}
+    body["key_id"] = _key_id(key)
+    return {**body, "mac": _mac(key, body)}
 
 
 def _write_record(state_dir: Path, record: dict) -> dict:
-    sealed = _seal(record)
+    sealed = _seal(record, runner_key(state_dir))
     atomic_write(Path(state_dir) / IDENTITY_FILE, json.dumps(sealed, indent=1, sort_keys=True).encode())
     return sealed
 
 
 def read_record(state_dir: Path) -> dict:
-    """The identity record of a state directory, checked whole (format, every field and type, its own digest).
-    Missing, partial, corrupt or edited: TrialStateError."""
+    """The identity record of a state directory, checked whole (format, every field and type, its MAC under the
+    runner-held key). Missing, partial, corrupt, edited or made under another key: TrialStateError."""
     path = Path(state_dir) / IDENTITY_FILE
     try:
         raw = path.read_bytes()
@@ -168,6 +257,9 @@ def read_record(state_dir: Path) -> dict:
                               f"{exc}") from None
     if not isinstance(rec, dict):
         raise TrialStateError(f"{path.parent.name}: identity record is not an object")
+    if rec.get("format") in UNKEYED_FORMATS:
+        raise TrialStateError(f"{path.parent.name}: identity record format {rec['format']!r} is unkeyed (its digest "
+                              "can be recomputed by anyone who edits it); it is never trusted: start a new trial")
     missing = sorted(set(_REQUIRED) - set(rec))
     if missing:
         raise TrialStateError(f"{path.parent.name}: identity record is partial: missing {missing}")
@@ -176,19 +268,132 @@ def read_record(state_dir: Path) -> dict:
             raise TrialStateError(f"{path.parent.name}: identity record field {k!r} has the wrong type")
     if rec["format"] != FORMAT:
         raise TrialStateError(f"{path.parent.name}: identity record format {rec['format']!r} is not {FORMAT!r}")
-    if rec["status"] not in STATUSES:
-        raise TrialStateError(f"{path.parent.name}: unknown status {rec['status']!r}")
+    key = runner_key(state_dir)
+    if rec["key_id"] != _key_id(key):
+        raise TrialStateError(f"{path.parent.name}: identity record was made under another trial-state key (not this "
+                              "runner's key file); never trusted")
     try:
-        want = sha256_bytes(canonical({k: v for k, v in rec.items() if k != "digest"}))
+        want = _mac(key, {k: v for k, v in rec.items() if k != "mac"})
     except ValueError as exc:
         raise TrialStateError(f"{path.parent.name}: identity record holds non-JSON values: {exc}") from None
-    if rec["digest"] != want:
-        raise TrialStateError(f"{path.parent.name}: identity record digest does not match its body (partial or "
-                              "edited record)")
+    if not hmac.compare_digest(rec["mac"], want):
+        raise TrialStateError(f"{path.parent.name}: identity record MAC does not verify under the runner's key "
+                              "(partial or edited record)")
+    if rec["status"] not in STATUSES:
+        raise TrialStateError(f"{path.parent.name}: unknown status {rec['status']!r}")
     for k in ("budget_usd", "charged_usd"):
         if not math.isfinite(float(rec[k])) or float(rec[k]) < 0:
             raise TrialStateError(f"{path.parent.name}: identity record field {k!r} is not a finite amount >= 0")
     return rec
+
+
+# ------------------------------------------------------------------------------------------------ exclusion
+_HELD: dict[str, list] = {}                # lock path -> [fd, holders] (re-entrant within one process)
+
+
+class StateLock:
+    """An exclusive flock on <state>/.trial.lock, held by this process (re-entrant: the module-level hold of the
+    real-model trial and its driver share one). The kernel drops it when the process dies, however it dies."""
+
+    def __init__(self, path: str):
+        self.path = path
+        self._released = False
+
+    def release(self) -> None:
+        if self._released:
+            return
+        self._released = True
+        held = _HELD.get(self.path)
+        if held is None:
+            return
+        held[1] -= 1
+        if held[1] <= 0:
+            _HELD.pop(self.path, None)
+            try:
+                fcntl.flock(held[0], fcntl.LOCK_UN)
+            finally:
+                os.close(held[0])
+
+    def __enter__(self) -> "StateLock":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.release()
+
+
+def lock_state(state_dir: Path) -> StateLock:
+    """Take the trial's exclusive lock for this process, without waiting: another process holding it (a concurrent
+    begin or resume of the same trial) is refused with TrialStateError and nothing is read or written."""
+    state_dir = Path(state_dir)
+    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = os.path.realpath(state_dir / LOCK_FILE)
+    if path in _HELD:
+        _HELD[path][1] += 1
+        return StateLock(path)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        try:
+            holder = os.pread(fd, 64, 0).decode(errors="replace").strip()
+        finally:
+            os.close(fd)
+        raise TrialStateError(f"state directory {state_dir.name} is held by another process ({holder or 'unknown'}): "
+                              "two processes never drive or resume one trial at once") from None
+    except BaseException:
+        os.close(fd)
+        raise
+    os.ftruncate(fd, 0)
+    os.pwrite(fd, f"pid {os.getpid()}\n".encode(), 0)
+    _HELD[path] = [fd, 1]
+    return StateLock(path)
+
+
+# ------------------------------------------------------------------------------------------------ continuation
+_CONTINUATION = re.compile(r"^(?P<base>.+?)-resume(?:-(?P<n>[1-9][0-9]{0,5}))?$")
+_RESUME_TAIL = re.compile(r"-resume(?:-[^-]*)?$")
+
+
+def continuation_of(reservation_id: str) -> tuple[str, int]:
+    """(base reservation, N) of a dispatched reservation id: `<base>` is the trial's first generation (N 0),
+    `<base>-resume-<N>` its N-th continuation (N >= 1) and the legacy `<base>-resume` N 1. A malformed resume suffix
+    (`-resume-0`, `-resume-x`, `-resume-01`) or a continuation of a continuation is refused."""
+    if not isinstance(reservation_id, str) or not reservation_id.strip():
+        raise TrialStateError("a trial needs its complete reservation id")
+    m = _CONTINUATION.match(reservation_id)
+    if m is None:
+        if _RESUME_TAIL.search(reservation_id):
+            raise TrialStateError(f"reservation {reservation_id!r}: a continuation is <base>-resume-<N> with N >= 1")
+        return reservation_id, 0
+    base = m.group("base")
+    if _RESUME_TAIL.search(base):
+        raise TrialStateError(f"reservation {reservation_id!r} continues a continuation; continuations are numbered "
+                              "on the base reservation (<base>-resume-<N>)")
+    return base, int(m.group("n") or 1)
+
+
+def _check_continuation(rec: Mapping[str, Any], reservation_id: str) -> int:
+    """The continuation number this dispatch may consume on `rec`, or TrialStateError: another trial's reservation,
+    one already consumed by a generation, or one out of order (N must be the number of generations so far)."""
+    base, n = continuation_of(reservation_id)
+    if base != rec["reservation"]:
+        raise TrialStateError(f"reservation {reservation_id!r} continues {base!r}, not this trial "
+                              f"({rec['reservation']!r})")
+    if n == 0:
+        raise TrialStateError(f"reservation {reservation_id!r} is the trial's base reservation: consumed by generation "
+                              "0; a resume is dispatched on <base>-resume-<N>")
+    for c in rec["consumed"]:
+        if not isinstance(c, dict):
+            raise TrialStateError("identity record lists a consumed reservation inconsistently")
+        if c.get("reservation_id") == reservation_id or c.get("continuation") == n:
+            raise TrialStateError(f"reservation {reservation_id!r} (continuation {n}) was already consumed by "
+                                  f"generation {c.get('generation')}; a reservation is consumed by exactly one "
+                                  f"generation: dispatch {rec['reservation']}-resume-{rec['generation'] + 1}")
+    want = rec["generation"] + 1
+    if n != want:
+        raise TrialStateError(f"reservation {reservation_id!r} is continuation {n}, but the trial has had {want} "
+                              f"generation(s): the next is {rec['reservation']}-resume-{want} (no gap, no reuse)")
+    return n
 
 
 # ------------------------------------------------------------------------------------------------ identities
@@ -223,10 +428,12 @@ def _amount(x: Any, what: str) -> float:
 
 
 # ------------------------------------------------------------------------------------------------ lifecycle
-def check_owner(state_dir: Path, reservation: str, *, resume: bool, preexisting: tuple[str, ...] = ()) -> None:
+def check_owner(state_dir: Path, reservation: str, *, resume: bool, preexisting: tuple[str, ...] = (),
+                reservation_id: str | None = None) -> None:
     """The first check, before ANYTHING in `state_dir` is used (e.g. before keys kept there are loaded): a directory
-    with a record belongs to its record's complete reservation only; a resume needs a record; a new trial needs a
-    directory that is absent or holds only `preexisting` entries. Reads only the record; changes nothing."""
+    with a record belongs to its record's complete reservation only; a resume needs a record (and, given its
+    dispatched `reservation_id`, one this trial has not consumed and that is next in order); a new trial needs a
+    directory that is absent or holds only `preexisting` entries (and the lock file). Reads only; changes nothing."""
     state_dir = Path(state_dir)
     if (state_dir / IDENTITY_FILE).exists() or resume:
         rec = read_record(state_dir)
@@ -236,8 +443,11 @@ def check_owner(state_dir: Path, reservation: str, *, resume: bool, preexisting:
         if not resume:
             raise TrialStateError(f"reservation {reservation!r} already has a trial in {state_dir.name}: resume it, "
                                   "never start a second one")
+        if reservation_id is not None:
+            _check_continuation(rec, reservation_id)
         return
-    extra = sorted(e.name for e in state_dir.iterdir() if e.name not in preexisting) if state_dir.is_dir() else []
+    allowed = set(preexisting) | {LOCK_FILE}
+    extra = sorted(e.name for e in state_dir.iterdir() if e.name not in allowed) if state_dir.is_dir() else []
     if extra:
         raise TrialStateError(f"state directory {state_dir.name} already holds state with no identity record "
                               f"({extra[:5]}); it cannot be attributed and is never reused")
@@ -245,12 +455,14 @@ def check_owner(state_dir: Path, reservation: str, *, resume: bool, preexisting:
 
 def begin(state_dir: Path, *, reservation: str, env: Environment, budget_usd: float, process: Mapping[str, Any],
           carried: Mapping[str, Any] | None = None, preexisting: tuple[str, ...] = ()) -> dict:
-    """Begin a NEW trial in `state_dir`: the directory holds no record and nothing but `preexisting` entries (made
-    for this reservation after check_owner). Writes the record, RUNNING, generation 0, with the original budget and
-    this process's allowance (= that budget)."""
+    """Begin a NEW trial in `state_dir` on its base `reservation` (consumed by generation 0): the directory holds no
+    record and nothing but `preexisting` entries (made for this reservation after check_owner). Writes the record,
+    RUNNING, generation 0, with the original budget and this process's allowance (= that budget)."""
     state_dir = Path(state_dir)
     if not reservation:
         raise TrialStateError("a trial needs its complete reservation id")
+    if continuation_of(reservation)[1] != 0:
+        raise TrialStateError(f"reservation {reservation!r} is a continuation: it resumes a trial, never begins one")
     if (state_dir / IDENTITY_FILE).exists():
         try:
             other = read_record(state_dir).get("reservation")
@@ -269,9 +481,10 @@ def begin(state_dir: Path, *, reservation: str, env: Environment, budget_usd: fl
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     rec = {"format": FORMAT, "reservation": reservation, "project_id": None, "status": RUNNING, "generation": 0,
            **_check_environment(env), "budget_usd": budget, "charged_usd": 0.0,
-           "process": {**json.loads(canonical(dict(process))), "generation": 0, "allowance_usd": budget},
+           "process": {**json.loads(canonical(dict(process))), "generation": 0, "allowance_usd": budget,
+                       "reservation_id": reservation, "continuation": 0},
            "carry": None, "carried": json.loads(canonical(dict(carried or {}))), "history": [],
-           "reconciliations": []}
+           "reconciliations": [], "consumed": [{"reservation_id": reservation, "continuation": 0, "generation": 0}]}
     return _write_record(state_dir, rec)
 
 
@@ -320,11 +533,16 @@ def _reconcile(rec: dict, env: dict, reconciliation: Mapping[str, Any] | None,
                             "by": r["by"], "lost_process_charged_usd": lost, "record_sha256": sha256_bytes(canonical(r))}
 
 
-def resume(state_dir: Path, *, reservation: str, env: Environment, dispatch_budget_usd: float,
-           process: Mapping[str, Any], reconciliation: Mapping[str, Any] | None = None,
+def resume(state_dir: Path, *, reservation: str, reservation_id: str, env: Environment,
+           dispatch_budget_usd: float, process: Mapping[str, Any],
+           store_spent_usd: Callable[[str], float], reconciliation: Mapping[str, Any] | None = None,
            load_carry: Callable[[bytes], Any] = pickle.loads) -> Resumption:
-    """Resume the trial kept in `state_dir`. Every check runs BEFORE the carried state is loaded; any failure raises
-    TrialStateError with nothing loaded and nothing written. On success the record is RUNNING for this process."""
+    """Resume the trial kept in `state_dir` on its continuation reservation `reservation_id` (`<reservation>-resume-<N>`,
+    N = the generations so far; consumed by this generation). Every check runs BEFORE the carried state is loaded; any
+    failure raises TrialStateError with nothing loaded and nothing written. On success the record is RUNNING for this
+    process. `store_spent_usd(project_id)`: what the trial's hash-chained store has counted against the project's
+    budget account (store_spend_of); the cumulative spend is the larger of it and the record's (spend authority does
+    not rest on a file on the runner's disk alone)."""
     state_dir = Path(state_dir)
     rec = read_record(state_dir)
     if rec["reservation"] != reservation:
@@ -332,6 +550,7 @@ def resume(state_dir: Path, *, reservation: str, env: Environment, dispatch_budg
                               f"{reservation!r} (the abbreviated state id collides); nothing loaded")
     if rec["status"] == FINISHED:
         raise TrialStateError(f"the trial of {reservation!r} reached a final outcome; it is never resumed")
+    n = _check_continuation(rec, reservation_id)
     project = rec["project_id"]
     carry_ref = rec["carry"]
     if not project or not carry_ref:
@@ -354,7 +573,8 @@ def resume(state_dir: Path, *, reservation: str, env: Environment, dispatch_budg
                                   f"{held}")
     elif rec_entry and rec_entry["lost_process_charged_usd"] is not None:
         raise TrialStateError("reconciliation states a lost process's spend, but the previous process ended in order")
-    charged = round(float(rec["charged_usd"]) + unaccounted, 6)
+    store_usd = round(_amount(store_spent_usd(project), "the trial store's project spend"), 6)
+    charged = round(max(float(rec["charged_usd"]) + unaccounted, store_usd), 6)
     dispatch = _amount(dispatch_budget_usd, "dispatch budget")
     allowance = round(min(dispatch, budget - charged), 6)
     if allowance <= _EPS:
@@ -370,15 +590,18 @@ def resume(state_dir: Path, *, reservation: str, env: Environment, dispatch_budg
     gen = rec["generation"] + 1
     new = {**rec, **env_d, "status": RUNNING, "generation": gen, "charged_usd": charged,
            "process": {**json.loads(canonical(dict(process))), "generation": gen, "allowance_usd": allowance,
-                       "recovery": recovery},
+                       "recovery": recovery, "reservation_id": reservation_id, "continuation": n,
+                       "store_charged_usd": store_usd},
            "history": rec["history"] + [{**prev, "ended": "LOST" if recovery == ABRUPT_PROCESS_LOSS else rec["status"],
                                          **({"unaccounted_usd": unaccounted} if unaccounted else {})}],
+           "consumed": rec["consumed"] + [{"reservation_id": reservation_id, "continuation": n, "generation": gen}],
            "reconciliations": rec["reconciliations"] + ([{**rec_entry, "from": {f: rec[f] for f in reconciled},
                                                           "to": {f: env_d[f] for f in reconciled}}]
                                                         if rec_entry else [])}
     written = _write_record(state_dir, new)
     return Resumption(record=written, carry=carry, recovery=recovery, budget_usd=budget, charged_usd=charged,
-                      unaccounted_usd=unaccounted, allowance_usd=allowance, reconciled=reconciled)
+                      unaccounted_usd=unaccounted, allowance_usd=allowance, reconciled=reconciled,
+                      reservation_id=reservation_id, continuation=n, store_charged_usd=store_usd)
 
 
 def status_of(outcome: str | None) -> str:
@@ -393,10 +616,11 @@ def status_of(outcome: str | None) -> str:
 
 def finalize(state_dir: Path, *, reservation: str, outcome: str | None, charged_usd: float,
              project_id: str | None = None, carry_bytes: bytes | None = None,
-             carried: Mapping[str, Any] | None = None) -> dict:
+             carried: Mapping[str, Any] | None = None, store_spent_usd: float | None = None) -> dict:
     """The orderly end of the RUNNING process: adds its spend (`charged_usd`, an upper bound including calls still
     in flight) to the cumulative spend, keeps the new carried state (written BEFORE the record that names it) and
-    sets the status from the outcome. With no carry_bytes the previous carried state stays the trial's."""
+    sets the status from the outcome. With no carry_bytes the previous carried state stays the trial's. With
+    `store_spent_usd` (the trial store's project account), the cumulative spend is never less than it."""
     state_dir = Path(state_dir)
     rec = read_record(state_dir)
     if rec["reservation"] != reservation:
@@ -415,8 +639,11 @@ def finalize(state_dir: Path, *, reservation: str, outcome: str | None, charged_
         atomic_write(state_dir / name, carry_bytes)
         carry = {"file": name, "sha256": sha256_bytes(carry_bytes), "project_id": project}
     status = status_of(outcome)
+    cumulative = float(rec["charged_usd"]) + spent
+    if store_spent_usd is not None:
+        cumulative = max(cumulative, _amount(store_spent_usd, "the trial store's project spend"))
     new = {**rec, "project_id": project, "status": status, "carry": carry,
-           "charged_usd": round(float(rec["charged_usd"]) + spent, 6),
+           "charged_usd": round(cumulative, 6),
            "process": {**rec["process"], "charged_usd": round(spent, 6), "outcome": outcome},
            "carried": {**rec["carried"], **json.loads(canonical(dict(carried or {})))}}
     written = _write_record(state_dir, new)
@@ -430,3 +657,56 @@ def finalize(state_dir: Path, *, reservation: str, outcome: str | None, charged_
 
 def resumable(record: Mapping[str, Any]) -> bool:
     return record.get("status") in (SUSPENDED, STOPPED) and bool(record.get("carry"))
+
+
+# ------------------------------------------------------------------------------------------------ the trial store
+def store_spend_of(store: Any) -> Callable[[str], float]:
+    """What the trial's own state store has counted against a project's budget account (spent + reserved, USD): the
+    spend authority a resume weighs against the record. The store's event chain is verified when it is opened; a
+    store that failed that verification (read-only) or does not hold the project is refused."""
+    def spent(project_id: str) -> float:
+        from asmh.core.api import ReadView, budget_account
+        why = getattr(store, "read_only_reason", None)
+        if why:
+            raise TrialStateError(f"the trial store is not trustworthy ({why}); nothing resumed")
+        with store.read() as u:
+            if u.projections.get("project", project_id) is None:
+                raise TrialStateError(f"the trial store does not hold the identity record's project {project_id!r}")
+            acc = budget_account(ReadView(u), "project", project_id) or {}
+        return round(sum(float((acc.get(k) or {}).get("cost_usd", 0.0) or 0.0) for k in ("spent", "reserved")), 6)
+    return spent
+
+
+def _parse_ts(ts: str) -> datetime:
+    return datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
+
+
+def latest_event_time(store: Any) -> datetime | None:
+    """The latest time stamped on any event committed in the trial store (None for an empty store)."""
+    latest = None
+    for e in store.iter_events():
+        t = _parse_ts(str(e.envelope["ts"]))
+        latest = t if latest is None or t > latest else latest
+    return latest
+
+
+def reconcile_carry(carry: Any, store: Any, project_id: str) -> dict:
+    """Bring the carried state up to what the trial store has committed since it was kept (P2-2). The carried state
+    comes from the last ORDERLY finalization; after an abrupt process loss the store holds later commits stamped by a
+    plane clock that moved on. The carried plane clock (an object with a timezone-aware `at`) is moved forward to the
+    latest committed event time, never backwards. The carried project must be the record's. The real-model trial
+    carries nothing else that the store supersedes (its agents' repositories come from the runtime, not the carry).
+    Returns what changed (reported)."""
+    if not isinstance(carry, Mapping) or carry.get("project") != project_id:
+        raise TrialStateError("the carried state does not name the identity record's project")
+    clock = carry.get("clock")
+    at = getattr(clock, "at", None)
+    if not isinstance(at, datetime) or at.tzinfo is None:
+        raise TrialStateError("the carried state has no plane clock with a timezone-aware time")
+    latest = latest_event_time(store)
+    out = {"clock": {"carried": at.isoformat(), "latest_event": latest.isoformat() if latest else None}}
+    if latest is not None and latest > at:
+        clock.at = latest
+        out["clock"]["moved_forward_s"] = round((latest - at).total_seconds(), 3)
+    out["clock"]["now"] = clock.at.isoformat()
+    return out
