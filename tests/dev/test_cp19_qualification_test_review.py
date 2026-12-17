@@ -52,7 +52,7 @@ def _qualifying_trial(store, evidence, base_registry, tmp_path, trust):  # noqa:
     def test_review(p, inner):
         # D's product reader is bound by the composition (the trial helper, as the production runner) (CP20-02)
         port["it"] = QualificationTestReview(p.cp, tmp_path / "reviews", trust, criterion_of=p.cp._criterion,
-                                             vacuity_executor=p.cp.vacuity_of(p.prj)[0], inner=inner, log=lambda m: None)
+                                             inner=inner, log=lambda m: None)   # N3-05: vacuity from p.cp
         return port["it"]
     test_review.principals = reviewer_principals(trust)     # the owner-registered reviewers, as the deployment's
     p, rec, op, agents = trial(store, evidence=evidence, rounds=300, work=tmp_path / "w", merges=True,

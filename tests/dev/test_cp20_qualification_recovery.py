@@ -46,7 +46,7 @@ def _fresh(p, tmp_path, trust, inner=None, *, log=None, cls=QualificationTestRev
     """The port as a NEW process composes it: no memory of the packet, the requests or the decisions."""
     return cls(p.cp, tmp_path / "reviews", trust, criterion_of=p.cp._criterion,
                product_qualification=p.plane.product_qualification,
-               vacuity_executor=p.cp.vacuity_of(p.prj)[0], inner=inner, log=log or (lambda m: None))
+               inner=inner, log=log or (lambda m: None))      # N3-05: the project's vacuity port is read from p.cp
 
 
 def _trial_with_crash(store, evidence, base_registry, tmp_path, trust, *, method, after):  # noqa: F811
@@ -170,8 +170,7 @@ def test_a_new_generation_keeps_committed_reviews_and_refuses_stale_foreign_and_
             return scope, basis and basis + "+rebased"
 
     new = Rebased(p.cp, tmp_path / "reviews", trust, criterion_of=p.cp._criterion,
-                  product_qualification=p.plane.product_qualification, vacuity_executor=p.cp.vacuity_of(p.prj)[0],
-                  log=lambda m: None)
+                  product_qualification=p.plane.product_qualification, log=lambda m: None)
     # the generation-1 decision is now stale: refused, nothing more granted, the file moved aside
     new.decide(dict(first.data, id=first.entity_id))
     assert new.refused and "stale" in new.refused[-1]["reason"] and not (d1 / DECISION_FILE).exists()
@@ -334,7 +333,8 @@ def test_a_contradicting_batch_decides_nothing_refusals_are_durable_and_a_revoke
     assert len(_qualification_approvals(p, "GRANTED")) == len(packet["tests"]) and not _qualification_approvals(
         p, "REQUESTED")
     assert set(third.decided[-1]["applied"]) == set(rest) and not (d / DECISION_FILE).exists()
-    assert len(_aside(d, "applied")) == 1 and record_digest(ok) in third.generation(p.prj)["applied"]
+    # N3-02: a decision is identified by the digest of its signed body
+    assert len(_aside(d, "applied")) == 1 and record_digest(ok["body"]) in third.generation(p.prj)["applied"]
 
     # P2-9: the grant is revoked while the product stays the same: the test is asked again in the SAME generation
     p.cp.approvals.revoke(req_first, person)

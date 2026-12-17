@@ -107,6 +107,9 @@ class MultiTaskProduct:
         self.product = product_qualification(evidence_store_of=self.evidence.store, protected_store_of=self.store_of,
                                              evidence_status=evidence_status,
                                              policy_digest_of=lambda pid: POLICY["digest"])
+        # cold review 3 N3-05: the project's own vacuity executor and test port, registered on the control plane as
+        # its verification plane registers them; the review reads them from there (it has none of its own)
+        self.p.cp.register_vacuity(self.p.prj, DockerExecutor(), lambda: PRODUCT["service_port"])
         self.port = self.review(trust)
         self.seq = 0
 
@@ -114,7 +117,6 @@ class MultiTaskProduct:
         """The qualification test review as a (new) process composes it."""
         return QualificationTestReview(self.p.cp, self.tmp / "reviews", trust, criterion_of=self.p.cp._criterion,
                                        product_qualification=self.product if product else None,
-                                       vacuity_executor=DockerExecutor(), vacuity_port=PRODUCT["service_port"],
                                        log=lambda m: None)
 
     def merge(self, commit):
