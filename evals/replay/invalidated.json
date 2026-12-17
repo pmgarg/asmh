@@ -1,0 +1,23 @@
+{
+ "format": "asmh-replay-invalidations/1",
+ "about": "Results invalidated after their run (CR-0022 owner conditions, 2026-12-17: keep the history, never count a vacuous result). The $0 replay never makes a positive case from them (checkpoint 19 review CP19-04). Runs are GitHub run ids of the real-model trial workflow.",
+ "entries": [
+  {
+   "run": "49877675828",
+   "reason": "run 40: a BLACK_BOX PASS for a working-directory file effect the driver could not observe (vacuous); the run's side-effect obligations are not itemised in the register, so no case of the run is a positive case",
+   "ref": "RM-43"
+  },
+  {
+   "run": "49893759862",
+   "reason": "run 41: same vacuous working-directory PASS; the run's side-effect obligations are not itemised in the register, so no case of the run is a positive case",
+   "ref": "RM-43"
+  },
+  {
+   "run": "49920591244",
+   "obligation": "TO-ADD-NOPERSIST",
+   "reason": "run 43: TO-ADD-NOPERSIST passed vacuously (0 new files seen from a read-only cwd)",
+   "defective_test": false,
+   "ref": "RM-43"
+  }
+ ]
+}

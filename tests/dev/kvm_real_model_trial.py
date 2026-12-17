@@ -590,8 +590,10 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
                 from asmh.verify.api import CONTROLLER
                 root = Path(os.environ.get("ASMH_RUN_ARCHIVE") or Path.home() / "asmh-run-archive")
                 of = getattr(p.cp, "protected_store_of", None)
+                ev_of = getattr(p.cp, "evidence_store_of", None)
                 arch = write_archive(root, os.environ.get("GITHUB_RUN_ID", "local"), p.store, p.prj,
-                                     of(p.prj) if of is not None else None, CONTROLLER)
+                                     of(p.prj) if of is not None else None, CONTROLLER,
+                                     evidence_store=ev_of(p.prj) if ev_of is not None else None)
                 report["run_archive"] = f"~/{arch.relative_to(Path.home())}" if arch.is_relative_to(Path.home()) \
                     else arch.name
             except Exception as exc:          # the archive never hides the run's own outcome or spend

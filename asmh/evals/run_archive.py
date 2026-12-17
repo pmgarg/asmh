@@ -15,15 +15,37 @@ neat shape of test. Checks must also be tried on what real agents produced, at n
 * The gate: a test that the CURRENT analysis refuses but that passed independent verification on the verified
   candidate of its run (its obligation PASSED) is a probable false refusal. The real-model workflow refuses to spend
   while any exists. Every other refusal is listed for a person to read, never silently counted as fine.
+
+Checkpoint 19 review CP19-04 (replay evidence authority). A positive case is no longer inferred from a SUCCEEDED task
+alone. Each case is bound to the exact test (the digest of the archived body, equal to the digest the controller
+recorded), the requirement version (the test's, equal to the version APPROVED in the run), the verified candidate (the
+build task's obligation set) and the signed evidence ids of PASS observations of the test's obligation on it. Evidence
+revoked in the run's store (archived with the run) or invalidated later (``evals/replay/invalidated.json``, e.g. the
+vacuous results of runs 40/41/43, RM-43) never makes a positive case. A refusal is classified:
+
+  REGRESSION          the case is a bound positive and a check that PASSED then refuses now: blocks the paid run;
+  CORRECT_REJECTION   the invalidation list names the test as defective: refusing it now is right;
+  STRENGTHENED        only checks the archived analysis did not have refuse it (a new or stricter check): listed;
+  STILL_REFUSED       the analysis refused it then too;
+  UNCONFIRMED         no bound positive (no evidence, revoked or invalidated evidence, stale test): listed.
+
+An archive directory that misses a file or whose counts disagree is INCOMPLETE and also blocks (it cannot be
+replayed); no archive at all is reported as such. The printed report carries handles, obligations, criteria,
+classifications and check NAMES only; the analysis details (which can quote test code) go to a private report file
+(0600) under the archive root, never to a job log of this public repository.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 FORMAT = "asmh-run-archive/1"
+INVALIDATIONS_FORMAT = "asmh-replay-invalidations/1"
+FILES = ("archive.json", "projections.jsonl", "protected-tests.json")
+BLOCKING = ("REGRESSION",)
 PURPOSE = "run archive for the $0 replay of current checks (owner 2026-12-17)"
 
 
@@ -39,8 +61,11 @@ def _write(path: Path, data: str) -> None:
         f.write(data)
 
 
-def write_archive(root: Path, run: str, store: Any, project_id: str, protected: Any, controller: Mapping) -> Path:
-    """Archive one run's committed state under ``root/run-<run>`` (replaced if it exists). Returns the directory."""
+def write_archive(root: Path, run: str, store: Any, project_id: str, protected: Any, controller: Mapping, *,
+                  evidence_store: Any = None) -> Path:
+    """Archive one run's committed state under ``root/run-<run>`` (replaced if it exists). Returns the directory.
+    ``evidence_store``: B's signed evidence store of the project, whose revocations are archived with the run
+    (CP19-04: revoked evidence never makes a positive replay case)."""
     d = _private_dir(Path(root) / f"run-{run}")
     with store.read() as u:
         rows = [{"type": p.entity_type, "id": p.entity_id, "state": p.state, "version": p.version,
@@ -57,8 +82,15 @@ def write_archive(root: Path, run: str, store: Any, project_id: str, protected: 
             tests.append({"handle": h, "inventory": row, "facts": facts, "record": rec,
                           "body": body.decode("utf-8", errors="replace")})
     _write(d / "protected-tests.json", json.dumps(tests, indent=1, sort_keys=True, default=_plain))
+    revoked = None
+    if evidence_store is not None:
+        try:
+            revoked = sorted(str(i) for i in evidence_store.revoked_ids())
+        except Exception:                            # noqa: BLE001 - unreadable: recorded as unknown, never as none
+            revoked = None
     _write(d / "archive.json", json.dumps({"format": FORMAT, "run": str(run), "project_id": project_id,
-                                           "projections": len(rows), "protected_tests": len(tests)}, indent=1))
+                                           "projections": len(rows), "protected_tests": len(tests),
+                                           "revoked_evidence": revoked}, indent=1))
     return d
 
 
@@ -101,53 +133,191 @@ def _criteria(rows: list[dict]) -> dict[str, dict]:
     return out
 
 
-def _verified_obligations(rows: list[dict]) -> set[str]:
-    """Obligations independently verified in the run: the expected obligations of a build task that SUCCEEDED (K2
-    T12 needs every expected obligation PASS on the frozen candidate with current signed evidence)."""
-    out = set()
-    for r in rows:
-        if r["type"] == "task" and r["state"] == "SUCCEEDED" and r["data"].get("kind") in ("IMPLEMENTATION", "REPAIR"):
-            out |= {str(e.get("id")) for e in (r["data"].get("obligation_set") or {}).get("expected") or ()}
+def _digest(body: str) -> str:
+    return "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def _verified_cases(rows: list[dict]) -> dict[str, dict]:
+    """Obligation -> {candidate, evidence_ids} for the obligations independently verified in the run: the expected
+    obligations of a build task that SUCCEEDED (K2 T12 needs every expected obligation PASS on the frozen candidate
+    with current signed evidence), with the evidence ids of its PASS observations on that candidate."""
+    out: dict[str, dict] = {}
+    for r in sorted(rows, key=lambda x: x.get("last_seq", 0)):
+        if r["type"] != "task" or r["state"] != "SUCCEEDED" \
+                or r["data"].get("kind") not in ("IMPLEMENTATION", "REPAIR"):
+            continue
+        obs = r["data"].get("obligation_set") or {}
+        cand = obs.get("candidate") if isinstance(obs.get("candidate"), str) else None
+        for e in obs.get("expected") or ():
+            ob = str(e.get("id"))
+            ev = sorted({str(o["evidence_id"]) for o in obs.get("observed") or ()
+                         if isinstance(o, Mapping) and o.get("evidence_id") and o.get("outcome") == "PASS"
+                         and str(o.get("obligation_id") or "").split("#", 1)[0] == ob})
+            out[ob] = {"candidate": cand, "evidence_ids": ev, "task": r["id"]}
     return out
 
 
-def replay_archive(a: Mapping) -> dict:
-    """The current analysis of every archived protected test of one run (no model call)."""
+def _verified_obligations(rows: list[dict]) -> set[str]:
+    return set(_verified_cases(rows))
+
+
+def _approved_versions(rows: list[dict]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for r in rows:
+        if r["type"] == "requirement" and r["state"] == "APPROVED":
+            v = r["data"].get("version")             # the requirement's own version, never the entity's
+            if isinstance(v, int) and not isinstance(v, bool):
+                out[r["id"]] = max(out.get(r["id"], 0), v)
+    return out
+
+
+def load_invalidations(path: Path | None) -> list[dict]:
+    """The repository's list of results invalidated after their run (owner CR-0022 condition: keep the history, never
+    count a vacuous result): entries {run, handle?, obligation?, evidence_ids?, test_digest?, defective_test?, reason,
+    ref}. Missing file: no invalidation."""
+    if path is None or not Path(path).is_file():
+        return []
+    d = json.loads(Path(path).read_text(encoding="utf-8"))
+    if d.get("format") != INVALIDATIONS_FORMAT:
+        raise ValueError(f"{path}: not a replay invalidation list")
+    return [dict(e) for e in d.get("entries") or ()]
+
+
+def _invalidated(inv: Iterable[Mapping], run: str, case: Mapping) -> list[Mapping]:
+    hits = []
+    for e in inv:
+        if str(e.get("run")) != str(run):
+            continue
+        if any(e.get(k) is not None and e.get(k) != case.get(k) for k in ("handle", "obligation", "test_digest")):
+            continue
+        ids = set(e.get("evidence_ids") or ())
+        if ids and not ids & set(case.get("evidence_ids") or ()):
+            continue
+        hits.append(e)
+    return hits
+
+
+def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = ()) -> dict:
+    """The current analysis of every archived protected test of one run (no model call), each case bound to its test
+    digest, requirement version, candidate and evidence, and every refusal classified (see the module text)."""
     from asmh.req.api import criterion_facets
     from asmh.verify.api import analyse_test as analyse
+    inv = list(invalidations)
     comp = _design(a["rows"])
     crits = _criteria(a["rows"])
-    verified = _verified_obligations(a["rows"])
+    verified = _verified_cases(a["rows"])
+    approved = _approved_versions(a["rows"])
+    revoked = a.get("revoked_evidence")
     obligations = {o["id"]: o for o in (comp or {}).get("test_obligations") or ()}
     out = []
     for t in a["tests"]:
         rec, facts = t["record"], t["facts"]
-        ob = obligations.get(rec.get("obligation_id"))
-        crit = crits.get(rec.get("criterion"))
-        row = {"run": a["run"], "handle": t["handle"], "obligation": rec.get("obligation_id"),
-               "criterion": rec.get("criterion"), "then": (facts.get("analysis") or {}).get("ok"),
-               "verified_obligation": rec.get("obligation_id") in verified}
+        then = facts.get("analysis") or {}
+        ob_id = rec.get("obligation_id")
+        req = rec.get("requirement") or {}
+        digest = _digest(t["body"])
+        v = verified.get(ob_id) or {}
+        case = {"run": a["run"], "handle": t["handle"], "obligation": ob_id, "criterion": rec.get("criterion"),
+                "test_digest": digest, "requirement": {"id": req.get("id"), "version": req.get("version")},
+                "candidate": v.get("candidate"), "evidence_ids": list(v.get("evidence_ids") or ()),
+                "then": then.get("ok"), "verified_obligation": ob_id in verified}
+        unbound = []
+        if facts.get("body_digest") != digest:
+            unbound.append("the archived body is not the body the controller recorded")
+        if approved.get(str(req.get("id"))) != req.get("version"):
+            unbound.append("the test's requirement version is not the APPROVED one of its run (stale test)")
+        if not case["verified_obligation"] or not case["candidate"] or not case["evidence_ids"]:
+            unbound.append("no verified candidate with PASS evidence for the test's obligation")
+        if revoked is not None and set(case["evidence_ids"]) & set(revoked):
+            unbound.append("evidence revoked in the run's store")
+        hits = _invalidated(inv, a["run"], case)
+        if hits:
+            unbound.append("invalidated: " + "; ".join(f"{h.get('ref')}: {h.get('reason')}" for h in hits))
+        case["bound_positive"] = not unbound
+        case["unbound"] = unbound
+        ob, crit = obligations.get(ob_id), crits.get(rec.get("criterion"))
         if ob is None or crit is None:
-            row.update(now=None, why="obligation or criterion not in the run's accepted design/requirements")
+            case.update(now=None, refused_by=[], classification="NOT_REPLAYABLE",
+                        why="obligation or criterion not in the run's accepted design/requirements")
+            out.append(case)
+            continue
+        fac = criterion_facets(crit)
+        pol = next((p for p in ("REFUSAL", "ERROR", "LIMIT") if p in (fac.get("polarity") or ())), None)
+        r = analyse(rec, t["body"].encode("utf-8"), ob, comp, values=list(fac.get("then_values") or ()), polarity=pol)
+        refused_by = sorted(k for k, c in r["checks"].items() if c.get("ok") is False)
+        case.update(now=r["ok"], refused_by=refused_by,
+                    why="; ".join(f"{k}: {r['checks'][k]['detail']}" for k in refused_by))
+        then_checks = then.get("checks") or {}
+        if r["ok"]:
+            case["classification"] = "ACCEPTED"
+        elif any(h.get("defective_test") for h in hits):
+            case["classification"] = "CORRECT_REJECTION"
+        elif then.get("ok") is False:
+            case["classification"] = "STILL_REFUSED"
+        elif all(k not in then_checks for k in refused_by):
+            case["classification"] = "STRENGTHENED"
+        elif case["bound_positive"] and any((then_checks.get(k) or {}).get("ok") is not False for k in refused_by
+                                            if k in then_checks):
+            case["classification"] = "REGRESSION"
         else:
-            fac = criterion_facets(crit)
-            pol = next((p for p in ("REFUSAL", "ERROR", "LIMIT") if p in (fac.get("polarity") or ())), None)
-            r = analyse(rec, t["body"].encode("utf-8"), ob, comp, values=list(fac.get("then_values") or ()),
-                        polarity=pol)
-            row.update(now=r["ok"], why="; ".join(f"{k}: {v['detail']}" for k, v in r["checks"].items()
-                                                  if v.get("ok") is False))
-        out.append(row)
-    return {"run": a["run"], "design": comp is not None, "tests": out,
-            "false_refusals": [x for x in out if x["now"] is False and x["verified_obligation"]],
+            case["classification"] = "UNCONFIRMED"
+        out.append(case)
+    return {"run": a["run"], "design": comp is not None, "revocations_archived": revoked is not None, "tests": out,
+            "false_refusals": [x for x in out if x["classification"] in BLOCKING],
             "refusals": [x for x in out if x["now"] is False]}
 
 
-def replay(root: Path) -> dict:
-    """Replay every archive under ``root``. ``ok`` is False while any probable false refusal exists."""
-    runs = [replay_archive(load(d)) for d in sorted(Path(root).glob("run-*")) if (d / "archive.json").is_file()]
+def archive_problems(d: Path) -> list[str]:
+    """Why an archive directory cannot be replayed (missing files, wrong format, counts that disagree)."""
+    d = Path(d)
+    missing = [f for f in FILES if not (d / f).is_file()]
+    if missing:
+        return [f"missing {', '.join(missing)}"]
+    try:
+        a = load(d)
+    except (ValueError, KeyError, json.JSONDecodeError) as e:
+        return [f"unreadable: {type(e).__name__}"]
+    out = []
+    if a.get("projections") != len(a["rows"]):
+        out.append(f"{len(a['rows'])} projections archived, {a.get('projections')} recorded")
+    if a.get("protected_tests") != len(a["tests"]):
+        out.append(f"{len(a['tests'])} protected tests archived, {a.get('protected_tests')} recorded")
+    return out
+
+
+def replay(root: Path, *, invalidations: Path | None = None) -> dict:
+    """Replay every archive under ``root``. ``ok`` is False while any REGRESSION or INCOMPLETE archive exists."""
+    inv = load_invalidations(invalidations)
+    runs, incomplete = [], []
+    for d in sorted(Path(root).glob("run-*")):
+        if not d.is_dir():
+            continue
+        probs = archive_problems(d)
+        if probs:
+            incomplete.append({"archive": d.name, "problems": probs})
+            continue
+        runs.append(replay_archive(load(d), inv))
     false = [x for r in runs for x in r["false_refusals"]]
-    return {"archives": len(runs), "tests": sum(len(r["tests"]) for r in runs), "ok": not false,
-            "false_refusals": false, "refusals": [x for r in runs for x in r["refusals"]], "runs": runs}
+    return {"archives": len(runs), "tests": sum(len(r["tests"]) for r in runs), "ok": not false and not incomplete,
+            "false_refusals": false, "incomplete": incomplete, "refusals": [x for r in runs for x in r["refusals"]],
+            "runs": runs}
 
 
-__all__ = ["FORMAT", "load", "replay", "replay_archive", "write_archive"]
+def public_summary(r: Mapping) -> dict:
+    """What may be printed (a public job log): no test body, no analysis detail (it can quote test code)."""
+    keep = ("run", "handle", "obligation", "criterion", "then", "now", "verified_obligation", "bound_positive",
+            "classification", "refused_by")
+    return {"archives": r["archives"], "tests": r["tests"], "ok": r["ok"], "incomplete": r["incomplete"],
+            "regressions": [{k: x[k] for k in keep} for x in r["false_refusals"]],
+            "other_refusals": [{k: x[k] for k in keep} for x in r["refusals"] if x not in r["false_refusals"]]}
+
+
+def write_private_report(root: Path, r: Mapping) -> Path:
+    """The full replay (details included) in a 0600 file under the private archive root."""
+    f = Path(root) / "replay-report.json"
+    _write(f, json.dumps(r, indent=1, sort_keys=True, default=_plain))
+    return f
+
+
+__all__ = ["FORMAT", "INVALIDATIONS_FORMAT", "archive_problems", "load", "load_invalidations", "public_summary",
+           "replay", "replay_archive", "write_archive", "write_private_report"]
