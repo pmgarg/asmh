@@ -202,8 +202,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/evals/test_review_packet.py::_apply": (
         "NON_AUTHORITY", "CP20-01 / cold review CP21 P1-4: reads GRANTED/DENIED of the request each test's generation "
         "records only to keep a decision committed earlier and to refuse a contradicting one before anything is "
-        "decided; it decides REQUESTED approvals through ApprovalService.grant/deny (binds digest and approver checked "
-        "there); B's qualifying_test_review decides what qualifies"),
+        "decided (cold review 2 N2-03: and to record, per test, which request a signed decision answered, so it never "
+        "answers a later request of that test); it decides REQUESTED approvals through ApprovalService.grant/deny "
+        "(binds digest and approver checked there); B's qualifying_test_review decides what qualifies"),
     "asmh/verify/test_jobs.py::bind_reviews": (
         "NON_AUTHORITY", "finds GRANTED TEST_REVIEW approvals of the project's critical protected tests and hands each to "
         "ProtectedTestStore.record_review, which re-checks the approver and the binding itself (D 3a4349e)"),
