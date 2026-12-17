@@ -40,10 +40,12 @@ __all__ += ["INTEGRATION_CONTROLLER", "ProtectedBranchGuard", "SourceProvenanceL
 from asmh.security.harness_release import deploy_harness, verify_harness_build  # noqa: F401,E402
 
 __all__ += ["deploy_harness", "verify_harness_build"]
-from asmh.security.privacy import Kms, ProtectedStore, probe_tls, tls13_server_context  # noqa: F401,E402
-from asmh.security.restore import backup_all, restore_drill  # noqa: F401,E402
+from asmh.security.privacy import (Kms, LifecycleJob, ProtectedStore, probe_tls,  # noqa: F401,E402
+                                   tls13_server_context)
+from asmh.security.restore import BackupSchedule, DrillFailed, backup_all, restore_drill  # noqa: F401,E402
 
-__all__ += ["Kms", "ProtectedStore", "probe_tls", "tls13_server_context", "backup_all", "restore_drill"]
+__all__ += ["Kms", "LifecycleJob", "ProtectedStore", "probe_tls", "tls13_server_context", "backup_all", "restore_drill",
+            "BackupSchedule", "DrillFailed"]
 from asmh.security.ai_governance import ModelInventory, validate_profile  # noqa: F401,E402
 
 __all__ += ["ModelInventory", "validate_profile"]
@@ -54,11 +56,11 @@ __all__ += ["SignerKms", "SignerServer", "load_key", "provision_keys", "sign_via
 from asmh.security.gateway import (Budget, GatewayConfig, ModelGateway, PinnedHTTPS, Price,  # noqa: F401,E402
                                    Transport, UsageRecord)
 from asmh.security.model_routes import (ModelRoute, RoutedGateway, RunRequirements, aggregate_cover,  # noqa: F401,E402
-                                        choose_route, load_ledger, redact_request)
+                                        choose_route, load_ledger, redact_request, reservation_cover)
 
 __all__ += ["Budget", "GatewayConfig", "ModelGateway", "PinnedHTTPS", "Price", "Transport", "UsageRecord",
             "ModelRoute", "RoutedGateway", "RunRequirements", "aggregate_cover", "choose_route", "load_ledger",
-            "redact_request"]
+            "redact_request", "reservation_cover"]
 from asmh.security.run_effects import (RunCredentials, SandboxBackend, SandboxManager,  # noqa: F401,E402
                                        broker_effects, sandbox_effects, sandbox_plan)
 
@@ -95,3 +97,12 @@ from asmh.security.observed_controls import activated_bundles, observed_controls
 __all__ += ["OBSERVABLE_CONTROLS", "activated_bundles", "observed_controls"]
 from asmh.security.dep_proposals import dependency_committers, run_subject  # noqa: F401,E402
 __all__ += ["dependency_committers", "run_subject"]
+
+# S1.5.5 (NFR-SE-04): the digest-pinned tool registry, for the runtime adapter that loads tools (C's admit_tools)
+from asmh.security.tools import ToolRegistry, tool_list_digest  # noqa: F401,E402
+
+__all__ += ["ToolRegistry", "tool_list_digest"]
+from asmh.security.arm_sessions import (ArmSession, ArmSessionPolicy, ArmSessions,  # noqa: F401,E402
+                                        arm_session_permissions, arm_session_problems)
+
+__all__ += ["ArmSession", "ArmSessionPolicy", "ArmSessions", "arm_session_permissions", "arm_session_problems"]

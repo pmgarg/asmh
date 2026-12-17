@@ -3666,10 +3666,10 @@
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-b-cp41",
+    "branch": "phase1/ws-b-cp42",
     "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
-    "commit": "3d564e6378843ef3f7fd46ea414b20a92f3bdbd5",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49963904408"
+    "commit": "4d14cbdd602284a5763b4404c165b5edcc2235bb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49985718535"
    },
    "requirements": [
     "FR-POL-05",
@@ -4158,10 +4158,17 @@
    "evidence_scope": "COMPONENT",
    "integration_pending": [
     {
-     "item": "the runtime tool registry (asmh/security/tools.py) is not composed: the plane enforces tools only through the bundle's generated tools.registered data"
+     "item": "registered names: the plane's run_permissions DENIES unregistered tools on a run's B2 permission endpoint",
+     "exercised": "tests/dev/test_tool_registry_composed.py::test_the_plane_allows_only_registered_tools_and_logs_every_decision"
+    },
+    {
+     "item": "no runtime admits its tool definitions by digest at load (ToolRegistry.admit); C's adapter is the loader"
     }
    ],
-   "limitations": "Integration (CP18-08): Tool enforcement in composed runs comes from the bundle data generated from the registry (tools.rego); the registry object itself is used only by the generator and its tests."
+   "limitations": "Integration (CP18-08): Tool enforcement in composed runs comes from the bundle data generated from the registry (tools.rego); the registry object itself is used only by the generator and its tests.",
+   "integrated_tests": [
+    "tests/dev/test_tool_registry_composed.py::test_the_plane_allows_only_registered_tools_and_logs_every_decision"
+   ]
   },
   "S1.5.6": {
    "status": "CANDIDATE_READY",
@@ -6470,7 +6477,9 @@
    ],
    "evidence_scope": "COMPONENT",
    "integrated_tests": [
-    "tests/dev/test_integration_flow.py::test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_composed_plane"
+    "tests/dev/test_integration_flow.py::test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_composed_plane",
+    "tests/dev/test_project_memory_composed.py::test_a_builder_run_writes_memory_only_through_the_pipeline_and_poisoned_entries_are_rejected",
+    "tests/dev/test_project_memory_composed.py::test_reads_serve_only_the_run_identitys_own_project"
    ],
    "integration_pending": [
     {
@@ -6510,10 +6519,13 @@
    "evidence_scope": "COMPONENT",
    "integration_pending": [
     {
-     "item": "ProtectedStore (wrapped DEKs, AES-GCM) is not composed as the plane's store for protected data classes"
+     "item": "LifecycleJob runs retention on the plane's MaintenanceJobs in the composed test; the production runner composes no ProtectedStore/Kms and writes no phase 1 data class there yet (A decides which data, e.g. prompt-trace bodies from C's collector)"
     }
    ],
-   "limitations": "Integration (CP18-08): Component tests only (tests/dev/test_privacy.py); no composed store uses envelope encryption."
+   "limitations": "Integration (CP18-08): Component tests only (tests/dev/test_privacy.py); no composed store uses envelope encryption.",
+   "integrated_tests": [
+    "tests/dev/test_data_lifecycle_composed.py::test_expired_records_are_shredded_by_the_planes_job_with_a_signed_proof_and_holds_win"
+   ]
   },
   "S1.13.2": {
    "status": "CANDIDATE_READY",
@@ -6541,10 +6553,13 @@
    "evidence_scope": "COMPONENT",
    "integration_pending": [
     {
-     "item": "legal holds and signed deletion proofs are not composed (no plane operation calls them); TLS 1.3 probe not run against the composed API server"
+     "item": "legal holds and signed deletion proofs run through LifecycleJob on the plane's MaintenanceJobs in the composed test; same production composition as S1.13.1 (A); TLS 1.3 probe not run against the composed API server"
     }
    ],
-   "limitations": "Integration (CP18-08): Component tests only."
+   "limitations": "Integration (CP18-08): Component tests only.",
+   "integrated_tests": [
+    "tests/dev/test_data_lifecycle_composed.py::test_expired_records_are_shredded_by_the_planes_job_with_a_signed_proof_and_holds_win"
+   ]
   },
   "S1.13.3": {
    "status": "CANDIDATE_READY",
@@ -6614,10 +6629,14 @@
    "evidence_scope": "COMPONENT",
    "integration_pending": [
     {
-     "item": "restore_drill is not registered as a composed maintenance job (A's MaintenanceJobs, 30 days)"
+     "item": "BackupSchedule (backup daily, drill monthly) runs on the plane's MaintenanceJobs in the composed test; the production runner does not yet pass ControlPlane.maintenance(restore=BackupSchedule(...).drill) nor register its backup job (A)"
     }
    ],
-   "limitations": "Integration (CP18-08): backup_all/restore_drill are component-tested on real SQLite stores; no composed schedule runs them."
+   "limitations": "Integration (CP18-08): backup_all/restore_drill are component-tested on real SQLite stores; no composed schedule runs them.",
+   "integrated_tests": [
+    "tests/dev/test_restore_drill_composed.py::test_the_planes_jobs_back_up_and_the_monthly_drill_restores_into_a_clean_directory",
+    "tests/dev/test_restore_drill_composed.py::test_a_drill_with_no_backup_a_corrupt_one_or_a_stale_one_fails_and_is_recorded"
+   ]
   },
   "S1.13.5": {
    "status": "CANDIDATE_READY",
@@ -6707,7 +6726,8 @@
    "evidence_scope": "COMPONENT",
    "integration_pending": [
     {
-     "item": "CP18 section 10: dependency.add committer composed in ControlPlane.proposal_pipeline (ws-exit-realmodel 6fe0988) but no composed test sends an agent dependency.add proposal through the pipeline yet"
+     "item": "CP18 section 10: dependency.add committer composed in ControlPlane.proposal_pipeline (ws-exit-realmodel 6fe0988) but no composed test sends an agent dependency.add proposal through the pipeline yet",
+     "exercised": "tests/dev/test_dependency_proposal_composed.py::test_a_builder_runs_dependency_proposals_are_admitted_through_the_composed_pipeline_and_install"
     },
     {
      "item": "CP18 section 10: composed KVM dependency-mediation scenario (agent proposal in a microVM, registry facts from pypi.org, admission, hash-bound install, dependency-bearing build, verification, merge-tree admission, sandbox refusal, deployed signer) not yet run (A, B, D)"
@@ -6717,7 +6737,13 @@
      "exercised": "tests/dev/test_dependency_build_merge_composed.py::test_an_admitted_dependency_is_built_verified_and_merged_on_the_exact_tree"
     }
    ],
-   "limitations": "Integration (CP18-08): Composed (D, ws-d-cp25/ws-exit-realmodel): tests/dev/test_dependency_build_merge_composed.py runs the real plane controller from admission to merge, revocation and unmediated manifests. Missing: the agent's own proposal through the pipeline, and the KVM run with real pypi.org and the deployed signer."
+   "limitations": "Integration (CP18-08): Composed (D, ws-d-cp25/ws-exit-realmodel): tests/dev/test_dependency_build_merge_composed.py runs the real plane controller from admission to merge, revocation and unmediated manifests. Missing: the agent's own proposal through the pipeline, and the KVM run with real pypi.org and the deployed signer.",
+   "integrated_tests": [
+    "tests/dev/test_dependency_proposal_composed.py::test_a_builder_runs_dependency_proposals_are_admitted_through_the_composed_pipeline_and_install",
+    "tests/dev/test_dependency_proposal_composed.py::test_a_proposed_hash_that_is_not_the_registrys_commits_no_admission",
+    "tests/dev/test_dependency_proposal_composed.py::test_an_ask_closure_opens_one_security_review_and_admits_nothing",
+    "tests/dev/test_dependency_proposal_composed.py::test_another_source_a_stale_token_or_a_project_without_a_controller_commits_nothing"
+   ]
   },
   "S1.14.1": {
    "status": "CANDIDATE_READY",

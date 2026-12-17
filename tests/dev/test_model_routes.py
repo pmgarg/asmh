@@ -9,7 +9,7 @@ import pytest
 from asmh.core.interfaces import PolicyDenied, ValidationError
 from asmh.security.gateway import GatewayConfig, Price
 from asmh.security.model_routes import (ModelRoute, RoutedGateway, RunRequirements, aggregate_cover, choose_route,
-                                        redact_request)
+                                        redact_request, reservation_cover)
 
 RUN = "https://github.com/pmgarg/asmh/actions/runs/1"
 PUBLIC = ModelRoute("public", GatewayConfig("api.anthropic.com", {"claude-haiku-5-5": Price(1.0, 5.0)}, 1.0,
@@ -87,3 +87,86 @@ def test_inner_budget_still_refuses_beyond_the_run_cap():
     up = Upstream()
     g = RoutedGateway(RUN, RunRequirements(frozenset({"SPEC"})), (tiny,), LEDGER, {"public": up})
     assert g.handle("/v1/messages", {}, req("claude-haiku-5-5"))[0] == 429 and not up.calls
+
+
+# ------------------------------------------------------------------------------------- CP20-06 exact reservation
+REAL = "reservation:exit-cp17-real-model-trial-90"
+PURPOSE = "real-model composed development run (workflow real-model-trial.yml); development evidence"
+
+
+def _real(**kw):
+    return {"run": REAL, "purpose": PURPOSE, "workstream": "A", "reserved_usd": 5.0, "usd": None, **kw}
+
+
+def _paid(tmp_path, entries, run=REAL, budget=1.0):
+    """A gateway on the real upstream route (no injected transport) whose ledger FILE holds `entries`. The mapping
+    passed at construction covers the run, so only the file decides; the forwarding transport is swapped after
+    construction for a recorder, so nothing ever leaves the test."""
+    path = tmp_path / "model-spend.json"
+    path.write_text(json.dumps({"cap_usd": 69.7, "entries": entries}))
+    route = ModelRoute("public", GatewayConfig("api.anthropic.com", {"claude-haiku-5-5": Price(1.0, 5.0)}, budget,
+                                               lambda: "k"), PUBLIC.data_classes, "US", True, 30)
+    g = RoutedGateway(run, RunRequirements(frozenset({"SOURCE_CODE"})), (route,), {"entries": [_real(run=run)]},
+                      ledger_path=path)
+    up = Upstream()
+    g.gateway.transport = up
+    return g, up, path
+
+
+def test_a_paid_route_forwards_only_under_its_exact_open_real_model_reservation(tmp_path):
+    g, up, path = _paid(tmp_path, [_real()])
+    assert g.paid() and g.handle("/v1/messages", {}, req("claude-haiku-5-5"))[0] == 200 and len(up.calls) == 1
+    # the ledger file is re-read before every call: a reservation closed mid-run stops the next call
+    path.write_text(json.dumps({"entries": [_real(usd=0.7)]}))
+    with pytest.raises(PolicyDenied, match="is closed"):
+        g.handle("/v1/messages", {}, req("claude-haiku-5-5"))
+    assert len(up.calls) == 1
+    # an injected transport (scripted model, test double) is not a paid path
+    s = RoutedGateway(RUN, RunRequirements(frozenset({"SOURCE_CODE"})), (PUBLIC,), LEDGER, {"public": Upstream()},
+                      ledger_path=tmp_path / "missing.json")
+    assert not s.paid() and s.handle("/v1/messages", {}, req("claude-haiku-5-5"))[0] == 200
+
+
+@pytest.mark.parametrize("entries, match", [
+    ([], "unknown reservation"),
+    ([_real(run=REAL + "x")], "unknown reservation"),
+    ([_real(), _real()], "duplicated"),
+    ([_real(usd=1.2)], "is closed"),
+    ([_real(workstream="B")], "workstream"),
+    ([_real(purpose="pi plumbing (scripted model, no spend)")], "real-model trial"),
+    ([_real(reserved_usd=0.5)], "exceeds the reservation"),
+    ([_real(reserved_usd="5")], "exceeds the reservation"),
+])
+def test_unknown_closed_duplicated_and_mismatched_reservations_refuse_before_forwarding(tmp_path, entries, match):
+    g, up, _ = _paid(tmp_path, entries)
+    with pytest.raises(PolicyDenied, match=match):
+        g.handle("/v1/messages", {}, req("claude-haiku-5-5"))
+    assert not up.calls
+
+
+def test_an_unreadable_ledger_file_refuses_a_paid_call(tmp_path):
+    g, up, path = _paid(tmp_path, [_real()])
+    path.write_text("{not json")
+    with pytest.raises(PolicyDenied, match="cannot be read"):
+        g.handle("/v1/messages", {}, req("claude-haiku-5-5"))
+    path.unlink()
+    with pytest.raises(PolicyDenied, match="cannot be read"):
+        g.handle("/v1/messages", {}, req("claude-haiku-5-5"))
+    assert not up.calls
+
+
+def test_a_resume_continues_its_closed_base_without_resetting_the_budget(tmp_path):
+    resume = REAL + "-resume"
+    ok = [_real(usd=2.0, reserved_usd=4.5), _real(run=resume, reserved_usd=2.5)]
+    assert reservation_cover({"entries": ok}, resume, 2.5) is None
+    g, up, _ = _paid(tmp_path, ok, run=resume, budget=2.5)
+    assert g.handle("/v1/messages", {}, req("claude-haiku-5-5"))[0] == 200
+    for entries, budget, match in (
+            ([_real(run=resume)], 1.0, "is unknown"),                                       # no base
+            ([_real(usd=2.0), _real(usd=2.0), _real(run=resume)], 1.0, "duplicated"),       # base twice
+            ([_real(), _real(run=resume)], 1.0, "still open"),                              # base not closed
+            ([_real(usd=2.0, reserved_usd=4.5), _real(run=resume, reserved_usd=5.0)], 3.0, "exceeds min"),
+            ([_real(usd=8.0, reserved_usd=20.0), _real(run=resume, reserved_usd=5.0)], 2.5, "exceeds min"),  # USD 10
+            ([_real(usd=None, reserved_usd=4.5), _real(run=resume, usd=1.0)], 1.0, "is closed")):
+        with pytest.raises(PolicyDenied, match=match):
+            reservation_cover({"entries": entries}, resume, budget)

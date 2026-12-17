@@ -14,7 +14,9 @@ run with the run's data classes, taken from the task's context bundle:
 * **Budget.** The run's inner budget must be covered by an OPEN entry for this run in the aggregate ledger
   (`governance/budget/model-spend.json`, the single authority across workstreams and runners): an entry with this run,
   no recorded actual spend and `reserved_usd >= budget`. The cap arithmetic across entries is the ledger's own check
-  (tools/model_budget.py); the gateway refuses to start for a run the ledger does not cover.
+  (tools/model_budget.py); the gateway refuses to start for a run the ledger does not cover. Before every call on a
+  route that forwards to its real upstream (a paid path) the gateway re-reads the ledger file and needs the run's exact
+  real-model reservation, still open (`reservation_cover`, CP20-06).
 """
 from __future__ import annotations
 
@@ -129,6 +131,54 @@ def load_ledger(path: str | Path) -> dict[str, Any]:
     return json.loads(Path(path).read_text("utf-8"))
 
 
+# CP20-06: the reservation a PAID model path spends under, checked at the gateway as well as by the workflow gate
+# (tools/model_budget.py check --reservation, A's), with the ledger's own fields.
+LEDGER_FILE = Path(__file__).resolve().parents[2] / "governance" / "budget" / "model-spend.json"
+REAL_MODEL_WORKFLOW = "real-model-trial.yml"
+REAL_MODEL_WORKSTREAMS = ("A", "EXIT")
+RESUME_SUFFIX = "-resume"
+RESUME_CAP_USD = 10.0
+
+
+def reservation_cover(ledger: Mapping[str, Any], run: str, budget_usd: float) -> None:
+    """Refuse unless `run` names exactly one OPEN real-model reservation that authorises this budget: usd null,
+    workstream A or EXIT, a purpose that names the real-model workflow, reserved_usd >= the budget. A `-resume`
+    reservation continues its base run: the base must exist exactly once and be closed, and its recorded spend plus
+    this budget stays within min(base reserved_usd, USD 10), so a resume never resets the trial's budget."""
+    entries = [e for e in ledger.get("entries", []) if isinstance(e, Mapping)]
+    mine = [e for e in entries if e.get("run") == run]
+    if not mine:
+        raise PolicyDenied(f"unknown reservation {run!r}: the model-spend ledger has no such entry")
+    if len(mine) > 1:
+        raise PolicyDenied(f"reservation {run!r} is duplicated in the model-spend ledger")
+    e = mine[0]
+    if e.get("usd") is not None:
+        raise PolicyDenied(f"reservation {run!r} is closed (actual spend {e.get('usd')} recorded)")
+    if e.get("workstream") not in REAL_MODEL_WORKSTREAMS:
+        raise PolicyDenied(f"reservation {run!r} belongs to workstream {e.get('workstream')!r}, not a real-model "
+                           f"trial workstream {list(REAL_MODEL_WORKSTREAMS)}")
+    if REAL_MODEL_WORKFLOW not in str(e.get("purpose") or ""):
+        raise PolicyDenied(f"reservation {run!r} is not for the real-model trial ({REAL_MODEL_WORKFLOW})")
+    reserved = e.get("reserved_usd")
+    if isinstance(reserved, bool) or not isinstance(reserved, (int, float)) or budget_usd > reserved + 1e-9:
+        raise PolicyDenied(f"run budget {budget_usd} exceeds the reservation {reserved!r} of {run!r}")
+    if run.endswith(RESUME_SUFFIX):
+        base_id = run[: -len(RESUME_SUFFIX)]
+        base = [b for b in entries if b.get("run") == base_id]
+        if len(base) != 1:
+            raise PolicyDenied(f"resume reservation {run!r}: its base {base_id!r} is "
+                               f"{'unknown' if not base else 'duplicated'}")
+        b = base[0]
+        spent, b_reserved = b.get("usd"), b.get("reserved_usd")
+        if spent is None:
+            raise PolicyDenied(f"resume reservation {run!r}: its base {base_id!r} is still open")
+        if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (spent, b_reserved)):
+            raise PolicyDenied(f"resume reservation {run!r}: its base {base_id!r} has no numeric spend/reservation")
+        if spent + budget_usd > min(b_reserved, RESUME_CAP_USD) + 1e-9:
+            raise PolicyDenied(f"resume reservation {run!r}: base spend {spent} + budget {budget_usd} exceeds "
+                               f"min({b_reserved}, {RESUME_CAP_USD})")
+
+
 @dataclass
 class RoutedGateway:
     run: str
@@ -148,6 +198,8 @@ class RoutedGateway:
     run_budget: Any = None
     run_id: str | None = None
     max_wall_seconds: float = 600.0
+    # CP20-06: the ledger file re-read for a paid route (default: the repository's governance/budget/model-spend.json)
+    ledger_path: Path | None = None
 
     def __post_init__(self):
         if self.run_budget is not None and not (isinstance(self.run_id, str) and self.run_id.startswith("run_")):
@@ -158,7 +210,24 @@ class RoutedGateway:
         self.gateway = ModelGateway(self.route.gateway, transport=self.transports.get(self.route.name))
         self.redactions = 0
 
+    def paid(self) -> bool:
+        """The route forwards to its real upstream (no injected transport): every call may spend."""
+        return self.transports.get(self.route.name) is None
+
+    def _reservation_current(self) -> None:
+        """CP20-06, before EVERY paid call: the ledger file as it is now (never only the mapping the caller passed)
+        still holds this run's exact real-model reservation, open (`reservation_cover`). A reservation closed or
+        changed mid-run stops the next call."""
+        path = self.ledger_path or LEDGER_FILE
+        try:
+            current = load_ledger(path)
+        except (OSError, ValueError) as e:
+            raise PolicyDenied(f"the model-spend ledger {path} cannot be read: {e!r} (fail closed)") from e
+        reservation_cover(current, self.run, self.route.gateway.budget_usd)
+
     def handle(self, path: str, headers: Mapping[str, str], body: bytes) -> tuple[int, str, bytes]:
+        if self.paid():
+            self._reservation_current()
         if self.inventory is not None:
             from asmh.security.ai_governance import request_model
             model = request_model(body)
