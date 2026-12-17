@@ -416,7 +416,28 @@ class ControlPlane:
         resolver); EVIDENCE nodes resolve through B's evidence_node_versions over the project's signed store and the
         versions in force for the project (one current_of for all three, B 10f)."""
         store = self.evidence_store_of(project_id) if self.evidence_store_of else None
-        evidence = evidence_node_versions(store, self._project_versions(view, project_id))
+        revoked = store.revoked_ids() if store is not None else set()
+        project = evidence_node_versions(store, self._project_versions(view, project_id), revoked)
+        # cold review P2-10 (composed multi-task product): the versions in force for evidence about a criterion are
+        # those of the build task that verifies that criterion now (the latest SUCCEEDED IMPLEMENTATION/REPAIR task
+        # naming it), as the capability register reads them (_store_criterion_results, SR-17). With the project's
+        # LATEST build task's versions only, the evidence of every earlier task of a multi-task increment named
+        # another candidate, was never CURRENT, and P10's trace report stayed INCOMPLETE for good.
+        builds = self._verified_builds(view, project_id) if self.current_versions_of is not None else {}
+        by_criterion: dict[str, Callable[[str, str], str | None]] = {}
+
+        def evidence(t: str, i: str) -> str | None:
+            try:
+                crit = ((store.get(i).get("subject") or {}).get("requirement") or {}).get("criterion_id") \
+                    if store is not None else None
+            except Exception:  # noqa: BLE001 - unknown, other project or tampered: resolved (fail closed) below
+                crit = None
+            if crit not in builds:
+                return project(t, i)
+            if crit not in by_criterion:
+                by_criterion[crit] = evidence_node_versions(
+                    store, self.current_versions_of(project_id, builds[crit][1]), revoked)
+            return by_criterion[crit](t, i)
 
         def extra(t: str, i: str):
             if t == "EVIDENCE":

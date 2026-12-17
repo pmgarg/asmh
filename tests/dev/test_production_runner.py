@@ -133,6 +133,10 @@ class TestReviewPort:
 
     def __init__(self, problems=()):
         self.inner, self.asked, self.stepped, self._problems = None, [], [], list(problems)
+        self.bound = {}                       # project -> the product reader the runner bound for it (P2-10)
+
+    def bind_product_qualification(self, pid, pq):
+        self.bound[pid] = pq
 
     def step(self, pid):
         self.stepped.append(pid)
@@ -732,6 +736,10 @@ def test_a_registered_trial_cannot_run_without_the_human_test_review_qualificati
     w.test_review = object()
     with pytest.raises(PolicyDenied, match="test-review qualification path"):
         w._runner()
+    w.test_review = TestReviewPort()
+    w.test_review.bind_product_qualification = None       # P2-10: it must bind each project's own plane reader
+    with pytest.raises(PolicyDenied, match="test-review qualification path"):
+        w._runner()
 
 
 def test_the_runner_composes_the_qualification_port_as_human_worker_and_gate(p, conducted, monkeypatch):
@@ -748,7 +756,8 @@ def test_the_runner_composes_the_qualification_port_as_human_worker_and_gate(p, 
     assert seen["workers"]["qualification test review"] == w.test_review.step
     assert seen["qualification"] == w.test_review.problems
     # CP20-02: the review's product is the one D's product_qualification reads on the trial's own plane
-    assert w.test_review.product_qualification is w.planes[0][1].product_qualification
+    pid, plane = w.planes[0]
+    assert w.test_review.bound == {pid: plane.product_qualification}
 
 
 def test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_own_project(p, conducted,
@@ -769,6 +778,63 @@ def test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_
     for name in P.PLANE_WORKERS:
         seen["workers"][name](pid)
     assert sorted(n for n, _ in plane.ran) == sorted(P.PLANE_WORKERS) and {q for _, q in plane.ran} == {pid}
+
+
+def test_concurrent_trials_on_their_own_planes_are_each_qualified_on_their_own_planes_product(p, conducted,
+                                                                                            monkeypatch, tmp_path):
+    """Cold review P2-10: one runner and ONE qualification test review (the real QualificationTestReview) serve two
+    trials running at the same time, each on the verification plane composed for its own project. Each project's
+    product is read on its own plane's product qualification, during both runs and after them; the plane composed
+    last never answers for the other project (before: one shared attribute, so it did)."""
+    import threading
+    from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
+    from asmh.evals.test_review_packet import QualificationTestReview
+    w = World(p)
+    trials = [e["trial_id"] for e in w.pre.inventory if e["arm"] == "F"]       # two of F's registered trials
+    assert len(trials) >= 2, trials
+    w.cp.protected_store_of = lambda pid: None
+    review = QualificationTestReview(w.cp, tmp_path / "reviews", ReviewerTrust(ReviewerRegister([])),
+                                     criterion_of=lambda pid, c: None, log=lambda m: None)
+    w.test_review = review
+    w.runner = w._runner()
+
+    def plane(pid):                      # each project's plane: its product reader names the plane it belongs to
+        pl = PlaneStandIn(pid)
+        pl.product_qualification = lambda view, q, mine=pid: {"plane": mine, "asked": q, "qualifying": False,
+                                                              "problems": [f"read on the plane of {mine}"]}
+        w.planes.append((pid, pl))
+        return pl
+    w.plane_of = plane
+    both_in, seen, errors = threading.Barrier(2, timeout=30), {}, []
+
+    def launch_all(self, pid):           # both trials are inside their conductor round at once
+        both_in.wait()
+        seen[pid] = review.product(pid)
+        both_in.wait()
+        seen[pid, "after the other bound"] = review.product(pid)
+        return []
+    monkeypatch.setattr(Runtime, "launch_all", launch_all)
+    # each project completes after its own round (the fixture's single round count is for one trial at a time)
+    monkeypatch.setattr(Conductor, "completion_snapshot", lambda self: {"event": {"seq": 1}, "facts": {}}
+                        if (self.project_id, "after the other bound") in seen else None)
+
+    def run(t):
+        try:
+            w.runner.run(t)
+        except Exception as e:           # noqa: BLE001 - reported below
+            errors.append(e)
+    threads = [threading.Thread(target=run, args=(t,)) for t in trials[:2]]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert not errors, errors
+    assert len(w.created) == 2 and sorted(pid for pid, _ in w.planes) == sorted(w.created)
+    for pid in w.created:
+        assert seen[pid]["plane"] == pid and seen[pid]["asked"] == pid
+        assert seen[pid, "after the other bound"]["plane"] == pid
+        assert review.product(pid)["plane"] == pid                      # after both runs too
+    assert review.product("prj_never_composed") is None                 # an unbound project: fail closed
 
 
 @pytest.mark.parametrize("bad, why", [

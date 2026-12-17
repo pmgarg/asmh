@@ -368,12 +368,16 @@ class StageRun(Env):
         from asmh.security.model_routes import RoutedGateway, RunRequirements
         from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN
         model, budget = paid_model()
-        route = paid_route(min(budget, 1.0) if budget_usd is None else budget_usd)   # the ledger reserves USD 1
+        # the paid run's gateway budget (was capped at the plumbing ledger's USD 1, so on claude-opus-5-5 every stage's
+        # first call, worst case over USD 1 for its 64,000 output tokens alone, was refused BUDGET_EXHAUSTED and the
+        # preflight could never pass for an Opus dispatch); its aggregate-ledger reservation covers exactly it
+        route = paid_route(budget if budget_usd is None else budget_usd)
+        ledger = {**LEDGER, "entries": [{**LEDGER["entries"][0], "reserved_usd": route.gateway.budget_usd}]}
         self.route, self.calls, self.configs = route, [], {}
         sockdir = tmp_path / "model"
 
         def gateway_for(request):
-            g = RoutedGateway(LEDGER_RUN, RunRequirements(frozenset({"SOURCE_CODE"})), (route,), LEDGER,
+            g = RoutedGateway(LEDGER_RUN, RunRequirements(frozenset({"SOURCE_CODE"})), (route,), ledger,
                               {"public": unix_transport(sockdir / "model.sock")}, run_budget=self.budget,
                               run_id=request["run_id"])
             inner = g.handle
@@ -535,6 +539,78 @@ def test_every_growing_stage_reaches_the_scripted_model_whole_on_the_real_pi_run
             assert (env.ws / BIG_FILE).read_bytes() == BIG_TEXT.encode()
             REPORT["boundaries"]["tool_call_json_body"] = {"bytes": len(json.dumps({"content": BIG_TEXT}).encode()),
                                                            "status": "ACCEPTED"}
+    finally:
+        env.close()
+
+
+# cold review P2-11: the completion-feedback turn (asmh/adapters/pi/runtime.py: a refused completion continues the
+# run's own Pi session with `--continue -p`, the feedback on Pi's stdin). A large refusal (the completion gate names
+# every missing deliverable): over the kernel's one-argument limit, so an argv path would fail with E2BIG.
+FEEDBACK_REFUSAL = ("completion_gate: the run has not delivered its deliverable proposal; missing for every "
+                    "criterion of the specification (Zoë, Łukasz, €): "
+                    + "; ".join(f"req_{i:02d}.AC{j} — no design_compilation.submit names it"
+                                for i in range(N_REQUIREMENTS) for j in range(1, N_CRITERIA + 1)) + " ")
+FEEDBACK_REFUSAL = (FEEDBACK_REFUSAL * (MAX_ARG_STRLEN // len(FEEDBACK_REFUSAL.encode()) + 2)).strip()
+
+
+def completion_feedback(refusals: int, limit: int, refusal: str) -> str:
+    """The completion-feedback turn exactly as asmh/adapters/pi/runtime.py words it (pinned: the model must receive
+    this text, byte for byte)."""
+    return (f"The harness refused to complete this task ({refusals} of {limit}): {refusal}. Deliver "
+            "what the task asks for now, through `proposal_schema` and `propose`; read each answer and "
+            "fix and resend a REJECTED proposal. Stop only once it is ACCEPTED.")
+
+
+def _text_of(message: dict[str, Any]) -> str:
+    c = message["content"]
+    return c if isinstance(c, str) else "".join(x.get("text", "") for x in c if isinstance(x, dict))
+
+
+def test_a_large_completion_feedback_reaches_the_model_whole_as_the_next_user_turn_on_the_real_pi_runtime(
+        tmp_path, pi_image):  # noqa: F811
+    """The control plane refuses the run's first COMPLETED result with a large completion-gate refusal (well over
+    MAX_ARG_STRLEN, non-ASCII text). The REAL Pi runtime continues the same Pi session (`--continue -p`, the feedback
+    on stdin): the scripted model's second request carries the first turn, the model's first answer and then the
+    feedback, byte for byte, as ONE new user turn; the second completion is accepted."""
+    from asmh.adapters.pi.runtime import COMPLETION_GATE_REFUSALS
+    from asmh.security.model_routes import redact_text
+    env = StageRun(tmp_path, [{"text": "first answer: nothing proposed."}, {"text": "second answer: delivered."}])
+    refused: list[dict[str, Any]] = []
+    accept = env.sink.result
+
+    def result(uow, run, body):                    # the completion gate refuses the first COMPLETED result
+        if body["status"] == "COMPLETED" and not refused:
+            refused.append(dict(body))
+            return {"run_id": run.run_id, "status": "REJECTED", "errors": [FEEDBACK_REFUSAL]}
+        return accept(uow, run, body)
+    env.sink.result = result
+    try:
+        env.seed({"README.md": "claims service\n"})
+        blob = json.dumps({"manifest": {}, "contents": {"objective": "Propose the design compilation."}}).encode()
+        got = env.run(env.stage_request("DESIGN", blob))
+        assert not got["alive"], "the runtime hung on the completion-feedback turn"
+        feedback = completion_feedback(1, COMPLETION_GATE_REFUSALS, FEEDBACK_REFUSAL)
+        expected, redactions = redact_text(feedback)
+        assert redactions == 0 and expected == feedback       # nothing on the path may rewrite it
+        assert len(refused) == 1 and len(env.model.requests) == 2, (len(refused), len(env.model.requests),
+                                                                    got["logs"][-3000:])
+        first, second = env.model.requests
+        users = [m for m in second["messages"] if m["role"] == "user" and _text_of(m)]
+        # the second request continues the first: the first turn, the model's first answer, then the feedback
+        assert _text_of(users[0]) == first_user_text(first)
+        assert any(m["role"] == "assistant" and "first answer: nothing proposed." in json.dumps(m)
+                   for m in second["messages"])
+        last = second["messages"][-1]
+        assert last["role"] == "user" and len(users) == 2 and users[-1] is last
+        assert _text_of(last).encode("utf-8") == feedback.encode("utf-8"), (len(_text_of(last)), len(feedback))
+        assert len(feedback.encode()) > MAX_ARG_STRLEN
+        assert all(c["status"] == 200 for c in env.calls), env.calls
+        # the refused completion never reached the plane's sink; the continued run's completion was accepted
+        assert [r["status"] for r in env.recorder.results] == ["COMPLETED"], env.recorder.results
+        REPORT["boundaries"]["completion_feedback_turn"] = {
+            "feedback_bytes": len(feedback.encode()), "limit_per_argument": MAX_ARG_STRLEN,
+            "model_calls": len(env.calls),
+            "second_request_bytes": env.calls[1]["bytes"], "byte_exact": True, "status": "ACCEPTED", "finding": "ok"}
     finally:
         env.close()
 
@@ -793,3 +869,29 @@ def test_the_first_call_of_every_stage_fits_the_paid_task_budget(project):
     too_big = {s: u for s, u in out.items() if u > TASK_SHARE * budget}
     assert not too_big, (f"{model} at USD {budget}: the first call of {sorted(too_big)} reserves more than the task "
                          f"budget (USD {TASK_SHARE * budget:.2f}): {too_big}")
+
+
+# ------------------------------------------------------------------------------------------------ the strict gate
+def test_the_strict_gate_needs_the_dispatchs_model_and_budget_and_judges_only_the_dispatched_model(monkeypatch,
+                                                                                                    capsys):
+    """Cold review P1-7: tools/scale_preflight.py --strict is the paid run's gate. It refuses to run on the default
+    model and budget (the workflow feeds the dispatch's ASMH_MODEL_ID and ASMH_MODEL_BUDGET_USD), and its budget
+    finding is about the dispatched model only: a Haiku dispatch at USD 3 is not blocked because Opus would need
+    more, while an Opus dispatch below its minimum is."""
+    import tools.scale_preflight as T
+    for unset in ("ASMH_MODEL_ID", "ASMH_MODEL_BUDGET_USD"):
+        monkeypatch.setenv("ASMH_MODEL_ID", "claude-haiku-5-5")
+        monkeypatch.setenv("ASMH_MODEL_BUDGET_USD", "3")
+        monkeypatch.delenv(unset)
+        assert T.main(["--strict"]) == 2                     # refused before any pytest run
+        assert f"--strict needs the paid run's {unset}" in capsys.readouterr().out
+    table = {"claude-haiku-5-5": 0.62, "claude-sonnet-5-5": 2.48, "claude-opus-5-5": 4.95}
+
+    def report(model, budget):
+        return {"boundaries": {"first_call_reservation": {"model": model, "budget_usd": budget,
+                                                          "min_budget_usd_by_model": table}}}
+    assert T.findings(report("claude-haiku-5-5", 3.0)) == []
+    assert T.findings(report("claude-sonnet-5-5", 3.0)) == []
+    (f,) = T.findings(report("claude-opus-5-5", 3.0))
+    assert f.startswith("first_call_reservation: claude-opus-5-5 needs a budget of at least USD 4.95")
+    assert T.findings(report("claude-opus-5-5", 10.0)) == []

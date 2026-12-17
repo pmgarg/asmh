@@ -121,6 +121,21 @@ class ProjectLifecycle:
         work = [t for t in tasks if t.data.get("kind") in ("IMPLEMENTATION", "REPAIR")]
         bad = [t.entity_id for t in work if t.state not in FINISHED]
         done = any(t.data.get("kind") == "IMPLEMENTATION" and t.state == "SUCCEEDED" for t in work)
+        # cold review P2-10 (composed repair cycle): while a planning task is still open the increment's build work is
+        # not known yet. After P11 (verification.failed) opened its PLANNING task, every earlier build task was still
+        # SUCCEEDED, so P10 fired again at once on the unrepaired product, before the planner planned the repair
+        planning = [t.entity_id for t in tasks if t.data.get("kind") == "PLANNING"
+                    and t.state not in FINISHED + ("FAILED_TERMINAL",)]
+        if planning:
+            return False, f"planning tasks still open: {planning}"
+        # ... and a SUCCEEDED build task whose merge request is still in flight is not in the product yet: P10 fired on
+        # the repair's SUCCEEDED before its merge, so system verification ran on the unrepaired product
+        built = {t.entity_id for t in work if t.state == "SUCCEEDED"}
+        merging = sorted(m.entity_id for m in ctx.view.projections("record:merge_request")
+                         if m.data.get("project_id") == ctx.entity.entity_id and m.data.get("task") in built
+                         and m.data.get("status") in ("AWAITING_VERIFICATION", "AUTHORISED"))
+        if merging:
+            return False, f"merge requests of SUCCEEDED build tasks still open: {merging}"
         return (done and not bad), f"implementation tasks not SUCCEEDED: {bad}"
 
     @staticmethod

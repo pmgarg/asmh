@@ -410,8 +410,9 @@ class QualificationTestReview:
         ones every other reader uses); ``review_dir``: where packets are written and the person's signed decisions are
         read; ``trust``: the owner's reviewer register; ``criterion_of(project, id)``: the APPROVED criterion;
         ``product_qualification``: D's ``asmh.verify.api.product_qualification(...)`` composed with the ports of the
-        project's verification plane (``VerificationPlane.product_qualification``; the production runner binds it when
-        it composes the trial's plane). Not composed: no packet and the gate refuses (fail closed)."""
+        project's verification plane (``VerificationPlane.product_qualification``) for a review of one project; the
+        production runner instead binds each trial project's own plane reader with :meth:`bind_product_qualification`
+        when it composes that plane (cold review P2-10). Not composed: no packet and the gate refuses (fail closed)."""
         from pathlib import Path
         from asmh.evals.source_review import reviewer_principals
         self.cp, self.dir, self.trust = cp, Path(review_dir), trust
@@ -419,6 +420,8 @@ class QualificationTestReview:
         self.principals = reviewer_principals(trust)
         self.store_of = cp.protected_store_of
         self.criterion_of, self.product_qualification = criterion_of, product_qualification
+        # cold review P2-10: one review serves every trial project of a runner, each on its OWN plane's reader
+        self._product_of: dict[str, Callable[[Any, str], Mapping[str, Any]]] = {}
         self.vacuity_executor, self.vacuity_port, self.inner, self.log = vacuity_executor, vacuity_port, inner, log
         self.decided: list[dict] = []
         self.refused: list[dict] = []
@@ -444,13 +447,27 @@ class QualificationTestReview:
     def _gen_dir(self, project_id: str, gen: Mapping[str, Any]):
         return self.dir / project_id / f"gen-{int(gen['generation'])}"
 
+    def bind_product_qualification(self, project_id: str, product_qualification: Callable[[Any, str], Any]) -> None:
+        """Bind D's product reader of ``project_id``'s own verification plane (cold review P2-10: the production runner
+        composes one plane per trial project and one review for all of them; each project is read on its own plane,
+        never on the plane composed last). A resumed trial's newly composed plane of the same project replaces it."""
+        if not callable(product_qualification):
+            raise PolicyDenied(f"no product qualification to bind for {project_id} (CP20-02)")
+        self._product_of[str(project_id)] = product_qualification
+
+    def product_reader(self, project_id: str) -> Callable[[Any, str], Any] | None:
+        """The product reader of ``project_id``: the one bound for it (its own plane's), else the one this review was
+        composed with (a review composed for one project's plane, as the trial harness composes it), else None."""
+        return self._product_of.get(project_id, self.product_qualification)
+
     def product(self, project_id: str) -> dict | None:
         """D's product qualification of the project now (CP20-02), or None when none is composed (fail closed)."""
-        if not callable(self.product_qualification):
+        reader = self.product_reader(project_id)
+        if not callable(reader):
             return None
         from asmh.core.api import ReadView
         with self.cp.store.read() as u:
-            return thaw(self.product_qualification(ReadView(u), project_id))
+            return thaw(reader(ReadView(u), project_id))
 
     def _basis(self, project_id: str) -> tuple[dict | None, str | None]:
         """What a packet generation is for, from committed state and the stores, without side effects (CP20-02):

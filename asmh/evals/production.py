@@ -169,7 +169,7 @@ class QualifiedTrialRunner:
         # verified candidate's protected tests, its port decides them from the person's signed file, and its gate is a
         # completion fact, so the trial waits (WAITING, CP19-06) and is never DONE on development reviews
         if test_review is None or not all(callable(getattr(test_review, n, None))
-                                          for n in ("step", "decide", "problems")):
+                                          for n in ("step", "decide", "problems", "bind_product_qualification")):
             raise PolicyDenied("a registered trial runs only with the human test-review qualification path composed "
                                "(CP19-05)")
         self.test_review = test_review
@@ -284,7 +284,8 @@ class QualifiedTrialRunner:
     def _plane_workers(self, pid: str) -> dict[str, Callable[[str], Any]]:
         """The conductor workers of D's verification plane composed for the trial project ``pid`` (CP19-07). The plane
         must be this project's and must compose merges: a trial's product is complete only once merged and validated.
-        Its product qualification (CP20-02) is bound into the qualification test review here."""
+        Its product qualification (CP20-02) is bound into the qualification test review here, for
+        this project only (cold review P2-10)."""
         plane = self.verification_plane_of(pid)
         if plane is None or getattr(plane, "project_id", None) != pid:
             raise PolicyDenied(f"the verification plane composed for trial project {pid} is not that project's "
@@ -300,7 +301,9 @@ class QualifiedTrialRunner:
         if not callable(pq):
             raise PolicyDenied(f"the verification plane of {pid} composes no product qualification: the qualification "
                                f"test review has no complete product to review (CP20-02)")
-        self.test_review.product_qualification = pq
+        # cold review P2-10: bound for THIS project only (one review serves every trial project of the runner; a
+        # shared attribute would let the plane composed last answer for every project)
+        self.test_review.bind_product_qualification(pid, pq)
         return {k: workers[k] for k in sorted(PLANE_WORKERS)}
 
     @contextmanager
