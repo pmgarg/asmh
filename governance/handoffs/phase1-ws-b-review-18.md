@@ -178,3 +178,17 @@ Owner-approved 02:17 UTC (gov ec8e3b1). Field names from D (phase1/ws-d-batch-75
 * Exports in asmh.thread.api: DISK_EXPECTATION_FIELD, DISK_OBSERVATION_FIELD, disk_observation_digest, obligation_disk_problem, disk_coverage_problem, side_effect_obligation.
 
 Tests: tests/dev/test_disk_observation_binding.py (15, signed store included) and tests/dev/test_trace_maintainer.py::test_a_side_effect_obligation_links_only_through_a_controller_disk_record. D: if the T12 expected[] entries do not carry the obligation's side effects, copy `side_effects` from the design contract onto them (as with `launch_settings`); otherwise the guard cannot know an obligation is side-effecting and only the trace maintainer (which reads the design) enforces coverage.
+
+## Addendum (2026-12-17): CR-0024 B part (owner-approved 02:37 UTC, gov cb497b6)
+
+* `ApprovalGuards.test_review_semantic(approval)`: AUTOMATED_RULE when the CR-0012 evaluation operator decided the TEST_REVIEW (or the record says `semantic_review: AUTOMATED_RULE`), HUMAN when a registered human holding a TEST_REVIEW role decided it, None otherwise (no label is claimed for an unknown decider). For A's report labels (C1).
+* `ApprovalGuards.qualifying_test_review(view, project_id, handle, *, evidence_ids)` -> (ok, reason): the reader for qualification and acceptance (C2, C8). It accepts only a GRANTED, unexpired TEST_REVIEW of ("protected_test", handle) in this project, with these conditions:
+  * the review is HUMAN;
+  * its binds digest equals the test's CURRENT binds (body digest, requirement version, and the candidate evidence the reviewer was shown);
+  * its bound `evidence_ids` include every candidate evidence id the qualification uses;
+  * none of those ids is revoked.
+  It fails closed when no evidence is named, the test is unknown, or there is no binds provider. Operator reviews stay valid for development runs and are never upgraded.
+* Constants in asmh.policy.api: TEST_REVIEW_SUBJECT ("protected_test"), TEST_REVIEW_HUMAN, TEST_REVIEW_AUTOMATED.
+* For the qualification packet, D's protected_test binds provider (or a qualification variant A composes) must add `evidence_ids` (the candidate evidence shown) beside the body digest and requirement version, so a human review binds them. A development-time human review without evidence does not qualify.
+
+Tests: tests/dev/test_test_review_qualification.py (15). STR-08 needs A's GRANTED_USES entry for asmh/policy/approvals.py::qualifying_test_review.
