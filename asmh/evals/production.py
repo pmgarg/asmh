@@ -53,6 +53,22 @@ WAITING_OUTCOMES = frozenset({"AWAITING_HUMAN"})
 # finish line, so a crash between the two is recovered with the same record, never a second signing
 EXECUTION_RECORD = "trial_execution"
 
+# Checkpoint 21 (stated limitation): what a QUALIFIED comparison-arm (A-E) trial still lacks on this runner. The arms'
+# mechanisms run on asmh.evals.arm_runner over the shared run controls, with B's arm-session identity composed on the
+# plane (SharedControls.from_plane; every tool call through ArmSessionPolicy, sessions closed, arm_session_problems
+# checked); the microVM session isolation (asmh.evals.arm_runner.MICROVM_SESSION_GAP) and this path are missing.
+ARM_TRIAL_PATH_GAP = (
+    "QualifiedTrialRunner has no comparison-arm path: for an A-E trial run() would have to (1) compose "
+    "SharedControls.from_plane on this plane with the deployment's run-token key set (this runner is given none: the "
+    "K2 issuer is composed into the evaluation runtime by PiTrial.bind(run_identity=cp.run_identity(keys, kid))), the "
+    "session gateways with the model inventory gate, and the protected-root and secret-location inventories; (2) run "
+    "ArmRunner.run in the trial project create_project made after TrialRegister.start; (3) build the trial's "
+    "execution body from the FINISHED arm_trial record and its arm sessions (results.trial_state and execution_body "
+    "read the project's K2 execution runs, their run isolation and model provenance records, which arm sessions do "
+    "not have); (4) have the EVALUATION_SERVICE signer sign it only when ArmRunner.result_problems(project) is empty "
+    "(B's arm_session_problems included); (5) TrialRegister.finish with it. None of this exists yet, so comparison-arm "
+    "trials are refused before their start line")
+
 _RUNNING: set = set()                 # (register identity, trial id) run in this process (CP18-04 concurrent starts)
 _RUNNING_LOCK = threading.Lock()
 
@@ -220,15 +236,15 @@ class QualifiedTrialRunner:
         e = self.pre.entry(trial_id) or {}
         if arm_kind(self.protocol_of(), str(e.get("arm"))) != ASMH:
             # CP18-03 / checkpoint 21 (limitation, stated): the comparison arms' mechanisms (A-E) run on
-            # asmh.evals.arm_runner over the shared run controls (owner decision 2026-12-17, CR option 1), but a
-            # qualified, signed comparison-arm execution needs B's session-scoped run identity and B's microVM session
-            # isolation, which are not composed yet: their trials are refused here rather than signed on declared
-            # or partly observed controls.
-            from asmh.evals.arm_runner import MICROVM_SESSION_GAP, SESSION_IDENTITY_GAP
+            # asmh.evals.arm_runner over the shared run controls (owner decision 2026-12-17, CR option 1), each
+            # session on B's arm-session identity; a qualified, signed comparison-arm execution still needs a microVM
+            # session isolation and this runner's arm path (ARM_TRIAL_PATH_GAP): their trials are refused here rather
+            # than signed on declared or partly observed controls.
+            from asmh.evals.arm_runner import MICROVM_SESSION_GAP
             raise PolicyDenied(f"trial {trial_id}: arm {e.get('arm')} is a comparison arm; its mechanism runs on the "
                                f"shared run controls (asmh.evals.arm_runner) but is not composed for qualified "
                                f"execution on the production runner (CP18-03)",
-                               issues=[SESSION_IDENTITY_GAP, MICROVM_SESSION_GAP])
+                               issues=[MICROVM_SESSION_GAP, ARM_TRIAL_PATH_GAP])
         # CP19-07 (S1.17.3/S1.17.5): a qualified trial's model calls go only through gateways that enforce the model
         # inventory and the supplier register; otherwise nothing starts (no start line, no project, no spend)
         gaps = list(getattr(self.cp, "model_inventory_problems", lambda: ["the plane reports no model inventory "
@@ -459,5 +475,5 @@ class QualifiedTrialRunner:
         return head
 
 
-__all__ = ["INFRASTRUCTURE_OUTCOMES", "WAITING_OUTCOMES", "PLANE_WORKERS", "QualifiedTrialRunner", "harness_candidate", "observed_execution",
+__all__ = ["ARM_TRIAL_PATH_GAP", "INFRASTRUCTURE_OUTCOMES", "WAITING_OUTCOMES", "PLANE_WORKERS", "QualifiedTrialRunner", "harness_candidate", "observed_execution",
            "project_budget_usd", "REQUIRED_ISOLATION", "OUTCOMES_DONE"]

@@ -11,12 +11,14 @@ import sys
 
 import pytest
 
-from asmh.core.api import PolicyDenied, ValidationError, thaw
-from asmh.evals.arm_mechanisms import (BestOfN, SequentialRefinement, SpecDrivenAgent, StandaloneAgent,
-                                       arm_mechanism, select_visible)
-from asmh.evals.arm_runner import SESSION_IDENTITY_GAP, MechanismContext, allocation_problems
+from asmh.core.api import Conflict, PolicyDenied, ValidationError, record_digest, thaw
+from asmh.evals.arm_mechanisms import (BestOfN, MinimalHoH, SequentialRefinement, SpecDrivenAgent,
+                                       StandaloneAgent, arm_mechanism, select_visible)
+from asmh.evals.arm_runner import (NO_SESSION_IDENTITY, ArmSessionIdentity, MechanismContext, SessionRun,
+                                   SharedControls, allocation_problems)
 from asmh.evals.arms import ArmMechanism
-from tests.dev.cp21_arms_world import F_BUDGET, GOOD, HIDDEN_CHECK, SECRET, World, tool, write
+from tests.dev.cp21_arms_world import BAD, F_BUDGET, GOOD, HIDDEN_CHECK, SECRET, World, tool, write
+from tests.dev.test_integration_flow import RUN_KEYS
 
 
 @pytest.fixture
@@ -43,7 +45,7 @@ def steps(*turns):
 
 
 def session(w, r, i=0):
-    return dict(thaw(w.record("arm_session", r["sessions"][i]["run_id"]).data))
+    return dict(thaw(w.record("arm_session_history", r["sessions"][i]["run_id"]).data))
 
 
 def last_tool_result(req) -> str:
@@ -273,14 +275,13 @@ def test_an_allocation_not_matched_to_f_is_refused_before_anything_starts(make):
     assert allocation_problems("STANDALONE", 0.9 * F_BUDGET, F_BUDGET)
 
 
-def test_without_bs_session_identity_nothing_starts_and_the_gap_is_named(make):
+def test_without_a_composed_session_identity_nothing_starts(make):
     w = make(steps(write("calc.py", GOOD)), identities=False)
-    with pytest.raises(PolicyDenied, match="session-scoped run identity"):
+    with pytest.raises(PolicyDenied, match="no comparison-arm session identity is composed"):
         w.run("A", StandaloneAgent())
     assert w.provider.calls == [] and w.decided() == [] and w.record("arm_trial", w.projects["trial-A-1"]) is None
-    assert SESSION_IDENTITY_GAP in w.controls.qualification_problems()
-    with pytest.raises(PolicyDenied, match="session-scoped run identity"):
-        w.controls.decider()
+    assert NO_SESSION_IDENTITY in w.controls.qualification_problems()
+    assert any("arm-session identity is not B's" in x for x in w.controls.plane_problems())
 
 
 def test_a_trial_executes_once_and_an_interrupted_trial_is_never_rerun_on_a_fresh_budget(make):
@@ -302,6 +303,11 @@ def test_a_trial_executes_once_and_an_interrupted_trial_is_never_rerun_on_a_fres
     w.provider.plan = steps(write("calc.py", GOOD), {"text": "done"})
     spent = w.runner.committed_spend(w.projects["trial-A-2"])
     assert spent > 0.03                                    # the two finished turns of the interrupted session
+    with w.store.read() as u:                              # its identity ended with it: no live lease or token left
+        (sid,) = [x.entity_id for x in u.projections.list("record:arm_session")
+                  if x.data.get("trial_id") == "trial-A-2"]
+    assert (w.identities.record(sid)["status"], w.identities.record(sid)["outcome"]) == ("CLOSED", "INTERRUPTED")
+    assert w.identities.sessions.lease(sid) is None
     with pytest.raises(PolicyDenied, match=f"interrupted after its start \\(committed spend {spent} USD"):
         w.run("A", StandaloneAgent(), trial="trial-A-2")
     stored = w.record("arm_trial", w.projects["trial-A-2"])
@@ -313,25 +319,40 @@ def test_a_trial_executes_once_and_an_interrupted_trial_is_never_rerun_on_a_fres
 
 
 def test_the_shared_controls_are_the_planes_own_components_and_another_model_is_refused(make):
-    """Condition 1/3: composed from F's plane, the arms decide on the plane's policy engine and record in its store
-    (the same instances, not copies); a copy or a weaker model path is named. Condition 5: the batch's one model."""
+    """Condition 1/3: composed from F's plane, the arms decide on the plane's policy engine, record in its store and
+    identify their sessions with B's arm-session identity composed on that plane (the same instances, not copies); a
+    copy, an identity composed elsewhere or a weaker model path is named. Condition 5: the batch's one model."""
     from types import SimpleNamespace
     from dataclasses import replace
-    from asmh.evals.arm_runner import SharedControls
+    from asmh.core.api import InMemoryStateStore, TransitionEngine
     w = make(steps())
-    c = w.controls
-    kw = {k: getattr(c, k) for k in ("identities", "routes", "ledger", "ledger_run", "transports", "requirements",
-                                     "isolation", "protected_roots", "secret_paths", "model", "grader", "candidates")}
-    plane = SimpleNamespace(engine=w.eng, policy_engine=w.policy, model_inventory_problems=lambda: [])
-    shared = SharedControls.from_plane(plane, **kw)
-    assert shared.policy_engine is w.policy and shared.engine is w.eng
+    c, cp = w.controls, w.cp
+    assert c.policy_engine is cp.policy_engine is w.policy and c.engine is cp.engine
+    assert c.identities.engine is cp.engine and c.identities.sessions.engine is cp.engine
+    assert c.identities.policy.decider.engine is cp.policy_engine and c.identities.policy.issuer.leases is \
+        c.identities.sessions
+    assert c.plane_problems() == []                   # this plane composes no model gateway to compare with
+    plane = SimpleNamespace(engine=cp.engine, policy_engine=cp.policy_engine, clock=cp.clock, store=cp.store,
+                            _project_decision_part=cp._project_decision_part, model_inventory_problems=lambda: [])
+    shared = SharedControls.from_plane(plane, run_keys=RUN_KEYS, run_kid="k1", **w.kw)
     assert shared.plane_problems() == ["the plane's model gateways gate the model inventory; the arms' gateways do "
                                        "not"]
-    assert "not composed from the control plane" in c.plane_problems()[0]
-    copied = replace(shared, policy_engine=object())
+    loose = SharedControls(engine=cp.engine, policy_engine=cp.policy_engine, identities=c.identities, **w.kw)
+    assert "not composed from the control plane" in loose.plane_problems()[0]
+    copied = replace(c, policy_engine=object())
     assert "not the plane's policy engine instance" in " ".join(copied.plane_problems())
+    elsewhere = SimpleNamespace(engine=TransitionEngine(InMemoryStateStore(), guards={}, effects={}),
+                                policy_engine=cp.policy_engine, clock=cp.clock, store=cp.store,
+                                _project_decision_part=cp._project_decision_part)
+    other = replace(c, identities=ArmSessionIdentity.from_plane(elsewhere, run_keys=RUN_KEYS, run_kid="k1"))
+    assert any("arm-session identity is not B's composed on the plane" in x for x in other.plane_problems())
+    with pytest.raises(PolicyDenied, match="never supplied by a caller"):
+        SharedControls.from_plane(cp, run_keys=RUN_KEYS, run_kid="k1", identities=c.identities, **w.kw)
     with pytest.raises(PolicyDenied, match="no policy engine"):
-        SharedControls.from_plane(SimpleNamespace(engine=w.eng, policy_engine=None), **kw)
+        SharedControls.from_plane(SimpleNamespace(engine=w.eng, policy_engine=None), run_keys=RUN_KEYS, run_kid="k1",
+                                  **w.kw)
+    with pytest.raises(ValidationError, match="256 bits"):        # no weak run-token key is accepted either
+        SharedControls.from_plane(cp, run_keys={"k1": b"short"}, run_kid="k1", **w.kw)
     m = arm_mechanism(StandaloneAgent(), w.model)
     with pytest.raises(PolicyDenied, match="same model in every arm"):
         w.run("A", None, mechanism=m, prereg={**w.prereg(m), "model_id": "another-model"})
@@ -359,3 +380,176 @@ def test_a_sample_cannot_see_another_samples_workspace_or_the_candidate_store(ma
     assert "trial-C-1.w1" not in seen["ws"] and "trial-C-1.w2" in seen["ws"]
     assert "HEAD" not in seen["store"] and "refs" not in seen["store"]
     assert r["mechanism_record"]["selected_index"] == 0
+
+
+# ---------------------------------------------------------------- B's arm-session identity (shared run controls)
+MECH_A, MECH_C = "sha256:" + "a" * 64, "sha256:" + "c" * 64
+FORGER = {"id": "someone-else", "kind": "service"}
+
+
+def open_session(w, arm="A", trial=None, mech=MECH_A, role="developer"):
+    spec = w.spec(arm, trial)
+    return w.identities.open(project_id=spec.project_id, trial_id=spec.trial_id, arm=arm, mechanism_digest=mech,
+                             role=role, data_classes=["SOURCE_CODE"],
+                             confinement={"workspace_root": "/work/a", "outputs_root": "/work/a/outputs"})
+
+
+def request(run, params=None, **over):
+    params = params or {"path": "calc.py"}
+    return {"run_id": run.run_id, "lease_id": run.lease_id, "fencing_token": run.fencing_token,
+            "idempotency_key": "k", "tool": "read_file", "params": params, "params_digest": record_digest(params),
+            **over}
+
+
+def decided_for(w, run_id):
+    return [d for d in w.decided() if d.get("run_id") == run_id]
+
+
+def open_sessions(w):
+    with w.store.read() as u:
+        return [x.entity_id for x in u.projections.list("record:arm_session") if x.data.get("status") == "OPEN"]
+
+
+def forge(w, run_id):
+    """A version of a session's identity record written by someone other than B's arm session manager."""
+    d = w.identities.record(run_id)
+    with w.store.read() as u:
+        ver = u.projections.get("record:arm_session", run_id).version
+    w.eng.put_record("arm_session", run_id, {k: v for k, v in d.items() if k != "project_id"},
+                     project_id=d["project_id"], actor=dict(FORGER), idempotency_key=f"forge-{ver}",
+                     expected_version=ver)
+
+
+def test_a_token_from_another_arm_session_is_refused_before_any_decision(make):
+    """A session's tool call is decided only under the bearer of THAT session: another session's token (of another
+    arm, or of the same arm and trial) names another run, and nothing is decided or logged for it."""
+    w = make(steps())
+    a, a2, c = open_session(w), open_session(w), open_session(w, arm="C", mech=MECH_C)
+    for holder, victim in ((c, a), (a2, a), (a, c)):
+        stolen = SessionRun(victim.session, holder.bearer, holder.issued_at)     # victim's session, holder's token
+        with pytest.raises(PolicyDenied, match="another run"):
+            w.identities.permission(stolen, request(victim))
+    with pytest.raises(PolicyDenied):                                            # a forged token
+        w.identities.permission(SessionRun(a.session, a.bearer[:-4] + "AAAA", a.issued_at), request(a))
+    assert all(decided_for(w, s.run_id) == [] for s in (a, a2, c))
+    d = w.identities.permission(a, request(a))                                   # its own token: decided, logged
+    assert d["decision"] == "ALLOW" and [x["decision_id"] for x in decided_for(w, a.run_id)] == [d["decision_id"]]
+    assert decided_for(w, a2.run_id) == decided_for(w, c.run_id) == []
+
+
+def test_a_closed_session_is_refused_and_one_closed_under_a_running_trial_executes_nothing_more(make):
+    w = make(steps())
+    s = open_session(w)
+    bearer = s.bearer
+    w.identities.close(s, "done")
+    assert s.bearer == ""                                                        # the runner drops the token
+    with pytest.raises((PolicyDenied, Conflict)):
+        w.identities.permission(SessionRun(s.session, bearer, s.issued_at), request(s))
+    with pytest.raises(PolicyDenied):                                            # no new token for it either
+        w.identities.policy.token(s.session)
+    with pytest.raises(Conflict):
+        w.identities.close(s, "again")
+    assert decided_for(w, s.run_id) == []
+
+    ended = {}
+
+    def plan(key, role, turn, req):
+        if turn == 0:
+            return tool("list_dir", path=".")
+        if turn == 1:                                   # the session is ended under the running trial
+            (ended["run_id"],) = open_sessions(w)
+            w.identities.sessions.close(ended["run_id"], outcome="ended by the operator")
+            return write("calc.py", GOOD)
+        return {"text": "done"}
+    w.provider.plan = plan
+    r = w.run("A", StandaloneAgent(), trial="trial-A-2")
+    h = w.history(r["sessions"][0]["run_id"])
+    assert h["run_id"] == ended["run_id"]
+    late = h["tool_calls"][1]
+    assert (late["tool"], late["decision"], late["executed"], late["decision_id"]) == ("write_file", "DENY", False,
+                                                                                       None)
+    assert late["reasons"][0].startswith("refused_before_decision: Conflict")
+    assert len(decided_for(w, ended["run_id"])) == 1                             # only the call before the end
+    assert any(x["kind"] == "identity" and "close:" in x["problems"][0] for x in r["refusals"])
+    assert w.identities.record(ended["run_id"])["outcome"] == "ended by the operator"
+    assert r["grading"]["criteria"] == {"C1": "FAIL", "C2": "FAIL"}            # nothing was written
+
+
+def test_a_k2_run_token_is_never_an_arm_session_token_nor_the_reverse(make):
+    """The arm sessions' issuer has the deployment's run-token keys (the K2 tests' keys here), yet a K2 run's token
+    names no arm session and an arm session's token names no K2 lease: each issuer verifies its own leases."""
+    from tests.dev.test_integration_flow import run_task, to_implementation
+    w = make(steps())
+    p = w.p
+    _, impl = to_implementation(p)
+    p.tick()
+    tok = run_task(p, impl)
+    rid = p.proj("task", impl).data["current_run_id"]
+    k2 = w.cp.run_identity(RUN_KEYS, "k1")
+    k2_bearer = k2.issue(run_id=rid, task_id=impl, project_id=p.prj, fencing_token=tok,
+                         audience="control_plane_run_api").token
+    s = open_session(w)
+    with pytest.raises((PolicyDenied, Conflict)):
+        w.identities.permission(SessionRun(s.session, k2_bearer, s.issued_at), request(s))
+    with pytest.raises((PolicyDenied, Conflict)):
+        w.identities.policy.permission(k2_bearer, request(s))
+    with pytest.raises((PolicyDenied, Conflict)):
+        k2.verify(s.bearer)
+    with pytest.raises(PolicyDenied):                     # nor is a K2 run's lease an arm session's
+        w.identities.policy.issuer.issue(run_id=rid, task_id=impl, project_id=p.prj, fencing_token=tok,
+                                         audience="control_plane_run_api")
+    assert decided_for(w, s.run_id) == [] and decided_for(w, rid) == []
+
+
+def test_an_arm_record_whose_sessions_fail_arm_session_problems_is_never_more_than_diagnostic(make):
+    """B's arm_session_problems is checked when the trial is recorded and again from committed state before it could
+    be signed: a session record another party wrote, or sessions of another arm or mechanism, keep it DIAGNOSTIC."""
+    def plan(key, role, turn, req):
+        if turn == 1 and key.startswith("trial-A-1."):
+            forge(w, open_sessions(w)[0])               # mid-trial, while the session runs
+        return [write("calc.py", GOOD), tool("run_tests"), {"text": "done"}][min(turn, 2)]
+    w = make(plan)
+    r = w.run("A", StandaloneAgent())
+    assert any("someone-else" in x for x in r["arm_session_problems"]) and r["result"] == "DIAGNOSTIC"
+    assert any(q.startswith("arm sessions: ") and "someone-else" in q for q in r["qualification_problems"])
+    assert r["grading"]["criteria"] == {"C1": "PASS", "C2": "PASS"}            # a good product does not change that
+    assert any("someone-else" in x for x in w.runner.result_problems(r["project_id"]))
+    # a clean trial: nothing wrong with its sessions when recorded; a version written after it is caught at signing
+    r2 = w.run("A", StandaloneAgent(), trial="trial-A-2")
+    assert r2["arm_session_problems"] == []
+    assert not any("someone-else" in x for x in w.runner.result_problems(r2["project_id"]))
+    sid = r2["sessions"][0]["run_id"]
+    forge(w, sid)
+    assert any(f"{sid}: a version was written by 'someone-else'" in x
+               for x in w.runner.result_problems(r2["project_id"]))
+    assert "the trial was recorded DIAGNOSTIC, not ELIGIBLE" in w.runner.result_problems(r2["project_id"])
+    # no arm signs another arm's sessions, or another mechanism's, as its own
+    r3 = w.run("A", StandaloneAgent(), trial="trial-A-3")
+    ids3 = [x["run_id"] for x in r3["sessions"]]
+    assert any("arm 'A', not 'C'" in x
+               for x in w.identities.problems(ids3, arm="C", mechanism_digest=r3["config_digest"]))
+    assert any("mechanism" in x for x in w.identities.problems(ids3, arm="A", mechanism_digest=MECH_A))
+    assert w.runner.result_problems("prj_" + "1" * 26) == ["no arm trial in project prj_" + "1" * 26]
+
+
+def test_qa_runs_as_a_verifier_job_and_cannot_change_the_product_copy_outside_its_outputs(make):
+    """The real role mapping (SESSION_ROLES): E's QA is a verifier VERIFICATION_JOB, so B's floor refuses any write
+    of the QA session outside outputs/; its own checks under outputs/ are allowed."""
+    def plan(key, role, turn, req):
+        if role == "planner":
+            return write("PLAN.md", "1. implement add\n") if turn == 0 else {"text": "planned"}
+        if role == "developer":
+            return write("calc.py", GOOD) if turn == 0 else {"text": "built"}
+        return [write("calc.py", BAD), write("outputs/check.py", "print('ok')\n"),
+                {"text": "VERDICT: PASS"}][min(turn, 2)]
+    w = make(plan)
+    r = w.run("E", MinimalHoH())
+    qa = w.history(r["sessions"][2]["run_id"])
+    assert qa["role"] == "qa" and qa["k5"]["role"] == "verifier" and qa["k5"]["task_kind"] == "VERIFICATION_JOB"
+    first, second = qa["tool_calls"][:2]
+    assert (first["decision"], first["executed"]) == ("DENY", False)
+    assert any("task_kind_forbids:VERIFICATION_JOB" in x for x in first["reasons"]), first["reasons"]
+    assert (second["decision"], second["executed"]) == ("ALLOW", True)
+    planner = w.history(r["sessions"][0]["run_id"])
+    assert planner["k5"]["role"] == "planner" and planner["tool_calls"][0]["executed"]
+    assert r["grading"]["criteria"] == {"C1": "PASS", "C2": "PASS"}

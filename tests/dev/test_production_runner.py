@@ -585,9 +585,14 @@ def test_a_full_asmh_execution_cannot_be_relabelled_as_a_baseline_or_another_con
     arm's id, or under a configuration digest that is not the composed mechanism's identity, is refused before the
     start line; the comparison arms' own mechanisms are not composed on this runner, so their trials are refused."""
     from asmh.evals.arms import ArmMechanism
+    from asmh.evals.arm_runner import MICROVM_SESSION_GAP
+    from asmh.evals.production import ARM_TRIAL_PATH_GAP
     w = World(p)
-    with pytest.raises(PolicyDenied, match="comparison arm"):
+    with pytest.raises(PolicyDenied, match="comparison arm") as refused:
         w.runner.run(_arm(w, "A")["trial_id"])
+    # checkpoint 21: the session identity exists (B's arm sessions); what is still missing is named precisely
+    assert refused.value.extensions["issues"] == [MICROVM_SESSION_GAP, ARM_TRIAL_PATH_GAP]
+    assert w.reg.entries == {} and w.runtime.launches == 0
     # F's trial on a mechanism of another kind or settings: refused, nothing started
     f = w.mechanisms["F"]
     for m in (ArmMechanism("STANDALONE", w.cp, dict(f.settings), f.applies),
