@@ -9,10 +9,16 @@ PASS. A differing digest, revoked or invalidated evidence is EXCLUDED; missing a
 store did not hold, revocations not archived, any problem D reports: no test for the obligation, an attempt recorded
 before the per-test binding, no attempt listing the record; an archive written before the binding) is UNCONFIRMED; an
 archive that misses a declared item is ARCHIVE_INCOMPLETE and blocks. Synthetic archives only, signed with B's
-synthetic-key fixtures; the protected body never leaves protected-tests.json."""
+synthetic-key fixtures; the protected body never leaves protected-tests.json.
+
+Checkpoint 21 cold review P2-5: archives are sealed with a runner key (here a per-test key file under tmp_path). The
+tests below that edit an archive to reach one classification re-seal it with that key afterwards (as the runner could),
+so they test the classification and not the seal; an archive of an earlier format has its seal removed (archives of
+those formats were never sealed). The seal itself is tested in test_cp21_replay_seal.py."""
 from __future__ import annotations
 
 import json
+import os
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -48,6 +54,32 @@ def _ran(*entries, ob=OB):
 
 
 RAN = _ran((H, BODY, "PASS"))
+
+
+@pytest.fixture(autouse=True)
+def seal_key(tmp_path):
+    """The runner's archive seal key for this test (never the real runner config directory)."""
+    path = tmp_path / "runner-config" / "asmh" / "run-archive-seal.key"
+    old = os.environ.get(RA.SEAL_KEY_ENV)
+    os.environ[RA.SEAL_KEY_ENV] = str(path)
+    yield path
+    if old is None:
+        os.environ.pop(RA.SEAL_KEY_ENV, None)
+    else:
+        os.environ[RA.SEAL_KEY_ENV] = old
+
+
+def reseal(d):
+    """Seal an edited archive again with this runner's key (the classification under test lies past the seal)."""
+    key, why = RA._seal_key(create=False)
+    assert key is not None, why
+    (d / RA.SEAL).unlink()
+    RA._seal(d, json.loads((d / "archive.json").read_text())["run"], key)
+
+
+def unseal(d):
+    """An archive of a format written before the seal has no seal."""
+    (d / RA.SEAL).unlink()
 
 
 # ------------------------------------------------------------------ synthetic run: engine store and protected store
@@ -284,6 +316,7 @@ def test_an_archive_written_before_the_test_binding_is_legacy_and_unconfirmed(ru
     ev = json.loads((d / "evidence.json").read_text())
     (d / "evidence.json").write_text(json.dumps({k: v for k, v in ev.items() if k not in ("tests",
                                                                                           "binding_authority")}))
+    unseal(d)
     assert archive_problems(d) == []
     c = _case(d)
     assert c["evidence_authority"] == "UNCONFIRMED" and "legacy" in " ".join(c["unbound"])
@@ -296,6 +329,7 @@ def test_an_archive_without_its_revocation_list_is_unconfirmed_never_an_empty_re
     meta = json.loads((d / "archive.json").read_text())
     del meta["revoked_evidence"]                                       # the revocation list is not in the archive
     (d / "archive.json").write_text(json.dumps(meta))
+    reseal(d)
     c = _case(d)
     assert c["evidence_authority"] == "UNCONFIRMED" and not c["bound_positive"]
     assert "revocations were not archived" in " ".join(c["unbound"]) and c["classification"] == "UNCONFIRMED"
@@ -343,6 +377,7 @@ def test_no_evidence_store_a_rejected_signature_or_a_format_1_archive_is_unconfi
     (d / "archive.json").write_text(json.dumps({k: v for k, v in meta.items() if k != "expected"}
                                                | {"format": "asmh-run-archive/1"}))
     (d / "evidence.json").unlink()
+    unseal(d)
     assert archive_problems(d) == []
     c = _case(d)
     assert c["evidence_authority"] == "UNCONFIRMED" and c["classification"] == "UNCONFIRMED"
@@ -359,6 +394,7 @@ def test_a_declared_item_missing_from_the_archive_is_archive_incomplete_and_bloc
     d = _archive(run, "b-gone", tests=tests)                          # a record's test binding removed
     ev = json.loads((d / "evidence.json").read_text())
     (d / "evidence.json").write_text(json.dumps({**ev, "tests": {}}))
+    reseal(d)
     assert archive_problems(d) == [f"evidence without its archived test binding: {EID}"]
 
     d = _archive(run, "t-gone", tests=tests)                          # a declared protected test removed
@@ -366,11 +402,13 @@ def test_a_declared_item_missing_from_the_archive_is_archive_incomplete_and_bloc
     (d / "protected-tests.json").write_text(json.dumps(kept))
     meta = json.loads((d / "archive.json").read_text())
     (d / "archive.json").write_text(json.dumps({**meta, "protected_tests": 1}))   # even with the count made to agree
+    reseal(d)
     assert archive_problems(d) == [f"declared protected test(s) missing: {H2}"]
 
     d = _archive(run, "e-gone", tests=tests)                          # a declared evidence record removed
     ev = json.loads((d / "evidence.json").read_text())
     (d / "evidence.json").write_text(json.dumps({**ev, "records": {}}))
+    reseal(d)
     assert archive_problems(d) == [f"declared evidence missing: {EID}"]
 
     d = _archive(run, "undeclared", tests=tests)                      # a projection names evidence never declared
@@ -379,6 +417,7 @@ def test_a_declared_item_missing_from_the_archive_is_archive_incomplete_and_bloc
     task["data"]["obligation_set"]["observed"].append({"obligation_id": "OB-2", "evidence_id": "evd_undeclared",
                                                        "outcome": "PASS"})
     (d / "projections.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    reseal(d)
     assert archive_problems(d) == ["evidence named by archived projections but not declared: evd_undeclared"]
 
     d = _archive(run, "f-gone", tests=tests)                          # the evidence file itself

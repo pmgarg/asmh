@@ -6,7 +6,9 @@ Checkpoint 19 review CP19-04: each replay case is bound to the exact test digest
 candidate and PASS evidence of its run; revoked or invalidated evidence never makes a positive case; a refusal is a
 REGRESSION (blocks), CORRECT_REJECTION, STRENGTHENED, STILL_REFUSED or UNCONFIRMED; incomplete archives block and are
 reported apart; the printed report never carries a body or an analysis detail. Checkpoint 20 review CP20-04: a
-real-flow case is a PASS authority through D's archived per-test binding of its signed evidence."""
+real-flow case is a PASS authority through D's archived per-test binding of its signed evidence. Checkpoint 21 cold
+review P2-5: archives are sealed with a runner key (a per-test key file here); an archive edited to reach a
+classification is re-sealed with that key, as the runner could."""
 import json
 import os
 import shutil
@@ -14,13 +16,36 @@ import stat
 import sys
 from pathlib import Path
 
+import pytest
+
 import asmh.verify.api as VAPI
 
+from asmh.evals import run_archive as RA
 from asmh.evals.run_archive import INVALIDATIONS_FORMAT, load, replay, write_archive
 from asmh.thread.evidence import sign_revocation
 from asmh.verify.api import CONTROLLER
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import VERIFIER, evidence, store, trial  # noqa: F401 (fixtures)
+
+
+@pytest.fixture(autouse=True)
+def seal_key(tmp_path):
+    """The runner's archive seal key for this test (never the real runner config directory; set outside monkeypatch,
+    which these tests undo)."""
+    old = os.environ.get(RA.SEAL_KEY_ENV)
+    os.environ[RA.SEAL_KEY_ENV] = str(tmp_path / "runner-config" / "asmh" / "run-archive-seal.key")
+    yield
+    if old is None:
+        os.environ.pop(RA.SEAL_KEY_ENV, None)
+    else:
+        os.environ[RA.SEAL_KEY_ENV] = old
+
+
+def _reseal(d):
+    key, why = RA._seal_key(create=False)
+    assert key is not None, why
+    (d / RA.SEAL).unlink()
+    RA._seal(d, json.loads((d / "archive.json").read_text())["run"], key)
 
 
 def _done(store, evidence, base_registry, tmp_path):
@@ -40,6 +65,7 @@ def _copy(src, root, run):
     shutil.copytree(src, d)
     meta = json.loads((d / "archive.json").read_text())
     (d / "archive.json").write_text(json.dumps({**meta, "run": run}))
+    _reseal(d)
     return d
 
 
@@ -85,6 +111,9 @@ def test_a_done_trial_is_archived_privately_and_replays_with_bound_positive_case
             assert {"handle": t["handle"], "test_digest": t["test_digest"], "outcome": "PASS"} in b["tests"]
     assert set(a["evidence"]["records"]) == set(a["expected"]["evidence_ids"]) and not a["evidence"]["not_in_store"]
     assert set(a["evidence"]["tests"]) == set(a["evidence"]["records"])
+    # CP21 P2-5: sealed with the runner key and verified at replay; every case of the real flow is a bound positive
+    assert a["seal"] == {"status": "SEALED", "problems": []} and (d / "seal.json").is_file()
+    assert r["bound_positives"] == len(cases) and not r["vacuous"] and r["seals"] == {"SEALED": 1}
 
 
 def test_replay_classifies_each_refusal_against_its_bound_case(store, evidence, base_registry, tmp_path,
@@ -141,6 +170,7 @@ def test_replay_classifies_each_refusal_against_its_bound_case(store, evidence, 
     tests = json.loads((d / "protected-tests.json").read_text())
     tests[0]["body"] += "\n# edited after the run\n"
     (d / "protected-tests.json").write_text(json.dumps(tests))
+    _reseal(d)
     hit = next(t for t in replay(root)["runs"][0]["tests"] if t["handle"] == tests[0]["handle"])
     assert not hit["bound_positive"] and "not the body the controller recorded" in " ".join(hit["unbound"])
 

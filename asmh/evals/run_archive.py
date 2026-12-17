@@ -65,18 +65,71 @@ declared item missing, or an evidence id named by an archived projection but not
 ARCHIVE_INCOMPLETE, never silently skipped; so is an archived evidence record without its archived test binding.
 Protected test bodies stay only in the private ``protected-tests.json``; no body is copied into the evidence file (its
 test bindings carry handles and body digests only), a case or a report.
+
+Checkpoint 21 cold review P2-5 (CP20-04 residuals).
+
+* Seal (format 4). B's store re-verifies each record's signature when it is archived, but the archive held the
+  verified records and the unsigned parts (attempt projections, D's test binding) as plain JSON that the replay
+  trusted. B's ``EvidenceStore`` has no public getter for the raw signed envelopes, so they cannot be archived and
+  re-verified at replay (ask for B: see the CP21 report). The archive is therefore SEALED instead: ``seal.json`` holds
+  the SHA-256 of every other archive file and the run, MACed (HMAC-SHA-256) with a runner-held key: a file of 32
+  random bytes under the runner's config directory (``$ASMH_RUN_ARCHIVE_SEAL_KEY``, default
+  ``~/.config/asmh/run-archive-seal.key``; created 0600 on first archive, refused when it is readable by others, not
+  the runner's own, a link, or inside this repository; never printed, never in the archive or a report). The replay
+  verifies the seal before it reads a case: a file changed, added or removed, or a MAC that does not verify, is
+  ARCHIVE_INCOMPLETE (blocks; a person inspects it). An archive sealed with another key (``FOREIGN_KEY``), a runner
+  without the key (``KEY_UNAVAILABLE``) or an archive written before the seal (format 3, ``UNSEALED``) is replayed
+  with every case UNCONFIRMED, never PASS.
+* Durable, atomic writes. Every file is written to a temporary name, fsynced, renamed and its directory fsynced. A
+  run's archive is assembled in a staging directory (``.staging-run-<run>-<token>``) whose seal is written last (the
+  commit point), then renamed into place (an older archive of the run is renamed aside first and removed after). A
+  crash therefore leaves the old complete archive, or a staging directory that never became ``run-<run>``. The replay
+  recovers first: an old archive renamed aside with no ``run-<run>`` is renamed back; a staging directory, a leftover
+  old copy, a ``run-*`` directory without ``archive.json`` (the earlier writer wrote it last) or a format 4 archive
+  without its seal is QUARANTINED: moved under ``quarantine/`` with a ``QUARANTINED.json`` reason, listed loudly in
+  the report, never replayed and never blocking every later paid run.
+* Multi-criterion obligations (run 32 record keys). An obligation's evidence is one signed record per criterion it
+  covers: the obligation's own key for the criterion its results name, ``<obligation>#<criterion>`` for each sibling
+  criterion. A test filed under a sibling criterion is resolved against the sibling record the build attempt lists
+  under ``<obligation>#<criterion>`` (signed criterion, D's binding of that record), never EXCLUDED because the
+  obligation-key record names the other criterion.
+* Vacuity. The replay counts the cases with PASS authority (bound positives); only they can be a REGRESSION. With none
+  the gate cannot detect any false refusal: ``replay`` reports ``vacuous`` and the command prints ``REPLAY GATE
+  VACUOUS: 0 bound positives`` (non-blocking, but never a silent PASS).
 """
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
+import re
+import secrets
+import shutil
+import stat
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-FORMAT = "asmh-run-archive/3"
+FORMAT = "asmh-run-archive/4"                         # format 3 + seal.json (CP21 P2-5)
+BOUND_FORMAT = "asmh-run-archive/3"                   # D's direct test binding, written before the seal
 NO_EVIDENCE_FORMATS = ("asmh-run-archive/1",)         # no signed evidence archived: every case is UNCONFIRMED
 LEGACY_FORMATS = NO_EVIDENCE_FORMATS + ("asmh-run-archive/2",)   # no direct test binding: every case is UNCONFIRMED
+BOUND_FORMATS = (BOUND_FORMAT, FORMAT)                # carry D's per-test binding of every archived record
+KNOWN_FORMATS = LEGACY_FORMATS + BOUND_FORMATS        # every format but FORMAT is unsealed: never PASS
+SEAL = "seal.json"
+SEAL_FORMAT = "asmh-run-archive-seal/1"
+SEAL_KEY_ENV = "ASMH_RUN_ARCHIVE_SEAL_KEY"
+SEAL_KEY_BYTES = 32
+SEALED, UNSEALED, KEY_UNAVAILABLE, FOREIGN_KEY, MISMATCH = (
+    "SEALED", "UNSEALED", "KEY_UNAVAILABLE", "FOREIGN_KEY", "MISMATCH")
+QUARANTINE = "quarantine"
+QUARANTINE_REASON = "QUARANTINED.json"
+STAGING = ".staging-run-"
+REPLACED = ".replaced-run-"
+VACUOUS = "REPLAY GATE VACUOUS: 0 bound positives"
+_RUN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+_REPO = Path(__file__).resolve().parents[2]
 INVALIDATIONS_FORMAT = "asmh-replay-invalidations/1"
 FILES = ("archive.json", "projections.jsonl", "protected-tests.json", "evidence.json")
 LEGACY_FILES = ("archive.json", "projections.jsonl", "protected-tests.json")
@@ -90,24 +143,207 @@ ATTEMPT = "record:verification_attempt"
 PURPOSE = "run archive for the $0 replay of current checks (owner 2026-12-17)"
 
 
-def _private_dir(path: Path) -> Path:
-    path.mkdir(parents=True, exist_ok=True)
+class SealKeyError(ValueError):
+    """The runner's archive seal key cannot be used (the message never carries the key or its path)."""
+
+
+def _private_dir(path: Path, *, new: bool = False) -> Path:
+    path.mkdir(mode=0o700, parents=True, exist_ok=not new)
     os.chmod(path, 0o700)
     return path
 
 
-def _write(path: Path, data: str) -> None:
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(data)
+def _fsync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
+def _write(path: Path, data: str | bytes) -> None:
+    """Atomic and durable (CP21 P2-5): a private temporary file in the same directory, fsynced, renamed over ``path``,
+    then the directory fsynced. A crash leaves the old file or the new one, never a torn one."""
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}-{secrets.token_hex(4)}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data.encode("utf-8") if isinstance(data, str) else data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
+    _fsync_dir(path.parent)
+
+
+# ------------------------------------------------------------------------------------------- seal (CP21 P2-5)
+def seal_key_path() -> Path:
+    """Where the runner keeps its archive seal key: ``$ASMH_RUN_ARCHIVE_SEAL_KEY``, else the runner config directory."""
+    env = os.environ.get(SEAL_KEY_ENV)
+    if env:
+        return Path(env).expanduser()
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "asmh" / "run-archive-seal.key"
+
+
+def _seal_key(*, create: bool) -> tuple[bytes | None, str]:
+    """(key, "") or (None, why not). ``create``: a missing key is made (32 random bytes, 0600, parent 0700). Refused:
+    a key inside this repository, a link or non-regular file, a file of another user or readable/writable by others, a
+    wrong length. The reason names the setting, never the key or its path."""
+    p = seal_key_path()
+    where = f"the run-archive seal key (${SEAL_KEY_ENV} or the runner config directory)"
+    try:
+        Path(os.path.abspath(p)).relative_to(_REPO)
+        return None, f"{where} is inside the repository (refused: the key never lives in the repository)"
+    except ValueError:
+        pass
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        if not create:
+            return None, f"{where} does not exist on this runner"
+        p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        key = os.urandom(SEAL_KEY_BYTES)
+        try:
+            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        except FileExistsError:                       # made concurrently: read that one
+            return _seal_key(create=False)
+        with os.fdopen(fd, "wb") as f:
+            f.write(key)
+            f.flush()
+            os.fsync(f.fileno())
+        _fsync_dir(p.parent)
+        return key, ""
+    if not stat.S_ISREG(st.st_mode):
+        return None, f"{where} is not a regular file (a link or other file is refused)"
+    if st.st_uid != os.getuid() or st.st_mode & 0o077:
+        return None, f"{where} must be the runner's own file with mode 0600"
+    fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(fd, "rb") as f:
+        key = f.read(SEAL_KEY_BYTES + 1)
+    if len(key) != SEAL_KEY_BYTES:
+        return None, f"{where} is not {SEAL_KEY_BYTES} bytes"
+    return key, ""
+
+
+def _key_id(key: bytes) -> str:
+    return hmac.new(key, b"asmh-run-archive-seal key id", hashlib.sha256).hexdigest()[:16]
+
+
+def _canonical(o: Any) -> bytes:
+    return json.dumps(o, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+
+
+def _files_of(d: Path) -> dict[str, str]:
+    """name -> sha256 of every entry of an archive directory but the seal (anything not a regular file is listed as
+    such, so it can never pass a seal)."""
+    out = {}
+    for f in sorted(Path(d).iterdir()):
+        if f.name == SEAL:
+            continue
+        out[f.name] = "sha256:" + hashlib.sha256(f.read_bytes()).hexdigest() \
+            if f.is_file() and not f.is_symlink() else "not a regular file"
+    return out
+
+
+def _mac(key: bytes, body: Mapping) -> str:
+    return "hmac-sha256:" + hmac.new(key, _canonical(dict(body)), hashlib.sha256).hexdigest()
+
+
+def _seal(d: Path, run: str, key: bytes) -> None:
+    """Write ``seal.json`` (the commit point of an archive): every other file's digest and the run, MACed."""
+    body = {"format": SEAL_FORMAT, "run": str(run), "files": _files_of(d), "key_id": _key_id(key)}
+    _write(Path(d) / SEAL, json.dumps({**body, "mac": _mac(key, body)}, indent=1, sort_keys=True))
+
+
+def seal_status(d: Path) -> dict:
+    """{status, problems} of an archive's seal: SEALED (verified with this runner's key), UNSEALED (no seal),
+    KEY_UNAVAILABLE (no usable key here), FOREIGN_KEY (sealed with another key) or MISMATCH (a file changed, added or
+    removed, or the MAC does not verify). Only SEALED lets a case be PASS."""
+    d = Path(d)
+    f = d / SEAL
+    if not f.exists():
+        return {"status": UNSEALED, "problems": ["the archive has no seal"]}
+    try:
+        s = json.loads(f.read_text(encoding="utf-8"))
+        if not isinstance(s, dict) or s.get("format") != SEAL_FORMAT or not isinstance(s.get("files"), dict):
+            raise ValueError("not a seal")
+    except (ValueError, OSError) as e:
+        return {"status": MISMATCH, "problems": [f"the seal is unreadable ({type(e).__name__})"]}
+    key, why = _seal_key(create=False)
+    if key is None:
+        return {"status": KEY_UNAVAILABLE, "problems": [f"the seal cannot be verified: {why}"]}
+    if not hmac.compare_digest(str(s.get("key_id")), _key_id(key)):
+        return {"status": FOREIGN_KEY, "problems": ["the archive was sealed with another runner key (unverifiable)"]}
+    body = {k: v for k, v in s.items() if k != "mac"}
+    if not hmac.compare_digest(str(s.get("mac")), _mac(key, body)):
+        return {"status": MISMATCH, "problems": ["the seal's MAC does not verify (the seal was altered)"]}
+    out = []
+    have, sealed = _files_of(d), s["files"]
+    for name in sorted(set(have) | set(sealed)):
+        if name not in have:
+            out.append(f"sealed file {name} is missing")
+        elif name not in sealed:
+            out.append(f"file {name} is not in the seal")
+        elif not hmac.compare_digest(str(sealed[name]), have[name]):
+            out.append(f"file {name} differs from its sealed digest")
+    try:
+        run = json.loads((d / "archive.json").read_text(encoding="utf-8")).get("run")
+    except (ValueError, OSError, AttributeError):
+        run = None
+    if run is not None and str(run) != s.get("run"):
+        out.append(f"the archive names run {run!r}, its seal run {s.get('run')!r}")
+    return {"status": MISMATCH if out else SEALED, "problems": out}
+
+
+# --------------------------------------------------------------------------------------------- write an archive
 def write_archive(root: Path, run: str, store: Any, project_id: str, protected: Any, controller: Mapping, *,
                   evidence_store: Any = None) -> Path:
     """Archive one run's committed state under ``root/run-<run>`` (replaced if it exists). Returns the directory.
     ``evidence_store``: B's signed evidence store of the project, whose revocations are archived with the run
-    (CP19-04: revoked evidence never makes a positive replay case)."""
-    d = _private_dir(Path(root) / f"run-{run}")
+    (CP19-04: revoked evidence never makes a positive replay case). CP21 P2-5: assembled in a staging directory,
+    every file written atomically and durably, sealed last (the commit point), then renamed into place."""
+    run = str(run)
+    if not _RUN.fullmatch(run):
+        raise ValueError("a run archive name is letters, digits, '.', '_' or '-'")
+    key, why = _seal_key(create=True)
+    if key is None:
+        raise SealKeyError(why)
+    root = _private_dir(Path(root))
+    stage = _private_dir(root / f"{STAGING}{run}-{secrets.token_hex(4)}", new=True)
+    try:
+        _fill(stage, run, store, project_id, protected, controller, evidence_store)
+        _seal(stage, run, key)                       # commit point: an unsealed directory is never replayed
+        _fsync_dir(stage)
+        return _install(root, stage, run)
+    except Exception:                                # an orderly failure leaves nothing; a crash leaves the stage
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+
+
+def _install(root: Path, stage: Path, run: str) -> Path:
+    """Rename the committed staging directory to ``run-<run>``; an older archive of the run is renamed aside first
+    (a crash in between leaves it to be renamed back by the replay's recovery) and removed after."""
+    final = root / f"run-{run}"
+    old = None
+    if final.exists():
+        old = root / f"{REPLACED}{run}-{secrets.token_hex(4)}"
+        os.rename(final, old)
+        _fsync_dir(root)
+    os.rename(stage, final)
+    _fsync_dir(root)
+    if old is not None:
+        shutil.rmtree(old, ignore_errors=True)
+    return final
+
+
+def _fill(d: Path, run: str, store: Any, project_id: str, protected: Any, controller: Mapping,
+          evidence_store: Any) -> None:
     with store.read() as u:
         rows = [{"type": p.entity_type, "id": p.entity_id, "state": p.state, "version": p.version,
                  "last_seq": p.last_seq, "data": p.data} for p in u.projections.list()
@@ -133,13 +369,12 @@ def write_archive(root: Path, run: str, store: Any, project_id: str, protected: 
     ev = _archive_evidence(evidence_store, wanted)
     ev.update(_test_bindings(store, project_id, ev["records"]))
     _write(d / "evidence.json", json.dumps(ev, indent=1, sort_keys=True, default=_plain))
-    _write(d / "archive.json", json.dumps({"format": FORMAT, "run": str(run), "project_id": project_id,
+    _write(d / "archive.json", json.dumps({"format": FORMAT, "run": run, "project_id": project_id,
                                            "projections": len(rows), "protected_tests": len(tests),
                                            "revoked_evidence": revoked,
                                            "expected": {"files": list(FILES), "projections": len(rows),
                                                         "protected_tests": sorted(t["handle"] for t in tests),
                                                         "evidence_ids": wanted}}, indent=1))
-    return d
 
 
 def _referenced_evidence(rows: Iterable[Mapping]) -> list[str]:
@@ -222,14 +457,14 @@ def _plain(o: Any) -> Any:
 def load(d: Path) -> dict:
     d = Path(d)
     meta = json.loads((d / "archive.json").read_text(encoding="utf-8"))
-    if meta.get("format") != FORMAT and meta.get("format") not in LEGACY_FORMATS:
-        raise ValueError(f"{d}: not a run archive")
+    if meta.get("format") not in KNOWN_FORMATS:
+        raise ValueError(f"{d.name}: not a run archive")
     rows = [json.loads(line) for line in (d / "projections.jsonl").read_text(encoding="utf-8").splitlines() if line]
     ev = d / "evidence.json"
     evidence = json.loads(ev.read_text(encoding="utf-8")) \
         if meta.get("format") not in NO_EVIDENCE_FORMATS and ev.is_file() else None
     return {**meta, "rows": rows, "tests": json.loads((d / "protected-tests.json").read_text(encoding="utf-8")),
-            "evidence": evidence}
+            "evidence": evidence, "seal": seal_status(d)}
 
 
 def _design(rows: list[dict]) -> Mapping | None:
@@ -259,9 +494,10 @@ def _digest(body: str) -> str:
 def _verified_cases(rows: list[dict]) -> dict[str, dict]:
     """Obligation -> {candidate, evidence_ids, attempt} for the obligations the run's build tasks claim verified: the
     expected obligations of a build task that SUCCEEDED, with the evidence ids of its PASS observations of the
-    obligation's own key (the record of the criterion its test is filed under) and the verification attempt that
-    published them. This is only the INDEX of what to authenticate: a case's authority is the signed record
-    (:func:`_authority`), never this projection."""
+    obligation's own key and the verification attempt that published them (a test filed under a sibling criterion is
+    then resolved to that criterion's ``<obligation>#<criterion>`` record, :func:`_criterion_record`). This is only
+    the INDEX of what to authenticate: a case's authority is the signed record (:func:`_authority`), never this
+    projection."""
     out: dict[str, dict] = {}
     for r in sorted(rows, key=lambda x: x.get("last_seq", 0)):
         if r["type"] != "task" or r["state"] != "SUCCEEDED" \
@@ -278,6 +514,16 @@ def _verified_cases(rows: list[dict]) -> dict[str, dict]:
             out[ob] = {"candidate": cand, "evidence_ids": ev, "task": r["id"],
                        "attempt": str(att) if isinstance(att, str) else None}
     return out
+
+
+def _criterion_record(att: Mapping | None, ob: Any, crit: Any) -> str | None:
+    """The id of the sibling-criterion record ``<obligation>#<criterion>`` that the build attempt lists (run 32: the
+    obligation's own key is the record of the criterion its results name; each other criterion it covers has its own
+    signed record under this key). None: the attempt lists none (the obligation-key record is the case's)."""
+    if not isinstance(att, Mapping) or not isinstance(ob, str) or not isinstance(crit, str) or not crit:
+        return None
+    eid = ((att.get("data") or {}).get("evidence_ids") or {}).get(f"{ob}#{crit}")
+    return str(eid) if isinstance(eid, str) and eid else None
 
 
 def _verified_obligations(rows: list[dict]) -> set[str]:
@@ -314,7 +560,7 @@ def _invalidated(inv: Iterable[Mapping], run: str, case: Mapping) -> list[Mappin
         if any(e.get(k) is not None and e.get(k) != case.get(k) for k in ("handle", "obligation", "test_digest")):
             continue
         ids = set(e.get("evidence_ids") or ())
-        if ids and not ids & set(case.get("evidence_ids") or ()):
+        if ids and not ids & (set(case.get("evidence_ids") or ()) | set(case.get("obligation_evidence_ids") or ())):
             continue
         hits.append(e)
     return hits
@@ -331,7 +577,11 @@ def _authority(a: Mapping, t: Mapping, case: Mapping,
         missing.append("no signed evidence archived with the run (no evidence authority)")
     if a.get("revoked_evidence") is None:
         missing.append("the run's revocations were not archived (never read as none revoked)")
-    bindings = ev.get("tests") if isinstance(ev, Mapping) and a.get("format") == FORMAT else None
+    seal = a.get("seal") if isinstance(a.get("seal"), Mapping) else {}
+    if seal.get("status") != SEALED:                 # CP21 P2-5: the unsigned parts are trusted only when sealed
+        missing += [f"archive seal {seal.get('status') or 'not verified'}: {p}"
+                    for p in seal.get("problems") or ["no seal status"]]
+    bindings = ev.get("tests") if isinstance(ev, Mapping) and a.get("format") in BOUND_FORMATS else None
     if isinstance(ev, Mapping) and ev.get("authority") and not isinstance(bindings, Mapping):
         missing.append(f"archive format {a.get('format')!r} carries no direct test binding (legacy: unconfirmed)")
     revoked = set(a.get("revoked_evidence") or ())
@@ -430,10 +680,14 @@ def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = ()) -> dict:
         req = rec.get("requirement") or {}
         digest = _digest(t["body"])
         v = verified.get(ob_id) or {}
+        own = list(v.get("evidence_ids") or ())
+        # CP21 P2-5: a test filed under a sibling criterion of its obligation is bound by that criterion's record
+        sib = _criterion_record(attempts.get(v.get("attempt") or ""), ob_id, rec.get("criterion")) if own else None
         case = {"run": a["run"], "handle": t["handle"], "obligation": ob_id, "criterion": rec.get("criterion"),
                 "test_digest": digest, "requirement": {"id": req.get("id"), "version": req.get("version")},
-                "candidate": v.get("candidate"), "evidence_ids": list(v.get("evidence_ids") or ()),
-                "attempt": v.get("attempt"), "then": then.get("ok"), "verified_obligation": ob_id in verified}
+                "candidate": v.get("candidate"), "evidence_ids": [sib] if sib else own,
+                "obligation_evidence_ids": own, "attempt": v.get("attempt"), "then": then.get("ok"),
+                "verified_obligation": ob_id in verified}
         unbound, excluded = [], []
         if facts.get("body_digest") != digest:
             excluded.append("the archived body is not the body the controller recorded")
@@ -478,6 +732,8 @@ def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = ()) -> dict:
             case["classification"] = "UNCONFIRMED"
         out.append(case)
     return {"run": a["run"], "design": comp is not None, "revocations_archived": revoked is not None,
+            "seal": (a.get("seal") or {}).get("status") if isinstance(a.get("seal"), Mapping) else None,
+            "bound_positives": sum(1 for x in out if x["bound_positive"]),
             "evidence_archived": isinstance(a.get("evidence"), Mapping) and bool(a["evidence"].get("authority")),
             "tests": out,
             "false_refusals": [x for x in out if x["classification"] in BLOCKING],
@@ -485,7 +741,8 @@ def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = ()) -> dict:
 
 
 def archive_problems(d: Path) -> list[str]:
-    """Why an archive directory cannot be replayed (missing files, wrong format, counts that disagree)."""
+    """Why an archive directory cannot be replayed (missing files, wrong format, counts that disagree, a seal that does
+    not match its files)."""
     d = Path(d)
     try:
         fmt = json.loads((d / "archive.json").read_text(encoding="utf-8")).get("format") \
@@ -495,6 +752,11 @@ def archive_problems(d: Path) -> list[str]:
     missing = [f for f in (LEGACY_FILES if fmt in NO_EVIDENCE_FORMATS else FILES) if not (d / f).is_file()]
     if missing:
         return [f"missing {', '.join(missing)}"]
+    seal = seal_status(d)                # CP21 P2-5: verified before any content is read; a seal is never ignored
+    if seal["status"] == MISMATCH:
+        return [f"seal: {p}" for p in seal["problems"]]
+    if fmt == FORMAT and seal["status"] == UNSEALED:
+        return ["not committed: a format 4 archive without its seal"]
     try:
         a = load(d)
     except (ValueError, KeyError, json.JSONDecodeError) as e:
@@ -528,7 +790,7 @@ def archive_problems(d: Path) -> list[str]:
         undeclared = sorted(set(_referenced_evidence(a["rows"])) - declared)
         if undeclared:
             out.append(f"evidence named by archived projections but not declared: {', '.join(undeclared)}")
-        if fmt == FORMAT:                # format 3: every archived record carries D's test binding
+        if fmt in BOUND_FORMATS:         # format 3 and 4: every archived record carries D's test binding
             bound = ev.get("tests") if isinstance(ev.get("tests"), Mapping) else {}
             unbound = sorted(set(ev.get("records") or {}) - set(bound))
             if unbound:
@@ -536,9 +798,70 @@ def archive_problems(d: Path) -> list[str]:
     return out
 
 
-def replay(root: Path, *, invalidations: Path | None = None) -> dict:
-    """Replay every archive under ``root``. ``ok`` is False while any REGRESSION or INCOMPLETE archive exists."""
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _quarantine(root: Path, d: Path, reason: str) -> dict:
+    """Move ``d`` aside under ``root/quarantine/`` with its reason (never replayed, never deleted)."""
+    q = _private_dir(Path(root) / QUARANTINE)
+    dest = q / f"{d.name.lstrip('.')}-{secrets.token_hex(4)}"
+    os.rename(d, dest)
+    _fsync_dir(Path(root))
+    _write(dest / QUARANTINE_REASON, json.dumps({"from": d.name, "reason": reason, "at": _now()}, indent=1))
+    return {"archive": d.name, "classification": "QUARANTINED", "reason": reason,
+            "moved_to": f"{QUARANTINE}/{dest.name}"}
+
+
+def _aside_run(name: str, prefix: str) -> str | None:
+    """The run of a ``<prefix><run>-<8 hex>`` directory name."""
+    run, sep, tok = name[len(prefix):].rpartition("-")
+    return run if sep and run and re.fullmatch(r"[0-9a-f]{8}", tok) else None
+
+
+def recover(root: Path) -> dict:
+    """CP21 P2-5: settle what an interrupted :func:`write_archive` left before anything is replayed. An old archive
+    renamed aside with no ``run-<run>`` in its place is renamed back (it was complete); a staging directory, a
+    leftover old copy, a ``run-*`` directory without ``archive.json`` (the earlier, non-atomic writer wrote it last)
+    and a format 4 archive without its seal (never committed) are quarantined with their reason."""
+    root = Path(root)
+    restored, quarantined = [], []
+    for d in sorted(root.glob(REPLACED + "*")):
+        if not d.is_dir():
+            continue
+        run = _aside_run(d.name, REPLACED)
+        if run is not None and not (root / f"run-{run}").exists():
+            os.rename(d, root / f"run-{run}")
+            _fsync_dir(root)
+            restored.append({"archive": f"run-{run}", "from": d.name})
+        else:
+            quarantined.append(_quarantine(root, d, "an older copy left by an interrupted replace (a newer archive of "
+                                                    "the run is in place)"))
+    for d in sorted(root.glob(STAGING + "*")):
+        if d.is_dir():
+            quarantined.append(_quarantine(root, d, "an interrupted archive write: never committed (renamed into "
+                                                    "place)"))
+    for d in sorted(root.glob("run-*")):
+        if not d.is_dir():
+            continue
+        if not (d / "archive.json").exists():
+            quarantined.append(_quarantine(root, d, "an interrupted archive write: no archive.json (written last)"))
+            continue
+        try:
+            fmt = json.loads((d / "archive.json").read_text(encoding="utf-8")).get("format")
+        except (ValueError, AttributeError, OSError):
+            continue                                 # unreadable: reported as INCOMPLETE by archive_problems
+        if fmt == FORMAT and not (d / SEAL).exists():
+            quarantined.append(_quarantine(root, d, "an interrupted archive write: no seal (the commit point)"))
+    return {"restored": restored, "quarantined": quarantined}
+
+
+def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted: bool = True) -> dict:
+    """Replay every archive under ``root``. ``ok`` is False while any REGRESSION or INCOMPLETE archive exists.
+    ``bound_positives`` counts the cases with PASS authority (the only ones that can be a REGRESSION); with none the
+    gate is ``vacuous``. Interrupted writes are recovered or quarantined first (:func:`recover`), never blocking."""
     inv = load_invalidations(invalidations)
+    rec = recover(root) if recover_interrupted else {"restored": [], "quarantined": []}
     runs, incomplete = [], []
     for d in sorted(Path(root).glob("run-*")):
         if not d.is_dir():
@@ -549,16 +872,25 @@ def replay(root: Path, *, invalidations: Path | None = None) -> dict:
             continue
         runs.append(replay_archive(load(d), inv))
     false = [x for r in runs for x in r["false_refusals"]]
-    return {"archives": len(runs), "tests": sum(len(r["tests"]) for r in runs), "ok": not false and not incomplete,
-            "false_refusals": false, "incomplete": incomplete, "refusals": [x for r in runs for x in r["refusals"]],
-            "runs": runs}
+    cases = [x for r in runs for x in r["tests"]]
+    authority = {k: sum(1 for x in cases if x.get("evidence_authority") == k) for k in AUTHORITY}
+    seals: dict[str, int] = {}
+    for r in runs:
+        seals[r.get("seal") or UNSEALED] = seals.get(r.get("seal") or UNSEALED, 0) + 1
+    return {"archives": len(runs), "tests": len(cases), "ok": not false and not incomplete,
+            "bound_positives": authority["PASS"], "authority": authority, "vacuous": authority["PASS"] == 0,
+            "seals": seals, "false_refusals": false, "incomplete": incomplete, "quarantined": rec["quarantined"],
+            "restored": rec["restored"], "refusals": [x for r in runs for x in r["refusals"]], "runs": runs}
 
 
 def public_summary(r: Mapping) -> dict:
-    """What may be printed (a public job log): no test body, no analysis detail (it can quote test code)."""
+    """What may be printed (a public job log): no test body, no analysis detail (it can quote test code), no key."""
     keep = ("run", "handle", "obligation", "criterion", "then", "now", "verified_obligation", "bound_positive",
             "evidence_authority", "classification", "refused_by")
     return {"archives": r["archives"], "tests": r["tests"], "ok": r["ok"], "incomplete": r["incomplete"],
+            "bound_positives": r.get("bound_positives", 0), "authority": r.get("authority") or {},
+            "vacuous": r.get("vacuous", True), "seals": r.get("seals") or {},
+            "quarantined": list(r.get("quarantined") or ()), "restored": list(r.get("restored") or ()),
             "regressions": [{k: x[k] for k in keep} for x in r["false_refusals"]],
             "other_refusals": [{k: x[k] for k in keep} for x in r["refusals"] if x not in r["false_refusals"]]}
 
@@ -570,5 +902,6 @@ def write_private_report(root: Path, r: Mapping) -> Path:
     return f
 
 
-__all__ = ["AUTHORITY", "FORMAT", "LEGACY_FORMATS", "INCOMPLETE", "INVALIDATIONS_FORMAT", "archive_problems", "load",
-           "load_invalidations", "public_summary", "replay", "replay_archive", "write_archive", "write_private_report"]
+__all__ = ["AUTHORITY", "FORMAT", "LEGACY_FORMATS", "INCOMPLETE", "INVALIDATIONS_FORMAT", "SEAL_KEY_ENV",
+           "SealKeyError", "VACUOUS", "archive_problems", "load", "load_invalidations", "public_summary", "recover",
+           "replay", "replay_archive", "seal_key_path", "seal_status", "write_archive", "write_private_report"]
