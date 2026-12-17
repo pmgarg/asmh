@@ -141,6 +141,8 @@ def lint(d: Mapping[str, Any]) -> list[str]:
         if e.get("run") in runs:
             errs.append(f"entry {i}: run {e.get('run')} listed twice")
         runs.add(e.get("run"))
+        if isinstance(e.get("run"), str) and (not e["run"].isprintable() or any(c.isspace() for c in e["run"])):
+            errs.append(f"entry {i}: run {e['run']!r} has whitespace or control characters")
         if _num(e.get("usd")) and _num(e.get("reserved_usd")) and e["usd"] > e["reserved_usd"] + EPS:
             errs.append(f"entry {i}: actual spend {e['usd']} exceeds its reservation {e.get('reserved_usd')}")
     if _num(d.get("cap_usd")) and committed(d) > d["cap_usd"] + EPS:

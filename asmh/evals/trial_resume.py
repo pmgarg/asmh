@@ -52,7 +52,6 @@ import json
 import math
 import os
 import pickle
-import re
 import secrets
 import stat
 import subprocess
@@ -350,26 +349,37 @@ def lock_state(state_dir: Path) -> StateLock:
 
 
 # ------------------------------------------------------------------------------------------------ continuation
-_CONTINUATION = re.compile(r"^(?P<base>.+?)-resume(?:-(?P<n>[1-9][0-9]{0,5}))?$")
-_RESUME_TAIL = re.compile(r"-resume(?:-[^-]*)?$")
+def _run_id_refusal(reservation_id: str) -> str:
+    """Why a reservation id is not one the reservation rules can admit (asmh.security.api, the ONE rule the gate tool
+    and the gateway apply): whitespace or control characters (the ledger lint refuses such run ids) or a malformed
+    continuation id (`evaluate_reservation`'s RUN_ID rule, decided from the id alone before any ledger is read)."""
+    from asmh.security.api import RESERVATION_TRIAL, evaluate_reservation
+    if not reservation_id.isprintable() or any(c.isspace() for c in reservation_id):
+        return "a reservation id has no whitespace or control characters"
+    v = evaluate_reservation({}, reservation_id, 1.0, RESERVATION_TRIAL)
+    return v.reason if v.code == "RUN_ID" else ""
 
 
 def continuation_of(reservation_id: str) -> tuple[str, int]:
     """(base reservation, N) of a dispatched reservation id: `<base>` is the trial's first generation (N 0),
     `<base>-resume-<N>` its N-th continuation (N >= 1) and the legacy `<base>-resume` N 1. A malformed resume suffix
-    (`-resume-0`, `-resume-x`, `-resume-01`) or a continuation of a continuation is refused."""
+    (`-resume-0`, `-resume-x`, `-resume-01`), a continuation of a continuation, or an id with whitespace or control
+    characters is refused. Cold review 2 N2-17: the parse is the reservation rules' own
+    (asmh.security.api.reservation_continuation_of and evaluate_reservation's RUN_ID rule), never a second one."""
+    from asmh.security.api import reservation_continuation_of
     if not isinstance(reservation_id, str) or not reservation_id.strip():
         raise TrialStateError("a trial needs its complete reservation id")
-    m = _CONTINUATION.match(reservation_id)
-    if m is None:
-        if _RESUME_TAIL.search(reservation_id):
-            raise TrialStateError(f"reservation {reservation_id!r}: a continuation is <base>-resume-<N> with N >= 1")
+    why = _run_id_refusal(reservation_id)
+    if why:
+        raise TrialStateError(f"reservation {reservation_id!r}: {why}; a continuation is <base>-resume-<N> with N >= 1")
+    cont = reservation_continuation_of(reservation_id)
+    if cont is None:
         return reservation_id, 0
-    base = m.group("base")
-    if _RESUME_TAIL.search(base):
+    base, n = cont
+    if reservation_continuation_of(base) is not None or _run_id_refusal(base):
         raise TrialStateError(f"reservation {reservation_id!r} continues a continuation; continuations are numbered "
                               "on the base reservation (<base>-resume-<N>)")
-    return base, int(m.group("n") or 1)
+    return base, n
 
 
 def _check_continuation(rec: Mapping[str, Any], reservation_id: str) -> int:
@@ -657,6 +667,63 @@ def finalize(state_dir: Path, *, reservation: str, outcome: str | None, charged_
 
 def resumable(record: Mapping[str, Any]) -> bool:
     return record.get("status") in (SUSPENDED, STOPPED) and bool(record.get("carry"))
+
+
+# ------------------------------------------------------------------------------------------------ the $0 preview
+DEFAULT_STATE_ROOT = "/var/tmp/asmh-rs"
+STATE_ROOT_ENV = "ASMH_RUN_STATE_ROOT"
+
+
+def state_dir_of(reservation_id: str, root: Path | str | None = None) -> Path:
+    """The runner directory that keeps the whole state of the trial `reservation_id` belongs to (CP19-01): one per
+    BASE reservation (every generation `<base>-resume-<N>` maps to it), named by a six-character digest prefix that
+    proves nothing (the identity record inside names the complete reservation). `root`: default $ASMH_RUN_STATE_ROOT,
+    else /var/tmp/asmh-rs. Pure: makes nothing."""
+    base = continuation_of(reservation_id)[0]
+    root = Path(root or os.environ.get(STATE_ROOT_ENV) or DEFAULT_STATE_ROOT)
+    return root / hashlib.sha256(base.encode()).hexdigest()[:6]
+
+
+def generation_allowance(state_dir: Path | str, *, reservation_id: str, dispatch_budget_usd: float) -> float:
+    """Cold review 2 N2-14: what the generation dispatched on `reservation_id` with `dispatch_budget_usd` may spend,
+    from the KEPT identity record, for the $0 steps before the paid run (the reservation gate and the strict scale
+    preflight check this amount, not the dispatch input). Takes no lock and writes nothing in the state directory.
+
+    A first generation (the base reservation) may spend its dispatch budget; its directory must hold no identity
+    record. A continuation runs every check `resume` runs on the record before it loads anything (owner, final
+    outcome, continuation order and single use, kept project and carried state) and returns
+    min(dispatch, original budget - record's cumulative spend - the lost process's whole allowance after an abrupt
+    loss). That is the most `resume` can give when this amount is the process's dispatch budget: a reconciliation can
+    only lower the lost process's charge (resume then gives exactly this amount) and the trial store's own count can
+    only raise the cumulative spend (resume then gives less)."""
+    state_dir = Path(state_dir)
+    dispatch = _amount(dispatch_budget_usd, "dispatch budget")
+    if dispatch <= _EPS:
+        raise TrialStateError("a trial needs a budget > 0")
+    reservation, n = continuation_of(reservation_id)
+    if n == 0:
+        if (state_dir / IDENTITY_FILE).exists():
+            raise TrialStateError(f"reservation {reservation!r} already has a trial in {state_dir.name}: resume it on "
+                                  "a continuation reservation, never start a second one")
+        return round(dispatch, 6)
+    rec = read_record(state_dir)
+    if rec["reservation"] != reservation:
+        raise TrialStateError(f"state directory {state_dir.name} belongs to reservation {rec['reservation']!r}, not "
+                              f"{reservation!r} (the abbreviated state id collides)")
+    if rec["status"] == FINISHED:
+        raise TrialStateError(f"the trial of {reservation!r} reached a final outcome; it is never resumed")
+    _check_continuation(rec, reservation_id)
+    if not rec["project_id"] or not rec["carry"]:
+        raise TrialStateError(f"the trial of {reservation!r} never kept a project and carried state; nothing to "
+                              "resume")
+    held = _amount(rec["process"].get("allowance_usd"), "lost process allowance_usd") if rec["status"] == RUNNING \
+        else 0.0
+    charged = round(float(rec["charged_usd"]) + held, 6)
+    allowance = round(min(dispatch, float(rec["budget_usd"]) - charged), 6)
+    if allowance <= _EPS:
+        raise TrialStateError(f"the original trial budget USD {rec['budget_usd']} is spent (USD {charged} counted); "
+                              "never reset")
+    return allowance
 
 
 # ------------------------------------------------------------------------------------------------ the trial store

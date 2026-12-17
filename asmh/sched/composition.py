@@ -31,6 +31,7 @@ Rules
 from __future__ import annotations
 
 import subprocess
+import threading
 
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -73,7 +74,7 @@ from asmh.sched.budget import BudgetControl
 from asmh.sched.recovery import RecoveryManager
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.security.api import (DependencyController, EngineRunLeases, IsolationRecorder, RoutedGateway, RunCredentials,
-                               SandboxManager, WorkloadIdentityIssuer, api_token_verifier, broker_effects,
+                               Budget, SandboxManager, WorkloadIdentityIssuer, api_token_verifier, broker_effects,
                                dependency_committers, sandbox_effects)
 from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, evidence_node_versions, evidence_status,
                              thread_effects, trace_guards,
@@ -585,7 +586,7 @@ class ControlPlane:
     def model_gateway_for(self, *, ledger_run: str, ledger: Mapping[str, Any], routes, transports: Mapping[str, Any],
                           requirements_of: Callable[[Mapping], Any], inventory: Any = None, risk_class: str = "LOW",
                           observed_version: Callable | None = None, ledger_path: Any = None,
-                          reservation_purpose: Any = None) -> Callable[[Mapping], Any]:
+                          reservation_purpose: Any = None, process_budget: Any = None) -> Callable[[Mapping], Any]:
         """C's PiAdapter(model_gateway_for=...) port (S1.6.2): every run's model.sock serves B's RoutedGateway whose
         run budget is THIS control plane's BudgetControl, so each call reserves its maximum against the run's
         per-run/per-project budget before it is forwarded (refusal = 429 and T07 suspension, FR-CP-07/08), and the
@@ -594,17 +595,41 @@ class ControlPlane:
         transport) also needs `ledger_path`, the authoritative ledger file (the governance ref's copy the workflow
         fetched, ASMH_MODEL_LEDGER), and `reservation_purpose` (asmh.security.api RESERVATION_TRIAL / _SMOKE /
         _BENCHMARK): the gateway re-checks the run's exact reservation of that purpose in that file before every paid
-        call and refuses without them (cold review cp21 P1-1/P1-2)."""
+        call and refuses without them (cold review cp21 P1-1/P1-2).
+
+        Cold review 2 N2-02: ONE cumulative spend cap for every gateway this builder makes. B's ModelGateway holds a
+        Budget of the route budget; a fresh one per agent run would let each run of a generation spend the whole
+        allowance again. `process_budget` (B's asmh.security.api.Budget): the generation's own cap (one per trial
+        process, total = its allowance, the dispatch budget on a first generation), shared by every gateway the
+        caller composes in that process, through every builder; its total may not exceed any route's budget (the
+        amount the gateway checks against the reservation). Without it, the gateways of a PAID route share one Budget
+        per route, of that route's budget; an injected (scripted) transport keeps a per-run budget."""
         routes = tuple(routes)
+        if process_budget is not None:
+            if not isinstance(process_budget, Budget):
+                raise ValidationError("process_budget must be the generation's gateway Budget (asmh.security.api)")
+            over = [r.name for r in routes if process_budget.total > r.gateway.budget_usd + 1e-9]
+            if over:
+                raise ValidationError(f"process budget USD {process_budget.total} exceeds the route budget of "
+                                      f"{over}: the reservation covers only the route budget (N2-02)")
+        shared: dict[str, Budget] = {}
+        shared_lock = threading.Lock()
         # CP19-07 (S1.17.3/S1.17.5): what each composed gateway enforces, read by model_inventory_problems()
         self.__dict__.setdefault("_model_gateways", []).append(
             {"inventory": inventory is not None, "suppliers": getattr(inventory, "suppliers", None) is not None})
 
         def build(start_request: Mapping) -> RoutedGateway:
-            return RoutedGateway(ledger_run, requirements_of(start_request), routes, ledger, dict(transports),
-                                 inventory=inventory, risk_class=risk_class, observed_version=observed_version,
-                                 run_budget=self.budget, run_id=start_request["run_id"], ledger_path=ledger_path,
-                                 reservation_purpose=reservation_purpose)
+            g = RoutedGateway(ledger_run, requirements_of(start_request), routes, ledger, dict(transports),
+                              inventory=inventory, risk_class=risk_class, observed_version=observed_version,
+                              run_budget=self.budget, run_id=start_request["run_id"], ledger_path=ledger_path,
+                              reservation_purpose=reservation_purpose)
+            cap = process_budget
+            if cap is None and g.paid():
+                with shared_lock:
+                    cap = shared.setdefault(g.route.name, Budget(g.route.gateway.budget_usd))
+            if cap is not None:          # N2-02: every call of every run reserves and settles on the one cap
+                g.gateway.budget = cap
+            return g
         return build
 
     def model_inventory_problems(self) -> list[str]:

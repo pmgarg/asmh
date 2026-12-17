@@ -35,7 +35,6 @@ import subprocess
 import time
 from pathlib import Path
 
-import hashlib
 import pickle
 
 from asmh.core.api import SqliteStateStore, thaw
@@ -124,6 +123,7 @@ def _watch_inflight(gw) -> None:
 def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list, limits_budget: float | None = None) -> dict:
     """`budget`: this process's gateway cap. `limits_budget` (CP20-05): the ORIGINAL trial budget the project's and
     tasks' committed limits are sized from (default `budget`); a resume never resizes them from its own dispatch."""
+    from asmh.security.api import Budget
     from asmh.security.gateway import GatewayConfig, Price
     from asmh.security.model_routes import ModelRoute
     route = ModelRoute("anthropic", GatewayConfig("api.anthropic.com", {MODEL_ID: Price(*PRICES[MODEL_ID], **({"cache_read_factor": CACHE_READ[MODEL_ID]}
@@ -146,7 +146,10 @@ def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list, lim
             _watch_inflight(getattr(g, "gateway", g))
             return g
         return build
-    return {"route": route, "ledger": ledger, "ledger_run": ledger_run, "tap": tap,
+    # cold review 2 N2-02: ONE gateway Budget for this whole generation (this process), capped at its allowance
+    # (`budget`; the dispatch budget on a first generation) and shared by every agent run's gateway, so the runs
+    # together never spend more than the allowance the continuation reservation covers
+    return {"route": route, "ledger": ledger, "ledger_run": ledger_run, "tap": tap, "process_budget": Budget(budget),
             "ledger_path": Path(ledger_path), "reservation_purpose": RESERVATION_TRIAL,
             "budget_usd": budget if limits_budget is None else limits_budget,
             "model_id": MODEL_ID,
@@ -475,11 +478,11 @@ def run_state(ledger_run: str) -> Path:
     `<original>-resume-<N>` (each single use; every one maps back to this directory). The path stays short: AF_UNIX
     socket paths under the work tree must stay <= 107 bytes, so the name is a six-character digest prefix that proves
     nothing: the identity record inside (asmh.evals.trial_resume, CP20-05) names the complete reservation and is
-    checked before anything kept there is used. Never uploaded."""
-    base = base_reservation(ledger_run)
-    root = Path(os.environ.get("ASMH_RUN_STATE_ROOT") or "/var/tmp/asmh-rs")
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return root / hashlib.sha256(base.encode()).hexdigest()[:6]
+    checked before anything kept there is used. Never uploaded. The rule is asmh.evals.trial_resume.state_dir_of (the
+    $0 allowance step, tools/trial_allowance.py, finds the same directory)."""
+    state = TR.state_dir_of(ledger_run)
+    state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return state
 
 
 # the synthetic development keys must be the same in the resuming process: the session fixtures read
@@ -758,8 +761,10 @@ def _spend_report(report: dict, gateways: list) -> None:
     t0 = min((r.at for r in recs), default=0.0)       # per call: where the tokens and the money went
     # run 42 (49908080832): the trial ended NO_PROGRESS while a DESIGN model call was still in flight; a gateway
     # call is recorded only when it settles, so the reservations still open are reported as the upper bound
-    inflight = sum(float(getattr(getattr(getattr(g, "gateway", g), "budget", None), "reserved", 0.0) or 0.0)
-                   for g in gateways)
+    # N2-02: the gateways of one generation share one Budget: count each Budget's open reservations once
+    budgets = {id(b): b for b in (getattr(getattr(g, "gateway", g), "budget", None) for g in gateways)
+               if b is not None}
+    inflight = sum(float(getattr(b, "reserved", 0.0) or 0.0) for b in budgets.values())
     now = time.time()
     report.update(inflight_calls=[{"running_s": round(now - c["started"]), "max_tokens": c["max_tokens"],
                                    "path": c["path"]} for c in list(INFLIGHT.values())])

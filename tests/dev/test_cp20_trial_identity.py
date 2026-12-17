@@ -402,14 +402,37 @@ def test_cumulative_expenditure_and_the_original_budget_are_preserved_never_rese
     assert rec["config"]["rounds"] == 1500 and rec["config"]["conductor_opts"] == {"durable_limits": True}
 
 
-def test_the_real_model_trial_sizes_limits_from_the_original_budget_and_caps_the_process(tmp_path):
+def governance_ledger(path: Path) -> Path:
+    """A governance-shaped model-spend ledger (as the workflow writes it from the protected ref to the runner's temp
+    directory, ASMH_MODEL_LEDGER): the trial `rm-x` closed, its continuation `rm-x-resume` open."""
+    purpose = "real-model composed development run (tests/dev/kvm_real_model_trial.py, workflow real-model-trial.yml)"
+    path.write_text(json.dumps({"cap_usd": 60.0, "cap_decision": "owner card (test)", "entries": [
+        {"run": "rm-x", "purpose": purpose, "workstream": "A", "reserved_usd": 5.0, "usd": 3.75},
+        {"run": "rm-x-resume", "purpose": purpose, "workstream": "A", "reserved_usd": 1.25, "usd": None}]}))
+    return path
+
+
+def test_the_real_model_trial_sizes_limits_from_the_original_budget_and_caps_the_process(tmp_path, monkeypatch):
     """The KVM trial file's wiring: the gateway caps this process at its allowance, the project's and tasks' committed
-    limits stay sized from the original trial budget (no key is read: the credential source is lazy)."""
+    limits stay sized from the original trial budget (no key is read: the credential source is lazy). Cold review 2
+    N2-01: the trial reads the ledger only from ASMH_MODEL_LEDGER (the governance ref's copy), so the test names one."""
     from tests.dev.kvm_real_model_trial import CONDUCTOR_OPTS, TRIAL_ROUNDS, _real_model
+    monkeypatch.setenv("ASMH_MODEL_LEDGER", str(governance_ledger(tmp_path / "model-spend.json")))
     rm = _real_model(1.25, "rm-x-resume", tmp_path / "no-key", [], limits_budget=5.0)
     assert rm["route"].gateway.budget_usd == 1.25 and rm["budget_usd"] == 5.0
+    assert rm["ledger_path"] == tmp_path / "model-spend.json" and rm["ledger"]["entries"][1]["run"] == "rm-x-resume"
     assert _real_model(2.0, "rm-x", tmp_path / "no-key", [])["budget_usd"] == 2.0
     assert TRIAL_ROUNDS == 1500 and CONDUCTOR_OPTS == {"durable_limits": True}
+
+
+def test_the_real_model_trial_refuses_without_the_governance_ledger(tmp_path, monkeypatch):
+    """N2-01: with ASMH_MODEL_LEDGER unset (or empty) the trial composes nothing: no fallback to the checkout's file."""
+    from tests.dev.kvm_real_model_trial import _real_model
+    for unset in (lambda: monkeypatch.delenv("ASMH_MODEL_LEDGER", raising=False),
+                  lambda: monkeypatch.setenv("ASMH_MODEL_LEDGER", "")):
+        unset()
+        with pytest.raises(RuntimeError, match="ASMH_MODEL_LEDGER is not set"):
+            _real_model(1.25, "rm-x-resume", tmp_path / "no-key", [], limits_budget=5.0)
 
 
 def test_harness_identity_names_commit_tree_and_dirtiness(tmp_path):
