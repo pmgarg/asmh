@@ -32,8 +32,14 @@ enforcement components the ASMH plane composes for arm F, never on copies of the
               deployment's protected roots and secret locations are unreachable). Before a session starts, its exposed
               host paths are checked against EVERY protected root and secret location (held-out isolation, condition
               5). The qualified implementation is a microVM session runtime (MICROVM_SESSION_GAP: not built);
-              `NamespaceIsolation` is the development implementation (Linux user, mount and network namespaces;
-              isolation class NAMESPACE_NOT_MICROVM, never qualified).
+              `NamespaceIsolation` is the development implementation (Linux user, mount, network and PID
+              namespaces; file tools open every path component by component from a workspace directory descriptor
+              with O_NOFOLLOW; isolation class NAMESPACE_NOT_MICROVM, never qualified). A PAID (non-scripted) model
+              route is refused unless the isolation is QUALIFIED and the secret-location inventory is non-empty
+              (`SharedControls.paid_route_problems`, cold review 1 P2-6): no money is spent on development isolation.
+  feedback    best-of-N selection and refinement feedback run the task definition's ORIGINAL visible test files
+              (TaskSpec.visible_test_files, read from the task's starting tree before any session) over a copy of
+              the session's workspace, never the session's own test files (cold review 1 P2-7).
   grading     the trial's frozen grader port (the same port QualifiedTrialRunner grades F's verified product with),
               called ONCE, after the mechanism has returned its candidate: no hidden grade exists while any mechanism
               (best-of-N selection included) runs (condition 6).
@@ -59,6 +65,16 @@ FINISHED with the mechanism's own decisions, the candidate, the grading, the spe
 trial is executed once: a FINISHED trial returns its record, an interrupted one (STARTED without FINISHED) is refused
 and stays open with its committed spend (never re-run on a fresh budget).
 
+Harness failures (cold review 1 P1-6): a trial's result is ELIGIBLE, DIAGNOSTIC, INVALID (the mechanism changed or
+was relabelled) or INFRASTRUCTURE_FAILURE (the preregistered outcome name: production.INFRASTRUCTURE_OUTCOMES,
+results.execution_body infrastructure_failure, protocol analysis.infrastructure_failure_score, never a re-run). Any
+error that is not the agent's own product failing (B's identity refusing or failing to open a session or before a
+decision, the isolation or the workspace copy failing, a record write failing, the gateway refusing the harness's
+request or the transport/provider failing, the grader port or the candidate store failing) stops the trial as an
+INFRASTRUCTURE_FAILURE with its error class: no grading, no candidate, never ELIGIBLE. Every session is closed in a
+finally (INTERRUPTED when it did not end normally) and the trial is always written FINISHED by the same call; only
+the death of the runner process leaves it STARTED (then refused as above).
+
 Qualification: `qualification_problems()` lists what this composition lacks for a qualified (signed) result; until it
 is empty, and B's arm_session_problems is empty for the trial's sessions, an arm execution is DIAGNOSTIC.
 `ArmRunner.result_problems(project_id)` re-checks a finished trial from committed state at the time it would be
@@ -67,10 +83,13 @@ the gateway's transport) is how every arm is demonstrated before any benchmark c
 """
 from __future__ import annotations
 
+import errno
+import hashlib
 import json
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -240,6 +259,8 @@ class Sandbox(Protocol):
 
     def write(self, path: str, content: str) -> None: ...
 
+    def put(self, path: str, data: bytes) -> None: ...
+
     def list(self, path: str) -> list[str]: ...
 
     def run(self, argv: Sequence[str], timeout: float) -> tuple[int, str]: ...
@@ -255,18 +276,46 @@ class IsolationPort(Protocol):
 
 
 class IsolationRefused(Exception):
-    """A sandbox operation the isolation refused (outside the workspace, a masked location, no isolation)."""
+    """A sandbox operation the isolation refused (outside the workspace, a link, a masked location, no isolation)."""
+
+
+class IsolationUnavailable(IsolationRefused):
+    """The isolation itself cannot run here (a harness failure, never the agent's doing: cold review 1 P1-6)."""
 
 
 # ------------------------------------------------------------------------------------- development isolation
+_DIR_OPEN = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+_LEAF = os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)     # never follow a link; never block on a FIFO
+
+
+def _special(src: str, names: list[str]) -> set[str]:
+    """copytree ignore: sockets, FIFOs and devices a session left in its workspace are not copied (a FIFO would block
+    the copy; none is product content)."""
+    out = set()
+    for n in names:
+        try:
+            m = os.lstat(os.path.join(src, n)).st_mode
+        except OSError:
+            continue
+        if not (stat.S_ISREG(m) or stat.S_ISDIR(m) or stat.S_ISLNK(m)):
+            out.add(n)
+    return out
+
+
 class NamespaceIsolation:
-    """Development session isolation: a per-session copy of the workspace, file operations confined to it (resolved
-    paths, links included), and every command in fresh Linux user, mount and network namespaces: no network device,
-    every protected root and secret location over-mounted (empty tmpfs, or /dev/null for a file), a scrubbed
-    environment. It is NOT a microVM and never qualifies a result (no record:run_isolation is written)."""
+    """Development session isolation: a per-session copy of the workspace; file tools confined to it WITHOUT a
+    check-then-use window (every path is opened component by component relative to a file descriptor of the
+    workspace directory, each component with O_NOFOLLOW: a link anywhere in the path is refused, and a link swapped
+    in by a background process between two calls is never followed; '..' is refused); every command in fresh Linux
+    user, mount, network and PID namespaces (`unshare -rnm --fork --pid --mount-proc --kill-child`): no network
+    device, no host process visible, every process the command left behind killed when it returns (the namespace's
+    init exits), every protected root and secret location over-mounted (empty tmpfs, or /dev/null for a file), a
+    scrubbed environment. It is NOT a microVM and never qualifies a result (no record:run_isolation is written), and
+    no paid model route runs on it (SharedControls.paid_route_problems)."""
 
     CLASS = "NAMESPACE_NOT_MICROVM"
     QUALIFIED = False
+    UNSHARE_FLAGS = ("-rnm", "--fork", "--pid", "--mount-proc", "--kill-child")
 
     def __init__(self, root: Path | str, *, unshare: str = "unshare"):
         self.root = Path(root).resolve()
@@ -277,7 +326,7 @@ class NamespaceIsolation:
     def available(self) -> bool:
         if self._available is None:
             try:
-                self._available = subprocess.run([self.unshare, "-rnm", "true"], capture_output=True,
+                self._available = subprocess.run([self.unshare, *self.UNSHARE_FLAGS, "true"], capture_output=True,
                                                  timeout=10).returncode == 0
             except (OSError, subprocess.SubprocessError):
                 self._available = False
@@ -287,7 +336,7 @@ class NamespaceIsolation:
         dest = self.root / "ws" / key
         if dest.exists():
             raise IsolationRefused(f"workspace {key} exists already")
-        shutil.copytree(source, dest, symlinks=True)
+        shutil.copytree(source, dest, symlinks=True, ignore=_special)
         return dest
 
     def open(self, key: str, workspace: Path, *, masked: Sequence[str]) -> "NamespaceSandbox":
@@ -303,40 +352,140 @@ class NamespaceSandbox:
 
     def isolation(self) -> dict[str, Any]:
         return {"class": self.iso.CLASS, "qualified": False, "network": "none (network namespace)",
-                "filesystem": "workspace only for file tools; for commands the protected and secret locations and "
-                              "every other workspace are over-mounted (the rest of the host stays readable: not a "
-                              "microVM)", "masked": sorted(self.masked), "available": self.iso.available()}
+                "processes": "own PID namespace: no host process visible; whatever a command leaves running is "
+                             "killed when it returns",
+                "filesystem": "workspace only for file tools (opened component by component from a workspace "
+                              "directory descriptor, no link followed); for commands the protected and secret "
+                              "locations and every other workspace are over-mounted (the rest of the host stays "
+                              "readable: not a microVM)",
+                "masked": sorted(self.masked), "available": self.iso.available()}
 
-    def _inside(self, path: str) -> Path:
+    # ---- file tools: no realpath-then-open window (cold review 1 P2-6)
+    def _parts(self, path: str) -> list[str]:
         if not isinstance(path, str) or not path or "\x00" in path:
             raise IsolationRefused("no valid path")
-        p = Path(path)
-        full = (p if p.is_absolute() else self.workspace / p)
-        real = Path(os.path.realpath(full))
-        ws = Path(os.path.realpath(self.workspace))
-        if real != ws and ws not in real.parents:
-            raise IsolationRefused(f"{path} is outside the session workspace")
-        return real
+        rel = path
+        if os.path.isabs(path):
+            ws = str(self.workspace)
+            if path.rstrip("/") == ws:
+                rel = ""
+            elif path.startswith(ws + "/"):
+                rel = path[len(ws) + 1:]
+            else:
+                raise IsolationRefused(f"{path} is outside the session workspace")
+        parts = [x for x in rel.split("/") if x not in ("", ".")]
+        if ".." in parts:
+            raise IsolationRefused(f"{path}: '..' is refused (a path names a location inside the workspace)")
+        return parts
+
+    def _refuse_link(self, dfd: int, name: str, path: str, e: OSError) -> None:
+        """An O_NOFOLLOW open failed: a link is refused. ELOOP / ENOTDIR on an entry that is now a directory means it
+        was a link at the open (swapped since): refused too. Anything else is the plain error (e.g. a file used as a
+        directory)."""
+        if isinstance(e, FileNotFoundError):
+            raise e
+        try:
+            st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+        except OSError:
+            raise e from None
+        if stat.S_ISLNK(st.st_mode) or (e.errno in (errno.ELOOP, errno.ENOTDIR) and stat.S_ISDIR(st.st_mode)):
+            raise IsolationRefused(f"{path}: {name} is a link (links are never followed)") from None
+        raise e
+
+    def _walk(self, parts: Sequence[str], path: str, *, create: bool = False, replace_links: bool = False) -> int:
+        """A descriptor of the directory `parts` names, opened component by component from the workspace's own
+        descriptor with O_NOFOLLOW (a link is refused; with `replace_links`, the harness's overlay, it is removed
+        and a directory made in its place). The caller closes it."""
+        fd = os.open(str(self.workspace), _DIR_OPEN)
+        try:
+            for name in parts:
+                try:
+                    nfd = os.open(name, _DIR_OPEN, dir_fd=fd)
+                except FileNotFoundError:
+                    if not create:
+                        raise
+                    os.mkdir(name, 0o755, dir_fd=fd)
+                    nfd = os.open(name, _DIR_OPEN, dir_fd=fd)
+                except OSError as e:
+                    if not replace_links:
+                        self._refuse_link(fd, name, path, e)
+                    os.unlink(name, dir_fd=fd)                      # a link or a file: never a directory here
+                    os.mkdir(name, 0o755, dir_fd=fd)
+                    nfd = os.open(name, _DIR_OPEN, dir_fd=fd)
+                os.close(fd)
+                fd = nfd
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def _leaf(self, dfd: int, name: str, path: str, flags: int) -> int:
+        try:
+            fd = os.open(name, flags | _LEAF, 0o644, dir_fd=dfd)
+        except OSError as e:
+            self._refuse_link(dfd, name, path, e)
+            raise
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            os.close(fd)
+            raise IsolationRefused(f"{path} is not a regular file of the workspace (or has another hard link)")
+        return fd
 
     def read(self, path: str) -> str:
-        p = self._inside(path)
-        if not p.is_file():
-            raise FileNotFoundError(path)
-        return p.read_text("utf-8", "replace")
+        parts = self._parts(path)
+        if not parts:
+            raise IsADirectoryError(path)
+        dfd = self._walk(parts[:-1], path)
+        try:
+            fd = self._leaf(dfd, parts[-1], path, os.O_RDONLY)
+        finally:
+            os.close(dfd)
+        with os.fdopen(fd, "rb") as f:
+            return f.read().decode("utf-8", "replace")
 
     def write(self, path: str, content: str) -> None:
-        p = self._inside(path)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        self._inside(str(p))                                   # parent links cannot lead out either
-        p.write_text(content, "utf-8")
+        self._write(path, content.encode("utf-8"), create_dirs=True, replace_links=False)
+
+    def put(self, path: str, data: bytes) -> None:
+        """The harness's overlay of a file it owns (the task's original visible tests): whatever the session left at
+        that path or on the way to it (a link, a file, a modified test) is replaced; nothing outside is touched."""
+        self._write(path, data, create_dirs=True, replace_links=True)
+
+    def _write(self, path: str, data: bytes, *, create_dirs: bool, replace_links: bool) -> None:
+        parts = self._parts(path)
+        if not parts:
+            raise IsADirectoryError(path)
+        dfd = self._walk(parts[:-1], path, create=create_dirs, replace_links=replace_links)
+        try:
+            if replace_links:
+                try:
+                    os.unlink(parts[-1], dir_fd=dfd)
+                except FileNotFoundError:
+                    pass
+            fd = self._leaf(dfd, parts[-1], path, os.O_WRONLY | os.O_CREAT)
+        finally:
+            os.close(dfd)
+        with os.fdopen(fd, "wb") as f:
+            f.truncate(0)
+            f.write(data)
 
     def list(self, path: str) -> list[str]:
-        p = self._inside(path or ".")
-        return sorted(x.name + ("/" if x.is_dir() else "") for x in p.iterdir() if x.name != ".git")
+        parts = self._parts(path or ".")
+        fd = self._walk(parts, path or ".")
+        try:
+            out = []
+            for n in os.listdir(fd):
+                if n == ".git":
+                    continue
+                st = os.stat(n, dir_fd=fd, follow_symlinks=False)
+                out.append(n + ("/" if stat.S_ISDIR(st.st_mode) else ""))
+            return sorted(out)
+        finally:
+            os.close(fd)
 
     def run(self, argv: Sequence[str], timeout: float) -> tuple[int, str]:
         if not self.iso.available():
-            raise IsolationRefused("no namespace isolation on this host: commands are refused (fail closed)")
+            raise IsolationUnavailable("no namespace isolation on this host: commands are refused (fail closed)")
         q = shlex.quote
         ws, wsroot = str(self.workspace), str(self.iso.root / "ws")
         stage = self.iso.root / "stage" / self.workspace.name
@@ -351,14 +500,25 @@ class NamespaceSandbox:
                 mounts.append(f"mount --bind /dev/null {q(m)}")
         mounts += [f"mount -t tmpfs -o size=1k none {q(wsroot)}", f"mkdir -p {q(ws)}",
                    f"mount --bind {q(str(stage))} {q(ws)}"]
-        script = " && ".join(mounts + [f"cd {q(ws)}", 'exec "$@"'])
+        # the setup marks its own success just before the command runs (the command runs only after every mount
+        # succeeded, so a missing mark means the sandbox never started: the harness's failure, never the agent's)
+        ready = self.iso.root / "stage" / f"{self.workspace.name}.ready"
+        ready.unlink(missing_ok=True)
+        script = " && ".join(mounts + [f"cd {q(ws)}", f": > {q(str(ready))}", 'exec "$@"'])
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(self.workspace), "LANG": "C.UTF-8",
                "PYTHONDONTWRITEBYTECODE": "1"}            # no stale bytecode between sessions on one workspace
+        # --fork --pid: the command is the init of its own PID namespace; when it returns the kernel kills every
+        # process it left behind (no background process outlives the call to race the file tools); --kill-child:
+        # the same when the runner kills unshare on a timeout
         try:
-            r = subprocess.run([self.iso.unshare, "-rnm", "--", "sh", "-c", script, "sh", *argv], capture_output=True,
-                               text=True, timeout=timeout, env=env, cwd=str(self.workspace))
+            r = subprocess.run([self.iso.unshare, *self.iso.UNSHARE_FLAGS, "--", "sh", "-c", script, "sh", *argv],
+                               capture_output=True, text=True, timeout=timeout, env=env, cwd=str(self.workspace))
         except subprocess.TimeoutExpired:
             return 124, "timeout"
+        if not ready.exists():
+            raise IsolationUnavailable(f"the namespace sandbox could not be set up (exit {r.returncode}): the "
+                                       f"command never ran")
+        ready.unlink(missing_ok=True)
         return r.returncode, (r.stdout + r.stderr)
 
 
@@ -447,15 +607,43 @@ class SharedControls:
             raise PolicyDenied(f"model {self.model.model_id} is not pinned on the session route")
         return self.model.max_tokens * price.rates(0)[1] / 1e6
 
+    def paid(self) -> bool:
+        """The session route forwards to its real upstream (no injected transport, as B's RoutedGateway.paid): every
+        call may spend money. A scripted transport is the only unpaid route."""
+        return self.transports.get(self.route_for_model().name) is None
+
+    def paid_route_problems(self) -> list[str]:
+        """Cold review 1 P2-6: why a PAID (non-scripted) model route may not run on these controls (empty: it may, or
+        the route is scripted). A paid route runs only on QUALIFIED (microVM) session isolation, so the development
+        namespace isolation, whose sessions can read the host outside the masked locations, never spends money; and
+        only with a non-empty inventory of absolute secret locations, so the deployment's credentials are masked."""
+        if not self.paid():
+            return []
+        out = []
+        if getattr(self.isolation, "QUALIFIED", False) is not True:
+            out.append(f"a paid model route runs only on qualified (microVM) session isolation, not "
+                       f"{getattr(self.isolation, 'CLASS', None)} (cold review 1 P2-6)")
+        if not self.secret_paths or not all(isinstance(x, str) and os.path.isabs(x) for x in self.secret_paths):
+            out.append("a paid model route runs only with a non-empty inventory of absolute secret locations "
+                       "(cold review 1 P2-6)")
+        return out
+
     def gateway(self, cap_usd: float) -> Any:
-        """B's RoutedGateway for one session, its ModelGateway budget the session's cap (reserve before every call)."""
+        """B's RoutedGateway for one session, its ModelGateway budget the session's cap (reserve before every call).
+        A paid route is refused here too unless `paid_route_problems` is empty (defence in depth)."""
         if not cap_usd > 0:
             raise PolicyDenied("a session needs a positive budget cap")
+        refused = self.paid_route_problems()
+        if refused:
+            raise PolicyDenied("paid model route refused for a comparison-arm session", issues=refused)
         routes = tuple(replace(r, gateway=replace(r.gateway, budget_usd=float(cap_usd))) for r in self.routes)
-        return RoutedGateway(self.ledger_run, self.requirements, routes, self.ledger, dict(self.transports),
-                             inventory=self.inventory, risk_class=self.risk_class,
-                             observed_version=self.observed_version, ledger_path=self.ledger_path,
-                             reservation_purpose=self.reservation_purpose or RESERVATION_BENCHMARK)
+        gw = RoutedGateway(self.ledger_run, self.requirements, routes, self.ledger, dict(self.transports),
+                           inventory=self.inventory, risk_class=self.risk_class,
+                           observed_version=self.observed_version, ledger_path=self.ledger_path,
+                           reservation_purpose=self.reservation_purpose or RESERVATION_BENCHMARK)
+        if gw.paid() != self.paid():
+            raise PolicyDenied("the session gateway's route is not the route the controls checked")
+        return gw
 
     # ---- identity of the controls
     def identity(self) -> dict[str, Any]:
@@ -535,9 +723,70 @@ class _Trial:
         self.workspaces: dict[str, Path] = {}
         self.versions: dict[str, int] = {}
         self.mechanism_digest = ""                # the arm's mechanism identity every session is opened with
+        self.harness_errors: list[dict[str, Any]] = []   # P1-6: any entry makes the trial an INFRASTRUCTURE_FAILURE
+        self.visible_originals: dict[str, bytes] = {}    # P2-7: the task's own visible test files, read at the start
 
     def remaining(self) -> float:
         return max(self.spec.budget_usd - self.allocated, 0.0)
+
+
+class HarnessFailure(Exception):
+    """A harness-side failure inside an arm trial (cold review 1 P1-6): the session's identity, isolation, workspace,
+    records, model route or transport failed, or the policy entry refused before deciding. Never the agent's own
+    product failing. The session ends (its identity closed INTERRUPTED), the trial stops and is recorded FINISHED
+    with result INFRASTRUCTURE_FAILURE and the error class: never graded, never an eligible all-FAIL."""
+
+    def __init__(self, message: str, *, error_class: str, outcome: str = "HARNESS_ERROR"):
+        super().__init__(message)
+        self.error_class, self.outcome = error_class, outcome
+
+
+INFRASTRUCTURE_FAILURE = "INFRASTRUCTURE_FAILURE"     # the preregistered outcome name (asmh.evals.production,
+#                                                       results.execution_body infrastructure_failure; protocol
+#                                                       analysis.infrastructure_failure_score: never a re-run)
+TRIAL_RESULTS = ("ELIGIBLE", "DIAGNOSTIC", "INVALID", INFRASTRUCTURE_FAILURE)
+
+
+# The errors of a file tool that the agent's own request causes (a missing path, a file used as a directory, a link, a
+# FIFO, permissions it set itself): returned to the agent. Any other OSError (no space, I/O error, out of
+# descriptors or memory, read-only file system) is the host failing: a harness failure (P1-6).
+AGENT_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.EEXIST, errno.ENOTEMPTY,
+                          errno.ENAMETOOLONG, errno.EINVAL, errno.EACCES, errno.EPERM, errno.ELOOP, errno.ENXIO,
+                          errno.ETXTBSY, errno.EFBIG, errno.E2BIG})
+
+
+def _error_text(e: BaseException) -> str:
+    return f"{type(e).__name__}: {e}"[:2000]
+
+
+def _original_files(start: Path, rels: Sequence[str]) -> dict[str, bytes]:
+    """P2-7: the task definition's visible test files, read from the task's starting tree (never a workspace) before
+    any session runs; a link, '..' or a missing file is refused."""
+    if not rels:
+        raise PolicyDenied("the task names no visible test files (TaskSpec.visible_test_files): best-of-N selection "
+                           "and refinement feedback run the task's own visible tests, never the workspace's")
+    out: dict[str, bytes] = {}
+    for rel in rels:
+        parts = [x for x in str(rel).split("/") if x not in ("", ".")]
+        if not parts or ".." in parts or os.path.isabs(str(rel)):
+            raise PolicyDenied(f"visible test file {rel!r} is not a path inside the task's starting tree")
+        fd = os.open(str(start), _DIR_OPEN)
+        try:
+            for name in parts[:-1]:
+                nfd = os.open(name, _DIR_OPEN, dir_fd=fd)
+                os.close(fd)
+                fd = nfd
+            leaf = os.open(parts[-1], os.O_RDONLY | _LEAF, dir_fd=fd)
+        except OSError as e:
+            raise PolicyDenied(f"visible test file {rel!r} cannot be read from the task's starting tree: "
+                               f"{type(e).__name__}") from None
+        finally:
+            os.close(fd)
+        with os.fdopen(leaf, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                raise PolicyDenied(f"visible test file {rel!r} is not a regular file")
+            out["/".join(parts)] = f.read()
+    return out
 
 
 class ArmRunner:
@@ -573,6 +822,11 @@ class ArmRunner:
         inv = roots_inventory.problems(self.c.protected_roots)
         if inv:
             raise PolicyDenied(f"trial {spec.trial_id}: no complete protected-root inventory (CP18-05)", issues=inv)
+        paid = self.c.paid_route_problems()
+        if paid:                                            # P2-6: no money is spent on development isolation
+            raise PolicyDenied(f"trial {spec.trial_id}: the paid model route is refused on these controls",
+                               issues=paid)
+        originals = _original_files(spec.task.start, spec.task.visible_test_files)
         prior = self._record(ARM_TRIAL_RECORD, spec.project_id)     # one trial project per trial (persistent id)
         if prior is not None:
             if (prior[0].get("trial_id"), prior[0].get("arm")) != (spec.trial_id, spec.arm):
@@ -588,40 +842,77 @@ class ArmRunner:
                 "task": spec.task.task_id,
                 "config_digest": start_identity, "identity": mechanism.identity(), "controls": self.c.identity(),
                 "controls_digest": self.c.digest(), "budget_usd": spec.budget_usd,
-                "reference_budget_usd": spec.reference_budget_usd, "started_at": self.now()}
+                "reference_budget_usd": spec.reference_budget_usd,
+                "visible_tests": {"argv_digest": record_digest({"argv": list(spec.task.visible_tests)}),
+                                  "files": {k: "sha256:" + hashlib.sha256(v).hexdigest()
+                                            for k, v in sorted(originals.items())}},
+                "started_at": self.now()}
         self._put(ARM_TRIAL_RECORD, spec.project_id, {**head, "status": "STARTED"}, spec.project_id, 0)
         t = _Trial(self, spec)
         t.mechanism_digest = start_identity
-        error = None
+        t.visible_originals = originals
+        # P1-6: from here on the trial is always FINISHED by this call (an in-process exception included). Anything
+        # that is not the agent's own product failing (the harness's identity, isolation, workspace, records, model
+        # route or transport, the grader port, the candidate store) makes it an INFRASTRUCTURE_FAILURE: no grading,
+        # never ELIGIBLE. Only the death of the runner process (a BaseException here) leaves it STARTED, and then it
+        # is never re-run on a fresh budget (above).
+        error: dict[str, str] | None = None
+        outcome = None
         try:
             outcome = mechanism.composed.execute(_context(t))
-        except (PolicyDenied, ValidationError, IsolationRefused) as e:
-            outcome, error = None, f"{type(e).__name__}: {e}"
-        # condition 8: the mechanism that finished is the one that started (no relabelling or change mid-trial)
-        end = mechanism_problems(protocol, spec.arm, mechanism, preregistered)
-        if mechanism.config_digest() != start_identity:
-            end.append("the mechanism's identity changed during the trial")
-        cand_ws = getattr(outcome, "candidate", None)
-        commit = self.c.candidates.publish(f"{spec.trial_id}", cand_ws) if cand_ws is not None and not end else None
-        # condition 6: the frozen grader runs once, after the mechanism has returned (selection included)
-        grading = None if end else self._grade(spec, commit)
+        except Exception as e:                          # noqa: BLE001 - every harness error is classified, not lost
+            error = {"class": getattr(e, "error_class", None) or type(e).__name__, "error": _error_text(e),
+                     "stage": "mechanism"}
+            if not isinstance(e, HarnessFailure):       # (a HarnessFailure is recorded where it happened)
+                t.harness_errors.append({"session": None, "kind": "mechanism", "class": error["class"],
+                                         "error": error["error"]})
+        if error is None and t.harness_errors:          # a harness failure the mechanism did not let through
+            error = {**t.harness_errors[0], "stage": "session"}
+        end: list[str] = []
+        commit, grading, controls, session_problems = None, None, {"controls": [], "runs": {}}, []
         run_ids = [s["run_id"] for s in t.sessions if s.get("run_id")]
-        controls = observed_controls(self.c.engine, run_ids,
-                                     protected_roots=sorted(roots_inventory.paths(self.c.protected_roots).values()),
-                                     secret_paths=list(self.c.secret_paths))
-        # B's check before anything but DIAGNOSTIC: every session CLOSED, of this arm and this mechanism, written only
-        # by the arm session manager (no arm signs another arm's sessions, or sessions someone else wrote, as its own)
-        session_problems = self.c.identities.problems(run_ids, arm=spec.arm, mechanism_digest=start_identity)
+        qual: list[str] = []
+        try:
+            # condition 8: the mechanism that finished is the one that started (no relabelling or change mid-trial)
+            end = mechanism_problems(protocol, spec.arm, mechanism, preregistered)
+            if mechanism.config_digest() != start_identity:
+                end.append("the mechanism's identity changed during the trial")
+            if not end and error is None:
+                cand_ws = getattr(outcome, "candidate", None)
+                commit = self.c.candidates.publish(f"{spec.trial_id}", cand_ws) if cand_ws is not None else None
+                # condition 6: the frozen grader runs once, after the mechanism has returned (selection included)
+                grading = self._grade(spec, commit)
+            controls = observed_controls(self.c.engine, run_ids,
+                                         protected_roots=sorted(roots_inventory.paths(self.c.protected_roots).values()),
+                                         secret_paths=list(self.c.secret_paths))
+            # B's check before anything but DIAGNOSTIC: every session CLOSED, of this arm and this mechanism, written
+            # only by the arm session manager (no arm signs another arm's sessions, or sessions someone else wrote)
+            session_problems = self.c.identities.problems(run_ids, arm=spec.arm, mechanism_digest=start_identity)
+            qual = self.c.qualification_problems() + [f"control {c} was not observed for every session"
+                                                      for c in _missing(controls["controls"])] \
+                + [f"arm sessions: {x}" for x in session_problems]
+        except Exception as e:                          # noqa: BLE001 - the grader port, candidate store, records
+            if error is None:
+                error = {"class": type(e).__name__, "error": _error_text(e), "stage": "finish"}
+            t.harness_errors.append({"session": None, "kind": "finish", "class": type(e).__name__,
+                                     "error": _error_text(e)})
+            commit = grading = None                     # an infrastructure failure carries no grading
         spend = {"model_usd": round(t.spent, 6), "calls": sum(len(s["model_calls"]) for s in t.sessions),
                  "refused_calls": sum(1 for s in t.sessions for m in s["model_calls"] if m["status"] != 200),
                  "sessions": {s["key"]: s["spent_usd"] for s in t.sessions}}
         budget_rule = spend_problems(mechanism.kind, t.spent, spec.budget_usd, spec.reference_budget_usd)
-        qual = self.c.qualification_problems() + [f"control {c} was not observed for every session"
-                                                  for c in _missing(controls["controls"])] \
-            + [f"arm sessions: {x}" for x in session_problems]
-        status = "INVALID" if end else ("ELIGIBLE" if not qual and not budget_rule else "DIAGNOSTIC")
+        if end:
+            status = "INVALID"
+        elif error is not None:
+            status = INFRASTRUCTURE_FAILURE
+            commit = grading = None
+        else:
+            status = "ELIGIBLE" if not qual and not budget_rule else "DIAGNOSTIC"
         body = {**head, "status": "FINISHED", "result": status, "finished_at": self.now(),
-                "mechanism_problems": end, "error": error,
+                "mechanism_problems": end, "error": None if error is None else error["error"],
+                "error_class": None if error is None else error["class"],
+                "infrastructure_failure": status == INFRASTRUCTURE_FAILURE,
+                "harness_errors": t.harness_errors,
                 "mechanism_record": thaw(getattr(outcome, "record", None) or {}), "notes": t.notes,
                 "candidate": commit, "grading": None if grading is None else thaw(grading),
                 "spend": spend, "budget_rule": budget_rule, "refusals": t.refusals,
@@ -666,6 +957,20 @@ class ArmRunner:
         return g
 
     # ---- sessions
+    def _masked(self) -> list[str]:
+        return sorted(set(roots_inventory.paths(self.c.protected_roots).values()) | set(self.c.secret_paths)
+                      | ({str(self.c.candidates.root)} if getattr(self.c.candidates, "root", None) else set()))
+
+    def _harness_failure(self, t: _Trial, rec: dict[str, Any] | None, kind: str, error_class: str, message: str,
+                         outcome: str = "HARNESS_ERROR") -> HarnessFailure:
+        """Record a harness-side failure (P1-6) in the trial and the session's history; the caller raises it."""
+        entry = {"session": None if rec is None else rec["key"], "kind": kind, "class": error_class,
+                 "error": str(message)[:2000]}
+        t.harness_errors.append(entry)
+        if rec is not None:
+            rec["harness_error"] = entry
+        return HarnessFailure(f"{kind}: {message}", error_class=error_class, outcome=outcome)
+
     def session(self, t: _Trial, *, role: str, system: str, prompt: str, budget_usd: float, workspace: Path,
                 feedback: bool) -> SessionResult:
         spec = t.spec
@@ -675,16 +980,26 @@ class ArmRunner:
                                "tool_calls": [], "outcome": None, "spent_usd": 0.0, "started_at": self.now(),
                                "prompt_digest": record_digest({"system": system, "prompt": prompt})}
         t.sessions.append(rec)
-        masked = sorted(set(roots_inventory.paths(self.c.protected_roots).values()) | set(self.c.secret_paths)
-                        | ({str(self.c.candidates.root)} if getattr(self.c.candidates, "root", None) else set()))
-        sandbox = self.c.isolation.open(key, workspace, masked=masked)
-        rec["isolation"] = sandbox.isolation()
-        exposure = [x for root in masked for x in exposure_problems(sandbox.exposed_host_paths(), root)]
+        try:                                           # the harness's own steps before the session: any error is
+            masked = self._masked()                    # a harness failure (P1-6), never the agent's
+            sandbox = self.c.isolation.open(key, workspace, masked=masked)
+            rec["isolation"] = sandbox.isolation()
+            exposure = [x for root in masked for x in exposure_problems(sandbox.exposed_host_paths(), root)]
+            floor = self.c.call_floor_usd()
+        except Exception as e:                         # noqa: BLE001
+            rec["outcome"] = "HARNESS_ERROR"
+            fail = self._harness_failure(t, rec, "isolation", type(e).__name__, _error_text(e))
+            self._end(t, rec, None, "", workspace)
+            raise fail from e
         if exposure:                                   # held-out / secret isolation: refused before anything starts
             rec["outcome"] = "ISOLATION_REFUSED"
             t.refusals.append({"session": key, "kind": "exposure", "problems": exposure})
-            return self._end(t, rec, None, "", workspace)
-        if cap < self.c.call_floor_usd():
+            fail = self._harness_failure(t, rec, "exposure", "IsolationRefused",
+                                         "the session's sandbox would expose a protected or secret location",
+                                         outcome="ISOLATION_REFUSED")
+            self._end(t, rec, None, "", workspace)
+            raise fail
+        if cap < floor:                                # the mechanism's own budget use: not a harness failure
             rec["outcome"] = "BUDGET_EXHAUSTED"
             t.refusals.append({"session": key, "kind": "budget", "problems": [f"cap {cap} below one call"]})
             return self._end(t, rec, None, "", workspace)
@@ -694,34 +1009,51 @@ class ArmRunner:
                 role=role, data_classes=sorted(getattr(self.c.requirements, "data_classes", ()) or ()),
                 confinement={"workspace_root": str(sandbox.workspace),
                              "outputs_root": str(Path(sandbox.workspace) / OUTPUTS_DIR)})
-        except (PolicyDenied, ValidationError, NotFound, Conflict) as e:
+        except Exception as e:                         # noqa: BLE001 - B's identity refused or failed: harness side
             rec["outcome"] = "IDENTITY_REFUSED"
-            t.refusals.append({"session": key, "kind": "identity", "problems": [f"{type(e).__name__}: {e}"]})
-            return self._end(t, rec, None, "", workspace)
+            t.refusals.append({"session": key, "kind": "identity", "problems": [_error_text(e)]})
+            fail = self._harness_failure(t, rec, "identity", type(e).__name__, _error_text(e),
+                                         outcome="IDENTITY_REFUSED")
+            self._end(t, rec, None, "", workspace)
+            raise fail from e
         rec["run_id"] = run.run_id
         rec["k5"] = {"role": run.session.role, "task_kind": run.session.task_kind, "task_id": run.task_id}
         rec["outcome"] = "RUNNING"
         t.allocated += cap
+        final, outcome, visible = "", "INTERRUPTED", None
+        failure: Exception | None = None
         closed = False
         try:
             self._save(t, rec)                          # durable from its first call on (condition 7)
             final, outcome, visible = self._converse(t, rec, run, sandbox, key, system, prompt, cap, feedback)
-            closed = True
             try:                                        # the session and its lease end with its outcome
                 self.c.identities.close(run, outcome)
             except (Conflict, NotFound) as e:           # ended by someone else meanwhile: kept in the history
                 t.refusals.append({"session": key, "kind": "identity", "problems": [f"close: {e}"]})
-                rec["identity_close"] = f"{type(e).__name__}: {e}"
+                rec["identity_close"] = _error_text(e)
+            closed = True
+        except Exception as e:                          # noqa: BLE001 - classified below (P1-6)
+            failure = e
+            outcome = getattr(e, "outcome", None) or "HARNESS_ERROR"
         finally:
             if not closed:                              # an interrupted session never keeps a live identity
                 try:
                     self.c.identities.close(run, "INTERRUPTED")
-                except (Conflict, NotFound):
-                    pass
-        rec["outcome"] = outcome
-        spent = sum(m["charged_usd"] for m in rec["model_calls"])
-        t.allocated -= cap - spent                     # a session's unspent cap returns to the trial
-        t.spent += spent
+                except (Conflict, NotFound) as e:       # ended by someone else meanwhile: kept in the history
+                    t.refusals.append({"session": key, "kind": "identity", "problems": [f"close: {e}"]})
+                    rec["identity_close"] = _error_text(e)
+                except Exception as e:                  # noqa: BLE001 - never masks the original failure
+                    rec["identity_close"] = _error_text(e)
+            rec["outcome"] = outcome
+            spent = sum(m["charged_usd"] for m in rec["model_calls"])
+            t.allocated -= cap - spent                 # a session's unspent cap returns to the trial
+            t.spent += spent
+        if failure is not None:
+            fail = failure if isinstance(failure, HarnessFailure) and rec.get("harness_error") else \
+                self._harness_failure(t, rec, "session", getattr(failure, "error_class", None)
+                                      or type(failure).__name__, _error_text(failure), outcome=outcome)
+            self._end(t, rec, visible, final, workspace)
+            raise fail from failure
         return self._end(t, rec, visible, final, workspace)
 
     def _converse(self, t: _Trial, rec: dict[str, Any], run: SessionRun, sandbox: Any, key: str, system: str,
@@ -737,11 +1069,11 @@ class ArmRunner:
             try:
                 status, _ct, rbody = gw.handle(MESSAGES_PATH, {"content-type": "application/json"},
                                                json.dumps(body).encode())
-            except PolicyDenied as e:                  # inventory or route refusal before the gateway
+            except PolicyDenied as e:                  # inventory, route or ledger refusal before the gateway
                 rec["model_calls"].append({"status": 403, "model": self.c.model.model_id, "reserved_usd": 0.0,
                                            "charged_usd": 0.0, "refused": str(e)})
-                outcome = "GATEWAY_REFUSED"
-                break
+                raise self._harness_failure(t, rec, "model_route", type(e).__name__, _error_text(e),
+                                            outcome="GATEWAY_REFUSED") from e
             for r in gw.gateway.records[n0:]:
                 rec["model_calls"].append({"status": r.status, "model": r.model, "reserved_usd": r.reserved_usd,
                                            "charged_usd": r.charged_usd, "input_tokens": r.input_tokens,
@@ -749,15 +1081,20 @@ class ArmRunner:
                                            "refused": r.refused})
             if status != 200:
                 outcome = {429: "BUDGET_EXHAUSTED", 403: "GATEWAY_REFUSED"}.get(status, "MODEL_ERROR")
-                t.refusals.append({"session": key, "kind": "model_call", "status": status,
-                                   "problems": [rec["model_calls"][-1]["refused"] if rec["model_calls"] else ""]})
-                break
+                why = rec["model_calls"][-1]["refused"] if rec["model_calls"] else ""
+                t.refusals.append({"session": key, "kind": "model_call", "status": status, "problems": [why]})
+                if status == 429:                       # the session's own budget: the mechanism's result
+                    break
+                # P1-6: the harness built this request; a gateway refusal (403) or an upstream/transport error
+                # (502 and any other status) is a harness failure, never the agent's product failing
+                raise self._harness_failure(t, rec, "model_call", f"HTTP{status}", str(why or status),
+                                            outcome=outcome)
             try:
                 msg = json.loads(rbody)
                 content = list(msg.get("content") or [])
-            except (ValueError, AttributeError):
-                outcome = "MODEL_ERROR"
-                break
+            except (ValueError, AttributeError, TypeError) as e:
+                raise self._harness_failure(t, rec, "model_call", type(e).__name__,
+                                            "the provider's answer is not a message", outcome="MODEL_ERROR") from e
             messages.append({"role": "assistant", "content": content})
             uses = [b for b in content if isinstance(b, dict) and b.get("type") == "tool_use"]
             if not uses:
@@ -794,8 +1131,13 @@ class ArmRunner:
                                  "executed": False}
         try:                                            # B's authenticated entry: the session's bearer, then decider
             d = dict(self.c.identities.permission(run, request))
-        except (PolicyDenied, ValidationError, Conflict, NotFound) as e:
-            d = {"decision": "DENY", "reasons": [f"refused_before_decision: {type(e).__name__}: {e}"]}
+        except Exception as e:                          # noqa: BLE001 - no decision was made: a harness failure
+            entry.update({"decision": "DENY", "reasons": [f"refused_before_decision: {_error_text(e)}"],
+                          "decision_id": None})
+            rec["tool_calls"].append(entry)
+            # P1-6: the session's token, lease or record was refused (or the entry failed) before any K6 decision:
+            # the session cannot continue under its identity; nothing executes and the trial is not a result
+            raise self._harness_failure(t, rec, "identity", type(e).__name__, entry["reasons"][0]) from e
         entry.update({"decision": d.get("decision"), "reasons": list(d.get("reasons") or []),
                       "decision_id": d.get("decision_id")})
         rec["tool_calls"].append(entry)
@@ -818,11 +1160,20 @@ class ArmRunner:
             return f"denied by policy ({d.get('decision')}): {', '.join(entry['reasons'])}", True
         try:
             out, code = self._execute(t, sandbox, name, params)
+        except IsolationUnavailable as e:              # the isolation cannot run: a harness failure (P1-6)
+            entry["isolation_refused"] = str(e)
+            raise self._harness_failure(t, rec, "isolation", type(e).__name__, str(e)) from e
         except IsolationRefused as e:
             entry["isolation_refused"] = str(e)
             t.refusals.append({"session": rec["key"], "kind": "isolation", "tool": name, "problems": [str(e)]})
             return f"refused by the sandbox: {e}", True
-        except (OSError, ValueError, TypeError) as e:
+        except OSError as e:
+            if e.errno not in AGENT_ERRNOS:            # the host failed (no space, I/O, descriptors): the harness's
+                entry.update(executed=True, error=type(e).__name__)
+                raise self._harness_failure(t, rec, "tool", type(e).__name__, _error_text(e)) from e
+            entry.update(executed=True, error=type(e).__name__)
+            return f"error: {type(e).__name__}: {e}", True
+        except (ValueError, TypeError) as e:
             entry.update(executed=True, error=type(e).__name__)
             return f"error: {type(e).__name__}: {e}", True
         entry.update(executed=True, exit_code=code)
@@ -856,17 +1207,41 @@ class ArmRunner:
         raise ValueError(f"no tool {name}")
 
     def _visible(self, t: _Trial, rec: dict[str, Any], run: SessionRun, sandbox: Any) -> VisibleFeedback:
-        """The harness runs the task's visible tests in the session's sandbox, as a run_tests action of the session
-        decided by the same policy (logged), before the session's identity is closed."""
-        d, entry = self._decide(t, rec, run, "run_tests", {"argv": list(t.spec.task.visible_tests)}, "harness")
+        """The harness runs the task's visible tests for the session, as a run_tests action of the session decided by
+        the same policy (logged), before the session's identity is closed. P2-7: the tests that run are the task's
+        ORIGINAL visible test files (read from the task definition at the trial's start), put over a copy of the
+        session's workspace in its own sandbox: a session that rewrote or replaced a visible test file (or a link on
+        its way) changes neither best-of-N selection nor refinement feedback, and the run changes nothing in the
+        product workspace."""
+        argv = list(t.spec.task.visible_tests)
+        d, entry = self._decide(t, rec, run, "run_tests", {"argv": argv}, "harness")
         if d.get("decision") != "ALLOW":
             return VisibleFeedback(False, None, "visible tests not run: " + ", ".join(entry["reasons"]),
                                    str(d.get("decision")))
+        key = f"{rec['key']}.visible"
+        try:                                            # the harness's own steps: an error here is the harness's
+            masked = self._masked()
+            copy = self.c.isolation.workspace(key, Path(sandbox.workspace))
+            vs = self.c.isolation.open(key, copy, masked=masked)
+            exposure = [x for root in masked for x in exposure_problems(vs.exposed_host_paths(), root)]
+        except Exception as e:                          # noqa: BLE001
+            raise self._harness_failure(t, rec, "visible_tests", type(e).__name__, _error_text(e)) from e
+        if exposure:
+            raise self._harness_failure(t, rec, "visible_tests", "IsolationRefused",
+                                        "the visible-test sandbox would expose a protected or secret location")
+        entry["visible_tests"] = {"workspace": "copy", "files": sorted(t.visible_originals)}
         try:
-            out, code = self._execute(t, sandbox, "run_tests", {"argv": list(t.spec.task.visible_tests)})
-        except IsolationRefused as e:
+            for rel, data in sorted(t.visible_originals.items()):
+                vs.put(rel, data)
+        except (IsolationRefused, OSError) as e:         # what the session left there cannot be replaced: no pass
+            entry["overlay_refused"] = _error_text(e)
+            return VisibleFeedback(False, None, f"the task's visible tests could not be put over the workspace: "
+                                                f"{type(e).__name__}", "ALLOW")
+        try:
+            code, out = vs.run(argv, self.command_timeout_s)
+        except IsolationRefused as e:                   # the harness's run of its own tests: never the agent's
             entry["isolation_refused"] = str(e)
-            return VisibleFeedback(False, None, f"visible tests refused by the sandbox: {e}", "ALLOW")
+            raise self._harness_failure(t, rec, "visible_tests", type(e).__name__, str(e)) from e
         entry.update(executed=True, exit_code=code)
         return VisibleFeedback(code == 0, code, out, "ALLOW")
 
@@ -919,12 +1294,15 @@ TOOL_SCHEMAS = [
 @dataclass(frozen=True)
 class TaskSpec:
     """What the arm is given: the task id, the request, its starting tree and its VISIBLE test command. `suite` is
-    the frozen grading suite (only the grader reads it; it never reaches a mechanism)."""
+    the frozen grading suite (only the grader reads it; it never reaches a mechanism). `visible_test_files` are the
+    task definition's visible test files (and their support files) relative to `start`: the harness reads them at
+    the trial's start and runs THESE, never a session's copy, for selection and feedback (cold review 1 P2-7)."""
     task_id: str
     request: str
     start: Path
     visible_tests: tuple[str, ...]
     suite: Mapping[str, Any]
+    visible_test_files: tuple[str, ...] = ()     # P2-7: the task's own visible test files, relative to `start`
 
 
 @dataclass(frozen=True)
@@ -1051,8 +1429,9 @@ class GitCandidateStore:
         return commit if len(commit) == 40 else None
 
 
-__all__ = ["ARM_SESSION_HISTORY_RECORD", "ARM_TRIAL_RECORD", "MAX_TURNS", "MICROVM_SESSION_GAP", "NO_SESSION_IDENTITY",
-           "SESSION_ROLES", "ArmSessionIdentity",
-           "TOOLS", "ArmRunner", "GitCandidateStore", "IsolationRefused", "MechanismContext", "MechanismOutcome",
-           "ModelConfiguration", "NamespaceIsolation", "SessionResult", "SessionRun", "SharedControls", "TaskSpec",
-           "TrialSpec", "VisibleFeedback", "allocation_problems", "spend_problems"]
+__all__ = ["ARM_SESSION_HISTORY_RECORD", "ARM_TRIAL_RECORD", "INFRASTRUCTURE_FAILURE", "MAX_TURNS",
+           "MICROVM_SESSION_GAP", "NO_SESSION_IDENTITY", "SESSION_ROLES", "TRIAL_RESULTS", "ArmSessionIdentity",
+           "TOOLS", "ArmRunner", "GitCandidateStore", "HarnessFailure", "IsolationRefused", "IsolationUnavailable",
+           "MechanismContext", "MechanismOutcome", "ModelConfiguration", "NamespaceIsolation", "SessionResult",
+           "SessionRun", "SharedControls", "TaskSpec", "TrialSpec", "VisibleFeedback", "allocation_problems",
+           "spend_problems"]

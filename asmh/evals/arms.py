@@ -19,7 +19,8 @@ Checkpoint 21 (owner decision 2026-12-17, comparison arms on shared run controls
 DERIVED from the executable class (its MECHANISM_KIND), the class must be the registered implementation of that kind
 (asmh.evals.arm_mechanisms.MECHANISMS; no subclass or lookalike), and the declared settings must be the settings the
 object runs with. A class that names IMPLEMENTATION_SOURCES (the arm mechanisms: their module and the session runtime
-asmh.evals.arm_runner) has those modules' source digests in its identity.
+asmh.evals.arm_runner) has those modules' source digests in its identity; a comparison mechanism whose source digest
+or any of those is unknown (unreadable source) is refused (cold review 1 P2-8: fail closed).
 """
 from __future__ import annotations
 
@@ -75,6 +76,11 @@ def _source_digest_of(obj: Any) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest() if data else "UNKNOWN"
 
 
+def _is_digest(v: Any) -> bool:
+    return isinstance(v, str) and v.startswith("sha256:") and len(v) == 71 and \
+        all(c in "0123456789abcdef" for c in v[7:])
+
+
 def registered_mechanisms() -> dict[str, type]:
     """The one executable implementation of each comparison kind (checkpoint 21, owner conditions 4 and 8): an arm of
     kind K runs only on an instance of exactly this class, never a subclass or another class declaring K."""
@@ -95,6 +101,19 @@ def comparison_mechanism_problems(m: "ArmMechanism") -> list[str]:
     if getattr(cls, "MECHANISM_KIND", None) != m.kind:
         out.append(f"the composed mechanism executes {getattr(cls, 'MECHANISM_KIND', None)}, not {m.kind} "
                    f"(checkpoint 21)")
+    # cold review 1 P2-8: the identity covers the code that runs only if every source digest is a real digest. An
+    # unreadable source ("UNKNOWN") would let two different implementations share one configuration identity, so a
+    # comparison mechanism whose own source or any IMPLEMENTATION_SOURCES module cannot be read fails closed.
+    ident = m.identity()
+    if not getattr(cls, "IMPLEMENTATION_SOURCES", None):
+        out.append(f"the {m.kind} mechanism names no implementation sources: its identity would not cover the "
+                   f"session runtime it executes (cold review 1 P2-8)")
+    digests = {f"{cls.__module__}.{cls.__qualname__}": ident.get("source_digest"),
+               **dict(ident.get("implementation_sources") or {})}
+    unknown = sorted(k for k, v in digests.items() if not _is_digest(v))
+    if unknown:
+        out.append(f"the {m.kind} mechanism's identity has no source digest of {unknown} (unreadable source): two "
+                   f"implementations could share one identity (cold review 1 P2-8)")
     live = getattr(m.composed, "settings", None)
     declared = {k: v for k, v in thaw(m.settings).items() if k != "model"}
     if not callable(live) or thaw(live()) != declared:
