@@ -61,6 +61,14 @@ from asmh.security.model_routes import (ModelRoute, RoutedGateway, RunRequiremen
 __all__ += ["Budget", "GatewayConfig", "ModelGateway", "PinnedHTTPS", "Price", "Transport", "UsageRecord",
             "ModelRoute", "RoutedGateway", "RunRequirements", "aggregate_cover", "choose_route", "load_ledger",
             "redact_request", "reservation_cover"]
+# cold review cp21 P1-2: the one implementation of the reservation rules (tool and gateway), purposes per composition
+from asmh.security.reservation_rules import (BENCHMARK as RESERVATION_BENCHMARK,  # noqa: F401,E402
+                                             SMOKE as RESERVATION_SMOKE, TRIAL as RESERVATION_TRIAL,
+                                             Purpose as ReservationPurpose, continuation_of as reservation_continuation_of,
+                                             evaluate as evaluate_reservation)
+
+__all__ += ["RESERVATION_BENCHMARK", "RESERVATION_SMOKE", "RESERVATION_TRIAL", "ReservationPurpose",
+            "reservation_continuation_of", "evaluate_reservation"]
 from asmh.security.run_effects import (RunCredentials, SandboxBackend, SandboxManager,  # noqa: F401,E402
                                        broker_effects, sandbox_effects, sandbox_plan)
 
