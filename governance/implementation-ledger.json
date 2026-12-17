@@ -4111,7 +4111,7 @@
     "tests/dev/test_model_routes.py::test_at_nfr_se_05_route_per_data_class_and_private_route",
     "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models",
     "tests/dev/test_model_routes.py::test_secrets_and_emails_are_redacted_before_forwarding",
-    "tests/dev/test_model_routes.py::test_aggregate_budget_must_cover_the_run",
+    "tests/dev/test_model_routes.py::test_aggregate_budget_must_cover_the_run_by_the_one_rule",
     "tests/dev/test_model_routes.py::test_inner_budget_still_refuses_beyond_the_run_cap",
     "tests/dev/test_gateway_run_budget.py::test_forwarded_call_reserves_then_settles_with_provider_figures",
     "tests/dev/test_gateway_run_budget.py::test_gateway_refusal_releases_and_spends_nothing",
