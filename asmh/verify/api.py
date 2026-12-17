@@ -227,3 +227,8 @@ from asmh.verify.run_failures import diagnose_run_failure, diagnose_run_failures
 __all__ += ["diagnose_run_failure", "diagnose_run_failures"]
 from asmh.verify.verification_checkpoints import checkpoint_verifying, verification_checkpoint  # noqa: E402,F401
 __all__ += ["checkpoint_verifying", "verification_checkpoint"]
+
+from asmh.verify.product_qualification import FORMAT as PRODUCT_QUALIFICATION_FORMAT, product_qualification  # noqa: E402
+__all__ += ["PRODUCT_QUALIFICATION_FORMAT", "product_qualification"]
+from asmh.verify.attempts import attempt_tests, evidence_tests  # noqa: E402
+__all__ += ["attempt_tests", "evidence_tests"]
