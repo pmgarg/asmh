@@ -12,7 +12,7 @@ from importlib import resources
 import pytest
 
 from asmh.core.api import InMemoryStateStore, PolicyDenied, record_digest
-from asmh.security.tools import ToolRegistry
+from asmh.security.api import ToolRegistry
 from tests.dev.k1_support import POLICY_BUNDLE
 from tests.dev.test_integration_flow import (RUN_KEYS, Clock, Platform, _b2_call, _policy_engine, run_task,
                                              to_implementation)

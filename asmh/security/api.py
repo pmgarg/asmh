@@ -97,3 +97,8 @@ from asmh.security.observed_controls import activated_bundles, observed_controls
 __all__ += ["OBSERVABLE_CONTROLS", "activated_bundles", "observed_controls"]
 from asmh.security.dep_proposals import dependency_committers, run_subject  # noqa: F401,E402
 __all__ += ["dependency_committers", "run_subject"]
+
+# S1.5.5 (NFR-SE-04): the digest-pinned tool registry, for the runtime adapter that loads tools (C's admit_tools)
+from asmh.security.tools import ToolRegistry, tool_list_digest  # noqa: F401,E402
+
+__all__ += ["ToolRegistry", "tool_list_digest"]
