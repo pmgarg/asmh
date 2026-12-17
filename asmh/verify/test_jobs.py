@@ -37,7 +37,7 @@ from typing import Any, Callable, Mapping
 from asmh.arch.api import current_design_record, design_record_digest
 import hashlib
 
-from asmh.core.api import AsmhError, Conflict, ReadView, Unavailable, new_id, record_digest, thaw
+from asmh.core.api import AsmhError, Conflict, NotFound, ReadView, Unavailable, new_id, record_digest, thaw
 from asmh.policy.api import binds_digest
 from asmh.verify.failure_route import DISPUTE_RECORD
 from asmh.verify import launch as LAUNCH
@@ -82,6 +82,34 @@ def protected_test_binds(store_of: Callable[[str], Any]) -> Callable[[Any, str],
             return None
         store = store_of(pids.pop())
         return None if store is None else store.review_binds_now(CONTROLLER, handle, purpose="TEST_REVIEW binds (FR-VR-06)")
+    return binds
+
+
+QUALIFICATION_SUBJECT = "protected_test_qualification"     # = B's asmh.policy.api.TEST_REVIEW_QUALIFICATION_SUBJECT
+
+
+def qualification_test_binds(store_of: Callable[[str], Any]) -> Callable[[Any, str], dict | None]:
+    """Binds provider for approval subject type ``protected_test_qualification`` (CR-0024 condition 8, B ws-b-policy
+    4d14cbd): (view, handle) -> what a human qualification review of that test binds NOW: the TEST_REVIEW binds (body
+    digest + requirement at the version in force, launch/disk digests) plus the candidate evidence ids recorded for its
+    packet (store.record_qualification_evidence). None when no single project requests it, there is no store, the test
+    is unknown or not critical, or no evidence is recorded (B fails closed). ``protected_test`` binds stay unchanged."""
+    def binds(view: Any, handle: str) -> dict | None:
+        pids = {p.data.get("project_id") for p in view.projections("approval")
+                if (p.data.get("subject") or {}) == {"type": QUALIFICATION_SUBJECT, "id": handle}}
+        if len(pids) != 1:
+            return None
+        store = store_of(pids.pop())
+        if store is None:
+            return None
+        try:
+            ids = store.qualification_evidence(handle)
+        except NotFound:
+            return None
+        now = store.review_binds_now(CONTROLLER, handle, purpose="qualification review binds (CR-0024 C8)")
+        if now is None or not ids:
+            return None
+        return dict(now, evidence_ids=list(ids))
     return binds
 
 

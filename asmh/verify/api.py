@@ -105,9 +105,11 @@ from asmh.verify.proposals import proposal_committers  # noqa: E402
 
 __all__ += ["proposal_committers"]
 # Protected-test authoring orders for P07 (batch 27)
-from asmh.verify.test_jobs import ProtectedTestJobs, protected_test_binds, review_request_port  # noqa: E402
+from asmh.verify.test_jobs import (QUALIFICATION_SUBJECT, ProtectedTestJobs, protected_test_binds,  # noqa: E402
+                                   qualification_test_binds, review_request_port)
 
-__all__ += ["ProtectedTestJobs", "protected_test_binds", "review_request_port"]
+__all__ += ["QUALIFICATION_SUBJECT", "ProtectedTestJobs", "protected_test_binds", "qualification_test_binds",
+            "review_request_port"]
 __all__ += ["EVAL_OPERATOR"]
 # build_job port of VerificationController.work (batch 27)
 from asmh.verify.build_jobs import build_jobs, verification_versions  # noqa: E402

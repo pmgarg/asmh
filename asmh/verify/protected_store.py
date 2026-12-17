@@ -487,6 +487,32 @@ class ProtectedTestStore:
         return {"artifact_digests": _bound_digests(e.record, e.body),
                 "requirement_versions": [{"id": r["id"], "version": self.current_requirement_version(r["id"], r["version"])}]}
 
+    def record_qualification_evidence(self, principal: Mapping, handle: str, evidence_ids: Iterable[str], *,
+                                      candidate: str, purpose: str = "TEST_REVIEW qualification packet (CR-0024 C8)"
+                                      ) -> list[str]:
+        """CR-0024 condition 8: the candidate evidence a later HUMAN qualification review of this critical test binds
+        (the review packet's signed evidence ids, with the candidate they are for). Sorted, de-duplicated ids; refused
+        when empty. Recorded with the test (replacing an earlier set: the packet in force is the latest); controller
+        only, logged, persisted with the test's notes."""
+        self._gate(principal, "record_qualification_evidence", purpose, handle, {"controller"})
+        e = self._entry(handle)
+        if not e.critical:
+            raise ValidationError("qualification review applies to tests of critical requirements only")
+        if isinstance(evidence_ids, (str, bytes)):
+            raise ValidationError("evidence_ids must be a collection of evidence ids, not one string")
+        ids = sorted({str(i) for i in evidence_ids or ()})
+        if not ids or any(not i.strip() for i in ids):
+            raise ValidationError("a qualification review needs at least one candidate evidence id")
+        if not isinstance(candidate, str) or not candidate.strip():
+            raise ValidationError("the candidate the evidence is for is required")
+        e.notes["qualification"] = {"evidence_ids": ids, "candidate": candidate, "body_digest": bytes_digest(e.body)}
+        return list(ids)
+
+    def qualification_evidence(self, handle: str) -> list[str] | None:
+        """CR-0024 C8: the evidence ids recorded for this test's qualification review, or None (nothing recorded)."""
+        q = self._entry(handle).notes.get("qualification")
+        return list(q["evidence_ids"]) if q else None
+
     def awaiting_review(self, principal: Mapping, *, purpose: str) -> list[dict]:
         """Critical tests that lack only their human TEST_REVIEW, with what a review must bind now (no bodies): handle,
         obligation, body digest and the requirement at the version in force. Controller only; logged."""
