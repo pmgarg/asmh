@@ -82,6 +82,15 @@ def unseal(d):
     (d / RA.SEAL).unlink()
 
 
+def legacy(d):
+    """Record an unsealed archive of an earlier format as a pre-seal archive, as the runner's one-time legacy manifest
+    would (CP21 cold review 2 N2-07: once the runner holds a seal key, an unsealed archive the sealed manifest does not
+    record is ARCHIVE_INCOMPLETE). The test's earlier archive created the key and an empty manifest; it is recorded
+    again here (the classification under test lies past the manifest, tested in test_cp21_replay_seal.py)."""
+    (d.parent / RA.LEGACY_MANIFEST).unlink(missing_ok=True)
+    assert d.name in RA.record_legacy(d.parent, write=True)["archives"]
+
+
 # ------------------------------------------------------------------ synthetic run: engine store and protected store
 class _Engine:
     """Projections and the controller-written event log of the verification attempts (what D's evidence_tests reads:
@@ -317,6 +326,8 @@ def test_an_archive_written_before_the_test_binding_is_legacy_and_unconfirmed(ru
     (d / "evidence.json").write_text(json.dumps({k: v for k, v in ev.items() if k not in ("tests",
                                                                                           "binding_authority")}))
     unseal(d)
+    assert archive_problems(d) and not replay(run.tmp / "archive")["ok"]    # unrecorded: a removed seal (N2-07)
+    legacy(d)
     assert archive_problems(d) == []
     c = _case(d)
     assert c["evidence_authority"] == "UNCONFIRMED" and "legacy" in " ".join(c["unbound"])
@@ -378,6 +389,7 @@ def test_no_evidence_store_a_rejected_signature_or_a_format_1_archive_is_unconfi
                                                | {"format": "asmh-run-archive/1"}))
     (d / "evidence.json").unlink()
     unseal(d)
+    legacy(d)
     assert archive_problems(d) == []
     c = _case(d)
     assert c["evidence_authority"] == "UNCONFIRMED" and c["classification"] == "UNCONFIRMED"

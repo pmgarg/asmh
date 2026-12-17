@@ -79,15 +79,22 @@ Checkpoint 21 cold review P2-5 (CP20-04 residuals).
   verifies the seal before it reads a case: a file changed, added or removed, or a MAC that does not verify, is
   ARCHIVE_INCOMPLETE (blocks; a person inspects it). An archive sealed with another key (``FOREIGN_KEY``), a runner
   without the key (``KEY_UNAVAILABLE``) or an archive written before the seal (format 3, ``UNSEALED``) is replayed
-  with every case UNCONFIRMED, never PASS.
+  with every case UNCONFIRMED, never PASS. Checkpoint 21 cold review 2 N2-07: a removed or downgraded seal must not
+  hide a regression. A format 4 archive without its seal is ARCHIVE_INCOMPLETE (it is sealed before it is renamed
+  into place, so this is never a crash). An unsealed archive of an earlier format is accepted while the runner holds
+  no seal key; once it holds one, only when the sealed legacy manifest (``legacy-archives.json`` in the archive root,
+  MACed with the runner key, written ONCE: by :func:`write_archive` when it creates the runner's key, or by the
+  owner's ``replay_checks.py --record-legacy`` on a runner that already held a key) records the archive with its
+  present digest; any other unsealed archive is ARCHIVE_INCOMPLETE (blocks), never quarantined or replayed.
 * Durable, atomic writes. Every file is written to a temporary name, fsynced, renamed and its directory fsynced. A
   run's archive is assembled in a staging directory (``.staging-run-<run>-<token>``) whose seal is written last (the
   commit point), then renamed into place (an older archive of the run is renamed aside first and removed after). A
   crash therefore leaves the old complete archive, or a staging directory that never became ``run-<run>``. The replay
   recovers first: an old archive renamed aside with no ``run-<run>`` is renamed back; a staging directory, a leftover
-  old copy, a ``run-*`` directory without ``archive.json`` (the earlier writer wrote it last) or a format 4 archive
-  without its seal is QUARANTINED: moved under ``quarantine/`` with a ``QUARANTINED.json`` reason, listed loudly in
-  the report, never replayed and never blocking every later paid run.
+  old copy or a torn ``run-*`` directory of the earlier writer (no ``archive.json``, no seal, recorded in the legacy
+  manifest once the runner holds a key) is QUARANTINED: moved under ``quarantine/`` with a ``QUARANTINED.json``
+  reason, listed loudly in the report, never replayed and never blocking every later paid run. The staging directory
+  is the only uncommitted state of the current writer: a ``run-*`` directory is never quarantined for a missing seal.
 * Multi-criterion obligations (run 32 record keys). An obligation's evidence is one signed record per criterion it
   covers: the obligation's own key for the criterion its results name, ``<obligation>#<criterion>`` for each sibling
   criterion. A test filed under a sibling criterion is resolved against the sibling record the build attempt lists
@@ -123,6 +130,8 @@ SEAL_KEY_ENV = "ASMH_RUN_ARCHIVE_SEAL_KEY"
 SEAL_KEY_BYTES = 32
 SEALED, UNSEALED, KEY_UNAVAILABLE, FOREIGN_KEY, MISMATCH = (
     "SEALED", "UNSEALED", "KEY_UNAVAILABLE", "FOREIGN_KEY", "MISMATCH")
+LEGACY_MANIFEST = "legacy-archives.json"           # CP21 N2-07: the sealed allowlist of pre-seal archives
+LEGACY_MANIFEST_FORMAT = "asmh-run-archive-legacy/1"
 QUARANTINE = "quarantine"
 QUARANTINE_REASON = "QUARANTINED.json"
 STAGING = ".staging-run-"
@@ -301,6 +310,130 @@ def seal_status(d: Path) -> dict:
     return {"status": MISMATCH if out else SEALED, "problems": out}
 
 
+# ------------------------------------------------------------------- pre-seal archives (CP21 cold review 2 N2-07)
+class LegacyManifestError(ValueError):
+    """The legacy manifest cannot be written (it exists already, or the runner has no usable seal key)."""
+
+
+def _key_held() -> bool:
+    """The runner holds a seal key once its key file exists (usable or not: an unusable key never relaxes a check)."""
+    return os.path.lexists(seal_key_path())
+
+
+def _legacy_digest(d: Path) -> str:
+    """The digest of an unsealed archive directory as recorded: its name and the digest of every file in it."""
+    return "sha256:" + hashlib.sha256(_canonical({"name": Path(d).name, "files": _files_of(d)})).hexdigest()
+
+
+def _format_of(d: Path) -> Any:
+    try:
+        return json.loads((Path(d) / "archive.json").read_text(encoding="utf-8")).get("format")
+    except (ValueError, AttributeError, OSError):
+        return None
+
+
+def _unsealed_legacy(root: Path) -> dict[str, str]:
+    """name -> digest of every ``run-*`` directory that may be a pre-seal archive: no seal and not of the sealed format
+    (a format 4 archive is renamed into place only once sealed, so an unsealed one is never pre-seal)."""
+    out = {}
+    for d in sorted(Path(root).glob("run-*")):
+        if d.is_dir() and not os.path.lexists(d / SEAL) and _format_of(d) != FORMAT:
+            out[d.name] = _legacy_digest(d)
+    return out
+
+
+def legacy_manifest(root: Path) -> dict:
+    """{status, archives, problems} of the archive root's legacy manifest: ABSENT, VALID (its MAC verifies with this
+    runner's seal key) or INVALID (unreadable, unverifiable, or altered). Only a VALID manifest admits an unsealed
+    archive while the runner holds a key."""
+    f = Path(root) / LEGACY_MANIFEST
+    if not os.path.lexists(f):
+        return {"status": "ABSENT", "archives": {}, "problems": ["no legacy manifest is recorded"]}
+    try:
+        m = json.loads(f.read_text(encoding="utf-8"))
+        if not isinstance(m, dict) or m.get("format") != LEGACY_MANIFEST_FORMAT \
+                or not isinstance(m.get("archives"), dict):
+            raise ValueError("not a legacy manifest")
+    except (ValueError, OSError) as e:
+        return {"status": "INVALID", "archives": {}, "problems": [f"the legacy manifest is unreadable "
+                                                                  f"({type(e).__name__})"]}
+    key, why = _seal_key(create=False)
+    if key is None:
+        return {"status": "INVALID", "archives": {}, "problems": [f"the legacy manifest cannot be verified: {why}"]}
+    body = {k: v for k, v in m.items() if k != "mac"}
+    if not hmac.compare_digest(str(m.get("key_id")), _key_id(key)) \
+            or not hmac.compare_digest(str(m.get("mac")), _mac(key, body)):
+        return {"status": "INVALID", "archives": {},
+                "problems": ["the legacy manifest's MAC does not verify with this runner's key (altered or foreign)"]}
+    return {"status": "VALID", "archives": {str(k): str(v) for k, v in m["archives"].items()}, "problems": []}
+
+
+def _write_legacy_manifest(root: Path, archives: Mapping[str, str], key: bytes) -> Path:
+    """Write the legacy manifest ONCE: assembled in a private temporary file, fsynced, then hard-linked to its name,
+    which fails when a manifest exists (never replaced)."""
+    root = Path(root)
+    f = root / LEGACY_MANIFEST
+    body = {"format": LEGACY_MANIFEST_FORMAT, "recorded_at": _now(), "archives": dict(sorted(archives.items())),
+            "key_id": _key_id(key)}
+    tmp = root / f".{LEGACY_MANIFEST}.tmp-{os.getpid()}-{secrets.token_hex(4)}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(json.dumps({**body, "mac": _mac(key, body)}, indent=1, sort_keys=True).encode("utf-8"))
+            out.flush()
+            os.fsync(out.fileno())
+        try:
+            os.link(tmp, f)
+        except FileExistsError:
+            raise LegacyManifestError("a legacy manifest is already recorded (it is written once, never replaced)") \
+                from None
+    finally:
+        os.unlink(tmp)
+    _fsync_dir(root)
+    return f
+
+
+def record_legacy(root: Path, *, write: bool = False) -> dict:
+    """The owner's one-time step on a runner that already held a seal key before this manifest existed (a runner that
+    creates its key in :func:`write_archive` records it there automatically): list every unsealed ``run-*`` archive
+    (format 3 or lower, or a directory the earlier writer left without ``archive.json``) with its digest and, with
+    ``write``, seal that list as the legacy manifest. Refused when a manifest exists or the key is not usable. The
+    owner reads the list first: an archive recorded here is replayed UNCONFIRMED, never PASS."""
+    root = Path(root)
+    if os.path.lexists(root / LEGACY_MANIFEST):
+        raise LegacyManifestError("a legacy manifest is already recorded (it is written once, never replaced)")
+    key, why = _seal_key(create=False)
+    if key is None:
+        raise LegacyManifestError(f"no usable seal key: {why}")
+    archives = _unsealed_legacy(root)
+    if write:
+        _write_legacy_manifest(root, archives, key)
+    return {"archives": archives, "written": bool(write)}
+
+
+def _legacy_problems(d: Path) -> list[str]:
+    """Why an unsealed archive directory (no seal) may not be replayed. A format 4 archive without its seal is never
+    the result of a crash (it is sealed before it is renamed into place): its seal was removed. An unsealed archive of
+    an earlier format is admitted while the runner holds no seal key (as before the seal), and once it holds one only
+    when the sealed legacy manifest records it with its present digest: otherwise its seal was removed and its format
+    downgraded, or it changed after it was recorded."""
+    d = Path(d)
+    if _format_of(d) == FORMAT:
+        return ["a format 4 archive without its seal (removed: an archive is renamed into place only once sealed)"]
+    if not _key_held():
+        return []
+    m = legacy_manifest(d.parent)
+    if m["status"] != "VALID":
+        return [f"an unsealed archive while this runner holds a seal key, and {p}" for p in m["problems"]]
+    rec = m["archives"].get(d.name)
+    if rec is None:
+        return ["an unsealed archive not recorded in the sealed legacy manifest of pre-seal archives (a removed or "
+                "downgraded seal)"]
+    if not hmac.compare_digest(rec, _legacy_digest(d)):
+        return ["an unsealed pre-seal archive that changed after the legacy manifest recorded it"]
+    return []
+
+
 # --------------------------------------------------------------------------------------------- write an archive
 def write_archive(root: Path, run: str, store: Any, project_id: str, protected: Any, controller: Mapping, *,
                   evidence_store: Any = None) -> Path:
@@ -311,10 +444,17 @@ def write_archive(root: Path, run: str, store: Any, project_id: str, protected: 
     run = str(run)
     if not _RUN.fullmatch(run):
         raise ValueError("a run archive name is letters, digits, '.', '_' or '-'")
+    first_key = not _key_held()
     key, why = _seal_key(create=True)
     if key is None:
         raise SealKeyError(why)
     root = _private_dir(Path(root))
+    if first_key and not os.path.lexists(root / LEGACY_MANIFEST):
+        # CP21 N2-07: this runner's first key. Every unsealed archive here predates the seal: recorded once, sealed.
+        try:
+            _write_legacy_manifest(root, _unsealed_legacy(root), key)
+        except LegacyManifestError:                  # recorded concurrently: that one stands
+            pass
     stage = _private_dir(root / f"{STAGING}{run}-{secrets.token_hex(4)}", new=True)
     try:
         _fill(stage, run, store, project_id, protected, controller, evidence_store)
@@ -755,8 +895,10 @@ def archive_problems(d: Path) -> list[str]:
     seal = seal_status(d)                # CP21 P2-5: verified before any content is read; a seal is never ignored
     if seal["status"] == MISMATCH:
         return [f"seal: {p}" for p in seal["problems"]]
-    if fmt == FORMAT and seal["status"] == UNSEALED:
-        return ["not committed: a format 4 archive without its seal"]
+    if seal["status"] == UNSEALED:       # CP21 N2-07: a removed or downgraded seal blocks; only staging is uncommitted
+        probs = _legacy_problems(d)
+        if probs:
+            return probs
     try:
         a = load(d)
     except (ValueError, KeyError, json.JSONDecodeError) as e:
@@ -822,8 +964,14 @@ def _aside_run(name: str, prefix: str) -> str | None:
 def recover(root: Path) -> dict:
     """CP21 P2-5: settle what an interrupted :func:`write_archive` left before anything is replayed. An old archive
     renamed aside with no ``run-<run>`` in its place is renamed back (it was complete); a staging directory, a
-    leftover old copy, a ``run-*`` directory without ``archive.json`` (the earlier, non-atomic writer wrote it last)
-    and a format 4 archive without its seal (never committed) are quarantined with their reason."""
+    leftover old copy and a ``run-*`` directory without ``archive.json`` that the earlier, non-atomic writer left (it
+    wrote that file last) are quarantined with their reason.
+
+    Checkpoint 21 cold review 2 N2-07: the staging directory is the only uncommitted state. A ``run-*`` directory is
+    committed: it is quarantined only when it is such a torn directory of the earlier writer (no seal, and either the
+    runner holds no seal key yet or the sealed legacy manifest records it with its present digest). Any other
+    ``run-*`` directory, a format 4 archive without its seal among them, stays in place and is ARCHIVE_INCOMPLETE
+    (:func:`archive_problems`): removing a seal never makes an archive non-blocking."""
     root = Path(root)
     restored, quarantined = [], []
     for d in sorted(root.glob(REPLACED + "*")):
@@ -844,22 +992,19 @@ def recover(root: Path) -> dict:
     for d in sorted(root.glob("run-*")):
         if not d.is_dir():
             continue
-        if not (d / "archive.json").exists():
+        if os.path.lexists(d / "archive.json") or os.path.lexists(d / SEAL):
+            continue                                 # committed: replayed, or ARCHIVE_INCOMPLETE (never moved aside)
+        if not _legacy_problems(d):                  # the earlier writer's torn directory (recorded, if a key is held)
             quarantined.append(_quarantine(root, d, "an interrupted archive write: no archive.json (written last)"))
-            continue
-        try:
-            fmt = json.loads((d / "archive.json").read_text(encoding="utf-8")).get("format")
-        except (ValueError, AttributeError, OSError):
-            continue                                 # unreadable: reported as INCOMPLETE by archive_problems
-        if fmt == FORMAT and not (d / SEAL).exists():
-            quarantined.append(_quarantine(root, d, "an interrupted archive write: no seal (the commit point)"))
     return {"restored": restored, "quarantined": quarantined}
 
 
 def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted: bool = True) -> dict:
     """Replay every archive under ``root``. ``ok`` is False while any REGRESSION or INCOMPLETE archive exists.
     ``bound_positives`` counts the cases with PASS authority (the only ones that can be a REGRESSION); with none the
-    gate is ``vacuous``. Interrupted writes are recovered or quarantined first (:func:`recover`), never blocking."""
+    gate is ``vacuous``. Interrupted writes (a staging directory, an older copy, a torn directory of the earlier
+    writer) are recovered or quarantined first (:func:`recover`), never blocking; a ``run-*`` archive whose seal was
+    removed or downgraded is never quarantined: it is ARCHIVE_INCOMPLETE and blocks (CP21 N2-07)."""
     inv = load_invalidations(invalidations)
     rec = recover(root) if recover_interrupted else {"restored": [], "quarantined": []}
     runs, incomplete = [], []
@@ -902,6 +1047,7 @@ def write_private_report(root: Path, r: Mapping) -> Path:
     return f
 
 
-__all__ = ["AUTHORITY", "FORMAT", "LEGACY_FORMATS", "INCOMPLETE", "INVALIDATIONS_FORMAT", "SEAL_KEY_ENV",
-           "SealKeyError", "VACUOUS", "archive_problems", "load", "load_invalidations", "public_summary", "recover",
-           "replay", "replay_archive", "seal_key_path", "seal_status", "write_archive", "write_private_report"]
+__all__ = ["AUTHORITY", "FORMAT", "LEGACY_FORMATS", "LEGACY_MANIFEST", "INCOMPLETE", "INVALIDATIONS_FORMAT",
+           "SEAL_KEY_ENV", "LegacyManifestError", "SealKeyError", "VACUOUS", "archive_problems", "legacy_manifest",
+           "load", "load_invalidations", "public_summary", "record_legacy", "recover", "replay", "replay_archive",
+           "seal_key_path", "seal_status", "write_archive", "write_private_report"]

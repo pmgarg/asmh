@@ -9,8 +9,14 @@ says whose state it is and under what it ran, and checks it before any carried s
 * identity: the COMPLETE reservation and the project id; a resume of another reservation or project is refused;
 * environment: the harness commit and tree (and whether the work tree was dirty), the model, the runtime images and
   verification environment digests and the trial configuration. A resume in a different environment is refused
-  unless an explicit reconciliation record (format ``asmh-trial-reconciliation/1``) names every changed field with
-  its exact old and new value, a reason and who decided, for exactly this generation of the trial;
+  unless an explicit reconciliation record names every changed field with its exact old and new value, a reason and
+  who decided, for exactly this generation of the trial. Checkpoint 21 cold review 2 N2-08: the record is
+  AUTHENTICATED (format ``asmh-trial-reconciliation/2``): signed, after the person typed the confirmation phrase shown
+  with the change, by an ACTIVE registered owner key (INDEPENDENT_VERIFIER or OWNER_APPROVER, verified through
+  ReviewerTrust exactly as the human source and test reviews are; ``tools/reviewer_cli.py reconcile``), and bound to
+  the reservation, project, generation and the MAC of the exact identity record it answers, so an unsigned, edited,
+  foreign-trial or replayed record is refused. A refused resume leaves ``reconciliation-request.json`` (the changed
+  fields, untrusted: the signed record is checked against the real values) for the CLI to show;
 * budget: the ORIGINAL trial budget is fixed when the trial begins and never reset. Each process's allowance is the
   smaller of its dispatch budget and what the original budget has left after the cumulative spend; nothing is
   allowed once the original budget is spent;
@@ -18,7 +24,8 @@ says whose state it is and under what it ran, and checks it before any carried s
   finalization, as SUSPENDED_AWAITING_HUMAN (a human wait), STOPPED (an orderly stop that may be resumed) or FINISHED
   (a final outcome: never resumed). A resume that finds RUNNING knows the previous process was lost abruptly (killed,
   host loss): it reports ABRUPT_PROCESS_LOSS, and since that process never recorded its spend it is charged its whole
-  allowance (an upper bound) unless the reconciliation record states the lost process's spend;
+  allowance (an upper bound) unless a SIGNED reconciliation record states the lost process's spend (the only way
+  that charge is lowered);
 * continuation (checkpoint 21 cold review P1-3): the trial begins on its base reservation and each later process is
   dispatched on its own single-use continuation reservation ``<base>-resume-<N>`` (N >= 1; the legacy
   ``<base>-resume`` is N 1). Every generation binds the exact reservation id it consumed into the record (its
@@ -63,7 +70,10 @@ from typing import Any, Callable, Mapping
 
 FORMAT = "asmh-trial-state/2"
 UNKEYED_FORMATS = ("asmh-trial-state/1",)          # checkpoint 20: unkeyed digest; never trusted again
-RECONCILIATION_FORMAT = "asmh-trial-reconciliation/1"
+RECONCILIATION_FORMAT = "asmh-trial-reconciliation/2"           # signed by a registered owner key (CP21 N2-08)
+UNSIGNED_RECONCILIATION_FORMATS = ("asmh-trial-reconciliation/1",)  # plain JSON: never accepted again
+RECONCILIATION_REQUEST_FORMAT = "asmh-trial-reconciliation-request/1"
+RECONCILIATION_REQUEST = "reconciliation-request.json"
 IDENTITY_FILE = "trial-identity.json"
 LOCK_FILE = ".trial.lock"
 KEY_ENV = "ASMH_TRIAL_STATE_KEY_FILE"
@@ -488,32 +498,165 @@ def begin(state_dir: Path, *, reservation: str, env: Environment, budget_usd: fl
     return _write_record(state_dir, rec)
 
 
-def _reconcile(rec: dict, env: dict, reconciliation: Mapping[str, Any] | None,
-               reservation: str) -> tuple[tuple[str, ...], dict | None]:
-    """The environment fields that differ, each accepted by the reconciliation record or refused."""
+def _differs(rec: Mapping[str, Any], env: Mapping[str, Any]) -> list[str]:
     differs = [f for f in ENVIRONMENT_FIELDS if canonical(rec[f]) != canonical(env[f])]
     # a dirty work tree is not identified by its commit and tree: it never matches without reconciliation
     if "harness" not in differs and (rec["harness"].get("dirty") or env["harness"].get("dirty")):
         differs.insert(0, "harness")
+    return differs
+
+
+def reconciliation_binding(rec: Mapping[str, Any]) -> dict:
+    """What a reconciliation answers: the trial (reservation, project), its generation and the MAC of the exact
+    identity record (it changes with every generation and every write: a signed record is never reused)."""
+    return {"reservation": rec["reservation"], "project_id": rec["project_id"], "generation": rec["generation"],
+            "record_mac": rec["mac"], "previous_status": rec["status"],
+            "lost_process_allowance_usd": rec["process"].get("allowance_usd") if rec["status"] == RUNNING else None}
+
+
+def _write_request(state_dir: Path, rec: Mapping[str, Any], env: Mapping[str, Any], differs: list[str]) -> None:
+    """For the owner's ``reviewer_cli.py reconcile``: the change a refused resume met. Untrusted (a convenience to
+    show): the signed record is checked against the record's and this process's real values."""
+    body = {"format": RECONCILIATION_REQUEST_FORMAT, **reconciliation_binding(rec),
+            "changes": {f: {"from": rec[f], "to": env[f]} for f in differs}}
+    try:
+        atomic_write(Path(state_dir) / RECONCILIATION_REQUEST, json.dumps(body, indent=1, sort_keys=True).encode())
+    except OSError:                                   # the refusal stands; only the convenience file is missing
+        pass
+
+
+def reconciliation_body(rec: Mapping[str, Any], *, accept: Mapping[str, Any], reason: str, identity: str, role: str,
+                        key_id: str, lost_process_charged_usd: float | None = None,
+                        reconciled_at: str | None = None) -> dict:
+    """The unsigned reconciliation of the trial whose identity record is ``rec`` (read with the runner key)."""
+    from asmh.evals.source_review import SIGNER_ROLES
+    if role not in SIGNER_ROLES:
+        raise TrialStateError(f"a trial reconciliation is signed with an owner key in one of {list(SIGNER_ROLES)}, "
+                              f"not {role}")
+    if not (isinstance(reason, str) and reason.strip()):
+        raise TrialStateError("a trial reconciliation needs a reason")
+    if set(accept) - set(ENVIRONMENT_FIELDS):
+        raise TrialStateError(f"a trial reconciliation accepts only {ENVIRONMENT_FIELDS}")
+    for f, a in accept.items():
+        if not isinstance(a, Mapping) or canonical(a.get("from")) != canonical(rec[f]):
+            raise TrialStateError(f"the change of {f!r} does not start from the trial's recorded value (stale request)")
+    lost = None
+    if lost_process_charged_usd is not None:
+        if rec["status"] != RUNNING:
+            raise TrialStateError("a lost process's spend is stated only when the previous process was lost "
+                                  "(the record is RUNNING)")
+        lost = _amount(lost_process_charged_usd, "lost_process_charged_usd")
+        held = _amount(rec["process"].get("allowance_usd"), "lost process allowance_usd")
+        if lost > held + _EPS:
+            raise TrialStateError(f"reconciled lost-process spend {lost} exceeds that process's allowance {held}")
+    return {"format": RECONCILIATION_FORMAT, **reconciliation_binding(rec),
+            "accept": json.loads(canonical({f: {"from": a["from"], "to": a["to"]} for f, a in accept.items()})),
+            "lost_process_charged_usd": lost, "reason": reason.strip()[:2000],
+            "reviewer": {"identity": identity, "role": role, "key_id": key_id},
+            "reconciled_at": reconciled_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+def reconciliation_phrase(body: Mapping[str, Any]) -> str:
+    return "RECONCILE TRIAL " + sha256_bytes(canonical(dict(body))).split(":", 1)[-1][:16]
+
+
+def reconciliation_summary(body: Mapping[str, Any]) -> str:
+    """What the person is shown before signing: the trial, every changed field (old -> new) and the charge."""
+    lines = [f"Trial reconciliation: reservation {body['reservation']}, project {body['project_id']}, generation "
+             f"{body['generation']} (previous process: {body['previous_status']})"]
+    for f, a in sorted((body.get("accept") or {}).items()):
+        lines += [f"  {f}:", f"    from {json.dumps(a['from'], sort_keys=True)}",
+                  f"    to   {json.dumps(a['to'], sort_keys=True)}"]
+    if not body.get("accept"):
+        lines += ["  no environment change"]
+    held = body.get("lost_process_allowance_usd")
+    if held is not None:
+        stated = body.get("lost_process_charged_usd")
+        lines += [f"  lost process: allowance USD {held}; charged USD "
+                  + (f"{stated} (LOWERED by this signature)" if stated is not None else f"{held} (its full allowance)")]
+    lines += [f"  reason: {body['reason']}"]
+    r = body.get("reviewer") or {}
+    lines += [f"Signer {r.get('identity')} ({r.get('role')}, {r.get('key_id')})"]
+    return "\n".join(lines)
+
+
+def sign_reconciliation(body: Mapping[str, Any], credential: Any, confirm: Callable[[str], str]) -> dict:
+    """Sign after the person types the exact confirmation phrase shown with the change (as the human reviews are)."""
+    from asmh.evals.source_review import SIGNER_ROLES
+    if body.get("format") != RECONCILIATION_FORMAT:
+        raise TrialStateError("not a trial reconciliation")
+    r = body.get("reviewer") or {}
+    if (r.get("identity"), r.get("role"), r.get("key_id")) != (credential.identity, credential.role, credential.key_id):
+        raise TrialStateError("the reconciliation names another signer, role or key: not this credential")
+    if credential.role not in SIGNER_ROLES:
+        raise TrialStateError(f"a {credential.role} credential cannot sign a trial reconciliation")
+    phrase = reconciliation_phrase(body)
+    typed = confirm(reconciliation_summary(body) + f"\n\nType exactly: {phrase}\n")
+    if not isinstance(typed, str) or typed.strip() != phrase:
+        raise TrialStateError("the person did not confirm this exact reconciliation; nothing signed")
+    return {"body": dict(body), "confirmation": {"phrase": phrase, "method": "interactive"},
+            "signature": credential.sign(dict(body))}
+
+
+def verify_reconciliation(signed: Any, rec: Mapping[str, Any], trust: Any) -> dict:
+    """The body of a signed reconciliation of exactly this identity record, by an ACTIVE registered owner key.
+    TrialStateError otherwise: unsigned (plain JSON, the checkpoint 20 format), edited (the signature or the
+    confirmation fails), another trial or project, another generation or record state (stale or replayed), no
+    verifier."""
+    from asmh.core.api import AsmhError
+    from asmh.evals.source_review import SIGNER_ROLES
+    if isinstance(signed, Mapping) and signed.get("format") in UNSIGNED_RECONCILIATION_FORMATS:
+        raise TrialStateError(f"reconciliation record format {signed['format']!r} is unsigned plain JSON: never "
+                              f"accepted (sign one with tools/reviewer_cli.py reconcile: {RECONCILIATION_FORMAT})")
+    if not isinstance(signed, Mapping) or not isinstance(signed.get("body"), Mapping) or "signature" not in signed:
+        raise TrialStateError(f"reconciliation record is not a signed {RECONCILIATION_FORMAT} record")
+    body = json.loads(canonical(dict(signed["body"])))
+    if body.get("format") != RECONCILIATION_FORMAT:
+        raise TrialStateError(f"reconciliation record format must be {RECONCILIATION_FORMAT!r}")
+    if body.get("reservation") != rec["reservation"] or body.get("project_id") != rec["project_id"]:
+        raise TrialStateError("reconciliation record names another reservation or project; identity is never "
+                              "reconciled")
+    if body.get("generation") != rec["generation"]:
+        raise TrialStateError(f"reconciliation record is for generation {body.get('generation')!r}, the trial is at "
+                              f"{rec['generation']} (stale or premature record: remove it)")
+    if not hmac.compare_digest(str(body.get("record_mac")), rec["mac"]) \
+            or canonical(body) != canonical({**body, **reconciliation_binding(rec)}):
+        raise TrialStateError("reconciliation record answers another state of the trial's identity record (stale or "
+                              "replayed: remove it and sign the current one)")
+    done = {e.get("record_sha256") for e in rec["reconciliations"] if isinstance(e, Mapping)}
+    if sha256_bytes(canonical(body)) in done:
+        raise TrialStateError("reconciliation record was already applied (replayed)")
+    if (signed.get("confirmation") or {}).get("phrase") != reconciliation_phrase(body):
+        raise TrialStateError("reconciliation record has no confirmation for its exact content")
+    r = body.get("reviewer") or {}
+    if r.get("role") not in SIGNER_ROLES:
+        raise TrialStateError(f"reconciliation record is signed with an owner key in one of {list(SIGNER_ROLES)}")
+    if trust is None:
+        raise TrialStateError("no reviewer register to verify the reconciliation record's signature; refused")
+    try:
+        trust.verify(str(r.get("identity")), str(r["role"]), str(r.get("key_id")), body, signed.get("signature"),
+                     "trial reconciliation")
+    except AsmhError as exc:
+        raise TrialStateError(f"reconciliation record refused: {exc}") from None
+    if not (isinstance(body.get("reason"), str) and body["reason"].strip()):
+        raise TrialStateError("reconciliation record needs a reason and who decided (by)")
+    return body
+
+
+def _reconcile(rec: dict, env: dict, reconciliation: Mapping[str, Any] | None, trust: Any,
+               state_dir: Path) -> tuple[tuple[str, ...], dict | None]:
+    """The environment fields that differ, each accepted by the signed reconciliation record or refused."""
+    differs = _differs(rec, env)
     if reconciliation is None:
         if differs:
+            _write_request(state_dir, rec, env, differs)
             detail = "; ".join(f"{f}: {json.dumps(rec[f], sort_keys=True)[:300]} -> "
                                f"{json.dumps(env[f], sort_keys=True)[:300]}" for f in differs)
             raise TrialStateError(f"the resume runs in a different environment than the trial ({detail}); refused "
-                                  f"without an explicit reconciliation record ({RECONCILIATION_FORMAT})")
+                                  f"without an explicit reconciliation record signed by a registered owner key "
+                                  f"({RECONCILIATION_FORMAT}: tools/reviewer_cli.py reconcile)")
         return (), None
-    r = dict(reconciliation)
-    if r.get("format") != RECONCILIATION_FORMAT:
-        raise TrialStateError(f"reconciliation record format must be {RECONCILIATION_FORMAT!r}")
-    if r.get("reservation") != reservation or r.get("project_id") != rec["project_id"]:
-        raise TrialStateError("reconciliation record names another reservation or project; identity is never "
-                              "reconciled")
-    if r.get("generation") != rec["generation"]:
-        raise TrialStateError(f"reconciliation record is for generation {r.get('generation')!r}, the trial is at "
-                              f"{rec['generation']} (stale or premature record: remove it)")
-    if not (isinstance(r.get("reason"), str) and r["reason"].strip() and isinstance(r.get("by"), str)
-            and r["by"].strip()):
-        raise TrialStateError("reconciliation record needs a reason and who decided (by)")
+    r = verify_reconciliation(reconciliation, rec, trust)
     accept = r.get("accept") or {}
     if not isinstance(accept, dict) or set(accept) - set(ENVIRONMENT_FIELDS):
         raise TrialStateError(f"reconciliation record accepts only {ENVIRONMENT_FIELDS}")
@@ -521,6 +664,7 @@ def _reconcile(rec: dict, env: dict, reconciliation: Mapping[str, Any] | None,
         a = accept.get(f)
         if not isinstance(a, dict) or canonical(a.get("from")) != canonical(rec[f]) \
                 or canonical(a.get("to")) != canonical(env[f]):
+            _write_request(state_dir, rec, env, differs)
             raise TrialStateError(f"environment field {f!r} changed and the reconciliation record does not accept "
                                   "exactly this change (from the recorded value to the current one)")
     if set(accept) - set(differs):
@@ -529,20 +673,25 @@ def _reconcile(rec: dict, env: dict, reconciliation: Mapping[str, Any] | None,
     lost = r.get("lost_process_charged_usd")
     if lost is not None:
         lost = _amount(lost, "lost_process_charged_usd")
+    by = r["reviewer"]
     return tuple(differs), {"generation": rec["generation"], "fields": list(differs), "reason": r["reason"],
-                            "by": r["by"], "lost_process_charged_usd": lost, "record_sha256": sha256_bytes(canonical(r))}
+                            "by": by.get("identity"), "signer": {k: by.get(k) for k in ("identity", "role", "key_id")},
+                            "lost_process_charged_usd": lost, "record_sha256": sha256_bytes(canonical(r))}
 
 
 def resume(state_dir: Path, *, reservation: str, reservation_id: str, env: Environment,
            dispatch_budget_usd: float, process: Mapping[str, Any],
            store_spent_usd: Callable[[str], float], reconciliation: Mapping[str, Any] | None = None,
-           load_carry: Callable[[bytes], Any] = pickle.loads) -> Resumption:
+           load_carry: Callable[[bytes], Any] = pickle.loads, trust: Any = None) -> Resumption:
     """Resume the trial kept in `state_dir` on its continuation reservation `reservation_id` (`<reservation>-resume-<N>`,
     N = the generations so far; consumed by this generation). Every check runs BEFORE the carried state is loaded; any
-    failure raises TrialStateError with nothing loaded and nothing written. On success the record is RUNNING for this
+    failure raises TrialStateError with nothing loaded and nothing written (but ``reconciliation-request.json``, the
+    change an environment refusal met, for the owner's command). On success the record is RUNNING for this
     process. `store_spent_usd(project_id)`: what the trial's hash-chained store has counted against the project's
     budget account (store_spend_of); the cumulative spend is the larger of it and the record's (spend authority does
-    not rest on a file on the runner's disk alone)."""
+    not rest on a file on the runner's disk alone). `reconciliation`: a SIGNED reconciliation record, verified with
+    `trust` (ReviewerTrust over the reviewer register; CP21 cold review 2 N2-08); it is the only way to accept an
+    environment change or to lower a lost process's charge below its full allowance."""
     state_dir = Path(state_dir)
     rec = read_record(state_dir)
     if rec["reservation"] != reservation:
@@ -560,7 +709,7 @@ def resume(state_dir: Path, *, reservation: str, reservation_id: str, env: Envir
             and carry_ref.get("project_id") == project and "/" not in carry_ref["file"]):
         raise TrialStateError("identity record names its carried state inconsistently")
     env_d = _check_environment(env)
-    reconciled, rec_entry = _reconcile(rec, env_d, reconciliation, reservation)
+    reconciled, rec_entry = _reconcile(rec, env_d, reconciliation, trust, state_dir)
     recovery = {RUNNING: ABRUPT_PROCESS_LOSS, SUSPENDED: ORDERLY_SUSPENSION, STOPPED: ORDERLY_STOP}[rec["status"]]
     budget = float(rec["budget_usd"])
     unaccounted = 0.0
