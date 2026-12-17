@@ -6324,7 +6324,7 @@
    "evidence_scope": "COMPONENT",
    "integrated_tests": [
     "tests/dev/test_integration_flow.py::test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_composed_plane",
-    "tests/dev/test_project_memory_composed.py::test_a_builder_runs_writes_memory_only_through_the_pipeline_and_poisoned_entries_are_rejected",
+    "tests/dev/test_project_memory_composed.py::test_a_builder_run_writes_memory_only_through_the_pipeline_and_poisoned_entries_are_rejected",
     "tests/dev/test_project_memory_composed.py::test_reads_serve_only_the_run_identitys_own_project"
    ],
    "integration_pending": [
