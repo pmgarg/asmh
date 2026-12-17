@@ -39,6 +39,7 @@ from typing import Any, Mapping
 
 from asmh.core.api import PolicyDenied
 from asmh.security.api import plan_vm
+from asmh.verify import disk as DISK
 from asmh.verify.jobs import trust_zones
 from asmh.verify.service import RUNNER_SCRIPT, ExecResult, ExecutorUnavailable
 
@@ -48,7 +49,8 @@ VERIFY_INIT = "/asmh-verify-init"
 BOOT_ARGS = f"console=ttyS0 reboot=k panic=1 pci=off ro quiet init={VERIFY_INIT}"
 GUEST_FILES = {VERIFY_INIT: (GUEST_DIR / "verify_init.sh", "0100755"),
                "/opt/asmh/verify_agent.py": (GUEST_DIR / "verify_agent.py", "0100644"),
-               "/opt/asmh/inproc_runner.py": (RUNNER_SCRIPT, "0100644")}
+               "/opt/asmh/inproc_runner.py": (RUNNER_SCRIPT, "0100644"),
+               "/opt/asmh/disk_list.py": (GUEST_DIR / "disk_list.py", "0100644")}      # CR-0022
 MOUNT_POINTS = ("/ws", "/out", "/protected", "/runner")
 # pins shared with tools/bench_env.py (a test checks they are equal)
 FIRECRACKER_SHA256 = "sha256:7d3924e0c8761edafbf85cb2a94c268ffad249644a40fd02d4e15cde4c206f6e"
@@ -519,15 +521,22 @@ class FirecrackerExecutor:
     ready_s = 60 + BOOT_MARGIN_S       # candidate readiness wait of the black-box run (facts of SERVICE_NOT_READY)
 
     def blackbox(self, workspace: Path, service_command: list[str], port: int, protected: Path, targets: list[str],
-                 timeout_s: int, launch_env: Mapping[str, str] | None = None) -> ExecResult:
+                 timeout_s: int, launch_env: Mapping[str, str] | None = None,
+                 disk: Mapping | None = None) -> ExecResult:
         """Candidate VM (service on vsock TEST_INTERFACE_PORT) + driver VM (protected test, no candidate code), joined
         only by the host relay. The candidate holds no test file and can open no connection anywhere.
         `launch_env` (CR-0020, run 39): the startup settings the controller validated for this test, set in the
-        environment of this (fresh, per-test) candidate VM's service only; `port` is already the port they select."""
+        environment of this (fresh, per-test) candidate VM's service only; `port` is already the port they select.
+        `disk` (CR-0022): the service runs in a size-capped tmpfs working directory the guest agent lists before the
+        start; after the driver VM ended the host asks the agent on DISK_CONTROL_PORT (never relayed) to stop the
+        candidate and list it again; both listings are read from the job drive after the VM exited."""
         from asmh.verify.service import DRIVER_BOOT
         env = guest_launch_env(launch_env)
-        cand = self._boot("service", {"argv": list(service_command), "port": int(port),
-                                      "vsock_port": TEST_INTERFACE_PORT, "ready_s": 60, **({"env": env} if env else {})},
+        dreq = guest_disk(disk)
+        argv = DISK.service_command_for(service_command, disk, workspace) if dreq else list(service_command)
+        cand = self._boot("service", {"argv": argv, "port": int(port),
+                                      "vsock_port": TEST_INTERFACE_PORT, "ready_s": 60, **({"env": env} if env else {}),
+                                      **({"disk": dreq} if dreq else {})},
                           workspace, None, timeout_s + 60, vsock=True)
         relay, drv = None, None
         try:
@@ -548,6 +557,7 @@ class FirecrackerExecutor:
             to = self._wait(drv, timeout_s + BOOT_MARGIN_S)
             self._end(drv)
             res = self._result(drv, to, "/.asmh/out/io/junit.xml", False)
+            listing = self._stop_and_list(cand) if dreq else None
             self._end(cand)
             with self._lock:
                 self._check_booted()
@@ -556,7 +566,8 @@ class FirecrackerExecutor:
             not_ready = res.exit_code == 3 and res.junit is None
             if not_ready:
                 tail = "candidate service never became ready on its test interface\n" + tail
-            return ExecResult(res.exit_code, res.timed_out, res.junit, tail, not_ready, clog if not_ready else "")
+            return ExecResult(res.exit_code, res.timed_out, res.junit, tail, not_ready, clog if not_ready else "",
+                              listing)
         finally:
             if relay is not None:
                 relay.close()
@@ -565,6 +576,39 @@ class FirecrackerExecutor:
                 self._cleanup(drv)
             self._end(cand)
             self._cleanup(cand)
+
+    def _stop_and_list(self, cand: _Vm) -> dict:
+        """CR-0022: ask the candidate VM's agent to stop the service and list its working directory, wait for the VM to
+        settle, then read both listings from its job drive (written by the root agent, never by the candidate)."""
+        try:
+            c = candidate_connect(str(cand.dir / "v.sock"), DISK_CONTROL_PORT, 10.0)
+            try:
+                c.settimeout(DISK_STOP_S)
+                c.sendall(b"stop\n")
+                ack = c.recv(16)
+            finally:
+                c.close()
+        except OSError as e:
+            ack = b""
+            why = f"{type(e).__name__}: {e}"
+        else:
+            why = "no acknowledgement"
+        self._end(cand)
+        if ack.strip() != b"done":
+            return {"error": f"the candidate VM did not stop and list its working directory ({why})"[:300]}
+        out: dict = {"source": "microvm_guest_agent"}
+        for k, f in (("start", "disk_start.json"), ("end", "disk_end.json")):
+            raw = debugfs_cat(cand.job, f"/.asmh/out/{f}")
+            st = debugfs_stat(cand.job, f"/.asmh/out/{f}")
+            if raw is None or not st or st["uid"] != 0 or st["mode"] & 0o022 or st.get("type") != "regular":
+                return {"error": f"the {k} listing of the working directory is missing or not the agent's"}
+            try:
+                out[k] = json.loads(raw)
+            except ValueError:
+                return {"error": f"the {k} listing of the working directory is not readable"}
+            if out[k].get("error"):
+                return {"error": str(out[k]["error"])[:300]}
+        return out
 
     def _wait_ready(self, cand: _Vm, deadline: float) -> bool:
         uds = str(cand.dir / "v.sock")
@@ -584,6 +628,21 @@ class FirecrackerExecutor:
 # the guest agent's own environment (asmh/verify/guest/verify_agent.py ENV): a launch setting never replaces one
 GUEST_ENV_NAMES = frozenset({"PATH", "PYTHONHASHSEED", "PYTHONDONTWRITEBYTECODE", "PYTEST_DISABLE_PLUGIN_AUTOLOAD", "TZ",
                              "HOME", "LANG"})
+
+
+DISK_CONTROL_PORT = 1022            # the guest agent's stop-and-list port (verify_agent.DISK_CONTROL_PORT), never relayed
+DISK_STOP_S = 120
+
+
+def guest_disk(disk: Mapping | None) -> dict | None:
+    """The guest job's CR-0022 disk request for a test's disk expectation (None: none). Refused when not admissible."""
+    if disk is None:
+        return None
+    why = DISK.disk_expectation_problems({"disk": disk, "mode": "BLACK_BOX"})
+    if why:
+        raise PolicyDenied(f"disk expectation refused: {why[:3]}")
+    return {"start": DISK.disk_expectation({"disk": disk})["start"], "mib": DISK.WORK_MIB,
+            "max_entries": DISK.LIST_MAX_ENTRIES, "max_hash_bytes": DISK.LIST_MAX_HASH_BYTES}
 
 
 def guest_launch_env(launch_env: Mapping[str, str] | None) -> dict[str, str]:
@@ -634,5 +693,5 @@ def trusted_report(job_image: Path) -> str | None:
 
 
 __all__ = ["FIRECRACKER_SHA256", "FirecrackerExecutor", "GUEST_FILES", "ISOLATION_CLASS", "KERNEL_SHA256",
-           "TEST_INTERFACE_PORT", "VsockRelay", "debugfs_stat", "make_verify_rootfs", "trusted_report", "vm_config",
+           "DISK_CONTROL_PORT", "guest_disk", "TEST_INTERFACE_PORT", "VsockRelay", "debugfs_stat", "make_verify_rootfs", "trusted_report", "vm_config",
            "verification_executor", "vm_config_problems"]

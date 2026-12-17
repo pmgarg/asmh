@@ -50,8 +50,9 @@ REVIEW_EXPIRES_S = 7 * 86400
 
 def review_binds(item: Mapping) -> dict:
     """What a TEST_REVIEW of an awaiting test must bind (ProtectedTestStore.review_binding_problems checks the same):
-    the body digest and, for a test with launch settings, their configuration digest (CR-0020)."""
-    extra = [item["launch_configuration_digest"]] if item.get("launch_configuration_digest") else []
+    the body digest and, for a test with launch settings, their configuration digest (CR-0020) and, for a test with a
+    disk expectation, its digest (CR-0022)."""
+    extra = [item[k] for k in ("launch_configuration_digest", "disk_expectation_digest") if item.get(k)]
     return {"artifact_digests": [item["body_digest"], *extra], "requirement_versions": [dict(item["requirement"])]}
 
 
@@ -64,7 +65,9 @@ def _request_review(approvals: Any, project_id: str, item: Mapping, requested_by
                              required_role=required_role, expires_in_s=REVIEW_EXPIRES_S,
                              idempotency_key=f"test-review:{h}:{r['id']}@{r['version']}:{item['body_digest']}"
                                              + (f":{item['launch_configuration_digest']}"
-                                                if item.get("launch_configuration_digest") else "") + f":{attempt}")
+                                                if item.get("launch_configuration_digest") else "")
+                                             + (f":{item['disk_expectation_digest']}"
+                                                if item.get("disk_expectation_digest") else "") + f":{attempt}")
 
 
 def protected_test_binds(store_of: Callable[[str], Any]) -> Callable[[Any, str], dict | None]:
@@ -98,7 +101,9 @@ def review_request_port(approvals: Any, store_of: Callable[[str], Any], *, reque
             raise Conflict(f"protected test {handle}: the admitted body is not the submitted one")
         item = {"handle": handle, "body_digest": f["body_digest"], "requirement": dict(f["requirement"]),
                 **({"launch": f["launch"], "launch_configuration_digest": f["launch_configuration_digest"]}
-                   if f.get("launch_configuration_digest") else {})}
+                   if f.get("launch_configuration_digest") else {}),
+                **({"disk": f["disk"], "disk_expectation_digest": f["disk_expectation_digest"]}    # CR-0022
+                   if f.get("disk_expectation_digest") else {})}
         return _request_review(approvals, project_id, item, requested_by, required_role)
     return request
 

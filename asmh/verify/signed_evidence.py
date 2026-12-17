@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import AsmhError, ValidationError, bytes_digest, new_id, record_digest
 from asmh.verify.attempts import evidence_id_for
+from asmh.verify.disk import obligation_disk
 from asmh.verify.launch import DEFAULT_LAUNCH, run_launch
 from asmh.verify.rubrics import EvidenceFact, HeldEvidence
 
@@ -79,6 +80,8 @@ class EvidencePublisher:
                                 for r in rs)[:2000]
             gaps = list(run.gaps)
             eid = evidence_id_for(attempt_id, ob) if attempt_id is not None else new_id("evd")
+            # CR-0022: the obligation's disk observation, bound to this evidence id (attempt) and the candidate
+            dsk = obligation_disk(ob, rs, evidence_id=eid, candidate=run.candidate.commit)
             # run 32: the obligation's result is evidence for EVERY criterion it covers in the approved design (passed
             # in ``obligation_criteria``: the controller's job leaves out CLI-only criteria and requirements without a
             # version), one CRITERION record each; the test's own criterion keeps the obligation's id and key
@@ -93,6 +96,9 @@ class EvidencePublisher:
                                    details, gaps, ob)
                 if launch != DEFAULT_LAUNCH:       # CR-0020: binds the exact configuration (absent = default launch)
                     rec["launch_configuration_digest"] = launch
+                if dsk:                            # CR-0022: binds the expectation, both snapshots and the diff
+                    rec.update({k: dsk[k] for k in ("disk_expectation_digest", "disk_observation_digest",
+                                                    "disk_snapshots")})
                 out.append(rec)
         return out
 

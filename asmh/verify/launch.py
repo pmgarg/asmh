@@ -36,6 +36,7 @@ from typing import Any, Iterable, Mapping
 
 from asmh.core.api import ValidationError, record_digest
 from asmh.schemas import k5
+from asmh.verify.disk import DISK_SCHEMA
 
 CR = "CR-0020"
 NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
@@ -112,9 +113,12 @@ def overlay_schemas() -> dict[str, dict]:
                                              "uniqueItems": True}
     pt = copy.deepcopy(k5().schema("artifacts/protected-test.schema.json"))
     pt["$id"] = pt["$id"].replace("protected-test.schema.json", "protected-test.cr-0020.schema.json")
-    pt["title"] = f"{pt.get('title', '')} ({CR} overlay)"
+    pt["title"] = f"{pt.get('title', '')} ({CR} + CR-0022 overlay)"
     pt["properties"]["launch"] = _LAUNCH
+    pt["properties"]["disk"] = copy.deepcopy(DISK_SCHEMA)          # CR-0022: controller view of the candidate's disk
     pt["allOf"] = list(pt.get("allOf", [])) + [{"if": {"required": ["launch"]},
+                                                "then": {"properties": {"mode": {"const": "BLACK_BOX"}}}},
+                                               {"if": {"required": ["disk"]},
                                                 "then": {"properties": {"mode": {"const": "BLACK_BOX"}}}}]
     digest = {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
     os_ = copy.deepcopy(k5().schema("artifacts/obligation-set.schema.json"))
@@ -125,10 +129,20 @@ def overlay_schemas() -> dict[str, dict]:
     os_["properties"]["observed"]["items"]["properties"]["launch_configuration_digest"] = dict(digest)
     os_["properties"]["observed"]["items"]["properties"]["launch_settings"] = copy.deepcopy(
         _LAUNCH["properties"]["settings"])
+    os_["properties"]["expected"]["items"]["properties"]["side_effects"] = {                           # CR-0022
+        "type": "array", "items": {"type": "string"}, "uniqueItems": True}
+    os_["properties"]["observed"]["items"]["properties"]["disk_expectation_digest"] = dict(digest)     # CR-0022
+    os_["properties"]["observed"]["items"]["properties"]["disk_observation_digest"] = dict(digest)
+    os_["properties"]["observed"]["items"]["properties"]["disk_observation"] = {"type": "object"}
     ve = copy.deepcopy(k5().schema("entities/verification-evidence.schema.json"))
     ve["$id"] = ve["$id"].replace("verification-evidence.schema.json", "verification-evidence.cr-0020.schema.json")
     ve["title"] = f"{ve.get('title', '')} ({CR} overlay)"
     ve["properties"]["launch_configuration_digest"] = dict(digest)
+    ve["properties"]["disk_expectation_digest"] = dict(digest)                                        # CR-0022
+    ve["properties"]["disk_observation_digest"] = dict(digest)
+    ve["properties"]["disk_snapshots"] = {"type": "array", "items": {
+        "type": "object", "additionalProperties": False, "required": ["test_digest", "start_digest", "end_digest"],
+        "properties": {"test_digest": dict(digest), "start_digest": dict(digest), "end_digest": dict(digest)}}}
     return {"artifacts/design-compilation.cr-0020.schema.json": dc, "artifacts/protected-test.cr-0020.schema.json": pt,
             "artifacts/obligation-set.cr-0020.schema.json": os_,
             "entities/verification-evidence.cr-0020.schema.json": ve}

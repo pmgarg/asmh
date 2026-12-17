@@ -196,3 +196,10 @@ from asmh.verify.capabilities import (BLACK_BOX_TEST, CAPABILITIES, HUMAN_REVIEW
 
 __all__ += ["BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "design_routes",
             "obligation_route", "register", "route_problem_for_test", "unroutable"]
+
+# CR-0022: controller view of the candidate's disk (protected-test `disk` expectation)
+from asmh.verify.disk import (SCOPES as DISK_SCOPES, STARTS as DISK_STARTS, disk_expectation,  # noqa: E402
+                              disk_expectation_digest, disk_expectation_problems, side_effects)
+
+__all__ += ["DISK_SCOPES", "DISK_STARTS", "disk_expectation", "disk_expectation_digest", "disk_expectation_problems",
+            "side_effects"]

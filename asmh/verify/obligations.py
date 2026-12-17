@@ -73,7 +73,10 @@ def expected_obligations(compilation: Mapping | None, criteria: Iterable[str],
             out[o["id"]] = {"id": o["id"], "kind": "CRITERION", "ref": ",".join(sorted(set(o["criteria"]) & crit)),
                             "mandatory": True, "requires_controller_observation": o.get("tier") == 2,
                             # CR-0020: the settings its tests launch the candidate with (B's currency check reads it)
-                            **({"launch_settings": sorted(o["launch_settings"])} if o.get("launch_settings") else {})}
+                            **({"launch_settings": sorted(o["launch_settings"])} if o.get("launch_settings") else {}),
+                            # CR-0022: side-effecting obligations (B's T12 guard needs the disk observation for them)
+                            **({"side_effects": sorted(map(str, se))} if (se := ((o.get("contract") or {}).get(
+                                "expected") or {}).get("side_effects")) else {})}
     for f in frozen:                       # frozen at lease: kept even if a later compilation drops or weakens them
         cur = out.get(f["id"])
         if cur is None:
@@ -81,6 +84,8 @@ def expected_obligations(compilation: Mapping | None, criteria: Iterable[str],
         else:                              # never weaker than either version
             if f.get("launch_settings") and sorted(f["launch_settings"]) != cur.get("launch_settings"):
                 cur["launch_settings"] = sorted(set(cur.get("launch_settings") or ()) | set(f["launch_settings"]))
+            if f.get("side_effects"):
+                cur["side_effects"] = sorted(set(cur.get("side_effects") or ()) | set(f["side_effects"]))
             cur["mandatory"] = cur["mandatory"] or bool(f["mandatory"])
             cur["requires_controller_observation"] = (cur["requires_controller_observation"]
                                                       or bool(f["requires_controller_observation"]))

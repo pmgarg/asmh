@@ -13,7 +13,10 @@ Routes (the integration code as of CR-0020):
 * ``BLACK_BOX_TEST`` (C13.1 candidate_blackbox, CONTROLLER_OBSERVED, tier 1 or 2): a protected pytest file in the
   controller's driver container calling the candidate over one per-test internal network (HTTP/TCP at ASMH_TARGET). The
   candidate is the harness's Python service command, started once per test, with only declared launch settings
-  (CR-0020); read-only workspace, /tmp tmpfs, no dependency services, no restart, no view of its disk or logs.
+  (CR-0020); read-only workspace, /tmp tmpfs, no dependency services, no restart, no view of its logs. CR-0022: a
+  test that declares a ``disk`` expectation gets a separate writable working directory the controller lists after it
+  stopped the candidate (created/changed/removed paths, CONTROLLER_OBSERVED); obligations with expected side_effects
+  route here and their tests must declare it.
 * ``IN_PROCESS_TEST`` (candidate_in_process, CANDIDATE_REPORTED): pytest inside the candidate's sandbox. Never satisfies
   an obligation that needs controller observation (tier 2), so it routes tier 1 only.
 * ``PRODUCT_JOURNEY`` (product validation MERGE_CANDIDATE session): QA-attested journeys with api, cli, restart,
@@ -24,6 +27,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from asmh.verify.disk import side_effects
 from asmh.verify.obligations import cli_only_criteria, served_over_network
 
 BLACK_BOX_TEST, IN_PROCESS_TEST, PRODUCT_JOURNEY, HUMAN_REVIEW = (
@@ -41,6 +45,7 @@ CAPABILITIES: dict[str, dict[str, Any]] = {
         "operators": ALL_OPERATORS - {"EMITS"},
         "launch_settings": True, "restart": False, "stored_files": False, "dependency_services": False,
         "events": False, "concurrency": False, "runtime_languages": frozenset({"python"}),
+        "disk_view": frozenset({"working_directory"}),                  # CR-0022
     },
     IN_PROCESS_TEST: {
         "channel": "CANDIDATE_REPORTED", "tiers": (1,),
@@ -130,9 +135,9 @@ def obligation_route(obligation: Mapping, compilation: Mapping) -> tuple[str | N
         return None, f"{oid}: assertion operators {bad_ops} cannot be observed over the network interface"
     if expected.get("events_emitted"):
         return None, f"{oid}: expected events_emitted needs an event bus the verifier can observe"
-    if expected.get("side_effects"):
-        return None, (f"{oid}: expected side_effects (files or state outside the HTTP interface) need a product-"
-                      "validation journey (stored-state step) or a controller view of the candidate's disk")
+    # CR-0022: expected side_effects are observed by the controller's view of the candidate's working directory; the
+    # test must declare which paths may change (route_problem_for_test), the human TEST_REVIEW judges that it captures
+    # the side effect
     text = " ".join(str(x) for x in (contract.get("preconditions") or []) + (contract.get("sequence") or [])).lower()
     if any(w in text for w in RESTART_WORDS[:3]):
         return None, f"{oid}: the contract needs a restart of the candidate, which a protected test cannot request"
@@ -164,6 +169,9 @@ def route_problem_for_test(test: Mapping, obligation: Mapping, compilation: Mapp
                 "protected test is admitted for it")
     if route == BLACK_BOX_TEST and mode != "BLACK_BOX":
         return f"obligation {obligation.get('id')} needs a BLACK_BOX test (controller-observed)"
+    if route == BLACK_BOX_TEST and side_effects(obligation) and test.get("disk") is None:
+        return (f"obligation {obligation.get('id')} expects side effects {side_effects(obligation)[:3]}: its BLACK_BOX "
+                "test must declare the disk expectation the controller observes (CR-0022)")
     return None
 
 
