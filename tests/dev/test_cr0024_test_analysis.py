@@ -323,3 +323,57 @@ def test_a_cli_refusal_is_a_negative_case():
     body = (b"import subprocess\n\n\ndef test_refused():\n    p = subprocess.run(['setup.sh', '--bad'])\n"
             b"    assert p.returncode != 0\n")
     assert TA._negative(__import__("ast").parse(body)) is True
+
+
+# ------------------------------------------------------------------ A's follow-up: refusals through parametrised helpers
+PARAM = """import json, os, urllib.request, urllib.error
+from http import HTTPStatus
+
+
+def _call(path):
+    try:
+        with urllib.request.urlopen(os.environ['ASMH_TARGET'] + path, timeout=10) as r:
+            return r.status, json.load(r)
+    except urllib.error.HTTPError as e:
+        return e.code, {}
+
+
+def _expect(status, payload, want_status, want=None, *, message=None):
+    assert status == want_status
+    if want is not None:
+        assert payload == want
+    if message is not None:
+        assert message in payload.get('error', '')
+
+
+def _relay(status, payload, code):
+    _expect(status, payload, code)
+
+
+def test_criterion():
+    status, payload = _call('/add?a=x&b=3')
+    %s
+"""
+
+
+@pytest.mark.parametrize("call", [
+    "_expect(status, payload, 400, {})",                       # positional
+    "_expect(status, payload, want_status=422)",               # keyword
+    "_expect(status, payload, HTTPStatus.BAD_REQUEST)",        # an HTTPStatus member as the argument
+    "_relay(status, payload, 400)",                            # bound through a second helper
+    "_expect(status, payload, 200, message='invalid operand')",  # an error word bound to the compared parameter
+])
+def test_a_refusal_asserted_through_a_parametrised_helper_is_a_negative_case(call):
+    body = (PARAM % call).encode()
+    a = TA.analyse(_rec(body, polarity="REFUSAL"), body, _ob("REFUSAL"), COMP, values=["400"] if "400" in call else None,
+                   polarity="REFUSAL")
+    assert a["checks"]["negative_case"]["ok"] is True, a["checks"]
+    assert a["checks"]["assertion"]["ok"] is True
+
+
+@pytest.mark.parametrize("call", ["_expect(status, payload, 200, {'sum': 3})", "_relay(status, payload, 201)",
+                                  "_expect(status, payload, code)"])
+def test_a_success_status_through_a_helper_is_still_not_a_negative_case(call):
+    body = (PARAM % ("code = 400\n    " + call if "code)" in call else call)).encode()
+    neg = TA.analyse(_rec(body), body, _ob(), COMP, polarity="REFUSAL")["checks"]["negative_case"]["ok"]
+    assert neg is ("code)" in call)                     # a local constant (code = 400) is bound too
