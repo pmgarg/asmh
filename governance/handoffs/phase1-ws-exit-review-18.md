@@ -8,9 +8,9 @@ owner under `candidates/integration/findings/`). The equivalent-defect search ac
 
 ## CP17-01 / CP18-01: real-model SDLC run and the agent correction lifecycle (A, C, D; P0)
 
-Not closed: no real-model run has yet reached a verified increment (evidence class FUNCTIONAL_SDLC). Every run is
+Not closed: no real-model run has yet completed the SDLC end to end (evidence class FUNCTIONAL_SDLC). Run 43 built and independently verified the product and passed the install journey; its merge waits on the owner's human source review (CR-0017), which only the owner can sign. Every run is
 provider-backed through the budgeted gateway, every agent run in a Firecracker microVM, and classified honestly by
-`tests/dev/kvm_real_model_trial.py`. Runs 10-28 use Sonnet 5.5. Run 21 was cancelled (USD 0.30 upper bound recorded).
+`tests/dev/kvm_real_model_trial.py`. Runs 10-43 use Sonnet 5.5. Run 21 was cancelled (USD 0.30 upper bound recorded).
 
 | Run | Furthest point | Root cause of the stop | Class fix |
 |---|---|---|---|
@@ -34,6 +34,21 @@ provider-backed through the budgeted gateway, every agent run in a Firecracker m
 | 26 49649101892 | **first agent-written build task passed independent verification (attempt 0)**; packaging task T10 | no phase 1 test mode can observe build.sh/install.sh | owner CR-0018 (install journey in product validation); D batch 57; A admission refuses all-CLI-only build tasks (7bbce14) |
 | 27 49658098874 | none (0 model calls) | not determined; runs STARTING -> EXPIRED; scripted kvm-eval on the same commit passed | outbox failures in the report; did not recur in run 28 |
 | 28 49701380954 | DESIGN (DISCOVERY, ELICITATION, RESEARCH SUCCEEDED) | CR-0018's informational coverage key was rendered as a finding, refusing a COMPLETE design | derive_coverage holds finding lists only (ws-a-core 63ac443), composed test through C's in-run check |
+| 29 49712859007 | all stages + server build task verified | builders used main as source branch; merge refused only after SUCCEEDED | C cp16x (pinned merge-request rule); D cp37 (request-time merge checks, T20 integration refusal) |
+| 30 49718242631 | merge (J03) | merge tree mapped an UNVERIFIABLE run outcome to FAIL | D cp38 (merge_tree_passes by expected obligations) |
+| 31 49726783522 | merge refused (FR-VR-37/K04) | planner split service and packaging; every merge session validates the whole product | owner CR-0019 (first build task carries the whole installable product); A admission first_increment_errors; C cp16z |
+| 32 49748005936 | **first MERGED increment**; P10 | one evidence record per obligation; no record for CLI-only criteria | D cp40/cp41 (per-criterion records, CLI-only evidence from the PASS merge session); B suite_environments |
+| 33 49765288788 | merged; P10 (12/19 criteria) | QA stand-in registered the manifest before DESIGN; merge still authorised | D cp42 (manifest rechecked against the current design); A stand-in waits for the design |
+| 34 49774162262 | merge refused (install journey) | install.sh run in the install target; pure GET called a write | D cp43 ({source} argv, pure operations); A stand-in |
+| 35 49785934896 | 4 build attempts | a $PORT criterion no black-box test could observe | owner CR-0020 (launch settings); D cp44 test dispute route |
+| 36 49820957946 | merged, PV PASS; P10 | CLI interfaces had no implements link | D cp48 (controller observation per CLI record); A $NAME criterion rule (PORT test was vacuous) |
+| 37 49835531835 | **first past P10**; system verification UNVERIFIABLE | CLI-only criteria never get a level-2 result; spec dropped $PORT; shim refused CR-0020 fields | D cp49; owner CR-0021 (request coverage, C cp17f, B cp38); C cp17h |
+| 38 49853273154 | DESIGN | stage task budget (40% of USD 2.9) below spend + one reservation | larger run budget (owner cap USD 59.70); D cp50 (driver follows the launched port) |
+| 39 49871140087 | build verification (crash) | microVM black-box executor had no launch settings | D cp52 (guest launch env), cp51 (TEST_REVIEW binds the launch) |
+| 40 49877675828 | build verified after one repair, PV install journey PASS; merge refused | prohibition constraint graph UNEVALUATED; no human path for the judged source review | D batch 73; EXIT runner source review packet signed by the owner (owner card 19:51 UTC Dec 16: review after the run) |
+| 41 49893759862 | build verified attempt 0; merge waits on review | P03/P04 advanced on 2 of 9 approved drafts (spec dropped 400/health/$PORT/build.sh) | C cp17k approved-set coverage; A P03/P04/P07/committer gates; operator re-decides on a changed review |
+| 42 49908080832 | DESIGN (11 requirements, 23 criteria approved) | no DESIGN call for 15 min: SDK 600 s header timeout, silent retries | C cp17l model-channel keep-alive; report lists in-flight calls |
+| 43 49920591244 | **design accepted; build verified attempt 0 (8 obligations PASS: sum, 400, health, PORT, no auth, no persistence, stdlib, fallback); install journey PASS**; merge waits only on the owner's source review | DESIGN task suspended after its accepted compilation (budget share) | stage task budget 60% (A 81827e8); production check at stage-task creation still open (RM-42) |
 
 CR-0017 (owner cards 2026-12-15 09:03 and 09:04 UTC) made the development QA stand-in able to verify this product:
 installer file writes are product state (cli journey step + file expectation) and spec prohibitions are checked by a
