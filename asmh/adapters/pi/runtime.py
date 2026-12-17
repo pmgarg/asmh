@@ -181,6 +181,7 @@ class Runtime:
         self.suspended: str | None = None
         self.config_refused: str | None = None    # a workspace-supplied Pi configuration was found (never applied)
         self.start_failed: str | None = None      # Pi could not be started at all (the reason, for the K1 result)
+        self.last_model_call: dict[str, Any] | None = None   # the last call the model tap saw answered
         self.calls: list[dict[str, Any]] = []
         self._lock = threading.Lock()
         self.run_span = secrets.token_hex(8)          # K1 section 9: every runtime span hangs under asmh.run
@@ -226,6 +227,7 @@ class Runtime:
             "asmh.max_tokens": self.cfg.get("max_tokens"),
             "asmh.profile_max_output_tokens": self.cfg.get("profile_max_output_tokens"),
             **({"error.type": call["error"]} if call.get("error") else {})})
+        self.last_model_call = {"status": call.get("status"), "error": call.get("error")}
         if call.get("stop_reason") == "max_tokens":    # run 20: a cut-off answer is never silent
             print(f"asmh: model call stopped at max_tokens ({self.cfg.get('max_tokens')}): the "
                   "answer, including any tool call in it, is truncated", file=sys.stderr)
@@ -584,8 +586,9 @@ class Runtime:
             print(f"asmh: claims naming no criterion of this task were dropped: {refused[:5]}", file=sys.stderr)
         usage = {"tokens_in": 0, "tokens_out": 0, "cost_usd": 0, "wall_seconds": round(time.monotonic() - t0, 3)}
         failure, commit = None, None
+        failed_call = self.failed_last_call()
         if not self.config_refused and not self.start_failed and not self.suspended and not timed_out \
-                and self.pi.returncode == 0:
+                and self.pi.returncode == 0 and failed_call is None:
             commit = commit_workspace(self.ws, f"asmh run {self.cfg['run_id']}",
                                       read_only=self.cfg.get("workspace_mode") == "ro")
         if self.config_refused:
@@ -599,6 +602,8 @@ class Runtime:
         elif self.pi.returncode != 0:
             status, failure = "FAILED", {"class": gateway_failure_class(text),
                                          "detail": f"pi exited {self.pi.returncode}"}
+        elif failed_call is not None:
+            status, failure = "FAILED", failed_call
         elif commit is None:
             status, failure = "FAILED", {"class": "ENVIRONMENT",
                                          "detail": "workspace is not a git repository or the commit failed"}
@@ -606,6 +611,22 @@ class Runtime:
             status = "COMPLETED"
         return status, failure, {"final_message": text[-20000:] or "(no output)", "usage": usage,
                                  "changed_files": changed, "artifacts": arts, "commit": commit, "claims": claims}
+
+    def failed_last_call(self) -> dict[str, str] | None:
+        """cp21 scale preflight: Pi 0.73 exits 0 with no output when its last model call failed after a context
+        overflow recovery (a 413 request_too_large from the model channel), so an exit code of 0 alone is never
+        taken for a completion: a run whose last observed model call was refused ends FAILED with that refusal."""
+        c = self.last_model_call
+        status = c.get("status") if c else None
+        if not c or (isinstance(status, int) and status < 400 and not c.get("error")):
+            return None
+        cls = {413: "POLICY", 403: "POLICY", 429: "BUDGET_EXHAUSTED"}.get(status) if isinstance(status, int) else None
+        if cls is None and re.search(r"413|too_large", str(c.get("error"))):
+            cls = "POLICY"
+        if cls is None:
+            cls = "INFRASTRUCTURE" if isinstance(status, int) and status >= 500 else "UNKNOWN"
+        return {"class": cls, "detail": f"pi exited without an answer: its last model call failed (status {status}, "
+                                        f"{c.get('error')})"[:2000]}
 
     def _submit(self, status: str, failure: Mapping[str, str] | None, body: Mapping[str, Any],
                 attempt: int) -> dict[str, Any] | None:
@@ -631,6 +652,7 @@ class Runtime:
 
 GATEWAY_ERRORS = (("budget_exhausted", "BUDGET_EXHAUSTED"),      # the run's gateway refused the reservation
                   ("gateway_refused", "POLICY"),                  # route, model, inventory or request policy
+                  ("request_too_large", "POLICY"),                # over the gateway's or channel's size limit
                   ("gateway_upstream_error", "INFRASTRUCTURE"))   # the provider could not be reached
 
 

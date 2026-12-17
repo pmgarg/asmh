@@ -374,7 +374,7 @@ def test_loop_warns_durably_on_the_third_call_and_suspends_the_task_through_t07_
     assert lease_of(t.data).lease_id is None                                   # authority released (lease.release)
     with plat.store.read() as u:
         ev = [thaw(e.envelope) for e in u.events.since(0, project_id=plat.prj) if e.subject_id == impl
-              and e.type == "task.transitioned" and "T07" in json.dumps(thaw(e.envelope))]
+              and e.type == "task.transitioned" and thaw(e.envelope)["payload"]["command"]["transition_id"] == "T07"]
     assert len(ev) == 1 and "asmh-loop-monitor" in json.dumps(ev[0])           # one durable T07, by the monitor
     assert "LOOP_DETECTED" in json.dumps(ev[0])                                # with the reason in the event
     assert any(a.data.get("kind") == "ESCALATION" for a in plat.listing("approval"))

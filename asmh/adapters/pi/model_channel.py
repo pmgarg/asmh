@@ -102,8 +102,16 @@ def serve_model_channel(sock_path: str | Path, handler: Handler, *, head_wait_s:
                         raise ValueError("request body too large")
                     body = self.rfile.read(n) if n else b""
             except ValueError as e:
-                self._reply(413, "application/json",
-                            json.dumps({"error": {"type": "request_too_large", "message": str(e)}}).encode())
+                # the body is not read, so the connection is closed after the answer: kept alive, the unread body
+                # was parsed as the next request and answered 414, hiding the 413 (cp21 scale preflight)
+                self.close_connection = True
+                self.send_response(413)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Connection", "close")
+                out = json.dumps({"error": {"type": "request_too_large", "message": str(e)}}).encode()
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
                 return
             headers = {k: v for k, v in self.headers.items()}
             got: list = []

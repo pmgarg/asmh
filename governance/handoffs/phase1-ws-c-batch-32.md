@@ -776,3 +776,37 @@ Search on phase1/ws-exit-integration 29f0e14 for planes binding a fixed model: A
 - Follow-up 1 (equivalent defect: any other crash also died silently until lease expiry): Runtime.run wraps the whole run; any exception in the runtime submits FAILED class INFRASTRUCTURE "runtime crashed: <type>: <msg> at <file:line>" (key <run>:result:crash), kills Pi, stops heartbeats; exit 2 if not deliverable.
 - Follow-up 2: task_context._json thaws committed data before json.dumps and renders compact JSON. Before, default=str turned every FrozenDict record into Python `FrozenDict({...})` text: bigger prompts, and not the JSON shape the agent must send back.
 - Tests: test_pi_adapter (prompt never in argv at 200 KB; crash -> FAILED INFRASTRUCTURE; undeliverable -> 2), test_task_context (item bodies parse as JSON, no FrozenDict text in any bundle the contents() helper builds; 3 text assertions updated to compact JSON). Suites on ws-exit-integration 29f0e14 + this: 158 (Pi, context, scripted, greenfield, CR-0014, context strategy, coverage) and 345 (integration flow, trial runtime, stage obligations, CR-0020, CR-0024, rework) passed.
+
+## cp17x: A's cp21 scale preflight (silent cut-offs at scale)
+
+A's $0 scale preflight (real Pi container, scripted model, 32 approved requirements x 3 criteria, 12 KB request)
+found silent cut-offs in C code. Fixed by root cause, with A's patches as the base:
+
+- Context (asmh/context/task_context.py). Root cause: one 12,000-character per-item cap sized for a small record,
+  applied to every item, while every capped item (committed records, finding lists, id lists) grows with the project.
+  Equivalent-defect search: every `_cap` site is such an item (request, request statements, discovery and
+  elicitation reports, requirements, design records, research plan, defects, every rework item, id references,
+  integration refusals, project parameters, capability register, test-authoring rule). So there is now ONE cap,
+  `LARGE_ITEM_CHARS` = 200,000 (inside the gateway's 2 MB request limit), not A's two caps with the small one still
+  cutting most of these. `max_large_item_chars` / `max_large_chars` (A's names) set the same cap.
+- Requirement items show only the request parts their own carriers cite (`requirement_view`). A's patch matched
+  `str(criterion)` and the requirement id, but the coverage report cites a criterion by its id
+  (`acceptance_criteria[].id`), a prohibition by its id and a target as `<id>.target`, so most cited parts were
+  dropped. Now `asmh.req.api.carrier_refs` (the report's own `_carriers`) decides.
+- Defect item lists every failing criterion id first (A).
+- Adapters (A's patch, unchanged): Pi's context window is capped at the gateway's `max_request_bytes // 5` (both
+  inputs recorded in the run config); the model channel closes the connection after a 413 (no hidden 414); a run whose
+  last observed model call failed ends FAILED (413/403 POLICY, 429 BUDGET_EXHAUSTED, 5xx INFRASTRUCTURE, else
+  UNKNOWN), never COMPLETED "(no output)". Its runtime test lives in tests/dev/test_pi_adapter.py (A's
+  test_run46_rootcause.py is A's file), plus a test that a later answered call clears an earlier refusal.
+- tests/dev/test_runflow.py: the loop-monitor test counted T07 events by substring "T07" in the whole envelope, which
+  a random ULID can contain (flaky, 1 in ~8); it now reads payload.command.transition_id.
+
+Limitations: the 5 bytes/token bound is an estimate (heavily escaped JSON can run higher; the request is then
+refused loudly by the gateway and the run ends FAILED POLICY, no longer silently). With the context strategy
+"continue" (F-minus) Pi never compacts, so a long run ends FAILED POLICY at the gateway limit, by design. There is no
+whole-bundle size check against the gateway limit in TaskContext.
+
+Tests (composed on ws-exit-integration c13ece8 + cp17w): test_task_context, test_request_coverage,
+test_model_channel_keepalive, test_pi_adapter, test_scripted_agent, test_runflow, test_requirements 290 passed;
+test_pi_composed, test_k1_conformance/wiring/shim, test_trial_runtime 55 passed.
