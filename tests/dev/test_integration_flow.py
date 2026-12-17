@@ -2861,7 +2861,11 @@ class PiRuntime:
             # resent context plus the full output allowance) no longer fit a USD 1 task budget, so the task was
             # suspended BUDGET_EXHAUSTED with the project budget mostly unspent. A control-plane task may now spend
             # 40% of the run's budget; planned build tasks size their own budgets from observed spend (C cp16m).
-            self.TASK_BUDGET = {**self.TASK_BUDGET, "cost_usd": round(0.4 * float(real_model["budget_usd"]), 2),
+            # Run 43 (49920591244): with the whole request specified (19 criteria) one DESIGN call reserved USD 1.09,
+            # so a USD 1.48 task (40% of 3.70) was suspended after its accepted compilation (spent 0.47 + 1.09 > 1.48),
+            # as run 38's DESIGN was at 1.16. A control-plane task may now spend 60%: it still holds one spent share
+            # plus a worst-case call, and the gateway's run budget caps the run's total spend whatever tasks hold.
+            self.TASK_BUDGET = {**self.TASK_BUDGET, "cost_usd": round(0.6 * float(real_model["budget_usd"]), 2),
                                 "tokens": 4_000_000}
         from tests.dev.test_pi_adapter import PROFILE
         self.work = Path(work)
