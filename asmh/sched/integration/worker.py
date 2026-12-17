@@ -175,7 +175,12 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
             changed = host.changed_paths(host.head(target_branch), cand)
         except AsmhError as e:
             return [f"the candidate's changes cannot be read ({type(e).__name__}): fail closed"]
-        return sorted(p for p in changed if is_dependency_manifest(p))
+        # B's section 9: the ROOT asmh.deps.json is the one sanctioned declaration of admitted dependencies; when a
+        # dependency controller is composed for the project it checks that file on the exact merge tree (dependencies
+        # below), so it is not "undeclared". Every other manifest, and any nested asmh.deps.json, is still flagged;
+        # without a controller the root declaration is flagged too (nothing could verify it: fail closed)
+        checked = dependency_check_of is not None and dependency_check_of(d.get("project_id")) is not None
+        return sorted(p for p in changed if is_dependency_manifest(p) and not (checked and p == DEPS_FILE))
 
     def requirements(task_id: str) -> list[dict]:
         d = data(task_id) or {}
