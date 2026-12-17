@@ -8,8 +8,13 @@
 # Version 4: amendment 4 (owner card 2026-12-15 02:20 UTC "Yes, recorded and audited"): a SPEC grant acknowledges
 # exactly the UNVALIDATED assumptions the project's elicitation report recorded (none other), the acknowledgement is in
 # the operator's decision record, and the decision is in the owner audit population like every other.
+# Version 5: CR-0024 (owner card 2026-12-17 02:37 UTC "Label dev runs as weaker" + 8 conditions): a TEST_REVIEW grant
+# also needs the verification controller's deterministic analysis of the exact test body to pass (assertion on observed
+# output, the obligation's operation, every explicit criterion value, a negative case for a refusal/error/limit
+# criterion, the route) and the test not to PASS a null candidate (unless it declares a disk expectation). The
+# operator's review is AUTOMATED_RULE, never a human semantic review: it never satisfies qualification or acceptance.
 id: ASMH-EVAL-OPERATOR-RULE
-version: 4
+version: 5
 cr: CR-0012
 principal: {id: asmh-eval-operator, kind: service}
 scope: evaluation projects only (project data `evaluation` set by asmh-trial-runner at creation, owner-approved protocol digest carrying this rule's digest)
@@ -30,7 +35,9 @@ decides:
     role: reviewer
     subjects: [protected_test]
     grant_when: [test_admitted, test_binds_exact_body_and_current_requirement, obligation_tier2_of_reviewed_current_design,
-                 criterion_within_obligation, authored_without_candidate]
+                 criterion_within_obligation, authored_without_candidate,
+                 test_analysis_passes, not_vacuous_on_null_candidates]       # version 5, CR-0024 C3-C5
+    semantic_review: AUTOMATED_RULE      # CR-0024 C1/C2: recorded in the decision; never qualifying
 acts:                      # non-approval human acts (amendment 1)
   - act: REQUEST_ACCEPT
     by: asmh-trial-runner

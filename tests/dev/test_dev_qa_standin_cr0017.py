@@ -69,3 +69,18 @@ def test_a_missing_prohibition_item_is_still_refused_by_d_rule():
     m = dev_qa_manifest(CRIT, prohibitions=[PR])
     errs = problems(m, prohibitions=[PR, "req_01J00000000000000000000003.PR2"])
     assert any("FR-VR-17" in e and "PR2" in e for e in errs), errs
+
+
+def test_rm44_each_check_names_only_criteria_it_observes():
+    """RM-44 (owner review of results resting on unsupported evidence, 2026-12-17): the API checks never name a
+    criterion realised only through CLI_COMMAND interfaces, and the install journey names only those, so a passing API
+    check is never signed evidence for an install criterion (runs 36/37) and the journey for nothing it never runs."""
+    cli_crit = "req_01J00000000000000000000001.AC3"
+    install = dict(interface("CLI_COMMAND", "install", ["writes TARGET/server.py"]), realises=[cli_crit])
+    api = tuple(dict(i, realises=list(CRIT)) for i in READ_ONLY)
+    m = dev_qa_manifest(CRIT + (cli_crit,), interfaces=api + (install,))
+    assert all(set(c["criteria"]) == set(CRIT) for c in m["checks"]), m["checks"]
+    [j] = m["journeys"]
+    assert j["criteria"] == [cli_crit]
+    plain = dev_qa_manifest(CRIT, interfaces=api)               # nothing CLI-only: the API checks name every criterion
+    assert all(set(c["criteria"]) == set(CRIT) for c in plain["checks"]) and plain["journeys"] == []

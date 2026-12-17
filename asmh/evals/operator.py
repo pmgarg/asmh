@@ -175,7 +175,9 @@ class EvaluationOperator:
         acks = tuple(sorted(set(a.get("required_acknowledgements") or ()))) if kind == "SPEC" and not failed else ()
         self._write(a["id"], pid, d, {"required_role": a.get("required_role"), "binds_digest": a.get("binds_digest"),
                                       "protocol_digest": ev.get("protocol_digest"), "trial_id": ev.get("trial_id"),
-                                      **({"acknowledged_assumptions": list(acks)} if acks else {})},
+                                      **({"acknowledged_assumptions": list(acks)} if acks else {}),
+                                      # CR-0024 C1/C2: a rule-based test review is never a human semantic review
+                                      **({"semantic_review": "AUTOMATED_RULE"} if kind == "TEST_REVIEW" else {})},
                     key=f"{a['id']}:{a.get('binds_digest')}", prior=prior)
         self.log.append(d)
         return HumanDecision(grant=not failed, principal=dict(OPERATOR), reason=d.reason, acknowledged_assumptions=acks)
@@ -440,7 +442,11 @@ class EvaluationOperator:
             "criterion_within_obligation": "" if ob is not None and facts.get("criterion") in (ob.get("criteria") or ())
             else f"criterion {facts.get('criterion')} is not one of the obligation's criteria (SR-15)",
             "authored_without_candidate": "" if facts.get("saw_candidate") is False
-            else "the test's author saw the candidate (or did not say)"}
+            else "the test's author saw the candidate (or did not say)",
+            # version 5, CR-0024 C3-C5: the controller's deterministic results for exactly this body (D only returns
+            # results recorded for the current body digest); missing results never pass
+            "test_analysis_passes": _analysis_problem(facts.get("analysis")),
+            "not_vacuous_on_null_candidates": _vacuity_problem(facts)}
 
     def _review(self, u, a, project: Mapping[str, Any]) -> dict[str, str]:
         subj = a.get("subject") or {}
@@ -470,6 +476,30 @@ class EvaluationOperator:
             "no APPROVED criteria" if not crit else
             "coverage INCOMPLETE: " + ", ".join(k for k, v in cov.items() if v and k != "verdict"))
         return out
+
+
+def _analysis_problem(analysis: Any) -> str:
+    """CR-0024: why the controller's analysis of the test refuses a rule-based grant ("" when it passed)."""
+    if not isinstance(analysis, Mapping):
+        return "no controller analysis of this test body (CR-0024)"
+    if analysis.get("ok") is True:
+        return ""
+    failed = [f"{k}: {(c or {}).get('detail') or 'failed'}" for k, c in (analysis.get("checks") or {}).items()
+              if isinstance(c, Mapping) and c.get("ok") is False]
+    return "; ".join(failed) or "the controller analysis did not pass"
+
+
+def _vacuity_problem(facts: Mapping[str, Any]) -> str:
+    """CR-0024 C4: a test that PASSES the controller's null candidates passes regardless of the candidate's behaviour.
+    A test with a disk expectation (CR-0022) may legitimately pass a null candidate (it writes nothing), so its
+    VACUOUS result is a review-packet flag only. Not run or UNAVAILABLE: not a refusal here, and the trial report
+    lists the test as not checked for vacuity."""
+    v = facts.get("vacuity")
+    if not isinstance(v, Mapping) or v.get("status") != "VACUOUS":
+        return ""
+    if facts.get("disk") or facts.get("disk_expectation_digest"):
+        return ""
+    return str(v.get("detail") or f"the test passes against null candidates {v.get('passed_on')}")
 
 
 def _spec_submit_effects(u: Any, project_id: str) -> list[dict]:

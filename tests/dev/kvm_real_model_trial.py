@@ -257,7 +257,33 @@ def _diagnostics(p, op) -> dict:
     out["design"] = _design(p)
     out["system_verification"] = _system_verification(p)
     out["criteria"] = _criteria(p)
+    out["protected_tests"] = _protected_tests(p)
     return out
+
+
+def _protected_tests(p) -> dict:
+    """CR-0024 C1 (owner 2026-12-17): every protected test of the run, whether a human reviewed it semantically, and
+    the verification controller's deterministic analysis and null-candidate results (no bodies). A development run's
+    TEST_REVIEW is the CR-0012 operator's rule (AUTOMATED_RULE): its results are DEVELOPMENT evidence only and never
+    satisfy qualification or acceptance (C2)."""
+    from asmh.verify.api import CONTROLLER
+    store = p.cp.protected_store_of(p.prj) if getattr(p.cp, "protected_store_of", None) else None
+    if store is None:
+        return {"tests": [], "without_human_semantic_review": [], "note": "no protected test store"}
+    rows = []
+    for t in store.inventory(CONTROLLER, purpose="real-model trial report (CR-0024 C1)"):
+        f = store.review_facts(CONTROLLER, t["handle"], purpose="real-model trial report (CR-0024 C1)")
+        a, v = f.get("analysis") or {}, f.get("vacuity") or {}
+        rows.append({"obligation": f.get("obligation_id"), "criterion": f.get("criterion"), "status": f.get("status"),
+                     "semantic_review": f.get("semantic_review") or "NOT_REVIEWED",
+                     "analysis_ok": a.get("ok") if a else None,
+                     "analysis_failed": {k: str((c or {}).get("detail"))[:200] for k, c in (a.get("checks") or {}).items()
+                                         if isinstance(c, dict) and c.get("ok") is False},
+                     "vacuity": v.get("status") or "NOT_RUN"})
+    return {"tests": rows,
+            "without_human_semantic_review": [f"{r['obligation']} ({r['criterion']}): {r['semantic_review']}"
+                                              for r in rows if r["semantic_review"] != "HUMAN"],
+            "note": "CR-0024: tests without a HUMAN semantic review are development evidence only; never qualifying"}
 
 
 def _system_verification(p) -> list[dict]:

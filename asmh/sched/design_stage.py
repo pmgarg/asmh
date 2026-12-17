@@ -762,7 +762,7 @@ def capability_gaps(compilation: Mapping[str, Any] | None) -> list[str]:
     if not compilation:
         return []
     from asmh.verify import api as verify_api
-    unresolved = getattr(verify_api, "UNRESOLVED", "names no interface of the design")
+    unresolved = verify_api.UNRESOLVED
     return [why for _, (route, why) in sorted(verify_api.design_routes(compilation).items())
             if route is None and why and unresolved not in why]
 
