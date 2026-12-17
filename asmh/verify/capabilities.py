@@ -92,6 +92,43 @@ RESTART_WORDS = ("restart", "reboot", "after a crash", "survives", "persist")
 
 UNRESOLVED = "names no interface of the design"
 
+# A's capability inventory G4 (2026-12-17): the register's own limits, enforced by the router (a test route that cannot
+# honour them is never chosen; the obligation escalates as a verifier capability gap)
+UNSUPPORTED_LEVELS = {"PROTOCOL_CONFORMANCE": "a protocol conformance harness",
+                      "HIL_SIMULATION": "a hardware-in-the-loop simulator"}
+CONCURRENCY_WORDS = ("concurrent", "in parallel", "parallel requests", "simultaneous", "at the same time",
+                     "race condition")
+DEPENDENCY_WORDS = ("postgres", "mysql", "mariadb", "mongodb", "redis", "memcached", "kafka", "rabbitmq", "nats",
+                    "elasticsearch", "message bus", "message queue", "database server", "external service",
+                    "external api", "third-party service", "third party service", "smtp", "s3 bucket")
+
+
+def register_limit(obligation: Mapping, compilation: Mapping, route: str) -> str | None:
+    """Why ``route`` cannot honour this obligation under its register entry (None: it can): a timing bound, concurrent
+    requests, dependency services, a non-Python interface binding, or a test level no executor runs."""
+    oid = obligation.get("id")
+    cap = CAPABILITIES[route]
+    contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
+    level = obligation.get("level")
+    if level in UNSUPPORTED_LEVELS:
+        return f"{oid}: level {level} needs {UNSUPPORTED_LEVELS[level]}"
+    if isinstance(contract.get("timing"), Mapping) and contract["timing"]:
+        return (f"{oid}: a timing bound ({dict(contract['timing'])}) needs a latency-qualified harness; the verifier's "
+                "test traffic crosses a container network or vsock relay whose timing is not calibrated")
+    text = " ".join(str(x) for k in ("preconditions", "sequence", "fixtures")
+                    for x in (contract.get(k) or ())).lower()
+    if not cap.get("concurrency") and any(w in text for w in CONCURRENCY_WORDS):
+        return f"{oid}: concurrent requests need a concurrency harness the {route} route does not have"
+    if not cap.get("dependency_services") and any(w in text for w in DEPENDENCY_WORDS):
+        return (f"{oid}: its fixtures or preconditions need a dependency service (database, cache, bus or external "
+                f"service), which the {route} route never starts")
+    langs = {str((i.get("binding") or {}).get("language")) for i in _interfaces(obligation, compilation)
+             if isinstance(i.get("binding"), Mapping) and (i.get("binding") or {}).get("language")}
+    other = sorted(l for l in langs if l.lower() not in cap.get("runtime_languages", frozenset()))
+    if other:
+        return f"{oid}: interfaces bound to {other} need an executor for that language (phase 1 runs Python only)"
+    return None
+
 
 def _interfaces(obligation: Mapping, compilation: Mapping) -> list[Mapping]:
     """The design interfaces an obligation names (by id, or by name as some compilations write them)."""
@@ -117,7 +154,8 @@ def obligation_route(obligation: Mapping, compilation: Mapping) -> tuple[str | N
     if tier == 1:
         if trig in MISSING_FOR_TRIGGER:
             return None, f"{oid}: trigger {trig} needs {MISSING_FOR_TRIGGER[trig]}"
-        return IN_PROCESS_TEST, None
+        why = register_limit(obligation, compilation, IN_PROCESS_TEST)
+        return (None, why) if why else (IN_PROCESS_TEST, None)
     if trig in MISSING_FOR_TRIGGER:
         return None, f"{oid}: trigger {trig} needs {MISSING_FOR_TRIGGER[trig]}"
     if trig == "CLI":
@@ -141,7 +179,8 @@ def obligation_route(obligation: Mapping, compilation: Mapping) -> tuple[str | N
     text = " ".join(str(x) for x in (contract.get("preconditions") or []) + (contract.get("sequence") or [])).lower()
     if any(w in text for w in RESTART_WORDS[:3]):
         return None, f"{oid}: the contract needs a restart of the candidate, which a protected test cannot request"
-    return BLACK_BOX_TEST, None
+    why = register_limit(obligation, compilation, BLACK_BOX_TEST)
+    return (None, why) if why else (BLACK_BOX_TEST, None)
 
 
 def design_routes(compilation: Mapping) -> dict[str, tuple[str | None, str | None]]:
@@ -183,4 +222,4 @@ def register() -> dict[str, dict[str, Any]]:
 
 __all__ = ["UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "MISSING_FOR_KIND",
            "MISSING_FOR_TRIGGER", "PRODUCT_JOURNEY", "design_routes", "obligation_route", "register",
-           "route_problem_for_test", "unroutable"]
+           "register_limit", "route_problem_for_test", "unroutable"]
