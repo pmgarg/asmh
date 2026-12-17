@@ -302,7 +302,11 @@ DELIVERABLES: dict[str, str] = {
                    "a recorded constraint before merge. Write every rule the request imposes on the product as an "
                    "acceptance criterion of a requirement (an observable Given/When/Then, verified by a protected "
                    "test or the product journey) or as an entry of that requirement's `prohibitions` (checked by "
-                   "the owner's source review), citing the request part in its `source_refs`.",
+                   "the owner's source review), citing the request part in its `source_refs`. If a "
+                   "`constraint.add` was refused, its refusal names the refused constraint's id: rewrite it ONCE "
+                   "as such a requirement keeping its exact values, units, conditions and polarity, and add "
+                   "{\"source_id\": \"refused-constraint\", \"kind\": \"SECTION\", \"value\": <that id>} to its "
+                   "`source_refs`; a rewrite that changes its meaning goes to the owner instead (CR-0024).",
     "DESIGN": "Design the product for the approved requirements. Deliver exactly one `design_compilation.submit` "
               "for this project, `interface_contract.update` for each interface it defines, `adr.draft` for each "
               "architecture decision that research claims support, and `requirement.derive` only for a requirement the design must add. Do not "

@@ -170,7 +170,7 @@ def _draft_set_clean(view: Any, task: Mapping[str, Any]) -> list[str]:
     through Q01 passed this review (Q01 requires the attached automated review), so the set is judged as it is now:
     remaining DRAFTs are checked against the submitted ones; none left but submitted ones present = clean; neither =
     refused."""
-    from asmh.req.api import added_findings, request_coverage_findings, review_sets
+    from asmh.req.api import added_findings, refused_constraint_findings, request_coverage_findings, review_sets
     pid = str(task.get("project_id"))
     drafts, submitted = review_sets(view.projections("requirement"), pid)
     if not drafts and not submitted:
@@ -178,6 +178,8 @@ def _draft_set_clean(view: Any, task: Mapping[str, Any]) -> list[str]:
     found = added_findings(submitted, drafts) if drafts else []
     # run 37 (request coverage CR, FR-RQ-07): every request statement and explicit value reaches the specification
     found += request_coverage_findings(view, pid)
+    # CR-0024: a refused constraint is rewritten once (or escalated), never silently left behind
+    found += refused_constraint_findings(view, pid)
     return [f"the specification review finds: {f}" for f in found]
 
 

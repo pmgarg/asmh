@@ -197,7 +197,8 @@ def test_phase1_refuses_every_constraint_in_run_and_names_both_forms_the_rule_ca
                  {"statement": "x", "priority": "ADVISORY", "check_kind": "TEST"}, {}, "not an object"):
         (f,) = submission_findings(View(), t, "constraint.add", body)
         assert "CR-0023" in f and "acceptance criterion" in f and "`prohibitions`" in f, f
-    assert "constraint.add" not in DELIVERABLES["ELICITATION"].replace("Do not send `constraint.add`", "")
+    assert "constraint.add` for" not in DELIVERABLES["ELICITATION"]          # no longer offered
+    assert "If a `constraint.add` was refused" in DELIVERABLES["ELICITATION"]   # CR-0024: the one rewrite
     assert "Do not send `constraint.add`" in DELIVERABLES["ELICITATION"] and "`prohibitions`" in DELIVERABLES[
         "ELICITATION"]
     # a later phase that registers an evaluator lifts the refusal for that check only; the checker enum still applies

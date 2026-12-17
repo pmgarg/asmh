@@ -285,6 +285,19 @@ class RequirementsService:
         return rec
 
     # ------------------------------------------------------------------------------------------- discovery
+    def escalate_refused_constraint(self, record_id: str, reason: str, *, by: str) -> int:
+        """CR-0024: escalate a refused constraint to the owner as a verifier capability gap (e.g. the composition
+        found no verification route for its rewrite: D's obligation_route). Idempotent; returns the record version.
+        Nothing is deleted or weakened; the owner decides."""
+        from asmh.req import constraints as RC
+        p = self.get(f"record:{RC.REFUSED_RECORD}", record_id)
+        data = RC.escalation_update(p.data, reason, by=by)
+        if data == thaw(p.data):
+            return p.version
+        return self.engine.put_record(RC.REFUSED_RECORD, record_id, data, project_id=p.data["project_id"],
+                                      actor=ACTOR, idempotency_key=f"refused-constraint:{record_id}:{p.version}:"
+                                                                   "ESCALATED", expected_version=p.version).version
+
     def attach_review(self, project_id: str, *, report: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
         """FR-RQ-07 automated specification review (S1.7.1): run the deterministic review over the project's DRAFT
         requirements (and the latest elicitation report, when given) and attach the report {rounds, unambiguity,
