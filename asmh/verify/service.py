@@ -576,6 +576,7 @@ class CheckResult:
     settings: Mapping | None = None  # CR-0020: the applied launch settings (recompute to `launch`)
     disk: str | None = None        # CR-0022: disk expectation digest of the test (black-box tests that declare one)
     disk_observation: Mapping | None = None  # CR-0022: the controller's diff of the working directory
+    test_digest: str | None = None  # CP20-04: digest of the protected test body this level 2 result ran
 
 
 # LLD C13.1/C13.3: results produced in the candidate's process are CANDIDATE_REPORTED with integrity CANARY_AND_COUNT.
@@ -1136,4 +1137,5 @@ class VerifierService:
             o, fcls, d = _canary_outcome(res, declared_tests(src), nonce,
                                          expected_test_ids(f"test_{h}", src) or frozenset())
             out.append(CheckResult(2, h, o, fcls, d, rec["obligation_id"], crit, "candidate_in_process"))
-        return out
+        # CP20-04: every result names the exact test body it ran (the attempt records it, the evidence is the attempt's)
+        return [replace(r, test_digest=bytes_digest(files[r.check])) if r.check in files else r for r in out]
