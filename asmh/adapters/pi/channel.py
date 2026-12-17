@@ -108,12 +108,16 @@ def _pipe(a: socket.socket, b: socket.socket, tap: Callable[[bytes], None] | Non
             data = a.recv(65536)
             if not data:
                 break
-            b.sendall(data)
+            # observed BEFORE it is passed on (cp21 scale preflight, model_channel_overflow seen intermittently as a
+            # silent COMPLETED): Pi acts on the last byte of a refused call's response at once (it exits 0 with no
+            # output), so a tap that ran after sendall could record the call after the runtime had already judged the
+            # run from the call before it (failed_last_call)
             if tap is not None:
                 try:
                     tap(data)
                 except Exception:                  # telemetry never breaks the model traffic
                     tap = None
+            b.sendall(data)
     except OSError:
         pass
     finally:

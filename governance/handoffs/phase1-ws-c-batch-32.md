@@ -816,3 +816,12 @@ test_pi_composed, test_k1_conformance/wiring/shim, test_trial_runtime 55 passed.
 - PiAdapter(tool_registry=) / _admit_tools: first step of _prepare_run; any PolicyDenied (missing, not ACTIVE, digest mismatch, no registered definition) is LaunchRefused TOOL_NOT_ADMITTED before any container or model call. Default registry = asmh.security.api.ToolRegistry.packaged(); when B's api does not export it, every launch is refused (fail closed). Admissions are kept per run (adapter.tool_admissions).
 - Tests: tests/dev/test_tool_admission.py (11), test_scripted_agent (admissions on the completed run; mismatched shell pin never starts).
 - B's export is pushed (phase1/ws-b-cp43 5e876dd). propose/proposal_schema stay unregistered by B's decision (registering them changes the bundle digest); they are the harness's own tools and are not admitted against the registry.
+
+## cp17z: the model tap records a call before Pi sees its last byte (A's strict scale preflight, Dec 17)
+
+- asmh/adapters/pi/channel.py `_pipe`: the tap observes each chunk BEFORE it is passed on (A's patch wf6, applied as
+  is). Before, Pi could read a refused call's last byte, exit 0 and be judged by failed_last_call() before the tap
+  recorded that call: an intermittent silent COMPLETED (1 in 4 under load). Equivalent-defect search: `_pipe` is the
+  only place the in-sandbox channel forwards and taps; the host model_channel does not tap.
+- Test: test_model_channel_keepalive slow-observer test (fails without the fix). Composed on integration c13ece8 +
+  B cp43 + C cp17y: keepalive, pi_adapter, pi_composed, tool_admission 64 passed.
