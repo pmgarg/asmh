@@ -5637,7 +5637,9 @@
    "status": "IN_PROGRESS",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-04.md",
-    "tests/dev/test_verify_recovery.py"
+    "tests/dev/test_verify_recovery.py",
+    "tests/dev/test_s195_recovery_qualification.py",
+    "tests/dev/test_cp19_run_failure_diagnosis.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -5645,7 +5647,9 @@
     "FR-VR-08"
    ],
    "code_refs": [
-    "asmh/verify/recovery.py"
+    "asmh/verify/recovery.py",
+    "asmh/verify/recovery_qualification.py",
+    "asmh/verify/run_failures.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_verify_recovery.py::test_failure_injection_routes_per_lld_table",
@@ -5654,7 +5658,13 @@
     "tests/dev/test_verify_recovery.py::test_book_equals_reference_record_diagnosis",
     "tests/dev/test_verify_recovery.py::test_guards_equal_reference_predicates",
     "tests/dev/test_verify_recovery.py::test_accuracy_with_threshold",
-    "tests/dev/test_verify_recovery.py::test_k5_failure_classes_of_c03_5_replan_rows_route_to_t16_without_a_diagnosis"
+    "tests/dev/test_verify_recovery.py::test_k5_failure_classes_of_c03_5_replan_rows_route_to_t16_without_a_diagnosis",
+    "tests/dev/test_s195_recovery_qualification.py::test_cases_are_every_recorded_diagnosis_from_the_event_log_and_classify_reproduces_production",
+    "tests/dev/test_s195_recovery_qualification.py::test_the_packet_is_blind_and_only_a_human_labels_with_a_known_class",
+    "tests/dev/test_s195_recovery_qualification.py::test_the_report_is_descriptive_without_an_owner_threshold_and_never_qualifies_synthetic_cases",
+    "tests/dev/test_s195_recovery_qualification.py::test_a_tampered_or_empty_corpus_is_refused",
+    "tests/dev/test_cp19_run_failure_diagnosis.py::test_a_failed_run_without_a_diagnosis_was_stuck_and_is_retried_once_diagnosed",
+    "tests/dev/test_cp19_run_failure_diagnosis.py::test_an_unlabelled_failure_retries_once_and_the_second_escalates_never_loops"
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-04",
@@ -5662,7 +5672,7 @@
     "commit": "b0400acc054b0b94c5fe98de55ad9bf80d7e1a35",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48959760904"
    },
-   "note": "AT-FR-VR-08 accuracy threshold not set in phase 0: owner decision needed (handoff batch 4)",
+   "note": "AT-FR-VR-08 accuracy threshold not set in phase 0: OWNER DECISION needed (threshold value, recorded as {threshold, approved_by, decision_ref}). Qualification preparation done (batch 91): cases collected from the controller's event log (every recorded diagnosis), blind human labelling packet, human-only labelled corpus asmh-failure-corpus/1, accuracy report re-classified with the production rule, bound to corpus digest + classifier version; DESCRIPTIVE_ONLY without the owner threshold, never qualifying with synthetic cases. Failed agent runs are diagnosed too (batch 89, CP19-01). Remaining: a human labels real recorded failures; owner sets the threshold.",
    "integration_pending": [
     {
      "with": "A",
@@ -5702,13 +5712,15 @@
     "tests/dev/test_verify_mutation.py::test_suite_failing_on_the_original_is_unverifiable_not_a_kill_count",
     "tests/dev/test_verify_mutation.py::test_every_operator_is_generated_and_each_mutant_changes_one_site",
     "tests/dev/test_verify_mutation.py::test_outcome_rules_fail_closed",
-    "tests/dev/test_verify_service.py::test_level_3_runs_one_criterion_per_fresh_environment_and_aggregates"
+    "tests/dev/test_verify_service.py::test_level_3_runs_one_criterion_per_fresh_environment_and_aggregates",
+    "tests/dev/test_cp19_level1_own_tests.py::test_every_level_1_check_that_does_not_pass_is_a_gap_and_only_fail_or_error_routes_to_repair",
+    "tests/dev/test_cp19_level1_own_tests.py::test_passing_protected_tests_with_a_failing_own_test_never_reach_t12_and_go_to_repair"
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-17",
     "handoff": "governance/handoffs/phase1-ws-d-batch-17.md"
    },
-   "note": "checkpoint 19 (batch 89): every selected level 3/4/5 result that is not PASS is an unresolved run gap, so T12 refuses it (before, level 3/4 results named no obligation and T12 ignored them); level 3 mutation-tests the black-box protected tests too; level 4 falls back to a human semantic review (HumanJudgedReview, capability calibrated_judge is phase 4) with a durable wait (AWAITING_HUMAN_REVIEW). Builder status only.",
+   "note": "checkpoint 19 (batch 89): every selected level 3/4/5 result that is not PASS is an unresolved run gap, so T12 refuses it (before, level 3/4 results named no obligation and T12 ignored them); level 3 mutation-tests the black-box protected tests too; level 4 falls back to a human semantic review (HumanJudgedReview, capability calibrated_judge is phase 4) with a durable wait (AWAITING_HUMAN_REVIEW). Builder status only. Batch 91: level 1 too: a failing rebuild or own regression-selected test is a run gap and the failure route repairs it (T13 with a defect report naming the own test), never T12 PASS.",
    "integration_pending": [
     {
      "with": "A",
@@ -5879,7 +5891,8 @@
     "governance/handoffs/phase1-ws-d-batch-30.md",
     "governance/handoffs/phase1-ws-d-batch-35.md",
     "governance/handoffs/phase1-ws-d-batch-43.md",
-    "tests/dev/test_typed_record_project.py"
+    "tests/dev/test_typed_record_project.py",
+    "tests/dev/test_s1179_webapp_verifier_suite.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -5907,13 +5920,16 @@
     "tests/dev/test_verifier_validation.py::test_verifier_is_valid_on_the_development_suite",
     "tests/dev/test_typed_record_project.py::test_a_project_scoped_key_signs_only_records_of_its_project",
     "tests/dev/test_typed_record_project.py::test_the_bound_project_must_agree_with_the_records_project",
-    "tests/dev/test_typed_record_project.py::test_a_record_without_a_project_never_passes_a_project_scoped_key"
+    "tests/dev/test_typed_record_project.py::test_a_record_without_a_project_never_passes_a_project_scoped_key",
+    "tests/dev/test_s1179_webapp_verifier_suite.py::test_check_gives_the_digest_and_shape_the_owner_approves_and_no_held_out_content",
+    "tests/dev/test_s1179_webapp_verifier_suite.py::test_a_suite_that_cannot_measure_a_mandatory_level_or_false_alarms_is_refused_before_it_runs",
+    "tests/dev/test_s1179_webapp_verifier_suite.py::test_the_real_verifier_detects_every_seeded_web_app_defect_with_no_false_alarm"
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-35",
     "handoff": "governance/handoffs/phase1-ws-d-batch-35.md"
    },
-   "note": "batch 35 (review N07): qualification is K3 signed typed-record evidence verified with B's trust material; isolation class enforced (MICROVM required by default); per-run executor identity resolvable from evidence environment_digest; held-out run + microVM executor open; stays IN_PROGRESS",
+   "note": "batch 35 (review N07): qualification is K3 signed typed-record evidence verified with B's trust material; isolation class enforced (MICROVM required by default); per-run executor identity resolvable from evidence environment_digest; held-out run + microVM executor open; stays IN_PROGRESS; batch 91: suites may be web apps (plan service_command/service_port, BLACK_BOX protected tests run as production level 2); `check` / suite_problems / approval_packet check a suite without running it and give the owner the digest and shape to approve (counts only); public dev web-app suite: real verifier detects 4/4 seeded defects (L1 1, L2 3), no false alarms. Owner-held: authoring the held-out suite, approving its digest, running it under MICROVM.",
    "integration_pending": [
     {
      "with": "owner+independent verifier",

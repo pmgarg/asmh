@@ -129,7 +129,8 @@ COMPARATORS = {
     "verify.obligations:verification_outcome": "PASS",
     "verify.service:_suite_outcome": "PASS",
     "verify.service:VerifierService._level4": "PASS",    # checkpoint 19 S1.9.6: only a decided human semantic review
-    "verify.service:level_gaps": "no gaps",              # checkpoint 19 S1.9.6: selected levels 3-5 decide PASS
+    "verify.service:level_gaps": "no gaps",              # checkpoint 19 S1.9.6: selected levels 1, 3-5 decide PASS
+    "verify.recovery_qualification:accuracy_report": "qualifying",   # S1.9.5: only real, human-labelled, owner threshold
     "verify.protected_store:ProtectedTestStore.usable_for_pass": True,
     "verify.integration:integration_current": True,
     "verify.integration:merge_tree_passes": True,
@@ -160,6 +161,8 @@ COMPARATORS = {
 
 # Functions the scan finds that return a positive literal but decide nothing on their own (reason given).
 NOT_DECISIONS = {
+    "verify.recovery_qualification:_main": "CLI exit code for the person running a report; the decision is "
+                                           "verify.recovery_qualification:accuracy_report (registered)",
     "verify.qualification:_main": "CLI exit code (0 when the report is VALID) for the person running a suite; the "
                                   "decision is verify.qualification:qualification_problems over the written result",
     "verify.rubrics:_is_pass_band": "reads a band's meaning; reached only through verify.rubrics:item_verdict (registered)",
