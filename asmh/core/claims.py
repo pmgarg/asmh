@@ -193,6 +193,13 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "NON_AUTHORITY", "CP19-05 qualification test review: lists the project's REQUESTED, GRANTED or DENIED "
         "qualification approvals only so a second packet is never opened while one exists; the decision itself is "
         "accepted by ProtectedTestStore.record_review, which re-checks the approver and the binding"),
+    "asmh/evals/test_review_packet.py::_of_test": (
+        "NON_AUTHORITY", "CP20-01: lists the qualification approvals (any state) that answer one test of a packet "
+        "generation (its subject and the binds digest the generation recorded) so none is requested twice"),
+    "asmh/evals/test_review_packet.py::_apply": (
+        "NON_AUTHORITY", "CP20-01: reads GRANTED/DENIED only to keep a decision committed earlier and to refuse a "
+        "contradicting one; it decides REQUESTED approvals through ApprovalService.grant/deny (binds digest and "
+        "approver checked there); B's qualifying_test_review decides what qualifies"),
     "asmh/verify/test_jobs.py::bind_reviews": (
         "NON_AUTHORITY", "finds GRANTED TEST_REVIEW approvals of the project's critical protected tests and hands each to "
         "ProtectedTestStore.record_review, which re-checks the approver and the binding itself (D 3a4349e)"),
