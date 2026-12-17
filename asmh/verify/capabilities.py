@@ -25,6 +25,7 @@ Routes (the integration code as of CR-0020):
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping
 
 from asmh.verify.disk import side_effect_problems, side_effects
@@ -139,6 +140,9 @@ def _interfaces(obligation: Mapping, compilation: Mapping) -> list[Mapping]:
 
 RESTART_NEEDS = ("restart", "reboot", "after a crash", "relaunch", "re-launch", "power cycle", "power-cycle",
                  "after the service stops", "after the process stops", "after the process exits", "cold start")
+# cold review N2-13: whole words only ("restarts", "rebooted" match; "prerestart" or a substring of another word does not)
+_RESTART_RE = re.compile(r"\b(?:restart(?:s|ed|ing)?|reboot(?:s|ed|ing)?|re-?launch(?:es|ed|ing)?|power[- ]cycl\w*|"
+                         r"cold start\w*|after a crash|after the (?:service|process) (?:stops|exits|is stopped))\b")
 
 
 def _all_text(value: Any) -> str:
@@ -155,12 +159,47 @@ def _all_text(value: Any) -> str:
 OBSERVES = {BLACK_BOX_TEST: frozenset({"outputs", "state_changes", "side_effects", "errors"}),
             IN_PROCESS_TEST: frozenset({"outputs", "state_changes", "errors"}),
             PRODUCT_JOURNEY: frozenset({"state_changes", "side_effects"})}
-_REMOVAL_WORDS = ("delet", "remov", "eras", "truncat", "overwrit", "wipe", "clear", "empties", "emptied", "purg",
-                  "no file", "no other file", "nothing else", "unchanged", "not modif", "not chang",
-                  "only file", "no new file", "rename", "move")
+# cold review N2-13: what a journey (named files exist with the expected content) cannot verify, matched as whole words.
+# A removal verb counts only with a file-system object near it ("moves on to step 2" and "clearly" do not count, "moves
+# export.csv to archive/" does); an absence claim (nothing else, unchanged, no new file ...) always counts.
+_REMOVAL_VERB = (r"(?:delet(?:e|es|ed|ing)|remov(?:e|es|ed|ing)|eras(?:e|es|ed|ing)|truncat(?:e|es|ed|ing)|"
+                 r"overwrit(?:e|es|ing|ten)|overwrote|wip(?:e|es|ed|ing)|clear(?:s|ed|ing)?|empt(?:y|ies|ied|ying)|"
+                 r"purg(?:e|es|ed|ing)|renam(?:e|es|ed|ing)|mov(?:e|es|ed|ing)|replac(?:e|es|ed|ing))")
+_FS_OBJECT = (r"(?:files?|director(?:y|ies)|dirs?|folders?|paths?|[\w*<>{}-]+\.[a-z0-9]{1,5}\b|"
+              r"[\w*<>{}.-]*/[\w*<>{}./-]*|its contents|the contents)")
+_REMOVAL_RE = re.compile(rf"(?<![\w-]){_REMOVAL_VERB}(?![\w-])(?:\W+\w+){{0,4}}?\W+{_FS_OBJECT}|"
+                         rf"\b{_FS_OBJECT}\W+(?:is|are|gets?|was|were|be)\W+(?:\w+\W+)?{_REMOVAL_VERB}(?![\w-])|"
+                         r"\b(?:no (?:other |new |extra )?files?|nothing else|unchanged|not (?:modified|changed)|"
+                         r"only (?:file|files|the file)|untouched)\b")
 
 
-def route_needs(route: str, obligation: Mapping, compilation: Mapping) -> str | None:
+def removal_effect(text: str) -> bool:
+    """True when a side-effect text claims a removal, rewrite or absence a journey cannot observe (N2-13)."""
+    return bool(_REMOVAL_RE.search(" ".join(str(text).lower().split())))
+
+
+def restart_need(text: str) -> bool:
+    """True when the text needs a restart of the candidate (whole words, N2-13)."""
+    return bool(_RESTART_RE.search(" ".join(str(text).lower().split())))
+
+
+def _criteria_text(obligation: Mapping, criteria_texts: Mapping | None) -> str:
+    """The covered criteria's own given/when/then (``criteria_texts``: id -> mapping or string), for needs a design
+    obligation may leave implicit (cold review N2-13: a restart written only in the criterion)."""
+    if not criteria_texts:
+        return ""
+    out = []
+    for c in obligation.get("criteria") or ():
+        t = criteria_texts.get(c)
+        if isinstance(t, Mapping):
+            out.append(" ".join(str(t.get(k) or "") for k in ("given", "when", "then", "text")))
+        elif t is not None:
+            out.append(str(t))
+    return " ".join(out)
+
+
+def route_needs(route: str, obligation: Mapping, compilation: Mapping, *,
+                criteria_texts: Mapping | None = None) -> str | None:
     """CP20-03: why ``route`` cannot verify everything this obligation needs (None: it can). Every route is checked
     against every need, whatever chose it: the trigger, each assertion operator, each expected-result kind (outputs,
     state changes, events, errors), each declared side effect, a restart of the candidate, and the register's own
@@ -191,14 +230,18 @@ def route_needs(route: str, obligation: Mapping, compilation: Mapping) -> str | 
     if se:
         return f"{oid}: " + "; ".join(se)
     if route == PRODUCT_JOURNEY:
-        gone = [e for e in side_effects(obligation) if any(w in e.lower() for w in _REMOVAL_WORDS)]
+        gone = [e for e in side_effects(obligation) if removal_effect(e)]
         if gone:
             return (f"{oid}: side effects {[e[:80] for e in gone]} need the controller's before/after view of the "
                     "working directory; a journey only checks that named files exist with the expected content")
-    # cold review P2-4: a restart need anywhere in the contract (steps, fixtures, expected results, assertions, inputs)
-    restart = _all_text(contract)
-    if not cap.get("restart") and any(w in restart for w in RESTART_NEEDS):
-        return f"{oid}: the contract needs a restart of the candidate, which the {route} route cannot request"
+    # cold review P2-4/N2-13: a restart need anywhere in the contract (steps, fixtures, expected results, assertions,
+    # inputs) or in the text of a criterion the obligation covers
+    if not cap.get("restart"):
+        if restart_need(_all_text(contract)):
+            return f"{oid}: the contract needs a restart of the candidate, which the {route} route cannot request"
+        if restart_need(_criteria_text(obligation, criteria_texts)):
+            return (f"{oid}: a criterion it covers needs a restart of the candidate, which the {route} route cannot "
+                    "request")
     return register_limit(obligation, compilation, route)
 
 
@@ -231,32 +274,36 @@ def _choose(obligation: Mapping, compilation: Mapping) -> tuple[str | None, str 
     return BLACK_BOX_TEST, None
 
 
-def obligation_route(obligation: Mapping, compilation: Mapping) -> tuple[str | None, str | None]:
+def obligation_route(obligation: Mapping, compilation: Mapping, *,
+                     criteria_texts: Mapping | None = None) -> tuple[str | None, str | None]:
     """(route, None) for the route that verifies this test obligation of the approved design, or (None, reason) naming
     the capability no phase 1 route has. Tier-2 obligations need a CONTROLLER_OBSERVED route. CP20-03: the chosen route
     is then checked against every need of the obligation (route_needs); no route returns early."""
     route, why = _choose(obligation, compilation)
     if route is None:
         return None, why
-    why = route_needs(route, obligation, compilation)
+    why = route_needs(route, obligation, compilation, criteria_texts=criteria_texts)
     return (None, why) if why else (route, None)
 
 
-def design_routes(compilation: Mapping) -> dict[str, tuple[str | None, str | None]]:
-    """{obligation id: obligation_route(...)} for every test obligation of a design compilation."""
-    return {o["id"]: obligation_route(o, compilation) for o in compilation.get("test_obligations") or ()
+def design_routes(compilation: Mapping, *, criteria_texts: Mapping | None = None
+                  ) -> dict[str, tuple[str | None, str | None]]:
+    """{obligation id: obligation_route(...)} for every test obligation of a design compilation (``criteria_texts``:
+    the approved criteria's given/when/then, asmh.verify.api.criteria_texts(view, project))."""
+    return {o["id"]: obligation_route(o, compilation, criteria_texts=criteria_texts) for o in compilation.get("test_obligations") or ()
             if isinstance(o, Mapping) and o.get("id")}
 
 
-def unroutable(compilation: Mapping) -> list[str]:
+def unroutable(compilation: Mapping, *, criteria_texts: Mapping | None = None) -> list[str]:
     """The reasons of every obligation no route can verify (empty: every obligation has a route)."""
-    return [why for _, (r, why) in sorted(design_routes(compilation).items()) if r is None and why]
+    return [why for _, (r, why) in sorted(design_routes(compilation, criteria_texts=criteria_texts).items()) if r is None and why]
 
 
-def route_problem_for_test(test: Mapping, obligation: Mapping, compilation: Mapping) -> str | None:
+def route_problem_for_test(test: Mapping, obligation: Mapping, compilation: Mapping, *,
+                           criteria_texts: Mapping | None = None) -> str | None:
     """For protected_test.submit and the TEST_REVIEW binding: why this test cannot be the obligation's verification
     (None: it can). A BLACK_BOX test for an obligation routed elsewhere, or for one no route verifies, is refused."""
-    route, why = obligation_route(obligation, compilation)
+    route, why = obligation_route(obligation, compilation, criteria_texts=criteria_texts)
     if route is None and UNRESOLVED in (why or ""):
         return None                  # a design defect, refused by the design checks; the test is judged by its mode
     if route is None:
@@ -281,4 +328,4 @@ def register() -> dict[str, dict[str, Any]]:
 
 __all__ = ["UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "MISSING_FOR_KIND",
            "MISSING_FOR_TRIGGER", "PRODUCT_JOURNEY", "design_routes", "obligation_route", "register",
-           "register_limit", "route_needs", "route_problem_for_test", "unroutable"]
+           "register_limit", "removal_effect", "restart_need", "route_needs", "route_problem_for_test", "unroutable"]
