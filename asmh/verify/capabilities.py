@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from asmh.verify.disk import side_effects
+from asmh.verify.disk import side_effect_problems, side_effects
 from asmh.verify.obligations import cli_only_criteria, served_over_network
 
 BLACK_BOX_TEST, IN_PROCESS_TEST, PRODUCT_JOURNEY, HUMAN_REVIEW = (
@@ -151,6 +151,17 @@ def obligation_route(obligation: Mapping, compilation: Mapping) -> tuple[str | N
     kinds = {i.get("kind") for i in ifs}
     if crit and set(crit) <= cli_only_criteria(compilation.get("interfaces")):
         return PRODUCT_JOURNEY, None                                     # CR-0018
+    # CP19-03: every declared side effect needs a supported route of its own; only working-directory file effects are
+    # observed (the BLACK_BOX disk view, CR-0022), so any other effect is a capability gap whatever the tier
+    se = side_effect_problems(obligation)
+    if se:
+        return None, f"{oid}: " + "; ".join(se)
+    if tier == 1 and side_effects(obligation):
+        if not any(served_over_network(i) for i in ifs):
+            return None, (f"{oid}: its side effects are observed only by the controller's disk view of a BLACK_BOX "
+                          "test, and no interface it names is served over the candidate's network interface")
+        why = register_limit(obligation, compilation, BLACK_BOX_TEST)
+        return (None, why) if why else (BLACK_BOX_TEST, None)            # an in-process test cannot observe the disk
     if tier == 1:
         if trig in MISSING_FOR_TRIGGER:
             return None, f"{oid}: trigger {trig} needs {MISSING_FOR_TRIGGER[trig]}"

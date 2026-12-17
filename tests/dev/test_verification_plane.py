@@ -1,0 +1,75 @@
+"""Checkpoint 19 CP19-07 (D): the verification and integration plane is composed by production code
+(asmh/sched/integration/plane.py) on A's real ControlPlane, not only in the test harness; every required port fails
+closed when missing, and the composed components are the ones the conductor's workers run."""
+from __future__ import annotations
+
+import pytest
+
+from asmh.core.api import ValidationError
+from asmh.sched.integration.githost import GitHost
+from asmh.sched.integration.plane import PLANE_FORMAT, verification_plane
+from asmh.thread.api import evidence_status
+from asmh.verify.api import DockerExecutor
+from tests.dev import test_integration_flow as IF
+from tests.dev import test_verify_service as TVS
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
+from tests.dev.test_integration_flow import evidence, store  # noqa: F401 (fixtures)
+
+
+def _ports(p, evidence, tmp_path, **over):
+    import tempfile
+    from pathlib import Path
+    repo, _sha = TVS.make_repo(Path(tempfile.mkdtemp(dir=tmp_path)))
+    kw = dict(executor=DockerExecutor(), workdir=tmp_path / "plane", evidence_producer=evidence.producer,
+              evidence_store_of=evidence.store, evidence_status=evidence_status,
+              policy={"version": "1.0.0-phase1.1", "digest": IF.POL}, harness_version="0.1.0",
+              product_of=lambda pid: IF.TRIAL_PRODUCT, repo_of=lambda d: None, run_result_of=lambda run_id: None,
+              system_repo_of=lambda pid: None, host=GitHost(repo), repo_name="asmh-product",
+              policy_allows=IF.MergePolicy(), human_roles=IF.OPERATOR_DIRECTORY.human_roles, qa_signers=lambda: None)
+    kw.update(over)
+    return kw
+
+
+@pytest.fixture
+def p(store, evidence):  # noqa: F811
+    plat = IF.Platform(store, evidence=evidence)
+    IF.to_implementation(plat)
+    return plat
+
+
+def test_the_plane_composes_every_component_on_the_real_control_plane(p, evidence, tmp_path):  # noqa: F811
+    plane = verification_plane(p.cp, p.prj, **_ports(p, evidence, tmp_path))
+    assert plane.composed == {"format": PLANE_FORMAT, "merges": True}
+    assert plane.verifier.store is p.cp.protected_store_of(p.prj)          # the project's tier-2 store
+    assert plane.system.product is plane.product and plane.worker.product is plane.product
+    assert plane.integration is p.cp._integration[p.prj]               # the control plane's one controller of it
+    assert plane.worker.controller_of(p.prj) is plane.integration and plane.worker.controller_of("prj_other") is None
+    assert set(plane.workers()) == {"verification", "system", "integration"}
+    for name, work in plane.workers().items():                         # one round with nothing to do yet
+        assert isinstance(work(p.prj), list), name
+    with pytest.raises(Exception):                                     # one verification controller per control plane
+        verification_plane(p.cp, p.prj, **_ports(p, evidence, tmp_path / "b"))
+
+
+def test_without_merges_only_the_verification_side_is_composed(p, evidence, tmp_path):  # noqa: F811
+    plane = verification_plane(p.cp, p.prj, **_ports(p, evidence, tmp_path, merges=False, host=None))
+    assert plane.worker is None and plane.product is None and set(plane.workers()) == {"verification", "system"}
+
+
+@pytest.mark.parametrize("missing", ["executor", "evidence_producer", "evidence_store_of", "evidence_status",
+                                     "product_of", "repo_of", "run_result_of", "system_repo_of", "host",
+                                     "policy_allows", "human_roles", "qa_signers", "repo_name"])
+def test_a_missing_port_fails_at_composition(p, evidence, tmp_path, missing):  # noqa: F811
+    with pytest.raises(ValidationError, match=missing):
+        verification_plane(p.cp, p.prj, **_ports(p, evidence, tmp_path, **{missing: None}))
+
+
+def test_no_policy_digest_or_no_protected_store_fails_closed(p, evidence, tmp_path):  # noqa: F811
+    with pytest.raises(ValidationError, match="digest"):
+        verification_plane(p.cp, p.prj, **_ports(p, evidence, tmp_path, policy={"version": "1"}))
+    with pytest.raises(ValidationError, match="project id"):
+        verification_plane(p.cp, None, **_ports(p, evidence, tmp_path))
+    from types import SimpleNamespace
+    no_store = SimpleNamespace(protected_store_of=lambda pid: None, clock=p.cp.clock, engine=p.cp.engine)
+    with pytest.raises(ValidationError, match="protected test store"):
+        verification_plane(no_store, p.prj, **_ports(p, evidence, tmp_path))

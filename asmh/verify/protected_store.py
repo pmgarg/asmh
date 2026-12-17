@@ -277,16 +277,18 @@ class ProtectedTestStore:
         e.notes["analysis"] = a
         return copy.deepcopy(a)
 
-    def vacuity_check(self, principal: Mapping, handle: str, executor, *, port: int, timeout_s: int = 60,
-                      launch_env: Mapping[str, str] | None = None,
+    def vacuity_check(self, principal: Mapping, handle: str, executor, *, port: int = 8080, timeout_s: int = 60,
+                      launch_env: Mapping[str, str] | None = None, pythonpath: Iterable[str] = (".",),
                       purpose: str = "TEST_REVIEW vacuity run (CR-0024)") -> dict:
-        """CR-0024 condition 4: run the stored BLACK_BOX test against the controller's null candidates through the
-        controller's executor (test_analysis.null_candidate_runs); recorded with the test, results only. Controller."""
+        """CR-0024 condition 4 / CP19-02: run the stored test against the controller's null candidates through the
+        controller's executor (test_analysis.null_candidate_runs: BLACK_BOX null servers with the test's launch settings
+        and disk expectation applied, IN_PROCESS null modules); recorded with the test, results only. Controller.
+        test_analysis.vacuity_verdict decides whether the recorded result verifies vacuity."""
         from asmh.verify.test_analysis import null_candidate_runs
         self._gate(principal, "vacuity_check", purpose, handle, {"controller"})
         e = self._entry(handle)
         v = dict(null_candidate_runs(executor, e.record, e.body, port=port, timeout_s=timeout_s,
-                                     launch_env=launch_env), body_digest=bytes_digest(e.body))
+                                     launch_env=launch_env, pythonpath=pythonpath), body_digest=bytes_digest(e.body))
         e.notes["vacuity"] = v
         return copy.deepcopy(v)
 
@@ -488,12 +490,18 @@ class ProtectedTestStore:
                 "requirement_versions": [{"id": r["id"], "version": self.current_requirement_version(r["id"], r["version"])}]}
 
     def record_qualification_evidence(self, principal: Mapping, handle: str, evidence_ids: Iterable[str], *,
-                                      candidate: str, purpose: str = "TEST_REVIEW qualification packet (CR-0024 C8)"
+                                      candidate: str, evidence_problems: Callable[[list[str], str], list[str]],
+                                      purpose: str = "TEST_REVIEW qualification packet (CR-0024 C8)"
                                       ) -> list[str]:
-        """CR-0024 condition 8: the candidate evidence a later HUMAN qualification review of this critical test binds
-        (the review packet's signed evidence ids, with the candidate they are for). Sorted, de-duplicated ids; refused
-        when empty. Recorded with the test (replacing an earlier set: the packet in force is the latest); controller
-        only, logged, persisted with the test's notes."""
+        """CR-0024 condition 8 / CP19-05: the candidate evidence a later HUMAN qualification review of this critical
+        test binds (the review packet's signed evidence ids, with the candidate they are for). Sorted, de-duplicated
+        ids; refused when empty. Refused too unless (CP19-02) the test's vacuity is verified now
+        (test_analysis.vacuity_verdict) and ``evidence_problems(ids, candidate)`` - the caller's check against B's
+        evidence store that every id is a current, unrevoked, verified record of THIS test's obligation for THIS
+        candidate - returns no problem: a packet is never built on unverified vacuity or foreign evidence. Recorded
+        with the test (replacing an earlier set: the packet in force is the latest, and the binds change with it);
+        controller only, logged, persisted with the test's notes."""
+        from asmh.verify.test_analysis import vacuity_verdict
         self._gate(principal, "record_qualification_evidence", purpose, handle, {"controller"})
         e = self._entry(handle)
         if not e.critical:
@@ -505,13 +513,29 @@ class ProtectedTestStore:
             raise ValidationError("a qualification review needs at least one candidate evidence id")
         if not isinstance(candidate, str) or not candidate.strip():
             raise ValidationError("the candidate the evidence is for is required")
-        e.notes["qualification"] = {"evidence_ids": ids, "candidate": candidate, "body_digest": bytes_digest(e.body)}
+        ok, why = vacuity_verdict(e.record, e.notes.get("vacuity"), e.body)
+        if not ok:
+            raise PolicyDenied(f"no qualification packet for a test whose vacuity is not verified (CP19-02): {why}")
+        if not callable(evidence_problems):
+            raise PolicyDenied("no evidence check wired: the packet's evidence cannot be verified (fail closed)")
+        bad = list(evidence_problems(list(ids), candidate) or [])
+        if bad:
+            raise PolicyDenied("the packet's evidence is not current evidence of this test for this candidate: "
+                               + "; ".join(map(str, bad))[:600])
+        e.notes["qualification"] = {"evidence_ids": ids, "candidate": candidate, "body_digest": bytes_digest(e.body),
+                                    "obligation_id": e.record.get("obligation_id")}
         return list(ids)
 
     def qualification_evidence(self, handle: str) -> list[str] | None:
         """CR-0024 C8: the evidence ids recorded for this test's qualification review, or None (nothing recorded)."""
         q = self._entry(handle).notes.get("qualification")
         return list(q["evidence_ids"]) if q else None
+
+    def vacuity_verified(self, handle: str) -> tuple[bool, str]:
+        """CP19-02: test_analysis.vacuity_verdict over this test's recorded vacuity result (NOT_RUN when none)."""
+        from asmh.verify.test_analysis import vacuity_verdict
+        e = self._entry(handle)
+        return vacuity_verdict(e.record, e.notes.get("vacuity"), e.body)
 
     def awaiting_review(self, principal: Mapping, *, purpose: str) -> list[dict]:
         """Critical tests that lack only their human TEST_REVIEW, with what a review must bind now (no bodies): handle,
