@@ -810,3 +810,9 @@ whole-bundle size check against the gateway limit in TaskContext.
 Tests (composed on ws-exit-integration c13ece8 + cp17w): test_task_context, test_request_coverage,
 test_model_channel_keepalive, test_pi_adapter, test_scripted_agent, test_runflow, test_requirements 290 passed;
 test_pi_composed, test_k1_conformance/wiring/shim, test_trial_runtime 55 passed.
+## cp17y: S1.5.5 tools admitted by registry digest at launch (B's CP19-07 ask, Dec 17)
+
+- asmh/adapters/tools.py: REGISTERED_DEFINITIONS (C's copy of the five registered definitions its Pi tools are exposed as; equal to builtin-tools.yaml, test-pinned), REGISTERED_AS (view/write/edit/search/shell -> read_file/write_file/edit_file/search/shell), definition_digest, admit_tools(registry, offered).
+- PiAdapter(tool_registry=) / _admit_tools: first step of _prepare_run; any PolicyDenied (missing, not ACTIVE, digest mismatch, no registered definition) is LaunchRefused TOOL_NOT_ADMITTED before any container or model call. Default registry = asmh.security.api.ToolRegistry.packaged(); when B's api does not export it, every launch is refused (fail closed). Admissions are kept per run (adapter.tool_admissions).
+- Tests: tests/dev/test_tool_admission.py (11), test_scripted_agent (admissions on the completed run; mismatched shell pin never starts).
+- B's export is pushed (phase1/ws-b-cp43 5e876dd). propose/proposal_schema stay unregistered by B's decision (registering them changes the bundle digest); they are the harness's own tools and are not admitted against the registry.

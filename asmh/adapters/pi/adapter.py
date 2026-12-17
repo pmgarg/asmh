@@ -33,10 +33,10 @@ from asmh.adapters.endpoints import RunEndpoints
 from asmh.adapters.pi.model_channel import serve_model_channel
 from asmh.adapters.pi.channel import KEY_HEADER, TOKEN_HEADER, serve_json
 from asmh.adapters.sdk import LaunchRefused
-from asmh.adapters.tools import TOOLS
+from asmh.adapters.tools import TOOLS, admit_tools
 from asmh.context.api import select_strategy
 from asmh.adapters.proposal_tool import TOOL_NAMES as PROPOSAL_TOOLS, proposal_config
-from asmh.core.interfaces import bytes_digest, record_digest
+from asmh.core.interfaces import PolicyDenied, bytes_digest, record_digest
 
 IMAGE = "asmh-pi-runtime:dev"
 PI_VERSION = "0.73.1"
@@ -151,7 +151,8 @@ class PiAdapter(ContainerAdapter):
                  criteria_of: Callable[[Mapping[str, Any]], Sequence[str]] | None = None,
                  composed_kinds: Callable[[], Collection[str]] | None = None,
                  context_config: Mapping[str, Any] | None = None,
-                 model_profile_of: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None, **kw: Any):
+                 model_profile_of: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
+                 tool_registry: Any = None, **kw: Any):
         if not callable(model_gateway_for):
             raise ValueError("PiAdapter needs model_gateway_for: the run's model gateway (budget reservation per call, "
                              "FR-CP-07) is the only model path")
@@ -163,6 +164,10 @@ class PiAdapter(ContainerAdapter):
         self.gateway_for, self.prompt_of, self.canaries = model_gateway_for, prompt_of, list(canaries)
         self.model_id_of = model_id_of or (lambda m: m["model_id"])
         self.run_timeout_s = run_timeout_s
+        # S1.5.5 (NFR-SE-04): the registry the offered tools are admitted against at every launch; None = B's
+        # packaged registry (asmh.security.api.ToolRegistry.packaged()), read when the first run launches
+        self.tool_registry = tool_registry
+        self.tool_admissions: dict[str, dict[str, str]] = {}
         self._runs: dict[str, dict[str, Any]] = {}
         self._runs_lock = threading.Lock()
         self._runs_root = Path(tempfile.mkdtemp(prefix="asmh-pi-runs-"))
@@ -213,7 +218,24 @@ class PiAdapter(ContainerAdapter):
         return ["-v", f"{SRC}:/asmh/src/asmh:ro", "-e", "PYTHONPATH=/asmh/src", "-e", "PYTHONDONTWRITEBYTECODE=1",
                 "-v", f"{run_dir / 'sock'}:/asmh/sock:rw", "-v", f"{run_dir / 'config.json'}:/asmh/run/config.json:ro"]
 
+    def _admit_tools(self, request: Mapping[str, Any]) -> dict[str, str]:
+        """S1.5.5 (AT-NFR-SE-04): every tool this run is offered is admitted by the digest of its registered
+        definition (asmh.adapters.tools.admit_tools) before anything starts; a refusal refuses the launch."""
+        if self.tool_registry is None:
+            import asmh.security.api as security
+            registry = getattr(security, "ToolRegistry", None)
+            if registry is None:
+                raise LaunchRefused("TOOL_NOT_ADMITTED: no tool registry is composed (asmh.security.api.ToolRegistry); "
+                                    "no tool is offered unadmitted (NFR-SE-04)")
+            self.tool_registry = registry.packaged()
+        offered = [t for t in TOOLS if t in request["tool_allowlist"]]
+        try:
+            return admit_tools(self.tool_registry, offered)
+        except PolicyDenied as e:
+            raise LaunchRefused(f"TOOL_NOT_ADMITTED: {e} (NFR-SE-04)") from None
+
     def _prepare_run(self, request: Mapping[str, Any], bundle: bytes) -> None:
+        self.tool_admissions[request["run_id"]] = self._admit_tools(request)
         view = self.endpoints.run_view(request["run_id"])
         if view is None or view.task_id != request["task_id"]:
             raise LaunchRefused("the control plane has no run record for this run and task (fail closed)")
