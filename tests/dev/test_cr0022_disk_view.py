@@ -278,7 +278,7 @@ ADD_TEST = (b"import json, os, urllib.request\n\n\n"
             b"        assert json.load(r)['sum'] == %d\n")
 
 
-def _run(tmp_path, mode, disk=NONE_NEW, expect_sum=3, side=("no file is written",)):
+def _run(tmp_path, mode, disk=NONE_NEW, expect_sum=3, side=("no file is written to the working directory",)):
     s = store()
     body = ADD_TEST % expect_sum
     admit(s, rec_with(disk, body=body), ob(side=side), body=body)
