@@ -194,6 +194,40 @@ class Evidence:
         return eid
 
 
+class ProjectEvidencePath:
+    """B's deployed signer path as a trial's evidence (checkpoint 19 section 9, H5): `path_of(project_id) ->
+    (EvidenceProducer, EvidenceStore)`, e.g. lambda pid: asmh.thread.api.evidence_path_from_client(pid, client_dir,
+    store_path=..., trust_policy=...). A trial has one project, so the producer is that project's; asking for a
+    second project's producer is refused (the deployed signer issues per project and identity, LLD C19.3)."""
+
+    def __init__(self, path_of):
+        self.path_of, self.paths = path_of, {}
+
+    def _path(self, pid):
+        if pid not in self.paths:
+            self.paths[pid] = tuple(self.path_of(pid))
+        return self.paths[pid]
+
+    def store(self, pid):
+        return self._path(pid)[1]
+
+    @property
+    def producer(self):
+        if len(self.paths) != 1:
+            raise ValueError(f"the evidence producer is per project: {len(self.paths)} projects are bound")
+        return next(iter(self.paths.values()))[0]
+
+    def revoked(self):
+        return set().union(*(s.revoked_ids() for _, s in self.paths.values()))
+
+    def versions(self, pid, task_data):
+        raise ValueError("a deployed evidence path has no stand-in versions: the trial composes D's providers")
+
+    def close(self):
+        for _, s in self.paths.values():
+            getattr(s, "close", lambda: None)()
+
+
 class Platform:
     def __init__(self, store, clock=None, evidence=None, directory=None, **cp_kw):
         self.store, self.clock = store, clock or Clock()
@@ -3126,7 +3160,7 @@ class TrialSourceReviewer:
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
-          policy_bundle=None, source_review=None, conductor_opts=None, test_review=None):
+          policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3151,6 +3185,12 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     state (no create, no P01, the product repository already exists). Only the model double's memory is carried.
     The C02.7 recovery runs before the conductor's first round.
     `conductor_opts`: extra Conductor arguments (CP19-01: `durable_limits`, `human_wait_s`).
+    `dependencies` (checkpoint 19 section 9, B's dependency scenario): {"registry", "org", "admission_policy",
+    "wheelhouse"[, "environment"]}: B's production dependency controller of the trial project is composed before the
+    first agent run (cp.dependency_controller, so an agent's dependency.add reaches it through the proposal pipeline),
+    the verifier installs admitted closures through it (VerifierService(dependencies=ctl.install), on the microVM
+    executor too) and the merge checks recheck the merge tree's admissions (dependency_check_of). Needs a policy engine.
+    `evidence` may be a ProjectEvidencePath (B's deployed signer path: evidence_path_from_client per project).
     `test_review`: fn(p, inner human port) -> asmh.evals.test_review_packet.QualificationTestReview (CP19-05): the
     human TEST_REVIEW qualification path composed as on the production runner (its worker requests the reviews of
     the verified candidate, it decides them from the person's signed file, and its gate is a completion fact).
@@ -3224,7 +3264,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     p.microvm = microvm
     return _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human,
                        merges, merge_ports, policy_registry, versions, resume, dev_qa=dev_qa, source_review=source_review,
-                       conductor_opts=conductor_opts, test_review=test_review)
+                       conductor_opts=conductor_opts, test_review=test_review, dependencies=dependencies)
 
 
 @pytest.fixture
@@ -3403,7 +3443,7 @@ def _new_trial_project(p, proto, runtime):
 
 def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human, merges,
                 merge_ports, policy_registry, versions, resume, dev_qa=False, source_review=None, conductor_opts=None,
-                test_review=None):
+                test_review=None, dependencies=None):
     from asmh.evals.conductor import Conductor
     from asmh.evals.operator import EvaluationOperator
     from tests.dev.k1_support import POLICY_BUNDLE
@@ -3425,6 +3465,13 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                             qa_manifests={"SLICE-1": (template, pre)}, operator_allowed=p.cp.operator_allowed,
                             record=p.cp.engine.put_record)
     build_job = plane = None
+    install = None
+    if dependencies is not None:            # B's dependency controller, composed before any agent run (section 9)
+        if not policy_registry:
+            raise ValueError("dependencies need the plane's policy engine (policy_registry or policy_bundle)")
+        ctl = p.dependency_controller = p.cp.dependency_controller(p.prj, **dict(dependencies))
+        install = ctl.install
+        merge_ports = {"dependency_check_of": p.cp.dependency_check_of, **dict(merge_ports or {})}
     if evidence is not None:
         # CP19-07: the verification and integration plane is composed by production code (D's plane.py), the same
         # composition EXIT's production runner uses; the harness only supplies its trusted ports
@@ -3433,6 +3480,8 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         from asmh.sched.integration.plane import verification_plane
         from asmh.thread.api import evidence_status
         from asmh.verify.service import DockerExecutor
+        if isinstance(evidence, ProjectEvidencePath):
+            evidence.store(p.prj)           # the deployed signer path of the trial project (its producer below)
         executor = (p.cp.verification_executor(artefacts=p.microvm["artefacts"], rootfs=p.microvm["rootfs"],
                                                 require_microvm=True) if getattr(p, "microvm", None) else DockerExecutor())
         # CP19-02 (operator rule v6): every TEST_REVIEW needs the controller's null-candidate vacuity run, through the
@@ -3449,7 +3498,8 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
             merges=bool(merges), host=(p.host_factory or GitHost)(p.product_repo) if merges else None,
             repo_name="asmh-product", protected_branches=("main",), policy_allows=MergePolicy(),
             human_roles=OPERATOR_DIRECTORY.human_roles, qa_signers=qa_register,
-            candidate_source_of=runtime.candidate_source_of if runtime else None, merge_ports=merge_ports)
+            candidate_source_of=runtime.candidate_source_of if runtime else None, merge_ports=merge_ports,
+            **({"dependencies": install} if install is not None else {}))
         vc, build_job = plane.controller, plane.build_job
         versions[0] = plane.versions
         if getattr(p, "sysev", None):       # P12 reads the CLI records only with the product suite in force

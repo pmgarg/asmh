@@ -257,7 +257,8 @@ class ControlPlane:
         self.replanner = Replanner(impact=self.trace_impact or trace_impact, marks=(stale_mark,))   # D: gates STALE
         self.capabilities = ProjectCapabilities(None, criterion_results=self.criterion_results
                                                 or self._store_criterion_results,
-                                                hold=self._hold, escalate=self._escalate, clock=self.clock.dt)
+                                                hold=self._hold, escalate=self._escalate, clock=self.clock.dt,
+                                                cycle_facts=self._cycle_facts)
         self.approval_guards = ApprovalGuards(self.directory, self.subject_binds, clock=self.clock.dt,
                                               waiver_authority=self.waiver_authority,
                                               revoked_evidence=self.revoked_evidence,
@@ -507,6 +508,24 @@ class ControlPlane:
         return pid
 
     # ------------------------------------------------------------------------------------------- convergence (A)
+    _DEFECT_CLOSED = frozenset({"SUCCEEDED", "CANCELLED", "SUPERSEDED", "FAILED"})
+
+    def _cycle_facts(self, project_id: str) -> dict[str, Any]:
+        """FR-TG-08 cycle facts from committed state: the project's cumulative spend (its budget account) and its
+        open defects (tasks of the project with a delivered defect report that have not ended)."""
+        from asmh.verify.api import DELIVERY_RECORD
+        with self.store.read() as u:
+            view = ReadView(u)
+            acc = budget_account(view, "project", project_id) or {}
+            spent = float((acc.get("spent") or {}).get("cost_usd", 0.0))
+            tasks = {d.data.get("task_id") for d in u.projections.list(f"record:{DELIVERY_RECORD}")}
+            open_defects = 0
+            for t in tasks:
+                p = u.projections.get("task", t) if isinstance(t, str) else None
+                if p is not None and p.data.get("project_id") == project_id and p.state not in self._DEFECT_CLOSED:
+                    open_defects += 1
+        return {"open_defects": open_defects, "spent_usd": spent}
+
     def _hold(self, project_id: str, reason: str) -> None:
         with self.store.read() as u:
             p = u.projections.get("project", project_id)
