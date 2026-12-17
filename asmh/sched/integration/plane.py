@@ -97,6 +97,13 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     store = store_of(project_id)
     if store is None:
         raise ValidationError(f"verification plane: no protected test store for project {project_id} (fail closed)")
+    # CP19-02 / A's ask: the composed TEST_REVIEW path runs the null-candidate vacuity check with the same isolated
+    # executor the verifier uses (and on the product's test interface port when the product is configured already)
+    if getattr(cp, "vacuity_executor", None) is None:
+        cp.vacuity_executor = executor
+    prod = product_of(project_id) if product_of is not None else None
+    if isinstance(prod, Mapping) and prod.get("service_port") is not None:
+        cp.vacuity_port = int(prod["service_port"])
     work = Path(workdir)
     (work / "verify").mkdir(parents=True, exist_ok=True)
     # S1.9.6 (checkpoint 19): level 4 falls back to a human semantic review (no calibrated judge before phase 4); with

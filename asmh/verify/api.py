@@ -220,3 +220,8 @@ __all__ += ["ANALYSIS_VERSION", "NULL_CANDIDATES", "NULL_MODULES", "VACUITY_STAT
 from asmh.verify.manifest import UNCALIBRATED_ORACLES  # noqa: E402
 
 __all__ += ["UNCALIBRATED_ORACLES"]
+
+# A's CP19-01 recovery drill: a FAILED agent run gets a diagnosis so T14/T15 can decide (never a stall)
+from asmh.verify.run_failures import diagnose_run_failure, diagnose_run_failures  # noqa: E402,F401
+
+__all__ += ["diagnose_run_failure", "diagnose_run_failures"]

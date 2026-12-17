@@ -451,6 +451,8 @@ class ProtectedTestStore:
         r = e.record["requirement"]
         cur = {"id": r["id"], "version": self.current_requirement_version(r["id"], r["version"])}
         return {"handle": handle, "obligation_id": e.record.get("obligation_id"), "criterion": e.record.get("criterion"),
+                # A's operator rule v6 passes it to vacuity_verdict (IN_PROCESS may be INAPPLICABLE, BLACK_BOX never)
+                "mode": e.record["mode"],
                 "requirement": cur, "body_digest": bytes_digest(e.body), "critical": e.critical,
                 "status": "STALE" if e.stale else e.record["status"], "reviewed": e.reviewed_by is not None,
                 # CR-0020/CR-0022: the review binds the test's launch configuration and disk expectation too (same as
