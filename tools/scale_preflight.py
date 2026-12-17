@@ -7,7 +7,9 @@ limit, K1 message limits, the control channel, the first call's reservation agai
 
 Prints sizes, counts, statuses and reasons only, never a prompt or bundle (this repository's job logs are public),
 then one FINDING line per recorded finding. Exit status: pytest's (a size failure stops the paid run); with
---strict, also 1 when any finding is recorded.
+--strict, also 1 when any finding is recorded, and 2 unless ASMH_MODEL_ID and ASMH_MODEL_BUDGET_USD are both set
+(the paid run's gate: .github/workflows/real-model-trial.yml runs it with --strict before the paid step, fed the
+dispatch's model and budget).
 
   python tools/scale_preflight.py [--report PATH] [--strict] [-- PYTEST_ARGS...]
       (ASMH_MODEL_ID and ASMH_MODEL_BUDGET_USD name the paid run's model and budget; defaults claude-haiku-5-5, 10)
@@ -41,11 +43,12 @@ def findings(report: dict) -> list[str]:
         if f and f != "ok":
             out.append(f"{name}: {f}")
     fc = (report.get("boundaries") or {}).get("first_call_reservation") or {}
-    for model, need in sorted((fc.get("min_budget_usd_by_model") or {}).items()):
-        if isinstance(need, (int, float)) and isinstance(fc.get("budget_usd"), (int, float)) \
-                and need > fc["budget_usd"]:
-            out.append(f"first_call_reservation: {model} needs a budget of at least USD {need} at this scale "
-                       f"(this run: USD {fc['budget_usd']})")
+    # the DISPATCHED model only (cold review P1-7: with --strict a Haiku dispatch at USD 3 was blocked because Opus
+    # would need USD 4.95; the other models' minimum budgets stay in the report's table)
+    model, need = fc.get("model"), (fc.get("min_budget_usd_by_model") or {}).get(fc.get("model"))
+    if isinstance(need, (int, float)) and isinstance(fc.get("budget_usd"), (int, float)) and need > fc["budget_usd"]:
+        out.append(f"first_call_reservation: {model} needs a budget of at least USD {need} at this scale "
+                   f"(this run: USD {fc['budget_usd']})")
     return out
 
 
@@ -75,6 +78,13 @@ def main(argv=None) -> int:
         del args[i:i + 2]
     if args:
         print(f"usage: scale_preflight.py [--report PATH] [--strict] [-- PYTEST_ARGS...] (unknown: {args})")
+        return 2
+    # cold review P1-7: as the paid run's gate the preflight measures the DISPATCHED model and budget, never the
+    # defaults: --strict refuses to run without both named
+    unset = [k for k in ("ASMH_MODEL_ID", "ASMH_MODEL_BUDGET_USD") if not os.environ.get(k)]
+    if strict and unset:
+        print(f"SCALE PREFLIGHT: FAIL: --strict needs the paid run's {' and '.join(unset)} (the dispatch's model and "
+              f"budget): no paid run")
         return 2
     if report is None:
         report = Path(tempfile.mkdtemp(prefix="asmh-scale-")) / "scale-preflight.json"

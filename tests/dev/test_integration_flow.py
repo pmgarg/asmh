@@ -3553,7 +3553,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
     if test_review is not None:                            # CP19-05: the qualification path, as production composes it
         p.test_reviewer = port = test_review(p, port)
         if plane is not None:          # CP20-02: as the production runner binds it, D's product reader of this plane
-            p.test_reviewer.product_qualification = plane.product_qualification
+            p.test_reviewer.bind_product_qualification(p.prj, plane.product_qualification)
         workers["qualification test review"] = p.test_reviewer.step
         qualification = {"qualification": p.test_reviewer.problems}
     p.conductor = Conductor(p.cp, p.prj, human=port, launcher=agents[0], workers=workers, **qualification,
