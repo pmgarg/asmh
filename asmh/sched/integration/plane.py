@@ -26,7 +26,8 @@ from asmh.core.api import ValidationError
 from asmh.sched.integration.controller import IntegrationController
 from asmh.sched.integration.worker import IntegrationWorker, merge_checks
 from asmh.verify.api import (EvidencePublisher, HumanJudgedReview, ProductValidation, SystemVerification,
-                             VerifierService, build_jobs, system_evidence, system_jobs, verification_versions)
+                             VerifierService, build_jobs, product_qualification, system_evidence, system_jobs,
+                             verification_versions)
 
 PLANE_FORMAT = "asmh-verification-plane/1"
 
@@ -44,6 +45,9 @@ class VerificationPlane:
     product: Any = None
     versions: Callable[[str, Mapping], Any] | None = None
     system_evidence: Callable[[Any, str], Any] | None = None
+    # CP20-02: D's complete-product qualification reader over the same ports as system_evidence (EXIT's qualification
+    # test review binds its packet generations to it)
+    product_qualification: Callable[[Any, str], Any] | None = None
     checks: Any = None
     integration: IntegrationController | None = None
     worker: IntegrationWorker | None = None
@@ -98,12 +102,13 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     if store is None:
         raise ValidationError(f"verification plane: no protected test store for project {project_id} (fail closed)")
     # CP19-02 / A's ask: the composed TEST_REVIEW path runs the null-candidate vacuity check with the same isolated
-    # executor the verifier uses (and on the product's test interface port when the product is configured already)
-    if getattr(cp, "vacuity_executor", None) is None:
-        cp.vacuity_executor = executor
-    prod = product_of(project_id) if product_of is not None else None
-    if isinstance(prod, Mapping) and prod.get("service_port") is not None:
-        cp.vacuity_port = int(prod["service_port"])
+    # executor the verifier uses, on the product's test interface port. Cold review N2-15: registered for THIS project
+    # only (a shared control-plane field let one project's runs use another project's port and executor); the port is
+    # read from this project's product configuration when the check runs (8080 until it declares one)
+    def _vacuity_port(pid: str = project_id) -> int:
+        prod = product_of(pid)
+        return int(prod["service_port"]) if isinstance(prod, Mapping) and prod.get("service_port") is not None else 8080
+    cp.register_vacuity(project_id, executor, _vacuity_port)
     work = Path(workdir)
     (work / "verify").mkdir(parents=True, exist_ok=True)
     # S1.9.6 (checkpoint 19): level 4 falls back to a human semantic review (no calibrated judge before phase 4); with
@@ -120,6 +125,10 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     build_job = build_jobs(cp.engine, repo_of=repo_of, product_of=product_of, protected_store_of=store_of,
                            run_result_of=run_result_of)
     system = SystemVerification(cp.engine, verifier, publisher, cp.clock.iso)
+    # CP20-02 residual: K2 P11 (verification.failed) is stated by its source, this plane's system verification, through
+    # the control plane's route (C03 drives the project lifecycle): a repairable FAIL of the current system request
+    # sends the project back to IMPLEMENTATION with a PLANNING task; the guard re-reads the record (never by hand)
+    system.on_failure = getattr(cp, "route_system_failure", None)
     system_job = system_jobs(cp.engine, repo_of=system_repo_of, product_of=product_of, protected_store_of=store_of)
     policy_digest_of = (lambda _pid: policy["digest"])
     plane = VerificationPlane(project_id, verifier, publisher, vc, build_job, system, system_job,
@@ -127,6 +136,9 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     plane.versions = verification_versions(cp.engine, store_of, policy_digest_of=policy_digest_of)
     plane.system_evidence = system_evidence(evidence_store_of=evidence_store_of, protected_store_of=store_of,
                                             evidence_status=evidence_status, policy_digest_of=policy_digest_of)
+    plane.product_qualification = product_qualification(evidence_store_of=evidence_store_of,
+                                                        protected_store_of=store_of, evidence_status=evidence_status,
+                                                        policy_digest_of=policy_digest_of)
     if not merges:
         return plane
     _need(host=host, repo_name=repo_name, policy_allows=policy_allows, human_roles=human_roles, qa_signers=qa_signers)
@@ -143,6 +155,10 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     plane.system_evidence = system_evidence(evidence_store_of=evidence_store_of, protected_store_of=store_of,
                                             evidence_status=evidence_status, policy_digest_of=policy_digest_of,
                                             product_suite_of=pv.product_suite)
+    plane.product_qualification = product_qualification(evidence_store_of=evidence_store_of,
+                                                        protected_store_of=store_of, evidence_status=evidence_status,
+                                                        policy_digest_of=policy_digest_of,
+                                                        product_suite_of=pv.product_suite)
     plane.versions = verification_versions(cp.engine, store_of, policy_digest_of=policy_digest_of,
                                            product_suite_of=pv.product_suite)
     versions = plane.versions

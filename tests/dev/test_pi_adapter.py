@@ -17,7 +17,7 @@ from asmh.adapters.endpoints import RunEndpoints
 from asmh.adapters.pi.adapter import IMAGE, PiAdapter
 from asmh.adapters.pi.model_channel import unix_transport
 from asmh.security.gateway import GatewayConfig, Price
-from asmh.security.model_routes import ModelRoute, RoutedGateway, RunRequirements
+from asmh.security.model_routes import ModelRoute, RoutedGateway, RunRequirements, ScriptedTransport
 from asmh.adapters.sdk import start_idempotency_key
 from asmh.core.api import InMemoryStateStore
 from asmh.core.interfaces import bytes_digest, new_id
@@ -94,7 +94,8 @@ class Env:
 
         def gateway_for(request):          # what the control plane builds per run: B's gateway, run budget bound
             g = RoutedGateway(LEDGER_RUN, RunRequirements(frozenset({"SOURCE_CODE"})), (ROUTE,), LEDGER,
-                              {"public": unix_transport(sockdir / "model.sock")}, run_budget=self.budget,
+                              {"public": ScriptedTransport(unix_transport(sockdir / "model.sock"))},
+                              run_budget=self.budget,
                               run_id=request["run_id"])
             self.gateways.append(g)
             return g
@@ -575,5 +576,86 @@ def test_pi_limits_are_exactly_the_run_model_profile_and_never_guessed():
             limits(bad)
     with pytest.raises(LaunchRefused, match="MODEL_PROFILE_UNRESOLVED"):
         PiAdapter.model_limits(SimpleNamespace(model_profile_of=None), {})
+    # cp21 scale preflight: Pi compacts only near its context window, and the route refuses a body over its
+    # max_request_bytes first, so the window Pi is told is the one the gateway carries (both inputs recorded)
+    prof = SimpleNamespace(model_profile_of=lambda r: {"max_output_tokens": 128000, "context_window": 1000000})
+    assert PiAdapter.model_limits(prof, {}, 64000, 2_000_000) == {
+        "max_tokens": 64000, "context_window": 400000, "profile_max_output_tokens": 128000,
+        "gateway_max_output_tokens": 64000, "gateway_max_request_bytes": 2_000_000}
+    assert PiAdapter.model_limits(prof, {}, None, 8_000_000)["context_window"] == 1000000   # never raised
     src = (Path(__file__).resolve().parents[2] / "asmh/adapters/pi/runtime.py").read_text()
     assert "8192" not in src and 'self.cfg["max_tokens"]' in src             # no default anywhere in the runtime
+
+
+# ------------------------------------------------------------------ run 46: the prompt never travels as an argument
+def test_the_prompt_goes_to_pi_on_stdin_never_in_argv():
+    from asmh.adapters.pi.runtime import Runtime
+    r = Runtime.__new__(Runtime)
+    r.cfg = {"model_id": "m", "prompt": "x" * 200_000, "tools": ["view"]}
+    argv = r._pi_argv()
+    assert argv[-1] == "-p" and all(len(a) < 4096 for a in argv)         # MAX_ARG_STRLEN is 128 KiB per argument
+    assert r._pi_input() == ("x" * 200_000).encode()
+    assert r._pi_argv("fix it")[-2:] == ["--continue", "-p"] and r._pi_input("fix it") == b"fix it"
+
+
+def test_any_runtime_crash_submits_a_failed_result_instead_of_waiting_for_the_lease():
+    from asmh.adapters.pi.runtime import Runtime
+    sent = []
+
+    class Shim:
+        def submit_result(self, **kw):
+            sent.append(kw)
+            return {"run_id": "run_1", "status": "ACCEPTED"}
+
+        def stop_heartbeats(self):
+            pass
+    r = Runtime.__new__(Runtime)
+    r.cfg, r.shim, r.pi = {"run_id": "run_1"}, Shim(), None
+    r.span = lambda *a, **k: None
+    r.flush_spans = lambda: None
+
+    def boom():
+        raise KeyError("context_window")
+    r._run = boom
+    assert r.run() == 1
+    (res,) = sent
+    assert res["status"] == "FAILED" and res["failure"]["class"] == "INFRASTRUCTURE"
+    assert "runtime crashed: KeyError: 'context_window'" in res["failure"]["detail"]
+    assert res["idempotency_key"] == "run_1:result:crash"
+
+    class Down(Shim):
+        def submit_result(self, **kw):
+            raise OSError("control socket gone")
+    r.shim = Down()
+    assert r.run() == 2                                                   # nothing to report through: exit code 2
+
+
+@pytest.mark.parametrize("call,cls", [(None, None), ({"status": 200, "error": None}, None),
+                                      ({"status": 413, "error": "http_413"}, "POLICY"),
+                                      ({"status": 403, "error": "gateway_refused"}, "POLICY"),
+                                      ({"status": 200, "error": "request_too_large"}, "POLICY"),
+                                      ({"status": 429, "error": "http_429"}, "BUDGET_EXHAUSTED"),
+                                      ({"status": 502, "error": "http_502"}, "INFRASTRUCTURE"),
+                                      ({"status": 200, "error": "overloaded_error"}, "UNKNOWN")])
+def test_a_run_whose_last_model_call_failed_is_never_completed(call, cls):
+    """cp21 scale preflight (A): Pi 0.73 exits 0 with no output after a failed context-overflow recovery (a 413 from
+    the model channel), so the runtime judges the last model call it observed, not only Pi's exit code."""
+    from asmh.adapters.pi.runtime import Runtime
+    rt = Runtime.__new__(Runtime)
+    rt.last_model_call = call
+    got = rt.failed_last_call()
+    assert (got or {}).get("class") == cls
+    if got:
+        assert "last model call failed" in got["detail"]
+
+
+def test_the_model_tap_keeps_the_last_call_and_a_later_success_clears_a_failure():
+    """The judged call is the LAST one: a refused call Pi recovered from (a later call answered) is no failure."""
+    from asmh.adapters.pi.runtime import Runtime
+    rt = Runtime.__new__(Runtime)
+    rt.cfg, rt._spans, rt._lock, rt.run_span = {"model_id": "m"}, [], __import__("threading").Lock(), "0" * 16
+    rt.span = lambda *a, **k: None
+    rt.model_call({"start": 0, "end": 1, "status": 413, "error": "http_413"})
+    assert rt.failed_last_call()["class"] == "POLICY"
+    rt.model_call({"start": 1, "end": 2, "status": 200, "error": None, "stop_reason": "end_turn"})
+    assert rt.failed_last_call() is None

@@ -1,7 +1,10 @@
 """Checkpoint 19 review CP19-05: the human TEST_REVIEW qualification path, composed end to end on the trial plane the
 production runner uses (asmh.evals.test_review_packet.QualificationTestReview as worker, human port and gate).
 
-The composed scripted trial verifies a candidate; the controller then builds ONE packet for it (D's null-candidate
+The composed scripted trial verifies a candidate, merges it and system-verifies the merged product; the controller then
+builds ONE packet for the product D's product_qualification reads (CP20-02: the verified baseline, its complete
+obligation inventory and current evidence; the trial helper binds the plane's reader as the production runner does)
+(D's null-candidate
 vacuity verified first, the candidate evidence checked against B's signed store and recorded with each test) and
 requests a TEST_REVIEW per critical test on ("protected_test_qualification", handle). The trial cannot be DONE while
 they are open or while B's qualifying reader refuses any test, so the conductor waits for the person. The person's
@@ -21,7 +24,6 @@ from asmh.evals.reviewers import INDEPENDENT_VERIFIER, ReviewerRegister, Reviewe
 from asmh.evals.source_review import reviewer_principals
 from asmh.evals.test_review_packet import (DECISION_FILE, PACKET_FILE, QUALIFICATION_SUBJECT, QualificationTestReview,
                                            confirmation_phrase, decision_body, sign_decision)
-from asmh.thread.api import evidence_status
 from asmh.thread.evidence import sign_revocation
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import VERIFIER, evidence, store, trial  # noqa: F401 (fixtures)
@@ -48,9 +50,9 @@ def _qualifying_trial(store, evidence, base_registry, tmp_path, trust):  # noqa:
     port = {}
 
     def test_review(p, inner):
+        # D's product reader is bound by the composition (the trial helper, as the production runner) (CP20-02)
         port["it"] = QualificationTestReview(p.cp, tmp_path / "reviews", trust, criterion_of=p.cp._criterion,
-                                             evidence_status=evidence_status, vacuity_executor=p.cp.vacuity_executor,
-                                             inner=inner, log=lambda m: None)
+                                             vacuity_executor=p.cp.vacuity_of(p.prj)[0], inner=inner, log=lambda m: None)
         return port["it"]
     test_review.principals = reviewer_principals(trust)     # the owner-registered reviewers, as the deployment's
     p, rec, op, agents = trial(store, evidence=evidence, rounds=300, work=tmp_path / "w", merges=True,
@@ -61,6 +63,11 @@ def _qualifying_trial(store, evidence, base_registry, tmp_path, trust):  # noqa:
 def _qualification_approvals(p, state=None):
     return [a for a in p.listing("approval") if (a.data.get("subject") or {}).get("type") == QUALIFICATION_SUBJECT
             and (state is None or a.state == state)]
+
+
+def _gen(p, port):
+    """The folder of the packet generation in force (CP20-01: review_dir/<project>/gen-<n>/)."""
+    return port._gen_dir(p.prj, port.generation(p.prj))
 
 
 def _resume(p):
@@ -79,8 +86,18 @@ def test_the_qualification_review_waits_for_the_person_and_only_their_signed_dec
     asked = _qualification_approvals(p, "REQUESTED")
     assert asked and {a["kind"] for a in rec.pending_human} >= {"TEST_REVIEW"}
     assert rec.completion["protected_tests_qualified"] and not rec.completion["verified_baseline"]
-    packet = json.loads((tmp_path / "reviews" / p.prj / PACKET_FILE).read_text())
+    packet = json.loads((_gen(p, port) / PACKET_FILE).read_text())
     assert {t["handle"] for t in packet["tests"]} == {a.data["subject"]["id"] for a in asked}
+    # CP20-02: the packet is for the merged product: the latest verified baseline, D's digest, every obligation
+    product = port.product(p.prj)
+    assert product["qualifying"], product["problems"]
+    assert packet["candidate"] == product["candidate"] == packet["product"]["candidate"]
+    assert packet["product_digest"] == product["digest"] == port.generation(p.prj)["basis"]
+    assert [o["id"] for o in packet["product"]["obligations"]] == [o["id"] for o in product["obligations"]]
+    with p.cp.store.read() as u:
+        base = max((x.data for x in u.projections.list("record:verified_baseline")
+                    if x.data.get("project_id") == p.prj), key=lambda d: d["sequence"])
+    assert packet["candidate"] == base["commit"]
     for t in packet["tests"]:                      # vacuity verified and evidence of this candidate, recorded
         assert t["vacuity"]["status"] == "OK" and t["evidence_ids"]
         assert p.cp.protected_store_of(p.prj).qualification_evidence(t["handle"]) == t["evidence_ids"]
@@ -97,7 +114,7 @@ def test_the_qualification_review_waits_for_the_person_and_only_their_signed_dec
     # negative: a decision for other evidence than the packet shows is refused; the review stays open
     shown = json.loads(json.dumps(packet))
     shown["tests"][0]["evidence_ids"] = ["evd_other"]
-    d = tmp_path / "reviews" / p.prj
+    d = _gen(p, port)
     (d / DECISION_FILE).write_text(json.dumps(_sign(cred, shown)))
     assert _resume(p).outcome == "AWAITING_HUMAN"
     assert port.refused and "another packet" in port.refused[-1]["reason"] and (d / "refused.txt").exists()
@@ -117,7 +134,9 @@ def test_the_qualification_review_waits_for_the_person_and_only_their_signed_dec
     t0 = packet["tests"][0]
     evidence.store(p.prj).append_revocation(sign_revocation(evidence.producer.signer, VERIFIER["id"],
                                                             t0["evidence_ids"][0], "SUITE_DEFECT", dict(VERIFIER)))
-    assert any(t0["handle"] in x and "revoked" in x for x in port.problems(p.prj))
+    # (CP20-02: the product's evidence is revoked, so D's product qualification no longer qualifies and the gate
+    # names it before any review is read)
+    assert any(t0["evidence_ids"][0] in x and "REVOKED" in x for x in port.problems(p.prj)), port.problems(p.prj)
 
 
 @needs_grader
@@ -127,9 +146,9 @@ def test_a_denied_or_superseded_qualification_review_never_qualifies(store, evid
     cred, trust = owner
     p, rec, op, port = _qualifying_trial(store, evidence, base_registry, tmp_path, trust)
     assert rec.outcome == "AWAITING_HUMAN", (rec.outcome, rec.blockers)
-    packet = json.loads((tmp_path / "reviews" / p.prj / PACKET_FILE).read_text())
+    packet = json.loads((_gen(p, port) / PACKET_FILE).read_text())
     first, rest = packet["tests"][0]["handle"], [t["handle"] for t in packet["tests"][1:]]
-    (tmp_path / "reviews" / p.prj / DECISION_FILE).write_text(
+    (_gen(p, port) / DECISION_FILE).write_text(
         json.dumps(_sign(cred, packet, {first: "DENY", **{h: "APPROVE" for h in rest}})))
     end = _resume(p)
     # a DENY is the person's answer: the trial does not become DONE on it and the gate names the test

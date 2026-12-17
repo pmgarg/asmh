@@ -14,7 +14,7 @@ from asmh.adapters.pi.model_channel import unix_transport
 from asmh.core.api import InMemoryStateStore, ReadView, thaw
 from asmh.req.api import proposal_committers
 from asmh.sched.proposals import Committed, ProposalPipeline, planner_committers
-from asmh.security.api import RunRequirements
+from asmh.security.api import RunRequirements, ScriptedTransport
 from tests.dev.greenfield import AllowStandIn
 from tests.dev.k1_support import POLICY_BUNDLE
 from tests.dev.test_integration_flow import (DIRECTORY, RUN_KEYS, UNOWNED_EFFECTS, UNOWNED_GUARDS,
@@ -22,7 +22,7 @@ from tests.dev.test_integration_flow import (DIRECTORY, RUN_KEYS, UNOWNED_EFFECT
                                              to_implementation)
 from tests.dev.test_pi_composed import BUDGET, pi_image, wait_for  # noqa: F401 (fixture)
 from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, PROFILE, ROUTE
-from tests.dev.test_runflow import MINE, MODEL, AllowAll
+from tests.dev.test_runflow import MINE, MODEL, AllowAll, pinned_routing
 
 PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"],
                "max_output_tokens": 128000, "context_window": 1000000}   # run 20: Pi limits come from it
@@ -94,10 +94,11 @@ def _trial(tmp_path, policy_of, context_config=None, usage_of=None, profiles=Non
     cs["merge.request"] = merge_request
     t.bind(p.cp, model_gateway_for=p.cp.model_gateway_for(
                ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
-               transports={ROUTE.name: unix_transport(tmp_path / "model" / "model.sock")},
+               transports={ROUTE.name: ScriptedTransport(unix_transport(tmp_path / "model" / "model.sock"))},
                requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"}))),
            run_identity=p.cp.run_identity(RUN_KEYS, "k1"), policy=policy_of(store), policy_bundle=lambda r: POLICY_BUNDLE,
-           **({"routing": routing} if routing is not None else {"model": lambda task: (MODEL, PROFILE)}),
+           routing=routing if routing is not None else pinned_routing(profiles=profiles,
+                                                                      served=lambda prov, mid: mid in ROUTE.gateway.prices),
            profile_document=PROFILE_DOC, gateway_allows=lambda dc: True,
            state_dirs=(str(tmp_path / "state"),),
            pipeline=ProposalPipeline(store, committers=cs, decide=AllowStandIn(), clock=lambda: clock.at),
@@ -137,6 +138,9 @@ def test_a_scripted_builder_runs_on_the_real_runtime_path_and_its_merge_request_
         rec = thaw(u.projections.get("record:run_result", run).data)
     assert rec["model"]["model_source"] == "TEST_DOUBLE" and rec["model"]["transport"].startswith("unix_transport")
     assert t.adapter.provenance[run] == rec["model"]
+    from asmh.adapters.tools import definition_digest        # S1.5.5: every offered tool admitted by digest
+    assert t.adapter.tool_admissions[run] == {n: definition_digest(n) for n in
+                                              ("read_file", "search", "edit_file", "write_file", "shell")}
     assert result["claims"] == [f"{rid}.AC1: a manager approves a pending expense"]   # the other one is refused
     ws = t.workspace_path(p.prj)                               # a clone of the project repository
     shown = subprocess.run(["git", "-C", str(ws), "show", f"{result['commit']}:app/approve.py"],
@@ -332,3 +336,28 @@ def test_a_real_run_writes_its_own_proposal_ack_into_the_workspace(trial):
     # the proposal-ack the pipeline returned: {proposal_id, status, committed {entity, id, version}}
     assert result is not None and f"ack status=ACCEPTED id=art_{run[4:]}" in result["final_message"], \
         agent.tool_results(impl)
+
+# ------------------------------------------------------------------ S1.5.5: tools admitted by digest at launch
+def test_a_run_whose_tools_the_registry_does_not_admit_never_starts(tmp_path, pi_image):  # noqa: F811
+    """AT-NFR-SE-04 on the composed path: the registry pins shell to another definition, so the launch is refused
+    before any container or model call; with B's packaged registry the same launch admits every offered tool."""
+    import json as _json
+    from pathlib import Path as _Path
+    from asmh.security.tools import ToolRegistry
+    doc = _json.loads((_Path(__file__).resolve().parents[2] / "asmh/security/contracts/tool-registry.json").read_text())
+    for e in doc["entries"]:
+        if e["name"] == "shell":
+            e["digest"] = "sha256:" + "1" * 64
+    gen = _trial(tmp_path, lambda store: AllowAll())
+    t, p, agent, merges = next(gen)
+    try:
+        t.adapter.tool_registry = ToolRegistry.from_records(doc["entries"], doc["version"])
+        rid, impl = to_implementation(p, budget=BUDGET)
+        p.tick()
+        run = p.proj("task", impl).data["current_run_id"]
+        t.launcher.launch(run)
+        p.cp.dispatcher.drain()
+        assert p.state("execution_run", run) != "RUNNING" and not t.live() and not agent.requests
+        assert run not in t.adapter.tool_admissions
+    finally:
+        next(gen, None)

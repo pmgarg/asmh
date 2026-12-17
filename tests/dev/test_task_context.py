@@ -11,8 +11,8 @@ import pytest
 
 from asmh.adapters.api import proposal_kinds_for
 from asmh.context.api import ADR_RULE, CONSUMES, DELIVERABLES, BundleStore, TaskContext, objective_text
-from asmh.context.task_context import (BUILDER_LAUNCH_RULE, DISK_FIELDS, STARTUP_SETTINGS_RULE, TEST_DISK_RULE,
-                                       TEST_LAUNCH_RULE)
+from asmh.context.task_context import (BUILDER_LAUNCH_RULE, DISK_FIELDS, LARGE_ITEM_CHARS, STARTUP_SETTINGS_RULE,
+                                       TEST_DISK_RULE, TEST_LAUNCH_RULE)
 from asmh.core.api import NotFound, ValidationError, new_id, thaw
 from asmh.core.interfaces import bytes_digest
 from asmh.req.api import request_ref_of
@@ -40,7 +40,9 @@ def contents(p, task_proj, run="run_01ARZ3NDEKTSV4RRFFQ69G5FAV"):
     ref = p.ctx({"id": run}, {**thaw(task_proj.data), "id": task_proj.entity_id})
     blob = p.bundles.resolve(ref["ref"])
     assert bytes_digest(blob) == ref["digest"]                     # what the adapter's K1 start check verifies
-    return json.loads(blob)
+    out = json.loads(blob)
+    assert not [k for k, v in out["contents"].items() if "FrozenDict(" in str(v)]   # run 46: data renders as JSON
+    return out
 
 
 def with_request(p):
@@ -140,6 +142,10 @@ def test_design_and_planning_bundles_carry_only_approved_requirements_and_the_de
     assert "discovery-report" not in blob["contents"]                    # implementation does not consume it
     assert any(k.startswith(f"requirement/{rid}@") for k in blob["contents"])
     assert "The harness commits your changes" in blob["contents"]["objective"]
+    # run 46: a record item's body is compact JSON of the committed data, never Python FrozenDict(...) text
+    item = next(v for k, v in blob["contents"].items() if k.startswith(f"requirement/{rid}@"))
+    data = json.loads(item.split("\n", 1)[1])
+    assert data["version"] == 1 and "FrozenDict" not in item
 
 
 def test_items_are_capped_and_secrets_never_enter_the_bundle(p):
@@ -163,6 +169,17 @@ def test_items_are_capped_and_secrets_never_enter_the_bundle(p):
     c = contents(p, p.proj("task", elic.entity_id))
     (req,) = [v for k, v in c["contents"].items() if k.startswith("request/")]
     assert len(req) < 1200 and "[asmh: cut at 1000 of" in req
+    # cp21 scale preflight (A): the default cap is sized to the gateway, not to one small record, so a 50 KB request
+    # (and every other growing item) reaches the agent whole; the request-statements item likewise
+    p.ctx.max_chars = TaskContext(None, bundles=None, model_of=None, gateway_allows=None,
+                                  proposal_kinds_of=None).max_chars
+    assert p.ctx.max_chars == LARGE_ITEM_CHARS == p.ctx.max_large_chars
+    c = contents(p, p.proj("task", elic.entity_id))
+    (req,) = [v for k, v in c["contents"].items() if k.startswith("request/")]
+    assert "y" * 50000 in req and not any("[asmh: cut at" in v for v in c["contents"].values())
+    # the name of A's first patch sets the same single cap
+    assert TaskContext(None, bundles=None, model_of=None, gateway_allows=None, proposal_kinds_of=None,
+                       max_large_item_chars=7).max_chars == 7
 
 
 def test_the_request_item_names_the_k5_ref_to_cite_and_only_the_current_accepted_request_is_shown(p):
@@ -697,7 +714,7 @@ def test_a_spec_review_rework_context_is_verified_against_the_recomputed_failure
     assert rework(reason) == {}                                         # no recomputation available: not shown
     monkeypatch.setattr(sched, "spec_review_failure", _spec_review_failure, raising=False)
     (text,) = rework(reason).values()
-    assert found["verdicts"]["consistency"] == "FAIL" and '"consistency": "FAIL"' in text
+    assert found["verdicts"]["consistency"] == "FAIL" and '"consistency":"FAIL"' in text
     assert all(f in text for f in found["findings"]) and "same title" in text
     assert a in text and b in text and "Drafts to revise" in text and "SAME title" in text
     for bad in ({"digest": "sha256:" + "0" * 64}, {"record": new_id("prj")}, {"type": "REVIEW_DENIED"}):
@@ -991,13 +1008,13 @@ def test_the_planner_sees_observed_run_spend_per_task_kind_and_the_free_project_
         item = TaskContext(store, bundles=None, model_of=None, gateway_allows=None,
                            proposal_kinds_of=None)._parameters(u, PRJ, {}, {})[0]
     assert "observed_run_spend_by_task_kind" in item.text and "project_budget_remaining" in item.text
-    assert '"first_increment": true' in item.text                    # CR-0019: no verified baseline yet
+    assert '"first_increment":true' in item.text                    # CR-0019: no verified baseline yet
     w.eng.put_record("verified_baseline", new_id("art"), {"project_id": PRJ}, project_id=PRJ,
                      actor={"id": "asmh-integration-controller", "kind": "service"}, idempotency_key="vb")
     with store.read() as u:
         item = TaskContext(store, bundles=None, model_of=None, gateway_allows=None,
                            proposal_kinds_of=None)._parameters(u, PRJ, {}, {})[0]
-    assert '"first_increment": false' in item.text                   # after the first merged increment
+    assert '"first_increment":false' in item.text                   # after the first merged increment
     from asmh.context.task_context import FIRST_INCREMENT_RULE
     assert FIRST_INCREMENT_RULE in DELIVERABLES["PLANNING"] and "CR-0019" in FIRST_INCREMENT_RULE
     assert "EVERY acceptance criterion" in FIRST_INCREMENT_RULE and "depends_on" in FIRST_INCREMENT_RULE

@@ -113,10 +113,14 @@ class World:
 
 class PlaneStandIn:
     """Stands for D's VerificationPlane of one project (asmh.sched.integration.plane; composed for real in
-    tests/dev/test_verification_plane.py and the trial harness): its workers record the projects they are run for."""
+    tests/dev/test_verification_plane.py and the trial harness): its workers record the projects they are run for;
+    its product qualification (CP20-02, D's product_qualification composed on the plane's ports) is a marker the
+    runner must bind into the qualification test review."""
 
-    def __init__(self, pid, names=("verification", "system", "integration")):
+    def __init__(self, pid, names=("verification", "system", "integration"), product=True):
         self.project_id, self.names, self.ran = pid, names, []
+        self.product_qualification = (lambda view, q: {"qualifying": False, "problems": ["stand-in"]}) \
+            if product else None
 
     def workers(self):
         return {n: (lambda pid, n=n: self.ran.append((n, pid)) or []) for n in self.names}
@@ -129,6 +133,10 @@ class TestReviewPort:
 
     def __init__(self, problems=()):
         self.inner, self.asked, self.stepped, self._problems = None, [], [], list(problems)
+        self.bound = {}                       # project -> the product reader the runner bound for it (P2-10)
+
+    def bind_product_qualification(self, pid, pq):
+        self.bound[pid] = pq
 
     def step(self, pid):
         self.stepped.append(pid)
@@ -581,9 +589,14 @@ def test_a_full_asmh_execution_cannot_be_relabelled_as_a_baseline_or_another_con
     arm's id, or under a configuration digest that is not the composed mechanism's identity, is refused before the
     start line; the comparison arms' own mechanisms are not composed on this runner, so their trials are refused."""
     from asmh.evals.arms import ArmMechanism
+    from asmh.evals.arm_runner import MICROVM_SESSION_GAP
+    from asmh.evals.production import ARM_TRIAL_PATH_GAP
     w = World(p)
-    with pytest.raises(PolicyDenied, match="comparison arm"):
+    with pytest.raises(PolicyDenied, match="comparison arm") as refused:
         w.runner.run(_arm(w, "A")["trial_id"])
+    # checkpoint 21: the session identity exists (B's arm sessions); what is still missing is named precisely
+    assert refused.value.extensions["issues"] == [MICROVM_SESSION_GAP, ARM_TRIAL_PATH_GAP]
+    assert w.reg.entries == {} and w.runtime.launches == 0
     # F's trial on a mechanism of another kind or settings: refused, nothing started
     f = w.mechanisms["F"]
     for m in (ArmMechanism("STANDALONE", w.cp, dict(f.settings), f.applies),
@@ -723,6 +736,10 @@ def test_a_registered_trial_cannot_run_without_the_human_test_review_qualificati
     w.test_review = object()
     with pytest.raises(PolicyDenied, match="test-review qualification path"):
         w._runner()
+    w.test_review = TestReviewPort()
+    w.test_review.bind_product_qualification = None       # P2-10: it must bind each project's own plane reader
+    with pytest.raises(PolicyDenied, match="test-review qualification path"):
+        w._runner()
 
 
 def test_the_runner_composes_the_qualification_port_as_human_worker_and_gate(p, conducted, monkeypatch):
@@ -738,6 +755,9 @@ def test_the_runner_composes_the_qualification_port_as_human_worker_and_gate(p, 
     assert seen["human"] is w.test_review and w.test_review.inner is None      # the runner's own human: none here
     assert seen["workers"]["qualification test review"] == w.test_review.step
     assert seen["qualification"] == w.test_review.problems
+    # CP20-02: the review's product is the one D's product_qualification reads on the trial's own plane
+    pid, plane = w.planes[0]
+    assert w.test_review.bound == {pid: plane.product_qualification}
 
 
 def test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_own_project(p, conducted,
@@ -760,10 +780,68 @@ def test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_
     assert sorted(n for n, _ in plane.ran) == sorted(P.PLANE_WORKERS) and {q for _, q in plane.ran} == {pid}
 
 
+def test_concurrent_trials_on_their_own_planes_are_each_qualified_on_their_own_planes_product(p, conducted,
+                                                                                            monkeypatch, tmp_path):
+    """Cold review P2-10: one runner and ONE qualification test review (the real QualificationTestReview) serve two
+    trials running at the same time, each on the verification plane composed for its own project. Each project's
+    product is read on its own plane's product qualification, during both runs and after them; the plane composed
+    last never answers for the other project (before: one shared attribute, so it did)."""
+    import threading
+    from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
+    from asmh.evals.test_review_packet import QualificationTestReview
+    w = World(p)
+    trials = [e["trial_id"] for e in w.pre.inventory if e["arm"] == "F"]       # two of F's registered trials
+    assert len(trials) >= 2, trials
+    w.cp.protected_store_of = lambda pid: None
+    review = QualificationTestReview(w.cp, tmp_path / "reviews", ReviewerTrust(ReviewerRegister([])),
+                                     criterion_of=lambda pid, c: None, log=lambda m: None)
+    w.test_review = review
+    w.runner = w._runner()
+
+    def plane(pid):                      # each project's plane: its product reader names the plane it belongs to
+        pl = PlaneStandIn(pid)
+        pl.product_qualification = lambda view, q, mine=pid: {"plane": mine, "asked": q, "qualifying": False,
+                                                              "problems": [f"read on the plane of {mine}"]}
+        w.planes.append((pid, pl))
+        return pl
+    w.plane_of = plane
+    both_in, seen, errors = threading.Barrier(2, timeout=30), {}, []
+
+    def launch_all(self, pid):           # both trials are inside their conductor round at once
+        both_in.wait()
+        seen[pid] = review.product(pid)
+        both_in.wait()
+        seen[pid, "after the other bound"] = review.product(pid)
+        return []
+    monkeypatch.setattr(Runtime, "launch_all", launch_all)
+    # each project completes after its own round (the fixture's single round count is for one trial at a time)
+    monkeypatch.setattr(Conductor, "completion_snapshot", lambda self: {"event": {"seq": 1}, "facts": {}}
+                        if (self.project_id, "after the other bound") in seen else None)
+
+    def run(t):
+        try:
+            w.runner.run(t)
+        except Exception as e:           # noqa: BLE001 - reported below
+            errors.append(e)
+    threads = [threading.Thread(target=run, args=(t,)) for t in trials[:2]]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert not errors, errors
+    assert len(w.created) == 2 and sorted(pid for pid, _ in w.planes) == sorted(w.created)
+    for pid in w.created:
+        assert seen[pid]["plane"] == pid and seen[pid]["asked"] == pid
+        assert seen[pid, "after the other bound"]["plane"] == pid
+        assert review.product(pid)["plane"] == pid                      # after both runs too
+    assert review.product("prj_never_composed") is None                 # an unbound project: fail closed
+
+
 @pytest.mark.parametrize("bad, why", [
     (lambda pid: None, "not that project's"),
     (lambda pid: PlaneStandIn("prj_other"), "not that project's"),
     (lambda pid: PlaneStandIn(pid, names=("verification", "system")), "lacks workers \\['integration'\\]"),
+    (lambda pid: PlaneStandIn(pid, product=False), "composes no product qualification"),       # CP20-02
 ])
 def test_a_trial_without_its_own_complete_verification_plane_launches_nothing(p, conducted, bad, why):
     """Negative: a plane of another project, or one without merges composed, never runs a trial; nothing launches."""

@@ -116,9 +116,10 @@ from asmh.verify.build_jobs import build_jobs, verification_versions  # noqa: E4
 
 __all__ += ["build_jobs", "verification_versions"]
 # system-level verification (K2 P10 effect, P11/P12 readers; batch 27)
-from asmh.verify.system import SystemVerification, system_evidence, system_failed, system_jobs, system_scope  # noqa: E402
+from asmh.verify.system import (SystemVerification, system_evidence, system_failed, system_failure,  # noqa: E402
+                                system_jobs, system_scope)
 
-__all__ += ["SystemVerification", "system_evidence", "system_failed", "system_jobs", "system_scope"]
+__all__ += ["SystemVerification", "system_evidence", "system_failed", "system_failure", "system_jobs", "system_scope"]
 # product validation inside the build loop (durable sessions, merge-tree session; batch 27)
 from asmh.verify.product_loop import PRODUCT_SUITE_ID, RUNTIME_INTERFACE_KINDS, ProductValidation, requirements_view  # noqa: E402
 
@@ -227,3 +228,8 @@ from asmh.verify.run_failures import diagnose_run_failure, diagnose_run_failures
 __all__ += ["diagnose_run_failure", "diagnose_run_failures"]
 from asmh.verify.verification_checkpoints import checkpoint_verifying, verification_checkpoint  # noqa: E402,F401
 __all__ += ["checkpoint_verifying", "verification_checkpoint"]
+
+from asmh.verify.product_qualification import FORMAT as PRODUCT_QUALIFICATION_FORMAT, product_qualification  # noqa: E402
+__all__ += ["PRODUCT_QUALIFICATION_FORMAT", "product_qualification"]
+from asmh.verify.attempts import attempt_tests, evidence_tests  # noqa: E402
+__all__ += ["attempt_tests", "evidence_tests"]

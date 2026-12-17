@@ -180,6 +180,8 @@ class Runtime:
         self.loop = LoopDetector(wall_clock_cap_s=cfg.get("wall_clock_cap_s"))
         self.suspended: str | None = None
         self.config_refused: str | None = None    # a workspace-supplied Pi configuration was found (never applied)
+        self.start_failed: str | None = None      # Pi could not be started at all (the reason, for the K1 result)
+        self.last_model_call: dict[str, Any] | None = None   # the last call the model tap saw answered
         self.calls: list[dict[str, Any]] = []
         self._lock = threading.Lock()
         self.run_span = secrets.token_hex(8)          # K1 section 9: every runtime span hangs under asmh.run
@@ -225,6 +227,7 @@ class Runtime:
             "asmh.max_tokens": self.cfg.get("max_tokens"),
             "asmh.profile_max_output_tokens": self.cfg.get("profile_max_output_tokens"),
             **({"error.type": call["error"]} if call.get("error") else {})})
+        self.last_model_call = {"status": call.get("status"), "error": call.get("error")}
         if call.get("stop_reason") == "max_tokens":    # run 20: a cut-off answer is never silent
             print(f"asmh: model call stopped at max_tokens ({self.cfg.get('max_tokens')}): the "
                   "answer, including any tool call in it, is truncated", file=sys.stderr)
@@ -431,12 +434,19 @@ class Runtime:
 
     # ------------------------------------------------------------------------------------------- run
     def _pi_argv(self, feedback: str | None = None) -> list[str]:
-        """The Pi command. `feedback` continues the run's own session with one new user turn (a refused
-        completion); the session lives in the sandbox's /tmp and ends with it."""
+        """The Pi command (print mode). `feedback` continues the run's own session with one new user turn (a refused
+        completion); the session lives in the sandbox's /tmp and ends with it. The prompt itself is never an argument:
+        `_pi_input` gives it to Pi on stdin (real-model run 46: a research prompt over the kernel's 128 KiB limit for
+        one argument, MAX_ARG_STRLEN, made the start fail with E2BIG before Pi existed)."""
         argv = ["pi", "--provider", "asmh-gateway", "--model", self.cfg["model_id"], "--session-dir", SESSION_DIR,
                 "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-themes",
                 "--no-builtin-tools", "-e", str(EXT), "--tools", ",".join(self.cfg.get("tools", T.TOOLS))]
-        return argv + (["--continue", "-p", feedback] if feedback is not None else ["-p", self.cfg["prompt"]])
+        return argv + (["--continue", "-p"] if feedback is not None else ["-p"])
+
+    def _pi_input(self, feedback: str | None = None) -> bytes:
+        """Pi's first user turn, sent on its stdin (Pi 0.73 print mode reads piped stdin as the initial message, with
+        surrounding whitespace trimmed): the run's prompt (the whole context bundle), or the completion feedback."""
+        return (feedback if feedback is not None else self.cfg["prompt"]).encode("utf-8")
 
     def _run_pi(self, env: Mapping[str, str], timeout_s: float, feedback: str | None = None) -> tuple[bytes, bool]:
         found = workspace_pi_config(self.ws)
@@ -445,10 +455,17 @@ class Runtime:
                                    f"{PI_CONFIG_DIR}/ over the harness settings (compaction, retry, packages), so "
                                    "the run is refused (remove it; the harness configures the runtime)")
             return f"asmh: {self.config_refused}".encode(), False
-        self.pi = subprocess.Popen(self._pi_argv(feedback), cwd=self.ws, stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, env=env)
         try:
-            out, _ = self.pi.communicate(timeout=max(1.0, timeout_s))
+            self.pi = subprocess.Popen(self._pi_argv(feedback), cwd=self.ws, stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+                                       env=env)
+        except OSError as e:
+            # run 46: the runtime died here and the control plane learnt nothing until the run's lease expired.
+            # A Pi that cannot be started ends the run FAILED with the reason (_outcome), like any other Pi failure
+            self.start_failed = f"pi could not be started: {type(e).__name__}: {e}"[:2000]
+            return f"asmh: {self.start_failed}".encode(), False
+        try:
+            out, _ = self.pi.communicate(input=self._pi_input(feedback), timeout=max(1.0, timeout_s))
             return out, False
         except subprocess.TimeoutExpired:
             self._kill_pi()
@@ -464,6 +481,44 @@ class Runtime:
         return "; ".join(hits) or None
 
     def run(self) -> int:
+        """The run. Whatever goes wrong inside the runtime itself ends the run FAILED with the reason (`_crashed`),
+        never a silent exit that the control plane learns of only when the run's lease expires (run 46)."""
+        try:
+            return self._run()
+        except RunRevoked:
+            return 3
+        except Exception as e:                        # noqa: BLE001 - every crash is reported, then the run ends
+            return self._crashed(e)
+
+    def _crashed(self, e: BaseException) -> int:
+        import traceback
+        tb = traceback.extract_tb(e.__traceback__)
+        where = f" at {tb[-1].filename.rsplit('/', 1)[-1]}:{tb[-1].lineno} ({tb[-1].name})" if tb else ""
+        detail = f"runtime crashed: {type(e).__name__}: {e}{where}"[:2000]
+        traceback.print_exception(e, file=sys.stderr)
+        self._kill_pi()
+        try:
+            self.span("asmh.error", time.time(), time.time(), {"asmh.error.class": "INFRASTRUCTURE",
+                                                               "asmh.error.detail": detail})
+            self.flush_spans()
+        except Exception:                             # noqa: BLE001 - telemetry must not hide the result below
+            pass
+        try:
+            self.shim.submit_result(status="FAILED", failure={"class": "INFRASTRUCTURE", "detail": detail},
+                                    idempotency_key=f"{self.cfg['run_id']}:result:crash",
+                                    final_message=f"asmh: {detail}",
+                                    usage={"tokens_in": 0, "tokens_out": 0, "cost_usd": 0, "wall_seconds": 0})
+        except Exception as e2:                       # noqa: BLE001 - nothing left to report through
+            print(f"asmh: the crash result could not be delivered: {type(e2).__name__}: {e2}", file=sys.stderr)
+            return 2
+        finally:
+            try:
+                self.shim.stop_heartbeats()
+            except Exception:                         # noqa: BLE001
+                pass
+        return 1
+
+    def _run(self) -> int:
         t0 = time.monotonic()
         agent_dir = Path("/tmp/asmh-pi")
         agent_dir.mkdir(parents=True, exist_ok=True)
@@ -531,11 +586,15 @@ class Runtime:
             print(f"asmh: claims naming no criterion of this task were dropped: {refused[:5]}", file=sys.stderr)
         usage = {"tokens_in": 0, "tokens_out": 0, "cost_usd": 0, "wall_seconds": round(time.monotonic() - t0, 3)}
         failure, commit = None, None
-        if not self.config_refused and not self.suspended and not timed_out and self.pi.returncode == 0:
+        failed_call = self.failed_last_call()
+        if not self.config_refused and not self.start_failed and not self.suspended and not timed_out \
+                and self.pi.returncode == 0 and failed_call is None:
             commit = commit_workspace(self.ws, f"asmh run {self.cfg['run_id']}",
                                       read_only=self.cfg.get("workspace_mode") == "ro")
         if self.config_refused:
             status, failure = "FAILED", {"class": "POLICY", "detail": self.config_refused[:2000]}
+        elif self.start_failed:
+            status, failure = "FAILED", {"class": "ENVIRONMENT", "detail": self.start_failed[:2000]}
         elif self.suspended:
             status, failure = "FAILED", {"class": "REPEATED_FAILURE", "detail": f"suspended: {self.suspended}"}
         elif timed_out:
@@ -543,6 +602,8 @@ class Runtime:
         elif self.pi.returncode != 0:
             status, failure = "FAILED", {"class": gateway_failure_class(text),
                                          "detail": f"pi exited {self.pi.returncode}"}
+        elif failed_call is not None:
+            status, failure = "FAILED", failed_call
         elif commit is None:
             status, failure = "FAILED", {"class": "ENVIRONMENT",
                                          "detail": "workspace is not a git repository or the commit failed"}
@@ -550,6 +611,22 @@ class Runtime:
             status = "COMPLETED"
         return status, failure, {"final_message": text[-20000:] or "(no output)", "usage": usage,
                                  "changed_files": changed, "artifacts": arts, "commit": commit, "claims": claims}
+
+    def failed_last_call(self) -> dict[str, str] | None:
+        """cp21 scale preflight: Pi 0.73 exits 0 with no output when its last model call failed after a context
+        overflow recovery (a 413 request_too_large from the model channel), so an exit code of 0 alone is never
+        taken for a completion: a run whose last observed model call was refused ends FAILED with that refusal."""
+        c = self.last_model_call
+        status = c.get("status") if c else None
+        if not c or (isinstance(status, int) and status < 400 and not c.get("error")):
+            return None
+        cls = {413: "POLICY", 403: "POLICY", 429: "BUDGET_EXHAUSTED"}.get(status) if isinstance(status, int) else None
+        if cls is None and re.search(r"413|too_large", str(c.get("error"))):
+            cls = "POLICY"
+        if cls is None:
+            cls = "INFRASTRUCTURE" if isinstance(status, int) and status >= 500 else "UNKNOWN"
+        return {"class": cls, "detail": f"pi exited without an answer: its last model call failed (status {status}, "
+                                        f"{c.get('error')})"[:2000]}
 
     def _submit(self, status: str, failure: Mapping[str, str] | None, body: Mapping[str, Any],
                 attempt: int) -> dict[str, Any] | None:
@@ -575,6 +652,7 @@ class Runtime:
 
 GATEWAY_ERRORS = (("budget_exhausted", "BUDGET_EXHAUSTED"),      # the run's gateway refused the reservation
                   ("gateway_refused", "POLICY"),                  # route, model, inventory or request policy
+                  ("request_too_large", "POLICY"),                # over the gateway's or channel's size limit
                   ("gateway_upstream_error", "INFRASTRUCTURE"))   # the provider could not be reached
 
 

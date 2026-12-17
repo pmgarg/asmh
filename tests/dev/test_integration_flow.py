@@ -1163,7 +1163,7 @@ def test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port(st
     PiAdapter model_gateway_for port) is B's RoutedGateway on A's BudgetControl. A call within the task budget is
     forwarded and settled with the reported usage; a call whose maximum exceeds what is left is refused with 429
     before it reaches the model (task stays RUNNING without a checkpoint, SUSPENDED by T07 with one)."""
-    from asmh.security.api import RunRequirements
+    from asmh.security.api import RunRequirements, ScriptedTransport
     from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, ROUTE
 
     ws = _workspace(tmp_path)
@@ -1178,7 +1178,7 @@ def test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port(st
         forwarded.append(json.loads(body))
         return 200, "application/json", json.dumps({"usage": {"input_tokens": 20, "output_tokens": 10}}).encode()
     gateway_for = p.cp.model_gateway_for(ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
-                                         transports={"public": upstream},
+                                         transports={"public": ScriptedTransport(upstream)},
                                          requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
     gw = gateway_for({"run_id": run})
     assert gw.run_budget is p.cp.budget and gw.run_id == run
@@ -2996,6 +2996,7 @@ class PiRuntime:
     def bind(self, p, ids, pipeline, script):
         from asmh.adapters.api import ScriptedAgent
         from asmh.adapters.pi.model_channel import unix_transport
+        from asmh.security.api import ScriptedTransport
         from asmh.security.api import RunRequirements
         from tests.dev.k1_support import POLICY_BUNDLE
         from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, PROFILE, ROUTE
@@ -3006,12 +3007,16 @@ class PiRuntime:
         if rm is None:
             self.agent = ScriptedAgent(self.sock, lambda kind, task_id: self.plans.get(task_id, [("text", "no plan")]))
             gateway = p.cp.model_gateway_for(ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
-                                             transports={ROUTE.name: unix_transport(self.sock)},
+                                             transports={ROUTE.name: ScriptedTransport(unix_transport(self.sock))},
                                              requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
         else:
             gateway = p.cp.model_gateway_for(ledger_run=rm["ledger_run"], ledger=rm["ledger"], routes=(rm["route"],),
                                              transports={},
-                                             requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})))
+                                             requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})),
+                                             ledger_path=rm.get("ledger_path"),
+                                             reservation_purpose=rm.get("reservation_purpose"),
+                                             # N2-02: the generation's one cumulative gateway cap (its allowance)
+                                             process_budget=rm.get("process_budget"))
             if rm.get("tap"):
                 gateway = rm["tap"](gateway)
         # C05.2 model-profile store (S1.6.8) and the usage-record producer priced from it (S1.14.4)
@@ -3485,8 +3490,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         executor = (p.cp.verification_executor(artefacts=p.microvm["artefacts"], rootfs=p.microvm["rootfs"],
                                                 require_microvm=True) if getattr(p, "microvm", None) else DockerExecutor())
         # CP19-02 (operator rule v6): every TEST_REVIEW needs the controller's null-candidate vacuity run, through the
-        # same executor that verifies the candidates
-        p.cp.vacuity_executor = executor
+        # same executor that verifies the candidates: the plane registers it for this project (cold review N2-15)
         plane = verification_plane(
             p.cp, p.prj, executor=executor, workdir=p.work, evidence_producer=evidence.producer,
             evidence_store_of=evidence.store, evidence_status=evidence_status,
@@ -3501,6 +3505,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
             candidate_source_of=runtime.candidate_source_of if runtime else None, merge_ports=merge_ports,
             **({"dependencies": install} if install is not None else {}))
         vc, build_job = plane.controller, plane.build_job
+        p.plane = plane                     # CP20-02: a new process's qualification review reads its product reader
         versions[0] = plane.versions
         if getattr(p, "sysev", None):       # P12 reads the CLI records only with the product suite in force
             p.sysev[0] = plane.system_evidence
@@ -3549,6 +3554,8 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
     p.test_reviewer = None
     if test_review is not None:                            # CP19-05: the qualification path, as production composes it
         p.test_reviewer = port = test_review(p, port)
+        if plane is not None:          # CP20-02: as the production runner binds it, D's product reader of this plane
+            p.test_reviewer.bind_product_qualification(p.prj, plane.product_qualification)
         workers["qualification test review"] = p.test_reviewer.step
         qualification = {"qualification": p.test_reviewer.problems}
     p.conductor = Conductor(p.cp, p.prj, human=port, launcher=agents[0], workers=workers, **qualification,

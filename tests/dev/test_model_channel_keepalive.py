@@ -6,6 +6,7 @@ Now a streaming call still running after HEAD_WAIT_S gets its 200 event-stream h
 gateway's response as is, or one SSE error event when the gateway answered anything else. Fast answers, refusals and
 non-streaming calls keep their exact status and bytes."""
 import json
+import re
 import socket
 import time
 
@@ -113,3 +114,75 @@ def test_the_runtime_going_away_mid_wait_never_breaks_the_channel(tmp_path):
 def test_only_a_stream_true_body_is_a_streaming_call():
     assert MC.wants_stream(b'{"stream": true}')
     assert not any(MC.wants_stream(b) for b in (b'{"stream": "true"}', b"{}", b"[]", b"not json", b'{"stream": 1}'))
+
+
+def test_a_body_over_the_limit_is_answered_413_and_the_connection_closed(tmp_path):
+    """cp21 scale preflight: the channel answers a body over MAX_BODY before reading it. Kept alive, the connection's
+    unread body was read as the next request and answered 414, which Pi saw in place of the 413."""
+    called = []
+    srv = MC.serve_model_channel(tmp_path / "m.sock", lambda p, h, b: called.append(1) or (200, "x", b"{}"))
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(10)
+        s.connect(str(tmp_path / "m.sock"))
+        s.sendall(b"POST /v1/messages HTTP/1.1\r\nHost: x\r\n" + f"Content-Length: {MC.MAX_BODY + 1}".encode()
+                  + b"\r\n\r\n" + b'{"a": "' + b"x" * 70000)
+        raw = b""
+        try:
+            while chunk := s.recv(65536):
+                raw += chunk
+        except ConnectionResetError:
+            pass
+        s.close()
+        assert re.findall(rb"HTTP/1\.1 \d{3}", raw) == [b"HTTP/1.1 413"], raw[:400]       # no 414 after it
+        assert b"Connection: close" in raw and not called
+        assert b"request_too_large" in raw
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_a_model_call_is_recorded_before_the_runtime_sees_the_last_byte_of_its_response(tmp_path):
+    """cp21 scale preflight (model_channel_overflow, intermittent silent COMPLETED): the runtime decides a run from the
+    LAST observed model call as soon as Pi exits, and Pi exits as soon as it has read a refused call's response. The
+    in-sandbox forwarder's tap therefore records a call before the response's bytes are passed on: a client that has
+    read the whole response always finds the call recorded (a slow observer makes the order deterministic)."""
+    import threading
+    from asmh.adapters.pi.channel import forward_tcp_to_unix
+    sock = tmp_path / "m.sock"
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(str(sock))
+    srv.listen(1)
+    body = b'{"type": "error", "error": {"type": "request_too_large", "message": "x"}}'
+
+    def serve():
+        c, _ = srv.accept()
+        c.recv(65536)
+        c.sendall(b"HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\n"
+                  + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+        c.close()
+    threading.Thread(target=serve, daemon=True).start()
+    calls = []
+
+    def slow(call):
+        time.sleep(0.5)
+        calls.append(call)
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    stop = forward_tcp_to_unix(port, str(sock), tap_factory=lambda: ModelTap(slow))
+    try:
+        c = socket.create_connection(("127.0.0.1", port), timeout=10)
+        c.sendall(b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}")
+        raw = b""
+        while not raw.endswith(body):
+            chunk = c.recv(65536)
+            assert chunk, raw
+            raw += chunk
+        assert raw.startswith(b"HTTP/1.1 413") and [x["status"] for x in calls] == [413]
+        assert calls[0]["error"] == "http_413"
+        c.close()
+    finally:
+        stop.set()
+        srv.close()

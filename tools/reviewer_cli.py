@@ -62,6 +62,16 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
   reviewer_cli.py test-review-verify --packet PACKET.json --decision DECISION.json [--register PATH]
         check a signed test review against its packet and the reviewer register
 
+  reviewer_cli.py reconcile --state DIR --reason TEXT --credential-file PATH [--lost-process-charged-usd USD]
+        [--out FILE]
+        Checkpoint 21 cold review 2 N2-08: the owner's signed reconciliation of a kept real-model trial on the runner
+        (DIR: its state directory). Reads the trial's identity record (with the runner's trial-state key) and the
+        change a refused resume met (DIR/reconciliation-request.json, checked against the record), shows every changed
+        field (old -> new) and the lost process's charge (its full allowance unless --lost-process-charged-usd lowers
+        it), asks for the confirmation phrase, and signs with your own INDEPENDENT_VERIFIER or OWNER_APPROVER key into
+        DIR/reconciliation.json (default; never overwritten). The resume verifies it against the reviewer register and
+        the exact identity record: it applies once, to this generation only
+
 The credential file path may also come from ASMH_REVIEWER_CREDENTIAL_FILE (a path, never a key).
 """
 import argparse
@@ -299,6 +309,28 @@ def test_review(cred, packet: dict, *, verdicts: list[str], notes: str, confirm,
     return sign_decision(body, cred, confirm)
 
 
+def reconcile(cred, state: Path, *, reason: str, lost_process_charged_usd: float | None, confirm) -> dict:
+    """The owner's signed reconciliation of the trial kept in `state` (see asmh.evals.trial_resume, N2-08). The change
+    is the one the refused resume recorded, accepted only when it answers the CURRENT identity record."""
+    from asmh.evals import trial_resume as TR
+    rec = TR.read_record(state)                       # authenticated with the runner's trial-state key
+    req_path = Path(state) / TR.RECONCILIATION_REQUEST
+    accept: dict = {}
+    if req_path.is_file():
+        req = json.loads(req_path.read_text(encoding="utf-8"))
+        want = TR.reconciliation_binding(rec)
+        if not isinstance(req, dict) or req.get("format") != TR.RECONCILIATION_REQUEST_FORMAT \
+                or any(req.get(k) != v for k, v in want.items()) or not isinstance(req.get("changes"), dict):
+            raise ValidationError(f"{req_path.name} does not answer the trial's current identity record (stale): "
+                                  "dispatch the resume again; its refusal writes the current change")
+        accept = req["changes"]
+    if not accept and lost_process_charged_usd is None:
+        raise ValidationError("nothing to reconcile: no recorded environment change and no lost-process spend given")
+    body = TR.reconciliation_body(rec, accept=accept, reason=reason, identity=cred.identity, role=cred.role,
+                                  key_id=cred.key_id, lost_process_charged_usd=lost_process_charged_usd)
+    return TR.sign_reconciliation(body, cred, confirm)
+
+
 def main(argv=None, confirm=_tty_confirm) -> int:
     ap = argparse.ArgumentParser(prog="reviewer_cli.py", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -372,7 +404,14 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--out", required=True)
     p.add_argument("--verdict", action="append", default=[])
     p.add_argument("--notes", default="")
+    p = sub.add_parser("reconcile")
+    p.add_argument("--credential-file")
+    p.add_argument("--state", required=True)
+    p.add_argument("--reason", required=True)
+    p.add_argument("--lost-process-charged-usd", type=float)
+    p.add_argument("--out")
     args = ap.parse_args(argv)
+    from asmh.evals.trial_resume import TrialStateError
     try:
         if args.cmd == "provision":
             entry = provision(Path(args.credential_file), args.identity, args.role, algorithm=args.algorithm)
@@ -418,8 +457,19 @@ def main(argv=None, confirm=_tty_confirm) -> int:
                                  verdicts=args.verdict, notes=args.notes, confirm=confirm)
             if Path(args.out).exists():
                 raise ValidationError(f"{args.out} exists: nothing written")
-            _write_new(args.out, signed)
+            # a running trial reads only the complete file (it refuses a file at this name that stays malformed)
+            _write_new(args.out + ".partial", signed)
+            os.rename(args.out + ".partial", args.out)
             print(f"signed test review written to {args.out}")
+        elif args.cmd == "reconcile":
+            out = Path(args.out or Path(args.state) / "reconciliation.json")
+            if out.exists():
+                raise ValidationError(f"{out} exists: nothing written")
+            signed = reconcile(load_credential(_cred_path(args)), Path(args.state), reason=args.reason,
+                               lost_process_charged_usd=args.lost_process_charged_usd, confirm=confirm)
+            _write_new(str(out) + ".partial", signed)        # a resume reads only the complete file
+            os.rename(str(out) + ".partial", out)
+            print(f"signed trial reconciliation written to {out}")
         elif args.cmd == "sign":
             cred = load_credential(_cred_path(args))
             rec = json.loads(Path(args.record).read_text(encoding="utf-8"))
@@ -477,7 +527,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             new = ReviewerRegister.load(path).revoke(args.key_id, args.reason)
             path.write_text(json.dumps(new.dump(), indent=1, sort_keys=True) + "\n", encoding="utf-8")
             print(f"revoked {args.key_id}")
-    except (PolicyDenied, ValidationError, FileExistsError, FileNotFoundError) as e:
+    except (PolicyDenied, ValidationError, TrialStateError, FileExistsError, FileNotFoundError) as e:
         print(f"REFUSED: {e}", file=sys.stderr)
         return 2
     return 0

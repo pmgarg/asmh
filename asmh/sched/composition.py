@@ -31,6 +31,7 @@ Rules
 from __future__ import annotations
 
 import subprocess
+import threading
 
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -39,9 +40,9 @@ from typing import Any, Callable, Mapping
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
 from asmh.context.api import IncrementStart, VerifiedBaseline, start_increment
-from asmh.core.api import (budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
+from asmh.core.api import (Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
-                           evaluation_of, k2, record_digest, thaw)
+                           evaluation_of, k2, new_id, record_digest, thaw)
 
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark
 from asmh.adapters.api import (run_checkpointer, IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
@@ -65,7 +66,7 @@ from asmh.sched.proposals import ProposalPipeline, design_committers, planner_co
 from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
 from asmh.sched.predicates import ControlPredicates
-from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle
+from asmh.sched.project import CONTROL_PLANE, EXCLUSION_RECORD, ProjectLifecycle, system_failure_routed
 from asmh.sched.replanner import Replanner
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER, criterion_requirement
 from asmh.sched.task_effects import TaskRunEffects, task_binds
@@ -73,14 +74,14 @@ from asmh.sched.budget import BudgetControl
 from asmh.sched.recovery import RecoveryManager
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.security.api import (DependencyController, EngineRunLeases, IsolationRecorder, RoutedGateway, RunCredentials,
-                               SandboxManager, WorkloadIdentityIssuer, api_token_verifier, broker_effects,
+                               Budget, SandboxManager, WorkloadIdentityIssuer, api_token_verifier, broker_effects,
                                dependency_committers, sandbox_effects)
 from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, evidence_node_versions, evidence_status,
                              thread_effects, trace_guards,
                              trace_impact)
 from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
-from asmh.verify.api import judged_review_binds, persistent_protected_store, requirements_view
+from asmh.verify.api import judged_review_binds, persistent_protected_store, requirements_view, system_failure
 from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds
 from asmh.thread.api import proposal_committers as thread_committers
 from asmh.verify.api import (task_verification_guards, DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
@@ -221,9 +222,11 @@ class ControlPlane:
     retirement_evidence: Callable[[Any, str, set], Any] | None = None   # P18: retirement steps with signed PASS
     protected_store_of: Callable[[str], Any] | None = None          # project -> D's ProtectedTestStore (P07, SR-15)
     # CR-0024 C4: the verification controller's executor for D's null-candidate vacuity run of a protected test before a
-    # development TEST_REVIEW (None: not run; the result is then absent and the report says so)
-    vacuity_executor: Any = None
-    vacuity_port: int = 8080
+    # development TEST_REVIEW, PER PROJECT (cold review N2-15: one shared executor and port, set by whichever plane was
+    # composed first and last, answered for every project of a multi-project plane). project id -> (executor, port_of)
+    # registered by that project's verification plane (`register_vacuity`); a project with none is not run, so its
+    # vacuity stays NOT_RUN and the operator's rule v6 refuses the TEST_REVIEW (fail closed)
+    vacuity_ports: dict = field(default_factory=dict)
     # D's persistent tier-2 store (review A4/RC3): with `protected_root` and no explicit protected_store_of, every
     # project's store is persistent_protected_store(root, ...) (SQLite, sealed, controller-only location; refused when
     # the root is inside or contains any of `sandbox_roots`, the roots every run sandbox and workspace lives under)
@@ -291,7 +294,8 @@ class ControlPlane:
                                          brownfield_verified=self.brownfield_verified,
                                          system_evidence=self.system_evidence,
                                          runtime_manifest=self.runtime_manifest or runtime_manifest_of_records,
-                                         retirement_evidence=self.retirement_evidence).predicates()),
+                                         retirement_evidence=self.retirement_evidence,
+                                         system_failure=system_failure).predicates()),
                  ("A", intent_guards(clock=self.clock.ts, approval_ok=self._approval_ok, directory=self.directory)),
                  ("A", DesignStagePredicates(clock=self.clock.dt,
                                              protected_readiness=self._protected_readiness).predicates()),
@@ -416,7 +420,28 @@ class ControlPlane:
         resolver); EVIDENCE nodes resolve through B's evidence_node_versions over the project's signed store and the
         versions in force for the project (one current_of for all three, B 10f)."""
         store = self.evidence_store_of(project_id) if self.evidence_store_of else None
-        evidence = evidence_node_versions(store, self._project_versions(view, project_id))
+        revoked = store.revoked_ids() if store is not None else set()
+        project = evidence_node_versions(store, self._project_versions(view, project_id), revoked)
+        # cold review P2-10 (composed multi-task product): the versions in force for evidence about a criterion are
+        # those of the build task that verifies that criterion now (the latest SUCCEEDED IMPLEMENTATION/REPAIR task
+        # naming it), as the capability register reads them (_store_criterion_results, SR-17). With the project's
+        # LATEST build task's versions only, the evidence of every earlier task of a multi-task increment named
+        # another candidate, was never CURRENT, and P10's trace report stayed INCOMPLETE for good.
+        builds = self._verified_builds(view, project_id) if self.current_versions_of is not None else {}
+        by_criterion: dict[str, Callable[[str, str], str | None]] = {}
+
+        def evidence(t: str, i: str) -> str | None:
+            try:
+                crit = ((store.get(i).get("subject") or {}).get("requirement") or {}).get("criterion_id") \
+                    if store is not None else None
+            except Exception:  # noqa: BLE001 - unknown, other project or tampered: resolved (fail closed) below
+                crit = None
+            if crit not in builds:
+                return project(t, i)
+            if crit not in by_criterion:
+                by_criterion[crit] = evidence_node_versions(
+                    store, self.current_versions_of(project_id, builds[crit][1]), revoked)
+            return by_criterion[crit](t, i)
 
         def extra(t: str, i: str):
             if t == "EVIDENCE":
@@ -563,21 +588,51 @@ class ControlPlane:
     # ------------------------------------------------------------------------------------------- model path (B+C)
     def model_gateway_for(self, *, ledger_run: str, ledger: Mapping[str, Any], routes, transports: Mapping[str, Any],
                           requirements_of: Callable[[Mapping], Any], inventory: Any = None, risk_class: str = "LOW",
-                          observed_version: Callable | None = None) -> Callable[[Mapping], Any]:
+                          observed_version: Callable | None = None, ledger_path: Any = None,
+                          reservation_purpose: Any = None, process_budget: Any = None) -> Callable[[Mapping], Any]:
         """C's PiAdapter(model_gateway_for=...) port (S1.6.2): every run's model.sock serves B's RoutedGateway whose
         run budget is THIS control plane's BudgetControl, so each call reserves its maximum against the run's
         per-run/per-project budget before it is forwarded (refusal = 429 and T07 suspension, FR-CP-07/08), and the
         route covers the owner's aggregate spend ledger (`ledger_run`, USD 75 cap). There is no unbudgeted path:
-        the run id comes from the adapter's start request, never from the caller."""
+        the run id comes from the adapter's start request, never from the caller. A paid route (no injected
+        transport) also needs `ledger_path`, the authoritative ledger file (the governance ref's copy the workflow
+        fetched, ASMH_MODEL_LEDGER), and `reservation_purpose` (asmh.security.api RESERVATION_TRIAL / _SMOKE /
+        _BENCHMARK): the gateway re-checks the run's exact reservation of that purpose in that file before every paid
+        call and refuses without them (cold review cp21 P1-1/P1-2).
+
+        Cold review 2 N2-02: ONE cumulative spend cap for every gateway this builder makes. B's ModelGateway holds a
+        Budget of the route budget; a fresh one per agent run would let each run of a generation spend the whole
+        allowance again. `process_budget` (B's asmh.security.api.Budget): the generation's own cap (one per trial
+        process, total = its allowance, the dispatch budget on a first generation), shared by every gateway the
+        caller composes in that process, through every builder; its total may not exceed any route's budget (the
+        amount the gateway checks against the reservation). Without it, the gateways of a PAID route share one Budget
+        per route, of that route's budget; an injected (scripted) transport keeps a per-run budget."""
         routes = tuple(routes)
+        if process_budget is not None:
+            if not isinstance(process_budget, Budget):
+                raise ValidationError("process_budget must be the generation's gateway Budget (asmh.security.api)")
+            over = [r.name for r in routes if process_budget.total > r.gateway.budget_usd + 1e-9]
+            if over:
+                raise ValidationError(f"process budget USD {process_budget.total} exceeds the route budget of "
+                                      f"{over}: the reservation covers only the route budget (N2-02)")
+        shared: dict[str, Budget] = {}
+        shared_lock = threading.Lock()
         # CP19-07 (S1.17.3/S1.17.5): what each composed gateway enforces, read by model_inventory_problems()
         self.__dict__.setdefault("_model_gateways", []).append(
             {"inventory": inventory is not None, "suppliers": getattr(inventory, "suppliers", None) is not None})
 
         def build(start_request: Mapping) -> RoutedGateway:
-            return RoutedGateway(ledger_run, requirements_of(start_request), routes, ledger, dict(transports),
-                                 inventory=inventory, risk_class=risk_class, observed_version=observed_version,
-                                 run_budget=self.budget, run_id=start_request["run_id"])
+            g = RoutedGateway(ledger_run, requirements_of(start_request), routes, ledger, dict(transports),
+                              inventory=inventory, risk_class=risk_class, observed_version=observed_version,
+                              run_budget=self.budget, run_id=start_request["run_id"], ledger_path=ledger_path,
+                              reservation_purpose=reservation_purpose)
+            cap = process_budget
+            if cap is None and g.paid():
+                with shared_lock:
+                    cap = shared.setdefault(g.route.name, Budget(g.route.gateway.budget_usd))
+            if cap is not None:          # N2-02: every call of every run reserves and settles on the one cap
+                g.gateway.budget = cap
+            return g
         return build
 
     def model_inventory_problems(self) -> list[str]:
@@ -1250,9 +1305,83 @@ class ControlPlane:
                            # the values the test must OBSERVE (the Then's); the Given/When values are setup a
                            # black-box test may not be able to name (e.g. a file the installer wrote)
                            values=None if fac is None else list(fac.get("then_values") or ()), polarity=pol)
-        if self.vacuity_executor is not None:
-            store.vacuity_check(PROTECTED_CONTROLLER, handle, self.vacuity_executor, port=self.vacuity_port)
+        vac = self.vacuity_of(project_id)                  # N2-15: this project's own executor and test port
+        if vac is not None:
+            store.vacuity_check(PROTECTED_CONTROLLER, handle, vac[0], port=vac[1])
         return True
+
+    def register_vacuity(self, project_id: str, executor: Any, port_of: Callable[[], int]) -> None:
+        """Cold review N2-15: the null-candidate vacuity port of ONE project (its verification plane's isolated executor
+        and ``port_of()`` -> the product's test interface port, read at use, so a product configured later counts).
+        A second registration of the project with another executor is refused: one plane composes a project."""
+        if not isinstance(project_id, str) or not project_id or executor is None or not callable(port_of):
+            raise ValidationError("register_vacuity: a project id, an executor and a port reader are required")
+        prior = self.vacuity_ports.get(project_id)
+        if prior is not None and prior[0] is not executor:
+            raise Conflict(f"project {project_id} already has a vacuity executor (one verification plane per project)")
+        self.vacuity_ports[project_id] = (executor, port_of)
+
+    def route_system_failure(self, project_id: str) -> dict | None:
+        """CP20-02 residual: the source of K2 P11 (verification.failed). C03 drives the project lifecycle; the event comes
+        from the project's system verification (D's SystemVerification calls this after each round, composed by the
+        verification plane). When the project is in VERIFICATION and its latest system verification FAILED for the
+        current system request with a repairable C13.10 diagnosis (D's ``system_failure``), P11 is fired as the control
+        plane with that record and class as trigger facts; the guard re-reads both, and P11's PLANNING task cites the
+        record, so each failure sends the project back at most once (idempotency key per record too). A FAIL that is
+        not repairable is reported and fires nothing (K2 has no transition for it). None: nothing to route."""
+        with self.store.read() as u:
+            view = ReadView(u)
+            prj = view.projection("project", project_id)
+            f = system_failure(view, project_id) if prj is not None and prj.state == "VERIFICATION" else None
+            if f is None or system_failure_routed(view, project_id, f["record"]):
+                return None
+        if not f.get("failure_class"):
+            return {"action": "SYSTEM_FAILURE_NOT_REPAIRABLE", "record": f["record"],
+                    "failure_classes": list(f["failure_classes"]),
+                    "reason": f"diagnosis {f['diagnosis'].get('recovery_class')} / "
+                              f"{f['diagnosis'].get('recovery_action')}: no repairable class, P11 not fired"}
+        cmd = Command("project", project_id, "P11", prj.version, {"id": CONTROL_PLANE, "kind": "service"},
+                      f"system-failed:{f['record']}", project_id,
+                      guard_inputs={"system_outcome": "FAIL", "failure_class": f["failure_class"],
+                                    "system_record": f["record"]})
+        try:
+            self.engine.transition(cmd)
+        except AsmhError as e:
+            return {"action": "P11_REFUSED", "record": f["record"], "reason": f"{type(e).__name__}: {e}"}
+        return {"action": "P11", "record": f["record"], "failure_class": f["failure_class"]}
+
+    def exclude_from_increment(self, project_id: str, task_id: str, *, reason: str, actor: Mapping[str, str]) -> str:
+        """Cold review N2-16: a human owner's explicit exclusion of a SUCCEEDED build task's verified candidate from the
+        project's increment (its merge was refused for good, or the owner drops the work). Only this record lets P10's
+        increment_tasks_succeeded pass a SUCCEEDED build task that has no MERGED request of its candidate."""
+        aid = (actor or {}).get("id")
+        if (actor or {}).get("kind") != "human" or not self.directory.is_human(aid) \
+                or "owner" not in set(self.directory.human_roles(aid)):
+            raise PolicyDenied("only a human owner may exclude a build task's work from the increment (N2-16)")
+        if not str(reason or "").strip():
+            raise PolicyDenied("an increment exclusion needs a reason")
+        with self.store.read() as u:
+            t = u.projections.get("task", task_id)
+        if t is None or t.data.get("project_id") != project_id:
+            raise NotFound(f"task {task_id} of project {project_id}")
+        cand = (thaw(t.data.get("verification_job")) or {}).get("candidate")
+        if t.state != "SUCCEEDED" or t.data.get("kind") not in ("IMPLEMENTATION", "REPAIR") or not cand:
+            raise ValidationError(f"task {task_id} is not a SUCCEEDED build task with a verified candidate")
+        rid = new_id("art")
+        self.engine.put_record(EXCLUSION_RECORD, rid, {"project_id": project_id, "task": task_id, "candidate": cand,
+                                                       "reason": str(reason), "by": {"id": aid, "kind": "human"},
+                                                       "at": self.clock.iso()},
+                               project_id=project_id, actor=dict(actor), idempotency_key=f"exclude:{task_id}:{cand}")
+        return rid
+
+    def vacuity_of(self, project_id: str) -> tuple[Any, int] | None:
+        """(executor, port) of the project's null-candidate vacuity runs, or None when no plane registered the project
+        (the caller then runs nothing: fail closed). Never another project's (N2-15)."""
+        entry = self.vacuity_ports.get(project_id)
+        if entry is None:
+            return None
+        executor, port_of = entry
+        return executor, int(port_of())
 
     def _criterion(self, project_id: str, criterion_id: str) -> Mapping[str, Any] | None:
         """given/when/then of one criterion of the project's APPROVED requirements (committed records)."""

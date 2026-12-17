@@ -575,7 +575,37 @@ def _cap(text: str, limit: int) -> str:
 
 
 def _json(data: Any) -> str:
-    return json.dumps(data, indent=1, sort_keys=True, ensure_ascii=False, default=str)
+    """Compact JSON of committed data. Projection data is frozen (FrozenDict): it is thawed first, or json.dumps'
+    `default=str` rendered every record as Python `FrozenDict({...})` text (A, run 46: larger prompts, more cost,
+    and not the JSON the agent must send back). `default=str` stays only for scalars JSON has no type for."""
+    return json.dumps(thaw(data), sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+# cp21 scale preflight (A: 32 approved requirements x 3 criteria, a 12 KB request): the 12,000-character item cap cut
+# 33-35 items of every growing stage, silently (the request, every requirement, the design compilation, defect and
+# rework findings, id references). Root cause: a fixed per-item cap sized for one small record, applied to every item,
+# while every capped item (committed records, finding lists, id lists) grows with the project. Equivalent-defect
+# search: every `_cap` site is such an item, so there is one cap, sized to the gateway, not to a record. 200,000
+# characters stay well inside the gateway's 2 MB request limit; a cut stays marked in the item.
+LARGE_ITEM_CHARS = 200_000
+
+
+def requirement_view(data: Mapping[str, Any]) -> dict[str, Any]:
+    """A requirement as its context item shows it: its own fields, and of its request-coverage report (CR-0021) only
+    the request parts that THIS requirement's carriers (criteria, prohibitions, target: the refs the report cites)
+    carry. The full report lists every part of the request and is the same on every requirement, so a 12 KB request
+    made each item ~50 KB (cp21 scale preflight). The report's own verdict, findings and digests are kept."""
+    from asmh.req.api import carrier_refs
+    d = {k: v for k, v in thaw(data).items() if k != "project_id"}
+    review = d.get("review")
+    cov = review.get("coverage") if isinstance(review, Mapping) else None
+    if isinstance(cov, Mapping) and isinstance(cov.get("parts"), list):
+        mine = set(carrier_refs(d)) | {str(d.get("id"))}
+        cited = [x for x in cov["parts"]
+                 if isinstance(x, Mapping) and mine & {str(c) for c in (x.get("citing") or ())}]
+        d["review"] = {**review, "coverage": {**{k: v for k, v in cov.items() if k not in ("parts", "requirements")},
+                                              "parts_total": len(cov["parts"]), "parts_cited": cited}}
+    return d
 
 
 def objective_text(task: Mapping[str, Any], proposal_kinds: Sequence[str]) -> str:
@@ -598,7 +628,8 @@ class TaskContext:
 
     def __init__(self, store: Any, *, bundles: BundleStore, model_of: Callable[[Mapping[str, Any]], tuple],
                  gateway_allows: Callable[[str], bool], proposal_kinds_of: Callable[[str, str], Sequence[str]],
-                 canaries: Sequence[str] = (), max_item_chars: int = 12000,
+                 canaries: Sequence[str] = (), max_item_chars: int = LARGE_ITEM_CHARS,
+                 max_large_item_chars: int | None = None,
                  protected_of: Callable[[str], Sequence[str | bytes]] | None = None,
                  scan_evidence: Callable[[Mapping[str, Any], Mapping[str, Any]], Any] | None = None,
                  policies_served: Callable[[], Mapping[str, Sequence[str]]] | None = None,
@@ -627,7 +658,18 @@ class TaskContext:
         # the declaration version) as durable run evidence; a failure to record it refuses the context
         self.scan_evidence = scan_evidence
         self.gateway_allows, self.kinds_of = gateway_allows, proposal_kinds_of
-        self.canaries, self.max_chars = list(canaries), int(max_item_chars)
+        # max_large_item_chars: the name A's cp21 preflight patch used for the same (now the only) cap
+        self.canaries = list(canaries)
+        self.max_chars = int(max_large_item_chars if max_large_item_chars is not None else max_item_chars)
+
+    @property
+    def max_large_chars(self) -> int:
+        """The same single item cap, under the name of A's cp21 preflight patch."""
+        return self.max_chars
+
+    @max_large_chars.setter
+    def max_large_chars(self, value: int) -> None:
+        self.max_chars = int(value)
 
     def __call__(self, run: Mapping[str, Any], task: Mapping[str, Any]) -> dict[str, str]:
         bundle = self.build(run, task)
@@ -779,7 +821,7 @@ class TaskContext:
         return [self._item("REQUIREMENT", f"requirement/{p.entity_id}@{p.data.get('version')}",
                            f"Requirement {p.entity_id} version {p.data.get('version')} (cite as "
                            f"{{\"id\": \"{p.entity_id}\", \"version\": {p.data.get('version')}}})", p.state,
-                           {k: v for k, v in dict(p.data).items() if k != "project_id"}) for p in reqs]
+                           requirement_view(p.data)) for p in reqs]
 
     def _project_requirements(self, u, pid) -> list:
         return sorted((p for p in u.projections.list("requirement") if p.data.get("project_id") == pid),
@@ -999,7 +1041,7 @@ class TaskContext:
                 if r.get(k):
                     line += f"; {k.replace('_', ' ')}: {r[k]}"
             lines.append(line)
-        lines.append("Failing criteria:")
+        lines.append(f"Failing criteria ({len(failing)}): " + ", ".join(sorted(failing)))   # all ids, before any cut
         lines += [f"- {c}: {texts.get(c) or '(see the requirement items)'}" for c in sorted(failing)]
         key = str(reports[-1].get("id"))[-16:]
         return [CandidateItem("DEFECT_REPORT", f"defects/{key}", _cap("\n".join(lines), self.max_chars), "SPEC",

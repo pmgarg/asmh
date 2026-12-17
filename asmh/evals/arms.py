@@ -14,6 +14,13 @@ the observed kind, and swapping a configuration digest no longer matches what wa
 unless the composed mechanism actually applies every key its registered difference names (a difference the
 mechanism ignores is not an ablation). This completes the existing C17 path (asmh.evals.production); it is not
 another evaluation framework.
+
+Checkpoint 21 (owner decision 2026-12-17, comparison arms on shared run controls): for a comparison kind the kind is
+DERIVED from the executable class (its MECHANISM_KIND), the class must be the registered implementation of that kind
+(asmh.evals.arm_mechanisms.MECHANISMS; no subclass or lookalike), and the declared settings must be the settings the
+object runs with. A class that names IMPLEMENTATION_SOURCES (the arm mechanisms: their module and the session runtime
+asmh.evals.arm_runner) has those modules' source digests in its identity; a comparison mechanism whose source digest
+or any of those is unknown (unreadable source) is refused (cold review 1 P2-8: fail closed).
 """
 from __future__ import annotations
 
@@ -49,12 +56,70 @@ def ablation_difference(p: Mapping[str, Any], arm: str) -> dict:
 
 
 def _source_digest(cls: type) -> str:
+    return _source_digest_of(cls)
+
+
+def _module_digest(name: str) -> str:
+    import importlib
     try:
-        path = inspect.getsourcefile(cls)
+        return _source_digest_of(importlib.import_module(name))
+    except ImportError:
+        return "UNKNOWN"
+
+
+def _source_digest_of(obj: Any) -> str:
+    try:
+        path = inspect.getsourcefile(obj)
         data = open(path, "rb").read() if path else b""
     except (OSError, TypeError):
         data = b""
     return "sha256:" + hashlib.sha256(data).hexdigest() if data else "UNKNOWN"
+
+
+def _is_digest(v: Any) -> bool:
+    return isinstance(v, str) and v.startswith("sha256:") and len(v) == 71 and \
+        all(c in "0123456789abcdef" for c in v[7:])
+
+
+def registered_mechanisms() -> dict[str, type]:
+    """The one executable implementation of each comparison kind (checkpoint 21, owner conditions 4 and 8): an arm of
+    kind K runs only on an instance of exactly this class, never a subclass or another class declaring K."""
+    from asmh.evals.arm_mechanisms import MECHANISMS
+    return dict(MECHANISMS)
+
+
+def comparison_mechanism_problems(m: "ArmMechanism") -> list[str]:
+    """Why a comparison-arm mechanism's declared kind and settings are not what its composed object executes (empty =
+    they are). The kind is derived from the executable class (its MECHANISM_KIND, and the class must be the registered
+    implementation of that kind); the declared settings must be the settings the object actually runs with."""
+    cls = type(m.composed)
+    out = []
+    want = registered_mechanisms().get(m.kind)
+    if want is None or cls is not want:
+        out.append(f"the composed mechanism {cls.__module__}.{cls.__qualname__} is not the registered implementation "
+                   f"of {m.kind}: an execution cannot masquerade as another mechanism (checkpoint 21)")
+    if getattr(cls, "MECHANISM_KIND", None) != m.kind:
+        out.append(f"the composed mechanism executes {getattr(cls, 'MECHANISM_KIND', None)}, not {m.kind} "
+                   f"(checkpoint 21)")
+    # cold review 1 P2-8: the identity covers the code that runs only if every source digest is a real digest. An
+    # unreadable source ("UNKNOWN") would let two different implementations share one configuration identity, so a
+    # comparison mechanism whose own source or any IMPLEMENTATION_SOURCES module cannot be read fails closed.
+    ident = m.identity()
+    if not getattr(cls, "IMPLEMENTATION_SOURCES", None):
+        out.append(f"the {m.kind} mechanism names no implementation sources: its identity would not cover the "
+                   f"session runtime it executes (cold review 1 P2-8)")
+    digests = {f"{cls.__module__}.{cls.__qualname__}": ident.get("source_digest"),
+               **dict(ident.get("implementation_sources") or {})}
+    unknown = sorted(k for k, v in digests.items() if not _is_digest(v))
+    if unknown:
+        out.append(f"the {m.kind} mechanism's identity has no source digest of {unknown} (unreadable source): two "
+                   f"implementations could share one identity (cold review 1 P2-8)")
+    live = getattr(m.composed, "settings", None)
+    declared = {k: v for k, v in thaw(m.settings).items() if k != "model"}
+    if not callable(live) or thaw(live()) != declared:
+        out.append(f"the declared settings of the {m.kind} mechanism are not the settings it runs with "
+                   f"(checkpoint 21)")
+    return out
 
 
 @dataclass(frozen=True)
@@ -68,8 +133,15 @@ class ArmMechanism:
 
     def identity(self) -> dict:
         cls = type(self.composed)
-        return {**thaw(self.settings), "mechanism": self.kind,
-                "implementation": f"{cls.__module__}.{cls.__qualname__}", "source_digest": _source_digest(cls)}
+        out = {**thaw(self.settings), "mechanism": self.kind,
+               "implementation": f"{cls.__module__}.{cls.__qualname__}", "source_digest": _source_digest(cls)}
+        # checkpoint 21 (comparison arms, owner condition 4): a mechanism whose executable behaviour also lives in
+        # other modules (the shared arm session runtime) names them; their source digests are part of its identity, so
+        # a change to any code the arm executes changes the arm's configuration digest
+        mods = getattr(cls, "IMPLEMENTATION_SOURCES", None)
+        if mods:
+            out["implementation_sources"] = {m: _module_digest(m) for m in sorted(mods)}
+        return out
 
     def config_digest(self) -> str:
         return record_digest(self.identity())
@@ -87,6 +159,8 @@ def mechanism_problems(p: Mapping[str, Any], arm: str, m: ArmMechanism | None,
     elif m.kind != want:
         out.append(f"arm {arm} is a {want} arm but the composed mechanism is {m.kind}: an execution cannot be "
                    f"relabelled as another arm (CP18-03)")
+    if m.kind in COMPARISON_KINDS:
+        out += [f"arm {arm}: {x}" for x in comparison_mechanism_problems(m)]
     diff = ablation_difference(p, arm)
     ignored = sorted(set(diff) - set(m.applies))
     if ignored:
@@ -102,4 +176,4 @@ def mechanism_problems(p: Mapping[str, Any], arm: str, m: ArmMechanism | None,
 
 
 __all__ = ["ASMH", "COMPARISON_KINDS", "KINDS", "ArmMechanism", "ablation_difference", "arm_kind",
-           "mechanism_problems"]
+           "comparison_mechanism_problems", "mechanism_problems", "registered_mechanisms"]

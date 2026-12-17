@@ -761,3 +761,67 @@ Limitations: A's trial helpers still bind a fixed `model=`; until they bind `rou
 - Defect (B's composed test): v2's request-coverage report was taken while v1 was still APPROVED, so Q04 (v1 -> SUPERSEDED) changed the judged set and v2's own SPEC approval went STALE at the same Q04. The owner would have to approve every new version twice.
 - asmh/req/coverage.py project_requirements leaves out a version that a live (DRAFT/PROPOSED/APPROVED) successor supersedes, so the judged set is the spec as it will be after Q04. approved_report passes replaced_by=("APPROVED",), so a merely drafted v2 does not remove an approved v1 from the approved-set gate (P03/P04/P07). A WITHDRAWN successor replaces nothing.
 - Test: test_request_coverage::test_a_pending_successor_replaces_its_predecessor_in_the_judged_set_so_its_report_survives_q04. Requirement and integration suites: 476 passed on realmodel + C.
+
+## cp17v: every plane routes model calls through the routing table (checkpoint 20, A's zero-cost check, Dec 17)
+
+Search on phase1/ws-exit-integration 29f0e14 for planes binding a fixed model: A's helpers already bind routing=. C's still did: tests/dev/test_runflow.RunPlatform (and so test_pi_composed.PiPlatform and tools/pi_smoke.py, a real-model path), test_scripted_agent._trial, test_cr0014_workdir, test_pi_trial.
+- RunPlatform always composes RoutedModels + routing_gate (default tests/dev/test_runflow.pinned_routing: one pin per K5 task kind, accepted as deployed); its RunLauncher always writes the routed model on the ExecutionRun. The scripted-agent, CR-0014 and Pi-trial planes bind routing=pinned_routing(served=<gateway prices>).
+- PiTrial(evaluation=True).bind refuses model= (PolicyDenied): an evaluation trial cannot bypass the table.
+- The only fixed model port left is a RequestBuilder unit test (test_runtime_boundary, restart checkpoint), not a plane.
+- Tests on 29f0e14 + this change: 176 + 234 passed (runtime, Pi, scripted, crash drill, production runner, recovery, greenfield, context strategy, trial results).
+
+## cp17w: run 46 root cause (A) and the two follow-ups (Dec 17)
+
+- First commit: A's patch cp21-run46-pi-runtime-stdin applied byte-identical. Pi's first prompt and the completion feedback go to Pi on stdin; argv carries only flags (Linux refuses one argument >= 128 KiB, E2BIG; run 46's RESEARCH bundle was ~142 KB). A Pi that cannot start ends the run FAILED class ENVIRONMENT with the reason.
+- Follow-up 1 (equivalent defect: any other crash also died silently until lease expiry): Runtime.run wraps the whole run; any exception in the runtime submits FAILED class INFRASTRUCTURE "runtime crashed: <type>: <msg> at <file:line>" (key <run>:result:crash), kills Pi, stops heartbeats; exit 2 if not deliverable.
+- Follow-up 2: task_context._json thaws committed data before json.dumps and renders compact JSON. Before, default=str turned every FrozenDict record into Python `FrozenDict({...})` text: bigger prompts, and not the JSON shape the agent must send back.
+- Tests: test_pi_adapter (prompt never in argv at 200 KB; crash -> FAILED INFRASTRUCTURE; undeliverable -> 2), test_task_context (item bodies parse as JSON, no FrozenDict text in any bundle the contents() helper builds; 3 text assertions updated to compact JSON). Suites on ws-exit-integration 29f0e14 + this: 158 (Pi, context, scripted, greenfield, CR-0014, context strategy, coverage) and 345 (integration flow, trial runtime, stage obligations, CR-0020, CR-0024, rework) passed.
+
+## cp17x: A's cp21 scale preflight (silent cut-offs at scale)
+
+A's $0 scale preflight (real Pi container, scripted model, 32 approved requirements x 3 criteria, 12 KB request)
+found silent cut-offs in C code. Fixed by root cause, with A's patches as the base:
+
+- Context (asmh/context/task_context.py). Root cause: one 12,000-character per-item cap sized for a small record,
+  applied to every item, while every capped item (committed records, finding lists, id lists) grows with the project.
+  Equivalent-defect search: every `_cap` site is such an item (request, request statements, discovery and
+  elicitation reports, requirements, design records, research plan, defects, every rework item, id references,
+  integration refusals, project parameters, capability register, test-authoring rule). So there is now ONE cap,
+  `LARGE_ITEM_CHARS` = 200,000 (inside the gateway's 2 MB request limit), not A's two caps with the small one still
+  cutting most of these. `max_large_item_chars` / `max_large_chars` (A's names) set the same cap.
+- Requirement items show only the request parts their own carriers cite (`requirement_view`). A's patch matched
+  `str(criterion)` and the requirement id, but the coverage report cites a criterion by its id
+  (`acceptance_criteria[].id`), a prohibition by its id and a target as `<id>.target`, so most cited parts were
+  dropped. Now `asmh.req.api.carrier_refs` (the report's own `_carriers`) decides.
+- Defect item lists every failing criterion id first (A).
+- Adapters (A's patch, unchanged): Pi's context window is capped at the gateway's `max_request_bytes // 5` (both
+  inputs recorded in the run config); the model channel closes the connection after a 413 (no hidden 414); a run whose
+  last observed model call failed ends FAILED (413/403 POLICY, 429 BUDGET_EXHAUSTED, 5xx INFRASTRUCTURE, else
+  UNKNOWN), never COMPLETED "(no output)". Its runtime test lives in tests/dev/test_pi_adapter.py (A's
+  test_run46_rootcause.py is A's file), plus a test that a later answered call clears an earlier refusal.
+- tests/dev/test_runflow.py: the loop-monitor test counted T07 events by substring "T07" in the whole envelope, which
+  a random ULID can contain (flaky, 1 in ~8); it now reads payload.command.transition_id.
+
+Limitations: the 5 bytes/token bound is an estimate (heavily escaped JSON can run higher; the request is then
+refused loudly by the gateway and the run ends FAILED POLICY, no longer silently). With the context strategy
+"continue" (F-minus) Pi never compacts, so a long run ends FAILED POLICY at the gateway limit, by design. There is no
+whole-bundle size check against the gateway limit in TaskContext.
+
+Tests (composed on ws-exit-integration c13ece8 + cp17w): test_task_context, test_request_coverage,
+test_model_channel_keepalive, test_pi_adapter, test_scripted_agent, test_runflow, test_requirements 290 passed;
+test_pi_composed, test_k1_conformance/wiring/shim, test_trial_runtime 55 passed.
+## cp17y: S1.5.5 tools admitted by registry digest at launch (B's CP19-07 ask, Dec 17)
+
+- asmh/adapters/tools.py: REGISTERED_DEFINITIONS (C's copy of the five registered definitions its Pi tools are exposed as; equal to builtin-tools.yaml, test-pinned), REGISTERED_AS (view/write/edit/search/shell -> read_file/write_file/edit_file/search/shell), definition_digest, admit_tools(registry, offered).
+- PiAdapter(tool_registry=) / _admit_tools: first step of _prepare_run; any PolicyDenied (missing, not ACTIVE, digest mismatch, no registered definition) is LaunchRefused TOOL_NOT_ADMITTED before any container or model call. Default registry = asmh.security.api.ToolRegistry.packaged(); when B's api does not export it, every launch is refused (fail closed). Admissions are kept per run (adapter.tool_admissions).
+- Tests: tests/dev/test_tool_admission.py (11), test_scripted_agent (admissions on the completed run; mismatched shell pin never starts).
+- B's export is pushed (phase1/ws-b-cp43 5e876dd). propose/proposal_schema stay unregistered by B's decision (registering them changes the bundle digest); they are the harness's own tools and are not admitted against the registry.
+
+## cp17z: the model tap records a call before Pi sees its last byte (A's strict scale preflight, Dec 17)
+
+- asmh/adapters/pi/channel.py `_pipe`: the tap observes each chunk BEFORE it is passed on (A's patch wf6, applied as
+  is). Before, Pi could read a refused call's last byte, exit 0 and be judged by failed_last_call() before the tap
+  recorded that call: an intermittent silent COMPLETED (1 in 4 under load). Equivalent-defect search: `_pipe` is the
+  only place the in-sandbox channel forwards and taps; the host model_channel does not tap.
+- Test: test_model_channel_keepalive slow-observer test (fails without the fix). Composed on integration c13ece8 +
+  B cp43 + C cp17y: keepalive, pi_adapter, pi_composed, tool_admission 64 passed.

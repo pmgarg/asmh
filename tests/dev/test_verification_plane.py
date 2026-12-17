@@ -47,7 +47,9 @@ def test_the_plane_composes_every_component_on_the_real_control_plane(p, evidenc
     assert set(plane.workers()) == {"verification", "system", "integration"}
     # S1.9.6: level 4 falls back to the human semantic review; CP19-02: TEST_REVIEW gets the null-candidate run
     assert plane.verifier.semantic_review is not None
-    assert p.cp.vacuity_executor is not None and p.cp.vacuity_port == int(IF.TRIAL_PRODUCT.get("service_port", 8080))
+    assert p.cp.vacuity_of(p.prj) == (plane.verifier.executor, int(IF.TRIAL_PRODUCT.get("service_port", 8080)))
+    # CP20-02 residual: the plane's system verification states K2 P11 through the control plane's route
+    assert plane.system.on_failure == p.cp.route_system_failure
     # S1.3.1 / FR-CP-04: verifying tasks get VERIFICATION checkpoints through A's Checkpoints.write
     assert plane.controller.checkpoint == p.cp.checkpoints.write
     for name, work in plane.workers().items():                         # one round with nothing to do yet
@@ -78,3 +80,47 @@ def test_no_policy_digest_or_no_protected_store_fails_closed(p, evidence, tmp_pa
     no_store = SimpleNamespace(protected_store_of=lambda pid: None, clock=p.cp.clock, engine=p.cp.engine)
     with pytest.raises(ValidationError, match="protected test store"):
         verification_plane(no_store, p.prj, **_ports(p, evidence, tmp_path))
+
+
+def test_each_project_runs_its_null_candidate_vacuity_on_its_own_executor_and_port(p, evidence, tmp_path,  # noqa: F811
+                                                                                   monkeypatch):
+    """Cold review N2-15: the vacuity executor and port were one shared control-plane field (executor of the plane
+    composed first, port of the plane composed last), read for every project. Two projects on two planes of one control
+    plane: each project's null-candidate runs use its own plane's executor and its own product's test port (read when
+    the check runs); a project no plane registered runs nothing (its vacuity stays NOT_RUN, fail closed); a second
+    registration of a project with another executor is refused."""
+    from asmh.core.api import Conflict, new_id
+    other, stray = new_id("prj"), new_id("prj")
+    (tmp_path / "a").mkdir(), (tmp_path / "b").mkdir()
+    e1, e2 = DockerExecutor(), DockerExecutor()
+    product = {p.prj: dict(IF.TRIAL_PRODUCT), other: dict(IF.TRIAL_PRODUCT, service_port=9000)}
+    one = verification_plane(p.cp, p.prj, **_ports(p, evidence, tmp_path / "a", executor=e1, merges=False, host=None,
+                                                   product_of=lambda pid: product[pid]))
+    two = verification_plane(p.cp, other, **_ports(p, evidence, tmp_path / "b", executor=e2, merges=False, host=None,
+                                                   product_of=lambda pid: product[pid], controller=one.controller))
+    assert one.verifier.executor is e1 and two.verifier.executor is e2
+    assert p.cp.vacuity_of(p.prj) == (e1, 8080) and p.cp.vacuity_of(other) == (e2, 9000)
+    assert p.cp.vacuity_of(stray) is None
+    product[p.prj]["service_port"] = 8181                   # the product's port is read when the check runs
+    assert p.cp.vacuity_of(p.prj) == (e1, 8181) and p.cp.vacuity_of(other) == (e2, 9000)
+    with pytest.raises(Conflict):
+        p.cp.register_vacuity(other, e1, lambda: 8080)
+    assert p.cp.vacuity_of(other) == (e2, 9000)
+
+    # the composed TEST_REVIEW analysis path (ControlPlane._analyse_protected_test) on each project's store
+    ran = []
+
+    class Store:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def analyse_test(self, *a, **kw):
+            pass
+
+        def vacuity_check(self, principal, handle, executor, *, port):
+            ran.append((self.pid, handle, executor, port))
+    monkeypatch.setattr(type(p.cp), "_compilation", lambda self, pid: {"test_obligations": [{"id": "TO-1"}]})
+    monkeypatch.setattr(type(p.cp), "_criterion", lambda self, pid, cid: None)
+    for pid in (other, p.prj, stray):
+        assert p.cp._analyse_protected_test(Store(pid), pid, f"h-{pid}", {"obligation_id": "TO-1", "criterion": "c"})
+    assert ran == [(other, f"h-{other}", e2, 9000), (p.prj, f"h-{p.prj}", e1, 8181)]     # nothing for `stray`

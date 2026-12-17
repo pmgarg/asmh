@@ -686,3 +686,9 @@ __all__ = ["approved_findings", "approved_report", "DECISIONS", "FINDING_KINDS",
            "report_entries", "report_stale", "request_digest", "request_parts", "request_statements",
            "RESOLUTION_CURRENT", "request_resolution_binds", "requirement_reading", "resolution_binds_digest", "resolution_id", "resolution_record", "resolutions_of",
            "statement_digest", "statement_values", "statements_text"]
+
+
+def carrier_refs(req: Mapping[str, Any]) -> list[str]:
+    """The refs a coverage report's `citing` lists for this requirement (its criteria, prohibitions and target): what
+    a context item uses to show only the request parts this requirement carries (cp21 scale preflight)."""
+    return sorted({c["ref"] for c in _carriers(req)})

@@ -311,10 +311,19 @@ class IntegrationWorker:
             note = {k: v for k, v in (("cli_evidence", ids), ("cli_evidence_missing", why)) if v}
         else:
             note = {}
+        # a side-effect intent on the target that is not reconciled yet is a wait, not a reason to refuse this request
+        # for good (authorise still refuses while it is open; the reconciler settles it)
+        open_n = ctl.unreconciled_intents(mr.target_branch, mr_id)
+        if open_n > 0:
+            return {"action": "WAITING", "reason": f"{open_n} side-effect intents on {mr.target_branch} are not "
+                                                   "reconciled yet (merge policy: reconcile first)", **note}
         try:
             iid = ctl.authorise(mr_id)
         except PolicyDenied as e:
-            return {"action": "REFUSED", "reasons": list((e.extensions or {}).get("issues") or [str(e)]), **note}
+            # A's cp21 review: an authorisation refusal is final for this request (REFUSED), so the SUCCEEDED task goes
+            # back to planning with the reasons, like a refused candidate fetch (bounded, then the owner decides)
+            return {**self._refused(ctl, project_id, mr_id, mr,
+                                    list((e.extensions or {}).get("issues") or [str(e)])), **note}
         return {"action": "AUTHORISED", "intent": iid, **note}
 
     def _refused(self, ctl: IntegrationController, project_id: str, mr_id: str, mr, reasons: list) -> dict:

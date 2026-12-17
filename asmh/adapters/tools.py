@@ -372,3 +372,63 @@ def main(argv: list[str]) -> int:                     # python3 asmh_tools.py <r
 if __name__ == "__main__":
     os.umask(0o022)
     raise SystemExit(main(sys.argv))
+
+
+# S1.5.5 (NFR-SE-04, AT-NFR-SE-04): the registered tool definitions this runtime's tools are exposed as. Every K6
+# request a Pi tool makes is one of these (permission_requests above), so these are the definitions the adapter
+# "loads": at each launch they are admitted against B's registry (asmh.security.api ToolRegistry.admit) by their
+# canonical digest (record_digest of name, version, description, permissions, input_schema; tools/gen_tool_registry).
+# A registry entry that is missing, not ACTIVE or pinned to another definition refuses the run before it starts.
+REGISTERED_DEFINITIONS: dict[str, dict] = {
+    "read_file": {"name": "read_file", "version": "1", "description": "Read a file inside the task workspace.",
+                  "permissions": ["workspace.read"],
+                  "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"],
+                                   "additionalProperties": False}},
+    "write_file": {"name": "write_file", "version": "1",
+                   "description": "Create or replace a file inside the task workspace.",
+                   "permissions": ["workspace.write"],
+                   "input_schema": {"type": "object", "properties": {"path": {"type": "string"},
+                                                                     "content": {"type": "string"}},
+                                    "required": ["path", "content"], "additionalProperties": False}},
+    "edit_file": {"name": "edit_file", "version": "1", "description": "Replace an exact text span in a workspace file.",
+                  "permissions": ["workspace.write"],
+                  "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "old": {"type": "string"},
+                                                                    "new": {"type": "string"}},
+                                   "required": ["path", "old", "new"], "additionalProperties": False}},
+    "search": {"name": "search", "version": "1", "description": "Search workspace files for a pattern.",
+               "permissions": ["workspace.read"],
+               "input_schema": {"type": "object", "properties": {"pattern": {"type": "string"},
+                                                                 "path": {"type": "string"}},
+                                "required": ["pattern"], "additionalProperties": False}},
+    "shell": {"name": "shell", "version": "1",
+              "description": "Run a command in the sandbox with the sandbox network policy.",
+              "permissions": ["workspace.write", "process.exec"],
+              "input_schema": {"type": "object", "properties": {
+                  "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                  "network": {"type": "string", "enum": ["none"]}, "timeout_s": {"type": "integer", "minimum": 1}},
+                  "required": ["argv"], "additionalProperties": False}},
+}
+REGISTERED_AS = {"view": ("read_file",), "write": ("write_file",), "edit": ("edit_file",), "search": ("search",),
+                 "shell": ("shell",)}
+
+
+def definition_digest(name: str) -> str:
+    from asmh.core.interfaces import record_digest
+    return record_digest(dict(REGISTERED_DEFINITIONS[name]))
+
+
+def admit_tools(registry, offered) -> dict[str, str]:
+    """Admit, against `registry` (ToolRegistry: admit(name, observed_digest) raises PolicyDenied), the registered
+    definition behind every offered Pi tool. Returns {registered name: digest}. A Pi tool with no registered
+    definition is refused (PolicyDenied), never offered unadmitted."""
+    from asmh.core.interfaces import PolicyDenied
+    out: dict[str, str] = {}
+    for t in offered:
+        names = REGISTERED_AS.get(t)
+        if not names:
+            raise PolicyDenied(f"tool {t!r} has no registered definition (NFR-SE-04)", tool=t)
+        for n in names:
+            d = definition_digest(n)
+            registry.admit(n, d)
+            out[n] = d
+    return out
