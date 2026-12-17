@@ -1004,12 +1004,12 @@
     }
    ],
    "limitations": [
-    "Open: no real-model run has reached a verified increment (FUNCTIONAL_SDLC) yet. Runs 1-14 are DIAGNOSTIC.",
+    "Open: no real-model run has completed the SDLC end to end (FUNCTIONAL_SDLC). Runs 32-43 reached a merged or verified increment; run 43 (best: design accepted, build verified at attempt 0, install journey PASS) waits at merge for the owner's human source review (CR-0017), which only the owner can sign. Runs 1-14 are DIAGNOSTIC; results on vacuous evidence are invalidated (RM-43, RM-44).",
     "A task's first lease (T03) is still judged on the first-call floor: a task whose first call cannot fit is refused once (one suspension, one escalation), never in a loop.",
     "control-plane-created tasks (stage tasks, TEST_AUTHORING jobs, rework) are not checked against MIN_RUN_CALLS at creation; a too-small configured budget shows as a lease refusal in the stall report, not an in-run finding (equivalent-defect search, class B1)",
     "C's own register entries carry its tests",
     "D's register entries carry the T13 tests",
-    "no real-model run has reached product validation yet",
+    "product validation was first reached by run 34 (install journey) and passed in runs 36, 37, 40, 41 and 43",
     "cause unknown",
     "C's register entries carry the branch-rule tests",
     "no run has yet reached P10 with every criterion evidenced",
@@ -1219,7 +1219,7 @@
     }
    ],
    "limitations": [
-    "A real-model run to a verified increment is still outstanding."
+    "Real-model runs 32-43 reached verified increments through this lifecycle; a full SDLC run to DONE still waits on the owner's source review of run 43 (CP17-01)."
    ],
    "equivalent_search": "candidates/integration/cp18-equivalent-defect-search.md: two dead ends found by search (DENIED SPEC approval: fixed by A; DENIED TEST_REVIEW: fixed by D, ws-d-cp27) and five found by real-model runs 11-14 (TEST_AUTHORING inputs, unattended human wait, unacceptable ADR, budget resume loop, unleasable planned task), each fixed by class"
   },
