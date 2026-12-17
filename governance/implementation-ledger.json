@@ -4560,8 +4560,10 @@
     "FR-MR-03"
    ],
    "code_refs": [
-    "asmh/router/routing.py",
-    "asmh/router/profiles.py"
+    "asmh/adapters/runflow.py",
+    "asmh/adapters/trial.py",
+    "asmh/router/profiles.py",
+    "asmh/router/routing.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_router.py::test_route_returns_the_pinned_model_and_run_fields",
@@ -4569,7 +4571,12 @@
     "tests/dev/test_router.py::test_unpinned_or_incomplete_tables_are_invalid",
     "tests/dev/test_router.py::test_judge_prefers_a_different_family_from_the_builder_and_records_it",
     "tests/dev/test_router.py::test_routing_change_without_an_eval_report_is_rejected",
-    "tests/dev/test_router.py::test_routing_change_with_a_valid_covering_report_is_allowed_and_gaps_are_named"
+    "tests/dev/test_router.py::test_routing_change_with_a_valid_covering_report_is_allowed_and_gaps_are_named",
+    "tests/dev/test_model_routing.py::test_an_unreported_routing_change_refuses_the_start_and_calls_no_model",
+    "tests/dev/test_model_routing.py::test_without_an_accepted_table_the_first_table_itself_needs_a_report",
+    "tests/dev/test_model_routing.py::test_the_project_record_gates_later_changes_not_the_deployment_table",
+    "tests/dev/test_model_routing.py::test_the_table_must_pin_the_store_s_profiles_by_digest_and_model",
+    "tests/dev/test_model_routing.py::test_a_table_naming_a_model_the_gateway_does_not_serve_is_refused_at_composition"
    ],
    "evidence_scope": "COMPONENT",
    "evidence_levels": {
@@ -4585,13 +4592,22 @@
     },
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    },
-   "integrated_tests": [],
+   "integrated_tests": [
+    "tests/dev/test_model_routing.py::test_a_run_starts_on_the_routed_model_and_its_route_is_recorded_before_it_runs",
+    "tests/dev/test_model_routing.py::test_a_routing_change_with_a_covering_report_is_recorded_with_its_previous_table",
+    "tests/dev/test_scripted_agent.py::test_a_routed_run_starts_on_the_table_s_pinned_model_and_profile_on_the_composed_path"
+   ],
    "integration_pending": [
     {
-     "item": "the composed plane routes model calls through B's RoutedGateway with routes given to cp.model_gateway_for; C's routing table (asmh.router.routing: pinned versions, eval-report reference, change check) is not consulted on that path"
+     "item": "the composed plane routes model calls through B's RoutedGateway with routes given to cp.model_gateway_for; C's routing table (asmh.router.routing: pinned versions, eval-report reference, change check) is not consulted on that path",
+     "exercised": "tests/dev/test_scripted_agent.py::test_a_routed_run_starts_on_the_table_s_pinned_model_and_profile_on_the_composed_path",
+     "how": "CP19-07 (C, Dec 17): PiTrial.bind(routing=) makes asmh.router.api.RoutedModels the run path's model port (RequestBuilder, TaskContext, RunLauncher), checked at composition against the C05.2 profile store and the gateway's served models; RunLauncher writes model + model_profile on the ExecutionRun before R01; runflow.routing_gate refuses a start on an unreported routing change (check_routing_change against record:model_routing <project>, else the deployed accepted table) and records record:run_route <run>. The gateway's routes are B's data-class routes; the table chooses the model within them."
+    },
+    {
+     "item": "A's real-model and production trial helpers (tests/dev/test_integration_flow.py PiRuntime.bind, tests/dev/kvm_real_model_trial.py) still bind model=<fixed model, profile>; they must bind routing={table, data_classes_of, accepted, reports, verify_report, served} for the production trial path to consult the table"
     }
    ],
-   "limitations": "Component evidence only. The production route is pinned by the composition (B's gateway), not by C's routing table, so 'a routing change without an eval report is rejected' holds for the table but no production routing change goes through it yet. Wiring the table into the gateway's routes needs A (composition) and B (gateway)."
+   "limitations": "The routing table is on the composed run path when the trial binds routing= (C's composed tests); A's trial helpers still bind a fixed model, so real-model runs to date did not consult it. A refused start leaves the run STARTING with the outbox start effect failing (the existing refusal path for any start-build error); no model call is made. FR-MR-02 escalation (alternatives after repeated failures) is phase 5 and not wired."
   },
   "S1.6.6": {
    "status": "CANDIDATE_READY",
@@ -4713,8 +4729,10 @@
     "FR-MR-04"
    ],
    "code_refs": [
+    "asmh/adapters/conformance.py",
+    "asmh/adapters/trial.py",
     "asmh/router/profiles.py",
-    "asmh/adapters/conformance.py"
+    "asmh/sched/composition.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_router.py::test_profile_change_is_a_model_change",
@@ -4742,14 +4760,19 @@
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    },
    "integrated_tests": [
-    "tests/dev/test_runflow.py::test_selection_excludes_rejected_runtimes_and_unserved_profiles"
+    "tests/dev/test_runflow.py::test_selection_excludes_rejected_runtimes_and_unserved_profiles",
+    "tests/dev/test_runtime_path_profiles.py::test_runtime_path_hands_the_profile_store_to_the_adapter_manager",
+    "tests/dev/test_scripted_agent.py::test_a_routed_run_starts_on_the_table_s_pinned_model_and_profile_on_the_composed_path",
+    "tests/dev/test_scripted_agent.py::test_a_task_needing_a_feature_the_pinned_profile_lacks_is_refused_at_negotiation"
    ],
    "integration_pending": [
     {
-     "item": "ControlPlane.runtime_path builds AdapterManager without profiles=, so K1 negotiation on the production path has no model profile: every required model feature counts as missing (fail closed). Matching features are never accepted until A passes the model-profile store"
+     "item": "ControlPlane.runtime_path builds AdapterManager without profiles=, so K1 negotiation on the production path has no model profile: every required model feature counts as missing (fail closed). Matching features are never accepted until A passes the model-profile store",
+     "exercised": "tests/dev/test_scripted_agent.py::test_a_task_needing_a_feature_the_pinned_profile_lacks_is_refused_at_negotiation",
+     "how": "Stale note (CP19-07 reconciliation, C, Dec 17): A's ControlPlane.runtime_path(profiles=) (ws-a 3c3caa9, on main) and C's PiTrial.bind(profiles=) (cp16g b9109ba) compose the C05.2 store; A's trial helper binds ModelProfiles (test_integration_flow PiRuntime.bind). On the composed path a task needing IMAGES routed to a TEXT-only pinned profile is REJECTED at K1 negotiation with no runtime started; a matching profile runs to COMPLETED."
     }
    ],
-   "limitations": "Profile-aware negotiation (profile_gaps) is shown at component and contract level (test_router, test_k1_conformance). On the composed path the catalogue refuses an unserved profile, but feature matching is fail-closed only because no profile store is composed. Phase 1 tasks require no model features, so runs are not blocked. C now provides the C05.2 store (asmh.router.api.ModelProfiles: K5-validated, digest-pinned profiles by artifact ref; callable as AdapterManager profiles=); A composes it."
+   "limitations": "Profile-aware negotiation is on the composed path (A's runtime_path(profiles=), C's PiTrial.bind(profiles=)). Phase 1 tasks declare no model features, so real runs exercised only the LONG_CONTEXT/limits path (run 20 profile limits). The no-provider-branching check is a CI grep/AST test (test_router), as AT-FR-MR-04 states."
   },
   "S1.7.1": {
    "status": "IMPLEMENTED",

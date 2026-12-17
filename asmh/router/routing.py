@@ -18,10 +18,12 @@ Routing table (config key `router.table`):
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.interfaces import PolicyDenied, ValidationError, is_digest, record_digest
+from asmh.router.profiles import family as _family
 
 MIN_REPEATED_RUNS = 5
 PIN_FIELDS = ("provider", "model_id", "model_version")
@@ -136,3 +138,62 @@ def check_routing_change(old: Mapping[str, Any] | None, new: Mapping[str, Any], 
 
 def table_digest(table: Mapping[str, Any]) -> str:
     return record_digest(dict(table))
+
+
+# ------------------------------------------------------------------------------------------- the production model port
+QA_KINDS = frozenset({"VERIFICATION_JOB", "TEST_AUTHORING"})        # QA roles: the A-P26-3 diversity preference
+BUILDER_KINDS = ("IMPLEMENTATION", "REPAIR")
+
+
+class RoutedModels:
+    """The `model(task) -> (model, model_profile_ref)` port of the run path (RequestBuilder, TaskContext), taken from
+    the routing table (S1.6.5, FR-MR-01; LLD C05.1). Built once per composition and checked there:
+
+    * the table validates (pinned versions, profile pins by ref and digest, per-data-class provider lists);
+    * with `profiles` (the C05.2 store, asmh.router.api.ModelProfiles) every pinned profile is in the store under the
+      same digest and names the same model, so negotiation and pricing see exactly the pinned profile (FR-MR-04);
+    * with `served(provider, model_id)` (the composed gateway's pinned model list) every routed model is served:
+      a table naming a model the gateway would refuse is refused here, not at the first call.
+
+    `data_classes_of(task)` is the run's data classes (the same the gateway's RunRequirements use). QA kinds prefer a
+    model family different from the builder entry of the table (A-P26-3); `decision(task)` returns the recorded
+    RouteDecision. The model document returned carries provider, model id and version (AT-FR-MR-01)."""
+
+    def __init__(self, table: Mapping[str, Any], *, data_classes_of: Callable[[Mapping[str, Any]], Sequence[str]],
+                 profiles: Any = None, served: Callable[[str, str], bool] | None = None):
+        validate_table(table)
+        self.table = json.loads(json.dumps(dict(table)))
+        self.digest = table_digest(self.table)
+        self.data_classes_of = data_classes_of
+        problems = []
+        for t, e in self.table["entries"].items():
+            for i, c in enumerate([e, *e.get("alternatives", ())]):
+                where = f"{t}#{i}"
+                pin = c["model_profile"]
+                if profiles is not None:
+                    doc = profiles(pin["ref"])
+                    if doc is None:
+                        problems.append(f"{where}: model profile {pin['ref']} is not in the profile store")
+                    elif profiles.digest(pin["ref"]) != pin["digest"]:
+                        problems.append(f"{where}: model profile {pin['ref']} is pinned to another digest")
+                    elif doc.get("model_id") != c["model_id"] or doc.get("provider") != c["provider"]:
+                        problems.append(f"{where}: model profile {pin['ref']} describes {doc.get('provider')}/"
+                                        f"{doc.get('model_id')}, not {c['provider']}/{c['model_id']}")
+                if served is not None and not served(c["provider"], c["model_id"]):
+                    problems.append(f"{where}: the composed model gateway does not serve {c['provider']}/"
+                                    f"{c['model_id']}")
+        if problems:
+            raise ValidationError("routing table does not match the composition: " + "; ".join(problems))
+
+    def decision(self, task: Mapping[str, Any]) -> RouteDecision:
+        kind = str(task.get("kind") or "")
+        classes = list(self.data_classes_of(task) or ())
+        if kind in QA_KINDS:
+            builder = next((self.table["entries"][k] for k in BUILDER_KINDS if k in self.table["entries"]), None)
+            return route(self.table, task_type=kind, data_classes=classes, role="verifier",
+                         builder_family=_family(builder) if builder else None, family_of=_family)
+        return route(self.table, task_type=kind, data_classes=classes)
+
+    def __call__(self, task: Mapping[str, Any]) -> tuple[dict[str, str], str]:
+        d = self.decision(task)
+        return d.model(), d.model_profile_ref

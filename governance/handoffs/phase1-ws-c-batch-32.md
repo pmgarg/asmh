@@ -721,3 +721,24 @@ record:verified_baseline), so the planner knows whether the rule applies. A enfo
   polarity [ERROR|REFUSAL|LIMIT|NEGATED]} (the CR-0021 extractor; polarity from the Then).
 - Tests: tests/dev/test_cr0024_constraint_rewrite.py (11). Composed on realmodel + C: 146 passed (cr0024, proposals,
   req_proposals, stage_obligations).
+
+## cp17q: checkpoint 19 CP19-07 (S1.6.5, S1.6.8) and the context-strategy arm identity (Dec 17)
+
+Reconciliation against SRS FR-MR-01/03/04, LLD C05.1/C05.2, K1 s3, K5 execution-run, RTM:
+
+| Story | Register note | Class | Result |
+|---|---|---|---|
+| S1.6.5 | routing table not consulted on the composed path | actual missing mandatory integration (FR-MR-01/03 are phase 1 Must) | closed in C's lane; A's trial helpers must bind `routing=` |
+| S1.6.8 | runtime_path builds AdapterManager without profiles= | stale note (A 3c3caa9 + C cp16g compose the store) | composed negative + positive tests added |
+
+S1.6.5 production call path (C):
+- `asmh.router.api.RoutedModels(table, data_classes_of=, profiles=, served=)`: the run path's `model` port. At composition every pinned profile must be in the C05.2 store with the same digest and model, and every routed model must be served by the composed gateway, else ValidationError.
+- `PiTrial.bind(routing={table, data_classes_of, accepted, reports, verify_report, served})`: exclusive with `model=`. It feeds RequestBuilder, TaskContext and RunLauncher.
+- `RunLauncher(routed=)`: writes K5 `model` and `model_profile {artifact_id, digest}` on the ExecutionRun before R01 (LLD C05.1, AT-FR-MR-01).
+- `asmh.adapters.api.routing_gate` (RequestBuilder `started`, chained before record_run_context): a table that differs from record:model_routing <project> (or, for a project's first run, from the deployed `accepted` table) must pass `check_routing_change` (report reference, digest verified, COMPLETE, >= 5 repeated runs, each newly pinned model evaluated), else the start is refused with no model call. The start request and the run's R01 route must equal the decision. Then record:model_routing (with `previous`) and record:run_route <run> are written.
+
+Tests: tests/dev/test_model_routing.py (13, memory + sqlite), test_scripted_agent.py routed run COMPLETED on the real Pi image with model on the ExecutionRun and a TEXT-only profile REJECTED at K1 negotiation for an IMAGES task (no runtime started). Related suites: 148 passed on a composed worktree (realmodel + C); the Pi suites passed 238 before the scripted-agent addition.
+
+Context strategy (for A's F-minus-context-strategy arm): `PiTrial(context_config=...)`. Keys: `context.strategy` = "compact" (default, Pi auto-compaction on) | "continue" (auto-compaction off) | {default, per_model, per_task_kind}; "reset" is refused (CONTEXT_STRATEGY_UNSUPPORTED). `context.compaction_thresholds` and `context.output_cap_tokens` are recorded but Pi 0.73 does not apply the thresholds. The adapter digest does not cover context_config, so the new `asmh.adapters.api.context_config_identity(config, task_kinds=, model_ids=)` gives the arm's identity {config, digest, strategies per model/kind}; each run's record:run_context_strategy digest must match its entry.
+
+Limitations: A's trial helpers still bind a fixed `model=`; until they bind `routing=`, real runs do not consult the table. A refused start leaves the run STARTING (the existing start-build refusal path).

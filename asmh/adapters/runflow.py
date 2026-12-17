@@ -291,8 +291,12 @@ class RuntimeGuards:
 
 # ----------------------------------------------------------------------------------------------- launcher
 class RunLauncher:
-    def __init__(self, engine: TransitionEngine, catalogue: RuntimeCatalogue):
-        self.engine, self.catalogue = engine, catalogue
+    """R01 with local negotiation. With `routed` (asmh.router.api.RoutedModels, S1.6.5) the routed provider, model id,
+    version and pinned profile {artifact_id, digest} are written on the ExecutionRun before R01 (FR-MR-01, LLD C05.1:
+    "written to the ExecutionRun before start"); routing_gate then refuses a start whose route differs from them."""
+
+    def __init__(self, engine: TransitionEngine, catalogue: RuntimeCatalogue, *, routed: Any = None):
+        self.engine, self.catalogue, self.routed = engine, catalogue, routed
 
     def requested(self, project_id: str) -> list[str]:
         with self.engine.store.read() as u:
@@ -321,6 +325,13 @@ class RunLauncher:
             run = self.engine.record_data("execution_run", run_id, {"runtime": dict(sel.runtime)},
                                           expected_version=run.version, project_id=pid, actor=ACTOR,
                                           note="runtime selected by local negotiation (K1 s3)")
+        if self.routed is not None and not run.data.get("model"):
+            d = self.routed.decision({**thaw(task.data), "id": task.entity_id})
+            run = self.engine.record_data("execution_run", run_id, {
+                "model": d.model(), "model_profile": {"artifact_id": d.model_profile_ref,
+                                                      "digest": d.model_profile_digest}},
+                expected_version=run.version, project_id=pid, actor=ACTOR,
+                note=f"model routed by table {self.routed.digest} (FR-MR-01)")
         self.engine.transition(Command("execution_run", run_id, "R01", run.version, ACTOR, f"R01:{token}", pid,
                                        fencing_token=token))
 
@@ -836,3 +847,82 @@ def run_result_of(view: Any, task_data: Mapping[str, Any], run_id: str | None) -
 __all__ = ["ACK_RECORD", "RESULT_RECORD", "run_result_of", "TRAJECTORY_RECORD", "TrajectoryRecorder", "trajectory_event", "EngineRunDirectory",
            "EngineRunSink", "LoopCheckedDecider", "ProposalPipeline", "RejectAllProposals",
            "RequestBuilder", "RunLauncher", "RuntimeCatalogue", "RuntimeGuards", "Selection"]
+
+
+# ----------------------------------------------------------------------------------------------- model routing (S1.6.5)
+ROUTING_RECORD = "model_routing"             # the routing table a project's runs start on (record id = project id)
+ROUTE_RECORD = "run_route"                   # the route decision a run started with (record id = run id)
+ROUTER_ACTOR = {"id": "asmh-model-router", "kind": "service"}
+
+
+def routing_gate(engine: Any, routed: Any, *, accepted: Mapping[str, Any] | None,
+                 reports: Callable[[str], Mapping[str, Any] | None],
+                 verify_report: Callable[[Mapping[str, Any]], bool]) -> Callable[[str, Mapping[str, Any]], Any]:
+    """RequestBuilder `started` port of the routing table (S1.6.5; FR-MR-01, FR-MR-03, LLD C05.1). `routed` is the
+    composition's asmh.router.api.RoutedModels, the same object the run path takes its `model` port from.
+
+    * A project's runs start on one recorded table: record:model_routing <project> {digest, table, previous}. The
+      first start of a project compares the table with `accepted` (the reviewed configuration the plane was deployed
+      with; None = no accepted table, so the first table itself needs an evaluation report). A table that differs
+      from the recorded one (or from `accepted`) is a routing change: asmh.router.api.check_routing_change must pass
+      (evaluation report reference, digest verified by `verify_report`, COMPLETE, repeated runs, every newly pinned
+      model evaluated), or the start is refused (PolicyDenied; nothing is recorded, no model is called).
+    * Each run's decision is recorded before it starts: record:run_route <run> {table digest, task type, provider,
+      model id, version, profile pin, diversity}. The start request's model must be that decision (FR-MR-01)."""
+    from asmh.router.api import check_routing_change, table_digest
+
+    def started(run_id: str, start: Mapping[str, Any]) -> Any:
+        with engine.store.read() as u:
+            run = u.projections.get("execution_run", run_id)
+            task = u.projections.get("task", run.data.get("task_id")) if run is not None else None
+            pid = run.data.get("project_id") if run is not None else None
+            pinned = u.projections.get(f"record:{ROUTING_RECORD}", pid) if pid else None
+            prior = u.projections.get(f"record:{ROUTE_RECORD}", run_id)
+        if run is None or task is None or not pid:
+            raise Conflict(f"no run {run_id} with a task and project: no route recorded")
+        change = pinned is None or pinned.data.get("digest") != routed.digest
+        if change:
+            base = thaw(pinned.data).get("table") if pinned is not None else accepted
+            if base is None or table_digest(base) != routed.digest:
+                errs = check_routing_change(base, routed.table, reports=reports, verify_report=verify_report)
+                if errs:
+                    raise PolicyDenied(f"run {run_id}: routing change refused (FR-MR-03): " + "; ".join(errs))
+        d = routed.decision({**thaw(task.data), "id": task.entity_id})
+        if thaw(start.get("model")) != d.model() or start.get("model_profile") != d.model_profile_ref:
+            raise PolicyDenied(f"run {run_id}: the start request's model is not the routed one (FR-MR-01)")
+        on_run = thaw(run.data.get("model")), thaw(run.data.get("model_profile"))
+        if on_run[0] is not None and on_run != (d.model(), {"artifact_id": d.model_profile_ref,
+                                                             "digest": d.model_profile_digest}):
+            raise PolicyDenied(f"run {run_id} was launched on another route than the current table's: start refused "
+                               "(FR-MR-01); a new run is routed by the current table")
+        if change:                  # recorded only once the start is otherwise allowed
+            engine.put_record(ROUTING_RECORD, pid, {"project_id": pid, "digest": routed.digest, "table": routed.table,
+                                                    "eval_report_ref": routed.table.get("eval_report_ref"),
+                                                    "previous": (pinned.data.get("digest") if pinned is not None
+                                                                 else table_digest(accepted) if accepted else None)},
+                              project_id=pid, actor=ROUTER_ACTOR,
+                              idempotency_key=f"model-routing:{pid}:{routed.digest}",
+                              expected_version=0 if pinned is None else pinned.version)
+        data = {"run_id": run_id, "task_id": task.entity_id, "table_digest": routed.digest,
+                "task_type": d.task_type, "model": d.model(),
+                "model_profile": {"ref": d.model_profile_ref, "digest": d.model_profile_digest},
+                "diversity": d.diversity}
+        if prior is not None:
+            if {k: v for k, v in thaw(prior.data).items() if k != "project_id"} == data:
+                return prior
+        return engine.put_record(ROUTE_RECORD, run_id, data, project_id=pid, actor=ROUTER_ACTOR,
+                                 idempotency_key=f"run-route:{run_id}:{routed.digest}",
+                                 expected_version=0 if prior is None else prior.version)
+    return started
+
+
+def chain_started(*hooks: Callable[[str, Mapping[str, Any]], Any] | None) -> Callable[[str, Mapping[str, Any]], Any]:
+    """One RequestBuilder `started` port from several; each runs in order and any refusal refuses the start."""
+    live = [h for h in hooks if h is not None]
+
+    def started(run_id: str, start: Mapping[str, Any]) -> Any:
+        out = None
+        for h in live:
+            out = h(run_id, start)
+        return out
+    return started
