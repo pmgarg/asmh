@@ -302,7 +302,11 @@ class IntegrationController:
         head = self.host.head(mr.target_branch)
         if head is None:
             E.append(f"target branch {mr.target_branch!r} does not exist on the repository host")
-        if head != mr.target_revision_at_request:
+        # A's cp21 composed multi-task test: a target that moved since the request is fine once the integration
+        # verification (J03) was redone on the CURRENT head (integration_current below checks its revision and Git's
+        # merge tree); the binding names that head and reconcile checks it is the merge's first parent
+        iv_rev = mr.integration.record.get("target_revision") if mr.integration is not None else None
+        if head != mr.target_revision_at_request and iv_rev != head:
             E.append(f"target branch moved ({mr.target_revision_at_request[:12]} -> {str(head)[:12]}); re-integrate "
                      "and re-verify against the current revision")
         open_v = c.trajectory_open(mr.task)
