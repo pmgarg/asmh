@@ -685,13 +685,24 @@ def level4_check(plan: "VerificationPlan") -> dict:
 
 
 def level_gaps(results: Iterable["CheckResult"]) -> tuple[str, ...]:
-    """Selected levels 3, 4 and 5 decide PASS (C13.4: a mutation score below the minimum blocks PASS; levels 4 and 5
-    are required for the tasks that select them). Their results name no obligation, so without this they never
-    reached the obligation set or the signed evidence and T12 ignored them (checkpoint 19). Each one that is not PASS
-    is an unresolved gap of the run; the text names the level, check and class only (never a protected test)."""
+    """Every selected level decides PASS (C13.4). Level 1 (the rebuild and the candidate's own regression-selected
+    tests, deterministic for every build task), level 3 (a mutation score below the minimum blocks PASS) and levels 4
+    and 5 (required for the tasks that select them) name no obligation, so without this they never reached the
+    obligation set or the signed evidence and T12 ignored them (checkpoint 19: levels 3-5; then level 1, where a
+    failing builder test still reached T12 PASS when the protected tests passed). Each one that is not PASS is an
+    unresolved gap of the run; the text names the level, check and class only. A level 1 check is the rebuild or the
+    path of the candidate's OWN test file (builder-visible); levels 3-5 never name a protected test."""
     return tuple(f"{LEVEL_GAP_PREFIX}level {r.level} {r.check} {r.outcome}"
                  + (f" {r.failure_class}" if r.failure_class else "")
-                 for r in results if r.level in (3, 4, 5) and r.outcome != "PASS")
+                 for r in results if r.level in (1, 3, 4, 5) and r.outcome != "PASS")
+
+
+def own_test_failures(results: Iterable["CheckResult"]) -> list[dict]:
+    """The level 1 checks the CANDIDATE failed (rebuild or its own tests: FAIL or ERROR), for the failure route, which
+    sends them to repair like a failing obligation (LLD C13.4/C13.10). An UNVERIFIABLE level 1 check is not a candidate
+    failure: it stays a gap and ends the task like any other unverifiable result."""
+    return [{"level": 1, "check": r.check, "outcome": r.outcome, "failure_class": r.failure_class or "TEST_FAILED"}
+            for r in results if r.level == 1 and r.outcome in ("FAIL", "ERROR")]
 
 
 def without_level4(gaps: Iterable[str]) -> tuple[str, ...]:

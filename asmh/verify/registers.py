@@ -129,7 +129,7 @@ COMPARATORS = {
     "verify.obligations:verification_outcome": "PASS",
     "verify.service:_suite_outcome": "PASS",
     "verify.service:VerifierService._level4": "PASS",    # checkpoint 19 S1.9.6: only a decided human semantic review
-    "verify.service:level_gaps": "no gaps",              # checkpoint 19 S1.9.6: selected levels 3-5 decide PASS
+    "verify.service:level_gaps": "no gaps",              # checkpoint 19 S1.9.6: selected levels 1, 3-5 decide PASS
     "verify.protected_store:ProtectedTestStore.usable_for_pass": True,
     "verify.integration:integration_current": True,
     "verify.integration:merge_tree_passes": True,

@@ -37,7 +37,7 @@ CRIT = "req_01J00000000000000000000001.AC1"
 
 
 # ------------------------------------------------------------------ the rules (no executor)
-def test_selected_levels_3_to_5_that_do_not_pass_are_gaps_and_levels_1_and_2_are_not():
+def test_selected_levels_3_to_5_that_do_not_pass_are_gaps_and_passing_level_1_and_level_2_are_not():
     rs = [CheckResult(1, "build", "PASS", None), CheckResult(2, "h", "FAIL", "TEST_FAILED", "", "TO-A", CRIT),
           CheckResult(3, "mutation", "FAIL", "MUTATION_SCORE_LOW"), CheckResult(4, "semantic", "UNVERIFIABLE",
                                                                                    LEVEL4_PENDING),

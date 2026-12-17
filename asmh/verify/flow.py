@@ -36,7 +36,7 @@ from asmh.verify.attempts import executor_of, finish_attempt, recover_attempts, 
 from asmh.verify.environments import record_environment
 from asmh.verify.jobs import CONTROLLER, order_verification_job
 from asmh.verify.obligations import BUILD_TASK_KINDS
-from asmh.verify.service import LEVEL4_PENDING
+from asmh.verify.service import LEVEL4_PENDING, own_test_failures
 
 MAX_VERIFY_ERRORS = 2     # controller refusals of one run's verification job before T10 (run 31)
 
@@ -266,7 +266,9 @@ class VerificationController:
                    # checkpoint 19 (S1.9.6): level 4 human semantic reviews this run waits for ({review, approval});
                    # the failure route waits for them instead of ending the task, build_jobs re-serves once decided
                    "awaiting_review": [dict(r.facts) for r in run.results
-                                       if r.level == 4 and r.failure_class == LEVEL4_PENDING and r.facts]}
+                                       if r.level == 4 and r.failure_class == LEVEL4_PENDING and r.facts],
+                   # level 1 checks the candidate failed (rebuild, its own tests): repaired like a failing obligation
+                   "own_test_failures": own_test_failures(run.results)}
             p = self._task(task_id)
             why = self._late(p, run_id) or ("verification stopped by the controller" if job.stop.is_set() else None)
             if why:
