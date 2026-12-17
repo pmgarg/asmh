@@ -3494,7 +3494,12 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                                      # conductor waits, so a retry backoff elapses (C03.5)
                                                      "wait": lambda s: (time.sleep(s), p.clock.advance(seconds=s))}
                                                     if runtime.real_model
-                                                   else {"poll_s": 0.5, "wall_limit_s": 1500.0}) if runtime
+                                                   # CP19-01 drill: a Pi run that failed retryably waited out its
+                                                   # whole wall limit on a frozen plane clock (the backoff never
+                                                   # elapsed); the plane's clock moves with the runner's here too
+                                                   else {"poll_s": 0.5, "wall_limit_s": 1500.0,
+                                                         "wait": lambda s: (time.sleep(s), p.clock.advance(seconds=s))})
+                                                   if runtime
                                                   else {"wait": lambda s: None}),
                             **p.authority, **dict(conductor_opts or {}))
     if p.world is not None:
