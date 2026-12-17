@@ -37,6 +37,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping
 
+from asmh.core.api import ValidationError
+from asmh.verify import product_deps as PD
 from asmh.verify.service import RUNNER_IMAGE, ExecutorUnavailable, FrozenCandidate, _copy
 
 PHASES = ("BUILD", "INSTALL", "START", "READY", "HEALTH", "DEPENDENCIES")
@@ -181,6 +183,12 @@ class ProductSandbox:
     artifact: str | None = None
     artifact_path: Path | None = None
     log: list[dict] = field(default_factory=list)
+    # B's section 9: B's DependencyController.install (the verifier's port, CP16-04). The candidate's admitted
+    # dependencies (asmh.deps.json) are installed by the controller outside the product and mounted read-only; the
+    # startup and CLI commands get them through product_deps.with_dependencies. None: a candidate that declares
+    # dependencies fails INSTALL (fail closed); one that declares none is unaffected
+    dependencies: object = None
+    _installed: object = None
 
     # ------------------------------------------------------------------ setup and teardown
     def __enter__(self) -> "ProductSandbox":
@@ -304,8 +312,17 @@ class ProductSandbox:
         src = _copy(self.snapshot, self._work / "src")
         if not isinstance(script, str) or not (src / script).is_file():
             return {"status": "FAIL", "error": f"install script {script!r} is not committed in the frozen revision"}
+        try:      # the admitted dependencies, installed by B's controller outside the product (fail closed)
+            self._installed = PD.install_declared(src, self.snapshot.files, self.dependencies, self._work / "deps",
+                                                  subject=dict(PD.INSTALL_SUBJECT,
+                                                               product_validation_session=self.session))
+        except ValidationError as e:
+            return {"status": "FAIL", "class": PD.FAILURE, "error": str(e)[-600:]}
         arg = "/src" if not self.packaged else f"/artifact/{self.artifact_path.name}"
         mounts = ["-v", f"{src}:/src:ro"] + ([] if not self.packaged else ["-v", f"{self.artifact_path.parent}:/artifact:ro"])
+        if self._installed.admissions:
+            self._installed.place(self._work / "product-deps")
+            mounts += ["-v", f"{self._work / 'product-deps' / PD.DEPS_DIR}:{PD.PRODUCT_DEPS_ROOT}/{PD.DEPS_DIR}:ro"]
         for name in self._dependency_names():
             spec = self.services.get(name)
             if spec is not None and name not in self._deps:
@@ -333,7 +350,7 @@ class ProductSandbox:
                 for x in cmd["argv"]]
         t = min(int(cmd.get("timeout_s", 120)), CLI_MAX_TIMEOUT_S)
         r = _docker("exec", "--user", PRODUCT_USER, "-w", INSTALL_ROOT, self._product, "timeout", "-s", "KILL", str(t),
-                    *argv, timeout=t + 30)
+                    *self._with_deps(argv), timeout=t + 30)
         return {"status": "PASS" if r.returncode == 0 else "FAIL", "exit": r.returncode,
                 "tail": (r.stdout + r.stderr).decode(errors="replace")[-1000:]}
 
@@ -363,12 +380,16 @@ class ProductSandbox:
 
     def _launch(self) -> None:
         s = self.manifest.get("startup") if isinstance(self.manifest.get("startup"), Mapping) else {}
-        cmd = " ".join(_q(x) for x in s.get("command") or [])
+        cmd = " ".join(_q(x) for x in self._with_deps(s.get("command") or []))
         envs = []
         for k, v in self._start_env().items():
             envs += ["-e", f"{k}={v}"]
         _docker("exec", "-d", "-w", INSTALL_ROOT, *envs, self._product, "sh", "-c",
                 f"echo $$ > {PID_FILE}; exec {cmd} >> {LOG_FILE} 2>&1", timeout=60)
+
+    def _with_deps(self, argv) -> list[str]:
+        """The product command with its admitted dependencies importable (unchanged without any)."""
+        return PD.with_dependencies([str(x) for x in argv], self._installed, root=PD.PRODUCT_DEPS_ROOT)
 
     def _alive(self) -> bool:
         r = _docker("exec", self._product, "sh", "-c", f"test -s {PID_FILE} && kill -0 $(cat {PID_FILE})", timeout=30)

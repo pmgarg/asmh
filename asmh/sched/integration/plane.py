@@ -134,7 +134,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     pv = ProductValidation(cp.engine, cp.clock.iso, services_of=services_of, human_roles=human_roles,
                            workdir=work / "product", qa_signers=qa_signers,
                            judge=HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles),
-                           publisher=publisher)                          # run 32 (CR-0018) CLI-only criteria evidence
+                           publisher=publisher,                          # run 32 (CR-0018) CLI-only criteria evidence
+                           dependencies=dependencies)                    # B section 9: PV installs admitted deps too
     system.product = pv                                                  # run 37: CLI-only criteria of the merge tree
     plane.product = pv
     # the product-validation suite is in force only in its own environment (B's suite_environments): P12 and the merge

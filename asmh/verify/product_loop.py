@@ -100,8 +100,9 @@ class ProductValidation:
                  browser_image: str = BROWSER_IMAGE, judge: Callable | None = None,
                  store_of: Callable[[str], ProductEvidenceStore | None] = lambda _pid: None, workdir: Path | None = None,
                  runner: Callable | None = None, qa_signers: Callable[[], QaSignerRegister | None] = lambda: None,
-                 publisher: Any = None):
+                 publisher: Any = None, dependencies: Callable | None = None):
         self.engine, self.clock, self.services_of, self.human_roles = engine, clock, services_of, human_roles
+        self.dependencies = dependencies   # B's DependencyController.install (section 9): the product's admitted deps
         self.publisher = publisher       # asmh.verify.signed_evidence.EvidencePublisher (CLI-only criterion evidence)
         # the owner-maintained QA signer register (protected file; QaSignerRegister.load). None: no QA key is
         # registered, so every pre-attestation is refused and the project waits for a human QA (fail closed)
@@ -140,7 +141,7 @@ class ProductValidation:
         return ProductValidationService(project_id, self.clock, self.registry(project_id), store,
                                         dict(self.services_of(project_id) or {}), human_roles=self.human_roles,
                                         image=self.image, browser_image=self._browser(project_id), judge=self.judge,
-                                        runner=self.runner, engine=self.engine)
+                                        runner=self.runner, engine=self.engine, dependencies=self.dependencies)
 
     def register_preattested(self, project_id: str, template: Mapping, preattested: Mapping, *, registrar: Mapping,
                              approved_digests: Iterable[str], protocol_digest: str,
