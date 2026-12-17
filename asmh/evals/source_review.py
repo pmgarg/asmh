@@ -16,17 +16,26 @@ the self-hosted runner has no person inside the process, so this module carries 
   calls ``HumanJudgedReview.decide`` with that person as the principal. The reviewer role comes from the register (a
   trusted owner-registered record), never from the file. A forged, altered, stale or incomplete file is refused and
   the review stays open (the run ends AWAITING_HUMAN when nobody answers in time).
+* Cold review CP21 P2-9 (equivalent-defect search): every file of the review is written atomically and durably (the
+  packet, its source archive and the refusal: a crash mid-write keeps the old file), and a refused decision is moved
+  aside under a durable unique name (UTC time and the digest of its bytes, never a per-process counter) with its
+  reason beside it, so a restarted process never overwrites an earlier refused file (asmh.evals.review_files, shared
+  with the qualification test review). A decision file that is not complete JSON is refused only once it has stayed
+  unchanged for DECISION_SETTLE_S; a decision is applied once (a decided review is never decided again, whichever
+  process asks).
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, record_digest
+from asmh.evals.review_files import DECISION_SETTLE_S, install_file, refuse_aside, temp_name, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, LoadedCredential, ReviewerTrust
 
 PACKET_FORMAT = "asmh-source-review-packet/1"
@@ -179,24 +188,36 @@ class RunnerSourceReviewer:
         done = {d["record"] for d in self.decided}
         return sorted(r for r in self._packets if r not in done)
 
+    def _record(self, rid: str) -> dict | None:
+        with self.p.store.read() as u:
+            rec = u.projections.get(f"record:{SUBJECT}", rid)
+        return None if rec is None else dict(rec.data)
+
     def decide(self, a: Mapping[str, Any]):
         subj = a.get("subject") or {}
         if a.get("kind") != "REVIEW" or subj.get("type") != SUBJECT:
             return self.op.decide(a)
         rid, pid = str(subj.get("id")), str(a.get("project_id"))
-        with self.p.store.read() as u:
-            rec = u.projections.get(f"record:{SUBJECT}", rid)
-        if rec is None or rec.data.get("status") == "DECIDED":
-            return None
+        rec = self._record(rid)
+        if rec is None or rec.get("status") == "DECIDED":
+            return None                     # decided once: never decided again, whichever process asks
         d = self.dir / rid
-        packet = self._packet(d, pid, rid, dict(rec.data), str(a.get("id") or ""))
+        packet = self._packet(d, pid, rid, rec, str(a.get("id") or ""))
         f = d / DECISION_FILE
-        if not f.is_file():
+        try:
+            raw, mtime = f.read_bytes(), f.stat().st_mtime
+        except (FileNotFoundError, IsADirectoryError):
             return None                     # left open: the conductor waits for the person (AWAITING_HUMAN)
         try:
-            signed = json.loads(f.read_text(encoding="utf-8"))
-        except ValueError:
-            return None                     # still being written (the CLI renames a complete file into place)
+            signed = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            # the CLI renames a complete file into place; a file written in place by another tool may be read
+            # half-written, so it is refused as malformed only once it has stayed unchanged for a while
+            if time.time() - mtime < DECISION_SETTLE_S:
+                return None
+            self._refuse(rid, f, raw, "ValidationError: the decision file is not a complete JSON decision "
+                                      f"(malformed, unchanged for {DECISION_SETTLE_S:g}s)")
+            return None
         try:
             body = verify_decision(signed, packet, self.trust)
             who = {"kind": "human", "id": str(body["reviewer"]["identity"])}
@@ -204,16 +225,22 @@ class RunnerSourceReviewer:
             HumanJudgedReview(self.p.eng, self.p.cp.approvals, human_roles=self.roles).decide(
                 pid, rid, who, body["items"], notes=body.get("notes", ""))
         except (PolicyDenied, ValidationError, KeyError, TypeError) as exc:
-            msg = f"{type(exc).__name__}: {exc}"
-            if not self.refused or self.refused[-1] != {"record": rid, "reason": msg}:
-                self.refused.append({"record": rid, "reason": msg})
-                (d / REFUSAL_FILE).write_text(msg + "\n", encoding="utf-8")
-                self.log(f"source review {rid}: decision REFUSED ({msg}); the review stays open")
-            f.rename(d / f"{DECISION_FILE}.refused-{len(self.refused)}")
+            now = self._record(rid)
+            if now is not None and now.get("status") == "DECIDED":
+                return None                 # another process decided it meanwhile: nothing to refuse, nothing twice
+            self._refuse(rid, f, raw, f"{type(exc).__name__}: {exc}")
             return None
         self.decided.append({"record": rid, "reviewer": who["id"], "items": dict(body["items"])})
         self.log(f"source review {rid}: decided by {who['id']} {dict(body['items'])}")
         return None                         # decided by the person's review itself, not by the conductor
+
+    def _refuse(self, rid: str, f: Path, raw: bytes, msg: str) -> None:
+        """Refused: the decision file is moved aside (durable unique name, its reason beside it) and the refusal the
+        person reads is written atomically (asmh.evals.review_files.refuse_aside); the review stays open."""
+        self.refused.append({"record": rid, "reason": msg})
+        dest = refuse_aside(f, raw, msg, f.parent / REFUSAL_FILE)
+        self.log(f"source review {rid}: decision REFUSED ({msg}); the review stays open"
+                 + (f" (moved to {dest.name})" if dest is not None else ""))
 
     def _packet(self, d: Path, pid: str, rid: str, rec: Mapping[str, Any], approval: str) -> dict:
         pf = d / PACKET_FILE
@@ -222,14 +249,21 @@ class RunnerSourceReviewer:
                 and known["checklist_digest"] == rec["checklist_digest"]:
             return known
         d.mkdir(parents=True, exist_ok=True)
-        tar = d / SOURCE_FILE
-        out = subprocess.run(["git", "-C", str(self.repo), "archive", "--format=tar", "-o", str(tar),
-                              str(rec["commit"])], capture_output=True, timeout=120,
-                             env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"})
-        if out.returncode != 0:
-            raise ValidationError(f"cannot export commit {rec.get('commit')}: {out.stderr.decode(errors='replace')[:200]}")
-        packet = make_packet(pid, rid, rec, approval, hashlib.sha256(tar.read_bytes()).hexdigest())
-        pf.write_text(json.dumps(packet, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        tar, tmp = d / SOURCE_FILE, temp_name(d / SOURCE_FILE)
+        try:
+            out = subprocess.run(["git", "-C", str(self.repo), "archive", "--format=tar", "-o", str(tmp),
+                                  str(rec["commit"])], capture_output=True, timeout=120,
+                                 env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"})
+            if out.returncode != 0:
+                raise ValidationError(f"cannot export commit {rec.get('commit')}: "
+                                      f"{out.stderr.decode(errors='replace')[:200]}")
+            digest = hashlib.sha256(tmp.read_bytes()).hexdigest()
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        install_file(tmp, tar)              # the complete archive replaces the old one durably, or nothing changes
+        packet = make_packet(pid, rid, rec, approval, digest)
+        write_json_atomic(pf, packet)
         self._packets[rid] = packet
         self.log(f"SOURCE REVIEW NEEDED: {d} (packet {packet_digest(packet)}); review source.tar and sign with "
                  f"tools/reviewer_cli.py source-review --packet {pf} --credential-file <your key> --out {d / DECISION_FILE} "

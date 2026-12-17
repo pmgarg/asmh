@@ -3,9 +3,17 @@
 qualification item of a vertical slice on the harness candidate and write its report, asmh-qualification-report/3, as
 qualification-report.json.
 
+  ASMH_REVIEWER_REGISTER=<governance ref's register, outside the checkout> \
   qualify_slice.py --protocol YAML --slice S --item I --artefacts DIR --rootfs FILE --out DIR
                    --preregistration FILE [--register FILE] [--variants-dir DIR --builder-root DIR ... --image IMG
                    --protected-roots FILE]
+
+Cold review 3 N3-04 (equivalent-defect search CP21): the reviewer register the preregistration's signature is verified
+against is the copy of governance/reviewers/register.json the workflow fetched from the PROTECTED governance ref
+(governance/phase1-controls) to the runner's temp directory, given explicitly (--register, or $ASMH_REVIEWER_REGISTER).
+The dispatched checkout's register is never the trust anchor (a key added there by whoever pushed the dispatched
+branch would otherwise sign its own preregistration): with no register given, a register inside the checkout, or a
+missing or malformed one, the producer refuses (asmh.evals.trial_resume.governance_register).
 
 CP17-03: the arm configurations are read ONLY from the owner's signed batch preregistration (--preregistration,
 verified against the reviewer register: OWNER_APPROVER signature, the protocol's inventory, the M01 minimum), whose
@@ -55,7 +63,7 @@ from asmh.evals.protocol import (QUALIFICATION_REPORT_FORMAT, _slice, _slice_arm
 from asmh.security.sandbox import BenchmarkEnvironment, file_sha256  # noqa: E402
 
 REPORT_NAME = "qualification-report.json"
-DEFAULT_REGISTER = ROOT / "governance" / "reviewers" / "register.json"
+REGISTER_ENV = "ASMH_REVIEWER_REGISTER"      # = asmh.evals.trial_resume.REVIEWER_REGISTER_ENV (N3-04)
 WORKFLOW = ".github/workflows/qualify-slice.yml"
 ENV_FIELDS = ("vcpu", "mem_mib", "workspace_gib", "wall_clock_s")      # the only per-arm environment overrides
 
@@ -97,14 +105,27 @@ def _others_can_read(d: Path) -> bool:
     return any(os.stat(x).st_mode & 0o004 for x in [d, *d.rglob("*")])
 
 
-def _trust(register: Path):
+def governance_register(register: Path | str | None = None):
+    """N3-04: the protected governance ref's reviewer register: `register` (--register) or $ASMH_REVIEWER_REGISTER,
+    a file outside this checkout. SystemExit (fail closed) when none is given, when it lies inside the checkout, or
+    when it is missing or not a reviewer register; never ROOT/governance/reviewers/register.json."""
+    from asmh.evals.trial_resume import TrialStateError, governance_register as load
+    path = register if register is not None and str(register).strip() else os.environ.get(REGISTER_ENV)
+    try:
+        return load(path, checkout=ROOT)
+    except TrialStateError as e:
+        raise SystemExit(f"reviewer register refused (N3-04): {e} (give --register or ${REGISTER_ENV}: the "
+                         "governance ref's governance/reviewers/register.json, outside the checkout)") from None
+
+
+def _trust(register: Path | None):
     """The reviewer register's public keys (the owner's preregistration key is SSH-ED25519: verifiable from the
-    register alone; the producer holds no credential)."""
-    from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
-    return ReviewerTrust(ReviewerRegister.load(register), [])
+    register alone; the producer holds no credential), from the protected governance ref (governance_register)."""
+    from asmh.evals.reviewers import ReviewerTrust
+    return ReviewerTrust(governance_register(register), [])
 
 
-def preregistered(record: dict, p: dict, slice_id: str, register: Path) -> tuple:
+def preregistered(record: dict, p: dict, slice_id: str, register: Path | None) -> tuple:
     """CP17-03: the owner's signed batch preregistration, authenticated against the reviewer register, made for this
     protocol and this checkout (its harness candidate), and the slice's arm configurations from it (all of them, or
     refused). Returns (preregistration, the slice's configurations)."""
@@ -222,7 +243,7 @@ def _git(*args: str) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
 
 
-def report(p: dict, slice_id: str, item: str, *, preregistration: dict, register: Path = DEFAULT_REGISTER,
+def report(p: dict, slice_id: str, item: str, *, preregistration: dict, register: Path | None = None,
            **kw) -> dict:
     s = _slice(p, slice_id)
     if s is None or item not in qualification_items(s):
@@ -268,7 +289,9 @@ def main(argv=None) -> int:
     ap.add_argument("--rootfs", required=True, type=Path)
     ap.add_argument("--preregistration", required=True, type=Path,
                     help="the owner's signed batch preregistration record (JSON)")
-    ap.add_argument("--register", type=Path, default=DEFAULT_REGISTER, help="the reviewer register (public keys)")
+    ap.add_argument("--register", type=Path,
+                    help=f"the reviewer register (public keys) from the protected governance ref, outside the checkout "
+                         f"(default ${REGISTER_ENV}; required, N3-04)")
     ap.add_argument("--variants-dir", type=Path)
     ap.add_argument("--builder-root", action="append", type=Path, default=[])
     ap.add_argument("--image", default="asmh-pi-runtime:dev", help="the agent runtime image evaluation runs boot")
@@ -276,6 +299,7 @@ def main(argv=None) -> int:
                     help="the deployment's protected-root inventory (asmh-protected-roots/1, CP18-05)")
     ap.add_argument("--out", required=True, type=Path)
     a = ap.parse_args(argv)
+    governance_register(a.register)     # N3-04: refused before anything is observed
     import yaml
     p = thaw(yaml.safe_load(a.protocol and Path(a.protocol).read_text(encoding="utf-8")) if a.protocol
              else load_protocol())
