@@ -328,18 +328,26 @@ def criterion_setting_refs(texts: Mapping[str, Mapping[str, Any]]) -> dict[str, 
     return out
 
 
-def setting_reference_problems(view, project_id: str, comp: Mapping[str, Any]) -> list[str]:
-    """CR-0020 (run 36): a design that leaves a setting the APPROVED criterion text names undeclared gets a default-launch
-    test that cannot observe it (run 36's PORT test passed on the default launch). Every setting a criterion's text
-    names must be a `configuration` entry that lists the criterion."""
-    texts: dict[str, Mapping[str, Any]] = {}
+def approved_criterion_texts(view, project_id: str) -> dict[str, dict[str, Any]]:
+    """{criterion id: the criterion (given/when/then)} of every acceptance criterion of the project's APPROVED, non-stale
+    requirements (committed records): the same set as D's product_loop.criteria_texts. It feeds the startup-setting rule
+    (CR-0020) and D's capability routing (cold review N2-13: a restart written only in a criterion's text)."""
+    texts: dict[str, dict[str, Any]] = {}
     for r in view.projections("requirement"):
         d = thaw(r.data)
         if d.get("project_id") != project_id or r.state != "APPROVED" or d.get("stale"):
             continue
         for c in d.get("acceptance_criteria") or ():
             if isinstance(c, Mapping) and isinstance(c.get("id"), str):
-                texts[c["id"]] = c
+                texts[c["id"]] = dict(c)
+    return texts
+
+
+def setting_reference_problems(view, project_id: str, comp: Mapping[str, Any]) -> list[str]:
+    """CR-0020 (run 36): a design that leaves a setting the APPROVED criterion text names undeclared gets a default-launch
+    test that cannot observe it (run 36's PORT test passed on the default launch). Every setting a criterion's text
+    names must be a `configuration` entry that lists the criterion."""
+    texts = approved_criterion_texts(view, project_id)
     decl = {e.get("name"): set(e.get("criteria") or ()) for e in comp.get("configuration") or ()
             if isinstance(e, Mapping)}
     out = []
@@ -574,7 +582,7 @@ class DesignStagePredicates:
         conf = configuration_problems(comp) + setting_reference_problems(ctx.view, pid, comp)
         if conf:
             return False, "startup settings not verifiable (CR-0020): " + "; ".join(conf)
-        gaps = capability_gaps(comp)
+        gaps = capability_gaps(comp, criteria_texts=approved_criterion_texts(ctx.view, pid))
         if gaps:     # CR-0022 condition 12: escalated to the owner by the design stage controller, never design rework
             return False, ("verifier capability gap, escalated to the owner (CR-0022 condition 12): no verification "
                            "route can observe " + "; ".join(gaps[:8]))
@@ -754,16 +762,20 @@ MAX_REWORK = 2          # CR-0016 (APPROVED 2026-12-15): rework tasks per stage 
 CAPABILITY_GAP_RECORD = "verifier_capability_gap"   # CR-0022 condition 12: one per (project, design record digest)
 
 
-def capability_gaps(compilation: Mapping[str, Any] | None) -> list[str]:
+def capability_gaps(compilation: Mapping[str, Any] | None, *, criteria_texts: Mapping[str, Any]) -> list[str]:
     """CR-0022 condition 12 (owner, 2026-12-17): the reasons of every test obligation of the design that NO verifier
     route can observe (D's capability register), except an obligation naming no interface of the design (a design
     defect the design checks refuse). Each is a verifier capability gap: the design stage escalates it to the owner and
-    never sends an otherwise correct design into rework for it. Empty: every obligation has a route."""
+    never sends an otherwise correct design into rework for it. Empty: every obligation has a route.
+    ``criteria_texts`` (required, cold review N2-13): the APPROVED criteria's given/when/then
+    (approved_criterion_texts), so a route that cannot restart the candidate is refused for an obligation covering a
+    criterion whose text needs a restart."""
     if not compilation:
         return []
     from asmh.verify import api as verify_api
     unresolved = verify_api.UNRESOLVED
-    return [why for _, (route, why) in sorted(verify_api.design_routes(compilation).items())
+    return [why for _, (route, why) in sorted(verify_api.design_routes(compilation,
+                                                                       criteria_texts=criteria_texts).items())
             if route is None and why and unresolved not in why]
 
 
@@ -954,7 +966,7 @@ class DesignStageController:
                 # CR-0022 condition 12: obligations of the current design no verifier route can observe are a
                 # capability gap of the VERIFIER, escalated once per design digest; no rework task is opened for them
                 comp_now, _ = compilation_of(design)
-                gaps = capability_gaps(comp_now)
+                gaps = capability_gaps(comp_now, criteria_texts=approved_criterion_texts(view, project_id))
                 gid = capability_gap_id(project_id, design_digest) if gaps else None
                 if gaps and view.projection(f"record:{CAPABILITY_GAP_RECORD}", gid) is None:
                     gap = (gid, {"project_id": project_id, "record": design.entity_id, "digest": design_digest,
@@ -1103,7 +1115,7 @@ class DesignStageController:
         return None
 
 
-__all__ = ["ADR", "ADR_ACCEPTANCE", "CAPABILITY_GAP_RECORD", "DesignStageController", "MAX_REWORK", "capability_gap_id", "capability_gaps", "REWORK_RECORD", "rework_id", "spec_denial", "spec_review_failure", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
+__all__ = ["ADR", "ADR_ACCEPTANCE", "CAPABILITY_GAP_RECORD", "approved_criterion_texts", "DesignStageController", "MAX_REWORK", "capability_gap_id", "capability_gaps", "REWORK_RECORD", "rework_id", "spec_denial", "spec_review_failure", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
            "DESIGN_CONTROLLER", "DesignStagePredicates", "INTERFACE_CONTRACT", "interface_contract_problems",
            "approved_requirement_versions", "requirement_version_problems", "configuration_problems", "setting_reference_problems", "criterion_setting_refs", "cli_only_criteria",
            "current_cli_only_criteria", "criteria_by_product_validation",
