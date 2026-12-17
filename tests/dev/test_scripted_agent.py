@@ -138,6 +138,9 @@ def test_a_scripted_builder_runs_on_the_real_runtime_path_and_its_merge_request_
         rec = thaw(u.projections.get("record:run_result", run).data)
     assert rec["model"]["model_source"] == "TEST_DOUBLE" and rec["model"]["transport"].startswith("unix_transport")
     assert t.adapter.provenance[run] == rec["model"]
+    from asmh.adapters.tools import definition_digest        # S1.5.5: every offered tool admitted by digest
+    assert t.adapter.tool_admissions[run] == {n: definition_digest(n) for n in
+                                              ("read_file", "search", "edit_file", "write_file", "shell")}
     assert result["claims"] == [f"{rid}.AC1: a manager approves a pending expense"]   # the other one is refused
     ws = t.workspace_path(p.prj)                               # a clone of the project repository
     shown = subprocess.run(["git", "-C", str(ws), "show", f"{result['commit']}:app/approve.py"],
@@ -333,3 +336,28 @@ def test_a_real_run_writes_its_own_proposal_ack_into_the_workspace(trial):
     # the proposal-ack the pipeline returned: {proposal_id, status, committed {entity, id, version}}
     assert result is not None and f"ack status=ACCEPTED id=art_{run[4:]}" in result["final_message"], \
         agent.tool_results(impl)
+
+# ------------------------------------------------------------------ S1.5.5: tools admitted by digest at launch
+def test_a_run_whose_tools_the_registry_does_not_admit_never_starts(tmp_path, pi_image):  # noqa: F811
+    """AT-NFR-SE-04 on the composed path: the registry pins shell to another definition, so the launch is refused
+    before any container or model call; with B's packaged registry the same launch admits every offered tool."""
+    import json as _json
+    from pathlib import Path as _Path
+    from asmh.security.tools import ToolRegistry
+    doc = _json.loads((_Path(__file__).resolve().parents[2] / "asmh/security/contracts/tool-registry.json").read_text())
+    for e in doc["entries"]:
+        if e["name"] == "shell":
+            e["digest"] = "sha256:" + "1" * 64
+    gen = _trial(tmp_path, lambda store: AllowAll())
+    t, p, agent, merges = next(gen)
+    try:
+        t.adapter.tool_registry = ToolRegistry.from_records(doc["entries"], doc["version"])
+        rid, impl = to_implementation(p, budget=BUDGET)
+        p.tick()
+        run = p.proj("task", impl).data["current_run_id"]
+        t.launcher.launch(run)
+        p.cp.dispatcher.drain()
+        assert p.state("execution_run", run) != "RUNNING" and not t.live() and not agent.requests
+        assert run not in t.adapter.tool_admissions
+    finally:
+        next(gen, None)
