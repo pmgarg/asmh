@@ -237,3 +237,18 @@ def test_signed_evidence_binds_an_attempt_only_through_its_own_signed_obligation
     assert "project" in bind({**rec, "project_id": "prj_b"}, **kw)
     assert "environment" in bind({**rec, "environment_digest": "sha256:" + "f" * 64}, **kw)
     assert "candidate" in bind({**rec, "subject": {"source_commit": "d" * 40}}, **kw)
+
+
+def test_a_per_criterion_record_binds_an_attempt_only_under_its_own_obligation_and_criterion():
+    """Run 32 (D cp40): an attempt lists one record per criterion its obligation covers, the other criteria under the
+    key "<obligation>#<criterion>". Such a record binds the attempt only when it is signed for that obligation AND that
+    criterion; the EXIT history refused every one of them before (trial isolation detail UNAUTHENTICATED)."""
+    from asmh.evals.results import _evidence_binding_problem as bind
+    rec = {"project_id": "prj_a", "environment_digest": "sha256:" + "e" * 64, "obligation_id": "obl_1",
+           "subject": {"source_commit": "c" * 40, "requirement": {"criterion_id": "req_x.AC2"}}}
+    kw = dict(project_id="prj_a", env="sha256:" + "e" * 64, candidate="c" * 40)
+    assert bind(rec, obligation_id="obl_1#req_x.AC2", **kw) is None
+    assert "criterion req_x.AC3" in bind(rec, obligation_id="obl_1#req_x.AC3", **kw)
+    assert "obligation obl_1, not obl_2" in bind(rec, obligation_id="obl_2#req_x.AC2", **kw)
+    no_crit = {**rec, "subject": {"source_commit": "c" * 40}}
+    assert "criterion req_x.AC2" in bind(no_crit, obligation_id="obl_1#req_x.AC2", **kw)

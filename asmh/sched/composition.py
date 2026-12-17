@@ -320,7 +320,8 @@ class ControlPlane:
         self.run_checkpoint: Callable[[str], Any] | None = None
         self.budget = BudgetControl(self.engine, checkpoint=self._checkpoint_run)
         self.triggers = TriggerRouter(self.engine)        # condition-triggered K2 transitions (advance after each step)
-        self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt)   # reviews, ADRs, checks
+        self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt,   # reviews, ADRs, checks
+                                                 escalate=self._escalate)   # CR-0022 condition 12: capability gaps
         if self.review_jobs is None and self.review_budget is not None:
             self.review_jobs = ReviewJobService(self.engine, self.clock.iso, dict(self.review_budget))
         self.requirements = RequirementsService(self.engine, approvals=ApprovalsPort(self.approvals, self._project_of),

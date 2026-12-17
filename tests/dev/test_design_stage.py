@@ -95,10 +95,13 @@ class World:
     def compilation(self, **over):
         c = copy.deepcopy(example("artifacts", "design-compilation"))
         c["project_id"] = self.prj
-        c["interfaces"][0].update(id="IF-SUBMIT", realises=list(self.crit))
+        # routable (CR-0022 condition 12, D's capability register): an HTTP operation called by the test; the K5
+        # example's EVENT trigger on a UI_VIEW has no verifier route and P07 escalates it as a capability gap
+        c["interfaces"][0].update(id="IF-SUBMIT", realises=list(self.crit), signature={"operation": "POST /submit"})
         c["implementation_order"] = [{"interfaces": ["IF-SUBMIT"], "layer": "api", "step": 1}]
         ob = c["test_obligations"][0]
         ob.update(id="TO-1", interfaces=["IF-SUBMIT"], criteria=list(self.crit), tier=2)
+        ob["contract"] = dict(ob["contract"], trigger={"kind": "CALL", "ref": "POST /submit"})
         with self.store.read() as u:          # compiled against the APPROVED requirement versions (P07 compares them)
             c["requirement_versions"] = [{"id": k, "version": v} for k, v in
                                          sorted(DS.approved_requirement_versions(ReadView(u), self.prj).items())]

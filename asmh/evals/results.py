@@ -1042,8 +1042,14 @@ def _evidence_binding_problem(rec: Mapping[str, Any], *, project_id: str, obliga
         return "binds another environment"
     if rec.get("obligation_id") is None:      # D cp24e signs it into every record: one without it binds nothing
         return "names no obligation (CP17-02)"
-    if str(rec.get("obligation_id")) != str(obligation_id):
-        return f"is evidence of obligation {rec.get('obligation_id')}, not {obligation_id}"
+    # run 32 (D cp40): an obligation's attempt lists one record per criterion it covers; the record of its test's own
+    # criterion has the obligation's key, each other criterion's the key "<obligation>#<criterion>", and that record
+    # must be signed evidence of exactly that criterion (D's evidence_attempt_problems re-derives the id from the key)
+    ob_key, _, crit_key = str(obligation_id).partition("#")
+    if str(rec.get("obligation_id")) != ob_key:
+        return f"is evidence of obligation {rec.get('obligation_id')}, not {ob_key}"
+    if crit_key and ((rec.get("subject") or {}).get("requirement") or {}).get("criterion_id") != crit_key:
+        return f"is not evidence of criterion {crit_key} of obligation {ob_key}"
     commit = (rec.get("subject") or {}).get("source_commit")
     if not candidate or commit != candidate:       # CP18-07: exact candidate, both present (no lenient skip)
         return f"binds candidate {commit}, not the attempt's {candidate}"
