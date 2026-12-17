@@ -89,6 +89,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
           evidence_status=evidence_status, policy=policy, harness_version=harness_version, product_of=product_of,
           repo_of=repo_of, run_result_of=run_result_of, system_repo_of=system_repo_of,
           protected_store_of=getattr(cp, "protected_store_of", None))
+    if not isinstance(project_id, str) or not project_id:
+        raise ValidationError("verification plane: a project id is required")
     if not policy.get("version") or not policy.get("digest"):
         raise ValidationError("verification plane: the policy bundle version and digest are required")
     store_of = cp.protected_store_of
