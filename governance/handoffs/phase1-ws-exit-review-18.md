@@ -10,7 +10,7 @@ owner under `candidates/integration/findings/`). The equivalent-defect search ac
 
 Not closed: no real-model run has yet completed the SDLC end to end (evidence class FUNCTIONAL_SDLC). Run 43 built the product and independently verified 7 of its 8 obligations (its no-persistence PASS is invalidated: the black-box test could not see the disk, RM-43, CR-0022); its merge waits on the owner's human source review (CR-0017), which only the owner can sign. Owner instruction (Dec 17): results resting on unsupported evidence are kept as history and not counted as verified success (RM-43 runs 40/41/43, RM-44 runs 36/37). Every run is
 provider-backed through the budgeted gateway, every agent run in a Firecracker microVM, and classified honestly by
-`tests/dev/kvm_real_model_trial.py`. Runs 10-43 use Sonnet 5.5. Run 21 was cancelled (USD 0.30 upper bound recorded).
+`tests/dev/kvm_real_model_trial.py`. Runs 10-45 use Sonnet 5.5. Run 21 was cancelled (USD 0.30 upper bound recorded).
 
 | Run | Furthest point | Root cause of the stop | Class fix |
 |---|---|---|---|
@@ -49,6 +49,8 @@ provider-backed through the budgeted gateway, every agent run in a Firecracker m
 | 41 49893759862 | build verified attempt 0; merge waits on review | P03/P04 advanced on 2 of 9 approved drafts (spec dropped 400/health/$PORT/build.sh) | C cp17k approved-set coverage; A P03/P04/P07/committer gates; operator re-decides on a changed review |
 | 42 49908080832 | DESIGN (11 requirements, 23 criteria approved) | no DESIGN call for 15 min: SDK 600 s header timeout, silent retries | C cp17l model-channel keep-alive; report lists in-flight calls |
 | 43 49920591244 | **design accepted; build verified attempt 0 (7 supported obligation PASS: sum, 400, health, PORT, no auth, stdlib, fallback; the no-persistence PASS is INVALIDATED, RM-43)**; install journey PASS; merge waits only on the owner's source review | DESIGN task suspended after its accepted compilation (budget share) | stage task budget 60% (A 81827e8); production raised the owner budget escalation as designed (RM-42) |
+| 44 49989621564 | every stage through TEST_AUTHORING; P07 AWAITING_HUMAN (9 TEST_REVIEW denials, 6 escalations); USD 3.29 | CR-0024 test analysis falsely refused correct agent tests: a "/*" catch-all interface path, and assertions inside a helper (RM-49) | D cp61/cp62 analysis /3; EXIT run archive + USD 0 replay gate before every paid run (gov 7c54db9) |
+| 45 50006116994 | **every stage SUCCEEDED; 8 protected tests passed the analysis and the operator review; build verified attempt 0 (8/8 obligations PASS); J03 PASS; product validation phases and install journey PASS**; merge waits only on the owner's source review (2 packets); USD 2.18 | none found: the run stopped where a human must decide (CR-0017) | the owner signs or refuses with `tools/review_source.sh --run 50006116994`; DIAGNOSTIC until merged, traced and system-verified |
 
 CR-0017 (owner cards 2026-12-15 09:03 and 09:04 UTC) made the development QA stand-in able to verify this product:
 installer file writes are product state (cli journey step + file expectation) and spec prohibitions are checked by a
@@ -68,6 +70,7 @@ and approved three focused CRs. Inventory: https://claude.ai/artifact/KnUM86VRPu
 | CR-0024 (RM-46) | development TEST_REVIEW stays automated but records `semantic_review: AUTOMATED_RULE`; the operator denies unless D's deterministic analysis (traceability, explicit Then values, assertion on candidate output, the obligation's operation, negative case) passes and the null-candidate run is not vacuous; reports list every test without human semantic review; only a HUMAN review binding test digest, requirement version and evidence qualifies; a refused constraint may be rewritten once with its meaning checked by C's facet comparison, else escalated | D cp56/cp58, C cp17p, B 6a41f11, A operator rule v5 |
 | RM-44 | the DEV QA stand-in checks and journey now name only the criteria they observe | A |
 | RM-45 | EXIT trial history accepted only one evidence key per obligation and refused D's per-criterion records | A |
+| RM-49 | run 44: the CR-0024 analysis refused correct agent tests (catch-all path, helper assertions); fixed by D cp61/cp62, and every paid run is now preceded by a USD 0 replay of the current checks over archived real agent output | D, EXIT |
 | RM-48 | a builder claim on a sibling criterion of a multi-criterion obligation was an unsupported claim though its per-criterion evidence was signed | D cp59 |
 
 Operator rule v5 moves the protocol's operator_rule_digest to sha256:6c20eb06...; the owner approves it before any

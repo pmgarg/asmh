@@ -89,3 +89,25 @@ next in committed state. Builder evidence only. The reviewer decides closure.
 * Merge requests (run 29): source branch == target branch was accepted at submit and refused only when the integration
   controller brought the candidate in, after the task had SUCCEEDED, with no path back to the builder. D is moving the
   check in run and adding a bounded path; C adds the branch rule to the builder context.
+
+## Checkpoint 19 addendum: checks stricter than real agent output (run 44, RM-49)
+
+Class: a deterministic check that refuses a correct deliverable because it was written and tested only against the
+shapes the builders imagined. In a paid run it shows as a denial the agent cannot fix by doing its work better, so
+the run spends its rework slots and escalates. Run 44 hit it at TEST_REVIEW (CR-0024 analysis: a "/*" catch-all path,
+assertions inside a helper).
+
+Search: D swept every CR-0024 analysis check (operation naming, assertion, explicit values, negative case, route) for
+other correct forms (D cp61, cp62). The other in-run refusal points in the table above (draft findings, request
+coverage, design coverage and configuration, admission, merge-request checks) were already exercised by real agent
+output in runs 28-45 with no false refusal recorded, except where a run row says so and was fixed.
+
+Structural fix, so the next instance costs USD 0 rather than a run: every real-model run archives its committed
+projections and protected tests on the runner (`asmh/evals/run_archive.py`, private, never uploaded), and
+`.github/workflows/real-model-trial.yml` runs `tools/replay_checks.py` before any spend. The replay re-runs the current
+test analysis over every archived run and refuses to start a paid run when a current check refuses a test whose
+obligation a SUCCEEDED build task verified (`tests/dev/test_run_archive_replay.py`).
+
+Limitations: run 44's state was in memory, so the gate covers runs from 45 on; it replays the static analysis, not the
+null-candidate vacuity run (not composed in real-model trials, reported NOT_RUN); other stage checks are not replayed
+yet (they have not produced a false refusal on archived output).

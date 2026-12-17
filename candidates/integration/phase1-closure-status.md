@@ -9,20 +9,22 @@ the owner accepts phase 1. CI passing is not a closure argument (owner rule).
   closed them yet. 8 are still IN_PROGRESS (below).
 - Phase plan (`governance/plans/phase1-workstreams.json`): 105 stories. 85 CANDIDATE_READY, 14 IMPLEMENTED (component
   evidence, integrated evidence pending), 4 IN_PROGRESS, 2 NOT_STARTED. None ACCEPTED.
-- Best real-model run: run 43 (49920591244, USD 2.08). Request coverage was complete, the design was accepted, the
-  single build task was independently verified at attempt 0, and the install journey passed. Its merge waits only on
-  the owner's human source review (CR-0017). Its no-persistence PASS is invalidated (RM-43, vacuous). Real-model runs
+- Best real-model run: run 45 (50006116994, USD 2.18). Every stage SUCCEEDED, all 8 protected tests passed the
+  analysis and the operator review, the build task was verified at attempt 0 (8/8 obligations PASS), and J03 and the
+  install journey passed. Its merge waits only on the owner's human source review (CR-0017). Run 43 (49920591244)
+  reached the same point earlier (its no-persistence PASS is invalidated, RM-43). Run 44 stalled on false
+  test-analysis refusals (RM-49, fixed; a USD 0 replay gate now runs before every paid run). Real-model runs
   so far are DIAGNOSTIC development evidence. None is FUNCTIONAL_SDLC yet.
 - After run 43, the verifier capability inventory was completed (owner condition), and CR-0022, CR-0023 and CR-0024
-  were built and composed. RM-43 to RM-48 are in the register. Composed tests pass: the real-runtime trial 3 of 3, the
+  were built and composed. RM-43 to RM-49 are in the register. Composed tests pass: the real-runtime trial 3 of 3, the
   CR test files 221, and the integration flow 254.
 
 ## What is still open, and who closes it
 
 | # | Item | Findings / stories | Needs | Who |
 |---|---|---|---|---|
-| 1 | Human source review of run 43 (2 packets on the runner) | CP17-01 | the owner signs with the INDEPENDENT_VERIFIER key via `tools/review_source.sh --run 49920591244` | owner |
-| 2 | A real-model run that reaches DONE (merged, traced, system-verified) and is independently verified | CP17-01, CP18-01 | run 44 on the current integration, then the owner's source review of it | A, owner |
+| 1 | Human source review of run 45 (2 packets on the runner; run 43 can follow) | CP17-01 | the owner signs or refuses with the INDEPENDENT_VERIFIER key via `tools/review_source.sh --run 50006116994` | owner |
+| 2 | A real-model run that reaches DONE (merged, traced, system-verified) and is independently verified | CP17-01, CP18-01 | run 45 continues past merge once item 1 is signed (P10, P12, system verification) | A, owner |
 | 3 | Owner approval of operator rule v5 (protocol operator_rule_digest sha256:6c20eb06...) and of protocol v3 | CP16-03, CP17-03 | owner approval before any qualified trial | owner |
 | 4 | Base policy bundle signature and the owner's protected-roots.json on the runner | CP16-02, CP17-06 | owner key ceremony (tools/policy_sign.md) | owner, B |
 | 5 | Comparison arms A-E and ablation settings composed in the plane | CP18-03, CP17-03, S1.17.9 | build work (EXIT, B, C, D); trials of uncomposed arms are refused today | EXIT + owners |
