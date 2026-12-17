@@ -27,7 +27,7 @@ held-out grading material.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 
@@ -92,7 +92,8 @@ def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate:
                  evidence_problems_of: Callable[[str], Callable[[list[str], str], list[str]]],
                  vacuity_executor: Any = None, vacuity_port: int = 8080,
                  already_qualifying: Callable[[str, list[str]], bool] | None = None,
-                 product: Mapping[str, Any] | None = None) -> dict:
+                 product: Mapping[str, Any] | None = None,
+                 unlocked: Callable[[], Any] | None = None) -> dict:
     """One packet for every current critical protected test of the project that has no HUMAN semantic review.
 
     Checkpoint 20 review CP20-01: with ``already_qualifying(handle, evidence_ids)`` the packet holds instead every
@@ -147,7 +148,10 @@ def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate:
             raise ValidationError(f"protected test {h}: no candidate evidence named for it (condition 8)")
         ok, why = vacuity_verdict({"mode": row["mode"]}, facts.get("vacuity"))
         if not ok and vacuity_executor is not None:
-            store.vacuity_check(controller, h, vacuity_executor, port=vacuity_port)
+            # checkpoint 21 (CP19-01): the null candidates run in sandboxes; `unlocked()` (the plane's
+            # PlaneLock.released) lets the live runs' channels change the plane meanwhile (only the store is held)
+            with unlocked() if unlocked is not None else nullcontext():
+                store.vacuity_check(controller, h, vacuity_executor, port=vacuity_port)
             facts = store.review_facts(controller, h, purpose=PURPOSE)
             ok, why = vacuity_verdict({"mode": row["mode"]}, facts.get("vacuity"))
         if not ok:
@@ -583,7 +587,8 @@ class QualificationTestReview:
                             evidence_problems_of=lambda ob: product_evidence_check(
                                 ev_store, lambda: self.product(project_id), ob),
                             **({"vacuity_executor": vac[0], "vacuity_port": vac[1]} if vac is not None else {}),
-                            already_qualifying=qualifying, product=scope)
+                            already_qualifying=qualifying, product=scope,
+                            unlocked=getattr(getattr(self.cp, "mutations", None), "released", None))
 
     def _critical(self, project_id: str) -> dict[str, str]:
         """Every current (not stale) critical protected test of the project: handle -> obligation id."""

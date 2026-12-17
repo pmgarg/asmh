@@ -39,7 +39,7 @@ from asmh.arch.api import design_record_digest
 from asmh.core.transitions import ReadView
 from asmh.sched import design_stage as DS
 from asmh.verify.protected_store import CONTROLLER as PROTECTED_CONTROLLER, ProtectedTestStore
-from asmh.sched.api import PlannerAdmission, Scheduler, fire_project
+from asmh.sched.api import PlannerAdmission, Scheduler, fire_project, sandbox_worker
 from asmh.sched.composition import ControlPlane
 from asmh.sched.integration.githost import MergeAdapter
 from asmh.sched.leases import lease_of
@@ -3520,7 +3520,9 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
     workers = {"operator": lambda pid: op.submit_specs(pid, p.cp.requirements),     # CR-0012 amendment 1
                "protected_tests": lambda pid: said(jobs.order_missing(pid)),
                "test_reviews": lambda pid: said(a for a in jobs.bind_reviews(pid) if a.get("action") != "WAITING"),
-               "verification": lambda pid: said(vc.work(pid, build_job=build_job))}
+               # CP19-01: the workers that run sandboxes take their turn without the plane's mutation lock, as the
+               # production plane composes them (asmh.sched.integration.plane VerificationPlane.workers)
+               "verification": sandbox_worker(lambda pid: said(vc.work(pid, build_job=build_job)))}
     if evidence is not None:
         tm = p.cp.trace_maintainer()
         system, system_job = plane.system, plane.system_job
@@ -3535,14 +3537,15 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
             else:
                 workers["qa manifest (operator)"] = lambda pid: op.register_manifests(pid, pv)
             p.merges = True
-            workers["integration"] = lambda pid: [" ".join(str(a.get(k)) for k in ("action", "intent", "reason") if a.get(k))
+            workers["integration"] = sandbox_worker(lambda pid: [" ".join(str(a.get(k)) for k in ("action", "intent", "reason") if a.get(k))
                                                   + (f" {a['reasons']}" if a.get("reasons") else "")
                                                   + (f" cli_evidence={a['cli_evidence']}" if a.get("cli_evidence") else "")
                                                   + (f" cli_evidence_missing={a['cli_evidence_missing']}"
                                                      if a.get("cli_evidence_missing") else "")
-                                                  for a in integ.work(pid)]
-        workers["system"] = lambda pid: [" ".join(str(a.get(k)) for k in ("action", "outcome", "reason") if a.get(k))
-                                         for a in system.work(pid, system_job=system_job)]
+                                                  for a in integ.work(pid)])
+        workers["system"] = sandbox_worker(lambda pid: [" ".join(str(a.get(k)) for k in ("action", "outcome", "reason")
+                                                                 if a.get(k))
+                                                        for a in system.work(pid, system_job=system_job)])
     # the synthetic reviewer never decides for a real run: there the person reviews on the runner (`source_review`:
     # fn(p, op) -> asmh.evals.source_review.RunnerSourceReviewer) or nobody does (the operator leaves it open)
     real = getattr(runtime, "real_model", None) is not None

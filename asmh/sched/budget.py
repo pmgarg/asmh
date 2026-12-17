@@ -19,6 +19,7 @@
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import BUDGET_DIMENSIONS as DIMENSIONS
@@ -43,10 +44,14 @@ def budget_reserved(ctx: GuardContext):
 
 class BudgetControl:
     def __init__(self, engine: Any, *, actor: Mapping[str, str] = CONTROL_PLANE,
-                 checkpoint: Callable[[str], Any] | None = None):
+                 checkpoint: Callable[[str], Any] | None = None, serial: Any = None):
         self.engine, self.actor = engine, dict(actor)
         self.ledger = BudgetLedger(engine)
         self.checkpoint = checkpoint          # the plane's run-checkpoint port (None: no checkpoint is taken here)
+        # CP19-01: the plane's mutation lock (asmh.sched.composition.PlaneLock). The gateway reserves from a run's
+        # model-channel thread; a refused reservation suspends the task (read, checkpoint, T07) in several
+        # transactions, which must not interleave with a conductor turn. None: no lock (a single-threaded caller)
+        self.serial = serial if serial is not None else nullcontext()
 
     @staticmethod
     def guards() -> dict:
@@ -55,6 +60,11 @@ class BudgetControl:
     def reserve_or_suspend(self, run_id: str, maximum: Mapping[str, Any], *, purpose: str,
                            idempotency_key: str) -> str:
         """The gateway's call: a reservation id, or the task suspended for budget and BudgetExhausted re-raised."""
+        with self.serial:
+            return self._reserve_or_suspend(run_id, maximum, purpose=purpose, idempotency_key=idempotency_key)
+
+    def _reserve_or_suspend(self, run_id: str, maximum: Mapping[str, Any], *, purpose: str,
+                            idempotency_key: str) -> str:
         try:
             return self.ledger.reserve(run_id, maximum, purpose=purpose, idempotency_key=idempotency_key)
         except BudgetExhausted as exc:
