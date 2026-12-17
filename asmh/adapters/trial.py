@@ -252,6 +252,9 @@ class PiTrial:
         if (model is None) == (routing is None):
             raise ValidationError("PiTrial.bind takes exactly one of model= (a fixed model port) and routing= "
                                   "(the routing table, S1.6.5)")
+        if routing is None and self.evaluation:
+            raise PolicyDenied("an evaluation trial routes every model call through the routing table (S1.6.5, "
+                               "FR-MR-01/03): bind routing=, never a fixed model=")
         if routing is not None:
             from asmh.router.api import RoutedModels
             routed = RoutedModels(routing["table"], data_classes_of=routing["data_classes_of"], profiles=profiles,

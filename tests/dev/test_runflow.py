@@ -9,6 +9,7 @@ conformance tests. Only the predicates and effects no owner implements yet are s
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from datetime import datetime, timezone
 
 import pytest
@@ -33,6 +34,29 @@ PROFILE = "art_01JF0000000000000000000000"
 CAPS = ["egress_control", "secret_isolation", "fs_confinement", "subprocess_containment", "cancel", "resume",
         "tool_policy_hook", "telemetry"]
 MODEL = {"provider": "anthropic", "model_id": "claude-haiku-5-5", "model_version": "2026-10-01"}
+PROFILE_DIGEST = "sha256:" + "a" * 64
+
+
+def task_kinds() -> list[str]:
+    common = json.loads((Path(__file__).resolve().parents[2] / "asmh/schemas/k5/common.schema.json").read_text())
+    return list(common["$defs"]["taskKind"]["enum"])
+
+
+def pinned_routing(model=MODEL, profile=PROFILE, digest=PROFILE_DIGEST, *, profiles=None, served=None,
+                   data_classes=("SOURCE_CODE",)) -> dict:
+    """The routing port (S1.6.5, FR-MR-01) a dev plane binds instead of a fixed model: one pinned entry per K5 task
+    kind, accepted as deployed (routing_gate records it; any later change needs an evaluation report, FR-MR-03).
+    With `profiles` (the C05.2 store) the pin is the store's digest for `profile`."""
+    if profiles is not None:
+        digest = profiles.digest(profile)
+    pin = {**{k: model[k] for k in ("provider", "model_id", "model_version")},
+           "model_profile": {"ref": profile, "digest": digest}, "params": {}}
+    table = {"entries": {k: dict(pin) for k in task_kinds()},
+             "data_class_providers": {c: [model["provider"]] for c in ("SOURCE_CODE", "SPEC", "PROJECT_MEMORY",
+                                                                       "TEST_DATA")},
+             "eval_report_ref": "sha256:" + "0" * 64}
+    return {"table": table, "data_classes_of": lambda task: list(data_classes), "accepted": table,
+            "reports": lambda ref: None, "verify_report": lambda r: False, "served": served}
 
 
 def _rec(decl, cap, passed=True):
@@ -59,6 +83,18 @@ class BuilderDeliverableOnly:
                     "committed": {"entity": "record:merge_request", "id": new_id("art"), "version": 1}}
         return {"proposal_id": proposal["proposal_id"], "status": "REJECTED",
                 "errors": [{"message": "no proposal pipeline is composed (C02.9): rejected, fail closed"}]}
+
+
+def composed_routing(r: dict):
+    """RunPlatform `routing` port from a routing dict: (RoutedModels, routing_gate) on the platform's engine."""
+    from asmh.adapters.api import routing_gate
+    from asmh.router.api import RoutedModels
+
+    def build(p):
+        routed = RoutedModels(r["table"], data_classes_of=r["data_classes_of"], served=r.get("served"))
+        return routed, routing_gate(p.eng, routed, accepted=r.get("accepted"), reports=r["reports"],
+                                    verify_report=r["verify_report"])
+    return build
 
 
 class RunPlatform(Platform):
@@ -93,7 +129,10 @@ class RunPlatform(Platform):
                          else lambda t: {"ref": "wt/1", "mode": "rw"})
         self.sandbox = sandbox(self) if sandbox is not None else Sandbox(self.adapter)
         # S1.6.5: `routing(self)` -> (model port, started hook) composes the routing table in place of the fixed model
-        model_port, route_started = routing(self) if routing is not None else ((lambda t: (MODEL, PROFILE)), None)
+        # every plane routes through the table; the default is the pinned dev table (pinned_routing)
+        if routing is None:
+            routing = composed_routing(pinned_routing())
+        model_port, route_started = routing(self)
         builder = RequestBuilder(store, context=context or (lambda r, t: {"ref": "bundle/1", "digest": BUNDLE_DIGEST}),
                                  tools=tools, middleware=middleware,
                                  credentials=lambda r: "cred-handle-1", policy_bundle=lambda r: POLICY_BUNDLE,
@@ -104,8 +143,7 @@ class RunPlatform(Platform):
                                       runs=EngineRuns(store=store, engine=self.eng, request_builder=builder),
                                       sandbox=self.sandbox, probes=self.probes)
         register_runtime_effects(self.cp.dispatcher, self.manager, store)
-        self.launcher = RunLauncher(self.eng, self.catalogue,
-                                    routed=model_port if routing is not None else None)
+        self.launcher = RunLauncher(self.eng, self.catalogue, routed=model_port)
         self.tokens: dict[str, str] = {}
         self.trajectory = TrajectoryRecorder(self.eng)
         self.sink = EngineRunSink(self.eng, pipeline=pipeline(self) if pipeline is not None else BuilderDeliverableOnly(),

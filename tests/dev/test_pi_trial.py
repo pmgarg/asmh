@@ -22,7 +22,7 @@ from tests.dev.test_integration_flow import (DIRECTORY, RUN_KEYS, SVC, UNOWNED_E
                                              standin, standin_effect)
 from tests.dev.test_pi_composed import BUDGET, pi_image, wait_for  # noqa: F401 (fixture)
 from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, PROFILE, ROUTE
-from tests.dev.test_runflow import MINE, MODEL, AllowAll
+from tests.dev.test_runflow import MINE, MODEL, AllowAll, pinned_routing
 
 PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"],
                "max_output_tokens": 128000, "context_window": 1000000}   # run 20: Pi limits come from it
@@ -50,7 +50,7 @@ def trial(tmp_path, pi_image):  # noqa: F811
                transports={ROUTE.name: unix_transport(tmp_path / "model" / "model.sock")},
                requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"}))),
            run_identity=cp.run_identity(RUN_KEYS, "k1"), policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE,
-           model=lambda task: (MODEL, PROFILE), profile_document=PROFILE_DOC, gateway_allows=lambda dc: True,
+           routing=pinned_routing(served=lambda prov, mid: mid in ROUTE.gateway.prices), profile_document=PROFILE_DOC, gateway_allows=lambda dc: True,
            state_dirs=(str(tmp_path / "state"),),
            pipeline=ProposalPipeline(store, committers=cs, decide=decide, clock=lambda: clock.at),
            qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [])

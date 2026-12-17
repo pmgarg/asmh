@@ -33,7 +33,7 @@ from tests.dev.test_integration_flow import (OWNER, RUN_KEYS, SVC, approved_requ
                                              to_requirements)
 from tests.dev.test_pi_composed import BUDGET, pi_image, wait_for  # noqa: F401 (fixture)
 from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, PROFILE, ROUTE
-from tests.dev.test_runflow import MINE, MODEL
+from tests.dev.test_runflow import MINE, MODEL, pinned_routing
 from tests.dev.test_scripted_agent import TrialPlatform, real_decider
 
 PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"],
@@ -187,7 +187,7 @@ def trial(tmp_path, pi_image, base_registry):  # noqa: F811
                requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"}))),
            run_identity=p.cp.run_identity(RUN_KEYS, "k1"), policy=real_decider(base_registry, store),
            policy_bundle=lambda r: POLICY_BUNDLE,
-           model=lambda task: (MODEL, PROFILE), profile_document=PROFILE_DOC, gateway_allows=lambda dc: True,
+           routing=pinned_routing(served=lambda prov, mid: mid in ROUTE.gateway.prices), profile_document=PROFILE_DOC, gateway_allows=lambda dc: True,
            state_dirs=(str(tmp_path / "state"),),
            pipeline=ProposalPipeline(store, committers=cs, decide=AllowStandIn(), clock=lambda: clock.at),
            qa_reference_of=lambda pid: [], grader_material_of=lambda pid: [])
