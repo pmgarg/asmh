@@ -191,10 +191,10 @@ __all__ += ["DEFAULT_LAUNCH", "OVERLAY_KEYS", "RESERVED_LAUNCH_MARKERS", "RESERV
 
 # verifier capability register (A's capability-gap review): obligation -> route or the missing capability
 from asmh.verify.capabilities import (BLACK_BOX_TEST, CAPABILITIES, HUMAN_REVIEW, IN_PROCESS_TEST,  # noqa: E402
-                                      PRODUCT_JOURNEY, design_routes, obligation_route, register,
+                                      PRODUCT_JOURNEY, UNRESOLVED, design_routes, obligation_route, register,
                                       route_problem_for_test, unroutable)
 
-__all__ += ["BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "design_routes",
+__all__ += ["UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "design_routes",
             "obligation_route", "register", "route_problem_for_test", "unroutable"]
 
 # CR-0022: controller view of the candidate's disk (protected-test `disk` expectation)
@@ -209,3 +209,8 @@ from asmh.verify.test_analysis import (ANALYSIS_VERSION, NULL_CANDIDATES, analys
                                        null_candidate_runs)
 
 __all__ += ["ANALYSIS_VERSION", "NULL_CANDIDATES", "analyse_test", "null_candidate_runs"]
+
+# A's capability inventory: oracles refused at runtime-manifest registration in phase 1
+from asmh.verify.manifest import UNCALIBRATED_ORACLES  # noqa: E402
+
+__all__ += ["UNCALIBRATED_ORACLES"]
