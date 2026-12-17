@@ -18,7 +18,9 @@ names):
 * research_required / no_research_required (P03, P04, P08): the C09.1 depth selector, derived from controller-held
   records only (`research_depth`).
 * redesign_needed (P09), system_verification_failed (P11): TRIGGER_FACTs. Only a service identity (the control plane
-  or a controller) may state them; an agent or a human never does.
+  or a controller) may state them; an agent or a human never does. P11 (CP20-02 residual) also re-reads the stated
+  system record through the `system_failure` port: the latest FAIL of the current system request, diagnosed with the
+  stated repairable class, and not already routed (fail closed without the port).
 * change_request_accepted (P15): the project's change request is recorded and was accepted by an owner.
 * system_evidence_current (P12): CURRENT system-level verification evidence exists and all of it PASS (port).
 * runtime_manifest_current (P12): an ACTIVE application runtime manifest bound to the current requirements (port,
@@ -117,16 +119,20 @@ class ControlPredicates:
     brownfield_verified  (brownfield_baseline) -> bool: the repository index confirms the baseline commit
     system_evidence      (view, project_id) -> list of outcomes of CURRENT system-level evidence
     runtime_manifest     (view, project_id) -> bool | (bool, why): an ACTIVE manifest bound to current requirements
-    retirement_evidence  (view, project_id, task_ids) -> set of steps with CURRENT signed PASS evidence"""
+    retirement_evidence  (view, project_id, task_ids) -> set of steps with CURRENT signed PASS evidence
+    system_failure       (view, project_id) -> D's system_failure: the latest FAIL of the current system request with
+                         its diagnosed repairable class, or None (P11, CP20-02 residual)"""
 
     def __init__(self, *, directory: Any = None, approval_ok: ApprovalOk | None = None,
                  brownfield_verified: Callable[[Mapping[str, Any]], bool] | None = None,
                  system_evidence: Callable[[ReadView, str], Iterable[str]] | None = None,
                  runtime_manifest: Callable[[ReadView, str], Any] | None = None,
-                 retirement_evidence: Callable[[ReadView, str, set], Iterable[str]] | None = None):
+                 retirement_evidence: Callable[[ReadView, str, set], Iterable[str]] | None = None,
+                 system_failure: Callable[[ReadView, str], Mapping[str, Any] | None] | None = None):
         self.directory, self.approval_ok, self.brownfield_verified = directory, approval_ok, brownfield_verified
         self.system_evidence, self.runtime_manifest = system_evidence, runtime_manifest
         self.retirement_evidence = retirement_evidence
+        self.system_failure = system_failure
 
     def predicates(self) -> dict[str, Callable[[GuardContext], Any]]:
         return {"owner_action": self.owner_action, "suspension_resolved": self.suspension_resolved,
@@ -219,8 +225,25 @@ class ControlPredicates:
         facts, why = self._trigger_facts(ctx)
         if facts is None:
             return False, why
-        return _r(facts.get("system_outcome") == "FAIL" and facts.get("failure_class") in REPAIRABLE,
-                  "no repairable system failure")
+        if not (facts.get("system_outcome") == "FAIL" and facts.get("failure_class") in REPAIRABLE):
+            return False, "no repairable system failure"
+        # CP20-02 residual: the stated failure is re-read from committed state, never taken from the command: it must be
+        # the project's latest system verification, FAILED for the current system request, diagnosed (C13.10 rule
+        # labels) with exactly the stated repairable class, and not already sent back once (P11's PLANNING task cites it)
+        if self.system_failure is None:
+            return False, "no system verification reader composed (fail closed)"
+        pid = ctx.entity.entity_id
+        f = self.system_failure(ctx.view, pid)
+        if not f or f.get("record") != facts.get("system_record"):
+            return False, (f"system verification {facts.get('system_record')!r} is not the project's latest failed "
+                           f"one for its current system request")
+        if f.get("failure_class") != facts.get("failure_class"):
+            return False, (f"the controller diagnosed {f.get('failure_class')!r} "
+                           f"({(f.get('diagnosis') or {}).get('recovery_class')}), not {facts.get('failure_class')!r}")
+        from asmh.sched.project import system_failure_routed
+        if system_failure_routed(ctx.view, pid, f["record"]):
+            return False, f"system verification {f['record']} already sent the project back to IMPLEMENTATION"
+        return True, ""
 
     def change_request_accepted(self, ctx: GuardContext):
         cr_id = ctx.entity.data.get("change_request")

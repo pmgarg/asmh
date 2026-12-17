@@ -3,33 +3,38 @@ driven end to end by the conductor on the plane the production runner uses (test
 `trial(...)` with merges: D's production verification plane asmh/sched/integration/plane.py `verification_plane`,
 D's real isolated verifier (Docker), B's signed evidence, D's integration controller merging into the product
 repository, D's system verification of each merged product). Nothing is hand-built: the planner's task graph, the
-builds, the merges, the baselines and the system verifications are the composed plane's.
+builds, the merges, the baselines, the system verifications and the return to IMPLEMENTATION are the composed plane's.
 
-The scripted planner (an extension of TRIAL_SCRIPT, the model is the only double) plans TWO build tasks with separate
-obligation sets: the first carries every criterion of the API obligation, the second (depending on the first) only
+The scripted planner (an extension of TRIAL_SCRIPT, the model is the only double) plans build tasks with separate
+obligation sets: the first carries every criterion of the API obligations, the second (depending on the first) only
 the criterion of the launch-setting obligation (CR-0020: $PORT; its requirement is PREFERRED, so CR-0019 lets a later
-task carry it, see _elicitation). Each is verified on its own candidate and merged (the second built on the merged
-first, see BuildsOnMergedWork), and the merged product is system-verified; the qualification test review then builds
-ONE packet for the product that covers BOTH obligation sets, each obligation with its own product evidence and its
-protected tests, each critical test the person reviews with its own obligation's evidence
-(tests/dev/test_cp21_product_qualification_packet.py is the hand-built counterpart;
-tests/dev/test_cp19_qualification_test_review.py the single-task composed one).
+task carry it, see _elicitation). Each is verified on its own candidate and merged (a dependent task built on the
+merged work, see BuildsOnMergedWork). A third task (API criteria again, after the second) renames the server's port
+setting (REGRESSED_SERVER): its own obligations, its merge tree and the MERGE_CANDIDATE product validation (all on the
+default port) pass, and the SYSTEM verification of the merged product FAILS on the $PORT obligation (the service never
+listens on the port the setting names: SERVICE_NOT_READY).
 
-After the person's signed decision is applied, a system-level failure (K2 P11 verification.failed) sends the project
-back to IMPLEMENTATION with a new PLANNING task; the scripted planner plans a REPAIR task, which is built, verified,
-merged and system-verified on the composed plane. The repaired product makes generation 2 of the packet, the person's
-earlier grants stop qualifying, and the trial completes once the person reviews generation 2.
+CP20-02 residual (cold review 2): K2 P11 (verification.failed) is now stated by its production source, not by this
+test. The plane's system verification hands its failed record to A's ControlPlane.route_system_failure (composed by
+plane.py), which fires P11 as the control plane for the controller's repairable C13.10 diagnosis (SERVICE_NOT_READY ->
+INTERFACE_MISMATCH, LOCAL_DEFECT / REPAIR); the guard re-reads the record. P11's PLANNING task cites the failed record,
+the scripted planner plans a REPAIR task of the $PORT criterion, which is built, verified, merged and system-verified
+PASS on the composed plane. The qualification test review then builds ONE packet for the repaired product that covers
+BOTH obligation sets, each obligation with its own product evidence and its protected tests (never the failed run's),
+and no generation is made for the failing product; the trial completes once the person reviews it. (The earlier
+version fired P11 by hand AFTER a passing, reviewed product to show a generation 2; production cannot reach that, since
+P11 needs a failed system verification of the current request and a PASS ends verification. Generation supersession
+after the product moves is covered by tests/dev/test_cp20_qualification_recovery.py.)
 
-What this composed run found in production code (fixed with it): P10's trace report never completed for a multi-task
-increment (the evidence of every earlier build task was judged against the LATEST task's candidate; A's
-ControlPlane._trace_versions now judges each criterion's evidence against the task that verifies it, as the
-capability register does), and after P11 P10 fired again at once (before the planner planned the repair) and later on
-the repair's SUCCEEDED before its merge (A's increment_tasks_succeeded now waits for open planning tasks and open merge
-requests of SUCCEEDED build tasks).
+tests/dev/test_cp21_product_qualification_packet.py is the hand-built counterpart; tests/dev/
+test_cp19_qualification_test_review.py the single-task composed one; tests/dev/test_cp21_system_failure_route.py the
+P11 route itself.
 
-P11 is an event trigger that "stays with its source" (asmh/sched/triggers.py) and no composed component states it yet:
-the test fires it as the control-plane service with a repairable system failure as its trigger facts (the one step
-here that is not the plane's own; reported with this change)."""
+What this composed run found in production code earlier (fixed with it): P10's trace report never completed for a
+multi-task increment (A's ControlPlane._trace_versions now judges each criterion's evidence against the task that
+verifies it), and after P11 P10 fired again at once (before the planner planned the repair) and later on the repair's
+SUCCEEDED before its merge (A's increment_tasks_succeeded waits for open planning tasks and, cold review N2-16, for a
+MERGED request of every SUCCEEDED build task's candidate)."""
 from __future__ import annotations
 
 import json
@@ -70,9 +75,10 @@ def _obligation_split(p) -> tuple[list[str], list[str]]:
 
 
 def _planning(p, t):
-    """The planner's task graph. First cycle: two IMPLEMENTATION tasks with separate obligation sets (the second
-    extends the merged product of the first). After a system-level failure (P11's PLANNING task): one REPAIR task of
-    the first task's criteria, its planning cycle candidate a derived REPAIR (blocker severity, SR-24)."""
+    """The planner's task graph. First cycle: IMPLEMENTATION tasks with separate obligation sets (the second extends
+    the merged product of the first; the third, API criteria again, extends the second's). After the system-level
+    failure (P11's PLANNING task, which cites the failed system verification): one REPAIR task of the $PORT criterion,
+    its planning cycle candidate a derived REPAIR (blocker severity, SR-24)."""
     refs = thaw(p.task_of("DESIGN").data["requirement_refs"])
     plain, launch = _obligation_split(p)
     caps = [{"id": "CAP-1", "name": "add service", "requirement_refs": refs}]
@@ -85,11 +91,12 @@ def _planning(p, t):
                     depends_on=list(depends_on))
     if not built:
         tasks = [item("impl-1", "IMPLEMENTATION", "o1", plain),
-                 item("impl-2", "IMPLEMENTATION", "o1", launch, depends_on=["impl-1"])]
+                 item("impl-2", "IMPLEMENTATION", "o1", launch, depends_on=["impl-1"]),
+                 item("impl-3", "IMPLEMENTATION", "o1", plain, depends_on=["impl-2"])]
         cycle = [{"objective": "o1", "class": "GROWTH", "capability": "CAP-1", "signals": SIGNALS}]
         objectives = ["o1"]
     else:
-        tasks = [item("repair-1", "REPAIR", "r1", plain)]
+        tasks = [item("repair-1", "REPAIR", "r1", launch)]
         cycle = [{"objective": "r1", "class": "REPAIR", "capability": "CAP-1",
                   "signals": dict(SIGNALS, severity=0.9)}]
         objectives = ["r1"]
@@ -97,16 +104,28 @@ def _planning(p, t):
                                            "capabilities": caps, "planning_cycle": {"candidates": cycle}})]
 
 
+# The third build's regression: the server reads its port from SERVICE_PORT instead of PORT (a rename). Its own
+# obligations and the product validation run on the default port and cannot see it; the $PORT obligation's protected
+# test on the merged product (PORT=9090) does: the service never listens there.
+REGRESSED_SERVER = IF.TRIAL_SERVER.replace('int(os.environ.get("PORT", "8080"))',
+                                           'int(os.environ.get("SERVICE_PORT", "8080"))')
+assert REGRESSED_SERVER != IF.TRIAL_SERVER
+
+
 def _build(p, t):
     """The builder's run (as TRIAL_SCRIPT's, test_integration_flow._build): the add service committed on the task's
     branch in its own clone of the product repository, pushed, and proposed for merge into main. Each build also
-    writes its own change note, so a later task that starts from the merged product still has a change to commit."""
+    writes its own change note, so a later task that starts from the merged product still has a change to commit.
+    The third task (API criteria, after the launch-setting task) ships REGRESSED_SERVER; the REPAIR restores it."""
     from tests.dev import test_verify_service as TVS
     ws, branch = p.work / t.entity_id, f"task/{t.entity_id}"
     TVS.git(p.work, "clone", "-q", str(p.product_repo), str(ws))
     TVS.git(ws, "checkout", "-q", "-B", branch, "origin/main")
     kind = t.data.get("kind")
+    third = (kind == "IMPLEMENTATION" and t.data.get("depends_on")
+             and sorted(thaw(t.data["acceptance_criteria_refs"])) == _obligation_split(p)[0])
     files = {"calc/__init__.py": TVS.GOOD, "tests/test_calc.py": TVS.VISIBLE, **IF.TRIAL_FILES,
+             **({"server.py": REGRESSED_SERVER} if third else {}),
              f"changes/{t.entity_id}.txt": f"{kind} {t.data.get('objective')}: "
                                            f"{', '.join(thaw(t.data['acceptance_criteria_refs']))}\n"}
     for k, v in files.items():
@@ -214,7 +233,7 @@ def _check_packet(p, port, packet, gen, scope):
 
 @needs_grader
 @pytest.mark.parametrize("store", ["sqlite"], indirect=True)
-def test_the_composed_multi_task_product_is_qualified_as_one_and_a_later_repair_needs_generation_2(
+def test_the_composed_multi_task_product_fails_system_verification_is_repaired_through_p11_and_qualified_as_one(
         store, evidence, base_registry, tmp_path, owner, monkeypatch):  # noqa: F811
     cred, trust = owner
     monkeypatch.setattr(IF, "ScriptedAgents", BuildsOnMergedWork)
@@ -222,39 +241,63 @@ def test_the_composed_multi_task_product_is_qualified_as_one_and_a_later_repair_
 
     def test_review(p, inner):          # the review as the runner composes it; the trial binds its plane's reader
         port["it"] = QualificationTestReview(p.cp, tmp_path / "reviews", trust, criterion_of=p.cp._criterion,
-                                             vacuity_executor=p.cp.vacuity_executor, inner=inner, log=lambda m: None)
+                                             vacuity_executor=p.cp.vacuity_of(p.prj)[0], inner=inner, log=lambda m: None)
         return port["it"]
     test_review.principals = reviewer_principals(trust)
-    p, rec, op, agents = trial(store, script=SCRIPT, evidence=evidence, rounds=400, work=tmp_path / "w", merges=True,
+    p, rec, op, agents = trial(store, script=SCRIPT, evidence=evidence, rounds=600, work=tmp_path / "w", merges=True,
                                policy_registry=base_registry, conductor_opts=WAIT, test_review=test_review)
     port = port["it"]
     assert port.product_reader(p.prj) is p.plane.product_qualification          # bound per project (P2-10 a)
     assert rec.outcome == "AWAITING_HUMAN", (rec.outcome, rec.blockers, rec.errors[-3:],
                                              [a for a in agents.acks if a[0] in ("PLANNING", "IMPLEMENTATION")])
 
-    # two build tasks from the planner, separate obligation sets, each verified on its own candidate and merged
-    builds = sorted((t for t in p.tasks("IMPLEMENTATION")), key=lambda t: t.data["acceptance_criteria_refs"][0])
-    assert len(builds) == 2 and {t.state for t in builds} == {"SUCCEEDED"}, [(t.entity_id, t.state) for t in builds]
-    sets = {t.entity_id: [e["id"] for e in t.data["obligation_set"]["expected"]] for t in builds}
-    (a, b) = sets.values()
-    assert a and b and not set(a) & set(b), sets
+    # three build tasks from the planner: the API obligations (first and third) and the $PORT obligation (second),
+    # separate obligation sets, each verified on its own candidate and merged
+    builds = p.tasks("IMPLEMENTATION")
+    assert len(builds) == 3 and {t.state for t in builds} == {"SUCCEEDED"}, [(t.entity_id, t.state) for t in builds]
     plain, launch = _obligation_split(p)
-    by_crit = {tuple(sorted(t.data["acceptance_criteria_refs"])): sets[t.entity_id] for t in builds}
-    assert set(by_crit) == {tuple(plain), tuple(launch)}
+    sets = {tuple(sorted(t.data["acceptance_criteria_refs"])): sorted(e["id"] for e in t.data["obligation_set"]["expected"])
+            for t in builds}
+    assert set(sets) == {tuple(plain), tuple(launch)}
+    a, b = sets[tuple(plain)], sets[tuple(launch)]
+    assert a and b and not set(a) & set(b), sets
+    by_crit = {tuple(plain): a, tuple(launch): b}
     merged = _baselines(p)
-    assert len(merged) >= 2, merged                                         # both tasks reached main
+    impl_candidates = {t.data["verification_job"]["candidate"] for t in builds}
+    assert {x["verified_commit"] for x in merged} >= impl_candidates             # every build task reached main
     system = _system_records(p)
-    assert system and system[-1]["candidate"] == merged[-1]["commit"] and system[-1]["outcome"] == "PASS"
+    assert len(system) == 2, [(x["outcome"], x["candidate"]) for x in system]
 
-    # generation 1: ONE packet for the merged product covering both obligation sets, each with its own evidence
+    # the merged product of the three tasks FAILED system verification on the $PORT obligation (the third task's
+    # regression), with the controller-observed failure class; no qualification generation was made for it
+    failed = system[0]
+    before_repair = [x for x in merged if x["verified_commit"] in impl_candidates]
+    assert failed["outcome"] == "FAIL" and failed["candidate"] == before_repair[-1]["commit"], failed
+    assert {f["failure_class"] for f in failed["failures"]} == {"SERVICE_NOT_READY"}, failed["failures"]
+    assert {f["obligation_id"] for f in failed["failures"]} == set(b), failed["failures"]
+
+    # P11 by its production source: the plane's system worker routed the failure (as the control plane), and P11's
+    # PLANNING task cites the failed record; the test states nothing
+    routed = [x["action"] for x in rec.actions if x["actor"] == "system" and x["action"].split()[0].startswith("P11")]
+    assert routed == ["P11"], [x for x in rec.actions if x["actor"] == "system"]
+    replan = [t for t in p.tasks("PLANNING") if t.data.get("created_by_transition") == "P11"]
+    assert len(replan) == 1 and thaw(replan[0].data["reason"]) == [{"type": "SYSTEM_VERIFICATION", "id": failed["id"]}]
+    (repair,) = p.tasks("REPAIR")
+    assert repair.state == "SUCCEEDED" and sorted(e["id"] for e in repair.data["obligation_set"]["expected"]) == b
+    assert merged[-1]["verified_commit"] == repair.data["verification_job"]["candidate"]
+    assert system[1]["candidate"] == merged[-1]["commit"] and system[1]["outcome"] == "PASS", system[1]
+
+    # generation 1: ONE packet for the repaired product covering both obligation sets, each with its own evidence of
+    # the passing system run (never the failed run's)
     scope = port.product(p.prj)
     assert scope["qualifying"], scope["problems"]
     gen1, packet1 = _packet(p, port)
-    assert gen1["generation"] == 1
+    assert gen1["generation"] == 1 and gen1["candidate"] == merged[-1]["commit"] != failed["candidate"]
     obs = _check_packet(p, port, packet1, gen1, scope)
     assert set(obs) == set(a) | set(b)
     ev = {ob: set(scope["evidence"][ob]) for ob in obs}
     assert not set.intersection(*ev.values())                               # each obligation its own evidence
+    assert not set.union(*ev.values()) & set(failed["evidence"].values())
     # the person reviews the critical tests (MANDATORY requirements; FR-VR-06): the API obligation's. The $PORT
     # obligation's test (a PREFERRED requirement, not critical) is listed with its evidence, as not human-reviewed
     critical, other = set(by_crit[tuple(plain)]), set(by_crit[tuple(launch)])
@@ -264,44 +307,10 @@ def test_the_composed_multi_task_product_is_qualified_as_one_and_a_later_repair_
     assert {x.data["subject"]["id"] for x in asked} == {t["handle"] for t in packet1["tests"]}
     assert all("no qualifying human TEST_REVIEW" in x for x in port.problems(p.prj))
 
-    # the person signs generation 1; the review's human port applies it: the gate opens
+    # the person signs generation 1; the review's human port applies it and the trial completes on it
     (port._gen_dir(p.prj, gen1) / DECISION_FILE).write_text(json.dumps(_sign(cred, packet1)))
     port.decide(dict(asked[0].data, id=asked[0].entity_id))
-    granted1 = {x.entity_id for x in _approvals(p, "GRANTED")}
-    assert len(granted1) == len(packet1["tests"]) and port.problems(p.prj) == [], port.problems(p.prj)
-
-    # a repairable system-level failure (P11; see the module docstring) -> PLANNING -> the planner's REPAIR task
-    assert p.proj("project", p.prj).state == "VERIFICATION"
-    p.fire("project", p.prj, "P11", IF.SVC, guard_inputs={"system_outcome": "FAIL", "failure_class": "TEST_ASSERTION"})
-    assert p.proj("project", p.prj).state == "IMPLEMENTATION"
-    again = p.conductor.run()
-    assert again.outcome == "AWAITING_HUMAN", (again.outcome, again.blockers, again.errors[-3:])
-    (repair,) = p.tasks("REPAIR")
-    assert repair.state == "SUCCEEDED" and [e["id"] for e in repair.data["obligation_set"]["expected"]] == by_crit[
-        tuple(plain)]
-    merged2 = _baselines(p)
-    assert len(merged2) > len(merged) and merged2[-1]["commit"] != merged[-1]["commit"]
-    system2 = _system_records(p)
-    assert system2[-1]["candidate"] == merged2[-1]["commit"] and system2[-1]["outcome"] == "PASS"
-
-    # generation 2: the repaired product, both obligations again, with the re-verification's evidence
-    scope2 = port.product(p.prj)
-    assert scope2["qualifying"] and scope2["digest"] != gen1["basis"], scope2["problems"]
-    gen2, packet2 = _packet(p, port)
-    assert gen2["generation"] == 2 and gen2["candidate"] == merged2[-1]["commit"] != gen1["candidate"]
-    obs2 = _check_packet(p, port, packet2, gen2, scope2)
-    assert set(obs2) == set(obs)
-    for t in packet2["tests"]:
-        assert not set(t["evidence_ids"]) & set(gen1["evidence"][t["obligation_id"]])
-    # the earlier grants are still GRANTED but no longer qualify: they were not shown the repaired product's evidence
-    assert {x.entity_id for x in _approvals(p, "GRANTED")} == granted1
-    probs = port.problems(p.prj)
-    assert len(probs) == len(packet2["tests"]) and all(
-        "was not shown candidate evidence" in x or "superseded" in x or "no qualifying human TEST_REVIEW" in x
-        for x in probs), probs
-
-    # the person reviews generation 2: the trial completes on it
-    (port._gen_dir(p.prj, gen2) / DECISION_FILE).write_text(json.dumps(_sign(cred, packet2)))
+    assert len(_approvals(p, "GRANTED")) == len(packet1["tests"]) and port.problems(p.prj) == [], port.problems(p.prj)
     done = p.conductor.run()
     assert done.outcome == "DONE", (done.outcome, done.blockers, done.errors[-3:])
-    assert port.problems(p.prj) == [] and len(_approvals(p, "GRANTED")) == len(granted1) + len(packet2["tests"])
+    assert port.problems(p.prj) == [] and port.generation(p.prj)["generation"] == 1

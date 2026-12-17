@@ -102,12 +102,13 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     if store is None:
         raise ValidationError(f"verification plane: no protected test store for project {project_id} (fail closed)")
     # CP19-02 / A's ask: the composed TEST_REVIEW path runs the null-candidate vacuity check with the same isolated
-    # executor the verifier uses (and on the product's test interface port when the product is configured already)
-    if getattr(cp, "vacuity_executor", None) is None:
-        cp.vacuity_executor = executor
-    prod = product_of(project_id) if product_of is not None else None
-    if isinstance(prod, Mapping) and prod.get("service_port") is not None:
-        cp.vacuity_port = int(prod["service_port"])
+    # executor the verifier uses, on the product's test interface port. Cold review N2-15: registered for THIS project
+    # only (a shared control-plane field let one project's runs use another project's port and executor); the port is
+    # read from this project's product configuration when the check runs (8080 until it declares one)
+    def _vacuity_port(pid: str = project_id) -> int:
+        prod = product_of(pid)
+        return int(prod["service_port"]) if isinstance(prod, Mapping) and prod.get("service_port") is not None else 8080
+    cp.register_vacuity(project_id, executor, _vacuity_port)
     work = Path(workdir)
     (work / "verify").mkdir(parents=True, exist_ok=True)
     # S1.9.6 (checkpoint 19): level 4 falls back to a human semantic review (no calibrated judge before phase 4); with
@@ -124,6 +125,10 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     build_job = build_jobs(cp.engine, repo_of=repo_of, product_of=product_of, protected_store_of=store_of,
                            run_result_of=run_result_of)
     system = SystemVerification(cp.engine, verifier, publisher, cp.clock.iso)
+    # CP20-02 residual: K2 P11 (verification.failed) is stated by its source, this plane's system verification, through
+    # the control plane's route (C03 drives the project lifecycle): a repairable FAIL of the current system request
+    # sends the project back to IMPLEMENTATION with a PLANNING task; the guard re-reads the record (never by hand)
+    system.on_failure = getattr(cp, "route_system_failure", None)
     system_job = system_jobs(cp.engine, repo_of=system_repo_of, product_of=product_of, protected_store_of=store_of)
     policy_digest_of = (lambda _pid: policy["digest"])
     plane = VerificationPlane(project_id, verifier, publisher, vc, build_job, system, system_job,

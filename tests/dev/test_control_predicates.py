@@ -252,14 +252,38 @@ def test_trigger_facts_come_only_from_a_service_identity():
     assert not cp.redesign_needed(w.ctx("project", w.prj, transition="P09", failure_class="TIMEOUT"))[0]
     assert not cp.redesign_needed(w.ctx("project", w.prj, actor={"id": "builder-1", "kind": "agent_role"},
                                         transition="P09", failure_class="ARCHITECTURAL_LIMIT"))[0]
-    assert cp.system_verification_failed(w.ctx("project", w.prj, transition="P11", system_outcome="FAIL",
-                                               failure_class="TEST_ASSERTION"))[0]
+    stated = {"system_outcome": "FAIL", "failure_class": "TEST_ASSERTION", "system_record": "art_sys1"}
+    # CP20-02 residual: the stated failure is re-read from committed state; without the reader P11 fails closed
+    assert not cp.system_verification_failed(w.ctx("project", w.prj, transition="P11", **stated))[0]
+    failure = {"record": "art_sys1", "failure_class": "TEST_ASSERTION", "diagnosis": {"recovery_class": "LOCAL_DEFECT"}}
+    cp = ControlPredicates(system_failure=lambda view, pid: failure if pid == w.prj else None)
+    assert cp.system_verification_failed(w.ctx("project", w.prj, transition="P11", **stated))[0]
     for facts in ({"system_outcome": "FAIL", "failure_class": "POLICY_DENIAL"},
                   {"system_outcome": "PASS", "failure_class": "TEST_ASSERTION"}):
-        assert not cp.system_verification_failed(w.ctx("project", w.prj, transition="P11", **facts))[0]
+        assert not cp.system_verification_failed(w.ctx("project", w.prj, transition="P11",
+                                                        **dict(stated, **facts)))[0]
     assert not cp.system_verification_failed(w.ctx("project", w.prj, actor=human("olivia"), session=True,
-                                                    transition="P11", system_outcome="FAIL",
-                                                    failure_class="TEST_ASSERTION"))[0]
+                                                    transition="P11", **stated))[0]
+
+
+def test_p11_states_only_the_latest_controller_diagnosed_failure_once():
+    """CP20-02 residual: P11's trigger facts must name the project's latest failed system verification (D's
+    system_failure: the current system request's FAIL), with the class the controller diagnosed, and that failure must
+    not have sent the project back already (P11's PLANNING task cites it)."""
+    w = World()
+    failure = {"record": "art_sys1", "failure_class": "TEST_ASSERTION", "diagnosis": {"recovery_class": "LOCAL_DEFECT"}}
+    cp = ControlPredicates(system_failure=lambda view, pid: failure)
+    stated = {"system_outcome": "FAIL", "failure_class": "TEST_ASSERTION", "system_record": "art_sys1"}
+    assert cp.system_verification_failed(w.ctx("project", w.prj, transition="P11", **stated)) == (True, "")
+    for facts in ({"system_record": "art_older"}, {"system_record": None}, {"failure_class": "COMPILE_ERROR"}):
+        ok, why = cp.system_verification_failed(w.ctx("project", w.prj, transition="P11", **dict(stated, **facts)))
+        assert not ok and why, facts
+    none = ControlPredicates(system_failure=lambda view, pid: None)        # no current FAIL (e.g. a newer request)
+    assert not none.system_verification_failed(w.ctx("project", w.prj, transition="P11", **stated))[0]
+    w.put("task", new_id("tsk"), {"project_id": w.prj, "kind": "PLANNING",
+                                  "reason": [{"type": "SYSTEM_VERIFICATION", "id": "art_sys1"}]}, state="SUCCEEDED")
+    ok, why = cp.system_verification_failed(w.ctx("project", w.prj, transition="P11", **stated))
+    assert not ok and "already sent the project back" in why
 
 
 # ------------------------------------------------------------------------------------------------ project facts

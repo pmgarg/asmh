@@ -3490,8 +3490,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         executor = (p.cp.verification_executor(artefacts=p.microvm["artefacts"], rootfs=p.microvm["rootfs"],
                                                 require_microvm=True) if getattr(p, "microvm", None) else DockerExecutor())
         # CP19-02 (operator rule v6): every TEST_REVIEW needs the controller's null-candidate vacuity run, through the
-        # same executor that verifies the candidates
-        p.cp.vacuity_executor = executor
+        # same executor that verifies the candidates: the plane registers it for this project (cold review N2-15)
         plane = verification_plane(
             p.cp, p.prj, executor=executor, workdir=p.work, evidence_producer=evidence.producer,
             evidence_store_of=evidence.store, evidence_status=evidence_status,

@@ -21,6 +21,9 @@
   from the LATEST system verification record, each evidence record re-read from B's store and kept as its signed outcome
   only while CURRENT for that candidate (otherwise its status: STALE, REVOKED, NOT_FOUND ...); no record -> [] (the guard
   refuses). A FAIL outcome on the latest record is what ``system_verification_failed`` reads (``system_failed``).
+* :func:`system_failure` (CP20-02 residual): the latest FAIL of the current system request with its C13.10 rule-label
+  diagnosis; A's P11 route (``SystemVerification.on_failure``, composed by the plane) fires K2 P11 from it and A's
+  ``system_verification_failed`` guard re-reads it, so P11 is never stated by hand.
 """
 from __future__ import annotations
 
@@ -132,6 +135,10 @@ class SystemVerification:
     publisher: Any                # EvidencePublisher of the project
     clock: Callable[[], str]
     product: Any = None           # ProductValidation (CLI-only criteria: publish_system_cli_evidence); None = none composed
+    # CP20-02 residual (K2 P11 verification.failed): A's route, fn(project_id) -> action | None, run after every round
+    # of this worker. It sends a project whose latest system verification FAILED with a repairable class back to
+    # IMPLEMENTATION (ControlPlane.route_system_failure). None = not composed: a failure then only stops P12
+    on_failure: Callable[[str], Any] | None = None
     _live: set = field(default_factory=set, init=False, repr=False)
 
     def _records(self, view: Any, project_id: str) -> list[dict]:
@@ -195,6 +202,12 @@ class SystemVerification:
                 "expected": sorted(e["id"] for e in expected or ()),
                 "evidence": dict(sorted({**ids, **cli_ids}.items())), "criteria_without_evidence": missing,
                 "gaps": list(run.gaps), "problems": problems, "outcome": outcome,
+                # CP20-02 residual: the failure classes the controller itself observed, which the C13.10 rule labels
+                # of system_failure diagnose for A's P11 route (no protected material: no test text or check name)
+                "failures": sorted(({"level": r.level, "obligation_id": r.obligation_id, "criterion": r.criterion,
+                                     "failure_class": r.failure_class} for r in run.results if r.outcome == "FAIL"),
+                                   key=lambda f: (f["level"], str(f["obligation_id"]), str(f["criterion"]),
+                                                  str(f["failure_class"]))),
                 "verified_at": self.clock(), "attempt_id": aid}
         rid = "art_" + request_id.split("_", 1)[-1]
         self.engine.put_record(SYSTEM_RECORD, rid, data, project_id=project_id, actor=dict(CONTROLLER),
@@ -272,6 +285,12 @@ class SystemVerification:
                 out.append({"request": r["request_id"], "action": "WAITING", "reason": f"{type(e).__name__}: {e}"})
                 continue
             out.append({"request": r["request_id"], "action": "VERIFIED", "outcome": rec["outcome"], "record": rec["id"]})
+        if self.on_failure is not None:
+            # every round, not only right after a FAIL: a crash between the record and P11 is routed on the next round
+            # (the route fires at most once per record and only while the project is in VERIFICATION)
+            routed = self.on_failure(project_id)
+            if routed:
+                out.append(dict(routed))
         return out
 
 
@@ -336,6 +355,30 @@ def system_evidence(*, evidence_store_of: Callable[[str], Any], protected_store_
     return outcomes
 
 
+def system_failure(view: Any, project_id: str) -> dict | None:
+    """CP20-02 residual, for A's P11 route and its ``system_verification_failed`` guard: the project's LATEST system
+    verification when it FAILED and serves the project's latest system request (a project that re-entered VERIFICATION
+    since has a newer request, so an earlier failure never counts again), with the C13.10 diagnosis of the failure
+    classes the controller recorded (RULE labels only: ``recovery.rule_labels`` then ``diagnosis.map_diagnosis``).
+    ``failure_class`` is the diagnosed label when its recovery action is REPAIR, else None (not repairable: UNKNOWN,
+    environment, policy ...). None when the latest record is not a FAIL of the current request."""
+    from asmh.verify.diagnosis import map_diagnosis
+    from asmh.verify.recovery import rule_labels
+    rec = _latest(view, project_id)
+    if rec is None or rec["outcome"] != "FAIL":
+        return None
+    reqs = [(str(r.data.get("enqueued_at") or ""), r.entity_id) for r in view.projections(f"record:{REQUEST_RECORD}")
+            if r.data.get("project_id") == project_id and (r.data.get("subject") or {}).get("machine") == "project"]
+    if not reqs or max(reqs)[1] != rec["request_id"]:
+        return None
+    classes = sorted({str(f["failure_class"]) for f in rec.get("failures") or () if isinstance(f, Mapping)
+                      and f.get("failure_class")})
+    diag = map_diagnosis(rule_labels(classes))
+    return {"record": rec["id"], "request_id": rec["request_id"], "candidate": rec["candidate"],
+            "failure_classes": classes, "diagnosis": diag,
+            "failure_class": diag["label"] if diag["recovery_action"] == "REPAIR" else None}
+
+
 def system_failed(view: Any, project_id: str) -> bool:
     """For A's ``system_verification_failed`` (P11): the latest system verification FAILED (a repairable result)."""
     rec = _latest(view, project_id)
@@ -343,5 +386,5 @@ def system_failed(view: Any, project_id: str) -> bool:
 
 
 __all__ = ["SYSTEM_RECORD", "SystemVerification", "in_scope_criteria", "integrated_baseline", "integrated_candidate",
-           "system_evidence", "system_failed", "system_jobs", "system_scope", "system_versions"]
+           "system_evidence", "system_failed", "system_failure", "system_jobs", "system_scope", "system_versions"]
 

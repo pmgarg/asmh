@@ -88,13 +88,30 @@ def store(request, tmp_path):
     s.close()
 
 
+CAND_A, CAND_B = "a" * 40, "b" * 40
+
+
+def _why(exc_info) -> str:
+    """The failed guards' reasons of a refused transition."""
+    return str(getattr(exc_info.value, "extensions", {}) or {}) + str(exc_info.value)
+
+
+def merge_request(w, task_id, commit, status="MERGED"):
+    """D's merge request record of a build task (the fields increment_tasks_succeeded reads)."""
+    rid = new_id("art")
+    w.eng.put_record("merge_request", rid, {"project_id": w.prj, "task": task_id, "requested_commit": commit,
+                                            "status": status}, project_id=w.prj, actor=SVC, idempotency_key=rid)
+    return rid
+
+
 def facts_for(w, tid):
     """Make the C03-owned predicates of `tid` true with real projections (other owners' predicates are stubbed)."""
     pre = {p.split("(")[0] for p in K2.transition(tid).pre}
     if "requirement_approved" in pre:
         w.new("requirement", "APPROVED", version=1, criteria=[], stale=False)
     if "increment_tasks_succeeded" in pre:
-        w.new("task", "SUCCEEDED", kind="IMPLEMENTATION", role="builder")
+        t = w.new("task", "SUCCEEDED", kind="IMPLEMENTATION", role="builder", verification_job={"candidate": CAND_A})
+        merge_request(w, t, CAND_A)                     # N2-16: the SUCCEEDED build task's candidate is merged
     if "release_deployed" in pre:
         w.new("release", "DEPLOYED")
     if "release_not_deployed" in pre:
@@ -162,6 +179,65 @@ def test_c03_predicates_refuse_without_their_facts(store, tid, missing):
     with pytest.raises(PreconditionFailed):
         w.fire(tid)
     assert w.proj("project", w.prj).state in K2.transition(tid).from_states
+
+
+@pytest.mark.parametrize("second", ["REFUSED", "MISMATCH", "EVIDENCE_NOT_CURRENT", "no request", "other commit",
+                                    "AWAITING_VERIFICATION", "AUTHORISED", "other project"])
+def test_p10_needs_every_succeeded_build_task_merged_or_excluded(store, second):
+    """Cold review N2-16: P10 held only for merge requests still AWAITING_VERIFICATION or AUTHORISED, so a SUCCEEDED
+    build task whose request was REFUSED (e.g. past MAX_INTEGRATION_RETURNS), MISMATCH or EVIDENCE_NOT_CURRENT, or that
+    never asked, let P10 run system verification on a product without it. Every SUCCEEDED build task now needs a MERGED
+    request of exactly its verified candidate, or an owner's recorded exclusion of that candidate."""
+    w = World(store, enabled_phase=6)
+    w.set("project", w.prj, "IMPLEMENTATION")
+    a = w.new("task", "SUCCEEDED", kind="IMPLEMENTATION", verification_job={"candidate": CAND_A})
+    b = w.new("task", "SUCCEEDED", kind="REPAIR", verification_job={"candidate": CAND_B})
+    merge_request(w, a, CAND_A)
+    if second == "other commit":
+        merge_request(w, b, "d" * 40)                      # MERGED, but not the candidate the task verified
+    elif second == "other project":
+        rid = new_id("art")
+        w.eng.put_record("merge_request", rid, {"project_id": new_id("prj"), "task": b, "requested_commit": CAND_B,
+                                                "status": "MERGED"}, project_id=new_id("prj"), actor=SVC,
+                         idempotency_key=rid)
+    elif second != "no request":
+        merge_request(w, b, CAND_B, second)
+    with pytest.raises(PreconditionFailed) as e:
+        w.fire("P10")
+    assert ("still open" if second in ("AWAITING_VERIFICATION", "AUTHORISED") else "not merged") in _why(e)
+    assert w.proj("project", w.prj).state == "IMPLEMENTATION"
+    if second in ("AWAITING_VERIFICATION", "AUTHORISED"):
+        return                                             # in flight: only the merge itself moves it on
+
+    def exclude(by, candidate=CAND_B, reason="the owner dropped this repair"):
+        rid = new_id("art")
+        w.eng.put_record("increment_exclusion", rid, {"project_id": w.prj, "task": b, "candidate": candidate,
+                                                      "reason": reason, "by": by}, project_id=w.prj, actor=SVC,
+                         idempotency_key=rid)
+    exclude(SVC)                                           # not a human's
+    exclude(OWNER, candidate="d" * 40)                     # another candidate of the task
+    exclude(OWNER, reason=" ")                             # no reason
+    with pytest.raises(PreconditionFailed) as e:
+        w.fire("P10")
+    assert "not merged" in _why(e)
+    exclude(OWNER)                                         # the owner's explicit exclusion of exactly this candidate
+    w.fire("P10")
+    assert w.proj("project", w.prj).state == "VERIFICATION"
+
+
+def test_p10_fires_once_every_succeeded_build_task_is_merged(store):
+    w = World(store, enabled_phase=6)
+    w.set("project", w.prj, "IMPLEMENTATION")
+    a = w.new("task", "SUCCEEDED", kind="IMPLEMENTATION", verification_job={"candidate": CAND_A})
+    b = w.new("task", "SUCCEEDED", kind="IMPLEMENTATION", verification_job={"candidate": CAND_B})
+    merge_request(w, a, CAND_A)
+    merge_request(w, b, CAND_B, "REFUSED")                 # an earlier refused request of the task ...
+    with pytest.raises(PreconditionFailed) as e:
+        w.fire("P10")
+    assert "not merged" in _why(e)
+    merge_request(w, b, CAND_B)                            # ... and its later merge
+    w.fire("P10")
+    assert w.proj("project", w.prj).state == "VERIFICATION"
 
 
 def test_other_projects_facts_do_not_count(store):
