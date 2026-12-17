@@ -42,7 +42,27 @@ transaction (composed tests and this scenario pass through them). The K2 guards 
 (approvals.policy_allow_current, intent_authorization_current). The merge boundary was the only logging call reached
 from inside a guard.
 
-Runs: filled in after the push (exact-commit CI and kvm-dep-mediation run).
+Runs:
+
+* kvm-dep-mediation https://github.com/pmgarg/asmh/actions/runs/50086037471 on 3fa0e5a6: `KVM_DEP_MEDIATION_OK`.
+  Every agent run, attempt and verification step MICROVM; the builder run's `pip install` DENY
+  [deny_floor, unadmitted_package_install:pip]; admission dep_01MA2B3RFK078AADAZDYV7Q8WG installed by
+  asmh-verification-controller (purpose product) for each verification; 2 merge checks with no problems; 14 EVIDENCE
+  rows signed by asmh-verification-controller with key_project = the trial project. Report archived at
+  /mnt/project-files/sdlc-harness/impl/phase1-ws-b/kvm-dep-mediation-50086037471.json.
+* Frozen candidate phase1/ws-b-cp43 = 5e876dd8 (3fa0e5a6 + A's c13ece86 CI fixes + A's reviewed redaction patch; the
+  scenario and dependency code are unchanged from 3fa0e5a6). CI https://github.com/pmgarg/asmh/actions/runs/50092546168
+  and kvm-role-sandbox https://github.com/pmgarg/asmh/actions/runs/50092546550 green on 5e876dd8.
+
+## Also on cp43
+
+* CP20-06 (73da5296): RoutedGateway re-reads the model-spend ledger before every paid call (`reservation_cover`).
+  Finding entry for the register: /mnt/project-files/sdlc-harness/impl/phase1-ws-b/ws-b-cp20-06-finding.json (added
+  to ws-b.json once reviews.json carries checkpoint 20).
+* Comparison arms (3fa0e5a6, owner decision 14:13 UTC, shared run controls): asmh/security/arm_sessions.py, entry
+  point `ArmSessionPolicy.permission(token, request)`; tests/dev/test_arm_sessions_composed.py.
+* Gateway redaction (A's cp21 scale preflight patch, reviewed): RFC 2606/6761 reserved addresses kept; re-serialised
+  body UTF-8 and compact.
 
 ## FR-GT-05 (S1.2.5, CP19-07): stale spec approvals
 

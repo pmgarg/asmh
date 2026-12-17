@@ -194,6 +194,26 @@ class EvidenceStore:
             raise NotFound(f"evidence {evidence_id} not found in project {self.project_id}")
         return rec
 
+    def envelope(self, evidence_id: str) -> dict[str, Any]:
+        """The signed envelope of this project's evidence `evidence_id`, verified before it is returned (a replay can
+        re-verify the signature itself rather than trust a seal). Read-only: a copy, never the stored row."""
+        row = self._row(evidence_id, "EVIDENCE")
+        if row is None:
+            raise NotFound(f"evidence {evidence_id} not found")
+        env = json.loads(row[0])
+        if self.verifier.verify_evidence(env).record["project_id"] != self.project_id:
+            raise NotFound(f"evidence {evidence_id} not found in project {self.project_id}")
+        return env
+
+    def revocation_envelopes(self) -> list[dict[str, Any]]:
+        """Every signed revocation envelope of this store, each verified before it is returned, in storage order."""
+        out = []
+        for (e,) in self._conn.execute("SELECT envelope FROM evidence WHERE kind = 'REVOCATION' ORDER BY seq"):
+            env = json.loads(e)
+            self.verifier.verify_revocation(env)
+            out.append(env)
+        return out
+
     def revoked_ids(self) -> set[str]:
         out = set()
         for (env,) in self._conn.execute("SELECT envelope FROM evidence WHERE kind = 'REVOCATION'"):

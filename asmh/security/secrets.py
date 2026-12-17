@@ -15,6 +15,17 @@ from typing import Callable
 from asmh.core.api import PolicyDenied, ValidationError
 
 DEFAULT_KEY_FILE = "~/.config/asmh/anthropic-api-key"
+# The runner's secret locations (CP18-03 secret_isolation inventory; agent sessions must never see them). The whole
+# ~/.config/asmh directory is listed, and the files inside it by name so an exposure report names the file.
+SECRET_LOCATIONS = ("~/.config/asmh", DEFAULT_KEY_FILE, "~/.config/asmh/run-archive-seal.key",
+                    "~/.config/asmh/trial-state-key")
+
+
+def secret_locations(home: str | os.PathLike | None = None) -> list[str]:
+    """SECRET_LOCATIONS as absolute paths for `home` (default: the current user's), for observed_controls(secret_paths=)
+    and the masked roots of agent sessions."""
+    h = os.fspath(home) if home is not None else os.path.expanduser("~")
+    return [os.path.join(h, p[2:]) if p.startswith("~/") else p for p in SECRET_LOCATIONS]
 MAX_SECRET_BYTES = 4096
 
 
