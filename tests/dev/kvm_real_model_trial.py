@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import json
 import os
+import platform
+import subprocess
 import time
 from pathlib import Path
 
@@ -33,6 +35,7 @@ import hashlib
 import pickle
 
 from asmh.core.api import SqliteStateStore, thaw
+from asmh.evals import trial_resume as TR
 from tests.dev import test_integration_flow as F
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import Evidence
@@ -114,7 +117,9 @@ def _watch_inflight(gw) -> None:
     gw._asmh_inflight_watch = True
 
 
-def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list) -> dict:
+def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list, limits_budget: float | None = None) -> dict:
+    """`budget`: this process's gateway cap. `limits_budget` (CP20-05): the ORIGINAL trial budget the project's and
+    tasks' committed limits are sized from (default `budget`); a resume never resizes them from its own dispatch."""
     from asmh.security.gateway import GatewayConfig, Price
     from asmh.security.model_routes import ModelRoute
     route = ModelRoute("anthropic", GatewayConfig("api.anthropic.com", {MODEL_ID: Price(*PRICES[MODEL_ID], **({"cache_read_factor": CACHE_READ[MODEL_ID]}
@@ -130,7 +135,8 @@ def _real_model(budget: float, ledger_run: str, key_file: Path, calls: list) -> 
             _watch_inflight(getattr(g, "gateway", g))
             return g
         return build
-    return {"route": route, "ledger": ledger, "ledger_run": ledger_run, "tap": tap, "budget_usd": budget,
+    return {"route": route, "ledger": ledger, "ledger_run": ledger_run, "tap": tap,
+            "budget_usd": budget if limits_budget is None else limits_budget,
             "model_id": MODEL_ID,
             "profile": documented_profile(MODEL_ID, route.gateway.prices[MODEL_ID], route.data_classes)}
 
@@ -433,24 +439,74 @@ DEFAULT_REQUEST_VARIANT = "full"
 
 
 RESUME_SUFFIX = "-resume"
+# CP20-05: what the session fixtures make in the state directory before the test body runs (the synthetic keys, after
+# the owner check below); anything else in a directory without an identity record is unattributable state
+KEPT_BEFORE_BEGIN = ("keys",)
+
+
+def base_reservation(ledger_run: str) -> str:
+    """The trial's complete reservation: a resume is dispatched on `<original>-resume`."""
+    return ledger_run[:-len(RESUME_SUFFIX)] if ledger_run.endswith(RESUME_SUFFIX) else ledger_run
 
 
 def run_state(ledger_run: str) -> Path:
     """Checkpoint 19 review CP19-01: the whole state of one real-model trial stays on the runner, keyed by its ledger
     reservation, so a trial that waits for a person can be resumed by a later job: the SQLite state store, B's
     evidence stores, D's persistent protected store, the product repository and work tree, the synthetic development
-    keys and the carried world state (`carry.pickle`). A resume is dispatched on the reservation `<original>-resume`.
-    The path stays short: AF_UNIX socket paths under the work tree must stay <= 107 bytes. Never uploaded."""
-    base = ledger_run[:-len(RESUME_SUFFIX)] if ledger_run.endswith(RESUME_SUFFIX) else ledger_run
+    keys and the carried world state (`carry-<generation>.pickle`). A resume is dispatched on the reservation
+    `<original>-resume`. The path stays short: AF_UNIX socket paths under the work tree must stay <= 107 bytes, so the
+    name is a six-character digest prefix that proves nothing: the identity record inside (asmh.evals.trial_resume,
+    CP20-05) names the complete reservation and is checked before anything kept there is used. Never uploaded."""
+    base = base_reservation(ledger_run)
     root = Path(os.environ.get("ASMH_RUN_STATE_ROOT") or "/var/tmp/asmh-rs")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     return root / hashlib.sha256(base.encode()).hexdigest()[:6]
 
 
 # the synthetic development keys must be the same in the resuming process: the session fixtures read
-# ASMH_DEV_KEY_ROOT (tests/dev/conftest.py), so it is set when this module is collected, before any fixture exists
-if os.environ.get("ASMH_LEDGER_RUN") and not os.environ.get("ASMH_DEV_KEY_ROOT"):
-    os.environ["ASMH_DEV_KEY_ROOT"] = str(run_state(os.environ["ASMH_LEDGER_RUN"]) / "keys")
+# ASMH_DEV_KEY_ROOT (tests/dev/conftest.py), so it is set when this module is collected, before any fixture exists.
+# CP20-05: first the directory's owner is checked (its identity record names the complete reservation), so no key kept
+# for another reservation whose id shares the abbreviated state id is ever loaded or made there
+if os.environ.get("ASMH_LEDGER_RUN"):
+    TR.check_owner(run_state(os.environ["ASMH_LEDGER_RUN"]), base_reservation(os.environ["ASMH_LEDGER_RUN"]),
+                   resume=os.environ["ASMH_LEDGER_RUN"].endswith(RESUME_SUFFIX), preexisting=KEPT_BEFORE_BEGIN)
+    if not os.environ.get("ASMH_DEV_KEY_ROOT"):
+        os.environ["ASMH_DEV_KEY_ROOT"] = str(run_state(os.environ["ASMH_LEDGER_RUN"]) / "keys")
+
+
+# the trial's configuration and committed limits: part of its identity (a resume runs under the same ones)
+TRIAL_ROUNDS = 1500
+CONDUCTOR_OPTS = {"durable_limits": True}
+
+
+def _environment(variant: str, artefacts: Path, rootfs: Path, pi_image: str) -> TR.Environment:
+    """CP20-05: what this process runs the trial under, compared with the trial's identity record on a resume: the
+    harness commit and tree, the model, the runtime images and the verification environment (pinned Firecracker,
+    guest kernel, D's trial rootfs and the image it was made from), and the trial's configuration and limits."""
+    pi = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", pi_image], capture_output=True,
+                        text=True, timeout=120)
+    image_id = rootfs.parent / "image-id.txt"
+    runtime = {"pi_image": {"name": pi_image, "id": pi.stdout.strip() if pi.returncode == 0 else None},
+               "firecracker": TR.file_sha256(artefacts / "firecracker"), "guest_kernel": TR.file_sha256(artefacts / "vmlinux"),
+               "trial_rootfs": TR.file_sha256(rootfs),
+               "trial_rootfs_image": image_id.read_text().strip() if image_id.is_file() else None,
+               "python": platform.python_version()}
+    return TR.Environment(harness=TR.harness_identity(ROOT), model_id=MODEL_ID, runtime=runtime,
+                          config={"request_variant": variant, "rounds": TRIAL_ROUNDS, "conductor_opts": CONDUCTOR_OPTS,
+                                  "price": list(PRICES[MODEL_ID]), "cache_read": CACHE_READ.get(MODEL_ID),
+                                  "dev_qa": True, "pi": True, "merges": True, "persistent": True})
+
+
+def _reconciliation(state: Path) -> tuple[dict | None, Path | None]:
+    """CP20-05: an explicit reconciliation record (asmh-trial-reconciliation/1) the owner put on the runner, at
+    $ASMH_RESUME_RECONCILIATION or <state>/reconciliation.json; None when there is none."""
+    path = Path(os.environ.get("ASMH_RESUME_RECONCILIATION") or state / "reconciliation.json")
+    if not path.is_file():
+        return None, None
+    try:
+        return json.loads(path.read_text()), path
+    except ValueError as exc:
+        raise TR.TrialStateError(f"reconciliation record {path.name} is not valid JSON: {exc}") from None
 
 
 def _source_review(report: dict):
@@ -480,45 +536,63 @@ def test_one_real_model_composed_trial_in_microvms(producer, verifier, policy_tr
     process composes a fresh plane on the trial's own files (run_state), C02.7 recovery first, and drives the SAME
     project on; the project's committed budget account stays the hard cap on the total and the conductor's limits
     continue. Any other reservation starts a new trial (refused if that reservation already has one)."""
-    _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
+    _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch, pi_image,
            resume=os.environ["ASMH_LEDGER_RUN"].endswith(RESUME_SUFFIX))
 
 
-def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch, *, resume: bool):  # noqa: F811
-    budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])
+def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch, pi_image, *,  # noqa: F811
+           resume: bool):
+    budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])        # this dispatch's budget (a resume's is capped below)
     ledger_run = os.environ["ASMH_LEDGER_RUN"]
+    reservation = base_reservation(ledger_run)
     state = run_state(ledger_run)
-    carry = meta = None
-    if resume:
-        assert ledger_run.endswith(RESUME_SUFFIX), f"a resume is dispatched on <original reservation>{RESUME_SUFFIX}"
-        assert (state / "trial.db").is_file() and (state / "carry.pickle").is_file(), \
-            "no kept state for this reservation: the original run did not keep its state (runs up to 45 cannot resume)"
-        meta = json.loads((state / "meta.json").read_text())
-        carry = pickle.loads((state / "carry.pickle").read_bytes())
-        variant = meta["request_variant"]
-    else:
-        assert not (state / "trial.db").exists(), \
-            "this reservation already has a trial: resume it on <reservation>-resume, never start a second one"
-        state.mkdir(mode=0o700, exist_ok=True)
-        variant = os.environ.get("ASMH_REQUEST_VARIANT", DEFAULT_REQUEST_VARIANT)
-    assert variant in ("full", "service-only"), variant
-    if variant == "service-only":
-        monkeypatch.setattr(F, "TRIAL_REQUEST", SERVICE_ONLY_REQUEST)
     assert 0 < budget <= 10.0, "a development run stays within the owner's USD 10 per-run approval (2026-12-15 14:02 UTC)"
     key_file = Path(os.environ.get("ASMH_MODEL_KEY_FILE", Path.home() / ".config/asmh/anthropic-api-key"))
     assert key_file.is_file(), "the model key lives only on the self-hosted runner"
     artefacts, rootfs = Path(os.environ["ASMH_BENCH_ARTEFACTS"]), Path(os.environ["ASMH_TRIAL_ROOTFS"])
+    process = {"ledger_run": ledger_run, "github_run": os.environ.get("GITHUB_RUN_ID"), "dispatch_budget_usd": budget}
+    carry = res = None
+    # CP20-05: the identity record (asmh.evals.trial_resume) is checked whole BEFORE any carried state is loaded: the
+    # complete reservation and project, the harness, model, runtime and verification environment (or an explicit
+    # reconciliation), and the ORIGINAL trial budget less the cumulative spend (never reset)
+    if resume:
+        assert ledger_run.endswith(RESUME_SUFFIX), f"a resume is dispatched on <original reservation>{RESUME_SUFFIX}"
+        kept = TR.read_record(state)
+        assert (state / "trial.db").is_file(), "no kept trial store for this reservation"
+        variant = kept["config"].get("request_variant")
+        assert variant in ("full", "service-only"), variant
+        rec_doc, rec_path = _reconciliation(state)
+        res = TR.resume(state, reservation=reservation, env=_environment(variant, artefacts, rootfs, pi_image),
+                        dispatch_budget_usd=budget, process=process, reconciliation=rec_doc)
+        if rec_path is not None:                       # applied once: a later resume never reuses it
+            rec_path.rename(state / f"reconciliation-applied-{res.record['generation']}.json")
+        carry, meta = res.carry, res.record
+        trial_budget, allowance = res.budget_usd, res.allowance_usd
+    else:
+        variant = os.environ.get("ASMH_REQUEST_VARIANT", DEFAULT_REQUEST_VARIANT)
+        assert variant in ("full", "service-only"), variant
+        meta = TR.begin(state, reservation=reservation, env=_environment(variant, artefacts, rootfs, pi_image),
+                        budget_usd=budget, process=process, preexisting=KEPT_BEFORE_BEGIN)
+        trial_budget = allowance = budget
+    if variant == "service-only":
+        monkeypatch.setattr(F, "TRIAL_REQUEST", SERVICE_ONLY_REQUEST)
     report_path = Path(os.environ.get("ASMH_KVM_REPORT", tmp_path / "real-model-trial.json"))
     report: dict = {"format": "asmh-real-model-trial/1", "commit": os.environ.get("GITHUB_SHA"), "model": MODEL_ID,
-                    "budget_usd": budget, "ledger_run": ledger_run,
+                    "budget_usd": allowance, "trial_budget_usd": trial_budget, "dispatch_budget_usd": budget,
+                    "ledger_run": ledger_run,
+                    "identity": {k: meta[k] for k in ("reservation", "project_id", "generation", "harness", "model_id",
+                                                      "runtime", "config")},
                     "qualification": "DEVELOPMENT (not qualified: no preregistration, authorization or held-out grading)",
                     "qa_manifest": "DEVELOPMENT QA stand-in: request-derived checks; each check names only the criteria it observes (RM-44)",
                     "request_variant": variant, "request": F.TRIAL_REQUEST["text"],
                     "run_state": f"{state.parent.name}/{state.name} (kept on the runner for a resume; never uploaded)"}
     if resume:
-        report.update(resumed_from={"github_run": meta.get("github_run"), "ledger_run": meta.get("ledger_run"),
-                                    "charged_usd_before": meta.get("charged_usd")},
-                      source_review_dir=meta["source_review_dir"])
+        prev = meta["history"][-1]
+        report.update(resumed_from={"github_run": prev.get("github_run"), "ledger_run": prev.get("ledger_run"),
+                                    "ended": prev.get("ended"), "recovery": res.recovery,
+                                    "charged_usd_before": res.charged_usd, "unaccounted_usd": res.unaccounted_usd,
+                                    "reconciled": list(res.reconciled)},
+                      source_review_dir=meta["carried"]["source_review_dir"])
     gateways: list = []
     work = state                                         # short: every AF_UNIX socket path stays <= 107 bytes
     (state / "evidence").mkdir(mode=0o700, exist_ok=True)
@@ -526,12 +600,17 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     p = op = None
     port = _source_review(report)
     try:
-        p, rec, op, rt = F.trial(store, evidence=evidence, rounds=1500, work=work / "w", merges=True,
+        if carry is not None:              # the kept store holds the record's project (checked before the plane)
+            with store.read() as u:
+                assert u.projections.get("project", meta["project_id"]) is not None, \
+                    "the kept trial store does not hold the identity record's project"
+        p, rec, op, rt = F.trial(store, evidence=evidence, rounds=TRIAL_ROUNDS, work=work / "w", merges=True,
                                  policy_bundle=(policy_trust, signed_base), pi=True,
                                  microvm={"artefacts": artefacts, "rootfs": rootfs},
-                                 real_model=_real_model(budget, ledger_run, key_file, gateways),
+                                 real_model=_real_model(allowance, ledger_run, key_file, gateways,
+                                                        limits_budget=trial_budget),
                                  dev_qa=True, source_review=port, persistent=True, resume=carry,
-                                 conductor_opts={"durable_limits": True})
+                                 conductor_opts=dict(CONDUCTOR_OPTS))
     except BaseException as exc:         # run 39: a crash inside the trial still reports the spend and the error
         report.update(outcome="CRASHED", exception=f"{type(exc).__name__}: {str(exc)[:1500]}")
         p, op = getattr(exc, "trial_plane", (None, None))      # the plane up to the crash: tasks, diagnostics
@@ -596,23 +675,26 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
                     else arch.name
             except Exception as exc:          # the archive never hides the run's own outcome or spend
                 report["run_archive"] = f"NOT WRITTEN: {type(exc).__name__}: {str(exc)[:300]}"
-        if p is not None:                    # CP19-01: what a later job needs to resume this trial (kept on the runner)
-            try:
-                (state / "carry.pickle").write_bytes(pickle.dumps(
+        # CP19-01: what a later job needs to resume this trial (kept on the runner). CP20-05: the orderly end of this
+        # process, durably: its spend (upper bound, in-flight reservations included) joins the cumulative spend, the
+        # carried state is written before the record that names it, and the status tells a human wait
+        # (SUSPENDED_AWAITING_HUMAN) from an orderly stop and a final outcome. A process that never gets here leaves
+        # the record RUNNING, which the next resume reports as ABRUPT_PROCESS_LOSS.
+        try:
+            fin = TR.finalize(
+                state, reservation=reservation, outcome=report.get("outcome"),
+                charged_usd=float(report.get("charged_upper_usd") or 0.0), project_id=getattr(p, "prj", None),
+                carry_bytes=None if p is None else pickle.dumps(
                     {"project": p.prj, "clock": p.clock,
-                     "agents": {"repos": dict(p.repos), "done": set(), "outputs": {}, "results": {}}}))
-                before = float((meta or {}).get("charged_usd") or 0.0)
-                (state / "meta.json").write_text(json.dumps(
-                    {"ledger_run": (meta or {}).get("ledger_run", ledger_run), "request_variant": variant,
-                     "github_run": os.environ.get("GITHUB_RUN_ID"), "source_review_dir": str(port.review_dir),
-                     "charged_usd": round(before + float(report.get("charged_usd") or 0.0), 6),
-                     "outcome": report.get("outcome")}, indent=1))
-                for f in state.glob("*"):
-                    if f.is_file():
-                        f.chmod(0o600)
-                report["resumable"] = report.get("outcome") not in ("DONE", "EXIT_STATE", "ROUND_LIMIT", "WALL_LIMIT")
-            except Exception as exc:         # the kept state never hides the run's own outcome or spend
-                report["resumable"] = f"NOT KEPT: {type(exc).__name__}: {str(exc)[:300]}"
+                     "agents": {"repos": dict(p.repos), "done": set(), "outputs": {}, "results": {}}}),
+                carried={"source_review_dir": str(port.review_dir)})
+            for f in state.glob("*"):
+                if f.is_file():
+                    f.chmod(0o600)
+            report.update(resumable=TR.resumable(fin), trial_status=fin["status"],
+                          charged_usd_cumulative=fin["charged_usd"])
+        except Exception as exc:         # the kept state never hides the run's own outcome or spend
+            report["resumable"] = f"NOT KEPT: {type(exc).__name__}: {str(exc)[:300]}"
         evidence.close()
         store.close()
         report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -624,7 +706,8 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     assert set(report["model_provenance"].values()) <= {"PROVIDER", "UNRECORDED"}, report["model_provenance"]
     assert set(unrecorded.values()) <= NOT_STARTED, unrecorded
     assert "PROVIDER" in report["model_provenance"].values(), report["model_provenance"]
-    assert report["charged_usd"] <= budget, report["charged_usd"]
+    assert report["charged_usd"] <= allowance, (report["charged_usd"], allowance)
+    assert float(report.get("charged_usd_cumulative") or 0.0) <= trial_budget + 1e-6, report.get("charged_usd_cumulative")
     assert "MICROVM" in report["isolation"] and not any(i.startswith(("CONTAINER", "UNAUTH")) and "run:" in i
                                                          for i in report["isolation"]), report["isolation"]
     thaw(report)
