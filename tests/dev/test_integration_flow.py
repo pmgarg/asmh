@@ -2860,6 +2860,27 @@ def scripted_profile() -> dict:
     return d
 
 
+TASK_KINDS = ("DISCOVERY", "ELICITATION", "RESEARCH", "PLANNING", "DESIGN", "IMPLEMENTATION", "REPAIR", "OPERATIONS",
+              "VERIFICATION_JOB")        # K5 common taskKind
+
+
+def trial_routing(profiles, model_doc, profile_ref, prices) -> dict:
+    """The routing port a trial binds (S1.6.5, FR-MR-01): one pinned entry per K5 task kind naming the trial's model
+    and its profile from the C05.2 store under its digest, the providers allowed per data class, and the gateway's
+    served models. The accepted table is this one, so routing_gate records it for the project and refuses any later
+    change that comes without an evaluation report (FR-MR-03)."""
+    pin = {"provider": model_doc["provider"], "model_id": model_doc["model_id"],
+           "model_version": model_doc["model_version"],
+           "model_profile": {"ref": profile_ref, "digest": profiles.digest(profile_ref)}, "params": {}}
+    classes = ("SOURCE_CODE", "SPEC", "PROJECT_MEMORY", "TEST_DATA")
+    table = {"entries": {k: dict(pin) for k in TASK_KINDS},
+             "data_class_providers": {c: [model_doc["provider"]] for c in classes},
+             "eval_report_ref": "sha256:" + "0" * 64}
+    return {"table": table, "data_classes_of": lambda task: ["SOURCE_CODE"], "accepted": table,
+            "reports": lambda ref: None, "verify_report": lambda r: False,
+            "served": lambda provider, model_id: model_id in prices}
+
+
 def _call_reservation_of(engine, route, model_id):
     """The per-call reservation port for admission check 9, from what the gateway actually reserved in the project
     (record:budget_reservation `maximum`, purpose model: the largest for the task's kind, else the largest of any
@@ -2983,7 +3004,9 @@ class PiRuntime:
             p.cp.call_reservation_for = _call_reservation_of(p.cp.engine, rm["route"], model_doc["model_id"])
         self.trial.bind(p.cp, model_gateway_for=gateway, usage=self.usage, **bind_kw,
                         run_identity=ids, policy=p.cp.run_permissions(confinement_of=self.trial.confinement_of), policy_bundle=lambda r: POLICY_BUNDLE,
-                        model=lambda task: (model_doc, PROFILE),
+                        # S1.6.5: the run path's model port is the routing table (C cp17q), as in a production trial
+                        routing=trial_routing(self.profiles, model_doc, PROFILE,
+                                              (rm["route"] if rm is not None else ROUTE).gateway.prices),
                         profile_document={**model_doc, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY",
                                                                               "TEST_DATA"]},
                         gateway_allows=lambda dc: True, state_dirs=(str(self.work / "state"),), pipeline=pipeline,
