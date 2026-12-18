@@ -4167,9 +4167,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
-   "blocked_on": "CODE",
+   "blocked_on": "OWNER",
    "open_reasons": [
-    "per-AT pass: per-project RubricScorer over StoreHeldEvidence, scorer_of/judge_job_of ports in proposal_pipeline and the API human-decision route are not built; derivation_scope rubric items need an owner decision; the gate clause is release-bound (CR draft)",
+    "per-AT pass: composed (cp24 round 3, tests/dev/test_at_rubric_composed.py): per-project RubricScorer over StoreHeldEvidence (B's signed store), rubric_score.submit routed through ControlPlane.proposal_pipeline (scorer_of/judge_job_of), K4 verification-jobs/{id}:human-decision -> human_decide -> record_scope_review; the evidence-less score is refused by schema and a failed mandatory item fails the score and the derived child on the composed plane. Left: OWNER decides the derivation_scope rubric items (ControlPlane.rubric_of hook; none composed = every score refused); CR: 'fails the gate' of a release is release-bound (cp23-CR-DRAFT-D-release-bound-gate-items)",
     "2 open integration item(s)",
     "evidence scope COMPONENT"
    ],
@@ -4885,7 +4885,6 @@
    "status": "PARTIAL",
    "blocked_on": "CODE",
    "open_reasons": [
-    "per-AT pass: AT proven on the composed plane for requirement, policy-bundle and artifact versions (same transaction); evidence-id bindings kept in D's protected store (qualification review packets) go STALE only at use and by the restale sweep, not in the transaction of the evidence change",
     "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],

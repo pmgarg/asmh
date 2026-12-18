@@ -42,8 +42,8 @@
       "reason": "writable candidate mounts need an owner decision"
     },
     "FR-VR-17": {
-      "blocked_on": "CODE",
-      "reason": "per-project RubricScorer over StoreHeldEvidence, scorer_of/judge_job_of ports in proposal_pipeline and the API human-decision route are not built; derivation_scope rubric items need an owner decision; the gate clause is release-bound (CR draft)"
+      "blocked_on": "OWNER",
+      "reason": "composed (cp24 round 3, tests/dev/test_at_rubric_composed.py): per-project RubricScorer over StoreHeldEvidence (B's signed store), rubric_score.submit routed through ControlPlane.proposal_pipeline (scorer_of/judge_job_of), K4 verification-jobs/{id}:human-decision -> human_decide -> record_scope_review; the evidence-less score is refused by schema and a failed mandatory item fails the score and the derived child on the composed plane. Left: OWNER decides the derivation_scope rubric items (ControlPlane.rubric_of hook; none composed = every score refused); CR: 'fails the gate' of a release is release-bound (cp23-CR-DRAFT-D-release-bound-gate-items)"
     },
     "FR-VR-21": {
       "blocked_on": "CR",
@@ -68,10 +68,6 @@
     "FR-DT-01": {
       "blocked_on": "CODE",
       "reason": "functionality missing: the core-entity projections are not validated against the K5 entity schemas on write (task, execution_run, project, requirement and approval projections do not validate) and no version-history query API exists (prior versions are only in the event log)"
-    },
-    "FR-GT-05": {
-      "blocked_on": "CODE",
-      "reason": "AT proven on the composed plane for requirement, policy-bundle and artifact versions (same transaction); evidence-id bindings kept in D's protected store (qualification review packets) go STALE only at use and by the restale sweep, not in the transaction of the evidence change"
     },
     "FR-CP-14": {
       "blocked_on": "PHASE",
