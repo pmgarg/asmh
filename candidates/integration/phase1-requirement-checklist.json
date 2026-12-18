@@ -12,16 +12,13 @@
     "S1.1.2": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-CP-01 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-CP-01"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-CP-01"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_evaluation_projects.py::test_a_normal_project_can_never_become_an_evaluation_project",
     "tests/dev/test_evaluation_projects.py::test_an_effect_patch_cannot_touch_it_either",
@@ -59,16 +56,13 @@
     "S1.1.2": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-CP-02 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-CP-02"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-CP-02"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_evaluation_projects.py::test_a_normal_project_can_never_become_an_evaluation_project",
     "tests/dev/test_evaluation_projects.py::test_an_effect_patch_cannot_touch_it_either",
@@ -110,6 +104,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-CP-03"
@@ -136,16 +131,13 @@
     "S1.3.1": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-CP-04 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-CP-04"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-CP-04"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_checkpoints.py::test_a_checkpoint_captures_the_whole_work_tree_on_a_shadow_ref_and_touches_nothing",
     "tests/dev/test_checkpoints.py::test_a_run_checkpoint_is_refused_at_and_after_lease_expiry",
@@ -171,6 +163,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-CP-05"
@@ -197,16 +190,13 @@
     "S1.3.3": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-CP-06 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-CP-06"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-CP-06"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_side_effects.py::test_crash_after_the_external_call_is_reconciled_not_repeated",
     "tests/dev/test_side_effects.py::test_timeout_goes_to_unknown_and_the_reconciler_decides_without_performing"
@@ -224,15 +214,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-CP-07 is not mapped to any test"
+    "per-AT pass: the eval-suite clause of the AT is not exercised"
    ],
    "acceptance_tests": [
     "AT-FR-CP-07"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-CP-07"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_budget_ledger.py::test_a_call_over_the_run_budget_is_refused_and_nothing_is_recorded",
     "tests/dev/test_budget_ledger.py::test_a_finished_run_cannot_spend",
@@ -263,16 +252,13 @@
     "S1.3.4": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-CP-08 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-CP-08"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-CP-08"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_budget_ledger.py::test_a_call_over_the_run_budget_is_refused_and_nothing_is_recorded",
     "tests/dev/test_budget_ledger.py::test_a_finished_run_cannot_spend",
@@ -303,16 +289,13 @@
     "S1.1.1": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-CP-09 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-CP-09"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-CP-09"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_event_log_integrity.py::test_end_to_end_rewrite_and_truncation_are_caught_only_by_signed_checkpoints",
     "tests/dev/test_event_log_integrity.py::test_every_single_edit_breaks_the_chain",
@@ -332,16 +315,13 @@
     "S1.1.3": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-CP-10 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-CP-10"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-CP-10"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_event_log_integrity.py::test_committed_event_survives_a_crash",
     "tests/dev/test_event_log_integrity.py::test_concurrent_writers_in_separate_processes_keep_one_valid_chain",
@@ -363,16 +343,13 @@
     "S1.1.5": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-CP-11 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-CP-11"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-CP-11"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_side_effects.py::test_concurrent_dispatchers_in_processes_perform_once",
     "tests/dev/test_side_effects.py::test_crash_after_the_external_call_is_reconciled_not_repeated",
@@ -392,16 +369,13 @@
     "S1.2.8": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-CP-12 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-CP-12"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-CP-12"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
     "tests/dev/test_project_lifecycle.py::test_hold_is_an_attribute_that_stops_all_leasing",
@@ -424,15 +398,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "PHASE",
    "open_reasons": [
-    "acceptance test AT-FR-CP-14 is not mapped to any test"
+    "per-AT pass: release-machine part belongs to phase 4; phase 1 part tested"
    ],
    "acceptance_tests": [
     "AT-FR-CP-14"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-CP-14"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_crash_recovery.py::test_kill_9_at_random_points_leaves_no_divergence",
     "tests/dev/test_integration_flow.py::test_the_composed_trial_survives_a_restart_and_resumes_to_done",
@@ -456,6 +429,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-CP-15"
@@ -484,6 +458,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-SM-01"
@@ -545,6 +520,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-SM-02"
@@ -584,16 +560,13 @@
     "S1.1.2": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-SM-03 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-SM-03"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-SM-03"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_evaluation_projects.py::test_a_normal_project_can_never_become_an_evaluation_project",
     "tests/dev/test_evaluation_projects.py::test_an_effect_patch_cannot_touch_it_either",
@@ -632,6 +605,7 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
     "ledger status IN_PROGRESS; the note names an owner-controlled prerequisite, but implementation work is not recorded as finished (read the note)"
    ],
@@ -687,6 +661,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-SM-05"
@@ -710,6 +685,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-SM-06"
@@ -750,6 +726,7 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
     "1 open integration item(s)",
     "evidence scope unrecorded"
@@ -779,16 +756,13 @@
     "S1.2.2": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-SM-08 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-SM-08"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-SM-08"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_leases.py::test_reaper_expires_the_run_returns_the_task_and_revokes_credentials",
     "tests/dev/test_leases.py::test_renewal_only_by_the_holder_and_never_beyond_the_policy_ttl",
@@ -808,16 +782,13 @@
     "S1.1.1": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-SM-09 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-SM-09"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-SM-09"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_event_log_integrity.py::test_end_to_end_rewrite_and_truncation_are_caught_only_by_signed_checkpoints",
     "tests/dev/test_event_log_integrity.py::test_every_single_edit_breaks_the_chain",
@@ -838,6 +809,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-SM-10"
@@ -864,16 +836,13 @@
     "S1.3.5": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-SM-11 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-SM-11"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-SM-11"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_checkpoints.py::test_restart_after_expiry_starts_from_the_written_checkpoint",
     "tests/dev/test_task_run_machines.py::test_a_failed_run_result_with_a_k5_class_couples_its_c03_5_route",
@@ -900,15 +869,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "PHASE",
    "open_reasons": [
-    "acceptance test AT-FR-SM-12 is not mapped to any test"
+    "per-AT pass: release-machine part belongs to phase 4; phase 1 part tested (gates stale_mark)"
    ],
    "acceptance_tests": [
     "AT-FR-SM-12"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-SM-12"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_control_predicates.py::test_a_resumed_run_keeps_its_spend_so_only_a_raised_task_budget_resolves_it",
     "tests/dev/test_control_predicates.py::test_budget_suspension_resolves_only_when_a_new_run_could_reserve_again",
@@ -950,6 +918,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-SM-14"
@@ -978,6 +947,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-SM-15"
@@ -1015,6 +985,7 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
     "no CI run recorded for its candidate"
    ],
@@ -1043,16 +1014,13 @@
     "S1.2.4": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-TG-01 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-TG-01"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-TG-01"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_planner_admission.py::test_cycles_including_existing_tasks_are_rejected",
     "tests/dev/test_planner_admission.py::test_dangling_dependencies_are_rejected",
@@ -1073,16 +1041,13 @@
     "S1.2.3": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-TG-02 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-TG-02"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-TG-02"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_scheduler.py::test_every_unreconciled_intent_state_blocks_the_dependent",
     "tests/dev/test_scheduler.py::test_one_builder_writer_per_tree_and_ordering_by_priority_and_critical_path",
@@ -1101,16 +1066,13 @@
     "S1.2.3": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-TG-03 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-TG-03"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-TG-03"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_scheduler.py::test_every_unreconciled_intent_state_blocks_the_dependent",
     "tests/dev/test_scheduler.py::test_one_builder_writer_per_tree_and_ordering_by_priority_and_critical_path",
@@ -1129,16 +1091,13 @@
     "S1.2.3": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-TG-05 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-TG-05"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-TG-05"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_scheduler.py::test_every_unreconciled_intent_state_blocks_the_dependent",
     "tests/dev/test_scheduler.py::test_one_builder_writer_per_tree_and_ordering_by_priority_and_critical_path",
@@ -1157,16 +1116,13 @@
     "S1.2.4": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-TG-06 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-TG-06"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-TG-06"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_planner_admission.py::test_cycles_including_existing_tasks_are_rejected",
     "tests/dev/test_planner_admission.py::test_dangling_dependencies_are_rejected",
@@ -1187,16 +1143,13 @@
     "S1.2.7": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-TG-07 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-TG-07"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-TG-07"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_planner_admission.py::test_untraced_or_unauthorised_tasks_are_rejected",
     "tests/dev/test_scheduler.py::test_auth_rules_for_operations_verification_jobs_and_pre_specification",
@@ -1215,6 +1168,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-TG-08"
@@ -1240,6 +1194,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-TG-10"
@@ -1268,6 +1223,7 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
     "no CI run recorded for its candidate"
    ],
@@ -1333,6 +1289,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-TG-15"
@@ -1365,17 +1322,15 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-POL-01 is not mapped to any test",
     "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
    "acceptance_tests": [
     "AT-FR-POL-01"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-POL-01"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_dep_install_hashes.py::test_agent_dependency_installs_outside_admission_are_denied",
     "tests/dev/test_dep_install_hashes.py::test_workspace_code_without_dependencies_and_non_install_commands_pass",
@@ -1452,17 +1407,15 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-POL-02 is not mapped to any test",
     "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
    "acceptance_tests": [
     "AT-FR-POL-02"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-POL-02"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_dep_install_hashes.py::test_agent_dependency_installs_outside_admission_are_denied",
     "tests/dev/test_dep_install_hashes.py::test_workspace_code_without_dependencies_and_non_install_commands_pass",
@@ -1539,6 +1492,7 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
     "1 open integration item(s)",
     "evidence scope COMPONENT"
@@ -1623,6 +1577,7 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
     "1 open integration item(s)",
     "evidence scope COMPONENT"
@@ -1692,6 +1647,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-POL-05"
@@ -1773,6 +1729,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-POL-06"
@@ -1854,14 +1811,19 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "KVM",
    "open_reasons": [
+    "per-AT pass: needs the kvm-role-sandbox workflow run on the candidate",
+    "acceptance test AT-FR-POL-07 is not mapped to any test",
     "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
    "acceptance_tests": [
     "AT-FR-POL-07"
    ],
-   "unmapped_acceptance_tests": [],
+   "unmapped_acceptance_tests": [
+    "AT-FR-POL-07"
+   ],
    "tests": [
     "tests/dev/test_identity_tools.py::test_api_token_verifier_run_human_stale_and_unknown",
     "tests/dev/test_identity_tools.py::test_engine_run_leases_reads_the_tasks_current_lease_only",
@@ -1895,6 +1857,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-POL-08"
@@ -1976,6 +1939,7 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
     "1 open integration item(s)",
     "evidence scope COMPONENT"
@@ -2045,6 +2009,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-POL-10"
@@ -2075,6 +2040,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-POL-11"
@@ -2101,6 +2067,7 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
     "1 open integration item(s)",
     "evidence scope COMPONENT"
@@ -2129,7 +2096,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CR",
    "open_reasons": [
+    "per-AT pass: risk gate item needs an owner CR",
     "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
@@ -2165,6 +2134,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-RT-01"
@@ -2213,6 +2183,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-RT-02"
@@ -2244,6 +2215,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-RT-03"
@@ -2274,16 +2246,13 @@
     "S1.6.1": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-RT-04 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-RT-04"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-RT-04"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_k1_contract.py::test_cancel_kills_the_whole_process_group_within_the_deadline",
     "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
@@ -2326,16 +2295,13 @@
     "S1.6.1": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-RT-05 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-RT-05"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-RT-05"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_k1_contract.py::test_cancel_kills_the_whole_process_group_within_the_deadline",
     "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
@@ -2379,7 +2345,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
+    "per-AT pass: AT proven only in part by test_at_policy_runtime.py",
     "acceptance test AT-FR-RT-06 is not mapped to any test"
    ],
    "acceptance_tests": [
@@ -2430,16 +2398,13 @@
     "S1.6.1": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-RT-07 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-RT-07"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-RT-07"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_k1_contract.py::test_cancel_kills_the_whole_process_group_within_the_deadline",
     "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
@@ -2483,6 +2448,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-RT-08"
@@ -2532,12 +2498,17 @@
     "S1.14.2": "DONE"
    },
    "unregistered_stories": [],
-   "status": "DONE",
-   "open_reasons": [],
+   "status": "PARTIAL",
+   "blocked_on": "CODE",
+   "open_reasons": [
+    "acceptance test AT-FR-RT-09 is not mapped to any test"
+   ],
    "acceptance_tests": [
     "AT-FR-RT-09"
    ],
-   "unmapped_acceptance_tests": [],
+   "unmapped_acceptance_tests": [
+    "AT-FR-RT-09"
+   ],
    "tests": [
     "tests/dev/test_integration_flow.py::test_runtime_telemetry_reaches_the_collector_only_through_the_authenticated_run_api",
     "tests/dev/test_k1_contract.py::test_cancel_kills_the_whole_process_group_within_the_deadline",
@@ -2592,14 +2563,19 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "KVM",
    "open_reasons": [
+    "per-AT pass: needs the kvm-role-sandbox workflow run on the candidate",
+    "acceptance test AT-FR-RT-10 is not mapped to any test",
     "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
    "acceptance_tests": [
     "AT-FR-RT-10"
    ],
-   "unmapped_acceptance_tests": [],
+   "unmapped_acceptance_tests": [
+    "AT-FR-RT-10"
+   ],
    "tests": [
     "tests/dev/test_agent_vm.py::test_a_destroy_right_after_the_result_waits_for_the_guests_own_exit",
     "tests/dev/test_agent_vm.py::test_agent_runs_need_the_recorder",
@@ -2680,16 +2656,13 @@
     "S1.6.2": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-RT-11 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-RT-11"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-RT-11"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_model_provenance.py::test_the_provider_path_is_provider_and_any_other_transport_is_a_test_double",
     "tests/dev/test_model_provenance.py::test_the_record_is_written_once_and_an_unrecorded_run_is_never_a_real_model",
@@ -2720,7 +2693,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CR",
    "open_reasons": [
+    "per-AT pass: subagent support needs an owner CR",
     "acceptance test AT-FR-RT-12 is not mapped to any test"
    ],
    "acceptance_tests": [
@@ -2759,7 +2734,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CR",
    "open_reasons": [
+    "per-AT pass: subagent support needs an owner CR",
     "acceptance test AT-FR-RT-13 is not mapped to any test"
    ],
    "acceptance_tests": [
@@ -2794,6 +2771,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-RT-14"
@@ -2818,16 +2796,13 @@
     "S1.6.7": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-RT-15 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-RT-15"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-RT-15"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_pi_adapter.py::test_e111_and_write_guard",
     "tests/dev/test_pi_adapter.py::test_edit_guard_fails_closed_without_the_linter",
@@ -2848,16 +2823,13 @@
     "S1.16.7": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-RT-16 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-RT-16"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-RT-16"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_pi_adapter.py::test_adapter_manifest_passes_sr22_and_matches_the_reference_kernel",
     "tests/dev/test_pi_adapter.py::test_packaged_baseline_is_the_frozen_contract",
@@ -2880,6 +2852,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-MR-01"
@@ -2925,6 +2898,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-MR-03"
@@ -2956,6 +2930,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-MR-04"
@@ -2982,16 +2957,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-RQ-01 is not mapped to any test",
     "no CI run recorded for its candidate"
    ],
    "acceptance_tests": [
     "AT-FR-RQ-01"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-RQ-01"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_req_proposals.py::test_committers_refuse_a_task_outside_their_proposer_pairs",
     "tests/dev/test_req_proposals.py::test_constraint_add_is_a_valid_k5_constraint_bound_to_the_task",
@@ -3017,16 +2990,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-RQ-02 is not mapped to any test",
     "no CI run recorded for its candidate"
    ],
    "acceptance_tests": [
     "AT-FR-RQ-02"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-RQ-02"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_req_proposals.py::test_committers_refuse_a_task_outside_their_proposer_pairs",
     "tests/dev/test_req_proposals.py::test_constraint_add_is_a_valid_k5_constraint_bound_to_the_task",
@@ -3053,16 +3024,13 @@
     "S1.7.2": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-RQ-03 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-RQ-03"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-RQ-03"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_integration_flow.py::test_approval_bound_to_old_content_does_not_approve_the_new_content",
     "tests/dev/test_integration_flow.py::test_expired_spec_approval_blocks_approval_and_the_build",
@@ -3089,16 +3057,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-RQ-06 is not mapped to any test",
     "no CI run recorded for its candidate"
    ],
    "acceptance_tests": [
     "AT-FR-RQ-06"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-RQ-06"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_req_proposals.py::test_consultation_suspends_the_task_once_and_the_answer_clarifies_the_requirement",
     "tests/dev/test_requirements.py::test_behaviour_adding_child_needs_spec_approval",
@@ -3122,16 +3088,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-RQ-07 is not mapped to any test",
     "no CI run recorded for its candidate"
    ],
    "acceptance_tests": [
     "AT-FR-RQ-07"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-RQ-07"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_req_proposals.py::test_committers_refuse_a_task_outside_their_proposer_pairs",
     "tests/dev/test_req_proposals.py::test_constraint_add_is_a_valid_k5_constraint_bound_to_the_task",
@@ -3156,16 +3120,13 @@
     "S1.7.4": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-RQ-08 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-RQ-08"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-RQ-08"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_requirements.py::test_blocking_ambiguity_blocks_submit",
     "tests/dev/test_requirements.py::test_grant_must_acknowledge_unvalidated_assumptions_on_mandatory_requirements"
@@ -3183,16 +3144,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-RQ-10 is not mapped to any test",
     "no CI run recorded for its candidate"
    ],
    "acceptance_tests": [
     "AT-FR-RQ-10"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-RQ-10"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_integration_flow.py::test_request_to_leased_build_task",
     "tests/dev/test_req_proposals.py::test_discovery_is_judged_brownfield_from_committed_project_data",
@@ -3214,16 +3173,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-RQ-11 is not mapped to any test",
     "no CI run recorded for its candidate"
    ],
    "acceptance_tests": [
     "AT-FR-RQ-11"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-RQ-11"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_req_proposals.py::test_draft_and_derive_keep_fr_rq_11_and_sr_14",
     "tests/dev/test_requirements.py::test_design_task_cannot_submit_requirement_draft",
@@ -3242,7 +3199,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "OWNER",
    "open_reasons": [
+    "per-AT pass: independent human REQUIREMENT_REVIEW and stakeholder map need the owner key (owner decision 2026-12-18 item 2)",
     "1 builder hold(s) pending the owner's ledger update",
     "ledger status CANDIDATE_READY, reopened by a builder hold"
    ],
@@ -3269,6 +3228,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-CX-01"
@@ -3294,6 +3254,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-CX-02"
@@ -3321,6 +3282,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-CX-03"
@@ -3348,6 +3310,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-CX-05"
@@ -3386,16 +3349,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-VR-01 is not mapped to any test",
     "no CI run recorded for its candidate"
    ],
    "acceptance_tests": [
     "AT-FR-VR-01"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-VR-01"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_dependency_build_merge_composed.py::test_a_revoked_admission_fails_verification",
     "tests/dev/test_dependency_build_merge_composed.py::test_an_admitted_dependency_is_built_verified_and_merged_on_the_exact_tree",
@@ -3449,16 +3410,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-VR-02 is not mapped to any test",
     "no CI run recorded for its candidate"
    ],
    "acceptance_tests": [
     "AT-FR-VR-02"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-VR-02"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_blackbox_target_submit.py::test_a_black_box_test_reading_the_target_is_admitted",
     "tests/dev/test_blackbox_target_submit.py::test_a_black_box_test_that_never_reads_the_target_is_refused_with_an_actionable_message",
@@ -3509,17 +3468,15 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-VR-03 is not mapped to any test",
     "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
    "acceptance_tests": [
     "AT-FR-VR-03"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-VR-03"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_verification_failure_route.py::test_a_failing_candidate_goes_failed_retryable_with_one_defect_report_and_is_retried",
     "tests/dev/test_verification_failure_route.py::test_a_refusal_that_is_no_candidate_failure_escalates_instead_of_stalling",
@@ -3548,8 +3505,8 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-VR-04 is not mapped to any test",
     "1 open integration item(s)",
     "evidence scope COMPONENT",
     "no CI run recorded for its candidate"
@@ -3557,9 +3514,7 @@
    "acceptance_tests": [
     "AT-FR-VR-04"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-VR-04"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_blackbox_target_submit.py::test_a_black_box_test_reading_the_target_is_admitted",
     "tests/dev/test_blackbox_target_submit.py::test_a_black_box_test_that_never_reads_the_target_is_refused_with_an_actionable_message",
@@ -3623,7 +3578,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "OWNER",
    "open_reasons": [
+    "per-AT pass: owner-held clause (human/owner input)",
     "ledger status IN_PROGRESS; depends on a phase 4 capability (read the note)",
     "no CI run recorded for its candidate"
    ],
@@ -3693,16 +3650,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-VR-06 is not mapped to any test",
     "no CI run recorded for its candidate"
    ],
    "acceptance_tests": [
     "AT-FR-VR-06"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-VR-06"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_blackbox_target_submit.py::test_a_black_box_test_reading_the_target_is_admitted",
     "tests/dev/test_blackbox_target_submit.py::test_a_black_box_test_that_never_reads_the_target_is_refused_with_an_actionable_message",
@@ -3753,7 +3708,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
+    "per-AT pass: impact analysis is not proven",
     "acceptance test AT-FR-VR-07 is not mapped to any test",
     "no CI run recorded for its candidate"
    ],
@@ -3816,7 +3773,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "OWNER",
    "open_reasons": [
+    "per-AT pass: owner threshold not set",
     "ledger status IN_PROGRESS; the note names an owner-controlled prerequisite, but implementation work is not recorded as finished (read the note)"
    ],
    "acceptance_tests": [
@@ -3851,6 +3810,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-VR-09"
@@ -3881,6 +3841,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-VR-10"
@@ -3917,7 +3878,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "OWNER",
    "open_reasons": [
+    "per-AT pass: owner-held clause (human/owner input)",
     "1 builder hold(s) pending the owner's ledger update",
     "1 open integration item(s)"
    ],
@@ -3959,16 +3922,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-VR-12 is not mapped to any test",
     "no CI run recorded for its candidate"
    ],
    "acceptance_tests": [
     "AT-FR-VR-12"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-VR-12"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_blackbox_target_submit.py::test_a_black_box_test_reading_the_target_is_admitted",
     "tests/dev/test_blackbox_target_submit.py::test_a_black_box_test_that_never_reads_the_target_is_refused_with_an_actionable_message",
@@ -4018,16 +3979,13 @@
     "S1.9.4": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-VR-13 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-VR-13"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-VR-13"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_verify_lifecycle.py::test_s1_9_4_monitor_match_is_audited_and_fails_the_task_by_policy",
     "tests/dev/test_verify_sanitizer_monitor.py::test_each_of_the_seven_seeded_behaviours_is_detected",
@@ -4047,7 +4005,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "OWNER",
    "open_reasons": [
+    "per-AT pass: writable candidate mounts need an owner decision",
     "acceptance test AT-FR-VR-14 is not mapped to any test",
     "no CI run recorded for its candidate"
    ],
@@ -4110,16 +4070,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-VR-15 is not mapped to any test",
     "no CI run recorded for its candidate"
    ],
    "acceptance_tests": [
     "AT-FR-VR-15"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-VR-15"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_dependency_build_merge_composed.py::test_a_revoked_admission_fails_verification",
     "tests/dev/test_dependency_build_merge_composed.py::test_an_admitted_dependency_is_built_verified_and_merged_on_the_exact_tree",
@@ -4173,16 +4131,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-VR-16 is not mapped to any test",
     "no CI run recorded for its candidate"
    ],
    "acceptance_tests": [
     "AT-FR-VR-16"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-VR-16"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_evidence_attempt_binding.py::test_an_attempt_without_a_full_source_commit_is_refused",
     "tests/dev/test_microvm_executor.py::test_a_report_the_candidate_side_could_have_written_is_not_a_result",
@@ -4224,7 +4180,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
+    "per-AT pass: AT not proven by any test",
     "2 open integration item(s)",
     "evidence scope COMPONENT"
    ],
@@ -4262,7 +4220,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "OWNER",
    "open_reasons": [
+    "per-AT pass: owner-held clause (human/owner input)",
     "ledger status IN_PROGRESS; the note names an owner-controlled prerequisite, but implementation work is not recorded as finished (read the note)"
    ],
    "acceptance_tests": [
@@ -4302,7 +4262,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CR",
    "open_reasons": [
+    "per-AT pass: K2 T16 change request (known item K2)",
     "acceptance test AT-FR-VR-21 is not mapped to any test"
    ],
    "acceptance_tests": [
@@ -4331,16 +4293,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-VR-22 is not mapped to any test",
     "no CI run recorded for its candidate"
    ],
    "acceptance_tests": [
     "AT-FR-VR-22"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-VR-22"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_verify_obligations_jobs.py::test_controller_orders_each_assurance_type",
     "tests/dev/test_verify_obligations_jobs.py::test_job_ordered_by_anyone_else_is_refused",
@@ -4363,16 +4323,13 @@
     "S1.16.4": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-VR-23 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-VR-23"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-VR-23"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_signed_evidence.py::test_observations_count_only_when_they_resolve_in_the_signed_store",
     "tests/dev/test_verify_obligations_jobs.py::test_candidate_reported_results_never_satisfy_tier2_obligations",
@@ -4394,6 +4351,7 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
     "2 open integration item(s)",
     "evidence scope COMPONENT"
@@ -4429,7 +4387,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
+    "per-AT pass: wiring into the production plane not proven",
     "3 open integration item(s)",
     "evidence scope COMPONENT"
    ],
@@ -4458,6 +4418,7 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
     "evidence scope COMPONENT"
    ],
@@ -4492,16 +4453,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-VR-32 is not mapped to any test",
     "no CI run recorded for its candidate"
    ],
    "acceptance_tests": [
     "AT-FR-VR-32"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-VR-32"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_criteria_coverage.py::test_duplicate_reference_texts_leave_both_unmatched",
     "tests/dev/test_criteria_coverage.py::test_duplicate_trial_texts_leave_both_unmatched",
@@ -4552,16 +4511,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-VR-33 is not mapped to any test",
     "no CI run recorded for its candidate"
    ],
    "acceptance_tests": [
     "AT-FR-VR-33"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-VR-33"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_product_browser.py::test_a_missing_browser_image_is_unavailable_not_a_pass",
     "tests/dev/test_product_browser.py::test_an_unhardened_or_bridged_browser_adapter_breaks_separation",
@@ -4592,16 +4549,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-VR-35 is not mapped to any test",
     "no CI run recorded for its candidate"
    ],
    "acceptance_tests": [
     "AT-FR-VR-35"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-VR-35"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_product_browser.py::test_a_missing_browser_image_is_unavailable_not_a_pass",
     "tests/dev/test_product_browser.py::test_an_unhardened_or_bridged_browser_adapter_breaks_separation",
@@ -4632,16 +4587,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-VR-36 is not mapped to any test",
     "no CI run recorded for its candidate"
    ],
    "acceptance_tests": [
     "AT-FR-VR-36"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-VR-36"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_criteria_coverage.py::test_duplicate_reference_texts_leave_both_unmatched",
     "tests/dev/test_criteria_coverage.py::test_duplicate_trial_texts_leave_both_unmatched",
@@ -4692,16 +4645,15 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CR",
    "open_reasons": [
-    "acceptance test AT-FR-VR-37 is not mapped to any test",
+    "per-AT pass: K-10 canary moves by the phase 1 scope CR (draft)",
     "no CI run recorded for its candidate"
    ],
    "acceptance_tests": [
     "AT-FR-VR-37"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-VR-37"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_installer_state.py::test_cli_and_file_expectation_rules",
     "tests/dev/test_installer_state.py::test_file_lost_on_restart_fails",
@@ -4740,16 +4692,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-VR-39 is not mapped to any test",
     "no CI run recorded for its candidate"
    ],
    "acceptance_tests": [
     "AT-FR-VR-39"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-VR-39"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_product_runtime.py::test_apv14_correct_product_passes_release_candidate",
     "tests/dev/test_product_runtime.py::test_coding_agent_reads_refused_and_logged",
@@ -4773,6 +4723,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-GT-01"
@@ -4799,6 +4750,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-GT-02"
@@ -4825,6 +4777,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-GT-03"
@@ -4854,6 +4807,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-GT-04"
@@ -4942,7 +4896,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
+    "per-AT pass: AT proven only in part",
     "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
@@ -4974,6 +4930,7 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
     "1 open integration item(s)",
     "evidence scope COMPONENT"
@@ -5006,6 +4963,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-RL-01"
@@ -5078,7 +5036,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "KVM",
    "open_reasons": [
+    "per-AT pass: needs the kvm-role-sandbox workflow run on the candidate",
     "acceptance test AT-FR-RL-05 is not mapped to any test"
    ],
    "acceptance_tests": [
@@ -5118,7 +5078,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
+    "per-AT pass: functionality missing",
     "acceptance test AT-FR-DT-01 is not mapped to any test"
    ],
    "acceptance_tests": [
@@ -5170,15 +5132,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-FR-DT-02 is not mapped to any test"
+    "per-AT pass: AT named but not fully proven"
    ],
    "acceptance_tests": [
     "AT-FR-DT-02"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-DT-02"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_thread_invalidation.py::test_rejected_links_are_not_followed",
     "tests/dev/test_thread_invalidation.py::test_trace_impact_reads_the_view_and_follows_old_version_links",
@@ -5222,6 +5183,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-DT-03"
@@ -5255,16 +5217,13 @@
     "S1.14.1": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-IN-03 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-IN-03"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-IN-03"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_api_cli.py::test_approval_grant_and_deny_through_the_cli_with_binds_digest",
     "tests/dev/test_api_cli.py::test_authentication_authorization_and_body_checks",
@@ -5291,7 +5250,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
+    "per-AT pass: AT not proven",
     "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
@@ -5321,16 +5282,13 @@
     "S1.11.1": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-FR-AD-02 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-AD-02"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-AD-02"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_gate_evaluator.py::test_applicability_table",
     "tests/dev/test_gate_evaluator.py::test_evaluate_release_covers_every_gate_and_is_deterministic",
@@ -5352,7 +5310,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "OWNER",
    "open_reasons": [
+    "per-AT pass: scope of the clause needs an owner decision",
     "acceptance test AT-FR-AD-03 is not mapped to any test"
    ],
    "acceptance_tests": [
@@ -5391,6 +5351,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-EV-11"
@@ -5420,7 +5381,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "KVM",
    "open_reasons": [
+    "per-AT pass: needs the kvm-role-sandbox workflow run on the candidate",
     "acceptance test AT-NFR-SE-01 is not mapped to any test",
     "1 open integration item(s)",
     "evidence scope COMPONENT"
@@ -5512,6 +5475,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-NFR-SE-02"
@@ -5540,7 +5504,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
+    "per-AT pass: no memory-dump scan for secrets exists",
     "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
@@ -5589,6 +5555,7 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
     "1 open integration item(s)",
     "evidence scope COMPONENT"
@@ -5617,6 +5584,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-NFR-SE-05"
@@ -5651,6 +5619,7 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
     "1 open integration item(s)",
     "evidence scope COMPONENT"
@@ -5676,16 +5645,13 @@
     "S1.5.7": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-NFR-SE-08 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-NFR-SE-08"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-NFR-SE-08"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_evidence.py::test_signer_authorises_each_request_by_record_type",
     "tests/dev/test_evidence.py::test_signer_refuses_and_logs_other_identities",
@@ -5704,6 +5670,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-NFR-SE-09"
@@ -5731,6 +5698,7 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
     "1 builder hold(s) pending the owner's ledger update",
     "ledger status CANDIDATE_READY, reopened by a builder hold"
@@ -5759,6 +5727,7 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
     "1 builder hold(s) pending the owner's ledger update",
     "ledger status CANDIDATE_READY, reopened by a builder hold"
@@ -5787,6 +5756,7 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
     "1 open integration item(s)",
     "evidence scope COMPONENT"
@@ -5812,6 +5782,7 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
     "1 builder hold(s) pending the owner's ledger update",
     "ledger status CANDIDATE_READY, reopened by a builder hold"
@@ -5840,6 +5811,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-NFR-PR-05"
@@ -5867,6 +5839,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-NFR-PR-06"
@@ -5901,6 +5874,7 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
     "1 builder hold(s) pending the owner's ledger update",
     "ledger status CANDIDATE_READY, reopened by a builder hold"
@@ -5928,6 +5902,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-NFR-RE-01"
@@ -5954,16 +5929,13 @@
     "S1.2.2": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-NFR-RE-02 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-NFR-RE-02"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-NFR-RE-02"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_leases.py::test_reaper_expires_the_run_returns_the_task_and_revokes_credentials",
     "tests/dev/test_leases.py::test_renewal_only_by_the_holder_and_never_beyond_the_policy_ttl",
@@ -5984,17 +5956,15 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
+   "blocked_on": "CODE",
    "open_reasons": [
-    "acceptance test AT-NFR-PF-01 is not mapped to any test",
     "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
    "acceptance_tests": [
     "AT-NFR-PF-01"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-NFR-PF-01"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_dep_install_hashes.py::test_agent_dependency_installs_outside_admission_are_denied",
     "tests/dev/test_dep_install_hashes.py::test_workspace_code_without_dependencies_and_non_install_commands_pass",
@@ -6070,12 +6040,17 @@
     "S1.14.2": "DONE"
    },
    "unregistered_stories": [],
-   "status": "DONE",
-   "open_reasons": [],
+   "status": "PARTIAL",
+   "blocked_on": "CODE",
+   "open_reasons": [
+    "acceptance test AT-NFR-PF-02 is not mapped to any test"
+   ],
    "acceptance_tests": [
     "AT-NFR-PF-02"
    ],
-   "unmapped_acceptance_tests": [],
+   "unmapped_acceptance_tests": [
+    "AT-NFR-PF-02"
+   ],
    "tests": [
     "tests/dev/test_integration_flow.py::test_runtime_telemetry_reaches_the_collector_only_through_the_authenticated_run_api",
     "tests/dev/test_pi_adapter.py::test_pi_run_produces_one_complete_trace_tree",
@@ -6099,16 +6074,13 @@
     "S1.1.1": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "open_reasons": [
-    "acceptance test AT-NFR-AU-01 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-NFR-AU-01"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-NFR-AU-01"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_event_log_integrity.py::test_end_to_end_rewrite_and_truncation_are_caught_only_by_signed_checkpoints",
     "tests/dev/test_event_log_integrity.py::test_every_single_edit_breaks_the_chain",
@@ -6128,12 +6100,17 @@
     "S1.14.2": "DONE"
    },
    "unregistered_stories": [],
-   "status": "DONE",
-   "open_reasons": [],
+   "status": "PARTIAL",
+   "blocked_on": "CODE",
+   "open_reasons": [
+    "acceptance test AT-NFR-OB-01 is not mapped to any test"
+   ],
    "acceptance_tests": [
     "AT-NFR-OB-01"
    ],
-   "unmapped_acceptance_tests": [],
+   "unmapped_acceptance_tests": [
+    "AT-NFR-OB-01"
+   ],
    "tests": [
     "tests/dev/test_integration_flow.py::test_runtime_telemetry_reaches_the_collector_only_through_the_authenticated_run_api",
     "tests/dev/test_pi_adapter.py::test_pi_run_produces_one_complete_trace_tree",
@@ -6158,6 +6135,7 @@
    },
    "unregistered_stories": [],
    "status": "DONE",
+   "blocked_on": "",
    "open_reasons": [],
    "acceptance_tests": [
     "AT-NFR-PT-01"

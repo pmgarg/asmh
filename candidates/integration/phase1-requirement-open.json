@@ -1,0 +1,33 @@
+{
+  "purpose": "Requirements whose frozen acceptance test is NOT fully proven on the candidate, from the checkpoint 24 per-AT pass (workers w1-w5) and the builder. tools/requirement_checklist.py keeps every row listed here at most PARTIAL, even when a test names its AT id. blocked_on: CODE = builder work still to do; KVM = needs the KVM runner job; OWNER = needs an owner key, setting, threshold or decision; CR = needs an owner-approved change request; PHASE = the clause belongs to a later phase's component by the frozen plan.",
+  "rows": {
+    "FR-CP-07": {"blocked_on": "CODE", "reason": "the eval-suite clause of the AT is not exercised"},
+    "FR-RT-06": {"blocked_on": "CODE", "reason": "AT proven only in part by test_at_policy_runtime.py"},
+    "FR-POL-07": {"blocked_on": "KVM", "reason": "needs the kvm-role-sandbox workflow run on the candidate"},
+    "FR-RT-10": {"blocked_on": "KVM", "reason": "needs the kvm-role-sandbox workflow run on the candidate"},
+    "NFR-SE-01": {"blocked_on": "KVM", "reason": "needs the kvm-role-sandbox workflow run on the candidate"},
+    "FR-RL-05": {"blocked_on": "KVM", "reason": "needs the kvm-role-sandbox workflow run on the candidate"},
+    "NFR-SE-03": {"blocked_on": "CODE", "reason": "no memory-dump scan for secrets exists"},
+    "FR-RT-12": {"blocked_on": "CR", "reason": "subagent support needs an owner CR"},
+    "FR-RT-13": {"blocked_on": "CR", "reason": "subagent support needs an owner CR"},
+    "FR-AD-03": {"blocked_on": "OWNER", "reason": "scope of the clause needs an owner decision"},
+    "FR-VR-07": {"blocked_on": "CODE", "reason": "impact analysis is not proven"},
+    "FR-VR-14": {"blocked_on": "OWNER", "reason": "writable candidate mounts need an owner decision"},
+    "FR-VR-17": {"blocked_on": "CODE", "reason": "AT not proven by any test"},
+    "FR-VR-21": {"blocked_on": "CR", "reason": "K2 T16 change request (known item K2)"},
+    "FR-VR-05": {"blocked_on": "OWNER", "reason": "owner-held clause (human/owner input)"},
+    "FR-VR-08": {"blocked_on": "OWNER", "reason": "owner threshold not set"},
+    "FR-VR-11": {"blocked_on": "OWNER", "reason": "owner-held clause (human/owner input)"},
+    "FR-VR-19": {"blocked_on": "OWNER", "reason": "owner-held clause (human/owner input)"},
+    "FR-DT-01": {"blocked_on": "CODE", "reason": "functionality missing"},
+    "FR-DT-02": {"blocked_on": "CODE", "reason": "AT named but not fully proven"},
+    "FR-GT-05": {"blocked_on": "CODE", "reason": "AT proven only in part"},
+    "FR-KN-01": {"blocked_on": "CODE", "reason": "AT not proven"},
+    "FR-CP-14": {"blocked_on": "PHASE", "reason": "release-machine part belongs to phase 4; phase 1 part tested"},
+    "FR-SM-12": {"blocked_on": "PHASE", "reason": "release-machine part belongs to phase 4; phase 1 part tested (gates stale_mark)"},
+    "FR-POL-13": {"blocked_on": "CR", "reason": "risk gate item needs an owner CR"},
+    "FR-RQ-13": {"blocked_on": "OWNER", "reason": "independent human REQUIREMENT_REVIEW and stakeholder map need the owner key (owner decision 2026-12-18 item 2)"},
+    "FR-VR-29": {"blocked_on": "CODE", "reason": "wiring into the production plane not proven"},
+    "FR-VR-37": {"blocked_on": "CR", "reason": "K-10 canary moves by the phase 1 scope CR (draft)"}
+  }
+}
