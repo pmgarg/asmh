@@ -83,20 +83,57 @@ Not an owner decision; no K contract change. The story stays open (no ACCEPTED /
    (`asmh.core.log_anchor.genesis_identity_only`: exact type, subject, payload keys and data keys; anything more is
    counted as unsealed content). Composing data protection before the first start still seals it.
 
-### Residual (stated, NOT fixed): whole-state rollback needs an external, owner/governance-held anchor
-An actor who can replace the WHOLE state-store file (with its meta mark), the KMS file, the anchor file and the
-witness together with older consistent copies is indistinguishable from that older state: every in-system record of
-"what happened later" (later events, later generations, consumed authorizations, KMS tombstones and key status) is
-rolled back with it. Within the 24 h validity of an owner LOG_ANCHOR_RECOVERY authorization consumed after the
-copied state, that envelope can then be replayed. Phase 1 has no external monotonic counter, and the same set is the
-legitimate disaster-recovery path (restore all four from one backup). Closing it needs a monotonic anchor OUTSIDE
-everything the plane's service user can write, held by governance or the owner. Proposed (for an owner decision, not
-implemented):
+## Checkpoint 23 pass 3 (P3-PC-01, P2): the mark failed open when ABSENT and accepted an OLDER COPY
+Not an owner decision; no K contract change. The story stays open (no ACCEPTED / CANDIDATE_READY mark).
+Finding: `_store_mark` returned "no mark" for a deleted row and every check then treated the store as one from before
+the mark, and an older mark row was accepted. The wave-2 replays worked again with one extra meta-row edit (restore:
+cut the tail, write back the inspected anchor and witness bytes, delete or write back the mark; adopt: delete the
+anchor, the witness and the mark). Implementation-level delta (asmh/core/log_anchor.py):
+1. `mark_floor` in the MACed anchor inventory AND in the MACed witness: the generation of the store's mark present
+   when that generation was written (None only for a store that had no mark yet: the first bootstrap, or the first
+   adopt/restore of a pre-mark store). The mark is written last, so after a complete write it is that floor + 1, and
+   during the crash window between the witness and the mark it equals the floor. `mark_problems` (start, `anchor()`)
+   and `_consumable` (adopt, restore) refuse a MISSING mark when the authenticated inventory or witness records a
+   floor, and refuse a mark of this store BELOW the floor (an older copy written back). The anchor document counts only
+   when its MAC verifies; the witness when it verifies and names this store (during a restore the damaged anchor does
+   not count, the witness does). `anchor()` no longer re-creates a deleted mark silently.
+2. The store genesis (F-core-01) is now written with the envelope idempotency key `store-genesis/anchor-mark`
+   (`GENESIS_MARKED_KEY`). The envelope is plaintext, hash-chained, bound by the anchor's `first_event` and by the head
+   hash of every owner LOG_ANCHOR_RECOVERY authorization, so it cannot be swapped without failing both. A store whose
+   genesis carries that key must carry a mark (except while it holds nothing but that genesis: the crash inside the
+   first bootstrap). This closes the adopt replay where the anchor, the witness and the mark are all deleted.
+Evidence: tests/dev/test_cp23_fix3_data.py (pre-fix on af93bcc: 10 failed / 4 passed; post-fix 14 passed); the pass-3
+probe test_p3_mark_absent_older.py: the restore-ABSENT and adopt-ABSENT replays are refused (2 failed = fixed), the
+control still refused; the OLDER-COPY probe (all three locations written back) still reproduces: it is this residual.
+
+### Residual (stated, NOT fixed; restated at pass 3): a consistent older triple needs an external anchor
+Precise writer set (pass 3): an actor who can write ALL THREE of (a) the state-store FILE (cut the event tail, rebuild
+the projections, write back an older copy of the one `meta` row `log_anchor_mark`), (b) the anchor file and (c) the
+witness location (write back the older anchor and witness bytes, e.g. the damaged files the owner inspected) can put
+back a consistent older triple. No copy of the whole store file and no KMS change are needed. With it, within the 24 h
+validity of an owner LOG_ANCHOR_RECOVERY authorization consumed after that state, the envelope can be replayed (the
+committed history after it is lost). Any two of the three are refused: the current witness records the consumed
+authorization and a floor above the older mark; the current anchor does not match the authorization's `replaces`
+binding; a deleted or older mark disagrees with the current anchor and witness; a mark-era store without its mark is
+refused by its own genesis (test_p3_pc01_older_copy_needs_all_three_locations and the other P3-PC-01 tests). The same
+writer set also covers deletion: a store that was never marked (a pre-mark genesis or none) whose anchor, witness and
+later events are all removed is byte-identical to its own state before its first adopt. A mark only one generation
+behind under the current anchor and witness is accepted on purpose (the crash window between the witness and the mark;
+the anchor and the witness then still hold the consumed authorizations and the anchored sequence).
+Earlier statement (pass 2), kept for the record: an actor who can replace the WHOLE state-store file (with its meta
+mark), the KMS file, the anchor file and the witness together with older consistent copies is indistinguishable from
+that older state: every in-system record of "what happened later" (later events, later generations, consumed
+authorizations, KMS tombstones and key status) is rolled back with it. Pass 3 showed that the store-file part needs only
+the tail cut and the mark row, and the KMS part is not needed at all for the recovery replay. Phase 1 has no external
+monotonic counter, and the same set is the legitimate disaster-recovery path (restore all of them from one backup).
+Closing it needs a monotonic anchor OUTSIDE everything the plane's service user can write, held by governance or the
+owner. Proposed (for an owner decision, not implemented):
 - an owner-held or governance-held register of consumed recovery/key-control authorizations and of the latest
   anchored (generation, seq, head hash), appended at each recovery and periodically (e.g. the nightly anchor), on a
   medium the control plane can append to but not rewrite (WORM bucket with object lock, a transparency log, or a
   signed entry in the governance repository);
 - start and every owner recovery check the local state against it, and a qualified trial refuses a plane whose
   register entry is missing or older than its last report.
-Until that exists the code fails closed on every partial rollback (any one or two of store events, store mark,
-anchor, witness) and reports the whole-state rollback only as this residual.
+Until that exists the code fails closed on every partial rollback (any one or two of {store file (events and/or
+mark row), anchor file, witness}; pass 3 closed the mark-deletion and older-mark cases that wave 2 still let through)
+and reports the rollback of all three together only as this residual.

@@ -108,6 +108,12 @@ class Kms:
             return row[0]
         return "ACTIVE" if self._c.execute("SELECT 1 FROM kek WHERE project=?", (project,)).fetchone() else None
 
+    def project_statuses(self) -> dict[str, str]:
+        """Checkpoint 23 pass 3 (P3-PC-03): project -> the status this KMS file records (REVOKED / SHREDDED / ACTIVE),
+        for the plane to compare with the statuses its hash-chained log recorded (the KMS file is not authority)."""
+        with self._lock:
+            return {p: st for p, st in self._c.execute("SELECT project, status FROM project_key ORDER BY project")}
+
     def _usable(self, project: str) -> None:
         st = self.project_status(project)
         if st == "SHREDDED":
@@ -507,6 +513,47 @@ class ProtectedStore:
     # checkpoint 23 fix Fpolicy-08: set by the control plane's data protection: (data class) -> None or raises for
     # a sensitive class while protection is not proved
     sensitive_gate: Callable[[str], None] | None = None
+    # checkpoint 23 pass 3 (P3-PC-03): set by the control plane's data protection: (project) -> the project's latest
+    # key status in the plane's hash-chained log (SHRED_PENDING / SHREDDED: an owner-verified crypto-shred) or None.
+    # The KMS's own tables (dek_destroyed, project_key) are never proof of a shred: a KMS-file writer can write them.
+    shred_status: Callable[[str], str | None] | None = None
+
+    def _destruction_attested(self, project_id: str, record_id: str) -> str | None:
+        """Why the missing data key of an ACTIVE record is a genuine destruction, from sources other than the KMS
+        file; None = not attested (a key LOSS). Attested: a deletion intent of this store naming the record (a
+        deletion in flight: the key is destroyed before the record's status changes, the signed proof follows), or
+        the project's crypto-shred recorded in the plane's log (SHRED_PENDING or SHREDDED). The KMS's tombstone and
+        project status count for nothing here when the control plane composed this store (`shred_status` set); a
+        standalone store has nothing else to go by."""
+        for (records,) in self._c.execute("SELECT records FROM pending WHERE project=?", (project_id,)).fetchall():
+            try:
+                raw = json.loads(records)
+            except ValueError:
+                continue
+            ids = raw.get("ids") if isinstance(raw, dict) else raw
+            if isinstance(ids, list) and record_id in ids:
+                return "a recorded deletion of this record is being completed"
+        if self.shred_status is None:
+            # a standalone store (no control plane: a data backup opened by hand, a unit test) has no log to check
+            # against; the KMS is its only signal. Every store the plane composes sets `shred_status` (strict).
+            if self.kms.was_destroyed(record_id) or self.kms.project_status(project_id) == "SHREDDED":
+                return "the KMS records its destruction (standalone store: no plane log to check it against)"
+            return None
+        try:
+            st = self.shred_status(project_id)
+        except Exception:  # noqa: BLE001 - an unreadable status is no proof
+            st = None
+        if st in ("SHRED_PENDING", "SHREDDED"):
+            return f"the project's crypto-shred is recorded ({st})"
+        return None
+
+    def _key_loss(self, project_id: str, record_id: str, *, kms_says: str | None) -> KeyUnavailable:
+        self.kms.record_key_loss(project_id, f"data key of record {record_id}")
+        extra = (f" The KMS claims it was {kms_says}, but no deletion or recorded shred of the record exists (a "
+                 f"forged KMS tombstone or an incomplete deletion: a data-protection problem).") if kms_says else ""
+        return KeyUnavailable(f"record {record_id}'s data key is missing from the KMS: the key was lost (no deletion "
+                              f"or shred was recorded for it); recover the KMS from its custodian backup.{extra}",
+                              status="LOST")
 
     def write(self, project_id: str, data_class: Any, content: bytes, *, meta: Mapping[str, Any] | None = None) -> str:
         if data_class not in DATA_CLASSES:
@@ -541,28 +588,35 @@ class ProtectedStore:
             raise NotFound(f"no record {record_id} in this project")   # cross-project ids are not even confirmed
         if r[4] != "ACTIVE" or r[3] is None:
             raise NotFound(f"record {record_id} was deleted")
-        dek = self.kms.data_key(project_id, record_id)
+        try:
+            dek = self.kms.data_key(project_id, record_id)
+        except KeyUnavailable as e:
+            # checkpoint 23 pass 3 (P3-PC-03): the KMS's own project status SHREDDED is no proof either
+            if e.key_status != "SHREDDED" or self._destruction_attested(project_id, record_id):
+                raise
+            raise self._key_loss(project_id, record_id, kms_says="shredded with its project") from e
         if dek is None:
-            if self.kms.project_status(project_id) == "SHREDDED" or self.kms.was_destroyed(record_id):
-                raise NotFound(f"record {record_id} was crypto-shredded (its data key was destroyed)")
-            # checkpoint 23 fix wave 2 (P2-POLICY-CORE-04): an ACTIVE record (no deletion, no shred, no proof) whose
-            # data key the KMS lacks is a KEY LOSS (an older KMS copy, a lost key file), recorded and never reported
-            # as a crypto-shred
-            self.kms.record_key_loss(project_id, f"data key of record {record_id}")
-            raise KeyUnavailable(f"record {record_id}'s data key is missing from the KMS: the key was lost (no "
-                                 f"deletion or shred was recorded for it); recover the KMS from its custodian backup",
-                                 status="LOST")
+            why = self._destruction_attested(project_id, record_id)
+            if why is not None:
+                raise NotFound(f"record {record_id} was crypto-shredded (its data key was destroyed: {why})")
+            # checkpoint 23 fix wave 2 (P2-POLICY-CORE-04) / pass 3 (P3-PC-03): an ACTIVE record (no deletion, no
+            # recorded shred, no proof) whose data key the KMS lacks is a KEY LOSS (an older KMS copy, a lost key file,
+            # a forged KMS tombstone), recorded and never reported as a crypto-shred
+            kms_says = ("destroyed (its tombstone)" if self.kms.was_destroyed(record_id) else
+                        "shredded with its project" if self.kms.project_status(project_id) == "SHREDDED" else None)
+            raise self._key_loss(project_id, record_id, kms_says=kms_says)
         return AESGCM(dek).decrypt(r[2], r[3], self._aad(record_id, project_id, r[1]))
 
     def missing_data_keys(self) -> list[tuple[str, str]]:
         """Checkpoint 23 fix wave 2 (P2-POLICY-CORE-04): (project, record) of every ACTIVE record holding ciphertext
-        whose data key the KMS does not hold, outside projects the KMS shredded: a lost key, never a deletion (a
-        deletion or shred changes the record's status and leaves a signed proof)."""
+        whose data key the KMS does not hold: a lost key, never a deletion (a deletion or shred changes the record's
+        status and leaves a signed proof). Pass 3 (P3-PC-03): only a deletion in flight or the project's shred
+        recorded in the plane's log excuses it (`_destruction_attested`); the KMS's own tombstone or project status
+        does not (a KMS-file writer can write both)."""
         out = []
         for rid, project in self._c.execute("SELECT id, project FROM rec WHERE status='ACTIVE' AND ct IS NOT NULL "
                                             "ORDER BY project, id").fetchall():
-            if not self.kms.has_data_key(rid) and self.kms.project_status(project) != "SHREDDED" \
-                    and not self.kms.was_destroyed(rid):
+            if not self.kms.has_data_key(rid) and self._destruction_attested(project, rid) is None:
                 out.append((project, rid))
         return out
 
