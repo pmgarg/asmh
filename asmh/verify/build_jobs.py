@@ -24,7 +24,8 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping
 
 from asmh.arch.api import current_design_record
-from asmh.core.api import ReadView, Unavailable, new_id, thaw
+from asmh.core.api import PolicyDenied, ReadView, Unavailable, new_id, thaw
+from asmh.verify.capabilities import unrouted_obligations
 from asmh.thread.api import CurrentVersions
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation, expected_obligations
 from asmh.verify.jobs import CONTROLLER
@@ -168,6 +169,19 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             approved = {p.entity_id: int(p.data.get("version", 1)) for p in view.projections("requirement")
                         if p.data.get("project_id") == d["project_id"] and p.state == "APPROVED" and not p.data.get("stale")}
             open_reviews = awaited_reviews_open(view, d)
+            # CP22-05: every expected obligation still has a route under the CURRENT approved criteria (the same
+            # texts P07, submit and the TEST_REVIEW analysis route with)
+            if comp is not None and expected:
+                from asmh.verify.product_loop import criteria_texts
+                unrouted = unrouted_obligations(comp, [e["id"] for e in expected],
+                                                criteria_texts=criteria_texts(view, d["project_id"]))
+            else:
+                unrouted = []
+        if unrouted:
+            # deterministic: the controller's bounded refusal (flow._verification_error: recorded, then T10
+            # UNRECOVERABLE with the reason, escalated), never a PASS on tests admitted under an older routing
+            raise PolicyDenied(f"verification refused: obligations without a verification route under the current "
+                               f"approved criteria (CP22-05): {unrouted}")
         if open_reviews:
             # checkpoint 19 (S1.9.6): this run's level 4 waits for a human semantic review; verifying again before it
             # is decided would only ask the same question

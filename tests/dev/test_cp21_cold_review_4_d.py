@@ -37,6 +37,7 @@ from tests.dev.test_integration_controller import A, BUILDER, PRJ, Facts, Integr
 from tests.dev.test_merge_path_integrated import m  # noqa: F401 (fixture)
 from tests.dev.test_verify_proposals import Ports, submit
 from tests.dev.test_verify_service import needs_grader
+from tests.dev.cp23_neutral_texts import NEUTRAL_TEXTS  # CP23 setup: approved, needless criterion texts
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -158,7 +159,7 @@ def test_the_cr0024_analysis_routes_with_the_criteria_texts():
     body = b"def test_x():\n    assert 1 == 1\n"
     with pytest.raises(TypeError):
         TA.analyse(rec, body, o, comp())
-    ok = TA.analyse(rec, body, o, comp(), criteria_texts={})["checks"]["route"]
+    ok = TA.analyse(rec, body, o, comp(), criteria_texts=NEUTRAL_TEXTS)["checks"]["route"]
     bad = TA.analyse(rec, body, o, comp(), criteria_texts=texts)["checks"]["route"]
     assert ok["ok"] is True and bad["ok"] is False and "restart" in bad["detail"]
 

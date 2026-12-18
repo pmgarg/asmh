@@ -457,7 +457,13 @@ class VerificationController:
                     if env_why:        # cp22 Fverify-07: no verification outside the pinned environment (no attempt)
                         out.append({"task": tid, "action": "WAITING", "environment": env_why, "reason": env_why})
                         continue
-                    kw = build_job(r) if build_job is not None else None
+                    try:
+                        kw = build_job(r) if build_job is not None else None
+                    except PolicyDenied as e:
+                        # CP22-05: a job the controller refuses deterministically (an expected obligation with no
+                        # route) takes the bounded refusal path, never an endless ERROR/WAITING loop
+                        out.append(self._verification_error(tid, e))
+                        continue
                     if kw is None:
                         out.append({"task": tid, "action": "WAITING", "reason": "no build verification job composed for it"})
                         continue
