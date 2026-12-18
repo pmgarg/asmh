@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import math
 import os
-import subprocess
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -76,12 +75,19 @@ _RUNNING_LOCK = threading.Lock()
 
 
 def harness_candidate(root: str | Path) -> dict[str, str]:
-    """The running harness checkout {commit, tree}, read from git at `root` (never configured)."""
-    def git(*a: str) -> str:
-        return subprocess.run(["git", *a], cwd=str(root), capture_output=True, text=True, check=True).stdout.strip()
-    if git("status", "--porcelain", "--untracked-files=no"):
-        raise PolicyDenied("the running harness checkout has local changes: it is no candidate (CP17-06)")
-    return {"commit": git("rev-parse", "HEAD"), "tree": git("rev-parse", "HEAD^{tree}")}
+    """The running harness checkout {commit, tree}, read from git at `root` (never configured). Checkpoint 21
+    re-review CP21-04: only a CLEAN IMMUTABLE checkout is a candidate: its content hashes to the commit's tree (git's
+    index is never consulted) and it holds no untracked or ignored input, planted bytecode or code in an output
+    location (asmh.evals.execution_identity.checkout_identity); `git status --untracked-files=no` missed them all."""
+    from asmh.evals.execution_identity import ExecutionIdentityError, checkout_identity
+    try:
+        h = checkout_identity(root)
+    except ExecutionIdentityError as exc:
+        raise PolicyDenied(f"the running harness checkout has no identity: {exc}") from None
+    if h["dirty"] or h["execution"]["unexpected"]:
+        raise PolicyDenied("the running harness checkout differs from its commit or holds inputs outside it: it is "
+                           f"no candidate (CP17-06, CP21-04): {'; '.join(h['execution']['unexpected'][:8])}")
+    return {"commit": h["commit"], "tree": h["tree"]}
 
 
 def project_budget_usd(cp: Any, project_id: str) -> float | None:
