@@ -3,7 +3,7 @@ SUCCEEDED task back to planning (T20, one of MAX_INTEGRATION_RETURNS), including
 outside the candidate (an unreviewed MANDATORY trajectory finding, evidence currency, a moved target, policy). That
 threw away verified candidates, cost real-model rebuilds and escalated on the third time.
 
-Now controller.refusal_kind classifies every merge_decision reason: PLAN (inherent to the candidate: wrong commit,
+Now controller.refusal_kind classifies every merge_decision reason (by its code since cold review 4 N4-03): PLAN (inherent to the candidate: wrong commit,
 failing obligations or evidence, undeclared or unadmitted dependencies, a FAILing merge tree, constraint graph or
 merge-tree session) refuses for good and returns the task to planning; WAIT (everything else, including unknown
 wording) raises MergeNotReady, the request stays AWAITING_VERIFICATION and the worker reports WAITING."""
@@ -15,41 +15,32 @@ import pytest
 
 from asmh.core.api import PolicyDenied, thaw
 from asmh.sched.integration.controller import PLAN, WAIT, MergeNotReady, refusal_kind
+from asmh.verify.api import Reason
 from asmh.thread.api import sign_revocation
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
 from tests.dev.test_merge_path_integrated import OWNER_SEC, m  # noqa: F401 (fixture)
 from tests.dev.test_verify_service import needs_grader
 
 
-@pytest.mark.parametrize("reason, kind", [
-    ("candidate task tsk_x is VERIFYING, not SUCCEEDED after independent verification", WAIT),
-    ("requested commit is not the frozen, verified candidate", PLAN),
-    ("verification evidence incomplete or failing for the candidate: ['TO-ADD FAIL']", PLAN),
-    ("verification evidence incomplete or failing for the candidate: ['TO-ADD: STALE']", WAIT),
-    ("target branch 'main' does not exist on the repository host", WAIT),
-    ("target branch moved (aaaa -> bbbb); re-integrate and re-verify against the current revision", WAIT),
-    ("MANDATORY trajectory constraint failed and is not reviewed: ['TC-1'] (SR-26)", WAIT),
-    ("policy denies MERGE to this branch", WAIT),
-    ("J03: no integration verification of the exact merge tree (current target revision + candidate)", WAIT),
-    ("J03: target branch moved (a -> b); the integration evidence is stale, re-integrate", WAIT),
-    ("J03: integration verification of the merge tree is FAIL", PLAN),
-    ("J03: integration verification of the merge tree is CONFLICT", PLAN),
-    ("J03: Git's merge tree differs from the tested tree", WAIT),
-    ("C19.5/P17: the candidate imports packages never admitted as product dependencies: ['x']", PLAN),
-    ("C19.5/FR-RL-01: dependencies of the merge tree are not admitted: ['y']", PLAN),
-    ("C19.5/FR-RL-01: asmh.deps.json declares dependencies but no dependency controller is composed (fail closed)", WAIT),
-    ("P13/FR-RQ-09: constraint graph over the merge tree is FAIL", PLAN),
-    ("P13/FR-RQ-09: constraint graph over the merge tree is UNVERIFIABLE", WAIT),
-    ("FR-VR-37/K04: merge-tree session pvs_1 is FAIL; open defects ['d1']", PLAN),
-    ("FR-VR-37/K04: no CURRENT MERGE_CANDIDATE product validation of tree t", WAIT),
-    ("FR-VR-37/K04: merge-tree session pvs_1 is UNVERIFIABLE; open defects []", WAIT),
-    ("C13.2/G22: current evidence of the candidate is not PASS: ['TO-ADD']", PLAN),
-    ("no current evidence for the candidate", WAIT),
-    ("1 side-effect intents on main are not reconciled (merge policy: reconcile first)", WAIT),
-    ("something nobody classified yet", WAIT),
+@pytest.mark.parametrize("code, kind", [
+    ("TASK_NOT_SUCCEEDED", WAIT), ("CANDIDATE_NOT_CURRENT", WAIT), ("OBLIGATIONS_FAIL", PLAN),
+    ("OBLIGATIONS_INCOMPLETE", WAIT), ("TARGET_MISSING", WAIT), ("TARGET_MOVED", WAIT), ("TRAJECTORY_OPEN", WAIT),
+    ("POLICY_DENIES", WAIT), ("J03_MISSING", WAIT), ("J03_STALE", WAIT), ("J03_FAILED", PLAN), ("J03_NOT_PASS", WAIT),
+    ("J03_TREE_DIFFERS", WAIT), ("UNDECLARED_DEPENDENCIES", PLAN), ("DEPENDENCIES_NOT_ADMITTED", PLAN),
+    ("DEPENDENCY_CHECK_ERROR", WAIT), ("NO_DEPENDENCY_CONTROLLER", WAIT), ("CONSTRAINT_GRAPH_FAIL", PLAN),
+    ("CONSTRAINT_GRAPH_NOT_PASS", WAIT), ("PV_SESSION_FAILED", PLAN), ("PV_NO_SESSION", WAIT), ("PV_NOT_PASS", WAIT),
+    ("EVIDENCE_NOT_PASS", PLAN), ("NO_EVIDENCE", WAIT), ("INTENTS_UNRECONCILED", WAIT), ("NOBODY_NAMED_THIS", WAIT),
 ])
-def test_every_merge_decision_reason_is_classified(reason, kind):
-    assert refusal_kind(reason) == kind
+def test_every_merge_decision_reason_is_classified_by_its_code(code, kind):
+    """Cold review 4 N4-03: by code (asmh.verify.api Reason), never by wording."""
+    assert refusal_kind(Reason(code, "any wording at all")) == kind
+
+
+@pytest.mark.parametrize("text", ["J03: integration verification of the merge tree is FAIL",
+                                  "requested commit is not the frozen, verified candidate",
+                                  "C13.2/G22: current evidence of the candidate is not PASS: ['TO-ADD']"])
+def test_a_reason_without_a_code_is_a_wait_whatever_its_wording(text):
+    assert refusal_kind(text) == WAIT
 
 
 @needs_grader

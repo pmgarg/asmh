@@ -41,18 +41,18 @@ def comp():
 
 
 def test_supported_shapes_still_route():
-    assert obligation_route(cli(), comp()) == (PRODUCT_JOURNEY, None)
-    assert obligation_route(cli(expected={"side_effects": [WD]}), comp()) == (PRODUCT_JOURNEY, None)
+    assert obligation_route(cli(), comp(), criteria_texts={}) == (PRODUCT_JOURNEY, None)
+    assert obligation_route(cli(expected={"side_effects": [WD]}), comp(), criteria_texts={}) == (PRODUCT_JOURNEY, None)
     assert obligation_route(cli(expected={"state_changes": ["the export exists"]}, ops=("CONTAINS",)),
-                            comp()) == (PRODUCT_JOURNEY, None)
+                            comp(), criteria_texts={}) == (PRODUCT_JOURNEY, None)
     assert obligation_route(cli(sequence=["run export", "restart the product", "check export.csv"]),
-                            comp()) == (PRODUCT_JOURNEY, None)                   # journeys can restart
-    assert obligation_route(ob(tier=1, expected={"side_effects": [WD]}), comp()) == (BLACK_BOX_TEST, None)
+                            comp(), criteria_texts={}) == (PRODUCT_JOURNEY, None)                   # journeys can restart
+    assert obligation_route(ob(tier=1, expected={"side_effects": [WD]}), comp(), criteria_texts={}) == (BLACK_BOX_TEST, None)
     assert obligation_route(ob(expected={"side_effects": [WD, "removes tmp.lock from the working directory"]}),
-                            comp())[0] is None                                   # "tmp" = TRANSIENT, still a gap
+                            comp(), criteria_texts={})[0] is None                                   # "tmp" = TRANSIENT, still a gap
     assert obligation_route(ob(expected={"side_effects": [WD, "removes old.csv from the working directory"]}),
-                            comp()) == (BLACK_BOX_TEST, None)                    # compound, all observed
-    assert obligation_route(ob(tier=1, ifs=("IF-ADD",)), comp()) == (IN_PROCESS_TEST, None)
+                            comp(), criteria_texts={}) == (BLACK_BOX_TEST, None)                    # compound, all observed
+    assert obligation_route(ob(tier=1, ifs=("IF-ADD",)), comp(), criteria_texts={}) == (IN_PROCESS_TEST, None)
 
 
 @pytest.mark.parametrize("o, needle", [
@@ -85,12 +85,12 @@ def test_supported_shapes_still_route():
     (ob(tier=1, sequence=["add", "reboot", "read"]), "restart"),
 ])
 def test_every_route_checks_every_need(o, needle):
-    route, why = obligation_route(o, comp())
+    route, why = obligation_route(o, comp(), criteria_texts={})
     assert route is None and needle in why, (route, why)
     c = dict(comp(), test_obligations=[o])
-    assert unroutable(c) == [why]
+    assert unroutable(c, criteria_texts={}) == [why]
     for mode in ("BLACK_BOX", "IN_PROCESS"):
-        assert "no verification route" in route_problem_for_test({"mode": mode}, o, comp())
+        assert "no verification route" in route_problem_for_test({"mode": mode}, o, comp(), criteria_texts={})
 
 
 @pytest.mark.parametrize("text", ["writes ../out.json", "creates data/../../x.txt", 'writes "../x.txt"',

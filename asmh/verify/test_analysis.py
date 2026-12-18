@@ -374,9 +374,10 @@ def _value_present(v: str, raw: str, tree: ast.Module) -> bool:
 
 
 def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapping | None = None, *,
-            values: Iterable[str] | None = None, polarity: str | None = None) -> dict:
+            criteria_texts: Mapping, values: Iterable[str] | None = None, polarity: str | None = None) -> dict:
     """The deterministic CR-0024 checks of one protected test (results only). ``ok`` is True only when every applicable
-    check passed; a check that cannot be applied says why and is never counted as passed."""
+    check passed; a check that cannot be applied says why and is never counted as passed. ``criteria_texts`` (required,
+    cold review 4 N4-04): the approved criteria's given/when/then, routed with as at every other gate."""
     from asmh.verify.capabilities import route_problem_for_test
     checks: dict[str, dict] = {}
     try:
@@ -414,7 +415,7 @@ def analyse(record: Mapping, body: bytes, obligation: Mapping, compilation: Mapp
                                    f"criterion polarity {polarity}: no assertion of an error or refusal"}
     else:
         checks["negative_case"] = {"ok": None, "detail": "not applicable"}
-    why = route_problem_for_test(record, obligation, compilation or {})
+    why = route_problem_for_test(record, obligation, compilation or {}, criteria_texts=criteria_texts)
     checks["route"] = {"ok": why is None, "detail": why or ""}
     applicable = [c["ok"] for c in checks.values() if c["ok"] is not None]
     return {"version": ANALYSIS_VERSION, "ok": bool(applicable) and all(applicable), "checks": checks}

@@ -199,7 +199,9 @@ def test_h08n2_failing_or_missing_evidence_and_other_commit_refused(tmp_path):
     assert any("not the frozen" in x for x in E) and any("evidence" in x for x in E) and any("J03" in x for x in E)
     with pytest.raises(PolicyDenied):
         w.ctl.authorise(mr)
-    assert w.ctl.requests[mr].status == "REFUSED"
+    # cold review 4 N4-03: a request whose commit is not the task's current candidate is SUPERSEDED (closed, never a
+    # refusal of the task's candidate: nothing goes back to planning)
+    assert w.ctl.requests[mr].status == "SUPERSEDED"
 
 
 @needs_grader
