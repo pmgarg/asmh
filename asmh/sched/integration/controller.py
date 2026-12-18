@@ -384,8 +384,12 @@ class IntegrationController:
         tree = mr.integration.record["tree"] if ok else None
         und = c.undeclared_dependencies(mr.task)
         if und:
-            E.append(Reason("UNDECLARED_DEPENDENCIES", f"C19.5/P17: the candidate imports packages never admitted as "
-                                                       f"product dependencies: {und}"))
+            # checkpoint 24 (AT-FR-TG-12, AU7-H08n2): when the check could not run (no frozen candidate yet, no reader,
+            # the changes unreadable: the port marks those DEPENDENCY_CHECK_ERROR) it is a wait, never a refusal
+            # inherent to the candidate (N3-07); only packages found undeclared refuse it
+            errored = not t.get("candidate") or all(getattr(u, "code", None) == "DEPENDENCY_CHECK_ERROR" for u in und)
+            E.append(Reason("DEPENDENCY_CHECK_ERROR" if errored else "UNDECLARED_DEPENDENCIES",
+                            f"C19.5/P17: the candidate imports packages never admitted as product dependencies: {und}"))
         if tree and c.dependencies is not None:
             dep, errored = self._dependency_problems(c, mr.task, tree)
             if dep:
