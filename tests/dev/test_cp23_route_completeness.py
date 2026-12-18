@@ -58,7 +58,9 @@ def bt(given="a running service", when="a client sends POST /readings", then="th
     """An approved criterion text as production gives it: given/when/then and the requirement version it is current at."""
     out = {"given": given, "when": when, "then": then}
     if req is not None:
-        out["requirement"] = dict(req)
+        # (checkpoint 23 Fverify-01 setup: the production binding also carries the requirement's kind and statement)
+        from tests.dev.cp23_neutral_texts import NEUTRAL_REQUIREMENT
+        out["requirement"] = {**NEUTRAL_REQUIREMENT, **dict(req)}
     return out
 
 
@@ -365,7 +367,8 @@ def test_composed_production_path_refuses_at_every_gate_and_a_supported_route_co
             a = TA.analyse({"mode": "BLACK_BOX", "obligation_id": "TO-ADD"}, BB_BODY, o, comp, criteria_texts=tx)
             assert a["checks"]["route"]["ok"] is False, a                              # TEST_REVIEW analysis
             pq = product_qualification(evidence_store_of=b.evidence.store, protected_store_of=lambda pid: b.store,
-                                       evidence_status=evidence_status, policy_digest_of=lambda pid: POLICY["digest"])
+                                       evidence_status=evidence_status, policy_digest_of=lambda pid: POLICY["digest"],
+                                       environment_digest_of=b.versions_env)   # Fverify-03 setup: live environment
             scope = pq(view, b.p.prj)                                                   # product qualification
             assert not scope["qualifying"]
             assert any("TO-ADD has no verification route" in x for x in scope["problems"]), scope["problems"]

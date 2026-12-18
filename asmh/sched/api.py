@@ -37,3 +37,13 @@ __all__ = ["SANDBOX_WORKER", "sandbox_worker", "vacuity_run", "spec_denial", "sp
            "BUDGET_EXHAUSTED", "FIRST_CALL_FLOOR", "BudgetControl", "budget_reserved",
            "RTO_LIMIT_S", "RecoveryManager", "RecoveryOutcome",
            "RESEARCH_PLAN", "approved_criteria", "compilation_of", "current_design_record", "derive_coverage"]
+
+
+def currency_problem(cp, plane):
+    """Checkpoint 23 full review Fverify-03: why the control plane's currency readers of the plane's project are not the
+    plane's env-bound readers (None: they are); asmh.sched.integration.plane.currency_problem."""
+    from asmh.sched.integration.plane import currency_problem as _problem
+    return _problem(cp, plane)
+
+
+__all__ += ["currency_problem"]

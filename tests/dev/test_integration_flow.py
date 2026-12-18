@@ -3320,12 +3320,16 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
         p.cp.protected_stores.update(resume["protected"])
     from asmh.evals.api import protocol_digest
     from asmh.verify.api import verification_versions
-    versions.append(verification_versions(p.eng, p.cp.protected_store_of, policy_digest_of=lambda pid: POL))
+    # checkpoint 23 Fverify-03 setup: until the verification plane is composed (it replaces both readers with its
+    # env-bound ones) nothing is verified and no live environment is known: nothing is current
+    versions.append(verification_versions(p.eng, p.cp.protected_store_of, policy_digest_of=lambda pid: POL,
+                                          environment_digest_of=None))
     if evidence is not None:
         from asmh.thread.api import evidence_status
         from asmh.verify.api import system_evidence
         sysev.append(system_evidence(evidence_store_of=evidence.store, protected_store_of=p.cp.protected_store_of,
-                                     evidence_status=evidence_status, policy_digest_of=lambda pid: POL))
+                                     evidence_status=evidence_status, policy_digest_of=lambda pid: POL,
+                                     environment_digest_of=None))
         p.sysev = sysev                     # run 37: rebound with the product suite once product validation exists
     p.task_budget = runtime.TASK_BUDGET if runtime else BUDGET
     p.registration = registration

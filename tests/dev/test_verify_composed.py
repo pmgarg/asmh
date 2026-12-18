@@ -29,7 +29,9 @@ class Composed:
         self.evidence = IF.Evidence(producer, verifier, tmp_path)
         self.evidence.versions = lambda pid, task_data: self.cur.get(pid) or CurrentVersions()
         self.p = IF.Platform(InMemoryStateStore(), evidence=self.evidence)
-        _, self.task = IF.to_implementation(self.p)
+        rid, self.task = IF.to_implementation(self.p)
+        from tests.dev.test_verify_build_jobs import commit_design
+        commit_design(self.p, rid, ("TO-ADD",))               # Fverify-02 setup: the committed expected set
         self.p.tick()
         tok = IF.run_task(self.p, self.task)
         self.p.fire("task", self.task, "T06", IF.RUNTIME, token=tok)

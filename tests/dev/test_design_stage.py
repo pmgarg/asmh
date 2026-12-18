@@ -65,7 +65,10 @@ class World:
         # CP23 (CP22-05) setup: an APPROVED requirement carries its criteria's given/when/then (as in production);
         # routing refuses a criterion with no approved text, so a World without them had no routable obligation
         self.engine.create("requirement", self.rid, project_id=self.prj, actor=SVC, idempotency_key="r",
-                           data={"project_id": self.prj, "criteria": self.crit,
+                           # (checkpoint 23 Fverify-01 setup: and the K5-required kind and statement; routing
+                           # refuses a requirement binding without them)
+                           data={"project_id": self.prj, "criteria": self.crit, "kind": "FUNCTIONAL",
+                                 "statement": "A client can submit a form.",
                                  "acceptance_criteria": [{"id": c, "given": "the service is running",
                                                           "when": "a client sends POST /submit",
                                                           "then": "the response is HTTP 201"} for c in self.crit]})

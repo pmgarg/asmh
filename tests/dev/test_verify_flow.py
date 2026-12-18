@@ -81,7 +81,9 @@ class Flow:
         producer, bverifier = signing
         self.evidence = IF.Evidence(producer, bverifier, tmp_path)
         self.p = IF.Platform(InMemoryStateStore(), evidence=self.evidence)
-        _, self.task = IF.to_implementation(self.p)
+        rid, self.task = IF.to_implementation(self.p)
+        from tests.dev.test_verify_build_jobs import commit_design
+        commit_design(self.p, rid, ("TO-ADD", "TO-MUL"))     # Fverify-02 setup: the committed expected set
         self.p.tick()
         tok = IF.run_task(self.p, self.task)
         self.p.fire("task", self.task, "T06", IF.RUNTIME, token=tok)                 # run completed -> VERIFYING

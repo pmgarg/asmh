@@ -103,7 +103,7 @@ class World:
             wait=lambda s: None)
 
     def _plane(self, pid):
-        plane = PlaneStandIn(pid)
+        plane = PlaneStandIn(pid, cp=self.cp)
         self.planes.append((pid, plane))
         return plane
 
@@ -121,16 +121,39 @@ class World:
         return pid
 
 
+class _StandInEnvironment:
+    def current_digest(self):
+        return "sha256:" + "e" * 64
+
+
 class PlaneStandIn:
     """Stands for D's VerificationPlane of one project (asmh.sched.integration.plane; composed for real in
     tests/dev/test_verification_plane.py and the trial harness): its workers record the projects they are run for;
     its product qualification (CP20-02, D's product_qualification composed on the plane's ports) is a marker the
     runner must bind into the qualification test review."""
 
-    def __init__(self, pid, names=("verification", "system", "integration"), product=True):
+    def __init__(self, pid, names=("verification", "system", "integration"), product=True, cp=None):
         self.project_id, self.names, self.ran = pid, names, []
         self.product_qualification = (lambda view, q: {"qualifying": False, "problems": ["stand-in"]}) \
             if product else None
+        # checkpoint 23 Fverify-03 setup: a plane's currency readers are bound to its live environment and registered
+        # on the control plane (as asmh.sched.integration.plane.verification_plane does); the runner checks both
+        self.environment = _StandInEnvironment()
+        self.versions = lambda pid_, d: None
+        self.system_evidence = lambda view, pid_: []
+        for fn in (self.versions, self.system_evidence):
+            fn.environment_digest_of = self.environment.current_digest
+        if self.product_qualification is not None:
+            self.product_qualification.environment_digest_of = self.environment.current_digest
+        if cp is not None:                    # the stand-in control plane has no register_currency: its registry
+            if getattr(cp, "currency_ports", None) is None:
+                cp.currency_ports = {}
+            cp.currency_ports[pid] = (self.versions, self.system_evidence)
+
+    def __setattr__(self, name, value):
+        if name == "product_qualification" and callable(value) and "environment" in self.__dict__:
+            value.environment_digest_of = self.environment.current_digest      # a test's own reader, same binding
+        object.__setattr__(self, name, value)
 
     def workers(self):
         return {n: (lambda pid, n=n: self.ran.append((n, pid)) or []) for n in self.names}
@@ -814,7 +837,7 @@ def test_concurrent_trials_on_their_own_planes_are_each_qualified_on_their_own_p
     w.runner = w._runner()
 
     def plane(pid):                      # each project's plane: its product reader names the plane it belongs to
-        pl = PlaneStandIn(pid)
+        pl = PlaneStandIn(pid, cp=w.cp)
         pl.product_qualification = lambda view, q, mine=pid: {"plane": mine, "asked": q, "qualifying": False,
                                                               "problems": [f"read on the plane of {mine}"]}
         w.planes.append((pid, pl))
@@ -885,7 +908,7 @@ def _kw(w):
                 create_project=w.create, protected_sources=dict, grader=w._grade, sign=lambda f, b: {},
                 service=SERVICE, costs_of=dict, human_minutes_of=dict, human=None,
                 protected_roots_of=lambda: w.roots, test_review=w.test_review,
-                verification_plane_of=lambda pid: PlaneStandIn(pid))
+                verification_plane_of=lambda pid: PlaneStandIn(pid, cp=w.cp))
 
 
 @pytest.mark.parametrize("gaps", [

@@ -108,3 +108,22 @@ trigger is left for a later CR.
 - Release machine guards (L03..L14 product_evidence_current, approval binding to evidence) are disabled in phase 1;
   when enabled they must read evidence through the same composed `environment_digest_of`.
 - A gate can use an identity up to `ttl_s` (5 s) old; verification itself always reads fresh.
+
+### Checkpoint 23 fix wave (full review area verify, Fverify-03 and Fverify-04), within the owner decision above
+- Fverify-03: `environment_digest_of` is now a REQUIRED argument of `verification_versions`, `system_evidence` and
+  `product_qualification`, and `system_versions(environment_digest)` is required (the `RECORDED` fallback to the
+  record's own environment is removed). None means no live environment is known: nothing is current. The verification
+  plane registers its env-bound readers on the control plane per project (`ControlPlane.register_currency`; T12, T22,
+  P10 trace versions and P12 read them before any free constructor kwarg), and `QualifiedTrialRunner` refuses a trial
+  project whose registered readers are not the plane's readers bound to the plane's own `EnvironmentCurrency`
+  (`asmh.sched.api.currency_problem`).
+- Fverify-04: the product-validation environment identity (`ProductValidation.environment`, the preimage of
+  `suite_environments[PRODUCT_SUITE_ID]` and of merge-session environments) now includes the content id of the PV
+  runner image and of the browser image (`docker image inspect {{.Id}}`, read live, reused <= 5 s). A rebuilt image
+  under the same tag is another environment: CLI-only criterion evidence and merge sessions of the old one read
+  STALE. An image that cannot be inspected: `product_suite` is None (STALE), the merge check WAITs
+  (`PV_ENVIRONMENT_UNAVAILABLE`).
+- Contract delta: K3 section 1 unchanged in shape; the PV environment preimage adds `image_id` and
+  `browser_image_id`. New integration reason code `PV_ENVIRONMENT_UNAVAILABLE` (WAIT). No K2 change.
+- Left open: the PV session still runs the image by tag, so a rebuild in the seconds between the inspection and
+  `docker run` is not detected (TOCTOU, the same class as the verifier executor's identity check).

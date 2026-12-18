@@ -11,6 +11,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 NEUTRAL = {"given": "a running service", "when": "a client calls the operation", "then": "it answers as specified"}
+# checkpoint 23 Fverify-01 setup: a production binding carries the requirement's kind and statement (a FUNCTIONAL
+# requirement whose statement adds no need); routing refuses a binding without them
+NEUTRAL_REQUIREMENT = {"kind": "FUNCTIONAL", "statement": "The service answers the operation as specified."}
 
 
 class NeutralTexts(Mapping):
@@ -28,7 +31,8 @@ class NeutralTexts(Mapping):
     def __getitem__(self, key):
         if isinstance(key, str) and key.strip():
             rid = key.partition(".")[0]
-            return dict(NEUTRAL, **({"requirement": {"id": rid, "version": self.versions[rid]}}
+            # Fverify-01 setup: the production binding also carries the requirement's kind and statement (neutral)
+            return dict(NEUTRAL, **({"requirement": {"id": rid, "version": self.versions[rid], **NEUTRAL_REQUIREMENT}}
                                     if rid in self.versions else {}))
         raise KeyError(key)
 

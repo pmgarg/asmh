@@ -41,7 +41,7 @@ from tests.dev import test_integration_flow as IF
 from tests.dev import test_verify_isolation as TVI
 from tests.dev import test_verify_service as TVS
 from tests.dev.test_cli_only_criteria import itf
-from tests.dev.test_cp20_product_qualification_scope import INTEGRATION, Verifier
+from tests.dev.test_cp20_product_qualification_scope import FAKE_ENV, INTEGRATION, Verifier
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_verify_build_jobs import POLICY, PRODUCT
 from tests.dev.test_verify_service import needs_grader
@@ -63,7 +63,8 @@ class MultiTaskProduct:
                                **reviewer_principals(trust)})
         self.p = IF.Platform(InMemoryStateStore(), evidence=self.evidence, directory=directory)
         self.store_of = self.p.cp.protected_store_of
-        self.versions = verification_versions(self.p.eng, self.store_of, policy_digest_of=lambda pid: POLICY["digest"])
+        self.versions = verification_versions(self.p.eng, self.store_of, policy_digest_of=lambda pid: POLICY["digest"],
+                                              environment_digest_of=lambda: FAKE_ENV)   # Fverify-03 setup
         # two build tasks from one planning cycle
         self.rid, planner = IF.to_planning(self.p)
         self.crit = f"{self.rid}.AC1"
@@ -106,7 +107,8 @@ class MultiTaskProduct:
         # D's product reader over the same ports the verification plane composes for system_evidence
         self.product = product_qualification(evidence_store_of=self.evidence.store, protected_store_of=self.store_of,
                                              evidence_status=evidence_status,
-                                             policy_digest_of=lambda pid: POLICY["digest"])
+                                             policy_digest_of=lambda pid: POLICY["digest"],
+                                             environment_digest_of=lambda: FAKE_ENV)    # Fverify-03 setup
         # cold review 3 N3-05: the project's own vacuity executor and test port, registered on the control plane as
         # its verification plane registers them; the review reads them from there (it has none of its own)
         self.p.cp.register_vacuity(self.p.prj, DockerExecutor(), lambda: PRODUCT["service_port"])

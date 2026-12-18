@@ -101,3 +101,24 @@ C. Typed needs on each acceptance criterion (requirement schema, C's records) in
 
 Pending. Until decided: option A is in force; CP19-03 and CP20-03 remain OPEN; no qualification claim of complete need
 coverage is made.
+
+## Checkpoint 23 fix wave: Fverify-01 (full review, area verify), in force without a K5 change
+
+The full review found that routing never read the approved requirement's own `statement` or, for a NON_FUNCTIONAL
+requirement, its `quality_characteristic` and `target` (K5 requirement.schema.json). Implemented (branch cp23-ff):
+
+* Every approved criterion text carries its requirement binding {id, version, kind, statement,
+  quality_characteristic, target}, all read from the same committed APPROVED record as the version
+  (`asmh.verify.capabilities.criterion_text_entry`, the one builder used by `product_loop.criteria_texts`,
+  `design_stage.approved_criterion_texts` and the archive replay `run_archive._criteria`).
+* The statement and target are scanned for every need class like criterion text (concurrency, dependency, events,
+  timing, restart, hardware, unresolved wording).
+* Fail closed: a NON_FUNCTIONAL requirement, or any requirement with a quality characteristic or target, is refused
+  for every phase 1 route (`NEED_NFR_ACCEPTANCE`, a CAPABILITY_GAP: P07 escalates it to the owner; submit, the
+  TEST_REVIEW analysis, task/system verification and product qualification refuse). This holds until a measurable
+  acceptance harness exists or the owner records an explicit gap.
+* A binding without the requirement's kind (K5 enum) and non-empty statement is refused (`NEED_CRITERION_CURRENT`).
+
+Contract delta: none to K5/K3 schemas. New routing reason code `NEED_NFR_ACCEPTANCE` (ROUTE_REASON_KINDS:
+CAPABILITY_GAP). If option B or C is approved, typed NFR needs (e.g. a `TIMING_BOUND`/`LOAD` class with the target as
+a typed bound) should replace the blanket NFR refusal; until then CP19-03/CP20-03 stay OPEN.

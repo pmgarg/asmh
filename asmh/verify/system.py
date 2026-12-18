@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.arch.api import current_design_record
-from asmh.core.api import AsmhError, Conflict, ReadView, new_id, record_digest, thaw
+from asmh.core.api import AsmhError, Conflict, PolicyDenied, ReadView, new_id, record_digest, thaw
 from asmh.verify.attempts import attempt_tests, executor_of, finish_attempt, recover_attempts, start_attempt
 from asmh.verify.build_jobs import SUITE_ID
 from asmh.verify.environments import record_environment
@@ -95,6 +95,19 @@ def system_scope(compilation: Mapping, criteria: tuple[str, ...]) -> dict:
     return {"cli_criteria": tuple(c for c in criteria if c in cli), "expected": expected, "level2": served,
             "uncovered": tuple(c for c in served if c not in covered),
             "obligation_criteria": {e["id"]: [c for c in covers.get(e["id"], ()) if c in served] for e in expected}}
+
+
+def committed_system_expected(engine: Any, project_id: str) -> list[str] | None:
+    """Fverify-02: the ids of the obligations a system verification of the project must verify, from committed state
+    (system_scope of the CURRENT design compilation over the in-scope criteria: what system_jobs gives). None: no
+    current valid design compilation (the strict rule of an old caller then applies)."""
+    with engine.store.read() as u:
+        view = ReadView(u)
+        criteria, _versions = in_scope_criteria(view, project_id)
+        comp, _why = _compilation(current_design_record(view, project_id))
+    if comp is None:
+        return None
+    return sorted(e["id"] for e in system_scope(comp, criteria)["expected"])
 
 
 def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Callable[[str], Mapping | None],
@@ -189,6 +202,16 @@ class SystemVerification:
         with self.engine.store.read() as u:
             if any(r["request_id"] == request_id for r in self._records(ReadView(u), project_id)):
                 raise Conflict(f"system verification request {request_id} is already served")
+        # checkpoint 23 full review Fverify-02: with a current design, the expected obligation set is the one derived
+        # from committed state (system_scope over the in-scope criteria), whatever the caller passes; an absent,
+        # partial or padded set is refused before any attempt, and the committed set is re-routed in full below
+        committed = committed_system_expected(self.engine, project_id)
+        if committed is not None:
+            from asmh.verify.build_jobs import expected_set_problem
+            mismatch = expected_set_problem(expected, committed)
+            if mismatch:
+                raise PolicyDenied(f"system verification refused: {mismatch} (Fverify-02: the committed set is "
+                                   "verified, never a caller's)")
         aid = start_attempt(self.engine, project_id, subject={"kind": "system_request", "id": request_id},
                             run_id=None, candidate=candidate, clock=self.clock)          # review CP16-01
         self._live.add(aid)
@@ -210,11 +233,12 @@ class SystemVerification:
         crit = tuple(criteria) if criteria is not None else tuple(plan.criteria)
         outcome, problems, cli_ids, missing = self._judge(project_id, run, ids, plan, crit, expected, tuple(cli_criteria),
                                                           tuple(uncovered), tree)
-        if expected is not None:
-            # CP22-05: re-checked from committed state, whoever built the job (no alternate route)
+        if expected is not None or committed is not None:
+            # CP22-05: re-checked from committed state, whoever built the job (no alternate route); Fverify-02: over
+            # the committed expected set
             from asmh.verify.build_jobs import current_unrouted
-            unrouted = sorted(set(unrouted) | set(current_unrouted(self.engine, project_id,
-                                                                   [dict(e).get("id") for e in expected])))
+            oids = committed if committed is not None else [dict(e).get("id") for e in expected]
+            unrouted = sorted(set(unrouted) | set(current_unrouted(self.engine, project_id, oids)))
         if tuple(unrouted):
             # CP22-05: an expected obligation with no route under the current approved criteria is never PASS
             problems = list(problems) + [f"obligations without a verification route (CP22-05): {list(unrouted)}"]
@@ -368,11 +392,8 @@ def not_current_system_record(view: Any, project_id: str, rec: Mapping) -> list[
     return out
 
 
-RECORDED = object()      # system_versions: the environment the record itself names (no live environment composed)
-
-
 def system_versions(view: Any, project_id: str, rec: Mapping, store: Any, policy_digest: str | None,
-                    environment_digest: Any = RECORDED, product_suite: tuple[str, str] | None = None):
+                    environment_digest: str | None, product_suite: tuple[str, str] | None = None):
     """CurrentVersions of a system record: the integrated candidate, the requirements, protected suite and policy in force,
     and (run 37) with ``product_suite`` = (ACTIVE manifest digest, product-validation environment digest) the product
     validation suite, current only in its own environment (B's suite_environments), for the CLI-only criteria records."""
@@ -385,16 +406,15 @@ def system_versions(view: Any, project_id: str, rec: Mapping, store: Any, policy
         extra["suite_environments"] = {PRODUCT_SUITE_ID: product_suite[1]}
     return CurrentVersions(requirements=versions, source_commit=rec["candidate"],
                            artifact_digests=frozenset([rec["candidate_digest"]]), suites=suites,
-                           # cp22 Fverify-07: a composed live environment is never replaced by the record's own one;
-                           # None (not the pinned environment) leaves nothing current (fail closed)
-                           environment_digest=(rec["environment_digest"] if environment_digest is RECORDED
-                                               else environment_digest),
+                           # cp22 Fverify-07 / checkpoint 23 Fverify-03: the live environment (required), never the
+                           # record's own one; None (unknown, or not the pinned one) leaves nothing current
+                           environment_digest=environment_digest,
                            policy_bundle_digest=policy_digest, **extra)
 
 
 def system_evidence(*, evidence_store_of: Callable[[str], Any], protected_store_of: Callable[[str], Any],
                     evidence_status: Callable[..., str], policy_digest_of: Callable[[str], str | None],
-                    environment_digest_of: Callable[[], str] | None = None,
+                    environment_digest_of: Callable[[], str | None] | None,
                     product_suite_of: Callable[[str], tuple[str, str] | None] | None = None
                     ) -> Callable[[Any, str], list[str]]:
     """Reader for A's ``system_evidence_current`` port: (view, project_id) -> outcomes of the latest system verification.
@@ -416,7 +436,7 @@ def system_evidence(*, evidence_store_of: Callable[[str], Any], protected_store_
         if set(crit) - set(rec["criteria"]):
             out.append("SCOPE_CHANGED")
         cur = system_versions(view, project_id, rec, protected_store_of(project_id), policy_digest_of(project_id),
-                              environment_digest_of() if environment_digest_of else RECORDED,
+                              environment_digest_of() if environment_digest_of is not None else None,
                               product_suite_of(project_id) if product_suite_of is not None else None)
         revoked = store.revoked_ids()
         for eid in rec["evidence"].values():
@@ -429,6 +449,7 @@ def system_evidence(*, evidence_store_of: Callable[[str], Any], protected_store_
             out.append(e["result"]["outcome"] if st == "CURRENT" and e["subject"]["source_commit"] == rec["candidate"]
                        else st)
         return out if rec["evidence"] else out + ["NO_EVIDENCE"]
+    outcomes.environment_digest_of = environment_digest_of      # Fverify-03: what the qualified runner checks
     return outcomes
 
 
@@ -497,7 +518,7 @@ def system_failed(view: Any, project_id: str) -> bool:
     return rec is not None and rec["outcome"] == "FAIL"
 
 
-__all__ = ["RECORDED", "SYSTEM_RECORD", "SystemVerification", "in_scope_criteria", "integrated_baseline", "integrated_candidate",
+__all__ = ["SYSTEM_RECORD", "SystemVerification", "in_scope_criteria", "integrated_baseline", "integrated_candidate",
            "latest_system_request", "not_current_system_record", "request_system_rerun", "system_evidence", "system_failed", "system_failure",
            "system_jobs", "system_limitation", "system_scope", "system_versions"]
 

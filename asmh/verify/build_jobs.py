@@ -59,7 +59,7 @@ def claims_of(result: Mapping, criteria) -> tuple[dict, ...]:
 
 
 def verification_versions(engine: Any, store_of: Callable[[str], Any], *, policy_digest_of: Callable[[str], str | None],
-                          environment_digest_of: Callable[[], str] | None = None,
+                          environment_digest_of: Callable[[], str | None] | None,
                           product_suite_of: Callable[[str], tuple[str, str] | None] | None = None
                           ) -> Callable[[str, Mapping], CurrentVersions]:
     """B's ``current_versions_of`` port from committed state (no test hook): (project_id, task data) -> CurrentVersions.
@@ -69,8 +69,10 @@ def verification_versions(engine: Any, store_of: Callable[[str], Any], *, policy
     * source_commit / artifact_digests: the frozen candidate the controller's verification job of the task's CURRENT run
       recorded (``verification_job``: candidate, candidate_digest); a job of another run counts as none;
     * suites: the protected store's digest NOW (a changed suite makes evidence STALE), not the digest the run recorded;
-    * environment_digest: ``environment_digest_of()`` (the executor's identity now) when composed, else the digest the
-      job recorded; policy_bundle_digest: ``policy_digest_of(project_id)``.
+    * environment_digest: ``environment_digest_of()``, the live verification environment (EnvironmentCurrency
+      .current_digest); REQUIRED (checkpoint 23 full review Fverify-03): never the digest the job recorded. None
+      (passed explicitly) means no live environment is known: no evidence is current (fail closed);
+      policy_bundle_digest: ``policy_digest_of(project_id)``.
     * product validation (run 32, CR-0018): ``product_suite_of(project_id)`` -> (ACTIVE manifest digest, product
       validation environment digest) or None (ProductValidation.product_suite): suite PRODUCT_SUITE_ID at that digest,
       current only in that environment (B's ``suite_environments``; K3 section 3), never in the verifier's.
@@ -83,7 +85,7 @@ def verification_versions(engine: Any, store_of: Callable[[str], Any], *, policy
         job = d.get("verification_job") if isinstance(d.get("verification_job"), Mapping) else {}
         mine = job.get("run_id") is not None and job.get("run_id") == d.get("current_run_id")
         store = store_of(project_id)
-        env = environment_digest_of() if environment_digest_of is not None else (job.get("environment_digest") if mine else None)
+        env = environment_digest_of() if environment_digest_of is not None else None      # Fverify-03: never the job's
         suites = {SUITE_ID: store.suite_digest()} if store is not None else {}
         product = product_suite_of(project_id) if product_suite_of is not None else None
         extra = {}
@@ -94,6 +96,7 @@ def verification_versions(engine: Any, store_of: Callable[[str], Any], *, policy
             requirements=reqs, source_commit=job.get("candidate") if mine else None,
             artifact_digests=frozenset([job["candidate_digest"]]) if mine and job.get("candidate_digest") else frozenset(),
             suites=suites, environment_digest=env, policy_bundle_digest=policy_digest_of(project_id), **extra)
+    versions.environment_digest_of = environment_digest_of      # Fverify-03: what the qualified runner checks
     return versions
 
 
@@ -131,6 +134,38 @@ def task_expected(view: Any, compilation: Mapping, task_id: str, task: Mapping) 
     covers = {o["id"]: set(o.get("criteria") or ()) for o in compilation.get("test_obligations") or []}
     kept = [e for e in full if not (covers.get(e["id"], set()) & later)]
     return kept or full
+
+
+def committed_task_expected(engine: Any, task_id: str) -> list[str] | None:
+    """Checkpoint 23 full review Fverify-02: the ids of the obligations a build task must verify, derived from committed
+    state (the task record and the project's CURRENT design compilation, task_expected: what build_jobs gives), never
+    from a caller. None: not a build task, or no current valid design (the caller's set is then re-routed as given,
+    and current_unrouted refuses every id without a design)."""
+    with engine.store.read() as u:
+        view = ReadView(u)
+        t = view.projection("task", task_id)
+        if t is None:
+            return None
+        d = thaw(t.data)
+        if d.get("kind") not in BUILDER_KINDS:
+            return None
+        comp, _why = _compilation(current_design_record(view, d["project_id"]))
+        if comp is None:
+            return None
+        return sorted(e["id"] for e in task_expected(view, comp, task_id, d))
+
+
+def expected_set_problem(given: Any, committed: list[str]) -> str | None:
+    """Fverify-02: why a caller's expected obligation set is not the committed one (None: it is): absent, missing ids
+    or extra ids."""
+    if given is None:
+        return f"no expected obligation set was given; the committed set is {committed}"
+    ids = [dict(e).get("id") if isinstance(e, Mapping) else e for e in given]
+    missing, extra = sorted(set(committed) - set(ids)), sorted({str(i) for i in ids} - set(committed))
+    if missing or extra or len(ids) != len(set(ids)):
+        return (f"the expected obligation set is not the one derived from committed state (missing {missing}, "
+                f"extra {extra}, given {len(ids)} for {len(committed)} committed)")
+    return None
 
 
 def current_unrouted(engine: Any, project_id: str, obligation_ids: Any) -> list[str]:

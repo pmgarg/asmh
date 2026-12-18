@@ -332,6 +332,7 @@ def approved_criterion_texts(view, project_id: str) -> dict[str, dict[str, Any]]
     """{criterion id: the criterion (given/when/then)} of every acceptance criterion of the project's APPROVED, non-stale
     requirements (committed records): the same set as D's product_loop.criteria_texts. It feeds the startup-setting rule
     (CR-0020) and D's capability routing (cold review N2-13: a restart written only in a criterion's text)."""
+    from asmh.verify.api import criterion_text_entry
     texts: dict[str, dict[str, Any]] = {}
     for r in view.projections("requirement"):
         d = thaw(r.data)
@@ -340,9 +341,9 @@ def approved_criterion_texts(view, project_id: str) -> dict[str, dict[str, Any]]
         for c in d.get("acceptance_criteria") or ():
             if isinstance(c, Mapping) and isinstance(c.get("id"), str):
                 # CP22-05: with the requirement version it is current at, so D's routing refuses a design compiled
-                # from another version of it (stale criterion mapping)
-                texts[c["id"]] = {**dict(c), "requirement": {"id": r.entity_id,
-                                                              "version": int(d.get("version", r.version))}}
+                # from another version of it (stale criterion mapping); Fverify-01: and the requirement's kind,
+                # statement, quality characteristic and target (the same builder as D's criteria_texts)
+                texts[c["id"]] = criterion_text_entry(c, r.entity_id, d.get("version", r.version), d)
     return texts
 
 

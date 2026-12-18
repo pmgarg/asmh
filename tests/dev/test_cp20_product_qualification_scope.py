@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from asmh.core.api import ReadView, new_id
+from asmh.core.api import ReadView, new_id, record_digest
 from asmh.thread.api import evidence_status
 from asmh.verify.api import EvidencePublisher, SystemVerification, product_qualification, system_jobs
 from asmh.verify.protected_store import CONTROLLER
@@ -33,6 +33,10 @@ from tests.dev.test_cli_only_criteria import itf
 INTEGRATION = {"id": "asmh-integration-controller", "kind": "service"}
 
 
+FAKE_EXECUTOR = {"identity": "docker", "isolation": "CONTAINER_NOT_MICROVM"}   # what the fake verifier's runs record
+FAKE_ENV = record_digest(FAKE_EXECUTOR)                                         # its live environment digest
+
+
 class Verifier:
     """The isolated verifier's port: the run it returns for the integrated candidate (outcomes per obligation)."""
 
@@ -45,7 +49,7 @@ class Verifier:
         res += [CheckResult(2, f"t_{ob}", o, None if o == "PASS" else "TEST_FAILED", obligation_id=ob,
                             criterion=crit, profile="candidate_blackbox") for (ob, crit), o in self.outcomes.items()]
         return VerificationRun(cand, (1, 2), RegressionSelection("FULL_SUITE", (), "x"), tuple(res), (),
-                               {"identity": "docker", "isolation": "CONTAINER_NOT_MICROVM"},
+                               dict(FAKE_EXECUTOR),
                                "PASS" if all(o == "PASS" for o in self.outcomes.values()) else "FAIL")
 
 
@@ -72,7 +76,9 @@ class Product(Build):
                                  protected_store_of=lambda pid: self.store)
         self.q = product_qualification(evidence_store_of=self.evidence.store, protected_store_of=lambda pid: self.store,
                                        evidence_status=evidence_status, policy_digest_of=lambda pid: POLICY["digest"],
-                                       environment_digest_of=None)
+                                       # checkpoint 23 Fverify-03 setup: the live environment is a required port (the
+                                       # fake verifier's executor identity; None would leave nothing current)
+                                       environment_digest_of=lambda: FAKE_ENV)
         self.seq = 0
         # the latest SUCCEEDED-task view EXIT used: task 2's obligation set names TO-LIST only
         t = self.p.proj("task", self.task)

@@ -33,15 +33,18 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.arch.api import current_design_record
-from asmh.core.api import PolicyDenied, ReadView, evaluation_of, thaw
+from asmh.core.api import AsmhError, PolicyDenied, ReadView, Unavailable, evaluation_of, thaw
 from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, runs_cli_then_file
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation
 from asmh.verify.product_runtime import BROWSER_IMAGE, ServiceSpec
+from asmh.verify.service import RUNNER_IMAGE
 from asmh.verify.product_store import ProductEvidenceStore
 from asmh.verify.integration import Reason
 from asmh.verify.product_validation import ProductValidationService, Session, digest
@@ -75,8 +78,11 @@ def requirements_view(view: Any, project_id: str) -> RequirementsView:
 
 
 def criteria_texts(view: Any, project_id: str) -> dict[str, dict]:
-    """given/when/then and requirement {id, version} of every criterion of the project's APPROVED, non-stale
-    requirements (committed records)."""
+    """given/when/then and the requirement binding {id, version, kind, statement, quality_characteristic, target} of
+    every criterion of the project's APPROVED, non-stale requirements (committed records; criterion_text_entry).
+    CP22-05: the version is the one approved_requirement_versions (P07) compares the design with; Fverify-01: the
+    requirement-level fields are routed too (an NFR target or a need written only in the statement)."""
+    from asmh.verify.capabilities import criterion_text_entry
     out = {}
     for p in view.projections("requirement"):
         d = p.data
@@ -84,10 +90,23 @@ def criteria_texts(view: Any, project_id: str) -> dict[str, dict]:
             continue
         for c in d.get("acceptance_criteria") or []:
             if isinstance(c, Mapping) and isinstance(c.get("id"), str):
-                out[c["id"]] = {**{k: c.get(k) for k in ("given", "when", "then")},
-                                # CP22-05: the version approved_requirement_versions (P07) compares the design with
-                                "requirement": {"id": p.entity_id, "version": int(d.get("version", p.version))}}
+                out[c["id"]] = criterion_text_entry(c, p.entity_id, d.get("version", p.version), d)
     return out
+
+
+IMAGE_ID_TTL_S = 5.0
+
+
+def docker_image_id(tag: str) -> str:
+    """The content id of a local Docker image (`docker image inspect {{.Id}}`); Unavailable when it cannot be read."""
+    try:
+        r = subprocess.run(["docker", "image", "inspect", "-f", "{{.Id}}", tag], capture_output=True, text=True,
+                           timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Unavailable(f"product-validation image {tag} cannot be inspected: {type(e).__name__}") from None
+    if r.returncode != 0 or not r.stdout.strip():
+        raise Unavailable(f"product-validation image {tag} is not available")
+    return r.stdout.strip()
 
 
 def _rm(path: Path) -> None:
@@ -102,8 +121,16 @@ class ProductValidation:
                  browser_image: str = BROWSER_IMAGE, judge: Callable | None = None,
                  store_of: Callable[[str], ProductEvidenceStore | None] = lambda _pid: None, workdir: Path | None = None,
                  runner: Callable | None = None, qa_signers: Callable[[], QaSignerRegister | None] = lambda: None,
-                 publisher: Any = None, dependencies: Callable | None = None):
+                 publisher: Any = None, dependencies: Callable | None = None,
+                 image_id_of: Callable[[str], str] | None = None, image_id_ttl_s: float = IMAGE_ID_TTL_S):
         self.engine, self.clock, self.services_of, self.human_roles = engine, clock, services_of, human_roles
+        # checkpoint 23 full review Fverify-04: image tag -> content id (default: `docker image inspect {{.Id}}`), read
+        # live and reused for at most image_id_ttl_s; an image that cannot be inspected raises Unavailable
+        if not 0 <= float(image_id_ttl_s) <= 60:
+            raise ValueError("image_id_ttl_s must be between 0 and 60 seconds")
+        self.image_id_of = image_id_of or docker_image_id
+        self.image_id_ttl_s = float(image_id_ttl_s)
+        self._image_ids: dict[str, tuple[str, float]] = {}
         self.dependencies = dependencies   # B's DependencyController.install (section 9): the product's admitted deps
         self.publisher = publisher       # asmh.verify.signed_evidence.EvidencePublisher (CLI-only criterion evidence)
         # the owner-maintained QA signer register (protected file; QaSignerRegister.load). None: no QA key is
@@ -133,9 +160,31 @@ class ProductValidation:
         kinds = self.runtime_interfaces(project_id)
         return None if kinds is not None and "UI_VIEW" not in kinds else self.browser_image
 
+    def _image_id(self, tag: str) -> str:
+        now = time.monotonic()
+        hit = self._image_ids.get(tag)
+        if hit is not None and now - hit[1] <= self.image_id_ttl_s:
+            return hit[0]
+        try:
+            iid = self.image_id_of(tag)
+        except AsmhError:
+            raise
+        except Exception as e:                         # noqa: BLE001 - any inspection failure is "not known"
+            raise Unavailable(f"product-validation image {tag} cannot be inspected: {type(e).__name__}: {e}") from None
+        if not isinstance(iid, str) or not iid.startswith("sha256:"):
+            raise Unavailable(f"product-validation image {tag} has no content id ({iid!r})")
+        self._image_ids[tag] = (iid, now)
+        return iid
+
     def environment(self, project_id: str) -> dict:
+        """The product-validation environment identity in force now: the runner and browser images by tag AND by
+        content id (Fverify-04: a rebuilt image under the same tag is another environment, so CLI-only criterion
+        evidence and merge sessions of the old one read STALE), and the declared services. Raises Unavailable when an
+        image cannot be inspected (product_suite is then None and the merge check waits)."""
         svcs = self.services_of(project_id) or {}
-        return {"image": self.image, "browser_image": self._browser(project_id),
+        browser = self._browser(project_id)
+        return {"image": self.image, "image_id": self._image_id(self.image or RUNNER_IMAGE),
+                "browser_image": browser, "browser_image_id": self._image_id(browser) if browser else None,
                 "services": {n: digest(repr(s)) for n, s in sorted(svcs.items())}}
 
     def service(self, project_id: str) -> ProductValidationService:
@@ -185,18 +234,30 @@ class ProductValidation:
             why = self.registry(project_id).current_problems(req, signers=self.qa_signers())
             if why:
                 return False, Reason("PV_MANIFEST_NOT_CURRENT", "K04: " + "; ".join(why)), None
-            return self.service(project_id).merge_check(req, self.environment(project_id))(task_id, tree)
+            try:
+                env = self.environment(project_id)
+            except Unavailable as e:                   # Fverify-04: an unknown environment authorises nothing (WAIT)
+                return False, Reason("PV_ENVIRONMENT_UNAVAILABLE", f"K04: {e}"), None
+            return self.service(project_id).merge_check(req, env)(task_id, tree)
         return check
 
     def current_merge_session(self, project_id: str, tree: str) -> Session | None:
-        return self.service(project_id).current(tree, "MERGE_CANDIDATE", self.requirements(project_id),
-                                                self.environment(project_id))
+        try:
+            env = self.environment(project_id)
+        except Unavailable:
+            return None                                # Fverify-04: no session is current in an unknown environment
+        return self.service(project_id).current(tree, "MERGE_CANDIDATE", self.requirements(project_id), env)
 
     def product_suite(self, project_id: str) -> tuple[str, str] | None:
         """(ACTIVE manifest digest, product-validation environment digest) in force now; None without an ACTIVE manifest
         bound to the current requirements (then no product-validation evidence is current)."""
         ma = self.registry(project_id).active(self.requirements(project_id).digest)
-        return None if ma is None else (ma.digest, digest(dict(self.environment(project_id))))
+        if ma is None:
+            return None
+        try:
+            return ma.digest, digest(dict(self.environment(project_id)))
+        except Unavailable:
+            return None                                # Fverify-04: unknown environment: no PV evidence is current
 
     def publish_cli_evidence(self, project_id: str, session: Session, *, candidate: str, task_id: str
                              ) -> tuple[list[str], list[str]]:
@@ -231,7 +292,10 @@ class ProductValidation:
         ma = self.registry(project_id).active(self.requirements(project_id).digest)
         if ma is None or ma.digest != session.manifest_digest:
             return [], [f"session {session.id} is not bound to the ACTIVE manifest"]
-        env = digest(dict(self.environment(project_id)))
+        try:
+            env = digest(dict(self.environment(project_id)))
+        except Unavailable as e:
+            return [], [f"session {session.id}: {e}"]
         if env != session.environment:
             return [], [f"session {session.id} ran in another product-validation environment"]
         published, why = self._journey_records(
@@ -299,7 +363,10 @@ class ProductValidation:
         if not tree:
             return {}, [f"{c}: the integrated candidate has no verified baseline tree (no merge session can cover it)"
                         for c in targets]
-        req, envmap = self.requirements(project_id), self.environment(project_id)
+        try:
+            req, envmap = self.requirements(project_id), self.environment(project_id)
+        except Unavailable as e:
+            return {}, [f"{c}: {e}" for c in targets]
         session = self.service(project_id).current(tree, "MERGE_CANDIDATE", req, envmap)
         if session is None:
             return {}, [f"{c}: no CURRENT MERGE_CANDIDATE product validation session of tree {tree}" for c in targets]
