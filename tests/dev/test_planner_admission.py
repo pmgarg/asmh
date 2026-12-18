@@ -139,6 +139,7 @@ def test_accepted_graph_commits_all_tasks_and_they_are_scheduled(w):
 
 
 def test_cycles_including_existing_tasks_are_rejected(w):
+    """Proves AT-FR-TG-01: a proposal with a cycle is rejected with a validation error (Rejected), nothing committed."""
     assert "cycle" in rejected(w, [w.item("a", deps=["b"]), w.item("b", deps=["a"])])
     assert "cycle" in rejected(w, [w.item("a", deps=["a"])])
     (x,) = w.submit([w.item("x")])
@@ -147,6 +148,7 @@ def test_cycles_including_existing_tasks_are_rejected(w):
 
 
 def test_dangling_dependencies_are_rejected(w):
+    """Proves AT-FR-TG-01: dangling dependencies (unknown, ended, other project) are rejected with a validation error."""
     assert "dangling" in rejected(w, [w.item("a", deps=["nope"])])
     dead = w.new("task", "CANCELLED", kind="DESIGN", role="planner", depends_on=[])
     assert "dangling" in rejected(w, [w.item("a", deps=[dead])])
@@ -171,6 +173,7 @@ def test_dangling_dependencies_are_rejected(w):
     ({"repairs_incident": "inc_01M9MRT67F3AF3YG7ZXSA47NTW"}, "R31"),
 ])
 def test_untraced_or_unauthorised_tasks_are_rejected(w, over, why):
+    """Proves AT-FR-TG-01: specification-bound tasks without approved requirement links are rejected with a validation error."""
     if over.get("acceptance_criteria_refs") == ["SELF.AC9"]:
         over = {"acceptance_criteria_refs": [f"{w.req}.AC9"]}           # the linked requirement has AC1, AC2 only
     assert why in rejected(w, [w.item("a", **over)])
@@ -183,6 +186,7 @@ def test_stale_or_old_requirement_versions_are_untraced(w):
 
 
 def test_pre_specification_tasks_need_the_accepted_request(w):
+    """Proves AT-FR-TG-01: a pre-specification task without the accepted project request is rejected with a validation error."""
     w.submit([w.item("e", kind="ELICITATION", requirement_refs=[])])
     w.set("project", w.prj, request_accepted=False)
     assert "accepted project request" in rejected(w, [w.item("e", kind="ELICITATION", requirement_refs=[])])

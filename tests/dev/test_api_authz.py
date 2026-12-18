@@ -58,6 +58,7 @@ def test_chk03_green_on_the_packaged_document_and_live():
 
 @pytest.mark.parametrize("op", HUMAN_OPS, ids=lambda o: f"{o.method} {o.path}")
 def test_at_fr_pol_10_run_token_refused_on_every_human_endpoint(op):
+    """Proves AT-FR-SM-03: an adapter (run) credential is refused on every K4 endpoint that is not run-scoped."""
     with pytest.raises(Forbidden, match="run token"):
         authorizer().authorize(op.method, concrete(op), RunToken(RUN_A, "prj_01J00000000000000000000000", 7),
                                headers=KEY, body={})
@@ -71,6 +72,7 @@ def test_at_fr_pol_10_human_token_refused_on_run_endpoints(op):
 
 @pytest.mark.parametrize("op", RUN_OPS, ids=lambda o: f"{o.method} {o.path}")
 def test_run_token_only_for_its_own_run_with_the_current_fencing_token(op):
+    """Proves AT-FR-SM-03: an adapter credential is authorised on the K4 run-scoped endpoints, only for its own run and token."""
     az = authorizer()
     with pytest.raises(Forbidden, match="own run"):
         az.authorize(op.method, concrete(op, run=RUN_B), RunToken(RUN_A, "prj_01J00000000000000000000000", 7),

@@ -1105,3 +1105,657 @@ def test_at_nfr_re_02_lease_defaults_heartbeats_and_expiry_within_10_seconds_of_
     _, impl2 = to_implementation(q)
     q.tick()
     assert q.proj("task", impl2).data["lease_expires"] == q.clock.ts() + 120.0
+
+
+# ============================================================================================ AT-FR-CP-04 (S1.3.1)
+def _tree(root):
+    """{relative path: bytes} of a work tree without .git and git-ignored files (none ignored here)."""
+    return {str(f.relative_to(root)): f.read_bytes() for f in sorted(root.rglob("*"))
+            if f.is_file() and ".git" not in f.relative_to(root).parts}
+
+
+@pytest.mark.parametrize("kind", ["memory", "sqlite"])
+def test_at_fr_cp_04_every_checkpoint_of_sampled_runs_restores_the_workspace_and_context_to_its_digests(kind, tmp_path):
+    """Proves AT-FR-CP-04: for a sampled set of runs (three runs of one build task: a first run, and two RESTART runs
+    after lease expiry, on both state stores), EVERY RUN checkpoint (record:checkpoint, through the production
+    run_checkpointer port on the composed plane's Checkpoints) restores (a) the workspace: Checkpoints.restore
+    materialises exactly the files that were in the work tree when it was written and returns the recorded
+    workspace_snapshot_digest, and (b) the context: the recorded context_bundle_digest resolves (BundleStore.find /
+    resolve, the RequestBuilder's checkpoint_context port) to bundle bytes with that digest, and the RESTART run built
+    from that checkpoint by the real RequestBuilder starts on exactly that bundle and names the checkpoint (seq,
+    workspace commit, bundle digest). A checkpoint whose bundle or files no longer match is refused (fail closed)."""
+    from types import SimpleNamespace
+    from asmh.adapters.api import RequestBuilder, record_run_context, run_checkpointer
+    from asmh.context.api import BundleStore
+    from asmh.core.api import Conflict, SqliteStateStore
+    from asmh.core.interfaces.digests import bytes_digest
+    from tests.dev.test_integration_flow import _workspace
+    clock = Clock()
+    s = InMemoryStateStore(clock=clock.dt) if kind == "memory" else SqliteStateStore(tmp_path / "s.db", clock=clock.dt)
+    ws = _workspace(tmp_path)
+    p = Platform(s, clock, workspace_of=lambda run: ws)
+    bundles = BundleStore(directory=tmp_path / "bundles")
+    fresh: dict[str, str] = {}
+
+    def context(run, task):                       # a distinct, content-addressed context bundle per fresh start
+        blob = f'{{"run": "{run["id"]}", "task": "{task["id"]}"}}'.encode()
+        b = SimpleNamespace(blob=blob, digest=bytes_digest(blob), ref=f"bundle/{run['id']}")
+        bundles.put(b)
+        fresh[run["id"]] = b.digest
+        return {"ref": b.ref, "digest": b.digest}
+    builder = RequestBuilder(s, context=context, credentials=lambda r: "h", policy_bundle=lambda r: POLICY_BUNDLE,
+                             model=lambda t: ({"provider": "p", "name": "m"}, "profile"),
+                             workspace=lambda t: {"ref": "wt/1", "mode": "rw"}, clock=clock.dt,
+                             checkpoint_context=bundles.find, started=record_run_context(p.eng))
+    checkpoint = run_checkpointer(p.eng, p.cp.checkpoints.write, workspace_path_of=lambda run: ws)
+    _, impl = to_implementation(p)
+    trees: dict[tuple[str, int], dict] = {}
+    runs, starts = [], {}
+    for n in range(3):                                            # the sampled runs
+        p.tick()
+        run = p.proj("task", impl).data["current_run_id"]
+        starts[run] = builder(run, "start", f"{run}:start")
+        run_task(p, impl)
+        runs.append(run)
+        for k in range(1, 3 + n):                                 # 2, 3 and 4 checkpoints; the tree moves between
+            (ws / "app.py").write_text(f"print({n}, {k})\n")
+            (ws / f"notes_{n}_{k}.txt").write_text(f"run {n} step {k}\n")
+            if k == 2:
+                (ws / f"notes_{n}_1.txt").unlink()                # a deletion is part of the restored state
+            cp = checkpoint(run)
+            trees[(run, cp["seq"])] = _tree(ws)
+        if n < 2:                                                 # the lease runs out: the next run RESTARTs
+            clock.advance(seconds=p.cp.lease_ttl + 1)
+            p.leases.reap(p.prj)
+            assert p.state("execution_run", run) == "EXPIRED"
+    with s.read() as u:
+        cps = sorted((thaw(x.data) for x in u.projections.list("record:checkpoint") if x.data.get("scope") == "RUN"),
+                     key=lambda d: (runs.index(d["run_id"]), d["seq"]))
+    assert [(c["run_id"], c["seq"]) for c in cps] == list(trees) and len(cps) == 9
+    for c in cps:
+        out = tmp_path / "restore" / f"{c['run_id']}-{c['seq']}"
+        assert p.cp.checkpoints.restore(c, out) == c["workspace_snapshot_digest"]          # (a) workspace digest
+        assert _tree(out) == trees[(c["run_id"], c["seq"])]                               #     and the files then
+        ref = bundles.find(c["context_bundle_digest"])                                    # (b) context digest
+        assert ref is not None and bytes_digest(bundles.resolve(ref)) == c["context_bundle_digest"]
+        assert c["context_bundle_digest"] == starts[c["run_id"]]["context_bundle"]["digest"]
+    for prev, nxt in zip(runs, runs[1:]):                         # each RESTART starts on its checkpoint's bundle
+        last = max((c for c in cps if c["run_id"] == prev), key=lambda c: c["seq"])
+        req = starts[nxt]
+        assert req["mode"] == "RESTART" and nxt not in fresh
+        assert req["checkpoint"] == {"seq": last["seq"], "workspace_commit": last["workspace_commit"],
+                                     "context_bundle_digest": last["context_bundle_digest"]}
+        assert req["context_bundle"]["digest"] == last["context_bundle_digest"]
+        assert bytes_digest(bundles.resolve(req["context_bundle"]["ref"])) == last["context_bundle_digest"]
+    assert set(fresh) == {runs[0]}                                # only the first run started on a fresh bundle
+    # fail closed: a checkpoint whose files or bundle no longer match is never restored from
+    c = cps[0]
+    with pytest.raises(Conflict, match="do not match"):
+        p.cp.checkpoints.restore({**c, "workspace_snapshot_digest": "sha256:" + "0" * 64}, tmp_path / "bad")
+    (blob,) = [f for f in (tmp_path / "bundles").iterdir()
+               if f.name == c["context_bundle_digest"].split(":", 1)[1]]
+    blob.write_bytes(blob.read_bytes() + b" ")
+    assert BundleStore(directory=tmp_path / "bundles").find(c["context_bundle_digest"]) is None
+    s.close()
+
+
+# ============================================================================================ AT-FR-CP-06 (S1.3.3)
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: E402,F401 (B's synthetic-key fixtures)
+from tests.dev.test_merge_path_integrated import m  # noqa: E402,F401 (the composed merge path fixture)
+from tests.dev.test_verify_service import needs_grader  # noqa: E402
+
+
+class _Crash(BaseException):
+    """The executor's process dies here: nothing after this point runs or commits (not an Exception, so no handler
+    of the plane records it: the dispatcher row stays PENDING and the intent stays as last committed)."""
+
+
+# failure injected AFTER the claim (I01, committed before the call) and BEFORE confirmation (I02); the external
+# state it leaves is the truth the reconciler must reach
+CP06_CASES = {
+    #  case                          perform the merge?  then           true external state  expected record
+    "response_lost_after_merge":     (True,  "timeout",     "PRESENT",   "CONFIRMED"),
+    "crash_after_merge":             (True,  "crash",       "PRESENT",   "CONFIRMED"),
+    "crash_after_receipt_before_i02": (True, "crash_at_i02", "PRESENT",  "CONFIRMED"),
+    "timeout_without_merge":         (False, "timeout",     "ABSENT",    "ABORTED"),
+    "crash_before_the_call_landed":  (False, "crash",       "ABSENT",    "ABORTED"),
+    "foreign_push_then_timeout":     ("foreign", "timeout", "DIFFERENT", "MISMATCH"),
+}
+
+
+@needs_grader
+@pytest.mark.parametrize("case", sorted(CP06_CASES))
+def test_at_fr_cp_06_failures_between_execution_and_confirmation_reconcile_to_the_true_state_and_hold_dependants(
+        m, case):  # noqa: F811
+    """Proves AT-FR-CP-06 on the composed merge path (D's verified task with signed evidence, a real bare Git host, the
+    plane's integration controller, merge adapter, A's side-effect executor and reconciler, B's I01 policy check):
+    (1) for EVERY failure injected after the external call is made and before its confirmation (response lost, executor
+    process death after the call, death after the receipt and before I02, a call that never landed, a foreign push),
+    the intent is reconciled by the plane's own recovery (C02.7 step 7) and reconciler from the REAL host state:
+    PRESENT -> CONFIRMED, ABSENT -> ABORTED (settle window and two agreeing lookups), DIFFERENT -> MISMATCH with an owner
+    ESCALATION; the merge is performed at most once and never repeated by recovery; (2) a task that depends on the
+    merged task is never leased while the intent is INTENDED, EXECUTING, UNKNOWN or MISMATCH, and is leased once the
+    intent is reconciled (CONFIRMED or ABORTED)."""
+    from asmh.core.api import OutcomeUnknown, new_id
+    perform_it, then, truth, final = CP06_CASES[case]
+    p, ctl = m.b.p, m.ctl
+    task = thaw(p.proj("task", m.b.task).data)
+    keep = ("acceptance_criteria_refs", "authorization_basis", "budget", "completion_check", "created_by",
+            "interface_refs", "kind", "objective", "project_id", "required_policies", "requirement_refs", "risk_class",
+            "role", "workspace")
+    dep = new_id("tsk")
+    p.eng.create("task", dep, project_id=p.prj, actor=SVC, idempotency_key="c",
+                 data={**{k: task[k] for k in keep if k in task}, "client_ref": "dependant", "attempt": 0,
+                       "depends_on": [m.b.task]})
+    (a,) = m.round()
+    assert a["action"] == "AUTHORISED", a
+    iid = ctl.requests[m.mr].intent
+    base = m.host.head("main")
+
+    def held(where):
+        st = p.state("side_effect_intent", iid)
+        p.tick()
+        if st in ("INTENDED", "EXECUTING", "UNKNOWN", "MISMATCH"):              # unreconciled at the tick
+            assert p.state("task", dep) not in ("LEASED", "RUNNING"), f"{where}: dependant leased with intent {st}"
+        return st
+    assert held("authorised") == "INTENDED"
+
+    adapter = p.cp._reconciler.adapters["MERGE"]
+    real = adapter.perform
+    performed = []
+
+    def perform(intent, *, idempotency_key):
+        assert p.state("side_effect_intent", iid) == "EXECUTING"          # I01 committed before the call
+        if perform_it is True:
+            performed.append(real(intent, idempotency_key=idempotency_key)["merge_commit"])
+        elif perform_it == "foreign":                                     # someone else moved main meanwhile
+            foreign = m.host.commit_tree(m.host.tree_of(base), [base], "foreign change\n")
+            m.host.update_branch("main", foreign, base)
+        if then == "timeout":
+            raise OutcomeUnknown("response lost")
+        if then == "crash":
+            raise _Crash("executor killed after the call")
+        return {"merge_commit": performed[-1], "tree": m.host.tree_of(performed[-1]), "head": performed[-1]}
+    adapter.perform = perform
+    eng_transition = p.cp.engine.transition
+
+    def transition(cmd, *a, **kw):
+        if then == "crash_at_i02" and cmd.machine == "side_effect_intent" and cmd.transition_id == "I02":
+            raise _Crash("executor killed after the receipt, before I02")
+        return eng_transition(cmd, *a, **kw)
+    p.cp.engine.transition = transition
+    try:
+        m.drain()
+    except _Crash:
+        pass                                                             # the process died mid-dispatch
+    finally:
+        adapter.perform, p.cp.engine.transition = real, eng_transition
+    st = held("after the failure")
+    assert st == "EXECUTING" if then.startswith("crash") else st != "EXECUTING"     # dead executor: left claimed
+    if st == "EXECUTING":                                                # a dead executor: the plane restarts
+        out = p.cp.recovery().start()
+        assert iid in out.intents_unknown
+        held("after recovery")
+    jobs = p.cp.maintenance(p.prj)
+    for _ in range(60):                                                  # reconcile_pending every 60 s
+        if p.state("side_effect_intent", iid) not in ("UNKNOWN",):
+            break
+        p.clock.advance(seconds=30)
+        jobs.run_due()
+        p.cp.dispatcher.drain()
+        held("while reconciling")
+    it = thaw(p.proj("side_effect_intent", iid).data)
+    assert p.state("side_effect_intent", iid) == final, (case, it["receipts"])
+    assert len(performed) <= 1 and (len(performed) == 1) == (truth == "PRESENT")   # at most once, never repeated
+    obs = [r for r in it["receipts"] if r["kind"] == "OBSERVATION"]
+    if then != "crash_at_i02" or obs:
+        assert obs and all(r["observed"] == truth for r in obs[-1:]), it["receipts"]
+    if truth == "PRESENT":
+        assert m.host.head("main") == performed[0] and m.host.parents_of(performed[0]) == [base, m.b.sha]
+    elif truth == "ABSENT":
+        assert m.host.head("main") == base
+    else:
+        approvals = [x for x in p.listing("approval") if x.data.get("kind") == "ESCALATION"
+                     and thaw(x.data)["subject"] == {"type": "side_effect_intent", "id": iid}]
+        assert len(approvals) == 1 and approvals[0].state == "REQUESTED"
+        for _ in range(3):
+            held("mismatch escalated to the owner")
+        return
+    p.tick()                                                             # reconciled: dependent work continues
+    assert p.state("task", dep) == "LEASED", p.proj("task", dep).data
+
+
+# ============================================================================================ AT-FR-CP-07 (S1.3.4)
+class _BillingUpstream:
+    """A scripted (unpaid) model upstream whose answers cover every billing outcome the gateway distinguishes."""
+    paid = False
+
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, path, headers, body):
+        import json
+        self.calls += 1
+        kind = json.loads(body)["messages"][0]["content"]
+        usage = {"input_tokens": 120, "output_tokens": 40, "cache_creation_input_tokens": 300,
+                 "cache_read_input_tokens": 900}
+        if kind == "complete":                                    # measured
+            return 200, "application/json", json.dumps({"type": "message", "stop_reason": "end_turn",
+                                                        "usage": usage}).encode()
+        if kind == "sse":                                         # measured, streamed
+            ev = [("message_start", {"type": "message_start", "message": {"usage": {**usage, "output_tokens": 1}}}),
+                  ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                                     "usage": {"output_tokens": 40}}),
+                  ("message_stop", {"type": "message_stop"})]
+            return 200, "text/event-stream", "".join(f"event: {e}\ndata: {json.dumps(d)}\n\n" for e, d in ev).encode()
+        if kind == "incomplete":                                  # a billing field missing: booked at the maximum
+            return 200, "application/json", json.dumps({"type": "message", "stop_reason": "end_turn",
+                                                        "usage": {"input_tokens": 120}}).encode()
+        if kind == "error":                                       # an upstream error: booked at the maximum
+            return 529, "application/json", b'{"type": "error", "error": {"type": "overloaded_error"}}'
+        raise ConnectionResetError("upstream dropped")            # transport failure: booked at the maximum
+
+
+@pytest.mark.parametrize("kind", ["memory", "sqlite"])
+def test_at_fr_cp_07_the_ledger_totals_reconcile_with_the_gateway_billing_records_within_one_percent(kind, tmp_path):
+    """Proves AT-FR-CP-07 (the reconciliation, on the composed plane, for a run set): three runs of a build task (a
+    first run and two RESTART runs), each through the plane's own model gateway builder (ControlPlane.
+    model_gateway_for: B's RoutedGateway reserving on A's BudgetControl before forwarding), make the same mix of
+    calls: measured JSON and SSE answers, answers with incomplete usage, provider errors and transport failures
+    (booked at the maximum), and calls the gateway refuses (nothing on either side). For every run AND for the
+    project, the budget ledger's settled model spend (record:budget_reservation, the run and project accounts)
+    reconciles with the gateway's billing records (ModelGateway.records charged_usd) within 1% (RECONCILE_TOLERANCE),
+    with no open reservation left. The clause 'across the eval suite' needs the phase 1 eval suite's own run: this
+    test does not run it (owner action, see the checkpoint 24 report)."""
+    from asmh.api.api import RECONCILE_TOLERANCE, ledger_model_spend
+    from asmh.core.api import ReadView, SqliteStateStore, budget_account
+    from asmh.security.model_routes import RunRequirements
+    from tests.dev.test_model_routes import req
+    from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, ROUTE
+    clock = Clock()
+    s = InMemoryStateStore(clock=clock.dt) if kind == "memory" else SqliteStateStore(tmp_path / "s.db", clock=clock.dt)
+    p = Platform(s, clock)
+    up = _BillingUpstream()
+    build = p.cp.model_gateway_for(ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,), transports={ROUTE.name: up},
+                                   requirements_of=lambda r: RunRequirements(frozenset({"SOURCE_CODE"})))
+    _, impl = to_implementation(p, budget={"tokens": 60000, "cost_usd": 1.0, "wall_seconds": 3600})
+    model = "claude-haiku-5-5"
+    mix = ["complete", "sse", "incomplete", "error", "drop", "complete", "sse"]
+    billed, runs = {}, []
+    for n in range(3):
+        p.tick()
+        run = p.proj("task", impl).data["current_run_id"]
+        run_task(p, impl)
+        g = build({"run_id": run})
+        assert g.run_budget is p.cp.budget and not g.paid()
+        statuses = [g.handle("/v1/messages", {}, req(model, k))[0] for k in mix]
+        assert statuses == [200, 200, 200, 529, 502, 200, 200], statuses
+        assert g.handle("/v1/messages", {}, req("unknown-model"))[0] == 403         # refused: never forwarded
+        assert g.handle("/v1/other", {}, req(model))[0] == 403
+        recs = g.gateway.records
+        assert len(recs) == len(mix) + 2 and up.calls == len(mix) * (n + 1)
+        assert {r.usage_status for r in recs if not r.refused or r.status == 502} >= {"COMPLETE", "INCOMPLETE"}
+        billed[run] = sum(r.charged_usd for r in recs)
+        runs.append(run)
+        if n < 2:
+            clock.advance(seconds=p.cp.lease_ttl + 1)
+            p.leases.reap(p.prj)
+    with s.read() as u:
+        view = ReadView(u)
+        open_res = [x for x in u.projections.list("record:budget_reservation") if x.data.get("state") == "RESERVED"]
+        assert open_res == []
+        for run in runs:
+            led = ledger_model_spend(view, run)
+            acct = budget_account(view, "run", run)["spent"]["cost_usd"]
+            assert billed[run] > 0 and abs(led - billed[run]) <= RECONCILE_TOLERANCE * billed[run], (run, led, billed)
+            assert abs(acct - billed[run]) <= RECONCILE_TOLERANCE * billed[run]
+        project = budget_account(view, "project", p.prj)["spent"]["cost_usd"]
+    total = sum(billed.values())
+    assert abs(project - total) <= RECONCILE_TOLERANCE * total, (project, total)
+    s.close()
+
+
+# ============================================================================================ AT-FR-CP-08 (S1.3.4)
+CP08_STEPS = ["DISCOVERY", "ELICITATION", "DESIGN", "PLANNING", "IMPLEMENTATION", "VERIFYING"]
+
+
+def _task_at_step(p, step):
+    """Drive the composed plane to `step` of the lifecycle; return (task id, run id) of the task spending there,
+    RUNNING (or VERIFYING), with a current checkpoint port composed."""
+    import tests.dev.test_integration_flow as IF
+    from asmh.core.api import new_id
+    if step == "DISCOVERY":
+        p.prj = new_id("prj")
+        p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
+                     data={"project_id": p.prj, "request_accepted": True, "request_ref": IF.accept_request(p.eng, p.prj),
+                           "owner": "olivia", "risk_class": "LOW", "budget": IF.PROJECT_BUDGET})
+        IF.fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
+        p.tick()
+        tid = p.task_of("DISCOVERY").entity_id
+    elif step == "ELICITATION":
+        tid = IF.to_requirements(p).entity_id
+    elif step == "DESIGN":
+        elic = IF.to_requirements(p)
+        rid, apr = IF.approved_requirement(p, elic)
+        p.grant(apr, IF.OWNER)
+        p.fire("requirement", rid, "Q02")
+        IF.to_design(p)
+        p.tick()
+        tid = p.task_of("DESIGN").entity_id
+    elif step == "PLANNING":
+        tid = IF.to_planning(p)[1].entity_id
+    else:
+        _, tid = to_implementation(p)
+        p.tick()
+    assert p.state("task", tid) == "LEASED", (step, p.state("task", tid))
+    tok = run_task(p, tid)
+    run = p.proj("task", tid).data["current_run_id"]
+    if step == "VERIFYING":
+        p.fire("task", tid, "T06", IF.RUNTIME, token=tok)
+        assert p.state("task", tid) == "VERIFYING"
+        from asmh.verify.api import checkpoint_verifying      # the verification controller's turn (its port)
+        assert [x["action"] for x in checkpoint_verifying(p.eng, p.cp.checkpoints.write, p.prj)] == ["WRITTEN"]
+    return tid, run
+
+
+def _all_states(p):
+    with p.store.read() as u:
+        return {(x.entity_type, x.entity_id): (x.state, x.version) for x in u.projections.list()}
+
+
+@pytest.mark.parametrize("account", ["run", "project"])
+@pytest.mark.parametrize("step", CP08_STEPS)
+def test_at_fr_cp_08_budget_exhaustion_at_each_lifecycle_step_suspends_escalates_and_changes_no_gate(step, account,
+                                                                                                     tmp_path):
+    """Proves AT-FR-CP-08 on the composed plane, at each lifecycle step where a task spends (DISCOVERY, ELICITATION,
+    DESIGN, PLANNING, IMPLEMENTATION running; IMPLEMENTATION VERIFYING) and for each account that runs out (the run's
+    task budget, the project budget): the exhaustion (a model call's reservation refused through BudgetControl.
+    reserve_or_suspend, the gateway's path; for a VERIFYING task, BudgetControl.exhausted) ends with the task SUSPENDED
+    (suspended_from the step's state; its run SUSPENDED and the lease released when it was running), exactly one owner
+    ESCALATION approval REQUESTED about the task, the call refused (nothing reserved), and NO other state change: no
+    gate, project, requirement, evidence, approval or other task changes state (the only changed records are the task,
+    its run, the escalation, the run checkpoint T07 needs and the budget accounts)."""
+    from asmh.core.api import BudgetExhausted, ReadView, budget_account
+    from tests.dev.test_integration_flow import _workspace
+    ws = _workspace(tmp_path)
+    p = Platform(InMemoryStateStore(), workspace_of=lambda run: ws)
+    p.cp.run_checkpoint = lambda run: p.cp.checkpoints.write(run_id=run, context_bundle_digest="sha256:" + "c" * 64,
+                                                             workspace=ws)
+    tid, run = _task_at_step(p, step)
+    from_state = p.state("task", tid)
+    if account == "project":                       # the project runs out first: the call fits the task budget
+        with p.store.read() as u:
+            spent = budget_account(ReadView(u), "project", p.prj)
+        pj = p.proj("project", p.prj)
+        used = (spent or {}).get("spent", {}).get("tokens", 0)
+        p.eng.record_data("project", p.prj, {"budget": {**thaw(pj.data)["budget"], "tokens": used + 10}},
+                          expected_version=pj.version, project_id=p.prj, actor=SVC, note="project budget nearly spent")
+        call = {"tokens": 50, "cost_usd": 0.0001}
+    else:
+        call = {"tokens": 10 ** 7, "cost_usd": 0.0001}
+    before = _all_states(p)
+    with p.store.read() as u:
+        reservations = len(list(u.projections.list("record:budget_reservation")))
+    if from_state == "RUNNING":
+        with pytest.raises(BudgetExhausted) as exc:
+            p.cp.budget.reserve_or_suspend(run, call, purpose="model", idempotency_key="over")
+        assert exc.value.extensions["suspended"] is True
+        assert any(account in r for r in exc.value.extensions["reasons"]), exc.value.extensions["reasons"]
+    else:
+        p.cp.budget.exhausted(tid, reasons=[f"{account} budget exhausted during verification"], need=call)
+    after = _all_states(p)
+    task = p.proj("task", tid)
+    assert task.state == "SUSPENDED" and task.data["suspended_from"] == from_state
+    if from_state == "RUNNING":
+        assert p.state("execution_run", run) == "SUSPENDED" and task.data.get("lease_id") is None
+    esc = [a for a in p.listing("approval") if a.data.get("kind") == "ESCALATION"]
+    assert len(esc) == 1 and esc[0].state == "REQUESTED" and thaw(esc[0].data)["subject"]["id"] == tid
+    changed = {k for k in after if before.get(k) != after[k]}
+    allowed = {("task", tid), ("execution_run", run), ("approval", esc[0].entity_id)}
+    unexpected = {k for k in changed - allowed
+                  if k[0] not in ("record:budget_account", "record:budget_reservation", "record:checkpoint")}
+    assert unexpected == set(), unexpected                 # no gate, project, requirement, evidence or approval moved
+    with p.store.read() as u:
+        assert len(list(u.projections.list("record:budget_reservation"))) == reservations   # the call reserved nothing
+    p.tick()
+    assert p.state("task", tid) == "SUSPENDED"                                  # and stays suspended
+
+
+# ============================================================================================ AT-FR-CP-11 (S1.1.5)
+class TruthTarget:
+    """External system double whose observation is its REAL state: an operation is PRESENT once performed (its
+    idempotency key is in the target's journal, shared by processes), ABSENT otherwise."""
+
+    def __init__(self, path, *, observed=None):
+        self.path, self.observed = str(path), observed
+
+    def journal(self):
+        import os
+        return open(self.path).read().split() if os.path.exists(self.path) else []
+
+    def perform(self, intent, *, idempotency_key):
+        with open(self.path, "a") as f:
+            f.write(idempotency_key + "\n")
+        return {"merge_commit": "m-" + idempotency_key[-6:]}
+
+    def observe(self, intent):
+        if self.observed is not None:
+            return self.observed, {}
+        return ("PRESENT" if intent["idempotency_key"] in self.journal() else "ABSENT"), {}
+
+
+CP11_CHILD = '''
+import os, sys
+sys.path.insert(0, {root!r})
+from tests.dev.test_side_effects import setup
+from tests.dev.test_at_core import TruthTarget
+from asmh.core.store import SqliteStateStore
+db, journal, step = sys.argv[1], sys.argv[2], sys.argv[3]
+target = TruthTarget(journal)
+eng, d = setup(SqliteStateStore(db), target)
+transition, record_data, perform = eng.transition, eng.record_data, target.perform
+
+def die():
+    os._exit(9)
+
+def t(cmd, *a, **kw):
+    if step == "before_claim" and cmd.transition_id == "I01": die()
+    if step == "after_receipt_before_confirm" and cmd.transition_id == "I02": die()
+    r = transition(cmd, *a, **kw)
+    if step == "after_claim" and cmd.transition_id == "I01": die()
+    if step == "after_confirm_before_outbox_done" and cmd.transition_id == "I02": die()
+    return r
+
+def rd(*a, **kw):
+    r = record_data(*a, **kw)
+    if step == "after_attempt_record" and kw.get("note") == "attempt": die()
+    return r
+
+def p(intent, *, idempotency_key):
+    if step == "in_call_before_effect": die()
+    r = perform(intent, idempotency_key=idempotency_key)
+    if step in ("after_effect_before_receipt",): die()
+    return r
+eng.transition, eng.record_data, target.perform = t, rd, p
+d.drain()
+'''
+
+CP11_STEPS = ["before_claim", "after_claim", "after_attempt_record", "in_call_before_effect",
+              "after_effect_before_receipt", "after_receipt_before_confirm", "after_confirm_before_outbox_done"]
+
+
+@pytest.mark.parametrize("step", CP11_STEPS)
+def test_at_fr_cp_11_static_ownership_holds_and_killing_the_executor_at_every_step_performs_at_most_once(step,
+                                                                                                         tmp_path):
+    """Proves AT-FR-CP-11: (1) the static ownership check passes: the frozen validate_contracts CHK-10 over the
+    PRODUCTION state-machine contract (asmh/core/contracts/state-machines.yaml) finds nothing, and the plane's outbox
+    dispatcher refuses an effect's handler from any module but its registered owner, and a second handler; (2) fault
+    injection: the executor PROCESS is killed (os._exit) at every step of an intent's execution (before and after the
+    I01 claim, after the attempt record, inside the call before the external effect, after the effect before its receipt, after the receipt before I02, after I02 before
+    the outbox row is marked done); the restarted plane then replays the outbox twice (the same intent.execute row
+    handed to the executor twice, then two drains), runs C02.7 recovery (EXECUTING -> UNKNOWN) and replays again,
+    and the reconciler decides from the target's real state. The external operation is performed AT MOST ONCE for
+    the intent, and the intent ends CONFIRMED (performed), ABORTED (never performed: confirmed absent after the
+    settle window), or MISMATCH with an owner escalation when the target cannot say."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    from asmh.core.api import SqliteStateStore
+    from asmh.core.api import SideEffectExecutor
+    from asmh.core.statemachines import k2
+    from tests.dev.test_side_effects import CTRL, PRJ, intent_state, setup
+    from asmh.core.intents import recover_intents, submit_intent
+    from tests.dev.test_combined_machines import V, M
+    assert V.chk10(M) == []                                                   # (1) CHK-10 on the production contract
+    from asmh.core.outbox import OutboxDispatcher
+    from asmh.core.api import Conflict, ValidationError
+    d0 = OutboxDispatcher(InMemoryStateStore())
+    with pytest.raises(ValidationError, match="owned by C02.side_effect_executor"):
+        d0.register("intent.execute", "C15.deployer", lambda item: None)          # not the registered owner
+    d0.register("intent.execute", "C02.side_effect_executor", lambda item: None)
+    with pytest.raises(Conflict, match="one owner per effect"):
+        d0.register("intent.execute", "C02.side_effect_executor", lambda item: None)  # a second handler
+    assert k2().effect_registry["intent.execute"]["owner"] == "C02.side_effect_executor"
+    db, journal = tmp_path / "s.db", tmp_path / "journal"
+    s = SqliteStateStore(db)
+    eng, _ = setup(s, TruthTarget(journal))
+    iid = submit_intent(eng, "MERGE", "repo:main", {"candidate": "c1"}, project_id=PRJ, actor=CTRL,
+                        origin="merge-request:mr1", idempotency_key="m1")
+    s.close()
+    script = tmp_path / "child.py"
+    script.write_text(CP11_CHILD.format(root=str(Path(__file__).resolve().parents[2])))
+    assert subprocess.run([sys.executable, str(script), str(db), str(journal), step], timeout=180).returncode == 9
+    target = TruthTarget(journal)
+    performed_at_kill = target.journal().count(iid)
+    s2 = SqliteStateStore(db)                                                # the restarted plane
+    eng2, d2 = setup(s2, target)
+    with s2.read() as u:
+        rows = [x for x in u.outbox.items() if x.effect == "intent.execute"]
+    ex = SideEffectExecutor(eng2, {"MERGE": target}, clock=d2.clock)
+    for _ in range(2):                                                       # replay the outbox twice
+        for row in rows:
+            ex.handle(row)
+        d2.drain()
+    recover_intents(eng2)                                                    # C02.7 step 7
+    for _ in range(2):
+        d2.drain()
+    for _ in range(4):                                                       # settle window, two agreeing lookups
+        if intent_state(s2, iid) != "UNKNOWN":
+            break
+        d2.clock.t += 200
+        d2.reconciler.reconcile_pending()
+    final = intent_state(s2, iid)
+    performed = target.journal().count(iid)
+    assert performed <= 1, f"{step}: performed {performed} times"            # at most once per intent
+    assert final in ("CONFIRMED", "ABORTED", "MISMATCH"), (step, final)
+    if performed:
+        assert final == "CONFIRMED", (step, final)                           # the true external state
+    elif step == "after_claim":
+        # killed after the claim and before the call's time was recorded: absence cannot be CONFIRMED (no settle
+        # window to measure, intents.absence_confirmed), so the reconciler escalates to the owner (I09), never retries
+        assert final == "MISMATCH", (step, final)
+        evs = [e for e in s2.iter_events() if e.envelope["subject"]["id"] == iid and e.transition_id]
+        assert evs[-1].transition_id == "I09"                                # effects: escalation.create
+    else:
+        assert final == "ABORTED", (step, final)                             # confirmed absent: never performed
+    if step in ("before_claim", "after_claim", "after_attempt_record", "in_call_before_effect"):
+        assert performed_at_kill == 0
+    else:
+        assert performed_at_kill == 1
+    s2.close()
+
+
+def test_at_fr_cp_11_an_intent_the_target_cannot_settle_is_escalated_never_retried(tmp_path):
+    """Proves AT-FR-CP-11 (escalated branch): an executor killed after the call on a target that cannot confirm
+    presence or absence (observation INDETERMINATE) leaves the intent MISMATCH with an owner escalation effect
+    recorded, the operation performed once and never again, however often the outbox is replayed."""
+    from asmh.core.api import SqliteStateStore
+    from asmh.core.intents import recover_intents, submit_intent
+    from tests.dev.test_side_effects import CTRL, PRJ, intent_state, setup
+    import subprocess
+    import sys
+    from pathlib import Path
+    db, journal = tmp_path / "s.db", tmp_path / "journal"
+    s = SqliteStateStore(db)
+    eng, _ = setup(s, TruthTarget(journal))
+    iid = submit_intent(eng, "MERGE", "repo:main", {"candidate": "c1"}, project_id=PRJ, actor=CTRL,
+                        origin="merge-request:mr1", idempotency_key="m1")
+    s.close()
+    script = tmp_path / "child.py"
+    script.write_text(CP11_CHILD.format(root=str(Path(__file__).resolve().parents[2])))
+    assert subprocess.run([sys.executable, str(script), str(db), str(journal), "after_effect_before_receipt"],
+                          timeout=180).returncode == 9
+    target = TruthTarget(journal, observed="INDETERMINATE")
+    s2 = SqliteStateStore(db)
+    eng2, d2 = setup(s2, target)
+    for _ in range(2):
+        d2.drain()
+    recover_intents(eng2)
+    for _ in range(2):
+        d2.drain()
+    assert intent_state(s2, iid) == "MISMATCH" and target.journal().count(iid) == 1
+    evs = [e for e in s2.iter_events() if e.envelope["subject"]["id"] == iid and e.transition_id]
+    assert evs[-1].transition_id == "I09"                                      # effects: escalation.create
+    s2.close()
+
+
+# ============================================================================================ AT-NFR-AU-01 (S1.1.1)
+def test_at_nfr_au_01_chain_verification_passes_and_the_audit_retention_policy_is_configured(tmp_path,
+                                                                                             identity_keys):
+    """Proves AT-NFR-AU-01: (1) chain verification passes on the composed plane's durable store after a real flow
+    (request to a running build task: approvals, policy decisions, leases, runs in the log): C02.7 recovery verifies
+    the whole hash chain (chain_ok, not read-only) and a fresh replay equals the live projections; the log has no
+    deletion path (the SQLite events table refuses UPDATE and DELETE); (2) the retention policy is configured: the
+    audit class (EVIDENCE_AUDIT) has the default audit period of 7 years (2555 days); the retention job keeps an audit
+    record readable until the period ends, then crypto-shreds only its content and keeps its digest and metadata (the
+    digest still verifies the original); an organisation's configured period (10 years) replaces the default."""
+    import hashlib
+    import sqlite3
+    from asmh.core.api import SqliteStateStore
+    from asmh.core.transitions import rebuild
+    from asmh.security.api import SigningService
+    from asmh.security.privacy import DEFAULT_RETENTION_DAYS, Kms, ProtectedStore
+    from tests.dev.test_evidence import TRUST
+    path = tmp_path / "s.db"
+    s = SqliteStateStore(path)
+    p = Platform(s)
+    _, impl = to_implementation(p)
+    p.tick()
+    run_task(p, impl)
+    types = {e.type for e in s.iter_events()}
+    assert {"approval.decided", "project.transitioned", "task.transitioned", "run.transitioned",
+            "request.rejected"} <= types, types                          # approvals, decisions, refusals logged
+    out = p.cp.recovery().start()
+    assert out.chain_ok and not out.read_only
+    with s.read() as u:
+        live = u.projections.digest()
+    assert rebuild(s) == live
+    s.close()
+    with sqlite3.connect(path) as c:
+        for sql in ("DELETE FROM events", "UPDATE events SET payload = '{}'"):
+            with pytest.raises(sqlite3.DatabaseError):
+                c.execute(sql)
+    # (2) the audit retention period
+    assert DEFAULT_RETENTION_DAYS["EVIDENCE_AUDIT"] == 7 * 365
+    day = 86400.0
+    now = {"t": 1_800_000_000.0}
+    clock = lambda: now["t"]  # noqa: E731
+    signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST)
+    kms = Kms(tmp_path / "kms.db", clock=clock, backup_window_s=7 * day)
+    prj, org = "prj_" + "0" * 26, "prj_" + "1" * 26
+    store = ProtectedStore(tmp_path / "data.db", kms, clock=clock, retention_days={(org, "EVIDENCE_AUDIT"): 3650})
+    content = b"tier 2 access log entry"
+    a = store.write(prj, "EVIDENCE_AUDIT", content)
+    b = store.write(org, "EVIDENCE_AUDIT", content)
+    now["t"] += 2554 * day
+    assert store.retention_job(signer=signer) == []
+    assert store.read(prj, a) == content and store.read(org, b) == content        # retained for the audit period
+    now["t"] += 2 * day
+    outs = store.retention_job(signer=signer)
+    assert len(outs) == 1
+    rec = store.get(a)
+    assert rec.status == "SHREDDED" and rec.content_digest == "sha256:" + hashlib.sha256(content).hexdigest()
+    assert store.read(org, b) == content                                          # the configured 10 years
+    now["t"] += (3650 - 2556 + 1) * day
+    store.retention_job(signer=signer)
+    assert store.get(b).status == "SHREDDED"

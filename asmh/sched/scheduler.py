@@ -38,6 +38,24 @@ from asmh.sched.task_effects import VERIFICATION_CONTROLLER  # noqa: F401 (re-ex
 
 SCHEDULER = {"id": "scheduler", "kind": "service"}
 LIVE_INTENT = ("INTENDED", "EXECUTING", "UNKNOWN", "MISMATCH")
+
+
+def intent_task(view, intent) -> str | None:
+    """The task whose work an intent carries out (AT-FR-CP-06, INV-11; checkpoint 24): the intent's `task_id` when
+    recorded, the task of a task transition's own intent (origin `task:<id>`, intent.create), or the task of the merge
+    request a MERGE intent was authorised for (origin `merge-request:<id>`, record:merge_request `task`, written only
+    by the integration controller). Before this, only `task_id` was read, which no production path writes, so a
+    dependant was leased while its dependency's MERGE was still unreconciled. None: no task (e.g. a release deploy)."""
+    d = intent.data
+    if d.get("task_id"):
+        return d["task_id"]
+    machine, _, ref = str(d.get("origin") or "").partition(":")
+    if machine == "task" and ref:
+        return ref
+    if machine == "merge-request" and ref:
+        mr = view.projection("record:merge_request", ref)
+        return mr.data.get("task") if mr is not None else None
+    return None
 WRITER_STATES = ("LEASED", "RUNNING")
 BACKOFF_BASE_S = 30.0                  # LLD C03.5: min(2^attempt * 30 s, 15 min), full jitter
 BACKOFF_CAP_S = 900.0
@@ -191,9 +209,14 @@ class SchedulerGuards:
 
     def no_unreconciled_dependent_intent(self, ctx: GuardContext):
         deps = set(self._data(ctx).get("depends_on", []))
+        if not deps:
+            return True
         for it in ctx.view.projections("side_effect_intent"):
-            if it.data.get("task_id") in deps and it.state in LIVE_INTENT:
-                return False, f"INV-11: dependency {it.data.get('task_id')} has unreconciled intent {it.entity_id}"
+            if it.state not in LIVE_INTENT:
+                continue
+            owner = intent_task(ctx.view, it)
+            if owner in deps:
+                return False, f"INV-11: dependency {owner} has unreconciled intent {it.entity_id}"
         return True
 
     def write_lease_free(self, ctx: GuardContext):
