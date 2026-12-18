@@ -27,7 +27,7 @@ held-out grading material.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 
@@ -35,6 +35,7 @@ from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
 from asmh.evals.review_files import DECISION_SETTLE_S, move_aside, refuse_aside, write_json_atomic, write_text_atomic
 from asmh.evals.reviewers import LoadedCredential, ReviewerTrust
 from asmh.evals.source_review import SIGNER_ROLES
+from asmh.sched.api import vacuity_run
 
 PACKET_FORMAT = "asmh-test-review-packet/1"
 DECISION_FORMAT = "asmh-test-review/1"
@@ -148,10 +149,12 @@ def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate:
             raise ValidationError(f"protected test {h}: no candidate evidence named for it (condition 8)")
         ok, why = vacuity_verdict({"mode": row["mode"]}, facts.get("vacuity"))
         if not ok and vacuity_executor is not None:
-            # checkpoint 21 (CP19-01): the null candidates run in sandboxes; `unlocked()` (the plane's
-            # PlaneLock.released) lets the live runs' channels change the plane meanwhile (only the store is held)
-            with unlocked() if unlocked is not None else nullcontext():
-                store.vacuity_check(controller, h, vacuity_executor, port=vacuity_port)
+            # cold review 4 N4-01: the plane's ONE vacuity helper (asmh.sched turns.vacuity_run, the composition's
+            # too): D's access, then the null candidates in sandboxes with NO store call open and, in `unlocked()`
+            # (the plane's PlaneLock.released), without the plane lock, then D's record. Before, the unsplit
+            # vacuity_check held the protected store for the whole run, so a run's protected_test.submit waited on
+            # it while holding the plane lock, and every other live run's heartbeat waited behind that
+            vacuity_run(store, controller, h, vacuity_executor, port=vacuity_port, released=unlocked)
             facts = store.review_facts(controller, h, purpose=PURPOSE)
             ok, why = vacuity_verdict({"mode": row["mode"]}, facts.get("vacuity"))
         if not ok:

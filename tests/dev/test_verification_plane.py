@@ -117,8 +117,16 @@ def test_each_project_runs_its_null_candidate_vacuity_on_its_own_executor_and_po
         def analyse_test(self, *a, **kw):
             pass
 
-        def vacuity_check(self, principal, handle, executor, *, port):
-            ran.append((self.pid, handle, executor, port))
+        def vacuity_job(self, principal, handle):          # D's split API (cold review 4 N4-01: the only path)
+            pid = self.pid
+
+            class Job:
+                def run(self, executor, *, port):
+                    ran.append((pid, handle, executor, port))
+            return Job()
+
+        def record_vacuity(self, principal, job):
+            pass
     monkeypatch.setattr(type(p.cp), "_compilation", lambda self, pid: {"test_obligations": [{"id": "TO-1"}]})
     monkeypatch.setattr(type(p.cp), "_criterion", lambda self, pid, cid: None)
     for pid in (other, p.prj, stray):

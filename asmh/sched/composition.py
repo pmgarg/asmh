@@ -30,13 +30,16 @@ Rules
 """
 from __future__ import annotations
 
+import logging
+import os
 import subprocess
 import threading
 
+from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Any, Callable, Iterator, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
@@ -72,7 +75,7 @@ from asmh.sched.replanner import Replanner
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER, criterion_requirement
 from asmh.sched.task_effects import TaskRunEffects, task_binds
 from asmh.sched.budget import BudgetControl
-from asmh.sched.turns import SANDBOX_WORKER, sandbox_worker
+from asmh.sched.turns import SANDBOX_WORKER, sandbox_worker, vacuity_run
 from asmh.sched.recovery import RecoveryManager
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.security.api import (DependencyController, EngineRunLeases, IsolationRecorder, RoutedGateway, RunCredentials,
@@ -171,6 +174,14 @@ class ApprovalsPort:
                                     required_acknowledgements=list(must_acknowledge))
 
 
+LOCK_ORDER_ENV = "ASMH_LOCK_ORDER_CHECK"     # "1": the debug lock-order checker is on (the test suite sets it)
+LOCK_ORDER = "plane lock -> state store -> protected store"
+
+
+class LockOrderViolation(RuntimeError):
+    """A thread took a lock out of the plane's lock order (LOCK_ORDER); raised by the debug checker only."""
+
+
 class PlaneLock:
     """The plane's ONE process-wide mutation lock (CP19-01 pi-runtime drill, checkpoint 21).
 
@@ -181,32 +192,68 @@ class PlaneLock:
     acts in later transactions was interleaved by the other kind of thread: the evaluation operator read a DRAFT
     requirement, recorded its PENDING submit and then submitted it, while an elicitation run's requirement.draft
     proposal (request thread) re-attached the set review to every draft in between, so the submit failed "stale entity
-    version" and the requirement was never submitted (trial STALLED at round ~15). Every such mutation now runs under
-    this lock: the run endpoints take it per state-changing request (SerializedRunEndpoints), the gateway's budget
-    reservation per call (BudgetControl), the conductor per actor turn. Re-entrant (an actor's own nested calls).
+    version" and the requirement was never submitted (trial STALLED at round ~15). Re-entrant (an actor's own nested
+    calls).
 
-    A sandbox run (a container: candidate verification, the null-candidate vacuity run) is never done under it: the
-    workers that run sandboxes take no turn lock (`sandbox_worker`), and an A-owned step that must run one inside a
-    turn does it in `released()`, which gives the lock up only where it is held exactly once by this thread and no
-    INNER lock is (a store lock taken after this one: the state store's, a protected store's), so the run's channels
-    keep answering while it runs. Lock order is always this lock, then a store's: re-taking this one while a store's
-    is held would invert it (a request thread holding this lock and waiting for the store would deadlock)."""
+    What runs under it (cold review 4: the coverage stated exactly, not "every mutation"): every state-changing run
+    request (SerializedRunEndpoints: heartbeat, proposals, result), every gateway budget reservation (BudgetControl),
+    every conductor actor turn except the sandbox workers', and the state changes of a permission request (its
+    trajectory record, loop warning and loop suspension), which the permission path hands to `defer` and never runs
+    in its 250 ms decision (N4-05). What does NOT: (a) the sandbox workers' turns (`sandbox_worker`: candidate,
+    system and integration verification), whose decide-then-act state changes (for example a refusal's record, T20
+    and put_record) run unserialized against the request threads, each a guarded transition on state it reads again
+    (optimistic versions; nothing serialized them before checkpoint 21 either); (b) a permission request's own policy
+    decision (B's logged K6 decision and, for an ASK, its approval request: single transactions); (c) telemetry
+    (events: appends its own records); (d) the blocking effects run in `released()` (below), with their per-run
+    records (a microVM run's isolation, model provenance and context strategy, written by the runtime while it boots).
 
-    def __init__(self) -> None:
+    A sandbox run (a container: candidate verification, the null-candidate vacuity run, a microVM boot or teardown) or
+    another blocking effect (the source review's export) is never done under it: the workers that run sandboxes take
+    no turn lock, and an A-owned step that must run one inside a turn does it in `released()` (asmh.sched.turns
+    vacuity_run; Unlocked for the runtime adapters and sandbox backends), which gives the lock up only where it is
+    held exactly once by this thread and no INNER lock is (a store lock taken after this one: the state store's, a
+    protected store's), so the runs' channels keep answering while it runs.
+
+    Lock order (cold review 4 N4-06): plane lock -> state store -> protected store. A thread may take a later lock
+    while it holds an earlier one, never an earlier one while it holds a later one (unless it already holds the
+    earlier one too): re-taking this lock while a store's is held, or reading the state store inside a protected store
+    call, would deadlock against a thread that took them in order. The protected store's own operator check therefore
+    reads no state (OperatorDecision decides it before the call). With `check_order` (LOCK_ORDER_ENV=1, set for the
+    test suite) every acquisition out of order raises LockOrderViolation and is kept in `violations`."""
+
+    def __init__(self, *, check_order: bool = False) -> None:
         self._lock = threading.RLock()
         self._owner: int | None = None
         self._depth = 0
         self._inner: list[Callable[[], bool]] = []
+        self.check_order = check_order
+        self.violations: list[str] = []
+        # N4-05: state changes handed over by a thread that must not wait for this lock (the permission path), applied
+        # in order under it: by whichever thread next takes it outermost, or by a short-lived applier thread
+        self._deferred: deque[Callable[[], Any]] = deque()
+        self._applier: threading.Thread | None = None
+        self._applier_guard = threading.Lock()
+        self.deferred_errors: list[str] = []
 
     def inner(self, held: Callable[[], bool]) -> None:
         """Register an inner lock by its "held by the calling thread" check (see `released`)."""
         self._inner.append(held)
 
+    def violation(self, what: str) -> None:
+        """Report a lock-order violation (debug checker): kept, then raised."""
+        msg = f"lock order violated ({LOCK_ORDER}): {what}"
+        self.violations.append(msg)
+        raise LockOrderViolation(msg)
+
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if self.check_order and not self.held() and any(held() for held in self._inner):
+            self.violation("the plane lock was taken while this thread holds a store lock")
         ok = self._lock.acquire(blocking, timeout)
         if ok:
             self._owner = threading.get_ident()
             self._depth += 1
+            if self._depth == 1 and self._deferred:
+                self._apply_deferred()
         return ok
 
     def release(self) -> None:
@@ -242,6 +289,115 @@ class PlaneLock:
         finally:
             self.acquire()
 
+    # ------------------------------------------------------------------------------- deferred state changes (N4-05)
+    def defer(self, effect: Callable[[], Any]) -> None:
+        """Hand a state change to the serialized path without waiting for the lock: it runs under this lock, after
+        every change handed over before it, before the next outermost holder's own work (so a run's result, taken
+        under the lock, sees every tool call decided before it), at the latest by an applier thread started here. A
+        failing change is logged and kept in `deferred_errors`; the others still run."""
+        with self._applier_guard:
+            self._deferred.append(effect)
+            if self._applier is None:
+                self._applier = threading.Thread(target=self._applier_run, name="asmh-plane-deferred", daemon=True)
+                self._applier.start()
+
+    def _applier_run(self) -> None:
+        while True:
+            with self:                       # the outermost acquisition applies the queue
+                pass
+            with self._applier_guard:
+                if not self._deferred:
+                    self._applier = None
+                    return
+
+    def _apply_deferred(self) -> None:
+        while True:
+            try:
+                effect = self._deferred.popleft()
+            except IndexError:
+                return
+            try:
+                effect()
+            except Exception as exc:         # noqa: BLE001 - one failed change never drops the others
+                self.deferred_errors.append(f"{type(exc).__name__}: {exc}")
+                logging.getLogger(__name__).warning("deferred plane state change failed: %s: %s",
+                                                    type(exc).__name__, exc)
+
+
+class OrderCheckedLock:
+    """The state store's lock under the debug lock-order checker (PlaneLock.check_order): taking it (not already held
+    by this thread) inside a protected store call of this thread is a violation (order: state store before protected
+    store). Otherwise the wrapped re-entrant lock, unchanged."""
+
+    __slots__ = ("_lock", "_later_held", "_plane")
+
+    def __init__(self, lock: Any, later_held: Callable[[], bool], plane: PlaneLock) -> None:
+        self._lock, self._later_held, self._plane = lock, later_held, plane
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if not owned_by_caller(self._lock) and self._later_held():
+            self._plane.violation("the state store was read or written inside a protected store call")
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        self._lock.release()
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *exc: Any) -> None:
+        self.release()
+
+    def _is_owned(self) -> bool:
+        return owned_by_caller(self._lock)
+
+
+class Unlocked:
+    """A runtime object whose BLOCKING effects run outside the plane lock (cold review 4 N4-02).
+
+    The conductor's dispatcher and launcher turns run the K2 runtime effects under the plane lock (PlaneLock): the
+    runtime adapter's start (a microVM boot: on a cache miss a rootfs build of up to 20 minutes), resume and cancel
+    (stop grace waits), and the sandbox backend's create and destroy. Every live run's heartbeat, proposal and result,
+    and every gateway reservation, waited on that lock meanwhile; the shim gives up after 3 x 5 s and two failed
+    heartbeats stop the run. Choice (not the whole dispatcher turn unserialized): only the effect itself is run in
+    `PlaneLock.released()`. What decides it (the fencing token re-read, the request built from committed state) and
+    what records it (the token-checked runtime.* transition, the sandbox record under its idempotency key) still run
+    under the lock, as every other outbox handler does; the effect is idempotent per run and token (the adapter's
+    run_id:fencing_token idempotency key, the sandbox record's create/destroy keys) and a lease that moved meanwhile
+    makes its record stale (refused), so nothing it does can be applied twice or to another lease. Where this thread
+    does not hold the lock exactly once (a test, a nested critical section, a store lock of its own),
+    `released()` changes nothing. Every other attribute passes through unchanged."""
+
+    __slots__ = ("_target", "_lock", "_effects")
+
+    def __init__(self, target: Any, lock: "PlaneLock", effects: Iterable[str]) -> None:
+        object.__setattr__(self, "_target", target)
+        object.__setattr__(self, "_lock", lock)
+        object.__setattr__(self, "_effects", frozenset(effects))
+
+    def __getattr__(self, name: str) -> Any:
+        value = getattr(self._target, name)
+        if name not in self._effects or not callable(value):
+            return value
+        lock = self._lock
+
+        def unlocked(*a: Any, **kw: Any) -> Any:
+            with lock.released():
+                return value(*a, **kw)
+        unlocked.__name__, unlocked.__doc__ = name, getattr(value, "__doc__", None)
+        return unlocked
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._target, name, value)
+
+    def __repr__(self) -> str:
+        return f"Unlocked({self._target!r})"
+
+
+# the runtime adapter's (K1 start/resume/cancel) and the sandbox backend's (create/destroy) blocking effects
+ADAPTER_EFFECTS = ("start", "resume", "cancel")
+SANDBOX_BACKEND_EFFECTS = ("create", "destroy")
+
 
 def owned_by_caller(lock: Any) -> bool:
     """True when ``lock`` (a threading.RLock, or None) is held by the calling thread."""
@@ -251,9 +407,11 @@ def owned_by_caller(lock: Any) -> bool:
 
 class SerializedRunEndpoints(RunEndpoints):
     """C's B2 run endpoints with every state-changing request (heartbeat: lease renewal; proposals: the proposal
-    pipeline; result: R12/R13 and T06) under the plane's mutation lock (PlaneLock). A permission request is not: it
-    changes nothing and its K1 250 ms decision must not wait for a conductor turn; telemetry (events) is not either: it
-    only appends its own records. Two deliveries of one request (the runtime retries with the SAME idempotency key when
+    pipeline; result: R12/R13 and T06) under the plane's mutation lock (PlaneLock). A permission request is not: its K1
+    250 ms decision must not wait for a conductor turn, so it is decided without the lock and its state changes (the
+    trajectory record, the loop warning and suspension) are handed to PlaneLock.defer, applied under the lock before
+    the next holder's work (cold review 4 N4-05; its policy decision log is B's single transaction); telemetry
+    (events) is not either: it only appends its own records. Two deliveries of one request (the runtime retries with the SAME idempotency key when
     its first delivery is slow) are handled one after the other, so the second replays the first's reply."""
 
     UNSERIALIZED = frozenset({"permission", "events"})
@@ -269,6 +427,32 @@ class SerializedRunEndpoints(RunEndpoints):
             return super().handle(endpoint, run_id, token=token, idempotency_key=idempotency_key, body=body)
 
 
+class OperatorDecision:
+    """D's protected store's `operator_allowed` port, decided BEFORE the store call (cold review 4 N4-06).
+
+    D's store asks `operator_allowed(project)` inside a call (its access check for the evaluation operator principal,
+    and record_review for a TEST_REVIEW the operator decided), i.e. with the protected store's lock held; the
+    composition's answer reads the state store (the project's evaluation data and the operator rule), which inverted
+    the lock order (LOCK_ORDER: state store before protected store) and would deadlock against a thread holding the
+    state store and waiting for the protected one. Now SerializedStore calls `decide()` before its outermost call
+    takes the store's lock, and the port answers from that decision only (no state access inside the call). The
+    answer is the composition's own (`ControlPlane.operator_allowed`: False at once, with no read, on every production
+    composition, which has no operator rule port). Per thread; cleared after the call; never decided: False (fail
+    closed)."""
+
+    def __init__(self, project_id: str, allowed: Callable[[str], bool]) -> None:
+        self.project_id, self._allowed, self._local = project_id, allowed, threading.local()
+
+    def decide(self) -> None:
+        self._local.allowed = self._allowed(self.project_id) is True
+
+    def clear(self) -> None:
+        self._local.allowed = False
+
+    def __call__(self, project_id: str) -> bool:
+        return project_id == self.project_id and getattr(self._local, "allowed", False) is True
+
+
 class SerializedStore:
     """One process-wide store object behind one re-entrant lock: every method call on it runs alone.
 
@@ -279,23 +463,34 @@ class SerializedStore:
     protected_test.submit proposal: admit, reference, review_facts). Unserialized, one thread's flush counted the other
     thread's log entry as written (Conflict "N on disk, N+1 expected"), the reload that followed emptied the state
     under the other call, and a seal written over a state other than the rows beside it made the file refused for good
-    ("state seal mismatch"). Attributes that are not methods pass through unchanged (reads and writes)."""
+    ("state seal mismatch"). Attributes that are not methods pass through unchanged (reads and writes).
 
-    __slots__ = ("_store", "_lock")
+    With `operator` (OperatorDecision), the operator check is decided before the outermost call takes the lock
+    (N4-06: no state-store access from inside a protected store call)."""
 
-    def __init__(self, store: Any) -> None:
+    __slots__ = ("_store", "_lock", "_operator")
+
+    def __init__(self, store: Any, *, operator: OperatorDecision | None = None) -> None:
         object.__setattr__(self, "_store", store)
         object.__setattr__(self, "_lock", threading.RLock())
+        object.__setattr__(self, "_operator", operator)
 
     def __getattr__(self, name: str) -> Any:
         value = getattr(self._store, name)
         if not callable(value) or getattr(value, "__self__", None) is not self._store:
             return value
-        lock = self._lock
+        lock, operator = self._lock, self._operator
 
         def serialized(*a: Any, **kw: Any) -> Any:
-            with lock:
-                return value(*a, **kw)
+            outer = operator is not None and not owned_by_caller(lock)
+            if outer:                        # state store first (LOCK_ORDER), never inside the call
+                operator.decide()
+            try:
+                with lock:
+                    return value(*a, **kw)
+            finally:
+                if outer:
+                    operator.clear()
         serialized.__name__, serialized.__doc__ = name, value.__doc__
         return serialized
 
@@ -381,16 +576,20 @@ class ControlPlane:
     # B's PolicyEngine over the active signed bundle: I01 policy_allow_current re-decides every intent's K6 action
     # (None = every intent is refused at I01, fail closed)
     policy_engine: Any = None
+    # cold review 4 N4-06: the debug lock-order checker (PlaneLock.check_order; the test suite turns it on)
+    lock_order_check: bool = field(default_factory=lambda: os.environ.get(LOCK_ORDER_ENV) == "1")
 
     def __post_init__(self):
         # CP19-01 pi-runtime drill: the ONE process-wide lock every control-plane mutation of a channel request
         # thread and every conductor turn runs under (PlaneLock)
-        self.mutations = PlaneLock()
-        # its inner locks: the state store's (a store.read()/transaction() open on this thread) and every persistent
-        # protected store's (a call on it open on this thread)
+        self.mutations = PlaneLock(check_order=self.lock_order_check)
+        # its inner locks, in LOCK_ORDER: the state store's (a store.read()/transaction() open on this thread) and every
+        # persistent protected store's (a call on it open on this thread)
         self.mutations.inner(lambda: owned_by_caller(getattr(self.store, "_lock", None)))
-        self.mutations.inner(lambda: any(s.held_by_caller() for s in list(getattr(self, "_persistent_stores", {})
-                                                                         .values())))
+        self.mutations.inner(self._protected_held)
+        if self.lock_order_check and callable(getattr(getattr(self.store, "_lock", None), "_is_owned", None)):
+            # the state store's lock taken inside a protected store call is an inversion (N4-06)
+            self.store._lock = OrderCheckedLock(self.store._lock, self._protected_held, self.mutations)
         if self.protected_store_of is None and self.protected_root is not None:
             self._persistent_stores: dict[str, Any] = {}
             self._persistent_lock = threading.Lock()         # two threads never load the same file twice
@@ -831,7 +1030,9 @@ class ControlPlane:
                 rt.recorder = IsolationRecorder(self.engine)
             elif getattr(rec, "engine", None) is not self.engine:
                 raise PolicyDenied("the microVM runtime records its isolation in another control plane (CP15-01)")
-        manager = SandboxManager(self.engine, backend, state_dirs=tuple(state_dirs), mount_plan_check=mount_plan_check,
+        # cold review 4 N4-02: the backend's create/destroy (a microVM's boot or teardown) run outside the plane lock
+        manager = SandboxManager(self.engine, Unlocked(backend, self.mutations, SANDBOX_BACKEND_EFFECTS),
+                                 state_dirs=tuple(state_dirs), mount_plan_check=mount_plan_check,
                                  workspace_of=workspace_of, candidate_roots=tuple(candidate_roots))
         for effect, (owner, handler) in sandbox_effects(manager).items():
             self.dispatcher.register(effect, owner, handler)
@@ -1157,6 +1358,9 @@ class ControlPlane:
         `profiles` is the model-profile store (LLD C05.2, C's asmh.router.api.ModelProfiles): profile ref -> the
         pinned K5 profile, so negotiation checks the routed model's normalised features (S1.6.8, FR-MR-04). Without
         it, or for an unknown ref, every required model feature counts as missing (fail closed)."""
+        # cold review 4 N4-02: the adapters' start/resume/cancel (microVM boot, stop grace waits) run outside the plane
+        # lock; the manager's token check before and its token-checked record after stay under it (Unlocked)
+        adapters = {k: Unlocked(a, self.mutations, ADAPTER_EFFECTS) for k, a in dict(adapters).items()}
         manager = AdapterManager(adapters=adapters, runs=EngineRuns(store=self.store, engine=self.engine,
                                                                     request_builder=request_builder),
                                  sandbox=sandbox, probes=probes, qualification_of=qualification_of,
@@ -1357,16 +1561,22 @@ class ControlPlane:
         `project_id` is the project under which the control plane keeps its own records."""
         return PolicyBundleRegistry(trust, high_water=EngineBundleHighWater(self.engine, project_id=project_id))
 
+    def _protected_held(self) -> bool:
+        """True while the calling thread is inside a call on one of this plane's persistent protected stores."""
+        return any(s.held_by_caller() for s in list(getattr(self, "_persistent_stores", {}).values()))
+
     def _persistent_store(self, project_id: str) -> Any:
         """One loaded store per project and process (D's store refuses a second writer on the same file), shared by
         every thread of the process (the conductor's workers, a Pi run's control channel, the API) and so serialized:
         one call at a time (SerializedStore)."""
         with self._persistent_lock:
             if project_id not in self._persistent_stores:
+                # N4-06: the operator check is decided before each call, never inside it (OperatorDecision)
+                operator = OperatorDecision(project_id, self.operator_allowed)
                 self._persistent_stores[project_id] = SerializedStore(persistent_protected_store(
                     self.protected_root, project_id, self.clock.iso, human_roles=self.directory.human_roles,
-                    operator_allowed=self.operator_allowed, sandbox_roots=self.sandbox_roots,
-                    seal_key=self.protected_seal_key))
+                    operator_allowed=operator, sandbox_roots=self.sandbox_roots,
+                    seal_key=self.protected_seal_key), operator=operator)
             return self._persistent_stores[project_id]
 
     def checkpoint_live_runs(self, project_id: str) -> list[dict]:
@@ -1501,17 +1711,12 @@ class ControlPlane:
         sandboxes for seconds each; done inside one store call (vacuity_check), the plane's protected store and, inside
         a conductor turn, the plane's mutation lock were held all that time, so a test author's protected_test.submit
         (request thread) waited past its K1 delivery timeout, was delivered again, ran twice and its run ended without
-        a result (the trial waited to WALL_LIMIT on a run left RUNNING). Now the store is called before (the access)
-        and after (the record) and the sandboxes run with neither held (PlaneLock.released: only where this thread
-        holds the plane lock once, i.e. no store call or other critical section of its own is open). A store without
-        the split API (a test double) runs vacuity_check, inside whatever is held."""
-        if not callable(getattr(store, "vacuity_job", None)):
-            store.vacuity_check(PROTECTED_CONTROLLER, handle, executor, port=port)
-            return
-        run = store.vacuity_job(PROTECTED_CONTROLLER, handle)
-        with self.mutations.released():
-            run.run(executor, port=port)
-        store.record_vacuity(PROTECTED_CONTROLLER, run)
+        a result (the trial waited to WALL_LIMIT on a run left RUNNING). Now the plane's ONE vacuity helper runs it
+        (asmh.sched.turns.vacuity_run, also used by the qualification packet build, cold review 4 N4-01): the store is
+        called before (the access) and after (the record) and the sandboxes run with neither held
+        (PlaneLock.released: only where this thread holds the plane lock once, i.e. no store call or other critical
+        section of its own is open)."""
+        vacuity_run(store, PROTECTED_CONTROLLER, handle, executor, port=port, released=self.mutations.released)
 
     def register_vacuity(self, project_id: str, executor: Any, port_of: Callable[[], int]) -> None:
         """Cold review N2-15: the null-candidate vacuity port of ONE project (its verification plane's isolated executor
@@ -1620,7 +1825,10 @@ class ControlPlane:
         trajectory = TrajectoryRecorder(self.engine)
         sink = EngineRunSink(self.engine, pipeline=pipeline, telemetry=telemetry, monitor=self.monitor,
                              trajectory=trajectory, renew=self.leases.renew)
-        decider = policy if loop_monitor is None else LoopCheckedDecider(policy, loop_monitor, trajectory=trajectory)
+        # cold review 4 N4-05: the permission decision stays lock-free (K1 250 ms); its state changes (trajectory record,
+        # loop warning, loop suspension with its checkpoint) go to the plane's serialized path (PlaneLock.defer)
+        decider = policy if loop_monitor is None else LoopCheckedDecider(policy, loop_monitor, trajectory=trajectory,
+                                                                         effects=self.mutations.defer)
 
         def authenticate(bearer: str) -> str | None:
             try:
@@ -1654,6 +1862,8 @@ class ControlPlane:
                          extra=extra)
 
 
-__all__ = ["ApprovalsPort", "Clock", "ControlPlane", "IN_TXN", "MAX_ATTEMPTS", "PlaneLock", "PREDICATES",
+__all__ = ["ADAPTER_EFFECTS", "ApprovalsPort", "Clock", "ControlPlane", "IN_TXN", "LOCK_ORDER", "LOCK_ORDER_ENV",
+           "LockOrderViolation", "MAX_ATTEMPTS", "OperatorDecision", "OrderCheckedLock", "PlaneLock", "PREDICATES",
+           "SANDBOX_BACKEND_EFFECTS", "Unlocked",
            "SANDBOX_WORKER", "SerializedRunEndpoints", "SerializedStore", "project_binds", "sandbox_worker",
            "task_binds"]

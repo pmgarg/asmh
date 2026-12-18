@@ -636,16 +636,36 @@ class LoopCheckedDecider:
     """PermissionDecider that first records the call in the run's trajectory (when a recorder is given) and passes
     it through the control plane's loop monitor (asmh.context RunLoopMonitor: durable warning on the 3rd identical
     call, persisted T07 suspension on the 4th). A suspended run's calls are denied with LOOP_DETECTED; everything
-    else goes to the policy decider."""
+    else goes to the policy decider.
 
-    def __init__(self, inner: Any, monitor: Any, *, trajectory: TrajectoryRecorder | None = None):
-        self.inner, self.monitor, self.trajectory = inner, monitor, trajectory
+    Cold review 4 N4-05: with ``effects`` (a port taking a no-argument callable) the decision is taken from the
+    monitor's in-memory verdict only, and the state changes (the trajectory record's read-modify-write, the loop
+    warning, the suspension's checkpoint and T07) are handed to ``effects`` in call order, never run in the K1 250 ms
+    decision path; the composition passes the control plane's serialized path (asmh.sched PlaneLock.defer), so they
+    are never interleaved with a conductor turn or another run request. Without it they run here, as before."""
+
+    def __init__(self, inner: Any, monitor: Any, *, trajectory: TrajectoryRecorder | None = None,
+                 effects: Callable[[Callable[[], None]], None] | None = None):
+        self.inner, self.monitor, self.trajectory, self.effects = inner, monitor, trajectory, effects
 
     def decide(self, run: RunView, request: Mapping[str, Any]) -> Mapping[str, Any]:
-        if self.trajectory is not None:
-            self.trajectory.record(run, request)
-        v = self.monitor.observe(run_id=run.run_id, task_id=run.task_id, project_id=run.project_id,
-                                 tool=request["tool"], params=request["params"])
+        if self.effects is None:
+            if self.trajectory is not None:
+                self.trajectory.record(run, request)
+            v = self.monitor.observe(run_id=run.run_id, task_id=run.task_id, project_id=run.project_id,
+                                     tool=request["tool"], params=request["params"])
+        else:
+            v = self.monitor.verdict(run_id=run.run_id, tool=request["tool"], params=request["params"])
+            req = dict(request)
+
+            def apply() -> None:
+                try:
+                    if self.trajectory is not None:
+                        self.trajectory.record(run, req)
+                finally:                    # a failed trajectory write never drops the warning or the suspension
+                    self.monitor.record(v, run_id=run.run_id, task_id=run.task_id, project_id=run.project_id,
+                                        tool=req["tool"])
+            self.effects(apply)
         if v.action == "SUSPEND":
             return {"decision_id": new_id("pol"), "decision": "DENY", "reasons": [v.reason or "SUSPENDED"],
                     "params_digest": request["params_digest"], "bundle": dict(run.policy_bundle)}
