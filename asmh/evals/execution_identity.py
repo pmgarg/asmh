@@ -448,9 +448,13 @@ def interpreter_identity(repo: str | os.PathLike, *, sys_path: Iterable[str] | N
     zipped = _real(os.path.join(sys.base_prefix, "lib", f"python{sys.version_info[0]}{sys.version_info[1]}.zip"))
     unexpected: list[str] = []
 
+    venv_prefix = prefix if prefix != base else None      # a venv is bound whole by environment_sha256 below
+
     for entry in sys_path:
         p = (cwd / entry) if not os.path.isabs(entry or "") else Path(entry)
         p = _real(str(p))
+        if p in site or (venv_prefix is not None and _inside(p, venv_prefix)):
+            continue                                       # the environment's own site directories (even in .venv)
         if _inside(p, repo):
             rel = p.relative_to(repo).as_posix() if p != repo else ""
             if rel not in tracked_dirs:
@@ -468,7 +472,9 @@ def interpreter_identity(repo: str | os.PathLike, *, sys_path: Iterable[str] | N
         if p.suffix in (".pyc", ".pyo"):
             unexpected.append(f"module {name}: loaded from bytecode with no source ({p})")
             continue
-        if _inside(p, repo):
+        if venv_prefix is not None and _inside(p, venv_prefix):
+            pass                                           # inside the venv: bound by environment_sha256
+        elif _inside(p, repo):
             rel = p.relative_to(repo).as_posix()
             if rel not in tracked:
                 unexpected.append(f"module {name}: loaded from {rel}, not a tracked file of the checkout")
