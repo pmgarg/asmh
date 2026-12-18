@@ -8,7 +8,13 @@ says whose state it is and under what it ran, and checks it before any carried s
 
 * identity: the COMPLETE reservation and the project id; a resume of another reservation or project is refused;
 * environment: the harness commit and tree (and whether the work tree was dirty), the model, the runtime images and
-  verification environment digests and the trial configuration. A resume in a different environment is refused
+  verification environment digests and the trial configuration. Checkpoint 21 re-review CP21-04: the harness identity
+  is the checkout AS IT IS ON DISK (its content hashed to the commit's tree; every untracked or ignored input,
+  planted bytecode and code in an output location listed) and the runtime names the interpreter that runs it
+  (executable, environment and standard library digests; sys.path, loaded modules, bytecode and loader variables:
+  asmh.evals.execution_identity). A trial begins and resumes only on a trustworthy, non-null identity (the kept
+  record's and this process's), checked before anything kept is loaded; a reconciliation never accepts an untrusted
+  one. A resume in a different environment is refused
   unless an explicit reconciliation record names every changed field with its exact old and new value, a reason and
   who decided, for exactly this generation of the trial. Checkpoint 21 cold review 2 N2-08: the record is
   AUTHENTICATED (format ``asmh-trial-reconciliation/2``): signed, after the person typed the confirmation phrase shown
@@ -66,11 +72,12 @@ import os
 import pickle
 import secrets
 import stat
-import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
+
+from asmh.evals import execution_identity as EI
 
 FORMAT = "asmh-trial-state/2"
 UNKEYED_FORMATS = ("asmh-trial-state/1",)          # checkpoint 20: unkeyed digest; never trusted again
@@ -117,9 +124,9 @@ class TrialStateError(RuntimeError):
 @dataclass(frozen=True)
 class Environment:
     """What a process runs the trial under. Every value must be JSON data (compared in canonical form)."""
-    harness: Mapping[str, Any]            # {"commit", "tree", "dirty"}
+    harness: Mapping[str, Any]            # {"commit", "tree", "dirty", "execution"} (execution_identity)
     model_id: str
-    runtime: Mapping[str, Any]            # runtime image and verification environment digests
+    runtime: Mapping[str, Any]            # runtime image and verification environment digests, "interpreter"
     config: Mapping[str, Any]             # the trial's configuration and committed limits
 
     def as_dict(self) -> dict:
@@ -431,12 +438,49 @@ def _check_continuation(rec: Mapping[str, Any], reservation_id: str) -> int:
 
 # ------------------------------------------------------------------------------------------------ identities
 def harness_identity(repo: Path) -> dict:
-    """The harness commit and tree of a git work tree, and whether tracked files differ from that commit."""
-    def git(*args: str) -> str:
-        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True,
-                              timeout=60).stdout.strip()
-    return {"commit": git("rev-parse", "HEAD"), "tree": git("rev-parse", "HEAD^{tree}"),
-            "dirty": bool(git("status", "--porcelain", "--untracked-files=no"))}
+    """The harness commit and tree of a git work tree, and whether its tracked content differs from that commit.
+    CP21-04: `dirty` is the working tree's content hashed against the commit's tree (asmh.evals.execution_identity),
+    never `git status` (an --assume-unchanged or --skip-worktree index entry, a clean filter or an fsmonitor hook hid
+    a change from it). Untracked and ignored inputs are not part of this triple: ``execution_identity`` adds them."""
+    h = EI.checkout_identity(repo)
+    return {k: h[k] for k in ("commit", "tree", "dirty")}
+
+
+def execution_identity(repo: Path) -> dict:
+    """CP21-04: the harness identity a trial records: commit, tree, dirty and the checkout's execution identity
+    (``execution``: every untracked or ignored input, planted bytecode and code in an output location found in the
+    checkout; empty for a clean immutable checkout). See asmh.evals.execution_identity."""
+    return EI.checkout_identity(repo)
+
+
+def interpreter_identity(repo: Path) -> dict:
+    """CP21-04: the interpreter running the checkout at `repo` (executable, environment and standard library
+    digests; unexpected sys.path entries, loaded modules, bytecode and loader variables). A trial records it as
+    ``runtime["interpreter"]``."""
+    return EI.interpreter_identity(repo)
+
+
+def require_trusted_execution(repo: Path) -> tuple[dict, dict]:
+    """CP21-04: (execution identity, interpreter identity) of this process running the checkout at `repo`, or
+    TrialStateError: the paid entry point's first check, before it takes the trial or composes anything paid."""
+    try:
+        return EI.require_trusted(repo)
+    except EI.ExecutionIdentityError as exc:
+        raise TrialStateError(f"{exc}: refused before the trial is opened or any model is called") from None
+
+
+isolate_bytecode = EI.isolate_bytecode
+measure_execution = EI.measure          # (execution identity, interpreter identity), one bytecode verification pass
+
+
+def _require_trusted(d: Mapping[str, Any], what: str) -> None:
+    """CP21-04: a trial begins and resumes only on a trustworthy, non-null execution identity, the kept record's and
+    this process's (asmh.evals.execution_identity.problems); a reconciliation accepts a CHANGE of identity, never an
+    untrusted one."""
+    why = EI.problems(d)
+    if why:
+        raise TrialStateError(f"{what} has no trustworthy execution identity ({'; '.join(why)[:2000]}); refused "
+                              "before anything kept is loaded or any model is called")
 
 
 def _check_environment(env: Environment) -> dict:
@@ -511,9 +555,11 @@ def begin(state_dir: Path, *, reservation: str, env: Environment, budget_usd: fl
     budget = _amount(budget_usd, "budget_usd")
     if budget <= 0:
         raise TrialStateError("a trial needs a budget > 0")
+    env_d = _check_environment(env)
+    _require_trusted(env_d, "this process")
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     rec = {"format": FORMAT, "reservation": reservation, "project_id": None, "status": RUNNING, "generation": 0,
-           **_check_environment(env), "budget_usd": budget, "charged_usd": 0.0,
+           **env_d, "budget_usd": budget, "charged_usd": 0.0,
            "process": {**json.loads(canonical(dict(process))), "generation": 0, "allowance_usd": budget,
                        "reservation_id": reservation, "continuation": 0},
            "carry": None, "carried": json.loads(canonical(dict(carried or {}))), "history": [],
@@ -761,8 +807,10 @@ def resume(state_dir: Path, *, reservation: str, reservation_id: str, env: Envir
     if not (isinstance(carry_ref.get("file"), str) and isinstance(carry_ref.get("sha256"), str)
             and carry_ref.get("project_id") == project and "/" not in carry_ref["file"]):
         raise TrialStateError("identity record names its carried state inconsistently")
+    _require_trusted(rec, "the trial's identity record")
     env_d = _check_environment(env)
     reconciled, rec_entry = _reconcile(rec, env_d, reconciliation, trust, state_dir)
+    _require_trusted(env_d, "this process")
     recovery = {RUNNING: ABRUPT_PROCESS_LOSS, SUSPENDED: ORDERLY_SUSPENSION, STOPPED: ORDERLY_STOP}[rec["status"]]
     budget = float(rec["budget_usd"])
     unaccounted = 0.0
@@ -908,6 +956,7 @@ def generation_allowance(state_dir: Path | str, *, reservation_id: str, dispatch
     if not rec["project_id"] or not rec["carry"]:
         raise TrialStateError(f"the trial of {reservation!r} never kept a project and carried state; nothing to "
                               "resume")
+    _require_trusted(rec, "the trial's identity record")
     held = _amount(rec["process"].get("allowance_usd"), "lost process allowance_usd") if rec["status"] == RUNNING \
         else 0.0
     charged = round(float(rec["charged_usd"]) + held, 6)

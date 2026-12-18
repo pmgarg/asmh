@@ -59,12 +59,26 @@ def sign_raw(body: dict, cred=None) -> dict:
             "signature": cred.sign(dict(body))}
 
 
+# CP21-04 (checkpoint 22): a trial begins and resumes only on a trustworthy execution identity: a clean checkout with
+# no unexpected input and a bound interpreter (asmh.evals.execution_identity; measured for real in
+# tests/dev/test_cp22_execution_identity.py). These synthetic environments are trustworthy ones.
+EXECUTION = {"format": "asmh-execution-identity/1", "unexpected": []}
+INTERPRETER = {"format": "asmh-interpreter-identity/1", "implementation": "cpython-312", "version": "3.12.8",
+               "magic": "cb0d0d0a", "executable": "/usr/bin/python3.12", "executable_sha256": "sha256:" + "6" * 64,
+               "prefix": "/runner/.venv", "environment_sha256": "sha256:" + "7" * 64, "base_prefix": "/usr",
+               "stdlib_sha256": "sha256:" + "8" * 64, "unexpected": []}
+
+
+def harness(commit: str = "a" * 40, tree: str = "b" * 40, dirty: bool = False) -> dict:
+    return {"commit": commit, "tree": tree, "dirty": dirty, "execution": dict(EXECUTION)}
+
+
 def env(**over) -> TR.Environment:
-    base = {"harness": {"commit": "a" * 40, "tree": "b" * 40, "dirty": False}, "model_id": "claude-haiku-5-5",
+    base = {"harness": harness(), "model_id": "claude-haiku-5-5",
             "runtime": {"pi_image": {"name": "asmh-pi-runtime:dev", "id": "sha256:" + "1" * 64},
                         "firecracker": "sha256:" + "2" * 64, "guest_kernel": "sha256:" + "3" * 64,
                         "trial_rootfs": "sha256:" + "4" * 64, "trial_rootfs_image": "sha256:" + "5" * 64,
-                        "python": "3.12.8"},
+                        "python": "3.12.8", "interpreter": dict(INTERPRETER)},
             "config": {"request_variant": "full", "rounds": 1500, "conductor_opts": {"durable_limits": True}}}
     base.update(over)
     return TR.Environment(**base)
@@ -200,8 +214,8 @@ def test_project_identity_inside_the_directory_is_checked(tmp_path):
 # ------------------------------------------------------------------ model, harness, runtime
 @pytest.mark.parametrize("field, changed", [
     ("model_id", "claude-opus-5-5"),
-    ("harness", {"commit": "c" * 40, "tree": "b" * 40, "dirty": False}),
-    ("harness", {"commit": "a" * 40, "tree": "d" * 40, "dirty": False}),
+    ("harness", harness("c" * 40, "b" * 40)),
+    ("harness", harness("a" * 40, "d" * 40)),
     ("config", {"request_variant": "full", "rounds": 3000, "conductor_opts": {"durable_limits": True}}),
     ("config", {"request_variant": "service-only", "rounds": 1500, "conductor_opts": {"durable_limits": True}}),
 ])
@@ -214,7 +228,7 @@ def test_a_changed_model_or_harness_configuration_is_refused_without_reconciliat
 def test_a_dirty_harness_never_matches_even_with_the_same_commit_and_tree(tmp_path):
     d = tmp_path / "s"
     suspended(d)
-    refused(d, "different environment", env=env(harness={"commit": "a" * 40, "tree": "b" * 40, "dirty": True}))
+    refused(d, "different environment", env=env(harness=harness(dirty=True)))
 
 
 @pytest.mark.parametrize("key, value", [
@@ -243,7 +257,7 @@ def _resigned(signed: dict, **change) -> dict:
 def test_an_explicit_reconciliation_accepts_exactly_the_named_change_and_is_recorded(tmp_path):
     d = tmp_path / "s"
     rec = suspended(d)
-    new_harness = {"commit": "c" * 40, "tree": "e" * 40, "dirty": False}
+    new_harness = harness("c" * 40, "e" * 40)
     new_runtime = {**env().runtime, "trial_rootfs": "sha256:" + "9" * 64}
     new = env(harness=new_harness, runtime=new_runtime)
     ok = _reconciliation(rec, harness={"from": rec["harness"], "to": new_harness},

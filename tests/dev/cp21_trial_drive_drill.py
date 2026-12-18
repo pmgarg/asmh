@@ -12,6 +12,8 @@ Environment (set by the parent test):
   double itself costs nothing), so the cumulative accounting is exercised.
 - ASMH_DRILL_FAIL_BEFORE_MODEL=1: the source review folder is unavailable after the record is RUNNING and before any
   model call (P2-3: the generation must end as an orderly STOPPED with no spend).
+- ASMH_DRILL_IDENTITY=measured: the harness and interpreter identity are measured from this checkout and interpreter
+  (as the paid driver measures them) instead of fixed (CP21-04).
 - ASMH_DRILL_KILL_AFTER_COMMITS=k: the process dies (os._exit, no finally, no atexit: as SIGKILL) after its k-th
   commit of events on the plane's clock; the plane clock moves 90 s before each, as a real run's waits move it (P2-2).
 The result (`result-<ledger run>.json`, next to the state) holds the report's identity, spend and reconciliation."""
@@ -41,11 +43,27 @@ ROUNDS = 200
 WAIT = {"human_wait_s": 0.0, "durable_limits": True}
 
 
+MEASURED = os.environ.get("ASMH_DRILL_IDENTITY") == "measured"
+# a fixed trustworthy identity (the environment checks are tested on their own, CP20-05/CP21-04); with
+# ASMH_DRILL_IDENTITY=measured the drill runs on the identity the paid driver measures (tests/dev/test_cp22_*)
+FIXED_HARNESS = {"commit": "d" * 40, "tree": "e" * 40, "dirty": False,
+                 "execution": {"format": "asmh-execution-identity/1", "unexpected": []}}
+FIXED_INTERPRETER = {"format": "asmh-interpreter-identity/1", "implementation": "cpython-312", "version": "3.12.8",
+                     "magic": "cb0d0d0a", "executable": "/usr/bin/python3.12", "executable_sha256": "sha256:" + "6" * 64,
+                     "prefix": "/runner/.venv", "environment_sha256": "sha256:" + "7" * 64, "base_prefix": "/usr",
+                     "stdlib_sha256": "sha256:" + "8" * 64, "unexpected": []}
+
+
 def environment(variant: str) -> TR.Environment:
-    """A fixed environment (the environment checks are tested on their own): the drill's harness, scripted agents."""
-    return TR.Environment(harness={"commit": "d" * 40, "tree": "e" * 40, "dirty": False}, model_id="scripted-double",
-                          runtime={"agents": "scripted", "verification": "in-process"},
-                          config={"request_variant": variant, "rounds": ROUNDS, "conductor_opts": WAIT})
+    """The drill's environment: scripted agents and in-process verification; the harness and interpreter fixed, or
+    (ASMH_DRILL_IDENTITY=measured) measured from this checkout and interpreter as the paid driver measures them
+    (kvm_real_model_trial.execution_environment)."""
+    runtime = {"agents": "scripted", "verification": "in-process"}
+    config = {"request_variant": variant, "rounds": ROUNDS, "conductor_opts": WAIT}
+    if MEASURED:
+        return K.execution_environment(model_id="scripted-double", runtime=runtime, config=config)
+    return TR.Environment(harness=FIXED_HARNESS, model_id="scripted-double",
+                          runtime={**runtime, "interpreter": FIXED_INTERPRETER}, config=config)
 
 
 def source_review(report: dict):
@@ -59,7 +77,10 @@ def source_review(report: dict):
 
 
 def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
-    """The scripted double behind no gateway; with ASMH_DRILL_SPEND_USD a stand-in gateway reports one settled call."""
+    """The scripted double behind no gateway; with ASMH_DRILL_SPEND_USD a stand-in gateway reports one settled call.
+    The plane is where a model route and its transport would be composed: each composition leaves a marker
+    (`plane-composed-<ledger run>`, next to the state) so a test sees whether a refused generation ever reached it."""
+    (STATE.parent / f"plane-composed-{LEDGER_RUN}").write_text("composed")
     if SPEND:
         call = SimpleNamespace(at=time.time(), charged_usd=SPEND, status="SETTLED", input_tokens=0,
                                cache_read_input_tokens=0, cache_creation_input_tokens=0, output_tokens=0)

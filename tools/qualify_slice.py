@@ -131,7 +131,7 @@ def preregistered(record: dict, p: dict, slice_id: str, register: Path | None) -
     refused). Returns (preregistration, the slice's configurations)."""
     from asmh.evals.results import verify_preregistration
     pre = verify_preregistration(record, _trust(register), p)
-    head = {"commit": _git("rev-parse", "HEAD"), "tree": _git("rev-parse", "HEAD^{tree}")}
+    head = candidate()
     if thaw(pre.harness_candidate) != head:
         raise SystemExit(f"the preregistered harness candidate {thaw(pre.harness_candidate)} is not this checkout {head}")
     s = _slice(p, slice_id)
@@ -243,6 +243,17 @@ def _git(*args: str) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
 
 
+def candidate() -> dict:
+    """Checkpoint 21 re-review CP21-04: this checkout's {commit, tree}, only when it is a CLEAN IMMUTABLE checkout
+    (content hashed to the commit's tree; no untracked or ignored input, planted bytecode or code in an output
+    location: asmh.evals.production.harness_candidate). Before, the producer bound HEAD whatever the work tree held."""
+    from asmh.evals.production import harness_candidate
+    try:
+        return harness_candidate(ROOT)
+    except PolicyDenied as exc:
+        raise SystemExit(f"refused: {exc}") from None
+
+
 def report(p: dict, slice_id: str, item: str, *, preregistration: dict, register: Path | None = None,
            **kw) -> dict:
     s = _slice(p, slice_id)
@@ -258,11 +269,12 @@ def report(p: dict, slice_id: str, item: str, *, preregistration: dict, register
     run_id = int(os.environ.get("GITHUB_RUN_ID") or 0)
     if os.environ.get("GITHUB_JOB") != reg["job"] or run_id <= 0:
         raise SystemExit(f"run inside the registered producer job {reg['job']} of {WORKFLOW}")
-    commit = os.environ.get("GITHUB_SHA") or _git("rev-parse", "HEAD")
-    if commit != _git("rev-parse", "HEAD"):
+    cand = candidate()
+    commit = os.environ.get("GITHUB_SHA") or cand["commit"]
+    if commit != cand["commit"]:
         raise SystemExit("the checkout is not the run's commit")
     return {"format": QUALIFICATION_REPORT_FORMAT, "protocol_digest": protocol_digest(p), "slice_id": slice_id,
-            "item": item, "candidate": {"commit": commit, "tree": _git("rev-parse", "HEAD^{tree}")},
+            "item": item, "candidate": cand,
             "environment_digest": environment(kw["artefacts"], kw["rootfs"]).digest(),
             "preregistration_digest": pre.digest, "configuration_digest": slice_configuration_digest(p, slice_id, confs),
             "producer": {"workflow": WORKFLOW, "job": reg["job"], "run_id": run_id,
