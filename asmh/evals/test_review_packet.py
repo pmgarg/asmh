@@ -191,9 +191,15 @@ def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate:
     # stale or revoked (CP19-05). The suite is checked again first (a vacuity run above may not change it; P2-9).
     _suite_problem(store, product)
     for t in tests:
-        store.record_qualification_evidence(controller, t["handle"], t["evidence_ids"], candidate=str(candidate),
-                                            evidence_problems=evidence_problems_of(t["obligation_id"]),
-                                            purpose=PURPOSE)
+        # checkpoint 22 full review Fe2e-02 (N4-06 lock order: plane lock -> state store -> protected store): the
+        # evidence check reads committed state (D's product qualification) and B's evidence store, so it is decided
+        # BEFORE the protected store call; the store is handed a pure answer over that verdict, never a callback
+        # that takes the state store's lock inside its own
+        ids, cand = sorted({str(i) for i in t["evidence_ids"]}), str(candidate)
+        check = evidence_problems_of(t["obligation_id"])
+        verdict = list(check(list(ids), cand) or []) if callable(check) else None
+        store.record_qualification_evidence(controller, t["handle"], t["evidence_ids"], candidate=cand,
+                                            evidence_problems=_decided(ids, cand, verdict), purpose=PURPOSE)
     out = {"format": PACKET_FORMAT, "project_id": str(project_id), "candidate": str(candidate),
            "suite_digest": store.suite_digest(), "tests": tests,
            "checklist": [{"item": t["handle"], "critical": True} for t in tests],
@@ -203,6 +209,21 @@ def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate:
         out["product_digest"] = str(product["digest"])
         out["product"] = _product_summary(product, rows)
     return out
+
+
+def _decided(ids: list[str], candidate: str, verdict: list[str] | None) -> Callable[[list[str], str], list[str]] | None:
+    """Fe2e-02: the evidence check's verdict, decided before the protected store call, as the pure ``evidence_problems``
+    the store calls: the same answer for exactly the ids and candidate it was decided for, a problem otherwise (fail
+    closed). None (no check composed) stays None, which the store refuses."""
+    if verdict is None:
+        return None
+
+    def problems(asked: list[str], asked_candidate: str) -> list[str]:
+        if sorted({str(i) for i in asked}) != ids or asked_candidate != candidate:
+            return [f"the evidence check was decided for {ids} of candidate {candidate}, not for what the store asked "
+                    f"(fail closed)"]
+        return list(verdict)
+    return problems
 
 
 def _suite_problem(store: Any, product: Mapping[str, Any] | None) -> None:

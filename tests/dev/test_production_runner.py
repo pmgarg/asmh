@@ -15,7 +15,7 @@ import pytest
 from asmh.core.api import InMemoryStateStore, PolicyDenied, TRIAL_RUNNER, TransitionEngine, thaw
 from asmh.evals import production as P
 from asmh.evals import reviewers as R
-from asmh.evals.conductor import FINAL_OUTCOMES, Conductor
+from asmh.evals.conductor import KEPT_OUTCOMES, Conductor
 from asmh.evals.results import EXECUTION_FORMAT, HEAD_FORMAT, verify_execution, verify_preregistration
 from asmh.evals.trials import TrialRegister
 from tests.dev.test_trial_results import (BATCH, CANDIDATE, CRITERIA, ENV, GRADER, HARNESS, MODEL_ID, SERVICE,
@@ -165,7 +165,7 @@ def conducted(monkeypatch):
     monkeypatch.setattr(Conductor, "completion_snapshot",
                         lambda self: None if state["rounds"] == 0 else {"event": {"seq": 1}, "facts": {}})
     monkeypatch.setattr(Conductor, "snapshot_within_limits", lambda self, rec, snap: True)
-    monkeypatch.setattr(Conductor, "_end", lambda self, rec, snap=None: rec)
+    monkeypatch.setattr(Conductor, "_end", lambda self, rec, snap=None, decided_on=None: rec)
     import asmh.security.api as sec                # B's reader is tested in test_observed_controls.py
     monkeypatch.setattr(sec, "observed_controls", lambda engine, runs, **kw: {
         "controls": list(sec.OBSERVABLE_CONTROLS) if runs else [], "runs": {}})
@@ -386,12 +386,12 @@ def test_the_runner_never_signs_a_trial_whose_qa_manifest_is_synthetic_or_unsign
 @pytest.fixture
 def durable_end(monkeypatch):
     """The conductor's real end persists its final outcome in the limits record (as production does)."""
-    def end(self, rec, snap=None):
+    def end(self, rec, snap=None, decided_on=None):
         lim = self._limits_record()
         if lim is not None and thaw(lim.data).get("outcome"):
             rec.outcome = thaw(lim.data)["outcome"]
-        elif rec.outcome in FINAL_OUTCOMES:              # as the conductor: only a final outcome is kept (CP19-06)
-            self._save(rec, outcome=rec.outcome)
+        elif rec.outcome in KEPT_OUTCOMES:               # as the conductor: every outcome but a wait for a person is
+            self._save(rec, outcome=rec.outcome)         # kept for a registered trial (CP19-06, cp22 Fe2e-01)
         return rec
     monkeypatch.setattr(Conductor, "_end", end)
 
