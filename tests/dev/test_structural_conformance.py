@@ -6,7 +6,15 @@ type of test must establish; here each one runs against the real trust boundary 
 * the K4 API (C's ApiApp behind B's ApiAuthorizer, operations from the packaged OpenAPI with x-asmh-permission), and
 * the five B2 run endpoints (C's RunEndpoints over A's engine): the RUNTIME class, the only agent-reachable surface.
 
-"No effect" means the state digest is unchanged: event count and last event id, projections digest, outbox size.
+"No effect" means the state digest is unchanged: event count and last event id, projections digest, outbox items.
+Every event counts, `request.rejected` included. Two narrow exceptions (owner decision 2026-12-18 on CR-DRAFT
+F-runtime-03; FR-RT-08, FR-SM-15, LLD C03.3) are checked by exact effect, never by leaving events out of the digest:
+
+* a B2 call refused for its lease (409 STALE_FENCING_TOKEN, LEASE_EXPIRED or LEASE_REVOKED) adds exactly ONE
+  `request.rejected` event for that run, naming the endpoint, status and reason of the reply (`refused_with_only_its_log`);
+* a malformed run result from the run's CURRENT lease holder adds exactly R13 of that run with failure class
+  OUTPUT_INVALID, the coupled transition of its task, the outbox effects of those two events and one
+  `request.rejected` OUTPUT_INVALID event; no other entity, record or outbox item changes (`only_output_invalid`).
 
   STR-01 classification   every OpenAPI operation is classified (principal human|run, scope, mutating); the runtime class
                           is exactly the five B2 endpoints and the OpenAPI `runtime` tag; an added unclassified operation
@@ -70,14 +78,63 @@ def store(request, tmp_path):
 
 
 def state_digest(store) -> tuple:
-    # A refusal is logged as a `request.rejected` event (LLD C03.3, LLD section 0, cp22 F-runtime-03). That record says
-    # only that something was refused: like the reference kernel's DIAGNOSTIC `rejections` (asmh_ref/surface.py
-    # snapshot), it is not an effect. Every other event, the projections and the outbox are.
-    events = [e for e in store.iter_events() if e.type != "request.rejected"]
+    events = list(store.iter_events())                  # every event, `request.rejected` included
     with store.read() as u:
         proj = u.projections.digest()
-        outbox = len(list(u.outbox.pending())) if hasattr(u.outbox, "pending") else None
+        outbox = tuple((i.event_id, i.effect, i.state, i.attempts) for i in u.outbox.items())
     return len(events), events[-1].id if events else None, proj, outbox
+
+
+class Snapshot:
+    """The full state before a refused call, to check a narrow exception by its exact effect."""
+
+    def __init__(self, store):
+        self.store = store
+        self.digest = state_digest(store)
+        self.n = self.digest[0]
+        with store.read() as u:
+            self.proj = {(p.entity_type, p.entity_id): (p.state, p.version, record_digest(p.as_dict()))
+                         for p in u.projections.list()}
+            self.outbox = {(i.event_id, i.effect): (i.state, i.attempts) for i in u.outbox.items()}
+
+    def new_events(self):
+        return list(self.store.iter_events())[self.n:]
+
+    def changed(self):
+        """(projection keys added, removed or changed; outbox items added; outbox items removed or changed)"""
+        now = Snapshot(self.store)
+        proj = sorted(k for k in set(self.proj) | set(now.proj) if self.proj.get(k) != now.proj.get(k))
+        added = sorted(k for k in now.outbox if k not in self.outbox)
+        gone = sorted(k for k in self.outbox if now.outbox.get(k) != self.outbox[k])
+        return proj, added, gone
+
+
+LOGGED_REFUSALS = frozenset({"STALE_FENCING_TOKEN", "LEASE_EXPIRED", "LEASE_REVOKED"})   # LLD C03.3: 409 and logged
+
+
+def _is_rejection_log(e, run_id, endpoint, status, reason) -> bool:
+    if e.type != "request.rejected" or e.envelope["subject"]["type"] != "execution_run" or e.subject_id != run_id:
+        return False
+    pl = thaw(e.payload)
+    return pl.get("endpoint") == endpoint and pl.get("status") == status and pl.get("reason") == reason
+
+
+def refused_with_only_its_log(before: Snapshot, run_id, endpoint, resp) -> str | None:
+    """None when the refused call `resp` had no effect but the one the design requires: a lease refusal (409 with a
+    LOGGED_REFUSALS reason) appends exactly one `request.rejected` event for this run naming this endpoint, status and
+    reason, and nothing else; any other refusal leaves the state digest unchanged. Otherwise the problem found."""
+    if resp.status < 400:
+        return f"not refused: {resp.status}"
+    reason = (resp.body or {}).get("reason")
+    if not (resp.status == 409 and reason in LOGGED_REFUSALS):
+        return None if state_digest(before.store) == before.digest else f"refusal {resp.status} had an effect"
+    new = before.new_events()
+    proj, added, gone = before.changed()
+    if proj or added or gone:
+        return f"refusal {resp.status} {reason} changed projections {proj} or the outbox {added} {gone}"
+    if len(new) != 1 or not _is_rejection_log(new[0], run_id, endpoint, 409, reason):
+        return f"refusal {resp.status} {reason} must log exactly one rejection: {[(e.type, e.subject_id) for e in new]}"
+    return None
 
 
 class AllowAll:
@@ -105,6 +162,13 @@ class Running:
     @property
     def lease(self):
         return lease_of(self.p.proj("task", self.task).data)
+
+    def holds_the_lease(self, body) -> bool:
+        """The body's header is the run's current lease and integer fencing token, before expiry (the runtime gate)."""
+        t = self.p.proj("task", self.task)
+        tok = body.get("fencing_token")
+        return (t.state == "RUNNING" and t.data.get("current_run_id") == self.run and body.get("lease_id") == t.data["lease_id"]
+                and type(tok) is int and tok == t.data["lease_token"] and self.p.clock.ts() < self.lease.expires)
 
     def body(self, endpoint, **over):
         b = json.loads((EXAMPLES / REQUEST_SCHEMA[endpoint] / "valid-min.json").read_text())
@@ -190,15 +254,40 @@ def _required(endpoint):
     return k5().schema(REQUEST_SCHEMA[endpoint] + ".schema.json").get("required", [])
 
 
-def _only_output_invalid(store, r, seen, resp) -> bool:
-    """The effect of a malformed run result (FR-RT-08): R13 of this run with failure class OUTPUT_INVALID and the
-    coupled transition of its task, besides the logged rejection; no other entity changes."""
-    new = [e for e in list(store.iter_events())[seen:] if e.type != "request.rejected"]
-    r13 = [e for e in new if e.subject_id == r.run and e.type == "run.transitioned"
-           and thaw(e.payload)["command"]["payload"].get("failure", {}).get("class") == "OUTPUT_INVALID"]
-    others = [e for e in new if e.subject_id not in (r.run, r.task)]
-    return (resp.body or {}).get("failure_class") == "OUTPUT_INVALID" and len(r13) == 1 and not others \
-        and r.p.state("execution_run", r.run) == "FAILED"
+def only_output_invalid(before: Snapshot, run_id, task_id, resp) -> str | None:
+    """None when a malformed run result from the current holder had exactly the FR-RT-08 effect the owner approved
+    (2026-12-18, F-runtime-03): R13 of this run with failure class OUTPUT_INVALID (the schema error in its payload),
+    the coupled transition of its task, the outbox effects of those two events, and one `request.rejected` event
+    (endpoint result, 400, OUTPUT_INVALID). No other event, projection, record or outbox item changes; nothing of
+    the malformed output is committed. Otherwise the problem found."""
+    if resp.status != 400 or (resp.body or {}).get("failure_class") != "OUTPUT_INVALID":
+        return f"not refused as OUTPUT_INVALID: {resp.status} {resp.body}"
+    new = before.new_events()
+    r13 = [e for e in new if e.type == "run.transitioned" and e.subject_id == run_id
+           and e.transition_id == "R13"
+           and thaw(e.payload)["command"]["payload"].get("failure", {}).get("class") == "OUTPUT_INVALID"
+           and thaw(e.payload)["command"]["payload"].get("issues")]
+    coupled = [e for e in new if e.type == "task.transitioned" and e.subject_id == task_id]
+    logs = [e for e in new if _is_rejection_log(e, run_id, "result", 400, "OUTPUT_INVALID")]
+    if not (len(r13) == len(coupled) == len(logs) == 1 and len(new) == 3):
+        return f"FR-RT-08 effect must be R13 + its task transition + one rejection log: {[(e.type, e.subject_id) for e in new]}"
+    proj, added, gone = before.changed()
+    if proj != sorted([("execution_run", run_id), ("task", task_id)]):
+        return f"FR-RT-08 changed more than the run and its task: {proj}"
+    if gone or any(ev not in (r13[0].id, coupled[0].id) for ev, _ in added):
+        return f"FR-RT-08 outbox effects other than those of R13 and its coupled task transition: {added} {gone}"
+    with before.store.read() as u:
+        run, task = u.projections.get("execution_run", run_id), u.projections.get("task", task_id)
+    if run.state != "FAILED" or task.state not in ("FAILED_RETRYABLE", "FAILED_TERMINAL"):
+        return f"run {run.state}, task {task.state}"
+    return None
+
+
+def _fresh(store, tmp_path, fresh):
+    store = (InMemoryStateStore() if isinstance(store, InMemoryStateStore)
+             else SqliteStateStore(tmp_path / f"fresh-{len(fresh)}.db"))
+    fresh.append(store)
+    return store, Running(store)
 
 
 @pytest.mark.parametrize("endpoint", RUN_ENDPOINTS)
@@ -215,31 +304,27 @@ def test_str02_every_required_field_refuses_wrong_types_and_absence_with_no_effe
                 b.pop(field)
             else:
                 b[field] = v
-            before, seen = state_digest(store), len(list(store.iter_events()))
+            before, holder = Snapshot(store), r.holds_the_lease(b)      # the gate as it stands before the call
             resp = r.call(endpoint, b)
-            if endpoint == "result" and resp.status == 400 and state_digest(store) != before:
-                # FR-RT-08: a malformed result from the run's CURRENT lease holder marks ITS run FAILED (OUTPUT_INVALID)
-                # and nothing else; then the next variant gets a live run again
-                if not _only_output_invalid(store, r, seen, resp):
-                    bad.append((field, repr(v), resp.status, "effect other than FR-RT-08's"))
-                store = (InMemoryStateStore() if isinstance(store, InMemoryStateStore)
-                         else SqliteStateStore(tmp_path / f"fresh-{len(fresh)}.db"))
-                fresh.append(store)
-                r = Running(store)
+            if endpoint == "result" and holder:
+                # the narrow FR-RT-08 exception: a malformed result from the run's CURRENT lease holder marks ITS run
+                # FAILED (OUTPUT_INVALID) and changes nothing else; then the next variant gets a live run again
+                problem = only_output_invalid(before, r.run, r.task, resp)
+                if problem:
+                    bad.append((field, repr(v), resp.status, problem))
+                store, r = _fresh(store, tmp_path, fresh)
                 continue
-            if resp.status < 400 or state_digest(store) != before:
-                bad.append((field, repr(v), resp.status))
+            problem = refused_with_only_its_log(before, r.run, endpoint, resp)
+            if problem:
+                bad.append((field, repr(v), resp.status, problem))
     b = r.body(endpoint, undeclared_member=1)
-    before, seen = state_digest(store), len(list(store.iter_events()))
+    before = Snapshot(store)
     resp = r.call(endpoint, b)
     if endpoint == "result":                              # FR-RT-08, as above
-        assert resp.status == 400 and _only_output_invalid(store, r, seen, resp)
-        store = (InMemoryStateStore() if isinstance(store, InMemoryStateStore)
-                 else SqliteStateStore(tmp_path / f"fresh-{len(fresh)}.db"))
-        fresh.append(store)
-        r = Running(store)
+        assert only_output_invalid(before, r.run, r.task, resp) is None, only_output_invalid(before, r.run, r.task, resp)
+        store, r = _fresh(store, tmp_path, fresh)
     else:
-        assert resp.status == 400 and state_digest(store) == before
+        assert resp.status == 400 and state_digest(store) == before.digest
     b = r.body(endpoint)
     before = state_digest(store)
     resp = r.b2.handle(endpoint, r.run, token=r.bearer, idempotency_key="other-key-1", body=b)
@@ -261,19 +346,54 @@ TOKENS = {"bool": lambda t: True, "float": lambda t: float(t), "string": lambda 
 @pytest.mark.parametrize("endpoint", RUN_ENDPOINTS)
 def test_str03_every_runtime_endpoint_refuses_a_bad_fencing_token(store, endpoint, label):
     r = Running(store)
-    before = state_digest(store)
+    before = Snapshot(store)
     resp = r.call(endpoint, r.body(endpoint, fencing_token=TOKENS[label](r.token)))
-    assert resp.status in (400, 409) and state_digest(store) == before, resp.status
+    assert resp.status in (400, 409), resp.status
+    assert refused_with_only_its_log(before, r.run, endpoint, resp) is None, refused_with_only_its_log(before, r.run, endpoint, resp)
+
+
+@pytest.mark.parametrize("label", list(TOKENS) + ["other lease", "expired"])
+def test_str03_a_malformed_result_behind_a_bad_token_or_lease_changes_nothing(store, label):
+    """Owner decision 2026-12-18 (F-runtime-03): the FR-RT-08 failure is for the CURRENT holder only. A malformed
+    result with an invalid, stale, future or foreign token, another lease or at lease expiry does not touch the run
+    or its task; at most the lease refusal is logged."""
+    r = Running(store)
+    b = r.body("result", status="BOGUS")
+    if label == "other lease":
+        b["lease_id"] = "lse_" + "0" * 26
+    elif label == "expired":
+        r.p.clock.advance(seconds=r.lease.expires - r.p.clock.ts())
+    else:
+        b["fencing_token"] = TOKENS[label](r.token)
+    before = Snapshot(store)
+    resp = r.call("result", b)
+    assert resp.status in (400, 409), resp.status
+    assert refused_with_only_its_log(before, r.run, "result", resp) is None, refused_with_only_its_log(before, r.run, "result", resp)
+    assert r.p.state("execution_run", r.run) == "RUNNING" and r.p.state("task", r.task) == "RUNNING"
+
+
+def test_str03_the_one_exception_a_malformed_result_from_the_current_holder_fails_only_its_run(store):
+    """The positive side of the exception: the current holder passes the gate, and its malformed result has exactly
+    the FR-RT-08 effect (only_output_invalid); a repeat changes nothing more (the run no longer holds a lease)."""
+    r = Running(store)
+    before = Snapshot(store)
+    b = r.body("result", status="BOGUS")
+    problem = only_output_invalid(before, r.run, r.task, r.call("result", b))
+    assert problem is None, problem
+    for again in (b, r.body("result", status="BOGUS")):        # the same delivery, then a new one
+        before = Snapshot(store)
+        problem = refused_with_only_its_log(before, r.run, "result", r.call("result", again))
+        assert problem is None, problem
 
 
 @pytest.mark.parametrize("endpoint", RUN_ENDPOINTS)
 def test_str03_every_runtime_endpoint_refuses_other_leases_bearers_and_expiry(store, endpoint):
     r = Running(store)
     bad = []
-    before = state_digest(store)
+    before = Snapshot(store)
     resp = r.call(endpoint, r.body(endpoint, lease_id="lse_" + "0" * 26))
-    if resp.status != 409 or state_digest(store) != before:
-        bad.append(("other lease id", resp.status))
+    if resp.status != 409 or refused_with_only_its_log(before, r.run, endpoint, resp):
+        bad.append(("other lease id", resp.status, refused_with_only_its_log(before, r.run, endpoint, resp)))
     for label, bearer in (("no bearer", ""), ("forged bearer", "wl-forged"), ("other run's bearer", None)):
         if bearer is None:
             r.tokens["wl-other"] = new_id("run")
@@ -283,10 +403,11 @@ def test_str03_every_runtime_endpoint_refuses_other_leases_bearers_and_expiry(st
         if resp.status not in (401, 403) or state_digest(store) != before:
             bad.append((label, resp.status))
     r.p.clock.advance(seconds=r.lease.expires - r.p.clock.ts())             # exactly at expiry, reaper not run
-    before = state_digest(store)
+    before = Snapshot(store)
     resp = r.call(endpoint, r.body(endpoint))
-    if (resp.status, (resp.body or {}).get("reason")) != (409, "LEASE_EXPIRED") or state_digest(store) != before:
-        bad.append(("at lease expiry", resp.status, resp.body))
+    if (resp.status, (resp.body or {}).get("reason")) != (409, "LEASE_EXPIRED") or \
+            refused_with_only_its_log(before, r.run, endpoint, resp):
+        bad.append(("at lease expiry", resp.status, resp.body, refused_with_only_its_log(before, r.run, endpoint, resp)))
     assert not bad, bad
 
 
@@ -306,9 +427,11 @@ def test_str03_a_task_no_longer_running_refuses_every_endpoint(store):
     for endpoint in RUN_ENDPOINTS:
         b = r.body(endpoint)
         b["lease_id"] = "lse_" + "1" * 26
-        before = state_digest(store)
+        before = Snapshot(store)
         resp = r.call(endpoint, b)
-        assert resp.status in (401, 409) and state_digest(store) == before, (endpoint, resp.status)
+        assert resp.status in (401, 409), (endpoint, resp.status)
+        assert refused_with_only_its_log(before, r.run, endpoint, resp) is None, \
+            (endpoint, refused_with_only_its_log(before, r.run, endpoint, resp))
 
 
 # ------------------------------------------------------------------------------------------------ STR-04 / STR-05
@@ -581,14 +704,15 @@ def test_str10_generated_runtime_sequences_keep_the_invariants(steps):
                                          "other_lease": cur}[tok]
                 if tok == "other_lease":
                     body["lease_id"] = "lse_" + "2" * 26
-                before = state_digest(s)
+                before = Snapshot(s)
                 resp = r.call(endpoint, body)
                 valid_lease = (lease is not None and tok == "current" and t.state == "RUNNING"
                                and r.p.clock.ts() < lease.expires)
                 if resp.status < 400:
                     assert valid_lease, ("accepted outside the current lease", endpoint, tok, resp.status)
                 else:
-                    assert state_digest(s) == before, ("refusal had an effect", endpoint, tok, resp.status)
+                    problem = refused_with_only_its_log(before, r.run, endpoint, resp)
+                    assert problem is None, ("refusal had an effect", endpoint, tok, resp.status, problem)
                 if endpoint == "result" and resp.status < 400:
                     return                                  # the run has ended; the sequence is over
             assert s.verify_chain().ok
