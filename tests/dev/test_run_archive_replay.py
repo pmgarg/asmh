@@ -205,16 +205,25 @@ def test_an_incomplete_archive_blocks_and_is_reported_apart_and_nothing_confiden
     assert "incomplete archive" in out and "missing protected-tests.json" in out
 
 
-def test_the_replay_command_passes_with_no_archive_and_never_prints_a_body(tmp_path, capsys):
+def test_the_replay_command_passes_with_no_archive_and_never_prints_a_body(tmp_path, capsys, monkeypatch):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
     import replay_checks
+    from asmh.evals import run_archive as RA
+    from tests.dev.test_cp23_archive_roots import owner_authority_for
     # checkpoint 22 cold review C1-05: on a runner with no archive authority at all the first bootstrap is never
     # inferred (BOOTSTRAP_UNCONFIRMED, blocking) until the owner's explicit --first-bootstrap
     assert replay_checks.main([str(tmp_path / "none")]) == 1
     out = capsys.readouterr().out
     assert "BOOTSTRAP_UNCONFIRMED" in out and not (tmp_path / "none").exists()
-    assert replay_checks.main(["--first-bootstrap", str(tmp_path / "archive")]) == 0
-    capsys.readouterr()
-    assert replay_checks.main([str(tmp_path / "none")]) == 0      # an archive root this runner never committed to
+    ow = owner_authority_for(tmp_path, monkeypatch)        # CP22-04: the first bootstrap is an owner-SIGNED act
+    auth = ow.file(ow.sign(RA.owner_op_request("first_bootstrap", tmp_path / "archive")))
+    assert replay_checks.main(["--first-bootstrap", "--authorization", str(auth), str(tmp_path / "archive")]) == 0
     out = capsys.readouterr().out
-    assert "NO_ARCHIVE" in out and "nothing to replay" in out
+    assert "NO_HISTORY" in out and "REPLAY: PASS (VACUOUS)" in out
+    assert replay_checks.main([str(tmp_path / "archive")]) == 0   # the bootstrapped root: NO_HISTORY, never coverage
+    out = capsys.readouterr().out
+    assert "NO_HISTORY" in out and "REPLAY: PASS (VACUOUS)" in out
+    # CP22-04 (was: rc 0, NO_ARCHIVE): an archive root this runner's inventory never named is refused, never a pass
+    assert replay_checks.main([str(tmp_path / "none")]) == 1
+    out = capsys.readouterr().out
+    assert "ROOT_UNKNOWN" in out and "REPLAY: FAIL" in out and not (tmp_path / "none").exists()

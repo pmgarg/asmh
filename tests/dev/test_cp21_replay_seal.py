@@ -36,6 +36,13 @@ from tests.dev.test_cp20_replay_authority import (AID, BODY, COMMIT, CRIT, EID, 
                                                   forget, legacy, run, seal_key, unseal)  # noqa: F401 (fixtures)
 from tests.dev.test_evidence import PRJ, REQ, producer, record, signer, verifier  # noqa: F401 (B's fixtures)
 
+
+def _owner(tmp_path, monkeypatch):
+    """Checkpoint 22 CP22-04: the owner's archive-authority steps (--retire-key --yes, retire_archive) and the gate
+    pass need the owner's signature on a test governance register (synthetic keys, tmp_path only): setup only."""
+    from tests.dev.test_cp23_archive_roots import owner_authority_for
+    return owner_authority_for(tmp_path, monkeypatch)
+
 CRIT2 = REQ + ".AC2"
 EID2 = evidence_id_for(AID, f"{OB}#{CRIT2}")
 CRASH = 77
@@ -568,7 +575,7 @@ def test_an_archive_sealed_with_a_key_this_runner_does_not_hold_blocks(run, tmp_
     _blocked(root, "run-foreign", "FOREIGN_KEY")
 
 
-def test_a_deleted_seal_key_is_key_lost_and_blocks(run, seal_key, capsys):
+def test_a_deleted_seal_key_is_key_lost_and_blocks(run, seal_key, capsys, monkeypatch):
     """Reviewer probe test_seal_key_removed_hides_regression: deleting the key file made every sealed archive
     KEY_UNAVAILABLE (replayed UNCONFIRMED) and relaxed the legacy check; the gate passed. With sealed history on the
     runner a missing key is KEY_LOST: blocking, and the replay says what the owner must do."""
@@ -590,7 +597,9 @@ def test_a_deleted_seal_key_is_key_lost_and_blocks(run, seal_key, capsys):
     shutil.rmtree(d)                                                # the legacy manifest alone is sealed history
     r = replay(root)
     assert not r["ok"] and r["key"]["status"] == "KEY_LOST" and r["incomplete"] == []
-    assert _replay_checks().main(["--retire-key", "--yes", str(root)]) == 0   # the owner replaces the lost key
+    ow = _owner(run.tmp, monkeypatch)                               # CP22-04: the owner's signed step
+    auth = ow.file(ow.sign(RA.retire_key(root)["request"]))
+    assert _replay_checks().main(["--retire-key", "--yes", "--authorization", str(auth), str(root)]) == 0
     assert seal_key.is_file() and replay(root)["ok"] and replay(root)["key"]["status"] == "HELD"
     _no_secret(capsys.readouterr().out, seal_key)
 
@@ -632,7 +641,7 @@ def test_a_fresh_runner_without_a_key_or_sealed_history_replays_as_before(run, t
     assert Path(os.environ[RA.SEAL_KEY_ENV]).is_file() and replay(root)["key"]["status"] == "HELD"
 
 
-def test_the_owner_retires_a_former_runner_key_for_the_archives_listed_only(run, tmp_path, capsys):
+def test_the_owner_retires_a_former_runner_key_for_the_archives_listed_only(run, tmp_path, capsys, monkeypatch):
     """An archive sealed with a key this runner no longer holds is admitted (replayed UNCONFIRMED, never PASS) only
     once the owner has recorded it, by name and present digest, in the retired-keys record MACed with the current key:
     dry run first, then --yes. Nothing else claiming that key, and nothing changed after, is admitted."""
@@ -662,7 +671,9 @@ def test_the_owner_retires_a_former_runner_key_for_the_archives_listed_only(run,
     out = capsys.readouterr().out
     assert "RETIRE: run-old-key" in out and RA._key_id(old_key) in out and "DRY RUN" in out
     assert "run-mine" not in out and not (root / RA.RETIRED_KEYS).exists()
-    assert rc.main(["--retire-key", "--yes", str(root)]) == 0
+    ow = _owner(tmp_path, monkeypatch)                              # CP22-04: the owner's signed step
+    auth = ow.file(ow.sign(RA.retire_key(root)["request"]))
+    assert rc.main(["--retire-key", "--yes", "--authorization", str(auth), str(root)]) == 0
     out += capsys.readouterr().out
     assert "RETIRED 1" in out and stat.S_IMODE(os.stat(root / RA.RETIRED_KEYS).st_mode) == 0o600
     assert set(RA.retired_keys(root)["archives"]) == {"run-old-key"}
@@ -681,7 +692,8 @@ def test_the_owner_retires_a_former_runner_key_for_the_archives_listed_only(run,
     assert "NOT RETIRABLE run-mine" in dry                          # CP21-03: committed under this key: named so
     _foreign_seal(tampered, old_key)                                # even sealed with the retired key: not listed
     _blocked_with(root, {"run-mine": "FOREIGN_KEY"})
-    RA.retire_archive(root, "mine", write=True, reason="tampered")  # CP21-03: a committed archive is retired, not lost
+    RA.retire_archive(root, "mine", write=True, reason="tampered",  # CP21-03: a committed archive is retired, not lost
+                      authorization=ow.sign(RA.retire_archive(root, "mine")["request"]), trust=ow.trust)
     assert not tampered.exists()
 
     index = (d / "archive.json").read_bytes()                       # the retired archive changed after it was listed
@@ -700,7 +712,7 @@ def test_the_owner_retires_a_former_runner_key_for_the_archives_listed_only(run,
     _no_secret(out, key_path)
 
 
-def test_a_lost_key_is_replaced_only_by_the_owners_retire_step(run, seal_key, capsys):
+def test_a_lost_key_is_replaced_only_by_the_owners_retire_step(run, seal_key, capsys, monkeypatch):
     """KEY_LOST recovery when the key cannot be restored: the owner's --retire-key lists every archive the lost key
     sealed (and the pre-seal archives its legacy manifest recorded); --yes creates a new key and records them, MACed
     with it. They are replayed UNCONFIRMED. A format 4 archive whose seal was removed is never retirable."""
@@ -719,7 +731,9 @@ def test_a_lost_key_is_replaced_only_by_the_owners_retire_step(run, seal_key, ca
     out = capsys.readouterr().out
     assert "RETIRE: run-a" in out and "RETIRE: run-old" in out and "run-stripped" not in out
     assert "new seal key" in out and "DRY RUN" in out and not seal_key.exists()
-    assert rc.main(["--retire-key", "--yes", str(root)]) == 0
+    ow = _owner(run.tmp, monkeypatch)                               # CP22-04: the owner's signed step
+    auth = ow.file(ow.sign(RA.retire_key(root)["request"]))
+    assert rc.main(["--retire-key", "--yes", "--authorization", str(auth), str(root)]) == 0
     out += capsys.readouterr().out
     assert "RETIRED 2" in out and seal_key.is_file() and stat.S_IMODE(os.stat(seal_key).st_mode) == 0o600
     assert rc.main(["--retire-key", str(root)]) == 0                # nothing is offered twice
@@ -793,20 +807,24 @@ def _replay_checks():
     return replay_checks
 
 
-def test_a_replay_with_no_bound_positive_says_the_gate_is_vacuous(run, capsys):
+def test_a_replay_with_no_bound_positive_says_the_gate_is_vacuous(run, capsys, monkeypatch):
     _archive(run, "absent")                                         # the evidence id is not in the store
     r = replay(run.tmp / "archive")
     assert r["ok"] and r["tests"] == 1 and r["bound_positives"] == 0 and r["vacuous"]
     assert r["authority"] == {"PASS": 0, "UNCONFIRMED": 1, "EXCLUDED": 0}
     s = public_summary(r)
     assert s["vacuous"] and s["bound_positives"] == 0
+    _owner(run.tmp, monkeypatch).adopt(run.tmp / "archive")      # CP22-04: a gate pass needs the owner's root of trust
     assert _replay_checks().main([str(run.tmp / "archive")]) == 0                 # non-blocking ...
     out = capsys.readouterr().out
     assert RA.VACUOUS == "REPLAY GATE VACUOUS: 0 bound positives"
     assert "REPLAY GATE VACUOUS: 0 bound positives" in out and "REPLAY: PASS (VACUOUS)" in out      # ... but loud
     assert "REPLAY AUTHORITY: 0 bound positive case(s) (PASS authority) of 1 case(s)" in out
-    assert _replay_checks().main([str(run.tmp / "none")]) == 0
-    assert "REPLAY GATE VACUOUS: 0 bound positives" in capsys.readouterr().out
+    # CP22-04 (was: rc 0, VACUOUS): a root the inventory never named, with history elsewhere, is refused (the
+    # archive root's case is replayed with it), never a vacuous pass
+    assert _replay_checks().main([str(run.tmp / "none")]) == 1
+    out = capsys.readouterr().out
+    assert "ROOT_UNKNOWN (blocking)" in out and "REPLAY ROOT: archive" in out and "REPLAY: FAIL" in out
 
 
 def test_a_replay_with_bound_positives_states_their_number_and_is_not_vacuous(run, monkeypatch, capsys):
@@ -815,6 +833,7 @@ def test_a_replay_with_bound_positives_states_their_number_and_is_not_vacuous(ru
     _accepting(monkeypatch)
     r = replay(run.tmp / "archive")
     assert r["ok"] and r["bound_positives"] == 1 and not r["vacuous"] and r["seals"] == {"SEALED": 1}
+    _owner(run.tmp, monkeypatch).adopt(run.tmp / "archive")      # CP22-04: a gate pass needs the owner's root of trust
     assert _replay_checks().main([str(run.tmp / "archive")]) == 0
     out = capsys.readouterr().out
     assert "REPLAY AUTHORITY: 1 bound positive case(s) (PASS authority) of 1 case(s)" in out

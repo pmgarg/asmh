@@ -78,11 +78,29 @@ or with no OWNER_APPROVER key on it, nothing is released (fail closed). If the t
 fix the check. On PASS the command records a gate pass (MACed with the runner's seal key, bound to this commit, the
 Actions run and the time, beside the seal key); a failing replay removes it. Every paid entry point refuses without a
 fresh one (asmh.evals.replay_gate.require_gate_pass).
+
+Checkpoint 22 review CP22-04: the ARCHIVE_ROOT given is only where the replay starts: it replays every archive root
+the runner's inventory names, with per-root counts (REPLAY ROOT lines), so selecting, initializing, renaming, linking
+or moving to another root never drops a committed archive's regression; a root the inventory never named is
+ROOT_UNKNOWN and FAILS. A gate pass also requires the inventory to descend from an OWNER-SIGNED root of trust (first
+bootstrap, adoption, baseline or key retirement) with every owner operation after it signed, verified against the
+governance register ($ASMH_REVIEWER_REGISTER). Every owner step that writes (--first-bootstrap, --adopt-inventory,
+--record-inventory, --retire-archive, --retire-key, --migrate-root) is an authenticated owner act: its dry run prints
+the REQUEST (digests and names only) for the owner to sign with `tools/reviewer_cli.py archive-op --request FILE`; the
+step is then run with `--yes --authorization SIGNED.json` (--first-bootstrap: `--authorization SIGNED.json`), bound
+to this runner, root, its current inventory and witness bytes and the listed items (applies once, valid 24 h at most).
+A first bootstrap is reported as NO_HISTORY, never as regression coverage:
+
+  python tools/replay_checks.py --adopt-inventory [--yes --authorization F] [ARCHIVE_ROOT]
+      (an inventory written before CP22-04: the owner vouches for the chain as it is)
+  python tools/replay_checks.py --migrate-root DEST [--yes --authorization F] [ARCHIVE_ROOT]
+      (every committed archive moved to DEST; a copy left or restored in the old root is never committed again)
 """
 import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -119,15 +137,15 @@ KEY_LOST_STEPS = ("the owner restores the runner's seal key file from the runner
                   "the listed archives are replayed UNCONFIRMED, never PASS)")
 
 
-def _retire_key(root: Path, yes: bool) -> int:
+def _retire_key(root: Path, yes: bool, authorization: Any = None, trust: Any = None) -> int:
     """The owner's retirement of archives this runner cannot verify (names, claimed key ids and digests only)."""
-    from asmh.evals.run_archive import SealKeyError, retire_key
+    from asmh.evals.run_archive import InventoryError, SealKeyError, retire_key
     if not root.is_dir():
         print(f"RETIRE: NO_ARCHIVE: no run archive at {root.name}")
         return 2
     try:
-        r = retire_key(root, write=yes)
-    except SealKeyError as e:
+        r = retire_key(root, write=yes, authorization=authorization, trust=trust)
+    except (SealKeyError, InventoryError) as e:
         print(f"RETIRE: REFUSED: {e}")
         return 2
     for name, a in r["archives"].items():
@@ -149,14 +167,55 @@ def _retire_key(root: Path, yes: bool) -> int:
     else:
         print(f"RETIRE: {n} archive(s) would be retired. DRY RUN: inspect each listed archive, then run again with "
               "--yes")
+        _request(r, "RETIRE")
     return 0
 
 
-def _record_inventory(root: Path, yes: bool) -> int:
+def _adopt_inventory(root: Path, yes: bool, authorization: Any = None, trust: Any = None) -> int:
+    """CP22-04: the owner vouches for an inventory chain written before the signed root of trust."""
+    from asmh.evals.run_archive import InventoryError, adopt_inventory
+    try:
+        r = adopt_inventory(root, write=yes, authorization=authorization, trust=trust)
+    except InventoryError as e:
+        print(f"ADOPT: REFUSED: {e}")
+        return 2
+    if yes:
+        print(f"ADOPT: ADOPTED by the owner's signed act at inventory entry {r['head']['seq']}")
+    else:
+        _request(r, "ADOPT")
+        print("ADOPT: DRY RUN: the owner signs the request, then run again with --yes --authorization SIGNED.json")
+    return 0
+
+
+def _migrate_root(root: Path, dest: Path, yes: bool, authorization: Any = None, trust: Any = None) -> int:
+    """CP22-04: the owner's migration of every committed archive of ``root`` to ``dest`` (names and digests only)."""
+    from asmh.evals.run_archive import InventoryError, migrate_root
+    try:
+        r = migrate_root(root, dest, write=yes, authorization=authorization, trust=trust)
+    except InventoryError as e:
+        print(f"MIGRATE: REFUSED: {e}")
+        return 2
+    for name, digest in r["archives"].items():
+        print(f"MIGRATE: {name} {digest} -> {dest.name}")
+    if yes:
+        print(f"MIGRATE: MIGRATED {len(r['archives'])} archive(s) at inventory entry {r['head']['seq']}")
+    else:
+        _request(r, "MIGRATE")
+        print("MIGRATE: DRY RUN: the owner signs the request, then run again with --yes --authorization SIGNED.json")
+    return 0
+
+
+def _request(r: dict, what: str) -> None:
+    """CP22-04: the request the owner signs (digests and names only: no path, key or body)."""
+    print(f"{what}: REQUEST (the owner signs it: tools/reviewer_cli.py archive-op --request FILE): "
+          + json.dumps(r["request"], sort_keys=True))
+
+
+def _record_inventory(root: Path, yes: bool, authorization: Any = None, trust: Any = None) -> int:
     """The owner's baseline of a runner's archive inventory (names and digests only)."""
     from asmh.evals.run_archive import InventoryError, record_inventory
     try:
-        r = record_inventory(root, write=yes)
+        r = record_inventory(root, write=yes, authorization=authorization, trust=trust)
     except InventoryError as e:
         print(f"INVENTORY: REFUSED: {e}")
         return 2
@@ -169,38 +228,50 @@ def _record_inventory(root: Path, yes: bool) -> int:
               f"{r['replaces_lost_inventory'].get('seq')}): any archive it committed that is not listed above is "
               "forgotten by this baseline; restore the inventory from the runner's backup if you can")
     n = len(r["archives"])
+    if not yes:
+        _request(r, "INVENTORY")
     print(f"INVENTORY: RECORDED {n} sealed archive(s) as the baseline (traceable, owner)" if yes
           else f"INVENTORY: DRY RUN: {n} sealed archive(s) would be recorded; inspect them, then run again with --yes")
     return 0
 
 
-def _retire_archive(root: Path, run: str, yes: bool, reason: str) -> int:
+def _retire_archive(root: Path, run: str, yes: bool, reason: str, authorization: Any = None,
+                    trust: Any = None) -> int:
     """The owner's retirement of one committed archive (name, digest, inventory entry only)."""
     from asmh.evals.run_archive import InventoryError, retire_archive
     try:
-        r = retire_archive(root, run, reason=reason, write=yes)
+        r = retire_archive(root, run, reason=reason, write=yes, authorization=authorization, trust=trust)
     except (InventoryError, ValueError) as e:
         print(f"RETIRE-ARCHIVE: REFUSED: {e}")
         return 2
     state = "present" if r["present"] else "MISSING"
     print(f"RETIRE-ARCHIVE: {r['archive']} {r['digest']} committed at inventory entry {r['seq']} ({state}"
           + (", digest matches" if r["matches"] else ", digest differs" if r["present"] else "") + ")")
+    if not yes:
+        _request(r, "RETIRE-ARCHIVE")
     print(f"RETIRE-ARCHIVE: RETIRED at inventory entry {r['inventory_seq']}; moved to {r['moved_to'] or 'nothing'}"
           if yes else "RETIRE-ARCHIVE: DRY RUN: run again with --yes to retire it (recorded, never authority again)")
     return 0
 
 
-def _first_bootstrap(root: Path) -> int | None:
-    """C1-05: the owner's explicit first bootstrap; None when recorded (the replay follows), 2 when refused."""
-    from asmh.evals.run_archive import InventoryError, SealKeyError, first_bootstrap
+def _first_bootstrap(root: Path, authorization: Any = None, trust: Any = None) -> int | None:
+    """C1-05: the owner's explicit first bootstrap; None when recorded (the replay follows), 2 when refused. CP22-04:
+    only with the owner's signed authorization of exactly this runner and root (without one, the request is printed
+    for the owner to sign)."""
+    from asmh.evals.run_archive import InventoryError, SealKeyError, first_bootstrap, owner_op_request
+    if authorization is None:
+        _request({"request": owner_op_request("first_bootstrap", root)}, "REPLAY: FIRST_BOOTSTRAP")
+        print("REPLAY: FIRST_BOOTSTRAP REFUSED: no --authorization (an owner-signed record of this request): a first "
+              "bootstrap is an authenticated owner act; nothing was written")
+        return 2
     try:
-        r = first_bootstrap(root)
+        r = first_bootstrap(root, authorization=authorization, trust=trust)
     except (InventoryError, SealKeyError) as e:
         print(f"REPLAY: FIRST_BOOTSTRAP REFUSED: {e}")
         return 2
-    print(f"REPLAY: FIRST_BOOTSTRAP recorded by the owner's explicit step (--first-bootstrap): inventory genesis entry "
+    print(f"REPLAY: FIRST_BOOTSTRAP recorded by the owner's signed step (--first-bootstrap): inventory genesis entry "
           f"{r['head']['seq']} head {str(r['head']['hash'])[:23]}; {len(r['legacy'])} unsealed pre-seal archive(s) "
-          "recorded as legacy (UNCONFIRMED, never PASS)")
+          f"recorded as legacy (UNCONFIRMED, never PASS); {NO_HISTORY_LINE}")
     return None
 
 
@@ -212,6 +283,27 @@ def _bootstrap_unconfirmed(root: Path, inv: dict) -> int:
 
 
 BOOTSTRAP_UNCONFIRMED_LINE = "BOOTSTRAP_UNCONFIRMED"
+NO_HISTORY_LINE = ("REPLAY HISTORY: NO_HISTORY (an owner-signed first bootstrap; nothing was ever committed: this is "
+                   "NOT regression coverage)")
+
+
+def _roots_lines(r: dict) -> None:
+    """CP22-04: every archive root the replay covered, with its counts (root names only, never a path)."""
+    for x in r.get("roots") or ():
+        print(f"REPLAY ROOT: {x['root']} ({x['id']}){' [given]' if x['requested'] else ''}: inventory "
+              f"{x['inventory']}, {x['committed']} committed, {x['archives']} replayed archive(s), {x['tests']} "
+              f"case(s), {x['bound_positives']} bound positive(s), {x['blocking']} blocking, {x['missing']} lost, "
+              f"{x['incomplete']} incomplete")
+    for x in r.get("root_problems") or ():
+        print(f"REPLAY: {x['classification']} (blocking): {x['root']}: {'; '.join(x['problems'])}")
+    if r.get("history") == "NO_HISTORY":
+        print(NO_HISTORY_LINE)
+    inv = r.get("inventory") or {}
+    if not inv.get("bootstrap"):
+        print("REPLAY AUTHORITY CHAIN: " + ("owner-signed root of trust at inventory entry "
+                                           f"{inv.get('root_of_trust')}" if inv.get("owner_authorized") else
+                                           "NOT owner-authorized: " + "; ".join(inv.get("authorization_problems")
+                                                                                or ())))
 
 
 def _inventory_line(inv: dict) -> str:
@@ -264,16 +356,57 @@ def main(argv=None) -> int:
     return _main(argv)
 
 
+def _authorization(args: list) -> tuple[Any, int | None]:
+    """CP22-04: the owner-signed record named by --authorization FILE (removed from args)."""
+    if "--authorization" not in args:
+        return None, None
+    i = args.index("--authorization")
+    f = args[i + 1] if i + 1 < len(args) else ""
+    del args[i:i + 2]
+    try:
+        return json.loads(Path(f).read_text(encoding="utf-8")), None
+    except (OSError, ValueError) as e:
+        print(f"REFUSED: the --authorization record is unreadable ({type(e).__name__})")
+        return None, 2
+
+
 def _main(argv=None) -> int:
     from asmh.evals.run_archive import (INVENTORY_OK, KEY_LOST, NEW_CHECK_REFUSES_BOUND_POSITIVE, VACUOUS,
                                         public_summary, replay, write_private_report)
     args = list(sys.argv[1:] if argv is None else argv)
+    auth, bad = _authorization(args)
+    if bad is not None:
+        return bad
+    owner_op = any(a in args for a in ("--record-inventory", "--retire-archive", "--retire-key", "--adopt-inventory",
+                                       "--migrate-root"))
+    if owner_op and "--yes" in args:
+        trust = _trust()
+        if auth is None:
+            print("REFUSED: --yes needs --authorization SIGNED.json (CP22-04: an archive-authority operation is an "
+                  "authenticated owner act; run the dry run, have the owner sign its REQUEST); nothing was written")
+            return 2
+    else:
+        trust = None
+    if "--adopt-inventory" in args:
+        args.remove("--adopt-inventory")
+        yes = "--yes" in args
+        if yes:
+            args.remove("--yes")
+        return _adopt_inventory(Path(args[0]) if args else Path.home() / "asmh-run-archive", yes, auth, trust)
+    if "--migrate-root" in args:
+        i = args.index("--migrate-root")
+        dest = Path(args[i + 1]) if i + 1 < len(args) else Path("")
+        del args[i:i + 2]
+        yes = "--yes" in args
+        if yes:
+            args.remove("--yes")
+        return _migrate_root(Path(args[0]) if args else Path.home() / "asmh-run-archive", dest, yes, auth, trust)
     if "--record-inventory" in args:
         args.remove("--record-inventory")
         yes = "--yes" in args
         if yes:
             args.remove("--yes")
-        return _record_inventory(Path(args[0]) if args else Path.home() / "asmh-run-archive", yes)
+        return _record_inventory(Path(args[0]) if args else Path.home() / "asmh-run-archive", yes, auth, trust)
     if "--retire-archive" in args:
         i = args.index("--retire-archive")
         run = args[i + 1] if i + 1 < len(args) else ""
@@ -286,7 +419,8 @@ def _main(argv=None) -> int:
             j = args.index("--reason")
             reason = args[j + 1] if j + 1 < len(args) else ""
             del args[j:j + 2]
-        return _retire_archive(Path(args[0]) if args else Path.home() / "asmh-run-archive", run, yes, reason)
+        return _retire_archive(Path(args[0]) if args else Path.home() / "asmh-run-archive", run, yes, reason, auth,
+                               trust)
     if "--record-legacy" in args:
         args.remove("--record-legacy")
         yes = "--yes" in args
@@ -298,7 +432,7 @@ def _main(argv=None) -> int:
         yes = "--yes" in args
         if yes:
             args.remove("--yes")
-        return _retire_key(Path(args[0]) if args else Path.home() / "asmh-run-archive", yes)
+        return _retire_key(Path(args[0]) if args else Path.home() / "asmh-run-archive", yes, auth, trust)
     inv = ROOT / "evals" / "replay" / "invalidated.json"
     if "--invalidations" in args:
         i = args.index("--invalidations")
@@ -310,7 +444,7 @@ def _main(argv=None) -> int:
     root = Path(args[0]) if args else Path.home() / "asmh-run-archive"
     trust = _trust()
     if bootstrap:
-        refused = _first_bootstrap(root)          # C1-05: the owner's explicit act, then the ordinary replay
+        refused = _first_bootstrap(root, auth, trust)   # C1-05 / CP22-04: the owner's signed act, then the replay
         if refused is not None:
             return refused
     if not root.is_dir():
@@ -320,11 +454,16 @@ def _main(argv=None) -> int:
         r = replay(root, invalidations=inv, trust=trust)
         if r["inventory"]["bootstrap"]:
             return _bootstrap_unconfirmed(root, r["inventory"])
+        _roots_lines(r)
         if not r["ok"]:
             st = r["inventory"]
             print(f"REPLAY: ROOT_LOST: no run archive at {root.name}, but the archive inventory is {st['status']}"
                   + "".join(f"; {p}" for p in st["problems"])
                   + "".join(f"; {x['root']}/{x['archive']}: {' '.join(x['problems'])}" for x in r["missing"])
+                  + "".join(f"; {x.get('root', root.name)}/{x['archive']}: {' '.join(x['problems'])}"
+                            for x in r["incomplete"])
+                  + "".join(f"; {x.get('root')}: run {x['run']} {x['handle']}: {x['classification']}"
+                            for x in r["false_refusals"])
                   + " (prior archive authority is never read as a first bootstrap)")
             print("REPLAY: FAIL (archive root lost)")
             return 1
@@ -345,6 +484,7 @@ def _main(argv=None) -> int:
     if r["restored"]:
         print(f"REPLAY: RESTORED {len(r['restored'])} archive(s) an interrupted replace had moved aside")
     print(_inventory_line(r["inventory"]))
+    _roots_lines(r)
     if r["inventory"]["bootstrap"]:                # C1-05: never ok without the owner's explicit first bootstrap
         if r["vacuous"]:
             print(f"{VACUOUS} (no archive authority on this runner)")
@@ -401,6 +541,8 @@ def _main(argv=None) -> int:
         why.append(f"archive inventory {r['inventory']['status']}")
     if r["missing"]:
         why.append(f"{len(r['missing'])} committed archive(s) lost")
+    if r.get("root_problems"):
+        why.append("archive root ROOT_UNKNOWN")
     print("REPLAY: FAIL (" + ", ".join(why) + ")")
     return 1
 

@@ -76,6 +76,12 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         workflow's $ASMH_REVIEWER_REGISTER, never the dispatched checkout's) and the exact identity record: it applies
         once, to this generation only. The key must be registered ACTIVE on governance/phase1-controls
 
+  reviewer_cli.py archive-op --request REQUEST.json --reason TEXT --ref REF --credential-file PATH --out FILE
+        Checkpoint 22 CP22-04: OWNER_APPROVER only. Sign the REQUEST a dry run of tools/replay_checks.py printed (first
+        bootstrap, inventory adoption or baseline, archive or key retirement, root migration): bound to the runner,
+        archive root, the runner's current inventory and witness bytes and the listed archives; valid 24 h at most and
+        once. The runner verifies it against the governance ref's reviewer register
+
   reviewer_cli.py replay-invalidation --report REPLAY-REPORT.json --run RUN --handle HANDLE --reason TEXT --ref REF
         [--defective-test] --credential-file PATH --out FILE
         Checkpoint 22 FEVALS-05 (owner decision 2026-12-18): the owner's signed invalidation of ONE blocking replay case
@@ -395,6 +401,22 @@ def replay_invalidation(cred, report: dict, *, run: str, handle: str, reason: st
         raise ValidationError(str(e)) from None
 
 
+def archive_op(cred, request: dict, *, reason: str, ref: str, confirm) -> dict:
+    """CP22-04: the owner's signed authorization of one archive-authority operation (first bootstrap, adoption,
+    baseline, archive or key retirement, root migration) exactly as the runner's dry run printed its REQUEST
+    (asmh.evals.replay_gate). OWNER_APPROVER only."""
+    from asmh.evals import replay_gate as RG
+    if cred.role not in RG.ARCHIVE_OP_SIGNER_ROLES:
+        raise PolicyDenied(f"{cred.identity} holds {cred.role}: an archive-authority operation is signed with the "
+                           f"owner's {'/'.join(RG.ARCHIVE_OP_SIGNER_ROLES)} key only")
+    try:
+        body = RG.archive_op_body(request, reason=reason, ref=ref, identity=cred.identity, role=cred.role,
+                                  key_id=cred.key_id)
+        return RG.sign_archive_op(body, cred, confirm)
+    except ValueError as e:
+        raise ValidationError(str(e)) from None
+
+
 def main(argv=None, confirm=_tty_confirm) -> int:
     ap = argparse.ArgumentParser(prog="reviewer_cli.py", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -479,6 +501,10 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     for a in ("--report", "--run", "--handle", "--reason", "--ref", "--out"):
         p.add_argument(a, required=True)
     p.add_argument("--defective-test", action="store_true")
+    p = sub.add_parser("archive-op")
+    p.add_argument("--credential-file")
+    for a in ("--request", "--reason", "--ref", "--out"):
+        p.add_argument(a, required=True)
     args = ap.parse_args(argv)
     from asmh.evals.trial_resume import TrialStateError
     try:
@@ -539,6 +565,13 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             _write_new(args.out, signed)
             print(f"signed replay invalidation written to {args.out}: add it to the entries of "
                   "evals/replay/invalidated.json")
+        elif args.cmd == "archive-op":
+            req = json.loads(Path(args.request).read_text(encoding="utf-8"))
+            signed = archive_op(load_credential(_cred_path(args)), req, reason=args.reason, ref=args.ref,
+                                confirm=confirm)
+            _write_new(args.out, signed)
+            print(f"signed archive-authority operation written to {args.out}: run the step on the runner with --yes "
+                  "--authorization FILE (or --first-bootstrap --authorization FILE)")
         elif args.cmd == "reconcile":
             out = Path(args.out or Path(args.state) / "reconciliation.json")
             if out.exists():
