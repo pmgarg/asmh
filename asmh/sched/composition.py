@@ -812,8 +812,8 @@ class ControlPlane:
         import tempfile
         from pathlib import Path
         from types import SimpleNamespace
-        from asmh.security.api import (BackupSchedule, Kms, KmsCustody, LifecycleJob, ProtectedStore, classify_write,
-                                       restored_sample_problems)
+        from asmh.security.api import (BackupSchedule, Kms, KmsCustody, LifecycleJob, ProjectCipher, ProtectedStore,
+                                       SealedLog, classify_write, restored_sample_problems)
         if self._data_protection is not None:
             raise Conflict("data protection is already composed on this control plane")
         root = Path(data_root)
@@ -835,29 +835,59 @@ class ControlPlane:
         if kms_custody_root is not None:
             custody = KmsCustody(kms_custody_root, kms_custodian_key, clock=self.clock.ts)
             kms.custody = custody
+        # cp23 B1 (Fpolicy-05 owner decision 2026-12-18): per-project envelope encryption at the content boundary:
+        # one content key per project in this KMS; the state store seals every new event payload and projection data
+        # field, and the plane's evidence and artifact stores, logs and backups hold only sealed project content
+        cipher = ProjectCipher(kms)
+        sealed_log = SealedLog(logs_dir, cipher) if logs_dir is not None else None
+
+        def lifecycle_log(e: Mapping[str, Any]) -> None:
+            logging.getLogger("asmh.lifecycle").info("lifecycle event of %s", e.get("project") or e.get("project_id"))
+            pid = e.get("project") or e.get("project_id")
+            if sealed_log is not None and isinstance(pid, str) and cipher.readable(pid):
+                sealed_log.append(pid, dict(e))           # the content of the event: sealed under its project's key
         store = ProtectedStore(root / "protected.sqlite", kms, clock=self.clock.ts, retention_days=retention_days,
-                               log=lambda e: logging.getLogger("asmh.lifecycle").info("%s", dict(e)))
+                               log=lifecycle_log)
+        restored_kms: dict[str, Any] = {}
+
+        def kms_of_backup(clean: Any, m: Mapping[str, Any]) -> Any:
+            if custody is None:
+                return kms
+            if not m.get("kms_custody"):
+                raise PolicyDenied("no KMS custodian backup to restore the data keys from")
+            key = os.fspath(clean)
+            if key not in restored_kms:                   # one restored KMS per drill, never the live KMS
+                restored_kms.clear()
+                restored_kms[key] = custody.restore(m["kms_custody"], clean / "kms-restored.sqlite")
+            return restored_kms[key]
+
+        def restored_cipher(clean: Any, m: Mapping[str, Any]) -> Any:
+            return ProjectCipher(kms_of_backup(clean, m))
 
         def verify_restored(clean: Any, m: Mapping[str, Any]) -> list[str]:
             data_file = clean / m["stores"]["data"]["file"]
-            if custody is None:
-                return restored_sample_problems(kms, data_file, live=store)
-            if not m.get("kms_custody"):
+            if custody is not None and not m.get("kms_custody"):
                 return ["no KMS custodian backup to restore the data keys from"]
-            restored = custody.restore(m["kms_custody"], clean / "kms-restored.sqlite")   # never the live KMS
-            return restored_sample_problems(restored, data_file, live=store)
+            return restored_sample_problems(kms_of_backup(clean, m), data_file, live=store)
         backups = None
         if backups_root is not None:
             backups = BackupSchedule(
                 self.engine, operations_project, stores={"data": store.path, **dict(other_stores or {})},
                 backups_root=backups_root, drills_root=drills_root or Path(backups_root).with_name("drills"),
                 clock=self.clock.ts, verify_restored=verify_restored,
-                kms_custody=(lambda: custody.export(kms)) if custody is not None else None,
+                # cp23 B1: the operations project's content key (which seals the backup record itself) exists before
+                # the custodian copy is taken, so a KMS lost after it is recovered with every key the backup needs
+                kms_custody=(lambda: (kms.project_content_key(operations_project, create=True),
+                                      custody.export(kms))[1]) if custody is not None else None,
+                restored_cipher=restored_cipher,
                 notes={"kms": "not in data backups: the KMS's keys are backed up only at the separate custodian "
                               "target under the custodian's key (KmsCustody) and in its own snapshots (Kms.backup), "
                               f"both rotated after {kms_backup_window_s:.0f} s, so a destroyed data key leaves every "
                               "backup"})
         self.store.write_classifier = classify_write       # NFR-PR-01: unclassified writes are refused from here on
+        from asmh.core.api import SqliteStateStore
+        if isinstance(self.store, SqliteStateStore):
+            self.store.content_cipher = cipher              # cp23 B1: new events and projections sealed per project
         boundary = {"state store": getattr(self.store, "path", None), "data root (KMS, protected store)": root,
                     "evidence": evidence_root, "artifacts": artifacts_root,
                     "temporary files": temp_dir if temp_dir is not None else tempfile.gettempdir(),
@@ -870,10 +900,95 @@ class ControlPlane:
             boundary["event-log anchor"] = anchor
         for name, path in sorted(dict(other_stores or {}).items()):
             boundary[f"store {name}"] = path
+        roots = {"evidence": evidence_root, "artifacts": artifacts_root, "logs": logs_dir,
+                 "temp": temp_dir if temp_dir is not None else tempfile.gettempdir()}
+
+        def artifact_store(project_id: str) -> Any:
+            """The project's encrypted artifact store (cp23 B1): its own directory under the artifacts root."""
+            from asmh.thread.api import ArtifactStore
+            if artifacts_root is None:
+                raise ValidationError("no artifacts root in the data-protection boundary")
+            return ArtifactStore(Path(artifacts_root) / project_id, project_id=project_id, cipher=cipher)
+
+        def evidence_store(project_id: str, verifier: Any) -> Any:
+            """The project's encrypted evidence store (cp23 B1) under the evidence root."""
+            from asmh.thread.api import EvidenceStore
+            if evidence_root is None:
+                raise ValidationError("no evidence root in the data-protection boundary")
+            Path(evidence_root).mkdir(parents=True, exist_ok=True)
+            return EvidenceStore(Path(evidence_root) / f"{project_id}.sqlite", verifier, project_id=project_id,
+                                 cipher=cipher)
         self._data_protection = SimpleNamespace(kms=kms, store=store, project=operations_project, backups=backups,
                                                 lifecycle=LifecycleJob(store, signer=signer, engine=self.engine),
-                                                custody=custody, boundary=boundary)
+                                                custody=custody, boundary=boundary, cipher=cipher, log=sealed_log,
+                                                roots=roots, other_stores=dict(other_stores or {}),
+                                                artifact_store=artifact_store, evidence_store=evidence_store)
+        for status in self._key_status_records():          # a revocation or shred the log recorded stays pinned
+            if status["status"] in ("REVOKED", "SHREDDED"):
+                cipher.block(status["subject_project"], status["status"])
         return self._data_protection
+
+    # ---------------------------------------------- cp23 B1: project key revocation and crypto-shredding
+    def _key_status_records(self) -> list[dict[str, Any]]:
+        """The latest recorded key status per project (`record:project_key_status`, hash-chained in the log)."""
+        latest: dict[str, dict[str, Any]] = {}
+        with self.store.read() as u:
+            rows = [thaw(p.data) for p in u.projections.list("record:project_key_status")]
+        for r in sorted(rows, key=lambda r: (r.get("at", 0), r.get("seq", 0))):
+            latest[r["subject_project"]] = r
+        return list(latest.values())
+
+    def _record_key_status(self, project_id: str, status: str, reason: str, actor: Mapping[str, str],
+                           extra: Mapping[str, Any] | None = None) -> str:
+        dp = self._data_protection
+        rid = new_id("art")
+        self.engine.put_record("project_key_status", rid,
+                               {"project_id": dp.project, "subject_project": project_id, "status": status,
+                                "reason": str(reason), "at": self.clock.ts(), "by": dict(actor),
+                                "seq": len(self._key_status_records()), **dict(extra or {})},
+                               project_id=dp.project, actor=dict(actor), idempotency_key=rid)
+        return rid
+
+    def _require_dp(self) -> Any:
+        if self._data_protection is None:
+            raise PolicyDenied("data protection is not composed on this plane")
+        return self._data_protection
+
+    def revoke_project_key(self, project_id: str, *, reason: str, actor: Mapping[str, str]) -> str:
+        """Key revocation (NFR-PR-04): every read and write of the project's sealed content is refused (state store,
+        evidence, artifacts, logs, protected store) until reinstated. Recorded in the operations project's log."""
+        dp = self._require_dp()
+        if project_id == dp.project:
+            raise PolicyDenied("the operations project's key is never revoked (its records hold the key status)")
+        dp.kms.revoke_project(project_id, reason=reason)
+        dp.cipher.block(project_id, "REVOKED")
+        return self._record_key_status(project_id, "REVOKED", reason, actor)
+
+    def reinstate_project_key(self, project_id: str, *, reason: str, actor: Mapping[str, str]) -> str:
+        dp = self._require_dp()
+        dp.kms.reinstate_project(project_id, reason=reason)
+        dp.cipher.unblock(project_id)
+        rid = self._record_key_status(project_id, "ACTIVE", reason, actor)
+        from asmh.core.api import rebuild as _rebuild
+        _rebuild(self.store)                       # its projections were withheld from rebuilds meanwhile
+        return rid
+
+    def shred_project(self, project_id: str, *, reason: str, actor: Mapping[str, str]) -> dict[str, Any]:
+        """Crypto-shredding of a whole project (NFR-PR-02/04): its KMS key and every data key it wraps are destroyed
+        in the KMS, its snapshots and every custodian backup; its sealed projections and protected records are
+        dropped; its events stay in the hash chain as ciphertext nobody can open. Other projects stay readable."""
+        dp = self._require_dp()
+        if project_id == dp.project:
+            raise PolicyDenied("the operations project is never shredded (its records hold the deletion proof)")
+        dp.cipher.block(project_id, "SHREDDED")
+        out = dp.kms.shred_project(project_id, reason=reason)
+        out["protected_records_shredded"] = dp.store.mark_project_shredded(project_id)
+        with self.store.transaction() as u:
+            out["projections_dropped"] = u.projections.drop_project(project_id) if hasattr(
+                u.projections, "drop_project") else 0
+        out["record"] = self._record_key_status(project_id, "SHREDDED", reason, actor,
+                                                {k: v for k, v in out.items() if k != "project"})
+        return out
 
     def data_protection_problems(self, *, encryption_status: Callable[..., Any] | None = None) -> list[str]:
         """cp22d Fpolicy-05 (owner decision 2026-12-18; S1.13.1/S1.13.4, NFR-PR-01/02/04/07): why this plane may not
@@ -899,8 +1014,71 @@ class ControlPlane:
         if dp.custody is None:
             out.append("the KMS's key backup has no separate custodian target (Fpolicy-08: a lost KMS loses every "
                        "backup)")
+        out += self._content_encryption_problems(dp)
         kw = {} if encryption_status is None else {"status": encryption_status}
         out += unencrypted_paths(dp.boundary, **kw)
+        return out
+
+    def _content_encryption_problems(self, dp: Any) -> list[str]:
+        """cp23 B1: every content path that is not under per-project encryption, found by reading what is stored
+        (never by a flag): unsealed events or projections in the state store, unsealed evidence rows, artifact or log
+        files without the sealed envelope, plaintext plane working copies in the temporary directory, and a KMS whose
+        key status disagrees with the status the hash-chained log recorded (a rolled-back or swapped key file)."""
+        import sqlite3
+        from pathlib import Path
+        from asmh.security.api import unsealed_files
+        out = []
+        if getattr(self.store, "content_cipher", None) is not dp.cipher:
+            out.append("state store: per-project content encryption is not installed (a durable SqliteStateStore is "
+                       "required; NFR-PR-04)")
+        else:
+            with self.store.read() as u:
+                events = sum(1 for ev in u.events.since(0) if not ev.sealed)
+                projections = u.projections.unsealed_count()
+            if events or projections:
+                out.append(f"state store: {events} events and {projections} projections hold content that is not "
+                           f"sealed per project (written before per-project encryption; the log is append-only, so a "
+                           f"new store is required)")
+        ev_files = [p for p in dict(dp.other_stores).values() if p is not None]
+        if dp.roots.get("evidence") is not None and Path(dp.roots["evidence"]).is_dir():
+            ev_files += sorted(Path(dp.roots["evidence"]).glob("*.sqlite"))
+        for f in ev_files:
+            try:
+                c = sqlite3.connect(f"file:{os.fspath(f)}?mode=ro", uri=True)
+                try:
+                    if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='evidence'").fetchone():
+                        continue
+                    rows = c.execute("SELECT envelope FROM evidence").fetchall()
+                finally:
+                    c.close()
+            except sqlite3.Error as e:
+                out.append(f"evidence store {os.fspath(f)}: cannot be checked ({e.__class__.__name__})")
+                continue
+            bad = sum(1 for (e,) in rows if '"asmh_sealed":"v1"' not in e)
+            if bad:
+                out.append(f"evidence store {os.fspath(f)}: {bad} rows are not sealed per project")
+        for role in ("artifacts", "logs"):
+            root = dp.roots.get(role)
+            if root is not None:
+                plain = unsealed_files(root)
+                if plain:
+                    out.append(f"{role} ({os.fspath(root)}): {len(plain)} files are not sealed per project, e.g. "
+                               f"{plain[0]}")
+        tmp = dp.roots.get("temp")
+        if tmp is not None and Path(tmp).is_dir():
+            work = sorted(n for n in os.listdir(tmp) if n.startswith("asmh-"))
+            if work:
+                out.append(f"temporary files ({os.fspath(tmp)}): {len(work)} plaintext plane working copies "
+                           f"({work[0]}, ...): tool working trees cannot be sealed per project (volume encryption "
+                           f"and deletion only)")
+        for project, what, _at in dp.kms.key_losses():
+            out.append(f"KMS: the {what} of project {project} was lost and a new key minted: content sealed under the "
+                       f"lost key is unreadable until the KMS is recovered from its custodian backup")
+        for rec in self._key_status_records():
+            have = dp.kms.project_status(rec["subject_project"])
+            if rec["status"] in ("REVOKED", "SHREDDED") and have != rec["status"]:
+                out.append(f"KMS: project {rec['subject_project']} is recorded {rec['status']} in the log but the KMS "
+                           f"says {have} (key file rolled back or swapped)")
         return out
 
     def restale_approvals(self, project_id: str) -> list[str]:

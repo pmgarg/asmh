@@ -48,7 +48,7 @@ _EVIDENCE_AUDIT = (
     "increment_workspace", "integration_return", "integration_verification", "judge_calibration", "judge_revocation",
     "judged_review", "last_good", "maintenance_job", "merge_request", "obligation_attestation", "operator_decision",
     "policy_bundle_high_water", "product_validation_session", "proposal_ack", "qualification_review",
-    "restore_drill", "kms_custody_backup", "rubric_score", "runtime_manifest", "sandbox", "source_provenance",
+    "restore_drill", "kms_custody_backup", "project_key_status", "rubric_score", "runtime_manifest", "sandbox", "source_provenance",
     "system_verification", "trace_link", "trial_authorization", "trial_execution", "trial_limits",
     "verification_attempt", "verification_request", "verified_baseline", "verifier_capability_gap")
 RECORD_CLASSES: Mapping[str, str] = {

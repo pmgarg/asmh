@@ -635,6 +635,8 @@ def rebuild(store: StateStore) -> str:
     with store.transaction() as u:
         u.projections.clear()
         for ev in events:
+            if not store.content_readable(ev.project_id):
+                continue                            # cp23 B1: a revoked or shredded project's content is withheld
             after = ev.payload.get("projection")
             if after is None:
                 continue
@@ -675,6 +677,8 @@ def projection_divergence(store: StateStore) -> ProjectionDivergence:
     head = 0
     for ev in events:
         head = max(head, ev.seq)
+        if not store.content_readable(ev.project_id):
+            continue                                # cp23 B1: withheld content (its projections are not listed)
         after = ev.payload.get("projection")
         if after is not None:
             latest[(after["entity_type"], after["entity_id"])] = (ev.seq, after)

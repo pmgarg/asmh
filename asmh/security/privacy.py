@@ -44,6 +44,22 @@ LIFECYCLE = "asmh-lifecycle-manager"
 STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 
 
+CONTENT_KEY_PREFIX = "pck:"            # cp23 B1: the KMS record of a project's content key (ProjectCipher)
+
+
+class KeyUnavailable(PolicyDenied):
+    """cp23 B1: a project key that may not or cannot be used: REVOKED, SHREDDED or MISSING (fail closed)."""
+
+    def __init__(self, message: str, *, status: str):
+        super().__init__(message, key_status=status)
+        self.key_status = status
+
+
+def content_kid(key: bytes) -> str:
+    """The public id of a content key (a one-way commitment; it reveals nothing of the key)."""
+    return "pck-" + hashlib.sha256(b"asmh-project-content-key-id-v1\0" + key).hexdigest()[:32]
+
+
 def _db(path: str | os.PathLike, *, secure_delete: bool = False) -> sqlite3.Connection:
     c = sqlite3.connect(os.fspath(path), isolation_level=None, check_same_thread=False)
     if secure_delete:
@@ -77,15 +93,169 @@ class Kms:
         self._c.executescript("""
             CREATE TABLE IF NOT EXISTS kek (project TEXT PRIMARY KEY, key BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS dek (record TEXT PRIMARY KEY, project TEXT NOT NULL, wrapped BLOB NOT NULL);
-            CREATE TABLE IF NOT EXISTS backups (taken_at REAL NOT NULL, snapshot BLOB NOT NULL);""")
+            CREATE TABLE IF NOT EXISTS backups (taken_at REAL NOT NULL, snapshot BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS project_key (project TEXT PRIMARY KEY, status TEXT NOT NULL, at REAL NOT NULL,
+                reason TEXT NOT NULL, content_kid TEXT);
+            CREATE TABLE IF NOT EXISTS key_loss (project TEXT NOT NULL, what TEXT NOT NULL, at REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS key_recovery (project TEXT NOT NULL, backup TEXT NOT NULL, at REAL NOT NULL);""")
+
+    # ---- cp23 B1 (Fpolicy-05, owner decision 2026-12-18): project key status, revocation and crypto-shredding
+    def project_status(self, project: str) -> str | None:
+        """ACTIVE | REVOKED | SHREDDED, or None for a project the KMS has never keyed."""
+        row = self._c.execute("SELECT status FROM project_key WHERE project=?", (project,)).fetchone()
+        if row:
+            return row[0]
+        return "ACTIVE" if self._c.execute("SELECT 1 FROM kek WHERE project=?", (project,)).fetchone() else None
+
+    def _usable(self, project: str) -> None:
+        st = self.project_status(project)
+        if st == "SHREDDED":
+            raise KeyUnavailable(f"project {project}'s key was crypto-shredded: its content is unrecoverable",
+                                 status="SHREDDED")
+        if st == "REVOKED":
+            raise KeyUnavailable(f"project {project}'s key is revoked: reads and writes are refused", status="REVOKED")
 
     def _kek(self, project: str) -> bytes:
+        self._usable(project)
         row = self._c.execute("SELECT key FROM kek WHERE project=?", (project,)).fetchone()
         if row:
             return row[0]
+        if self._recover(project):
+            self._usable(project)
+            return self._c.execute("SELECT key FROM kek WHERE project=?", (project,)).fetchone()[0]
+        if self._c.execute("SELECT 1 FROM project_key WHERE project=?", (project,)).fetchone():
+            # the KMS keyed this project before and its key is gone (deleted row, partial loss): a new key is minted
+            # only so that NEW writes can proceed; the loss is recorded (never silent) and reported by
+            # key_losses() -> ControlPlane.data_protection_problems; content sealed under the lost key stays refused
+            self._c.execute("INSERT INTO key_loss VALUES (?, 'project key', ?)", (project, self.clock()))
+            self._c.execute("UPDATE project_key SET content_kid=NULL WHERE project=?", (project,))
         k = AESGCM.generate_key(256)
         self._c.execute("INSERT INTO kek VALUES (?, ?)", (project, k))
+        self._c.execute("INSERT OR IGNORE INTO project_key VALUES (?, 'ACTIVE', ?, '', NULL)", (project, self.clock()))
         return k
+
+    def _recover(self, project: str) -> bool:
+        """cp23 B1 (Fpolicy-08 recovery): a project key (and its content key) missing from this KMS is recovered from
+        the NEWEST custodian backup that holds it, never a record data key (a destroyed record key stays destroyed)
+        and never a key the custodian recorded SHREDDED (custody purges shredded keys). Recorded in key_recovery."""
+        if self.custody is None:
+            return False
+        for name in reversed(self.custody.backups()):
+            body = self.custody._open(name)
+            status = {e[0]: e for e in body.get("project_key", [])}
+            if project in status and status[project][1] == "SHREDDED":
+                return False
+            kek = [k for p, k in body["kek"] if p == project]
+            if not kek:
+                continue
+            self._c.execute("INSERT INTO kek VALUES (?, ?)", (project, bytes.fromhex(kek[0])))
+            for r, p, w in body["dek"]:
+                if p == project and r == CONTENT_KEY_PREFIX + project and not self._c.execute(
+                        "SELECT 1 FROM dek WHERE record=?", (r,)).fetchone():
+                    self._c.execute("INSERT INTO dek VALUES (?, ?, ?)", (r, p, bytes.fromhex(w)))
+            if project in status and not self._c.execute("SELECT 1 FROM project_key WHERE project=?",
+                                                         (project,)).fetchone():
+                self._c.execute("INSERT INTO project_key VALUES (?, ?, ?, ?, ?)", tuple(status[project]))
+            self._c.execute("INSERT INTO key_recovery VALUES (?, ?, ?)", (project, name, self.clock()))
+            return True
+        return False
+
+    def key_recoveries(self) -> list[tuple[str, str, float]]:
+        return [tuple(r) for r in self._c.execute("SELECT project, backup, at FROM key_recovery ORDER BY at")]
+
+    def key_losses(self) -> list[tuple[str, str, float]]:
+        """(project, what, when) of every key this KMS registered and later found missing (cp23 B1)."""
+        return [tuple(r) for r in self._c.execute("SELECT project, what, at FROM key_loss ORDER BY at, project")]
+
+    def project_content_key(self, project: str, *, create: bool) -> tuple[bytes, str]:
+        """(key, key id) of the project's content key (one data key per project, wrapped by the project's KEK): the
+        key of ProjectCipher's envelope encryption of the plane's stores. `create` only on a write: a read never mints
+        a key, and a project whose content key was minted once and is gone is refused (never re-minted)."""
+        out = self._content_key(project, create=create)
+        return out[0], out[1]
+
+    def _content_key(self, project: str, *, create: bool) -> tuple[bytes, str, bool]:
+        record = CONTENT_KEY_PREFIX + project
+        with self._lock:
+            kek = self._kek(project)
+            row = self._c.execute("SELECT project, wrapped FROM dek WHERE record=?", (record,)).fetchone()
+            kid_row = self._c.execute("SELECT content_kid FROM project_key WHERE project=?", (project,)).fetchone()
+            recorded = kid_row[0] if kid_row else None
+            if row is None and self.custody is not None:      # recover a lost content key from the custodian
+                for name in reversed(self.custody.backups()):
+                    got = [w for r, p, w in self.custody._open(name)["dek"] if r == record and p == project]
+                    if got:
+                        self._c.execute("INSERT INTO dek VALUES (?, ?, ?)", (record, project, bytes.fromhex(got[0])))
+                        self._c.execute("INSERT INTO key_recovery VALUES (?, ?, ?)", (project, name, self.clock()))
+                        row = (project, bytes.fromhex(got[0]))
+                        break
+            if row is None:
+                if not create:
+                    raise KeyUnavailable(f"project {project}'s content key is missing from the KMS", status="MISSING")
+                if recorded:                               # registered once, now gone: recorded, never silent
+                    self._c.execute("INSERT INTO key_loss VALUES (?, ?, ?)",
+                                    (project, f"content key {recorded}", self.clock()))
+                key = AESGCM.generate_key(256)
+                self._c.execute("INSERT INTO dek VALUES (?, ?, ?)", (record, project, aes_key_wrap(kek, key)))
+                kid = content_kid(key)
+                self._c.execute("INSERT INTO project_key VALUES (?, 'ACTIVE', ?, '', ?) ON CONFLICT(project) DO "
+                                "UPDATE SET content_kid=excluded.content_kid", (project, self.clock(), kid))
+                return key, kid, True
+            if row[0] != project:
+                raise PolicyDenied("content key belongs to another project")
+            try:
+                key = aes_key_unwrap(kek, row[1])
+            except InvalidUnwrap as e:
+                raise KeyUnavailable(f"project {project}'s content key does not unwrap with its project key",
+                                     status="MISSING") from e
+            kid = content_kid(key)
+            if recorded and recorded != kid:
+                raise KeyUnavailable(f"project {project}'s content key is not the one the KMS registered",
+                                     status="MISSING")
+            return key, kid, False
+
+    def revoke_project(self, project: str, *, reason: str) -> None:
+        """Key revocation: every read and write under the project's keys is refused until reinstated."""
+        with self._lock:
+            st = self.project_status(project)
+            if st is None:
+                raise NotFound(f"project {project} has no key to revoke")
+            if st == "SHREDDED":
+                raise PolicyDenied(f"project {project}'s key is shredded")
+            self._c.execute("INSERT INTO project_key VALUES (?, 'REVOKED', ?, ?, NULL) ON CONFLICT(project) DO "
+                            "UPDATE SET status='REVOKED', at=excluded.at, reason=excluded.reason",
+                            (project, self.clock(), reason))
+
+    def reinstate_project(self, project: str, *, reason: str) -> None:
+        with self._lock:
+            if self.project_status(project) != "REVOKED":
+                raise PolicyDenied(f"project {project}'s key is not revoked (a shredded key is never reinstated)")
+            self._c.execute("UPDATE project_key SET status='ACTIVE', at=?, reason=? WHERE project=?",
+                            (self.clock(), reason, project))
+
+    def shred_project(self, project: str, *, reason: str) -> dict[str, Any]:
+        """Crypto-shred a whole project: its KEK and every data key it wraps (content key and ProtectedStore record
+        keys) are deleted and overwritten in the file (secure_delete), its entries are removed from every KMS snapshot
+        and every custodian backup, and the project is marked SHREDDED (a key is never minted for it again). Every
+        copy of its ciphertext (stores, data backups, drills) is unrecoverable from then on."""
+        with self._lock:
+            n = self._c.execute("DELETE FROM dek WHERE project=?", (project,)).rowcount
+            self._c.execute("DELETE FROM kek WHERE project=?", (project,))
+            self._c.execute("INSERT INTO project_key VALUES (?, 'SHREDDED', ?, ?, NULL) ON CONFLICT(project) DO "
+                            "UPDATE SET status='SHREDDED', at=excluded.at, reason=excluded.reason, content_kid=NULL",
+                            (project, self.clock(), reason))
+            snaps = 0
+            for rowid, snap in self._c.execute("SELECT rowid, snapshot FROM backups").fetchall():
+                entries = json.loads(snap)
+                kept = [e for e in entries if e[1] != project]
+                if len(kept) != len(entries):
+                    self._c.execute("UPDATE backups SET snapshot=? WHERE rowid=?", (json.dumps(kept).encode(), rowid))
+                    snaps += 1
+            left = (self._c.execute("SELECT COUNT(*) FROM dek WHERE project=?", (project,)).fetchone()[0]
+                    + self._c.execute("SELECT COUNT(*) FROM kek WHERE project=?", (project,)).fetchone()[0])
+        custody = self.custody.purge_project(project) if self.custody is not None else 0
+        return {"project": project, "data_keys_destroyed": n, "kms_snapshots_rewritten": snaps,
+                "custody_backups_rewritten": custody, "keys_left": left}
 
     def new_data_key(self, project: str, record: str) -> bytes:
         with self._lock:
@@ -133,11 +303,13 @@ class Kms:
         return n
 
     def export_state(self) -> dict[str, Any]:
-        """Every project key and wrapped data key (for the custodian's encrypted backup only)."""
+        """Every project key, wrapped data key and project key status (for the custodian's encrypted backup only)."""
         with self._lock:
             return {"kek": [[p, k.hex()] for p, k in self._c.execute("SELECT project, key FROM kek ORDER BY project")],
                     "dek": [[r, p, w.hex()] for r, p, w in
-                            self._c.execute("SELECT record, project, wrapped FROM dek ORDER BY record")]}
+                            self._c.execute("SELECT record, project, wrapped FROM dek ORDER BY record")],
+                    "project_key": [list(r) for r in self._c.execute(
+                        "SELECT project, status, at, reason, content_kid FROM project_key ORDER BY project")]}
 
     def import_state(self, state: Mapping[str, Any]) -> None:
         with self._lock:
@@ -146,6 +318,8 @@ class Kms:
             self._c.executemany("INSERT INTO kek VALUES (?, ?)", [(p, bytes.fromhex(k)) for p, k in state["kek"]])
             self._c.executemany("INSERT INTO dek VALUES (?, ?, ?)",
                                 [(r, p, bytes.fromhex(w)) for r, p, w in state["dek"]])
+            self._c.executemany("INSERT INTO project_key VALUES (?, ?, ?, ?, ?)",
+                                [tuple(r) for r in state.get("project_key", [])])
 
     def backups_containing(self, record: str) -> int:
         return sum(1 for (snap,) in self._c.execute("SELECT snapshot FROM backups")
@@ -211,6 +385,30 @@ class KmsCustody:
 
     def backups_containing(self, record: str) -> int:
         return sum(1 for name in self.backups() if any(e[0] == record for e in self._open(name)["dek"]))
+
+    def purge_project(self, project: str) -> int:
+        """cp23 B1: remove a crypto-shredded project's keys from every custodian backup (each is rewritten under the
+        custodian key, atomically) and record it SHREDDED there, so no custodian copy can bring its content back."""
+        n = 0
+        for name in self.backups():
+            body = self._open(name)
+            kek = [e for e in body["kek"] if e[0] != project]
+            dek = [e for e in body["dek"] if e[1] != project]
+            if len(kek) == len(body["kek"]) and len(dek) == len(body["dek"]):
+                continue
+            status = [e for e in body.get("project_key", []) if e[0] != project]
+            status.append([project, "SHREDDED", self.clock(), "crypto-shredded after this backup", None])
+            new = canonical_json({**body, "kek": kek, "dek": dek, "project_key": sorted(status)})
+            nonce = os.urandom(12)
+            tmp = self.root / f".{name}.tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(nonce + AESGCM(self._key).encrypt(nonce, new, CUSTODY_AAD))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.root / name)
+            n += 1
+        return n
 
 
 @dataclass(frozen=True)
@@ -400,6 +598,12 @@ class ProtectedStore:
         return out + [self.delete(p, ids, reason="retention period expired", signer=signer)
                       for p, ids in sorted(due.items())]
 
+    def mark_project_shredded(self, project_id: str) -> int:
+        """cp23 B1: after the KMS shredded the whole project, its records' ciphertext is dropped here too (their keys
+        are already gone everywhere); digest and metadata stay (audit)."""
+        return self._c.execute("UPDATE rec SET status='SHREDDED', nonce=NULL, ct=NULL WHERE project=?",
+                               (project_id,)).rowcount
+
     def backup(self, dest: str | os.PathLike) -> None:
         """Data backup (ciphertext and metadata only; keys stay in the KMS)."""
         out = sqlite3.connect(os.fspath(dest))
@@ -424,6 +628,10 @@ def restored_sample_problems(kms: "Kms", data_file: str | os.PathLike, *, live: 
     for rid, project, cls, nonce, ct, digest in rows:
         try:
             dek = kms.data_key(project, rid)
+        except KeyUnavailable as e:
+            if e.key_status != "SHREDDED":
+                problems.append(f"{rid}: {e}")
+            continue                                       # the whole project was shredded: unreadable by design
         except PolicyDenied as e:
             problems.append(f"{rid}: {e}")
             continue

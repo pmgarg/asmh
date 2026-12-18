@@ -65,7 +65,7 @@ def collect_failure_cases(engine: Any, project_id: str) -> list[dict]:
         e = ev.as_dict()
         if e.get("project_id") != project_id:
             continue
-        pl = e.get("payload") or {}
+        pl = thaw(ev.payload) or {}                                 # cp23 B1: the opened payload
         proj = pl.get("projection") or {}
         if pl.get("note") != DIAGNOSIS_NOTE or proj.get("entity_type") != "task":
             continue
