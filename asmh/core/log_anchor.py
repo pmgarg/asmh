@@ -47,10 +47,18 @@ nothing but this store id's genesis). The control plane anchors the head at ever
 and every conductor round (``ControlPlane.anchor_due``); the remaining window (commits since the last anchor) is a
 stated residual.
 
+Checkpoint 23 fix wave 2 (Fpolicy-07 PARTIAL): single use and the anchored high-water mark also live IN THE STORE
+FILE, outside the event rows a cut removes and outside both anchor files: every inventory write ends with a MACed
+mark in the store's meta table (`log_anchor_mark`: generation, highest anchored seq, consumed owner authorizations).
+An inventory older than the mark (anchor and witness rolled back together, or inspected bytes written back), a head
+below the marked seq, an unverifiable mark, and an empty store carrying a mark are refused; restore and adopt refuse a
+consumed authorization; adopt is at most 24 h long and needs a nonce like restore.
+
 Trust (owner standing rule): the checkpoint key (control plane credential, outside the store and every sandbox); the
 anchor file and the witness (both written only by the control plane holding that key); the owner's signer register
-for adopt/restore. Residual: an actor who can write BOTH the anchor file and the witness location AND the store can
-put back an older consistent triple of all three (no external monotonic counter exists in Phase 1); a wipe of the
+for adopt/restore. Residual: an actor who can write BOTH the anchor file and the witness location AND the whole store file (with its
+mark) can put back an older consistent triple of all three (no external monotonic counter exists in Phase 1; an
+owner/governance-held anchor is proposed in CR-DRAFT-CP22-03); a wipe of the
 store, the anchor and the witness together is indistinguishable from a new deployment (recorded as a bootstrap of an
 empty store, so no history is ever claimed). The witness location is a deployment choice that should be on another
 volume/backup set than the anchor file.
