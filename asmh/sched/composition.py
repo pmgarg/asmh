@@ -2392,7 +2392,10 @@ class ControlPlane:
         # LLD C03.3 lease reaper, periodic (not only at startup recovery): a run that ends without an accepted result
         # (process gone, result refused, a budget refusal with nothing to checkpoint) leaves its task to R14 + T05/T08/
         # T10 once the lease runs out, instead of RUNNING forever (real-model run 9)
-        jobs.register("lease_reap", HEARTBEAT, lambda: self.leases.reap(project_id))
+        # NFR-RE-02 (checkpoint 24): due as soon as a lease of the project has run out (`expiry_due`), so the expiry is
+        # recorded at the next round (the conductor polls every 5 s), within 10 s of the TTL, not up to 30 s later
+        jobs.register("lease_reap", HEARTBEAT, lambda: self.leases.reap(project_id),
+                      due=lambda now: self.leases.expiry_due(project_id, now))
         jobs.register("approval_expiry", 60.0, self.approvals.expire_due)
         jobs.register("parked_effects", 60.0, lambda: self.escalate_parked_effects(project_id))    # checkpoint 23 B7
         jobs.register("approval_restale", 60.0, lambda: self.restale_approvals(project_id))   # cp22 Fpolicy-02

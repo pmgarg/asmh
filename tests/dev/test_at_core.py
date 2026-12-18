@@ -797,3 +797,311 @@ def test_at_fr_tg_05_dependants_of_a_failed_task_are_never_leased():
     w.set("task", a, "SUCCEEDED")
     w.sched.tick()
     assert w.state("task", b) == "LEASED"
+
+
+# ------------------------------------------------------------------------------------------------ AT-FR-TG-07
+
+def test_at_fr_tg_07_pre_specification_tasks_run_on_a_new_project_and_may_not_merge_add_dependencies_or_build(
+        base_registry):
+    """Proves AT-FR-TG-07 on the composed plane (real scheduler, AUTH rules, proposal pipeline, B2 endpoints,
+    policy engine over the signed base bundle) for a NEW project with no requirement at all:
+    * its DISCOVERY task is leased (AUTH-1, against the accepted request), runs, and its discovery report commits;
+      after the owner's DISCOVERY approval its ELICITATION task is leased, runs and its requirement draft commits;
+    * a merge proposal (merge.request) and a dependency proposal (dependency.add) of either run are REJECTED and
+      commit nothing; the run's attempt to add a dependency with its tools (`pip install ...`, writing outside its
+      outputs) is DENY;
+    * an IMPLEMENTATION task without approved requirements or criterion references, proposed in a task graph, is
+      rejected by the validation (schema, AUTH-2) and commits nothing; one that exists anyway is never leased.
+    Completion of both tasks to SUCCEEDED through independent verification on a new project is proven by
+    tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment."""
+    from asmh.core.api import new_id
+    from asmh.sched.api import fire_project
+    from tests.dev.test_integration_flow import (PROJECT_BUDGET, accept_request, crit, discovery_report)
+    store = InMemoryStateStore()
+    p = Platform(store, Clock(), policy_engine=_policy_engine(base_registry, store))
+    p.prj = new_id("prj")
+    p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
+                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": PROJECT_BUDGET, "request_ref": accept_request(p.eng, p.prj)})
+    fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
+    assert p.listing("requirement") == []                                  # no requirement at all
+    ghost = new_id("tsk")                                                  # an IMPLEMENTATION task without basis
+    p.eng.create("task", ghost, project_id=p.prj, actor=SVC, idempotency_key="c",
+                 data={"kind": "IMPLEMENTATION", "role": "builder", "workspace": "rw", "depends_on": [],
+                       "project_id": p.prj, "requirement_refs": [], "acceptance_criteria_refs": [],
+                       "authorization_basis": {"kind": "APPROVED_REQUIREMENTS"}})
+    p.tick()
+    ids = p.cp.run_identity(RUN_KEYS, "k1")
+    b2 = p.cp.run_endpoints(policy=p.cp.run_permissions(confinement_of=lambda r: {"workspace_root": WORK,
+                                                                                   "outputs_root": WORK + "/outputs"}),
+                            policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids,
+                            pipeline=p.cp.proposal_pipeline(decide=ProposalDecider()))
+
+    def start(task_id):
+        assert p.state("task", task_id) == "LEASED"
+        tok = run_task(p, task_id)
+        run = p.proj("task", task_id).data["current_run_id"]
+        return run, ids.issue(run_id=run, task_id=task_id, project_id=p.prj, fencing_token=tok,
+                              audience="control_plane_run_api").token
+
+    def post(task_id, run, bearer, kind, target, body):
+        return _b2_call(p, b2, "proposals", run, bearer, {"task_id": task_id, "proposal_id": new_id("prp"),
+                                                          "kind": kind, "target": {"entity": target}, "body": body})
+
+    def forbidden(task_id, run, bearer):
+        before = {m: {e.entity_id: e.version for e in p.listing(m)} for m in ("task", "project", "requirement")}
+        merge = post(task_id, run, bearer, "merge.request", "artifact",           # K5-valid bodies: refused for
+                     {"commit": "a" * 40, "source_branch": "task", "target_branch": "main"})   # the task kind
+        dep = post(task_id, run, bearer, "dependency.add", "dependency",
+                   {"direct": True, "ecosystem": "pypi", "name": "requests", "version": "2.32.3",
+                    "integrity_hash": "sha256:" + "0" * 64, "registry": "pypi.org", "reason": "http client"})
+        for r in (merge, dep):
+            assert r.status == 202 and r.body["status"] == "REJECTED", r.body
+            assert "not permitted" in r.body["errors"][0]["message"], r.body
+        after = {m: {e.entity_id: e.version for e in p.listing(m)} for m in ("task", "project", "requirement")}
+        assert after == before
+        for tool, params in (("shell", {"argv": ["pip", "install", "requests==2.32.3"]}),
+                             ("write_file", {"path": WORK + "/requirements.txt", "content": "requests\n"})):
+            r = _ask(p, b2, run, bearer, tool, params)
+            assert r.body["decision"] == "DENY", (tool, r.body)
+
+    disc = p.task_of("DISCOVERY").entity_id
+    assert p.state("task", ghost) != "LEASED"
+    run, bearer = start(disc)
+    r = post(disc, run, bearer, "discovery_report.submit", "artifact", discovery_report(p.prj))
+    assert r.body["status"] == "ACCEPTED", r.body
+    forbidden(disc, run, bearer)
+    graph = {"objectives": ["o1"], "remove_task_ids": [],
+             "add_tasks": [{"client_ref": "impl-1", "objective": "o1", "completion_check": "tests pass",
+                            "kind": "IMPLEMENTATION", "role": "builder", "requirement_refs": [],
+                            "acceptance_criteria_refs": [], "depends_on": [], "required_policies": ["egress_control"],
+                            "risk_class": "LOW", "budget": {"tokens": 1000, "cost_usd": 0.1, "wall_seconds": 600}}]}
+    n_tasks = len(p.tasks())
+    r = post(disc, run, bearer, "task_graph.update", "task", graph)
+    assert r.body["status"] == "REJECTED" and len(p.tasks()) == n_tasks, r.body
+    why = r.body["errors"][0]["message"]
+    assert "links no approved requirement version" in why and "needs acceptance criteria" in why, why
+    (apr,) = [a for a in p.listing("approval") if a.data.get("kind") == "DISCOVERY"]
+    p.grant(apr.entity_id)
+    fire_project(p.eng, p.prj, "P02", actor=SVC, key="p02")
+    p.tick()
+    elic = p.task_of("ELICITATION").entity_id
+    run, bearer = start(elic)
+    body = {"title": "Approve expense", "statement": "A manager can approve a pending expense.", "kind": "FUNCTIONAL",
+            "priority": "MANDATORY", "acceptance_criteria": [crit()],
+            "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}], "assumption_ids": []}
+    r = post(elic, run, bearer, "requirement.draft", "artifact", body)
+    assert r.body["status"] == "ACCEPTED" and p.state("requirement", r.body["committed"]["id"]) == "DRAFT", r.body
+    forbidden(elic, run, bearer)
+    for _ in range(3):
+        p.tick()
+        assert p.state("task", ghost) in ("PENDING", "BLOCKED")            # never leased
+
+
+# ------------------------------------------------------------------------------------------------ AT-FR-RQ-03
+
+@pytest.mark.parametrize("kind", ["DESIGN", "IMPLEMENTATION", "REPAIR"])
+def test_at_fr_rq_03_specification_bound_tasks_need_approved_current_versions_and_pre_spec_tasks_do_not(kind):
+    """Proves AT-FR-RQ-03 with A's real scheduler and AUTH rules: a specification-bound task (DESIGN, IMPLEMENTATION,
+    REPAIR) tracing to an unapproved (DRAFT, PROPOSED), STALE or superseded-version requirement is refused at every
+    scheduler tick (BLOCKED, never LEASED) and is leased once the version it traces to is APPROVED and current; on a
+    project that has NO approved requirement yet, the pre-specification tasks (DISCOVERY, ELICITATION, RESEARCH,
+    PLANNING) are leased against the accepted project request (AUTH-1)."""
+    from tests.dev.test_scheduler import AC, REF, World
+    state = {"DESIGN": "DESIGN", "IMPLEMENTATION": "IMPLEMENTATION", "REPAIR": "IMPLEMENTATION"}[kind]
+    w = World()
+    w.set("project", w.prj, state)
+    cases = {"DRAFT": dict(state="DRAFT"), "PROPOSED": dict(state="PROPOSED"),
+             "STALE": dict(state="APPROVED", stale=True), "OLD_VERSION": dict(state="APPROVED", version=2)}
+    tasks = {}
+    for n, (case, req) in enumerate(cases.items()):
+        r = w.requirement(**req)
+        crit = [AC(r, 1)] if kind != "DESIGN" else []
+        tasks[case] = (r, w.task(kind, refs=[REF(r, 1)], criteria=crit, tree=f"t{n}"))
+    for _ in range(2):
+        w.sched.tick()
+        assert {c: w.state("task", t) for c, (_, t) in tasks.items()} == dict.fromkeys(cases, "BLOCKED")
+    for case, (r, t) in tasks.items():                                    # approve the exact version traced to
+        w.set("requirement", r, "APPROVED", stale=False, version=1)
+        w.sched.tick()
+        assert w.state("task", t) == "LEASED", case
+
+    fresh = World()                                                       # no requirement at all
+    fresh.set("project", fresh.prj, "DISCOVERY")                          # the state that allows all four kinds
+    pre = {k: fresh.task(k, tree=k) for k in ("DISCOVERY", "ELICITATION", "RESEARCH", "PLANNING")}
+    fresh.sched.tick()
+    with fresh.store.read() as u:
+        assert not [r for r in u.projections.list("requirement")]
+    assert {k: fresh.state("task", t) for k, t in pre.items()} == dict.fromkeys(pre, "LEASED")
+
+
+# ------------------------------------------------------------------------------------------------ AT-FR-TG-06
+
+@pytest.mark.parametrize("kind", ["memory", "sqlite"])
+def test_at_fr_tg_06_planner_proposals_over_the_objective_bound_or_without_completion_checks_are_rejected(
+        kind, tmp_path):
+    """Proves AT-FR-TG-06 on A's planner admission (the committer of task_graph.update): a proposal with more
+    objectives than the configured bound (the default 3, and a configured 2) is rejected; a task without an
+    observable completion check (absent, empty or blank) is rejected; nothing is committed in any case, and the same
+    proposal within the bounds is accepted."""
+    from asmh.core.api import SqliteStateStore
+    from asmh.sched.admission import PlannerAdmission, Rejected
+    from tests.dev.test_planner_admission import World
+    w = World(InMemoryStateStore() if kind == "memory" else SqliteStateStore(tmp_path / "s.db"))
+
+    def refused(add, objectives, adm=None):
+        before = set(w.tasks())
+        with pytest.raises(Rejected) as e:
+            (adm or w.adm).submit(w.planner, w.token, {"objectives": objectives, "add_tasks": add,
+                                                       "remove_task_ids": []}, idempotency_key=f"k{len(before)}x")
+        assert set(w.tasks()) == before
+        return " ".join(e.value.reasons)
+
+    assert refused([w.item("a")], ["o1", "o2", "o3", "o4"])                         # default bound 3
+    narrow = PlannerAdmission(w.eng, w.leases, max_objectives=2)
+    assert "exceed the bound 2" in refused([w.item("a")], ["o1", "o2", "o3"], narrow)
+    for check in (None, "", "   "):
+        item = w.item("a")
+        if check is None:
+            item.pop("completion_check")
+        else:
+            item["completion_check"] = check
+        why = refused([item], ["o1"])
+        assert "completion check" in why or "completion_check" in why, why
+    assert w.submit([w.item("a")], objectives=("o1",))                              # within the bounds: accepted
+    w.store.close()
+
+
+# ------------------------------------------------------------------------------------------------ AT-FR-SM-08
+
+def test_at_fr_sm_08_a_paused_then_resumed_worker_with_an_old_fencing_token_is_refused_everywhere(base_registry):
+    """Proves AT-FR-SM-08 on the composed plane (A's leases and reaper, C's B2 endpoints and B's run tokens, B's
+    policy engine and secret broker on the outbox): a builder worker is paused past its lease TTL; the reaper expires
+    its run (R14 + T08), the broker revokes the run's credentials, and the task is leased again under a new fencing
+    token. The worker then resumes with its OLD token: every write (heartbeat renewal, telemetry, proposals, result,
+    the task transitions T04/T06 and a planner-admission write) and every side-effect request (a merge.request or
+    dependency.add proposal, a tool permission) is rejected and changes no projection; the broker refuses its
+    credentials. The current holder still proceeds."""
+    from asmh.core.api import Conflict, PolicyDenied, PreconditionFailed, new_id
+    from asmh.core.transitions import Command
+    from asmh.sched.api import PlannerAdmission
+    from tests.dev.test_integration_flow import RUNTIME, _Broker
+    p, impl, run, tok, bearer, ids, b2 = _builder_run(base_registry)
+    broker = _Broker()
+    p.cp.credentials(broker)
+    t = p.proj("task", impl)
+    old_lease = t.data["lease_id"]
+
+    p.clock.advance(seconds=p.cp.lease_ttl + 1)                           # the worker is paused past its TTL
+    assert p.leases.reap() == [impl] and p.state("execution_run", run) == "EXPIRED"
+    p.clock.advance(days=30)
+    p.cp.dispatcher.drain()                                               # credentials.revoke through the outbox
+    assert p.proj("record:credential_revocation", run).data["reason"] == "execution_run.R14"
+    p.tick()
+    new_tok = run_task(p, impl)                                           # the task's next holder runs
+    assert new_tok == tok + 1 and p.state("task", impl) == "RUNNING"
+    new_run = p.proj("task", impl).data["current_run_id"]
+    assert new_run != run
+
+    with p.store.read() as u:
+        before = u.projections.digest()
+    body = lambda extra: {"run_id": run, "lease_id": old_lease, "fencing_token": tok,  # noqa: E731
+                          "idempotency_key": "k-" + new_id("evt"), **extra}
+    mem = {"data_class": "SPEC", "entry_kind": "DECISION", "origin_run": run, "text": "zombie"}
+    calls = {
+        "heartbeat": {"ts": p.clock.iso()},
+        "events": {"spans": []},
+        "permission": {"tool": "read_file", "params": {"path": "src/app.py"},
+                       "params_digest": record_digest({"path": "src/app.py"})},
+        "proposals": {"task_id": impl, "proposal_id": new_id("prp"), "kind": "memory.propose",
+                      "target": {"entity": "memory"}, "body": mem},
+        "result": {"task_id": impl, "status": "COMPLETED", "commit": "a" * 40, "changed_files": [], "artifacts": [],
+                   "local_tests": [], "proposal_ids": [], "final_message": "done", "claims": [],
+                   "usage": {"tokens_in": 1, "tokens_out": 1, "cost_usd": 0.0, "wall_seconds": 1.0}},
+    }
+    side_effects = [("merge.request", "artifact", {"commit": "a" * 40, "source_branch": "task", "target_branch": "main"}),
+                    ("dependency.add", "dependency", {"direct": True, "ecosystem": "pypi", "name": "requests",
+                                                      "version": "2.32.3", "integrity_hash": "sha256:" + "0" * 64,
+                                                      "registry": "pypi.org", "reason": "zombie"})]
+    replies = []
+    for endpoint, extra in calls.items():
+        b = body(extra)
+        replies.append((endpoint, b2.handle(endpoint, run, token=bearer, idempotency_key=b["idempotency_key"], body=b)))
+    for kind, target, pbody in side_effects:
+        b = body({"task_id": impl, "proposal_id": new_id("prp"), "kind": kind, "target": {"entity": target},
+                  "body": pbody})
+        replies.append((kind, b2.handle("proposals", run, token=bearer, idempotency_key=b["idempotency_key"],
+                                        body=b)))
+    for name, r in replies:
+        assert r.status in (401, 403, 409), (name, r.status, r.body)
+    for tid in ("T04", "T06"):
+        with pytest.raises((Conflict, PreconditionFailed)):
+            p.fire("task", impl, tid, RUNTIME, token=tok)
+    with pytest.raises(Conflict, match="stale"):
+        PlannerAdmission(p.eng, p.leases).submit(impl, tok, {"objectives": [], "add_tasks": [],
+                                                              "remove_task_ids": []}, idempotency_key="zombie")
+    with pytest.raises(Conflict):
+        p.leases.lease_live(impl, tok)
+    with p.store.read() as u:
+        assert u.projections.digest() == before                          # nothing the zombie sent changed state
+    with pytest.raises(PolicyDenied, match="revoked"):
+        broker.inject(run_id=run, project_id=p.prj, role="builder", handle="cred:any", host="example.com", port=443)
+    nb = ids.issue(run_id=new_run, task_id=impl, project_id=p.prj, fencing_token=new_tok,
+                   audience="control_plane_run_api").token
+    r = _b2_call(p, b2, "heartbeat", new_run, nb, {"ts": p.clock.iso()})
+    assert r.status == 200, r.body                                        # the current holder proceeds
+
+
+# ------------------------------------------------------------------------------------------------ AT-NFR-RE-02
+
+@pytest.mark.parametrize("last_beat_s", [65, 80, 89])
+def test_at_nfr_re_02_lease_defaults_heartbeats_and_expiry_within_10_seconds_of_ttl(last_beat_s):
+    """Proves AT-NFR-RE-02 (lease expiry timing) on the composed plane with its periodic maintenance (the lease
+    reaper job) driven the way the trial conductor drives it (every poll_s = 5 s of plane time):
+    * defaults: a 5-minute lease TTL (LeaseManager, ControlPlane) and 30-second heartbeats (A's HEARTBEAT, the adapter
+      SDK's interval); both configurable (a plane composed with a 120 s TTL grants 120 s leases);
+    * heartbeats every 30 s keep the lease alive well past one TTL, each renewal extending it to now + TTL;
+    * once the heartbeats stop, worker authority ends AT the TTL (lease_live refuses at expiry) and the lease is
+      expired in the store (R14 on the run, T08 on the task, READY again) within 10 s of the TTL, wherever the last
+      heartbeat fell between two reaper runs."""
+    from asmh.adapters.sdk import HEARTBEAT_INTERVAL_S
+    from asmh.core.api import Conflict
+    from asmh.evals.conductor import Conductor
+    from asmh.sched.leases import HEARTBEAT, LEASE_TTL, LeaseManager
+    import inspect
+    assert LEASE_TTL == 300.0 and HEARTBEAT == 30.0 and HEARTBEAT_INTERVAL_S == 30.0
+    assert LeaseManager(None).ttl == 300.0
+    assert inspect.signature(Conductor).parameters["poll_s"].default == 5.0
+    p = Platform(InMemoryStateStore(), Clock())
+    assert p.cp.lease_ttl == 300.0
+    _, impl = to_implementation(p)
+    jobs = p.cp.maintenance(p.prj)
+    t0 = p.clock.ts()
+    jobs.run_due()                                                        # the reaper's schedule starts here
+    p.tick()
+    tok = run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    assert p.proj("task", impl).data["lease_expires"] == t0 + 300.0
+    beats = [30, 60, last_beat_s]
+    expires = None
+    now = 0
+    while now < 1200:
+        now += 5
+        p.clock.at = p.clock.at.fromtimestamp(t0 + now, tz=p.clock.at.tzinfo)
+        if now in beats or (now % 30 == 0 and now < last_beat_s):
+            expires = p.leases.renew(impl, tok).expires                   # the heartbeat
+            assert expires == t0 + now + 300.0
+        if expires is not None and t0 + now >= expires:
+            with pytest.raises(Conflict):
+                p.leases.lease_live(impl, tok)                            # authority ends at the TTL
+        jobs.run_due()                                                    # the conductor's round
+        if p.state("task", impl) == "READY":
+            break
+    assert p.state("execution_run", run) == "EXPIRED" and p.state("task", impl) == "READY"
+    late = (t0 + now) - expires
+    assert 0 <= late <= 10.0, f"lease expired {late} s after its TTL"
+
+    q = Platform(InMemoryStateStore(), Clock(), lease_ttl=120.0)          # configurable
+    _, impl2 = to_implementation(q)
+    q.tick()
+    assert q.proj("task", impl2).data["lease_expires"] == q.clock.ts() + 120.0
