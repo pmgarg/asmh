@@ -32,7 +32,8 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.arch.api import current_design_record
 from asmh.core.api import AsmhError, Conflict, PolicyDenied, ReadView, new_id, record_digest, thaw
-from asmh.verify.attempts import attempt_tests, executor_of, finish_attempt, recover_attempts, start_attempt
+from asmh.verify.attempts import (attempt_regression, attempt_tests, executor_of, finish_attempt, recover_attempts,
+                                   start_attempt)
 from asmh.verify.build_jobs import SUITE_ID
 from asmh.verify.environments import record_environment
 from asmh.verify.jobs import CONTROLLER
@@ -165,6 +166,13 @@ class SystemVerification:
     # missing is counted per request and escalated to the owner at the bound; once escalated it is not run until the
     # owner releases it (no accidental progress). None = not composed: the wait is reported only (old behaviour)
     waits: Any = None
+    # checkpoint 24 (S1.17.6, FR-VR-29): the project's risk-based test plan in force, (view, project id) ->
+    # asmh.verify.test_plan.ProjectPlan (risks from B's RiskRegister, NFRs from asmh.req, the active executable domain
+    # profile), and the environments the verification runner reports (() -> {name: bool}); composed by the verification
+    # plane. A domain-mandatory check whose environment is unavailable FAILS the release-scope run, never skipped. None
+    # = not composed (a plane always composes it)
+    test_plan_of: Callable[[Any, str], Any] | None = None
+    environments_of: Callable[[], Mapping[str, bool]] | None = None
     _live: set = field(default_factory=set, init=False, repr=False)
 
     def _records(self, view: Any, project_id: str) -> list[dict]:
@@ -217,8 +225,10 @@ class SystemVerification:
         self._live.add(aid)
         run, ids = None, None
         try:
+            # checkpoint 24 (FR-VR-07): the system verification is the release scope (K2 P12): the FULL applicable
+            # suite runs, every candidate test at level 1 plus the protected suite of every in-scope criterion
             run = self.verifier.verify(repo=repo, commit=candidate, plan=plan, builder=SYSTEM_BUILDER,
-                                       candidate_run=None, verifying_run=new_id("run"))
+                                       candidate_run=None, verifying_run=new_id("run"), release_scope=True)
             ids = self.publisher.publish(run, requirement_versions=requirement_versions, suite=suite,
                                          attempt_id=aid, obligation_criteria=obligation_criteria)
         except BaseException as e:
@@ -229,7 +239,8 @@ class SystemVerification:
             self._live.discard(aid)
         record_environment(self.engine, project_id, dict(run.executor))
         finish_attempt(self.engine, project_id, aid, "EXECUTED", clock=self.clock, executor=dict(run.executor),
-                       evidence_ids=ids, outcome=run.outcome, tests=attempt_tests(run))
+                       evidence_ids=ids, outcome=run.outcome, tests=attempt_tests(run),
+                       regression=attempt_regression(run))             # checkpoint 24: FR-VR-07
         crit = tuple(criteria) if criteria is not None else tuple(plan.criteria)
         outcome, problems, cli_ids, missing = self._judge(project_id, run, ids, plan, crit, expected, tuple(cli_criteria),
                                                           tuple(uncovered), tree)
@@ -243,6 +254,19 @@ class SystemVerification:
             # CP22-05: an expected obligation with no route under the current approved criteria is never PASS
             problems = list(problems) + [f"obligations without a verification route (CP22-05): {list(unrouted)}"]
             outcome = "FAIL" if outcome == "FAIL" else "UNVERIFIABLE"
+        plan_rec = None
+        if self.test_plan_of is not None:
+            # checkpoint 24 (FR-VR-29): the domain-mandatory checks of the plan in force decide too (module test_plan)
+            from asmh.verify.test_plan import plan_problems
+            with self.engine.store.read() as u:
+                pp = self.test_plan_of(ReadView(u), project_id)
+            envs = dict(self.environments_of() or {}) if self.environments_of is not None else {}
+            worst, pprobs, pfails, plan_rec = plan_problems(pp, envs, {})
+            if worst != "PASS":
+                problems = list(problems) + pprobs
+                outcome = "FAIL" if "FAIL" in (outcome, worst) else "UNVERIFIABLE"
+        else:
+            pfails = []
         data = {"project_id": project_id, "request_id": request_id, "by": CONTROLLER["id"], "candidate": run.candidate.commit,
                 "candidate_digest": run.candidate.digest, "environment_digest": record_digest(dict(run.executor)),
                 "suite": dict(suite), "criteria": list(crit), "level2_criteria": list(plan.criteria),
@@ -255,8 +279,14 @@ class SystemVerification:
                 "failures": sorted(({"level": r.level, "obligation_id": r.obligation_id, "criterion": r.criterion,
                                      "failure_class": r.failure_class} for r in run.results if r.outcome == "FAIL"),
                                    key=lambda f: (f["level"], str(f["obligation_id"]), str(f["criterion"]),
-                                                  str(f["failure_class"]))),
-                "verified_at": self.clock(), "attempt_id": aid}
+                                                  str(f["failure_class"])))
+                + [{"level": 2, "obligation_id": f["obligation_id"], "criterion": None,
+                    "failure_class": f["failure_class"]} for f in pfails],
+                "verified_at": self.clock(), "attempt_id": aid,
+                # checkpoint 24 (FR-VR-07): the release-scope regression run (scope, suite, per-test level 1 outcome)
+                "regression": attempt_regression(run),
+                # checkpoint 24 (FR-VR-29): the test plan in force and its domain-mandatory check outcomes
+                **({"test_plan": plan_rec} if plan_rec is not None else {})}
         rid = "art_" + request_id.split("_", 1)[-1]
         self.engine.put_record(SYSTEM_RECORD, rid, data, project_id=project_id, actor=dict(CONTROLLER),
                                idempotency_key=f"system:{request_id}")

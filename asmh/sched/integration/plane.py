@@ -28,7 +28,7 @@ from asmh.sched.turns import sandbox_worker
 from asmh.sched.integration.worker import IntegrationWorker, merge_checks
 from asmh.verify.api import (EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation,
                              SystemVerification, VerifierService, build_jobs, product_qualification, system_evidence,
-                             system_jobs, verification_versions)
+                             system_jobs, test_plan, verification_versions)
 
 PLANE_FORMAT = "asmh-verification-plane/1"
 
@@ -160,6 +160,14 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     # a request whose inputs stay missing is a bounded, durable wait
     system.on_limitation = getattr(cp, "route_system_limitation", None)
     system.waits = getattr(cp, "waits", None)
+    # checkpoint 24 (S1.17.6, FR-VR-29): the release-scope run applies the project's risk-based test plan (risks from B's
+    # RiskRegister, NFRs from asmh.req, the active executable domain profile read from committed project state) with the
+    # environments this plane's runner reports: a domain-mandatory check whose environment is unavailable FAILS it
+    profiles_of = getattr(cp, "active_profiles", None)
+    if not callable(profiles_of):
+        raise ValidationError("verification plane: the control plane offers no active_profiles reader (fail closed)")
+    system.test_plan_of = lambda view, pid: test_plan.project_test_plan(cp.engine, view, pid, profiles_of(view, pid))
+    system.environments_of = lambda: test_plan.runner_environments(executor)
     system_job = system_jobs(cp.engine, repo_of=system_repo_of, product_of=product_of, protected_store_of=store_of)
     policy_digest_of = (lambda _pid: (bundle_of() or {}).get("digest"))   # the bundle in force, as the records bind
     env_of = env.current_digest              # Fverify-07: the live, pinned environment, never the record's own

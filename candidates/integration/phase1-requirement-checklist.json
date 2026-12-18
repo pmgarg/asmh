@@ -3710,16 +3710,12 @@
    "status": "PARTIAL",
    "blocked_on": "CODE",
    "open_reasons": [
-    "per-AT pass: impact analysis is not proven",
-    "acceptance test AT-FR-VR-07 is not mapped to any test",
     "no CI run recorded for its candidate"
    ],
    "acceptance_tests": [
     "AT-FR-VR-07"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-VR-07"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_dependency_build_merge_composed.py::test_a_revoked_admission_fails_verification",
     "tests/dev/test_dependency_build_merge_composed.py::test_an_admitted_dependency_is_built_verified_and_merged_on_the_exact_tree",

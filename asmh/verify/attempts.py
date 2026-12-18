@@ -104,9 +104,12 @@ def start_attempt(engine: Any, project_id: str, *, subject: Mapping[str, str], r
 
 def finish_attempt(engine: Any, project_id: str, attempt_id: str, status: str, *, clock: Callable[[], str],
                    reason: str | None = None, executor: Mapping | None = None, evidence_ids: Any = None,
-                   outcome: str | None = None, tests: Mapping[str, Any] | None = None) -> dict:
+                   outcome: str | None = None, tests: Mapping[str, Any] | None = None,
+                   regression: Mapping[str, Any] | None = None) -> dict:
     """The one terminal version of a STARTED attempt (Conflict if it already has one). ``tests`` (CP20-04,
-    :func:`attempt_tests`): per obligation, the protected tests the run executed for it (handle, body digest, outcome)."""
+    :func:`attempt_tests`): per obligation, the protected tests the run executed for it (handle, body digest, outcome).
+    ``regression`` (checkpoint 24, FR-VR-07, :func:`attempt_regression`): the run's regression selection and the level 1
+    outcome of every selected candidate test."""
     if status not in TERMINAL:
         raise ValidationError(f"terminal attempt status is one of {TERMINAL}")
     if status == "EXECUTED" and (executor is None or outcome is None or evidence_ids is None):
@@ -133,9 +136,62 @@ def finish_attempt(engine: Any, project_id: str, attempt_id: str, status: str, *
         data["outcome"] = outcome
     if tests is not None:
         data["tests"] = {str(k): [dict(t) for t in v] for k, v in sorted(dict(tests).items())}
+    if regression is not None:
+        data["regression"] = thaw(dict(regression))
     engine.put_record(RECORD, attempt_id, data, project_id=project_id, actor=dict(CONTROLLER),
                       idempotency_key=f"attempt:{attempt_id}:{status}", expected_version=1)
     return data
+
+
+def attempt_regression(run: Any) -> dict[str, Any] | None:
+    """Checkpoint 24 (FR-VR-07): what the attempt's regression run was: {scope (SELECTED | EXPANDED | FULL_SUITE), reason,
+    release (a release-scope run), suite (every candidate test file it selected from), tests (the selected ones), build
+    (the clean rebuild's outcome), outcomes {selected test: level 1 outcome, NOT_RUN when the build failed}}. None: the
+    run carries no selection (it is never inferred)."""
+    reg = getattr(run, "regression", None)
+    if reg is None:
+        return None
+    results = tuple(getattr(run, "results", None) or ())
+    l1 = {r.check: r.outcome for r in results if r.level == 1 and r.check != "build"}
+    build = next((r.outcome for r in results if r.level == 1 and r.check == "build"), "NOT_RUN")
+    return {"scope": reg.scope, "reason": reg.reason, "release": bool(getattr(reg, "release", False)),
+            "suite": sorted(getattr(reg, "suite", ()) or ()), "tests": sorted(reg.tests), "build": build,
+            "outcomes": {t: l1.get(t, "NOT_RUN") for t in sorted(reg.tests)}}
+
+
+def regression_problems(attempt: Mapping[str, Any], *, release: bool | None = None) -> list[str]:
+    """Checkpoint 24 (FR-VR-07): why an ``attempts_of`` entry does not show its affected-set (or full-suite) run: []
+    = it does. Trusts only the controller-written, hash-chained attempt (``attempts_of`` problems count); the selection
+    must be recorded (ABSENT), be one of the three scopes, select within the candidate's own test files, run FULL_SUITE
+    when no impact analysis narrowed it and always in a release-scope run (``release`` True requires a release-scope
+    run, False a task-scope one), and carry an executed level 1 outcome for every selected test unless the clean
+    rebuild failed (a selection that ran nothing is not a run)."""
+    out = list(attempt.get("problems") or [])
+    d = attempt.get("data") or {}
+    if d.get("status") != "EXECUTED":
+        return out + [f"attempt {attempt.get('id')} is {d.get('status')}, not EXECUTED"]
+    reg = d.get("regression")
+    if not isinstance(reg, Mapping):
+        return out + [f"attempt {attempt.get('id')} records no regression selection"]
+    scope, suite, tests = reg.get("scope"), list(reg.get("suite") or ()), list(reg.get("tests") or ())
+    if scope not in ("SELECTED", "EXPANDED", "FULL_SUITE"):
+        out.append(f"unknown regression scope {scope!r}")
+    if not set(tests) <= set(suite):
+        out.append(f"selected tests outside the candidate's suite: {sorted(set(tests) - set(suite))[:5]}")
+    if scope == "FULL_SUITE" and sorted(tests) != sorted(suite):
+        out.append("a FULL_SUITE selection that is not the candidate's whole suite")
+    if release is not None and bool(reg.get("release")) != release:
+        out.append(f"the run is {'not ' if release else ''}a release-scope run")
+    if reg.get("release") and scope != "FULL_SUITE":
+        out.append(f"a release-scope run selected {scope}, not the full suite")
+    outs = dict(reg.get("outcomes") or {})
+    if sorted(outs) != sorted(tests):
+        out.append("the recorded outcomes are not exactly the selected tests")
+    if reg.get("build") == "PASS":
+        not_run = sorted(t for t in tests if outs.get(t) not in ("PASS", "FAIL", "ERROR", "UNVERIFIABLE"))
+        if not_run:
+            out.append(f"selected tests without a level 1 run: {not_run[:5]}")
+    return out
 
 
 def attempt_tests(run: Any) -> dict[str, list[dict]]:
@@ -287,5 +343,6 @@ def recover_attempts(engine: Any, project_id: str, *, kind: str, live: set[str] 
     return done
 
 
-__all__ = ["RECORD", "RESTART_REASON", "TERMINAL", "attempt_tests", "attempts_of", "evidence_tests", "finish_attempt",
+__all__ = ["RECORD", "RESTART_REASON", "TERMINAL", "attempt_regression", "attempt_tests", "attempts_of",
+           "regression_problems", "evidence_tests", "finish_attempt",
            "job_attempt_problems", "recover_attempts", "start_attempt"]

@@ -99,6 +99,14 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
             return {}
         job = d.get("verification_job") or {}
         cand = job.get("candidate") if job.get("by") == VERIFY_CONTROLLER["id"] else None
+        # checkpoint 24 (S1.9.3 retry path): a verification job of an EARLIER run of the task is not the task's current
+        # candidate: once the task was retried (T13, T14, a new run), the new run's candidate is not recorded until the
+        # controller's job of that run is, so the new run's merge request waits instead of being closed SUPERSEDED
+        # against the refused candidate it replaces (the earlier run's request is superseded once the new job names
+        # another commit)
+        run = d.get("current_run_id")
+        if cand is not None and job.get("run_id") and run and job.get("run_id") != run:
+            cand = None
         return {"state": d["_state"], "candidate": cand}
 
     def isolation(task_id: str) -> str:
