@@ -1,0 +1,21 @@
+# Interpreter pin (CP23 F-EVALS-02; cp23 fix wave 2 P2-EVALS-01): PROTECTED governance file, owner-reviewed. Produced
+# by tools/interpreter_pin.py make (run as /usr/bin/python3.12 -I -B, never by the interpreter pinned); verified by
+# tools/verify_interpreter_pin.sh (workflow, before any Python runs) and asmh.evals.interpreter_pin.check_running
+# (gate, before any other import). The manifest covers EVERY file of the roots, bytecode caches included.
+# Only the root-owned system interpreter is pinned: the uv-managed (standalone) interpreter under the runner's $HOME
+# is runner-user-writable (pass 2 P2-EVALS-01); the paid workflows set UV_PYTHON=/usr/bin/python3.12.
+format = asmh-interpreter-pin/1
+
+[interpreter]
+label = ubuntu-system-cpython-3.12.3
+kind = system
+version = 3.12.3
+cache_tag = cpython-312
+executable = /usr/bin/python3.12
+base_prefix = /usr
+root = /usr/bin/python3.12
+root = /usr/lib/python3.12
+files = 1216
+manifest_sha256 = 94b1e53580a9645c47f51a36302bdb1f0ebf1a1d30a924bfddc09c916866df33
+provenance = debian packages libpython3.12-dev=3.12.3-1ubuntu0.17, libpython3.12-minimal=3.12.3-1ubuntu0.17, libpython3.12-stdlib=3.12.3-1ubuntu0.17, libpython3.12t64=3.12.3-1ubuntu0.17, python3.12-minimal=3.12.3-1ubuntu0.17, python3.12-venv=3.12.3-1ubuntu0.17
+provenance = bytecode caches pinned as present at pin time (not from provenance; never loaded by the gate or the paid steps: -B, fresh pycache_prefix): 573 files sha256:211dae4972691a36a277f2ecd22476f877f7ed3d70ead1fe9e2b6f0192d0be0f

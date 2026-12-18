@@ -43,6 +43,10 @@ on:
         required: false
         default: false
         type: boolean
+      first_bootstrap_authorization:
+        description: "with first_bootstrap: path, in the dispatched ref, of the owner-signed asmh-run-archive-owner-op/1 record (tools/reviewer_cli.py archive-op) of this runner's first bootstrap; verified against the governance ref's reviewer register (CP22-04)"
+        required: false
+        default: ""
 permissions:
   contents: read
 concurrency:
@@ -57,6 +61,11 @@ jobs:
     # asmh-paid runs paid or stateful work, so a reservation is never used once on each runner
     runs-on: [self-hosted, linux, kvm, asmh-paid]
     timeout-minutes: 180
+    env:
+      # cp23 fix wave 2 (P2-EVALS-01): no Python process of this paid job writes bytecode into the pinned
+      # interpreter, the environment or the checkout (the -I steps also run -B / a fresh pycache_prefix;
+      # PYTHONPYCACHEPREFIX is not set job-wide: the execution identity refuses it)
+      PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Authoritative model-spend ledger from the protected governance ref (never the dispatched checkout's copy)
@@ -72,10 +81,29 @@ jobs:
         run: |
           git show origin/governance/phase1-controls:governance/reviewers/register.json > "$ASMH_REVIEWER_REGISTER"
           test -s "$ASMH_REVIEWER_REGISTER"
+      - name: Archive chain checkpoints from the protected governance ref (the owner-signed chain heads the replay gate requires; never the checkout's copy; cp23 F-EVALS-01)
+        env:
+          ASMH_ARCHIVE_CHECKPOINTS: ${{ runner.temp }}/archive-chain-checkpoints.json
+        run: |
+          git fetch --no-tags --depth=1 origin +refs/heads/governance/phase1-controls:refs/remotes/origin/governance/phase1-controls
+          git show origin/governance/phase1-controls:governance/archive-chain-checkpoints.json > "$ASMH_ARCHIVE_CHECKPOINTS"
+          test -s "$ASMH_ARCHIVE_CHECKPOINTS"
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
-      - run: uv sync --frozen
+      - name: "Interpreter pin (USD 0, CP23 F-EVALS-02, P2-EVALS-01): the system interpreter's bytes, bytecode caches included, against the committed governance pin, with coreutils/git only, before any Python runs (uv sync starts the interpreter)"
+        run: |
+          sh tools/verify_interpreter_pin.sh /usr/bin/python3.12
+          echo "UV_PYTHON=/usr/bin/python3.12" >> "$GITHUB_ENV"
+          echo "UV_PYTHON_DOWNLOADS=never" >> "$GITHUB_ENV"
+      - name: "uv sync (P2-EVALS-01: the interpreter it starts writes no bytecode and reads none of the installation's caches)"
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: PYTHONPYCACHEPREFIX="$(mktemp -d)" uv sync --frozen
+      - name: "Interpreter pin (USD 0, CP23 F-EVALS-02, P2-EVALS-01): the venv's interpreter is the pinned one (readlink, pyvenv.cfg home) and still byte for byte the pin, bytecode caches included"
+        run: sh tools/verify_interpreter_pin.sh .venv/bin/python
+      - name: "Hash-pinned wheels of uv.lock (USD 0, CP22-02): content-addressed store, every artifact verified against the lock before it is kept"
+        run: .venv/bin/python -I -S -B -X pycache_prefix="$(mktemp -d)" tools/execution_gate.py fetch --wheels "$HOME/.cache/asmh-wheels"
       - name: "Execution identity (USD 0, CP21-04): a clean immutable checkout and an interpreter loading nothing outside it, before anything of the checkout runs"
-        run: uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py
+        run: .venv/bin/python -I -S -X pycache_prefix="$RUNNER_TEMP/pyc-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py --wheels "$HOME/.cache/asmh-wheels"
       - name: This generation's allowance from the trial's kept identity record (USD 0; a resume's is what the trial has left)
         id: allowance
         env:
@@ -98,14 +126,25 @@ jobs:
         # is BOOTSTRAP_UNCONFIRMED and fails (a wiped runner looks the same); only the owner's explicit
         # first_bootstrap dispatch input (visible in this run's record) bootstraps it, and it is refused on a runner
         # with any prior or lost authority
+        # Checkpoint 22 CP22-04: the replay covers every archive root the runner's inventory names; a gate pass needs
+        # the inventory's owner-signed root of trust, verified against the governance ref's register; the first
+        # bootstrap is an owner-SIGNED act (first_bootstrap_authorization), reported NO_HISTORY
+        # Checkpoint 22 FEVALS-05 (owner 2026-12-18): a NEW check refusing a bound positive also fails; only an owner
+        # invalidation signed with an OWNER_APPROVER key of the PROTECTED governance ref's reviewer register releases a
+        # blocking case; a pass is recorded for this commit and run, and the trial (every generation) requires it
         env:
+          ASMH_ARCHIVE_CHECKPOINTS: ${{ runner.temp }}/archive-chain-checkpoints.json
+          PYTHONDONTWRITEBYTECODE: "1"
           FIRST_BOOTSTRAP: ${{ inputs.first_bootstrap }}
+          FIRST_BOOTSTRAP_AUTHORIZATION: ${{ inputs.first_bootstrap_authorization }}
+          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
         run: |
           if [ "$FIRST_BOOTSTRAP" = "true" ]; then
-            echo "first_bootstrap requested by the dispatch (owner's explicit first run-archive bootstrap)"
-            uv run --frozen python tools/replay_checks.py --first-bootstrap "$HOME/asmh-run-archive"
+            echo "first_bootstrap requested by the dispatch (owner's signed first run-archive bootstrap)"
+            test -n "$FIRST_BOOTSTRAP_AUTHORIZATION"
+            PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --frozen python -B tools/replay_checks.py --first-bootstrap --authorization "$FIRST_BOOTSTRAP_AUTHORIZATION" "$HOME/asmh-run-archive"
           else
-            uv run --frozen python tools/replay_checks.py "$HOME/asmh-run-archive"
+            PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --frozen python -B tools/replay_checks.py "$HOME/asmh-run-archive"
           fi
       - name: Host prerequisites
         run: ls -l /dev/kvm && test -r /dev/kvm && test -w /dev/kvm && docker version --format '{{.Server.Version}}'
@@ -126,7 +165,7 @@ jobs:
           ASMH_MODEL_BUDGET_USD: ${{ steps.allowance.outputs.allowance_usd }}
         run: uv run --frozen python tools/scale_preflight.py --strict --report "$RUNNER_TEMP/scale-preflight.json"
       - name: "Execution identity again just before the paid trial (USD 0, CP21-04): earlier steps left nothing in the checkout"
-        run: uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-gate2-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py
+        run: .venv/bin/python -I -S -X pycache_prefix="$RUNNER_TEMP/pyc-gate2-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py --wheels "$HOME/.cache/asmh-wheels"
       - name: One real-model composed trial (spends at most this generation's allowance)
         env:
           ASMH_REQUIRE_GRADER: "1"
@@ -145,7 +184,7 @@ jobs:
           esac
           case "$RUN_TEST" in *..*|*" "*) echo "refused: $RUN_TEST"; exit 1 ;; esac
           test -f "$RUN_TEST"
-          uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-trial-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" -m pytest -q -p no:cacheprovider "$RUN_TEST"
+          .venv/bin/python -I -S -X pycache_prefix="$RUNNER_TEMP/pyc-trial-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/trusted_run.py --wheels "$HOME/.cache/asmh-wheels" -m pytest -q -p no:cacheprovider "$RUN_TEST"
       - name: Trial report
         if: always()
         run: cat "$RUNNER_TEMP/real-model-trial.json" 2>/dev/null || true
