@@ -53,6 +53,20 @@ class LogAnchor:
             raise Unavailable("log anchor file has an unknown format (tampered or damaged): human restore")
         return [dict(c) for c in doc["checkpoints"] if isinstance(c, Mapping)]
 
+    def exists(self) -> bool:
+        """Whether the anchor file is there. Once a store has events it must be (checkpoint 22 second pass N-01): a
+        missing file is then a deleted anchor, not a fresh start, and the composition refuses to start."""
+        return self.path.exists()
+
+    def adopt(self, store: Any) -> list[dict[str, Any]]:
+        """The explicit, human-run first anchoring of a store that already has events but never had an anchor file
+        (a deployment from before checkpoint 22). Refused when a file already exists; the chain must still verify.
+        Never called by the control plane itself: a missing file found at start is a restore case."""
+        with self._lock:
+            if self.exists():
+                raise ValidationError("the log anchor file already exists: adoption is only for a store never anchored")
+        return self.anchor(store)
+
     def anchor(self, store: Any) -> list[dict[str, Any]]:
         """Verify the chain against every held checkpoint; on failure the store goes read-only and nothing is
         anchored (raises Unavailable). Else sign each project's head and keep it. Returns the new checkpoints."""
@@ -65,7 +79,7 @@ class LogAnchor:
             have = {(c.get("project_id"), c.get("seq")) for c in held}
             new = [sign_checkpoint(checkpoint(p, s, h), self.key) for p, (s, h) in sorted(report.heads.items())
                    if (p, s) not in have]
-            if new:
+            if new or not self.exists():          # the file exists from the first verified start on (N-01)
                 self._write(held + new)
             return new
 

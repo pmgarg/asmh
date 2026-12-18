@@ -160,6 +160,10 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "AUTHORITY", "B's CR-0021 owner resolution of a request part: GRANTED, unexpired, kind ASK, required_role "
         "owner, subject (request_resolution, id) of this project, approver a human owner, binds_digest == the "
         "subject's CURRENT binds digest (C's request_resolution_binds: resolution record, request and part digests)"),
+    "asmh/policy/approvals.py::stale_candidates": (
+        "NON_AUTHORITY", "candidate selection only (cp22 Fpolicy-02 restale job): lists live approvals/waivers whose "
+        "recorded binds digest differs from the subject's current one; the A04 / W05 guard dependency_new_version "
+        "decides again before anything moves to STALE, and no reader treats the list as a grant"),
     "asmh/policy/approvals.py::qualifying_test_review": (
         "AUTHORITY", "B's CR-0024 qualification reader: GRANTED, unexpired TEST_REVIEW of (protected_test_qualification, "
         "handle) in "

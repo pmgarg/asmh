@@ -1066,6 +1066,13 @@ class ControlPlane:
         with self._start_lock:
             if self._started is None:
                 anchor = self.log_anchor
+                if anchor is not None and not anchor.exists() and next(iter(self.store.iter_events()), None) is not None:
+                    # second pass N-01: the anchor file is written at the first verified start, so a store with
+                    # events and no file is a deleted anchor (a cut log could otherwise re-anchor itself)
+                    self.store.enter_read_only("the signed event-log anchor file is missing for a store that already "
+                                               "has events (deleted, or never adopted): human restore or "
+                                               "LogAnchor.adopt")
+                    raise Unavailable(f"the control plane's store is read-only: {self.store.read_only_reason}")
                 cps = anchor.checkpoints() if anchor is not None else ()
                 with self.mutations:
                     out = self.recovery(relaunch=relaunch, checkpoints=cps,

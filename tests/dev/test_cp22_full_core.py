@@ -67,8 +67,9 @@ def test_fcore01_signed_log_anchor_detects_a_truncation_the_projections_hide(tmp
     anchor = LogAnchor(tmp_path / "anchor" / "log-anchor.json", KEY)
     s = SqliteStateStore(path)
     p = Platform(s, log_anchor=anchor)
+    p.cp.start()                                               # recovery before commands (writes the anchor file)
     to_implementation(p)
-    p.cp.start()                                               # recovery, then the verified heads are anchored
+    anchor.anchor(s)                                           # the nightly job anchors the verified heads
     assert anchor.checkpoints() and oct(os.stat(anchor.path).st_mode & 0o777) == "0o600"
     with s.read() as u:
         head = u.events.last_seq()

@@ -96,6 +96,9 @@ PROBE = textwrap.dedent("""
         import asmh.evals._cp22_injected
     import bench_env as BE
     from asmh.security.gateway import GatewayConfig
+    import os
+    from asmh.security import reservation_registry as RR
+    RR.WITNESS_ROOT = Path(os.environ["CP22_TEST_WITNESS_ROOT"])   # this test's witness root (tests/dev/conftest.py)
     calls = []
     def provider(path, headers, body):
         calls.append(path)
