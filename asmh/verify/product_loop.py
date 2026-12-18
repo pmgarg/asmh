@@ -43,6 +43,7 @@ from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, runs
 from asmh.verify.obligations import cli_only_criteria, cli_only_obligation
 from asmh.verify.product_runtime import BROWSER_IMAGE, ServiceSpec
 from asmh.verify.product_store import ProductEvidenceStore
+from asmh.verify.integration import Reason
 from asmh.verify.product_validation import ProductValidationService, Session, digest
 from asmh.verify.qa_signers import QaSignerRegister
 from asmh.verify.service import freeze
@@ -182,7 +183,7 @@ class ProductValidation:
             req = self.requirements(project_id)
             why = self.registry(project_id).current_problems(req, signers=self.qa_signers())
             if why:
-                return False, "K04: " + "; ".join(why), None
+                return False, Reason("PV_MANIFEST_NOT_CURRENT", "K04: " + "; ".join(why)), None
             return self.service(project_id).merge_check(req, self.environment(project_id))(task_id, tree)
         return check
 

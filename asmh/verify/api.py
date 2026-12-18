@@ -20,7 +20,8 @@ from asmh.verify.protected_store import EVAL_OPERATOR, AccessRecord, ProtectedTe
 from asmh.verify.service import (CheckResult, DockerExecutor, Executor, ExecutorUnavailable, FrozenCandidate,
                                  RegressionSelection, VerificationPlan, VerificationRun, VerifierService,
                                  check_separation, freeze, select_levels, select_regression, snapshot_problems)
-from asmh.verify.integration import (IntegrationVerification, Reconciliation, integration_current, reconcile,
+from asmh.verify.integration import (IntegrationVerification, Reason, Reconciliation, integration_current,
+                                     integration_status, reconcile,
                                      verify_merge_tree)
 from asmh.verify.service import CONTROLLER
 from asmh.verify.recovery import (ACTION_TRANSITION, RECOVERY_GUARDS, RULE_FAILURE_LABELS, AccuracyReport,
@@ -59,7 +60,7 @@ __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set"
            "repair_allowed", "route", "rule_labels",
            "CheckResult", "DockerExecutor", "Executor", "ExecutorUnavailable", "FrozenCandidate", "RegressionSelection",
            "VerificationPlan", "VerificationRun", "VerifierService", "check_separation", "freeze", "select_levels",
-           "select_regression", "snapshot_problems", "IntegrationVerification", "Reconciliation", "integration_current", "reconcile",
+           "select_regression", "snapshot_problems", "IntegrationVerification", "Reason", "Reconciliation", "integration_current", "integration_status", "reconcile",
            "verify_merge_tree", "CONTROLLER",
            "oracles", "RegisteredManifest", "RequirementsView", "RuntimeManifestRegistry", "obligation_digest", "require_active",
            "runtime_manifest_current", "BROWSER_IMAGE", "ProductSandbox", "ServiceSpec", "compare_sessions", "run_lifecycle", "runtime_verdict",
@@ -121,9 +122,10 @@ from asmh.verify.system import (SystemVerification, system_evidence, system_fail
 
 __all__ += ["SystemVerification", "system_evidence", "system_failed", "system_failure", "system_jobs", "system_scope"]
 # product validation inside the build loop (durable sessions, merge-tree session; batch 27)
-from asmh.verify.product_loop import PRODUCT_SUITE_ID, RUNTIME_INTERFACE_KINDS, ProductValidation, requirements_view  # noqa: E402
+from asmh.verify.product_loop import (PRODUCT_SUITE_ID, RUNTIME_INTERFACE_KINDS, ProductValidation,  # noqa: E402
+                                     criteria_texts, requirements_view)
 
-__all__ += ["PRODUCT_SUITE_ID", "RUNTIME_INTERFACE_KINDS", "ProductValidation", "requirements_view"]
+__all__ += ["PRODUCT_SUITE_ID", "RUNTIME_INTERFACE_KINDS", "ProductValidation", "requirements_view", "criteria_texts"]
 # for the integration worker (asmh.sched.integration.worker; batch 27)
 from asmh.verify.enforcement import MONITOR as MONITOR_AUDIT  # noqa: E402
 from asmh.verify.test_jobs import _compilation as design_compilation  # noqa: E402

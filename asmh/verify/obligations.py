@@ -264,6 +264,7 @@ class VerificationOutcome:
     outcome: str                       # PASS | FAIL
     reasons: tuple[str, ...]
     guards: Mapping[str, bool]         # K2 T12 guards obligations_complete, mandatory_obligations_pass
+    failing: tuple[str, ...] = ()      # mandatory obligations with current evidence that is not all PASS (N4-03)
 
 
 def verification_outcome(expected: Iterable[Mapping], observed: Iterable[Mapping], task_kind: str,
@@ -285,4 +286,5 @@ def verification_outcome(expected: Iterable[Mapping], observed: Iterable[Mapping
         r.append(f"mandatory obligations not PASS {list(d.failing)}")
     ok = d.complete and d.mandatory_pass
     return VerificationOutcome("PASS" if ok else "FAIL", tuple(r) + d.ignored,
-                               {"obligations_complete": d.complete, "mandatory_obligations_pass": d.mandatory_pass})
+                               {"obligations_complete": d.complete, "mandatory_obligations_pass": d.mandatory_pass},
+                               tuple(d.failing))
