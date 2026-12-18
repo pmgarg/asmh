@@ -190,6 +190,24 @@ def fake_git(monkeypatch):
     ("tests/dev/test_some_shared.py", "x", False),        # unowned shared file must exist on some branch
 ])
 def test_integration_branch_carries_other_owners_files_only_as_on_their_branches(fake_git, path, blob, ok):
+    """Rule 7 as it stood before the owner's 2026-12-18 decision (and as it applies if the plan drops it)."""
+    plan = {**PLAN, "integration_writes_all": False}
+    fake_git[path] = blob
+    errs = cpp.check_changes(plan, INTEG, [(path, "M")], None, "HEAD")
+    assert (errs == []) is ok, errs
+
+
+@pytest.mark.parametrize("path,blob,ok", [
+    ("asmh/adapters/sdk.py", "x", True),                  # C's file edited on the integration branch
+    ("asmh/policy/engine.py", "c1", True),
+    ("asmh/sched/integration/githost.py", "x", True),
+    (".github/workflows/ci.yml", "x", False),             # protected paths still only as on a governance branch
+    (".github/workflows/ci.yml", "g1", True),
+    ("tests/dev/test_some_shared.py", "x", False),        # an unowned shared file still has to exist on some branch
+])
+def test_one_thread_owns_all_phase1_code(fake_git, path, blob, ok):
+    """Owner decision 2026-12-18 02:39 UTC: the integration owner writes every workstream's files directly."""
+    assert PLAN["integration_writes_all"] is True
     fake_git[path] = blob
     errs = cpp.check_changes(PLAN, INTEG, [(path, "M")], None, "HEAD")
     assert (errs == []) is ok, errs
