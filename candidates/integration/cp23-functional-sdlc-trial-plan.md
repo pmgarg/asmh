@@ -38,6 +38,7 @@ only the scripted model's Unix socket.
 | Tree | Result |
 |---|---|
 | Code candidate ef0d549 (unchanged) | **FAIL, rc 1, 28.1 s.** 6 passed, 12 errors: the module fixture `build_project` stops at the first SPEC grant, `A01: guard failed`, `binds_digest_current: no independent requirement-quality review (REQUIREMENT_REVIEW) of req_... (C06.7)`. The preflight's project builder was not updated when F-runtime-02 made the human REQUIREMENT_REVIEW mandatory before SPEC approval (blocker TB-1). The boundaries that do not need the project passed (gateway request size refused at 2,085,624 > 2,000,000 bytes with 403; model channel 413 at 8 MB; Pi context window 400,000 tokens vs gateway limit). |
+| Branch cp23-h commit 2c59559 (TB-1 fix: `F.quality_review(p)` before the SPEC grants, the review and map asserted DEVELOPMENT-labelled; test setup only). Run under `env -i` (PATH, HOME an empty temp dir, the two ASMH variables, PYTHONPATH, ASMH_RUN_STATE_ROOT) with `strace -f -e trace=connect,openat,stat,newfstatat,access` | **PASS, rc 0, 60.3 s (wall 60 s), 18 passed, 0 findings**, 7 stages and 12 boundaries in the report (model claude-sonnet-5-5, budget USD 6). No AF_INET/AF_INET6 connect; no access to any `.config/asmh` path; the temp HOME stayed empty (only ENOENT probes for `.docker/config.json`, `.gitconfig`, `.editrc`); the only sockets were the Docker socket and the scripted model's Unix sockets under the basetemp. |
 | Scratch copy of ef0d549 plus one setup line (`F.quality_review(p)` before the SPEC grants, as `test_integration_flow.approved_requirement` does); not committed | **PASS, rc 0, 64.1 s, 18 passed, 0 findings.** Sonnet first-call reservation USD 1.5001 at most (minimum budget at this scale USD 2.5; dispatch USD 6; task budget USD 3.6); largest first request 339,934 bytes (IMPLEMENTATION, headroom 5.88x under the gateway limit), max_tokens 64,000, context window 400,000, 0 context items cut. |
 
 The preflight must be re-run, strict, on the exact reviewed commit on the paid runner by the workflow before the paid
@@ -46,19 +47,26 @@ paid run and not readiness.
 
 ## 3. Blockers found while planning (must be corrected and reviewed before any dispatch)
 
-- **TB-1**: the strict preflight fails at ef0d549 (section 2). Fix the preflight fixture (setup only, assertion
-  unchanged) and re-run CI; the CI shard that runs `tests/dev/test_cp21_scale_preflight.py` is expected red until then.
-- **TB-2**: no signed requirement-review channel in the real-model run. `tests/dev/kvm_real_model_trial.py` and
-  `test_integration_flow.trial` never set `ControlPlane.requirement_review_dir`, so no `SignedRequirementReview`
-  maintenance job stages the stakeholder-map and review packets or ingests the person's signed files. For a real-model
-  run the DEVELOPMENT stand-in is (correctly) not composed, so the run would wait at REQUIREMENTS for a person with no
-  channel and then escalate. The driver must compose the channel (packet directory carried across generations like
-  the source-review directory) and the report must list the packets waiting for the person. Read from source, not
-  executed.
+- **TB-1** (corrected on branch cp23-h, 2c59559; review pending): the preflight's `build_project` records the stakeholder
+  map and the requirement review of the whole submitted set through C's real in-process path (`F.quality_review`,
+  labelled DEVELOPMENT, asserted) before the SPEC grants; strict preflight PASS (section 2). The same class was found in
+  two more tests (`test_requirements.py`, `test_spec_approval_stale_composed.py`), corrected in 3f31d74; every other
+  test file that builds a project to SPEC approval (31 files) passes.
+- **TB-2** (corrected on branch cp23-h; review pending): the real-model driver now composes the owner's requirement
+  review channel (`asmh.evals.requirement_review.RequirementReviewChannel`, `kvm_real_model_trial._requirement_review`):
+  `ControlPlane.requirement_review_dir` = `<run state dir>/requirement-review` on the runner (carried across
+  generations with the state; outside every sandbox root) and `ControlPlane.reviewer_trust` = the governance ref's
+  reviewer register (`$ASMH_REVIEWER_REGISTER`, never the run's files or the checkout); the register's ACTIVE
+  OWNER_APPROVER identities are the owners of the trial directory; no DEVELOPMENT stand-in decides the map or the
+  review. The plane's `signed_requirement_review` maintenance job writes the packets and ingests the signed files; the
+  trial ends AWAITING_HUMAN (record SUSPENDED_AWAITING_HUMAN, resumable) while a packet waits; the report's
+  `requirement_review.owner_steps` (printed by the workflow's "Trial report" step) and
+  `<state>/requirement-review/OWNER-STEPS.txt` give the exact commands. $0 test:
+  `tests/dev/test_cp23_trial_requirement_review.py` (pause, sign, resume through the real driver; synthetic key).
 
 ## 4. Preconditions (all at USD 0, in this order; any failure stops)
 
-1. Independent re-review of checkpoint 23 accepts the candidate; TB-1 and TB-2 corrected and reviewed; the exact
+1. Independent re-review of checkpoint 23 accepts the candidate; TB-1 and TB-2 (corrected on cp23-h) reviewed; the exact
    reviewed commit and tree are named (`<<HEAD>>`, `<<TREE>>`) with green exact-head CI and KVM (`<<CI_RUN>>`,
    `<<KVM_RUN>>`). No later change.
 2. Owner governance steps done (checkpoint report section 6): OWNER_APPROVER key in the governance register; separate
@@ -89,13 +97,48 @@ remaining USD 9.357829, no open reservation. USD 6 fits; it is not authorized.
 
 | Gate | Channel | Signed with |
 |---|---|---|
-| Stakeholder map (C06.7, discovery) | packet staged by the run (after TB-2) | `tools/reviewer_cli.py stakeholder-map --packet ... --out ...` (owner) |
-| REQUIREMENT_REVIEW of the current set (8 C06.7 characteristics per requirement + set completeness/consistency) | packet for the open ask | `tools/reviewer_cli.py requirement-review --packet ... --verdict ... --out ...`; checked with `requirement-review-verify` against the governance register |
+| Stakeholder map (C06.7, discovery) | packet staged by the run's `signed_requirement_review` job at `<state>/requirement-review/<project>/stakeholder-map-packet.json` | `tools/reviewer_cli.py stakeholder-map` (owner; exact command below) |
+| REQUIREMENT_REVIEW of the current set (8 C06.7 characteristics per requirement + set completeness/consistency) | packet for the open ask at `<state>/requirement-review/<project>/<review id>/packet.json` | `tools/reviewer_cli.py requirement-review` (owner; exact command below); optionally checked with `requirement-review-verify --register <governance ref copy>` |
 | SPEC approvals, design review, source review, TEST_REVIEW | existing human gates of the conductor | as in checkpoint 22 (source review port; signed decisions) |
 | Escalations (bounded waits, capability gaps, NFR) | owner ESCALATION approvals | owner decision; a DENY is durable |
 
 Each human wait ends the process orderly (SUSPENDED_AWAITING_HUMAN, state kept with its keyed identity); the next
 generation is a new dispatch on the next numbered continuation and passes every precondition of section 4 again.
+
+### 5.1 Owner steps for the requirement review (TB-2), exactly
+
+The owner's own OWNER_APPROVER key must be ACTIVE in the governance ref's `governance/reviewers/register.json` (the
+copy the workflow fetches as `$ASMH_REVIEWER_REGISTER`); a key anywhere else signs nothing. Two signing rounds are
+needed, because the review binds the set AND the recorded map: the map first, then the review of the set.
+
+1. Generation 0 reaches REQUIREMENTS (requirements drafted and submitted) and ends AWAITING_HUMAN. The "Trial report"
+   step of the job log shows `requirement_review.dir` (the runner path `<state>/requirement-review`, where `<state>` is
+   `asmh.evals.trial_resume.state_dir_of(<reservation>)`) and `requirement_review.owner_steps`, one entry with the
+   exact command, e.g.:
+   `python tools/reviewer_cli.py stakeholder-map --packet <state>/requirement-review/<project>/stakeholder-map-packet.json --out <state>/requirement-review/<project>/stakeholder-map.json --credential-file "$ASMH_REVIEWER_CREDENTIAL_FILE"`
+   The same lines are in `<state>/requirement-review/OWNER-STEPS.txt` on the runner.
+2. On the runner, as the runner user, from a checkout of the reviewed commit: `export
+   ASMH_REVIEWER_CREDENTIAL_FILE=<path of your own OWNER_APPROVER credential>` and run the printed command. Check the
+   map shown (proposed from the discovery report: every stakeholder class CONSULTED, SIMULATED or NOT_APPLICABLE with a
+   reason; correct the packet's `map` before signing if it is wrong: the signed map is what is recorded, and C refuses
+   a malformed one), type the confirmation phrase. The signed file is written atomically
+   next to the packet.
+3. Dispatch generation 1 on `<reservation>-resume-1` (all section 4 preconditions again). Its maintenance job verifies
+   the signature against the governance register and committed state, records the map as HUMAN (signer = you), opens
+   the REQUIREMENT_REVIEW and writes its packet; the run ends AWAITING_HUMAN again with one `requirement-review` step:
+   `python tools/reviewer_cli.py requirement-review --packet <state>/requirement-review/<project>/<review id>/packet.json --out <state>/requirement-review/<project>/<review id>/decision.json --credential-file "$ASMH_REVIEWER_CREDENTIAL_FILE"`
+4. Run it: for every item (each requirement x the eight 29148 characteristics, plus SET:complete and SET:consistent)
+   give PASS, FAIL or UNVERIFIABLE with evidence (or pass `--verdict ITEM=VERDICT:EVIDENCE` per item), type the
+   confirmation phrase. FAIL/UNVERIFIABLE sends the defective requirements back for revision (a new set, a new packet,
+   a new signing round).
+5. Dispatch generation 2 on `<reservation>-resume-2`. The job records the review as HUMAN, B grants the REVIEW, the
+   SPEC approvals follow and the project leaves REQUIREMENTS; both signed files are moved aside as `*.ingested-*`
+   (consumed once: an old copy answers no later ask).
+
+If the owner signs while a generation is still waiting (within its human-wait limit), that generation's job takes
+the file at its next heartbeat without a new dispatch. A refused file is moved aside with `refused.txt` beside it
+(reason: bad or unregistered signature, another review or ask, stale set, malformed); nothing is recorded and the step
+stays open.
 
 ## 6. Expected stages and how CP17-01 / CP18-01 would be observed
 

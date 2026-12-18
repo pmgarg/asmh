@@ -616,6 +616,45 @@ def _source_review(report: dict):
     return SourceReviewPort(review_dir, trust, log=log)
 
 
+REQUIREMENT_REVIEW_DIR = "requirement-review"     # under the trial's state directory (TB-2), outside every sandbox
+
+
+def _requirement_review(report: dict, state: Path):
+    """Checkpoint 23 TB-2 (C06.7, FR-RQ-13): the owner's channel for the stakeholder map and the REQUIREMENT_REVIEW of
+    a real run, in the pattern of the source review: the plane's `signed_requirement_review` maintenance job
+    (ControlPlane.requirement_review_dir) writes the packets to <state>/requirement-review/<project>/ on the runner and
+    ingests the owner's files signed with their own OWNER_APPROVER key (tools/reviewer_cli.py stakeholder-map /
+    requirement-review), verified against the PROTECTED governance ref's reviewer register (_governance_register: never
+    the run's files or the dispatched checkout). Until they verify the project waits at REQUIREMENTS and the trial
+    ends AWAITING_HUMAN, kept resumable; the next generation (or this one, while it waits) ingests them."""
+    from asmh.evals.api import RequirementReviewChannel
+    from asmh.evals.reviewers import ReviewerTrust
+    review_dir = state / REQUIREMENT_REVIEW_DIR
+    channel = RequirementReviewChannel(review_dir, ReviewerTrust(_governance_register()))
+    review_dir.mkdir(mode=0o700, exist_ok=True)
+    report["requirement_review"] = {"dir": str(review_dir), "owners": sorted(channel.principals)}
+    return channel
+
+
+def _requirement_review_report(report: dict, channel, project: str | None, state: Path) -> None:
+    """What the owner must sign now, with the exact reviewer_cli commands: in the report (the job log prints it) and in
+    <review dir>/OWNER-STEPS.txt on the runner. Packets and commands only: no key, no requirement text."""
+    steps = channel.owner_steps(project) if project else []
+    report.setdefault("requirement_review", {}).update(owner_steps=steps)
+    if steps:
+        lines = [f"The trial waits for the owner's requirement review ({len(steps)} step(s)): on this runner, from the "
+                 "checkout, export ASMH_REVIEWER_CREDENTIAL_FILE=<your own OWNER_APPROVER credential file>, run each "
+                 "command (it shows the packet, asks for every item and the confirmation phrase, and signs with your "
+                 "key), then dispatch the resume (<reservation>-resume-<N>) or let the waiting run take it:"]
+        lines += [f"  {s['command']}" for s in steps]
+    else:
+        lines = ["Nothing for the owner to sign in the requirement review now."]
+    from asmh.evals.review_files import write_text_atomic
+    write_text_atomic(Path(channel.review_dir) / "OWNER-STEPS.txt", "\n".join(lines) + "\n")
+    for line in lines if steps else ():
+        print(f"REQUIREMENT REVIEW: {line}", flush=True)
+
+
 def test_one_real_model_composed_trial_in_microvms(producer, verifier, policy_trust, signed_base, tmp_path,  # noqa: F811
                                                    pi_image, monkeypatch):
     """One real-model composed trial. The workflow runs this whole file, so the reservation decides the mode: a
@@ -706,13 +745,17 @@ def _open_generation(state: Path, *, ledger_run: str, budget: float, environment
 
 def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Path, producer, verifier,  # noqa: F811
                 policy_bundle, monkeypatch, environment, plane, carry_of, source_review=None,
-                rounds: int = TRIAL_ROUNDS, conductor_opts: dict | None = None, process: dict | None = None) -> dict:
+                rounds: int = TRIAL_ROUNDS, conductor_opts: dict | None = None, process: dict | None = None,
+                requirement_review=None) -> dict:
     """One generation of a persistent development trial, everything but the KVM/provider specifics (checkpoint 21
     cold review P2-2: a $0 scripted kill-and-resume drives this same code, tests/dev/cp21_trial_drive_drill.py).
 
     `environment(variant)` -> TR.Environment; `plane(allowance, trial_budget, gateways)` -> the agent side of F.trial
     (the real model on Pi in microVMs, or nothing: the scripted double); `carry_of(p, agents)` -> what the next
-    process carries (None: keep the previous); `source_review(report)` -> the source review port.
+    process carries (None: keep the previous); `source_review(report)` -> the source review port;
+    `requirement_review(report, state)` -> the owner's requirement review channel (TB-2; default
+    _requirement_review: the governance register and <state>/requirement-review; None from it: the scripted
+    DEVELOPMENT stand-ins of a $0 drill).
 
     Order (P2-3): this process takes the trial's exclusive lock; the generation opens (record RUNNING only if every
     check passed); from then on EVERY step runs inside the try whose finally ends the generation in order: a failure
@@ -720,6 +763,7 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
     a resume the carried plane clock is reconciled with the store's latest committed event (P2-2)."""
     conductor_opts = dict(CONDUCTOR_OPTS if conductor_opts is None else conductor_opts)
     source_review = source_review or _source_review
+    requirement_review = requirement_review or _requirement_review
     key = TR.key_file()
     assert not key.resolve().is_relative_to(ROOT), "the trial-state key never lives in the repository"
     reservation = base_reservation(ledger_run)
@@ -735,20 +779,21 @@ def drive_trial(*, ledger_run: str, budget: float, state: Path, report_path: Pat
         _run_generation(g, report, ledger_run=ledger_run, reservation=reservation, state=state,
                         report_path=report_path, producer=producer, verifier=verifier, policy_bundle=policy_bundle,
                         monkeypatch=monkeypatch, plane=plane, carry_of=carry_of, source_review=source_review,
-                        rounds=rounds, conductor_opts=conductor_opts)
+                        rounds=rounds, conductor_opts=conductor_opts, requirement_review=requirement_review)
     finally:
         lock.release()
     return report
 
 
 def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, report_path, producer, verifier,  # noqa: F811
-                    policy_bundle, monkeypatch, plane, carry_of, source_review, rounds, conductor_opts) -> None:
+                    policy_bundle, monkeypatch, plane, carry_of, source_review, rounds, conductor_opts,
+                    requirement_review) -> None:
     """The generation after its record is RUNNING: nothing here runs outside the finally that ends it in order."""
     meta, res, carry, variant = g["meta"], g["res"], g["carry"], g["variant"]
     trial_budget, allowance, store = g["trial_budget"], g["allowance"], g["store"]
     resume = res is not None
     gateways: list = []
-    evidence = port = p = op = agents = None
+    evidence = port = p = op = agents = channel = None
     try:
         if g["reconciliation"] is not None:          # applied once: a later resume never reuses it
             g["reconciliation"].rename(state / f"reconciliation-applied-{meta['generation']}.json")
@@ -774,6 +819,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
             store = SqliteStateStore(state / "trial.db")
         evidence = Evidence(producer, verifier, state / "evidence")
         port = source_review(report)
+        channel = requirement_review(report, state)
         if carry is not None:
             # P2-2: the carried state is from the last ORDERLY end; the store may hold later commits (a process lost
             # abruptly): the plane clock moves forward to the latest committed event, never backwards. The kept
@@ -787,7 +833,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         p, rec, op, agents = F.trial(store, evidence=evidence, rounds=rounds, work=work / "w", merges=True,
                                      policy_bundle=policy_bundle, dev_qa=True, source_review=port, persistent=True,
                                      resume=carry, conductor_opts=dict(conductor_opts),
-                                     log_anchor=TR.log_anchor_of(state, reservation),
+                                     log_anchor=TR.log_anchor_of(state, reservation), requirement_review=channel,
                                      **plane(allowance, trial_budget, gateways))
     except BaseException as exc:         # run 39: a crash inside the trial still reports the spend and the error
         report.update(outcome="CRASHED", exception=f"{type(exc).__name__}: {str(exc)[:1500]}")
@@ -809,6 +855,12 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                     _plane_report(report, p, op)
                 except Exception as exc:      # the report never hides the run's own outcome, spend or kept state
                     report["plane_report_error"] = f"{type(exc).__name__}: {str(exc)[:600]}"
+            if channel is not None:
+                try:
+                    _requirement_review_report(report, channel, getattr(p, "prj", None) or g["meta"].get("project_id"),
+                                               state)
+                except Exception as exc:  # noqa: BLE001 - reported, never hides the run's outcome
+                    report.setdefault("requirement_review", {})["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
         finally:
             _end_generation(report, state=state, reservation=reservation, store=store, p=p, agents=agents,
                             carry_of=carry_of, port=port)

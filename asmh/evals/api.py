@@ -14,11 +14,11 @@ from asmh.evals.results import (Preregistration, ResolvedBatch, TrialAuthorizati
                                 execution_body, preregistration_body, register_head_body, resolve_batch, trial_state,
                                 verify_preregistration)
 from asmh.evals.promotion import SR23_BASELINES, sr23_promotion
-from asmh.evals.requirement_review import SignedRequirementReview
+from asmh.evals.requirement_review import RequirementReviewChannel, SignedRequirementReview, owner_steps
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, Interval, PairedComparison, bootstrap_mean_interval,
                               compare_paired, holm, paired_lower_bound_t, qualified_verdict, sign_flip_p, verdict)
 
-__all__ = ["SignedRequirementReview", "TrialAuthorization", "authorize_qualified_trial", "ArmRecord", "SliceQualification", "qualification_problems", "endpoint_table", "pipeline_rates", "ProtocolReview", "analyse", "check_protocol", "load_protocol", "protocol_digest", "run_authorised",
+__all__ = ["RequirementReviewChannel", "SignedRequirementReview", "owner_steps", "TrialAuthorization", "authorize_qualified_trial", "ArmRecord", "SliceQualification", "qualification_problems", "endpoint_table", "pipeline_rates", "ProtocolReview", "analyse", "check_protocol", "load_protocol", "protocol_digest", "run_authorised",
            "total_tasks", "FR_EV_10", "Capability", "CapabilityRegistry", "EvidenceRecord", "EvidenceResolver",
            "ExpectedObligations", "check_exit_report", "expected_obligations", "metric_catalogue",
            "phase_exit_decision", "template", "ACCEPTANCE_MIN_TASKS", "qualified_verdict", "ComparisonSpec", "EvalConfiguration", "TrialExecutor", "TrialResult",

@@ -3230,7 +3230,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
           policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None,
-          log_anchor=None):
+          log_anchor=None, requirement_review=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3255,6 +3255,13 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     state (no create, no P01, the product repository already exists). Only the model double's memory is carried.
     The C02.7 recovery runs before the conductor's first round.
     `conductor_opts`: extra Conductor arguments (CP19-01: `durable_limits`, `human_wait_s`).
+    `requirement_review` (checkpoint 23 TB-2; asmh.evals.requirement_review.RequirementReviewChannel): the owner's
+    channel for the stakeholder map and the REQUIREMENT_REVIEW on the runner, as the source review's: the plane gets
+    the governance register (ControlPlane.reviewer_trust) and the review directory (ControlPlane.requirement_review_dir,
+    so its `signed_requirement_review` maintenance job writes the packets and ingests the owner's signed files), the
+    register's ACTIVE OWNER_APPROVER identities join the directory as owners, and NO development stand-in decides
+    (no DEVELOPMENT map, no TrialRequirementReviewer, scripted agents or not): the project waits at REQUIREMENTS for
+    the owner's signatures (AWAITING_HUMAN). A real-model run always composes it (tests/dev/kvm_real_model_trial.py).
     `log_anchor` (checkpoint 23 F-core-02): the runner's signed event-log anchor (asmh.evals.trial_resume
     log_anchor_of). A fresh trial starts the plane (ControlPlane.start: the anchor's bootstrap binds the empty store)
     before anything is written; a resume verifies the kept store against it in ControlPlane.start.
@@ -3294,7 +3301,11 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     runtime = PiRuntime(work, clock, microvm=microvm, real_model=real_model) if pi else None
     # a composed source review (SourceReviewPort) or qualification test review (CP19-05) adds the owner-registered
     # reviewers to the identity directory
-    extra = {**getattr(source_review, "principals", {}), **getattr(test_review, "principals", {})}
+    extra: dict = {}
+    for port in (source_review, test_review, requirement_review):      # TB-2: the owner's requirement review too
+        for k, v in getattr(port, "principals", {}).items():
+            have = extra.setdefault(k, {"kind": v["kind"], "roles": []})
+            have["roles"] = sorted(set(have["roles"]) | set(v.get("roles") or ()))
     directory = Directory({**{k: dict(v) for k, v in OPERATOR_DIRECTORY.principals.items()},
                            **{k: dict(v) for k, v in extra.items()
                               if k not in OPERATOR_DIRECTORY.principals}}) if extra else OPERATOR_DIRECTORY
@@ -3305,7 +3316,11 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
                  **(runtime.trial.control_plane_kwargs() if runtime else {}),
                  **({"protected_root": work.parent / f"{work.name}-protected", "sandbox_roots": (work,)}
                     if persistent else {}),
-                 **({"log_anchor": log_anchor} if log_anchor is not None else {}))
+                 **({"log_anchor": log_anchor} if log_anchor is not None else {}),
+                 **({"reviewer_trust": requirement_review.trust,
+                     "requirement_review_dir": requirement_review.review_dir}
+                    if requirement_review is not None else {}))
+    p.requirement_review = requirement_review
     store._clock = p.clock.dt              # one clock for the store's outbox stamps and the plane (both wall time live)
     if log_anchor is not None and not resume:
         p.recovery = p.cp.start()          # F-core-02: the anchor's first bootstrap binds the empty trial store
@@ -3519,7 +3534,7 @@ def _new_trial_project(p, proto, runtime):
                                       "slice": "SLICE-1",
                                       **({"registration": p.registration} if p.registration else {})}})
     fire_project(p.eng, p.prj, "P01", actor=TRIAL_RUNNER, key="p01")
-    if getattr(runtime, "real_model", None) is None:
+    if getattr(runtime, "real_model", None) is None and getattr(p, "requirement_review", None) is None:
         # checkpoint 23 B2 (C06.7): the stakeholder map is confirmed at discovery by the owner; in a SCRIPTED trial by
         # the DEVELOPMENT owner stand-in (labelled DEVELOPMENT, never qualified evidence)
         p.req.record_stakeholder_map(p.prj, stakeholder_map(), recorded_by=OWNER, use="DEVELOPMENT",
@@ -3549,9 +3564,10 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
     op = EvaluationOperator(store, rule, test_facts=p.cp.protected_test_facts,
                             qa_manifests={"SLICE-1": (template, pre)}, operator_allowed=p.cp.operator_allowed,
                             record=p.cp.engine.put_record)
-    if getattr(runtime, "real_model", None) is None:
+    if getattr(runtime, "real_model", None) is None and getattr(p, "requirement_review", None) is None:
         # checkpoint 23 B2: the human REQUIREMENT_REVIEW of a SCRIPTED trial is decided by the DEVELOPMENT stand-in
         # (labelled, never qualified evidence); a real-model run waits for a real person (the operator never decides it)
+        # and so does any trial with the owner's requirement review channel (TB-2: signed files only)
         op = TrialRequirementReviewer(p, op)
     build_job = plane = None
     install = None

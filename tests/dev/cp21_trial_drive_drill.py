@@ -16,6 +16,12 @@ Environment (set by the parent test):
   (as the paid driver measures them) instead of fixed (CP21-04).
 - ASMH_DRILL_KILL_AFTER_COMMITS=k: the process dies (os._exit, no finally, no atexit: as SIGKILL) after its k-th
   commit of events on the plane's clock; the plane clock moves 90 s before each, as a real run's waits move it (P2-2).
+- ASMH_DRILL_REQUIREMENT_REVIEW=1 (checkpoint 23 TB-2): the trial composes the paid driver's own requirement review
+  channel (kvm_real_model_trial._requirement_review: packets under <state>/requirement-review, signatures verified
+  against $ASMH_REVIEWER_REGISTER, here the synthetic register next to the state) instead of the scripted DEVELOPMENT
+  stand-ins, so the project waits at REQUIREMENTS for the owner's signed map and review.
+- ASMH_DRILL_ADVANCE_S=s: the plane clock moves s seconds before every conductor round (time passes as in a real
+  run, whose polls move the plane clock), so the maintenance jobs fall due.
 The result (`result-<ledger run>.json`, next to the state) holds the report's identity, spend and reconciliation."""
 import json
 import os
@@ -38,6 +44,8 @@ BUDGET = float(os.environ.get("ASMH_DRILL_BUDGET_USD") or 5.0)
 SPEND = float(os.environ.get("ASMH_DRILL_SPEND_USD") or 0.0)
 FAIL_BEFORE_MODEL = os.environ.get("ASMH_DRILL_FAIL_BEFORE_MODEL") == "1"
 KILL_AFTER = int(os.environ.get("ASMH_DRILL_KILL_AFTER_COMMITS") or 0)
+REQUIREMENT_REVIEW = os.environ.get("ASMH_DRILL_REQUIREMENT_REVIEW") == "1"
+ADVANCE_S = float(os.environ.get("ASMH_DRILL_ADVANCE_S") or 0.0)
 KILLED = 86
 ROUNDS = 200
 WAIT = {"human_wait_s": 0.0, "durable_limits": True}
@@ -90,6 +98,26 @@ def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
     return {}
 
 
+def requirement_review(report: dict, state: Path):
+    """The paid driver's own channel (TB-2) when ASMH_DRILL_REQUIREMENT_REVIEW=1; otherwise none (the scripted
+    DEVELOPMENT stand-ins decide the map and the review)."""
+    return K._requirement_review(report, state) if REQUIREMENT_REVIEW else None
+
+
+def _advance_every_round(monkeypatch, seconds: float) -> None:
+    """The plane clock moves `seconds` before every conductor round (time passes between rounds as in a real run,
+    whose polls move the plane clock), so the maintenance jobs fall due; the committed deadline still holds."""
+    from asmh.evals.conductor import Conductor
+    real = Conductor.round
+
+    def round_(self, rec):
+        clock = getattr(getattr(self.cp.store, "_clock", None), "__self__", None)
+        if isinstance(clock, F.Clock):
+            clock.advance(seconds=seconds)
+        return real(self, rec)
+    monkeypatch.setattr(Conductor, "round", round_)
+
+
 def carry_of(p, agents):
     """The scripted double's memory is what a scripted trial carries (the real-model trial carries none)."""
     if agents is None:
@@ -131,13 +159,16 @@ def _die_after_commits(monkeypatch, k: int) -> None:
 def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, tmp_path):  # noqa: F811
     if KILL_AFTER:
         _die_after_commits(monkeypatch, KILL_AFTER)
+    elif ADVANCE_S:
+        _advance_every_round(monkeypatch, ADVANCE_S)
     report_path = STATE.parent / f"report-{LEDGER_RUN}.json"
     err = None
     try:
         report = K.drive_trial(ledger_run=LEDGER_RUN, budget=BUDGET, state=STATE, report_path=report_path,
                                producer=producer, verifier=verifier, policy_bundle=(policy_trust, signed_base),
                                monkeypatch=monkeypatch, environment=environment, plane=plane, carry_of=carry_of,
-                               source_review=source_review, rounds=ROUNDS, conductor_opts=WAIT)
+                               source_review=source_review, rounds=ROUNDS, conductor_opts=WAIT,
+                               requirement_review=requirement_review)
     except Exception as exc:
         if not FAIL_BEFORE_MODEL:
             raise
@@ -150,5 +181,6 @@ def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, 
             "carry_reconciled", "budget_usd", "trial_budget_usd", "budget_account_usd", "model_calls",
             "plane_report_error", "store_spend")
     out = {"report": {k: report.get(k) for k in keep}, "error": err,
+           "requirement_review": report.get("requirement_review"), "final_state": report.get("final_state"),
            "source_review": report.get("source_review"), "record": TR.read_record(STATE)}
     (STATE.parent / f"result-{LEDGER_RUN}.json").write_text(json.dumps(out, default=str))
