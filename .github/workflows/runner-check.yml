@@ -1,5 +1,6 @@
 # Temporary $0 check that every self-hosted KVM runner can run the microVM checks (no model calls, no secrets).
 # Two matrix jobs run at once so both runners are used. Triggered only by a push to the runner-check branch.
+# Rerun 2026-12-18: owner added /dev/kvm on the new runner.
 name: runner-check
 on:
   push:
