@@ -12,6 +12,9 @@
 # --reservation --purpose benchmark --ledger: workstream A/EXIT, purpose naming benchmark or kvm-bench-env.yml, open,
 # at most USD 10, cap counted once); the paid tool re-checks it for its whole budget and B's RoutedGateway before every
 # call, and claims it in the runner's consumed-reservation registry (single use per process).
+# CP21-04 / cold review 1 C1-02: tools/execution_gate.py (USD 0, isolated mode, fresh bytecode cache) runs after uv sync,
+# before anything of the checkout runs or reads the key, and again just before each paid step; the key check and the
+# paid steps run in isolated mode with a fresh bytecode cache and check the identity themselves before any key is read.
 name: kvm-bench-env
 on:
   push:
@@ -80,6 +83,8 @@ jobs:
           test -s "$ASMH_MODEL_LEDGER"
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - run: uv sync --frozen
+      - name: "Execution identity (USD 0, CP21-04, cold review 1 C1-02): a clean immutable checkout and an interpreter and environment loading nothing outside it, before anything of the checkout runs or reads the key"
+        run: uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py
       - name: Host prerequisites
         run: |
           ls -l /dev/kvm && test -r /dev/kvm && test -w /dev/kvm
@@ -87,7 +92,7 @@ jobs:
           mkfs.ext4 -V 2>&1 | head -1
           command -v debugfs
       - name: Gateway key on this host is private and accepted (free GET /v1/models; key never printed)
-        run: uv run --frozen python tools/bench_env.py check-key
+        run: uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-key-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/bench_env.py check-key
       - name: Pinned Firecracker and guest kernel (SHA-256 checked)
         run: uv run --frozen python tools/bench_env.py fetch "$HOME/.cache/asmh-bench"
       - name: Trial rootfs
@@ -117,6 +122,9 @@ jobs:
         run: |
           if [ -n "$TRIAL" ] && [ -n "$BASELINE" ]; then echo "refused: one paid step per dispatch (a reservation is claimed by one process)"; exit 2; fi
           python3 -I tools/model_budget.py check --reservation "$LEDGER_RUN" --usd "${TRIAL:-$BASELINE}" --purpose benchmark --ledger "$ASMH_MODEL_LEDGER"
+      - name: "Execution identity again just before the paid trial (USD 0, CP21-04, C1-02): earlier steps left nothing in the checkout or the environment"
+        if: github.event_name == 'workflow_dispatch' && inputs.trial_budget_usd != ''
+        run: uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-gate2-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py
       - name: One real agent trial through the gateway (manual dispatch with a budget only; spends money)
         if: github.event_name == 'workflow_dispatch' && inputs.trial_budget_usd != ''
         env:
@@ -124,7 +132,7 @@ jobs:
           ASMH_LEDGER_RUN: ${{ inputs.ledger_run }}
           ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
         run: |
-          uv run --frozen python tools/bench_env.py trial --artefacts "$HOME/.cache/asmh-bench" \
+          uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-trial-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/bench_env.py trial --artefacts "$HOME/.cache/asmh-bench" \
             --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$RUNNER_TEMP/trial" --net-slot 1 --budget-usd "$BUDGET"
       - name: Trial console log
         if: always() && github.event_name == 'workflow_dispatch' && inputs.trial_budget_usd != ''
@@ -165,6 +173,9 @@ jobs:
             echo "-----END USAGE SUMMARY $src-----"
           done
           exit $rc
+      - name: "Execution identity again just before the paid baseline (USD 0, CP21-04, C1-02): earlier steps left nothing in the checkout or the environment"
+        if: github.event_name == 'workflow_dispatch' && inputs.baseline_budget_usd != ''
+        run: uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-gate3-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py
       - name: CR-0006 pipeline baseline (manual dispatch with an owner-approved cap only; spends money)
         if: github.event_name == 'workflow_dispatch' && inputs.baseline_budget_usd != ''
         env:
@@ -182,7 +193,7 @@ jobs:
           EXTRA=""
           [ "$MODE" = run ] && EXTRA="--parallel $PAR"
           # shellcheck disable=SC2086
-          uv run --frozen python tools/pipeline_baseline.py "$MODE" --artefacts "$HOME/.cache/asmh-bench" \
+          uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-baseline-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/pipeline_baseline.py "$MODE" --artefacts "$HOME/.cache/asmh-bench" \
             --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$OUT" --budget-usd "$BUDGET" $ARGS $EXTRA
           [ "$MODE" = run ] || exit 0
           bash tools/print_baseline_report.sh "$OUT/report.json"
