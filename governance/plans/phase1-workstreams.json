@@ -522,6 +522,8 @@
  "delivery_note": "Review item 10: 2026-12-31 is a delivery checkpoint, not a claim of production readiness. Phase 7 (multi-node, PostgreSQL, Temporal) is a designed extension; later-phase limitations and open risks (R31 and others) stay visible in PROGRESS.md.",
  "integration_branch": "phase1/ws-exit-integration",
  "integration_note": "The combined checkpoint PR comes from integration_branch (owner review 2026-12-12 items 2 and 6). It may carry other owners' files only exactly as they are on a branch of their owner (check_phase_plan.py rule 7); the integration owner's and EXIT's files are authored there.",
+ "integration_writes_all": true,
+ "integration_writes_all_note": "Owner decision 2026-12-18 02:39 UTC (card in the integration thread): one thread owns all phase 1 code. The integration owner edits every workstream's files directly on the integration branch; rule 7 (a file must match a pushed owner branch) no longer applies to workstream files there. Protected paths still change only on the governance branch.",
  "verbatim_copies": {
   "asmh/core/contracts/": [
    "design/baseline/05-contracts/"
