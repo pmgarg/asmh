@@ -776,6 +776,11 @@ class ControlPlane:
         # gateway/tool broker: reserve_or_suspend, settle, release. A budget suspension takes the run's checkpoint
         # through the plane's one run-checkpoint port, the same one the consultation suspension uses (run 9)
         self.run_checkpoint: Callable[[str], Any] | None = None
+        # checkpoint 24 round 2 (FR-RT-06, S1.2.6): the runtime's sandbox port (C19, the SandboxManager the adapter
+        # manager destroys sandboxes through), set by the runtime that composes it (PiTrial.bind); with it the plane's
+        # maintenance runs the cancellation controller, so an owner's cancel request ends the run (R09 -> adapter ->
+        # R11, or at the timeout: lease revoked, sandbox destroyed, cancel.timeout) without a caller ticking it
+        self.run_sandbox: Any = None
         self.budget = BudgetControl(self.engine, checkpoint=self._checkpoint_run, serial=self.mutations)
         self.triggers = TriggerRouter(self.engine)        # condition-triggered K2 transitions (advance after each step)
         # checkpoint 23 B7: bounded persistent waits; a deferred effect parked after its bounded retries (C02.8) is a
@@ -1524,6 +1529,26 @@ class ControlPlane:
             self._books[project_id] = DiagnosisBook(project_id=project_id, clock=self.clock.iso, engine=self.engine)
         return self._books[project_id]
 
+    @staticmethod
+    def _run_failure_class(ctx: Any, d: Mapping) -> str | None:
+        """Checkpoint 24 round 2 (AT-FR-SM-04): the K5 failure class of the task's CURRENT run when that run FAILED,
+        read in the guard's own transaction from the run's ACCEPTED K1 result (C's run_result_of: only a result the run
+        endpoints accepted, authenticated, fenced and K5-checked). T09 carries the class in its guard inputs only and
+        nothing records it on the task, so T16's replan_class read None and a run that reported a replan class
+        (REQUIREMENT_MISUNDERSTANDING, MISSING_INFORMATION, INCOMPATIBLE_DEPENDENCY, ARCHITECTURAL_LIMIT; LLD C03.5)
+        stayed FAILED_RETRYABLE for good. The current run only: a class of an earlier attempt never decides."""
+        if ctx.entity.state != "FAILED_RETRYABLE":
+            return None
+        run_id = d.get("current_run_id")
+        if not isinstance(run_id, str):
+            return None
+        from asmh.adapters.api import run_result_of
+        res = run_result_of(ctx.view, dict(d, id=ctx.entity.entity_id), run_id)
+        if not isinstance(res, Mapping) or res.get("status") != "FAILED" or not isinstance(res.get("failure"), Mapping):
+            return None
+        fc = res["failure"].get("class")
+        return fc if isinstance(fc, str) and fc else None
+
     def _verification_guards(self) -> dict[str, Callable]:
         def verified(key):
             def guard(ctx):
@@ -1554,7 +1579,7 @@ class ControlPlane:
                 if name == "recovery_allows_retry":
                     return RECOVERY_GUARDS[name](diag)
                 if name == "replan_class":
-                    return RECOVERY_GUARDS[name](diag, d.get("failure_class"))
+                    return RECOVERY_GUARDS[name](diag, d.get("failure_class") or self._run_failure_class(ctx, d))
                 return RECOVERY_GUARDS[name](diag, int(d.get("attempt", 0)),
                                             int(d.get("max_attempts", MAX_ATTEMPTS)))
             return guard
@@ -1625,6 +1650,16 @@ class ControlPlane:
             return None
         _, data = max(builds.values(), key=lambda b: b[0])
         return self._current_versions(project_id, data)
+
+    def trace_graph(self, project_id: str) -> Any:
+        """B's TraceGraph of a project read with the SAME node resolver the P10 guard and the trace maintainer use
+        (checkpoint 24 round 2: the eval-suite audit's backward queries, AT-FR-DT-02)."""
+        from asmh.thread.api import TraceGraph
+
+        def current(node_type: str, node_id: str):
+            with self.store.read() as u:
+                return self._trace_versions(ReadView(u), project_id)(node_type, node_id)
+        return TraceGraph(self.engine, current)
 
     def trace_maintainer(self) -> Any:
         """B's trace maintenance (P10 trace_report_complete): one step per conductor round derives realises links
@@ -2402,6 +2437,13 @@ class ControlPlane:
             raise Unavailable(f"no gate service composed for project {pid}")
         svc.handle(item)
 
+    def _cancel_pending(self, project_id: str) -> bool:
+        """A task of the project with a cancel request that still holds its lease (the cancellation job is due)."""
+        with self.store.read() as u:
+            return any(t.data.get("cancel_requested") and t.data.get("project_id") == project_id
+                       and t.state not in ("CANCELLED", "SUCCEEDED", "FAILED_TERMINAL", "INVALIDATED")
+                       for t in u.projections.list("task"))
+
     def maintenance(self, project_id: str, *, restore: Callable[[], Any] | None = None,
                     restore_every_s: float = 30 * 86400.0) -> MaintenanceJobs:
         """Periodic jobs of a project: approval/waiver expiry (B), waiver expiry with gate re-evaluation (D, when the
@@ -2432,6 +2474,10 @@ class ControlPlane:
             rr = SignedRequirementReview(self, self.requirement_review_dir,
                                          log=logging.getLogger("asmh.requirement_review").warning)
             jobs.register("signed_requirement_review", HEARTBEAT, lambda: rr.step(project_id))
+        if self.run_sandbox is not None:          # checkpoint 24 round 2 (FR-RT-06): cancel requests are acted on
+            jobs.register("cancellation", HEARTBEAT,
+                          lambda: self.cancellation(project_id, sandbox=self.run_sandbox).tick(),
+                          due=lambda now: self._cancel_pending(project_id))
         if self._reconciler is not None:          # S1.16.2: UNKNOWN intents are observed again until decided
             jobs.register("intent_reconcile", 60.0, self._reconciler.reconcile_pending)
         if project_id in self._gates:

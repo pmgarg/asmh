@@ -3111,6 +3111,11 @@ class PiRuntime:
                         launch_configuration=True)
 
     # ---------------------------------------------------------------- the conductor's launcher port
+    @property
+    def telemetry(self):
+        """The runtime's composed collector (PiTrial.bind default), as the production runner's launcher exposes it."""
+        return getattr(self.trial, "telemetry", None)
+
     def launch_all(self, pid):
         if self.real_model is not None:          # the provider answers: no scripted plans
             return self.trial.launch_all(pid)
@@ -3841,7 +3846,8 @@ def test_trial_conductor_runs_the_whole_loop_to_a_verified_increment(store, evid
     assert base["verified_commit"] == impl.data["verification_job"]["candidate"]
     assert base["commit"] == mr.data["reconciliation"]["merge_commit"]
     edges = sorted({x.data["edge"] for x in p.listing("record:trace_link") if x.data["validation"]["status"] == "VALIDATED"})
-    assert edges == ["implements", "realises", "verifies"], edges
+    # checkpoint 24 round 2 (FR-DT-02): the loop also derives requirement -> criterion and approval -> requirement
+    assert edges == ["approves", "derives", "implements", "realises", "verifies"], edges
     (sv,) = p.listing("record:system_verification")
     assert sv.data["outcome"] == "PASS"
     assert p.conductor.verified_increment() is True
