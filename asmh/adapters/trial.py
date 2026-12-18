@@ -366,6 +366,10 @@ class PiTrial:
         if reqs is not None and getattr(reqs, "checkpoint", None) is None:     # until A composes the port
             reqs.checkpoint = self.checkpoint
         cp.run_checkpoint = self.checkpoint     # A's plane port (BudgetControl checkpoints before T07, ws-a-cp18i)
+        if getattr(cp, "run_work_tree_of", None) is None:
+            # checkpoint 23: the plane locates a run's work tree (C02.checkpoints tag_last_good records a build run's
+            # verified candidate from it when no RUN checkpoint was taken while the run was RUNNING)
+            cp.run_work_tree_of = self.run_workspace_path
         path_extra = {}
         if profiles is not None:
             if "profiles" not in inspect.signature(cp.runtime_path).parameters:

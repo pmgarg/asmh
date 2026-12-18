@@ -714,7 +714,11 @@ class ControlPlane:
             if clash:
                 raise ValidationError(f"{n}: machines {sorted(clash)} offered by A and B")
             scoped[n].update(ps)
-        self.checkpoints = Checkpoints(None, workspace_of=self.workspace_of, clock=self.clock.ts)
+        # the run's Git work tree for C02.checkpoints: `workspace_of` (run data), else the plane's `run_work_tree_of`
+        # (run id), read at use so a runtime composed later (PiTrial.bind) supplies it: tag_last_good then records a
+        # build run's verified candidate from its tree when the run ended between two checkpoint rounds
+        self.checkpoints = Checkpoints(None, workspace_of=self.workspace_of or self._run_tree_of_run,
+                                       clock=self.clock.ts)
         parts = (("A", self.leases.guards()), ("A", BudgetControl.guards()), ("A", self.checkpoints.guards()), ("A", SchedulerGuards().predicates()), ("A", self.lifecycle.predicates()),
                  ("A", self.task_effects.guards()), ("A", self.capabilities.guards()),
                  ("A", ControlPredicates(directory=self.directory, approval_ok=self._approval_ok,
@@ -2233,6 +2237,11 @@ class ControlPlane:
         vc = VerificationController(self.engine, verifier, publisher, self.clock.iso)
         vc.register(self.dispatcher)
         return vc
+
+    def _run_tree_of_run(self, run: Mapping[str, Any]) -> Any:
+        """C02.checkpoints' `workspace_of` port from `run_work_tree_of` (run id -> host work tree, or None)."""
+        locate, rid = self.run_work_tree_of, (run or {}).get("id")
+        return locate(rid) if locate is not None and isinstance(rid, str) else None
 
     def _checkpoint_run(self, run_id: str) -> Any:
         """The plane's run-checkpoint port for control-plane suspensions: `run_checkpoint` when composed, else the

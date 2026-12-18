@@ -2593,6 +2593,16 @@ class ScriptedAgents:
         """D's test_body_of port for the scripted runs: the run's own output with that content digest."""
         return self.outputs.get((ctx.run.run_id, digest))
 
+    def _started(self, run, t):
+        """What the real runtime's RequestBuilder records at every run start (its `started` port, C's production
+        record_run_context): the context bundle the run was started on. A scripted run's bundle is its task and run
+        (no ContextBundles here); C02.checkpoints records a verified build run's candidate checkpoint on it."""
+        from asmh.adapters.runflow import record_run_context
+        from asmh.core.api import record_digest
+        digest = record_digest({"scripted_context": t.entity_id, "run": run, "kind": t.data.get("kind")})
+        record_run_context(self.p.eng)(run, {"task_id": t.entity_id, "mode": self.p.proj("execution_run", run).data.get(
+            "mode"), "context_bundle": {"ref": f"scripted/{run}", "digest": digest}})
+
     def launch_all(self, pid):
         out = []
         for t in self.p.tasks():
@@ -2603,6 +2613,7 @@ class ScriptedAgents:
                 continue
             self.done.add(t.entity_id)
             tok = run_task(self.p, t.entity_id)
+            self._started(run, t)
             bearer = self.ids.issue(run_id=run, task_id=t.entity_id, project_id=pid, fencing_token=tok,
                                     audience="control_plane_run_api").token
             over = {}
@@ -3557,6 +3568,9 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         b2 = p.cp.run_endpoints(policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids,
                                 pipeline=p.cp.proposal_pipeline(decide=decide, verify_ports=ports))
         agents.append(ScriptedAgents(p, b2, ids, script))
+        if p.cp.run_work_tree_of is None:
+            # as PiTrial.bind composes the trial's run_workspace_path: a scripted build run's work tree is its clone
+            p.cp.run_work_tree_of = lambda run_id: p.repos.get(run_id)
         if resume:
             agents[0].done, agents[0].outputs, agents[0].results = (set(resume["agents"]["done"]),
                                                                     dict(resume["agents"]["outputs"]),

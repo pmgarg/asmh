@@ -17,7 +17,8 @@ A checkpoint captures a run (or a verifying task's verification job) at one poin
   changed the task or its run after the checkpoint was written ("written at the current event sequence").
 * `tag_last_good` (K2 outbox effect checkpoint.tag_last_good, T12): a RUN checkpoint of the verified (current) run,
   whose tree is the verified candidate's (Fcore-03), becomes `refs/asmh/last-good/<task>`, recorded as
-  `record:last_good`. `restore` materialises a checkpoint (or the last-good
+  `record:last_good`. A non-build task settled empty whose verified run has no work tree records
+  `{tagged: False, outcome: NO_WORK_TREE}` instead (a deterministic outcome, never a retried error). `restore` materialises a checkpoint (or the last-good
   one) into an empty directory and refuses it unless the restored files match the recorded digest (FR-VR-09).
 """
 from __future__ import annotations
@@ -36,6 +37,7 @@ from asmh.core.interfaces import Conflict, NotFound, ValidationError
 from asmh.core.transitions import GuardContext, ReadView
 
 CHECKPOINT, LAST_GOOD = "checkpoint", "last_good"
+BUILD_KINDS = ("IMPLEMENTATION", "REPAIR")         # verified on a candidate commit (C13.2): always a tree to tag
 CONTROLLER = {"id": "asmh-checkpoints", "kind": "service"}
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _GIT_ENV = {"GIT_AUTHOR_NAME": "asmh-checkpoints", "GIT_AUTHOR_EMAIL": "checkpoints@asmh.invalid",
@@ -184,7 +186,7 @@ class Checkpoints:
             if adapter_resume_token:
                 rec["adapter_resume_token"] = adapter_resume_token
         elif scope == "RUN":
-            repo = workspace or (self.workspace_of(thaw(run.data)) if self.workspace_of else None)
+            repo = workspace or (self.workspace_of({**thaw(run.data), "id": run_id}) if self.workspace_of else None)
             if repo is None:
                 raise Conflict(f"no workspace located for run {run_id}: no checkpoint (fail closed)")
             commit = snapshot(Path(repo), shadow_ref(run_id, seq), prev and prev.get("workspace_commit"),
@@ -272,7 +274,8 @@ class Checkpoints:
                      if p.data.get("task_id") == task_id and p.data.get("scope") == "RUN"
                      and p.data.get("run_id") == run_id
                      and not p.data.get("bundle_only")]               # a bundle-only checkpoint has no tree to tag
-            candidate = (thaw(task.data.get("obligation_set")) or {}).get("candidate")
+            obligation_set = thaw(task.data.get("obligation_set"))
+            candidate = (obligation_set if isinstance(obligation_set, dict) else {}).get("candidate")
             cur = view.projection(f"record:{LAST_GOOD}", checkpoint_id(task_id, 0))
             context = None
             if run is not None:
@@ -280,7 +283,7 @@ class Checkpoints:
                 context = ((thaw(rc.data) if rc is not None else {}).get("context_bundle") or {}).get("digest")
         if candidate is None:
             if not cands:
-                raise Conflict(f"task {task_id} has no checkpoint of its verified run {run_id} to tag")
+                return self._nothing_to_tag(task, run, obligation_set, cur)
             cp = max(cands, key=lambda c: c["seq"])
         else:
             cp = self._candidate_checkpoint(task, run, str(candidate), cands, context)
@@ -296,6 +299,45 @@ class Checkpoints:
                                expected_version=0 if cur is None else cur.version)
         return data
 
+    def _nothing_to_tag(self, task: Any, run: Any, obligation_set: Any, cur: Any) -> dict:
+        """The verified run has no work tree to tag (checkpoint 23 fix; real-model runs 41-43: every such row was
+        retried 10 times and PARKED, and B7 now holds the project on a parked row). A deterministic, durable outcome,
+        never a retried error, but ONLY for what can legitimately have no tree: a NON-BUILD task (C13.2) that the
+        verification controller settled EMPTY for its CURRENT run (candidate None, no expected obligation: no commit
+        was verified, so nothing binds a last-good tree, Fcore-03) and that run wrote no tree checkpoint (a
+        store-profile run's bundle-only checkpoint, C-SW-03, or none: it ended between two checkpoint rounds).
+        Anything else (a build task, no or another run's settlement, expected obligations, a vanished run) is a
+        genuine failure: Conflict (retried, then parked and escalated to the owner, B7). Recorded as
+        record:last_good {tagged: False, outcome: NO_WORK_TREE}: restore refuses it (no tree) and a REGRESSION
+        restart treats it as "no last-good" (the run's own last checkpoint applies)."""
+        task_id, run_id = task.entity_id, task.data.get("current_run_id")
+        os_ = obligation_set if isinstance(obligation_set, dict) else {}
+        problems = []
+        if task.data.get("kind") in BUILD_KINDS:
+            problems.append(f"a {task.data.get('kind')} task is verified on a candidate commit")
+        if run is None:
+            problems.append("its verified run is gone")
+        if not ("candidate" in os_ and os_["candidate"] is None and os_.get("run_id") == run_id
+                and os_.get("expected") == []):
+            problems.append("no empty obligation set of the verified run (C13.2 settlement) is recorded")
+        if problems:
+            raise Conflict(f"task {task_id} has no checkpoint of its verified run {run_id} to tag: "
+                           + "; ".join(problems) + " (fail closed)")
+        data = {"task_id": task_id, "run_id": run_id, "project_id": task.data["project_id"], "tagged": False,
+                "outcome": "NO_WORK_TREE", "checkpoint": None, "seq": None, "workspace_commit": None,
+                "workspace_snapshot_digest": None, "workspace": None,
+                "reason": "the verified run wrote no work-tree checkpoint and the task verified no candidate commit"}
+        prev = thaw(cur.data) if cur is not None else None
+        if prev == data:
+            return data
+        if prev and prev.get("workspace") and Path(prev["workspace"]).is_dir():
+            # an earlier run's tag no longer names the task's last-good (Fcore-03: only the verified run's tree)
+            _git(Path(prev["workspace"]), "update-ref", "-d", last_good_ref(task_id))
+        self.engine.put_record(LAST_GOOD, checkpoint_id(task_id, 0), data, project_id=task.data["project_id"],
+                               actor=self.actor, idempotency_key=f"last-good:{task_id}:none:{run_id}",
+                               expected_version=0 if cur is None else cur.version)
+        return data
+
     def _candidate_checkpoint(self, task: Any, run: Any, candidate: str, cands: list, context: str | None) -> dict:
         """Fcore-03: the current run's checkpoint whose tree is the verified candidate's, recorded from the candidate
         commit when the run wrote none (typically: the run committed its result after its last periodic checkpoint)."""
@@ -305,7 +347,7 @@ class Checkpoints:
             raise Conflict(f"task {task.entity_id}: the verified candidate {candidate!r} is not a commit id")
         repos = [Path(c["workspace"]) for c in sorted(cands, key=lambda c: c["seq"], reverse=True)]
         if not repos and self.workspace_of is not None:
-            ws = self.workspace_of(thaw(run.data))
+            ws = self.workspace_of({**thaw(run.data), "id": run.entity_id})
             repos = [Path(ws)] if ws is not None else []
         if not repos:
             raise Conflict(f"task {task.entity_id}: no workspace of run {run.entity_id} holds the verified candidate "
