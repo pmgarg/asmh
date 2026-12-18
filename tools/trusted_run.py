@@ -13,30 +13,33 @@ the environment's site directories to sys.path WITHOUT processing any ``.pth`` f
 target must be a tracked file of the checkout (a script) or a module name: no alternate runner script from elsewhere.
 The target's own entry point checks again before anything paid is composed (the paid boundary), so a change made
 between this launch's check and that one is refused too.
+
+CP23 full review F-EVALS-02: before anything else, the interpreter and standard library are checked against the
+reviewed pin with built-in modules only (tools/execution_gate.bootstrap_problem; asmh.evals.interpreter_pin).
 """
-from __future__ import annotations
-
-import runpy
+import posix
 import sys
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "tools"))
+_HERE = __file__ if __file__.startswith("/") else posix.getcwd() + "/" + __file__
+sys.path.insert(0, _HERE.rsplit("/", 2)[0])
+sys.path.insert(0, _HERE.rsplit("/", 1)[0])
 
-import execution_gate as gate  # noqa: E402
-from asmh.evals import trusted_manifest as TM  # noqa: E402
+import execution_gate as gate  # noqa: E402  (built-ins only at import: sys, posix, asmh.evals.interpreter_pin)
 
 
 def main(argv: list[str] | None = None) -> int:
+    why = gate.startup_problem() or gate.bootstrap_problem()   # before ANY module beyond the built-ins is imported
+    if why:
+        print(f"refused: {why}", file=sys.stderr)
+        return 1
+    import runpy
+    from pathlib import Path
+    from asmh.evals import trusted_manifest as TM
+    ROOT = Path(gate.ROOT_STR)
     args, err = gate.parse_store(list(sys.argv[1:] if argv is None else argv))
     if err or not args:
         print(f"refused: {err or 'no target script or -m module'}", file=sys.stderr)
         return 2
-    why = gate.startup_problem()
-    if why:
-        print(f"refused: {why}", file=sys.stderr)
-        return 1
     TM.adopt_venv()
     from asmh.evals import execution_identity as EI
     if args[0] == "-m":
@@ -58,7 +61,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"refused: {exc}", file=sys.stderr)
         return 1
     EI.isolate_bytecode()          # from here on no __pycache__ of the checkout or the environment is read
-    sys.path.remove(str(ROOT / "tools"))
+    for p in [x for x in sys.path if x.rstrip("/").endswith("/tools") and Path(x).resolve() == ROOT / "tools"]:
+        sys.path.remove(p)
     for site in EI._site_dirs():
         if str(site) not in sys.path:
             sys.path.append(str(site))

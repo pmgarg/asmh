@@ -25,18 +25,37 @@ content-addressed and verified on every read, so it is not itself trusted):
 The paid step then runs under tools/trusted_run.py (same ``-I -S`` start, the check again in-process, then the
 environment's site directories added to sys.path WITHOUT processing their .pth files) and its entry point checks
 again before anything paid is composed (require_trusted).
+
+CP23 full review F-EVALS-02: the interpreter and standard library this gate runs in are checked against the reviewed
+pin ``governance/interpreter-pin.txt`` (asmh.evals.interpreter_pin.check_running) FIRST, with built-in modules only
+(``sys``, ``posix``, ``_sha2``), before any other module is imported: a planted standard-library module (the
+reviewer's ``json/__init__.py`` line) is refused before it can run. This module therefore imports nothing at module
+level but ``sys``/``posix`` and the built-ins-only pin module. Bootstrap limit: the start-up modules the interpreter
+ran before this file (``encodings``, ``codecs``, ``io``, ``abc``) and the executable itself cannot be excluded from
+inside; the root of trust is the protected workflow step ``sh tools/verify_interpreter_pin.sh PYTHON``, which checks
+the interpreter's bytes against the committed pin with coreutils before Python is started at all.
 """
-from __future__ import annotations
-
-import json
-import os
+import posix
 import sys
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+_HERE = __file__ if __file__.startswith("/") else posix.getcwd() + "/" + __file__
+_ROOT = _HERE.rsplit("/", 2)[0]
+sys.path.insert(0, _ROOT)
 
-from asmh.evals import trusted_manifest as TM  # noqa: E402
+from asmh.evals import interpreter_pin as IP  # noqa: E402  (built-ins only)
+
+ROOT_STR = IP.realpath(_ROOT)
+
+
+def bootstrap_problem() -> str | None:
+    """Why this interpreter is not the pinned one (asmh.evals.interpreter_pin.check_running), checked before any
+    module beyond the built-ins is imported. Non-existent sys.path entries are removed so nothing created there later
+    is imported."""
+    problems, _entry = IP.check_running(ROOT_STR, skip_paths=[_ROOT, ROOT_STR, _ROOT + "/tools", ROOT_STR + "/tools"],
+                                        prune=True)
+    if problems:
+        return "the interpreter is not the pinned, reviewed one: " + "; ".join(problems[:8])
+    return None
 
 
 def startup_problem() -> str | None:
@@ -48,7 +67,11 @@ def startup_problem() -> str | None:
 
 
 def parse_store(args: list[str]) -> tuple[list[str], str | None]:
-    """(remaining args, error): consumes ``--wheels DIR`` into $ASMH_WHEEL_STORE for this process."""
+    """(remaining args, error): consumes ``--wheels DIR`` into $ASMH_WHEEL_STORE for this process (call it after
+    startup_problem and bootstrap_problem: it imports from the standard library)."""
+    import os
+    from pathlib import Path
+    from asmh.evals import trusted_manifest as TM
     if "--wheels" not in args:
         return args, None
     i = args.index("--wheels")
@@ -59,14 +82,18 @@ def parse_store(args: list[str]) -> tuple[list[str], str | None]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    why = startup_problem() or bootstrap_problem()      # before ANY module beyond the built-ins is imported
+    if why:
+        print(f"refused: {why}", file=sys.stderr)
+        return 1
+    import json
+    from pathlib import Path
+    from asmh.evals import trusted_manifest as TM
+    ROOT = Path(ROOT_STR)
     args, err = parse_store(list(sys.argv[1:] if argv is None else argv))
     if err:
         print(f"refused: {err}", file=sys.stderr)
         return 2
-    why = startup_problem()
-    if why:
-        print(f"refused: {why}", file=sys.stderr)
-        return 1
     TM.adopt_venv()
     if args[:1] == ["fetch"]:
         problems = TM.fetch(ROOT, TM.default_store())

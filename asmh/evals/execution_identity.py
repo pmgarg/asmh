@@ -37,10 +37,18 @@ AS IT IS ON DISK and the interpreter that runs it:
   comes from the hash-verified wheel archive, never from the RECORD of the environment being checked; a missing
   file, a second distribution and anything of the venv prefix outside its documented footprint are refused), and
   the workflow gate runs ``-I -S`` (tools/execution_gate.py) so none of the environment's start-up code runs first;
+* the interpreter against its REVIEWED PIN (CP23 full review F-EVALS-02; ``_pin_problems``,
+  asmh.evals.interpreter_pin): the real executable must be one ``governance/interpreter-pin.txt`` (protected,
+  owner-reviewed, produced from the release archive or Debian package database) names, with that version, bytecode
+  tag and base prefix, the standard library inside the pinned roots and the installation byte for byte the pinned
+  manifest. ``executable_sha256``/``stdlib_sha256`` are the interpreter's own measurement, recorded for resume
+  comparison only: before, they were required only to be non-empty, so an interpreter vouched for itself. The
+  workflow gate checks the pin with built-ins before any other import (tools/execution_gate.py) and the workflow step
+  ``tools/verify_interpreter_pin.sh`` before Python starts (the root of trust: see interpreter_pin's bootstrap limit);
 * trust (``problems``): an identity is trustworthy only when the checkout is clean (``dirty`` False) and both
-  UNEXPECTED lists are empty, and no runtime value is null. ``asmh.evals.trial_resume`` refuses to begin or resume a
-  trial without it (the kept record's identity and this process's), before any carried state is loaded or any model
-  is called; the paid entry points check it before they compose anything paid (``require_trusted``) and then send
+  UNEXPECTED lists are empty, the interpreter carries a pin verdict, and no runtime value is null.
+  ``asmh.evals.trial_resume`` refuses to begin or resume a trial without it (the kept record's identity and this
+  process's), before any carried state is loaded or any model is called; the paid entry points check it before they compose anything paid (``require_trusted``) and then send
   every later import's bytecode to a fresh private cache (``isolate_bytecode``), so a ``__pycache__`` file planted
   after the check is never read.
 
@@ -726,9 +734,12 @@ def interpreter_identity(repo: str | os.PathLike, *, sys_path: Iterable[str] | N
     unexpected += environment_problems(repo, site if environment_site_dirs is None else environment_site_dirs,
                                        prefix=venv_prefix if environment_site_dirs is None else None, _cache=cache)
 
+    pin = _pin_problems(repo, stdlib)
+    unexpected += pin[0]
+
     exe = _real(sys.executable)
     venv = prefix != base
-    return {"format": INTERPRETER_FORMAT, "implementation": sys.implementation.cache_tag,
+    return {"format": INTERPRETER_FORMAT, "pin": pin[1], "implementation": sys.implementation.cache_tag,
             "version": sys.version.split()[0], "magic": importlib.util.MAGIC_NUMBER.hex(),
             "executable": str(exe), "executable_sha256": file_sha256(exe) if exe.is_file() else None,
             "prefix": str(prefix),
@@ -740,6 +751,31 @@ def interpreter_identity(repo: str | os.PathLike, *, sys_path: Iterable[str] | N
                             follow_links=True)
                 for s in stdlib).encode()).hexdigest(),
             "unexpected": _limited(sorted(set(unexpected)))}
+
+
+def _pin_problems(repo: Path, stdlib: list[Path]) -> tuple[list[str], dict]:
+    """CP23 full review F-EVALS-02: (problems, {label, manifest_sha256}) of THIS interpreter against the checkout's
+    reviewed pin governance/interpreter-pin.txt (asmh.evals.interpreter_pin): its real executable must be pinned,
+    its version, bytecode tag and base prefix the entry's, its standard-library directories inside the entry's roots
+    and the installation byte for byte the pinned manifest. The interpreter's own measurement (executable_sha256,
+    stdlib_sha256 below) is recorded for resume comparison but never trusted on its own."""
+    from asmh.evals import interpreter_pin as IP
+    problems, entry = IP.check_running(str(repo), executable=sys.executable)
+    out = [f"interpreter pin: {p}" for p in problems]
+    if entry is not None:
+        if sys.version.split()[0] != entry["version"]:
+            out.append(f"interpreter pin: version {sys.version.split()[0]} is not the pinned {entry['version']}")
+        if sys.implementation.cache_tag != entry["cache_tag"]:
+            out.append(f"interpreter pin: bytecode tag {sys.implementation.cache_tag} is not the pinned "
+                       f"{entry['cache_tag']}")
+        if str(_real(sys.base_prefix)) != entry["base_prefix"]:
+            out.append(f"interpreter pin: base prefix {_real(sys.base_prefix)} is not the pinned "
+                       f"{entry['base_prefix']}")
+        for d in [*stdlib, _lib_dynload()]:
+            if d.exists() and not any(IP.inside(str(d), r) for r in entry["root"]):
+                out.append(f"interpreter pin: standard-library directory {d} is outside the pinned roots")
+    return out, {"label": entry["label"] if entry and not out else "",
+                 "manifest_sha256": entry["manifest_sha256"] if entry and not out else ""}
 
 
 def _loaded_bytecode(name: str, m: Any, src: Path, cache: dict) -> list[str]:
@@ -807,6 +843,12 @@ def problems(identity: Mapping[str, Any]) -> list[str]:
         for k in ("executable", "executable_sha256", "version", "prefix", "environment_sha256", "stdlib_sha256"):
             if not (isinstance(it.get(k), str) and it[k]):
                 out.append(f"the interpreter identity has no {k}")
+        pin = it.get("pin")
+        if not (isinstance(pin, Mapping) and isinstance(pin.get("label"), str) and pin["label"]
+                and isinstance(pin.get("manifest_sha256"), str) and len(pin["manifest_sha256"]) == 64):
+            out.append("the interpreter is not verified against the reviewed interpreter pin "
+                       "(governance/interpreter-pin.txt; CP23 F-EVALS-02): its executable and standard library "
+                       "would vouch for themselves")
         if it["unexpected"]:
             out.append(f"the interpreter loads inputs outside its identity: "
                        f"{'; '.join(map(str, it['unexpected'][:8]))}")
