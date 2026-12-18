@@ -30,12 +30,12 @@ def comp(*ifs):
 
 
 def test_plain_obligations_still_route():
-    assert obligation_route(ob(), comp()) == (BLACK_BOX_TEST, None)
-    assert obligation_route(ob(tier=1, ifs=("IF-LIB",)), comp()) == (IN_PROCESS_TEST, None)
+    assert obligation_route(ob(), comp(), criteria_texts={}) == (BLACK_BOX_TEST, None)
+    assert obligation_route(ob(tier=1, ifs=("IF-LIB",)), comp(), criteria_texts={}) == (IN_PROCESS_TEST, None)
     py = dict(API, binding={"language": "PYTHON", "encoding": "JSON"})
-    assert obligation_route(ob(), comp(py)) == (BLACK_BOX_TEST, None)
+    assert obligation_route(ob(), comp(py), criteria_texts={}) == (BLACK_BOX_TEST, None)
     # an in-process SQLite store is not a dependency service
-    assert obligation_route(ob(fixtures=["an empty SQLite database file"]), comp())[0] == BLACK_BOX_TEST
+    assert obligation_route(ob(fixtures=["an empty SQLite database file"]), comp(), criteria_texts={})[0] == BLACK_BOX_TEST
 
 
 @pytest.mark.parametrize("o,c,needle", [
@@ -55,9 +55,9 @@ def test_plain_obligations_still_route():
 ])
 def test_register_limits_make_the_obligation_unroutable(o, c, needle):
     c = c or comp()
-    route, why = obligation_route(o, c)
+    route, why = obligation_route(o, c, criteria_texts={})
     assert route is None and needle in why, why
     c["test_obligations"] = [o]
-    assert unroutable(c) == [why]
+    assert unroutable(c, criteria_texts={}) == [why]
     mode = "IN_PROCESS" if o["tier"] == 1 else "BLACK_BOX"
-    assert "no verification route" in route_problem_for_test({"mode": mode}, o, c)
+    assert "no verification route" in route_problem_for_test({"mode": mode}, o, c, criteria_texts={})

@@ -31,7 +31,7 @@ def _rec(body=GOOD, mode="BLACK_BOX", polarity="POSITIVE"):
 
 
 def _a(body=GOOD, **kw):
-    return TA.analyse(_rec(body), body, _ob(), COMP, **kw)
+    return TA.analyse(_rec(body), body, _ob(), COMP, **{"criteria_texts": {}, **kw})
 
 
 # ------------------------------------------------------------------ static checks (conditions 3-5)
@@ -78,9 +78,9 @@ def test_a_refusal_criterion_needs_an_asserted_error():
 
 
 def test_an_unroutable_test_and_an_unparseable_body_never_pass():
-    a = TA.analyse(_rec(mode="IN_PROCESS"), GOOD, T.obligation(), {"interfaces": []})
+    a = TA.analyse(_rec(mode="IN_PROCESS"), GOOD, T.obligation(), {"interfaces": []}, criteria_texts={})
     assert a["checks"]["route"]["ok"] in (True, False)
-    bad = TA.analyse(_rec(b"def (:\n"), b"def (:\n", _ob(), COMP)
+    bad = TA.analyse(_rec(b"def (:\n"), b"def (:\n", _ob(), COMP, criteria_texts={})
     assert bad["ok"] is False and "parse" in bad["checks"]
 
 
@@ -119,10 +119,10 @@ def test_analysis_is_recorded_with_the_test_and_served_as_results_only():
     rec = _rec()
     h = s.admit(CONTROLLER, rec, GOOD, obligation=_ob(), approved_criteria=(T.CRIT, T.CRIT2), critical=True)
     with pytest.raises(PolicyDenied):
-        s.analyse_test(T.AGENTS[0], h, obligation=_ob(), compilation=COMP)
+        s.analyse_test(T.AGENTS[0], h, obligation=_ob(), compilation=COMP, criteria_texts={})
     with pytest.raises(ValidationError):
-        s.analyse_test(CONTROLLER, h, obligation=T.obligation(oid="TO-OTHER"), compilation=COMP)
-    a = s.analyse_test(CONTROLLER, h, obligation=_ob(), compilation=COMP, values=["201"])
+        s.analyse_test(CONTROLLER, h, obligation=T.obligation(oid="TO-OTHER"), compilation=COMP, criteria_texts={})
+    a = s.analyse_test(CONTROLLER, h, obligation=_ob(), compilation=COMP, values=["201"], criteria_texts={})
     assert a["ok"] is True and a["body_digest"] == bytes_digest(GOOD)
     f = s.review_facts(CONTROLLER, h, purpose="TEST_REVIEW")
     assert f["analysis"]["ok"] is True and GOOD.decode() not in repr(f["analysis"])
@@ -131,7 +131,7 @@ def test_analysis_is_recorded_with_the_test_and_served_as_results_only():
 def test_notes_survive_a_restart_and_are_sealed(tmp_path):
     s = persistent_protected_store(tmp_path / "pts", T.PROJECT, T.clock, human_roles=T.roles)
     h = s.admit(CONTROLLER, _rec(), GOOD, obligation=_ob(), approved_criteria=(T.CRIT, T.CRIT2), critical=True)
-    s.analyse_test(CONTROLLER, h, obligation=_ob(), compilation=COMP)
+    s.analyse_test(CONTROLLER, h, obligation=_ob(), compilation=COMP, criteria_texts={})
     s.record_review(CONTROLLER, h, T.review(h, body=GOOD))
     r = persistent_protected_store(tmp_path / "pts", T.PROJECT, T.clock, human_roles=T.roles)
     assert r.semantic_review(h) == "HUMAN" and r._entry(h).notes["analysis"]["ok"] is True
@@ -207,7 +207,7 @@ def test_every_way_a_design_names_an_http_operation_is_read_the_same_by_both(sig
     ob = dict(T.obligation(), interfaces=["IF-ADD"])
     assert served_over_network(i) and http_paths(i) == ["/add"]
     assert TA.operation_names(ob, {"interfaces": [i]})[0] == "/add"
-    a = TA.analyse(dict(_rec(ADD), interface="IF-ADD"), ADD, ob, {"interfaces": [i]})
+    a = TA.analyse(dict(_rec(ADD), interface="IF-ADD"), ADD, ob, {"interfaces": [i]}, criteria_texts={})
     assert a["checks"]["operation"]["ok"] is True, a["checks"]["operation"]
 
 
@@ -230,7 +230,7 @@ SOB = dict(T.obligation(), interfaces=["IF-SERVER"])
 
 def _ops(body, comp=SERVER, ob=SOB):
     b = body if isinstance(body, bytes) else body.encode()
-    return TA.analyse(dict(_rec(b), interface="IF-SERVER"), b, ob, comp)["checks"]["operation"]
+    return TA.analyse(dict(_rec(b), interface="IF-SERVER"), b, ob, comp, criteria_texts={})["checks"]["operation"]
 
 
 @pytest.mark.parametrize("path,body_path,ok", [
@@ -366,7 +366,7 @@ def test_criterion():
 def test_a_refusal_asserted_through_a_parametrised_helper_is_a_negative_case(call):
     body = (PARAM % call).encode()
     a = TA.analyse(_rec(body, polarity="REFUSAL"), body, _ob("REFUSAL"), COMP, values=["400"] if "400" in call else None,
-                   polarity="REFUSAL")
+                   polarity="REFUSAL", criteria_texts={})
     assert a["checks"]["negative_case"]["ok"] is True, a["checks"]
     assert a["checks"]["assertion"]["ok"] is True
 
@@ -375,5 +375,5 @@ def test_a_refusal_asserted_through_a_parametrised_helper_is_a_negative_case(cal
                                   "_expect(status, payload, code)"])
 def test_a_success_status_through_a_helper_is_still_not_a_negative_case(call):
     body = (PARAM % ("code = 400\n    " + call if "code)" in call else call)).encode()
-    neg = TA.analyse(_rec(body), body, _ob(), COMP, polarity="REFUSAL")["checks"]["negative_case"]["ok"]
+    neg = TA.analyse(_rec(body), body, _ob(), COMP, polarity="REFUSAL", criteria_texts={})["checks"]["negative_case"]["ok"]
     assert neg is ("code)" in call)                     # a local constant (code = 400) is bound too

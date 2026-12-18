@@ -36,16 +36,16 @@ def comp(*obs):
 
 
 def test_http_obligations_route_to_black_box_tests():
-    assert obligation_route(ob(), comp()) == (BLACK_BOX_TEST, None)
+    assert obligation_route(ob(), comp(), criteria_texts={}) == (BLACK_BOX_TEST, None)
 
 
 def test_cli_only_criteria_route_to_the_product_journey():
     o = ob("TO-INSTALL", ifs=("IF-INSTALL",), crit=(f"{R}.AC3",), trigger="CLI")
-    assert obligation_route(o, comp()) == (PRODUCT_JOURNEY, None)
+    assert obligation_route(o, comp(), criteria_texts={}) == (PRODUCT_JOURNEY, None)
 
 
 def test_tier1_obligations_route_in_process():
-    assert obligation_route(ob("TO-LIB", tier=1, ifs=("IF-LIB",), crit=(f"{R}.AC4",)), comp()) == (IN_PROCESS_TEST, None)
+    assert obligation_route(ob("TO-LIB", tier=1, ifs=("IF-LIB",), crit=(f"{R}.AC4",)), comp(), criteria_texts={}) == (IN_PROCESS_TEST, None)
 
 
 @pytest.mark.parametrize("o,needle", [
@@ -58,30 +58,30 @@ def test_tier1_obligations_route_in_process():
     (ob(trigger="CLI"), "CR-0018"),
 ])
 def test_unobservable_tier2_obligations_name_the_missing_capability(o, needle):
-    route, why = obligation_route(o, comp())
+    route, why = obligation_route(o, comp(), criteria_texts={})
     assert route is None and needle in why, why
 
 
 def test_a_restart_contract_is_refused_for_a_protected_test():
     o = ob()
     o["contract"]["sequence"] = ["create an expense", "restart the service", "list expenses"]
-    route, why = obligation_route(o, comp())
+    route, why = obligation_route(o, comp(), criteria_texts={})
     assert route is None and "restart" in why
 
 
 def test_unroutable_lists_every_obligation_without_a_route():
     c = comp(ob(), ob("TO-LIB", ifs=("IF-LIB",), crit=(f"{R}.AC4",)), ob("TO-EV", trigger="MESSAGE"))
-    why = unroutable(c)
+    why = unroutable(c, criteria_texts={})
     assert len(why) == 2 and why[0].startswith("TO-EV") and why[1].startswith("TO-LIB")
 
 
 def test_tests_are_refused_where_their_route_cannot_verify_them():
     c = comp()
-    assert route_problem_for_test({"mode": "BLACK_BOX"}, ob(), c) is None
-    assert "BLACK_BOX" in route_problem_for_test({"mode": "IN_PROCESS"}, ob(), c)
+    assert route_problem_for_test({"mode": "BLACK_BOX"}, ob(), c, criteria_texts={}) is None
+    assert "BLACK_BOX" in route_problem_for_test({"mode": "IN_PROCESS"}, ob(), c, criteria_texts={})
     assert "product-validation journey" in route_problem_for_test(
-        {"mode": "BLACK_BOX"}, ob("TO-INSTALL", ifs=("IF-INSTALL",), crit=(f"{R}.AC3",), trigger="CLI"), c)
-    assert "no verification route" in route_problem_for_test({"mode": "BLACK_BOX"}, ob(trigger="EVENT"), c)
+        {"mode": "BLACK_BOX"}, ob("TO-INSTALL", ifs=("IF-INSTALL",), crit=(f"{R}.AC3",), trigger="CLI"), c, criteria_texts={})
+    assert "no verification route" in route_problem_for_test({"mode": "BLACK_BOX"}, ob(trigger="EVENT"), c, criteria_texts={})
 
 
 def test_the_register_is_plain_data():
@@ -94,17 +94,17 @@ def test_the_register_is_plain_data():
 
 def test_an_obligation_naming_no_design_interface_is_a_design_defect_not_a_test_refusal():
     o = ob(ifs=("IF-NOPE",))
-    route, why = obligation_route(o, comp())
+    route, why = obligation_route(o, comp(), criteria_texts={})
     assert route is None and "names no interface" in why
-    assert route_problem_for_test({"mode": "BLACK_BOX"}, o, comp()) is None
+    assert route_problem_for_test({"mode": "BLACK_BOX"}, o, comp(), criteria_texts={}) is None
 
 
 def test_interfaces_may_be_named_by_name():
-    assert obligation_route(ob(ifs=("GET /add",)), comp()) == (BLACK_BOX_TEST, None)
+    assert obligation_route(ob(ifs=("GET /add",)), comp(), criteria_texts={}) == (BLACK_BOX_TEST, None)
 
 
 def test_raises_on_an_http_operation_is_an_observable_error_response():
     # run 36: TO-HEALTH-REFUSED (tier 2, CALL, RAISES on GET /health) ran and passed as a black-box test
-    assert obligation_route(ob(ops=("RAISES",)), comp()) == (BLACK_BOX_TEST, None)
-    route, why = obligation_route(ob(ops=("RAISES", "EMITS")), comp())
+    assert obligation_route(ob(ops=("RAISES",)), comp(), criteria_texts={}) == (BLACK_BOX_TEST, None)
+    route, why = obligation_route(ob(ops=("RAISES", "EMITS")), comp(), criteria_texts={})
     assert route is None and "EMITS" in why
