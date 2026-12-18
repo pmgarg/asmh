@@ -14,9 +14,10 @@
 """
 from __future__ import annotations
 
+import hashlib
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.core.api import ValidationError, record_digest, thaw
+from asmh.core.api import ValidationError, new_id, record_digest, thaw
 from asmh.req.linter import VAGUE, lint_criteria
 
 CHARACTERISTICS_29148 = ("necessary", "unambiguous", "complete", "singular", "feasible", "verifiable", "correct",
@@ -200,6 +201,9 @@ QUALITY_RECORD = "requirement_review"          # record:requirement_review (the 
 QUALITY_SUBJECT = "requirement_review"         # approval subject type of its REVIEW approval
 MAP_RECORD = "stakeholder_map"                 # record:stakeholder_map, keyed by project id
 VERDICTS = ("PASS", "FAIL", "UNVERIFIABLE")
+# who may decide the human REQUIREMENT_REVIEW: an authenticated human with a REVIEW approver role (K4 REVIEW: owner,
+# reviewer), checked against the trusted directory (checkpoint 23 B2)
+REVIEWER_ROLES = frozenset({"owner", "reviewer"})
 SET_STATES = ("DRAFT", "PROPOSED", "APPROVED")
 
 
@@ -229,26 +233,46 @@ def set_digest(entries: Sequence[Mapping[str, Any]], map_digest: str | None) -> 
     return record_digest({"requirements": [thaw(e) for e in entries], "stakeholder_map": map_digest})
 
 
+def verdict_of(v: Any) -> Any:
+    """The verdict of one item entry {verdict, evidence} (cp23: item-level evidence is part of every verdict)."""
+    return v.get("verdict") if isinstance(v, Mapping) else None
+
+
 def verdict_problems(items: Sequence[str], verdicts: Mapping[str, Any]) -> list[str]:
-    """Missing or unknown verdicts (a missing item is never a pass), and items the reviewer did not expect."""
+    """Missing or unknown verdicts (a missing item is never a pass), verdicts without evidence, and items the reviewer
+    did not expect. Each item's entry is {"verdict": PASS|FAIL|UNVERIFIABLE, "evidence": what the reviewer checked};
+    a bare verdict without evidence is refused (checkpoint 23 B2: item-level PASS/FAIL/evidence)."""
     errs = [f"no verdict for {i}" for i in items if i not in verdicts]
-    errs += [f"{i}: verdict {verdicts[i]!r} not in {VERDICTS}" for i in items if i in verdicts and verdicts[i] not in VERDICTS]
+    errs += [f"{i}: verdict {verdict_of(verdicts[i])!r} not in {VERDICTS}" for i in items
+             if i in verdicts and verdict_of(verdicts[i]) not in VERDICTS]
+    errs += [f"{i}: no evidence for the verdict" for i in items if i in verdicts
+             and verdict_of(verdicts[i]) in VERDICTS
+             and not (isinstance(verdicts[i].get("evidence"), str) and verdicts[i]["evidence"].strip())]
     errs += [f"{i}: not an item of this set" for i in verdicts if i not in items]
     return errs
 
 
 def verdict_defects(items: Sequence[str], verdicts: Mapping[str, Any]) -> dict[str, list[str]]:
-    """FAIL and UNVERIFIABLE per requirement id ("SET" for the set-level characteristics)."""
+    """FAIL and UNVERIFIABLE (and anything missing or unknown) per requirement id ("SET" for the set level)."""
     out: dict[str, list[str]] = {}
     for item in items:
-        v = verdicts.get(item)
+        v = verdict_of(verdicts.get(item))
         if v != "PASS":
             owner, _, ch = item.partition(":")
             out.setdefault(owner, []).append(f"{ch} {v if v in VERDICTS else 'MISSING'}")
     return out
 
 
+def review_id(project_id: str, digest: str) -> str:
+    """The id of the REQUIREMENT_REVIEW of one project's set at one set digest: deterministic, so the review is opened
+    once per set (a retried trigger or a second process finds it)."""
+    h = hashlib.sha256(f"requirement-review\0{project_id}\0{digest}".encode()).digest()
+    return new_id("art", ms=int.from_bytes(h[10:16], "big"), rand=h[:10])
+
+
 def review_binding(record: Mapping[str, Any]) -> str:
-    """What the REVIEW approval of a verdict record binds: the set digest and the record itself."""
+    """What the REVIEW approval of a requirement review binds: the review, its project, the exact set digest and the
+    complete checklist (items). Stable from opening to decision; any change of the set makes a new review."""
     r = thaw(record)
-    return record_digest({"set_digest": r.get("set_digest"), "record": r})
+    return record_digest({"review": "REQUIREMENT_REVIEW", "project_id": r.get("project_id"),
+                          "set_digest": r.get("set_digest"), "items": list(r.get("items") or ())})

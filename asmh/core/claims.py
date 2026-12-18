@@ -150,6 +150,13 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/req/records.py::spec_quality_problem": (
         "AUTHORITY", "cp22 F-runtime-02 (C06.7): the REVIEW approval of the human REQUIREMENT_REVIEW verdict record is "
         "GRANTED by the record's reviewer and binds exactly the record and the CURRENT requirement-set digest"),
+    "asmh/req/service.py::open_quality_review": (
+        "NON_AUTHORITY", "dedupe only (checkpoint 23 B2): a REVIEW approval of this requirement review already "
+        "REQUESTED, GRANTED or DENIED is returned instead of asking again; SPEC approval is decided by "
+        "records.spec_quality_problem, which re-checks the grant, its approver and its binds"),
+    "asmh/req/service.py::ensure_quality_review": (
+        "NON_AUTHORITY", "trigger only (checkpoint 23 B2): a review of the current set whose REVIEW approval is "
+        "REQUESTED, GRANTED or DENIED is not opened again; nothing is authorised by it"),
     "asmh/req/service.py::_request_ask": (
         "NON_AUTHORITY", "dedupe only (cp22 F-runtime-04): an ASK already requested or granted for exactly this "
         "consultation record (binds digest) is linked to it instead of asking the owner twice; resume still needs "

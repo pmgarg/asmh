@@ -63,8 +63,9 @@ def submitted(p, n=1):
 
 
 def all_pass(rids, **over):
-    v = {i: "PASS" for i in quality_items(rids)}
-    v.update(over)
+    # checkpoint 23 B2: every verdict carries its evidence ({verdict, evidence}); the overrides give verdicts
+    v = {i: {"verdict": "PASS", "evidence": f"checked {i}"} for i in quality_items(rids)}
+    v.update({i: {"verdict": x, "evidence": f"checked {i}"} for i, x in over.items()})
     return v
 
 

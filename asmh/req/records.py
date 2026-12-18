@@ -347,6 +347,8 @@ def spec_quality_problem(view: Any, requirement_id: str, approver: str | None = 
     rec = thaw(r.data)
     if rec.get("project_id") != pid or rec.get("assurance_type") != "REQUIREMENT_REVIEW":
         return "the requirement-quality review is not a REQUIREMENT_REVIEW of this project"
+    if rec.get("status") != "DECIDED":
+        return "the requirement-quality review is not decided by its reviewer (an open review is never a pass)"
     if smap is None:
         return "no stakeholder map recorded at discovery (C06.7)"
     if current_review_set(view, pid)[2] != rec.get("set_digest"):

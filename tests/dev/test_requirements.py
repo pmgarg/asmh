@@ -137,7 +137,7 @@ class Approvals:                       # stand-in for the WS-B approvals port (r
     def __init__(self):
         self.requests = []
 
-    def request(self, kind, subject, *, binds_digest, requested_by, must_acknowledge=()):
+    def request(self, kind, subject, *, binds_digest, requested_by, must_acknowledge=(), authors=()):
         self.requests.append({"kind": kind, "subject": subject, "binds": binds_digest, "by": requested_by})
         return new_id("apr")
 
@@ -714,7 +714,8 @@ def test_spec_approval_through_the_real_approval_effects_and_guards(tmp_path):
     effects = {e: (lambda ctx: None) for e, v in k.effect_registry.items() if v.get("timing") == "in_txn"}
     effects.update(make_effects(providers, clock=lambda: now))
     eng = TransitionEngine(store, guards=guards, effects=effects)
-    svc = RequirementsService(eng, approvals=Approvals(), jobs=Jobs(), clock=lambda: TS)
+    svc = RequirementsService(eng, approvals=Approvals(), jobs=Jobs(), clock=lambda: TS,
+                              human_roles=b.directory.human_roles)   # checkpoint 23 B2: the trusted directory
     approvals = ApprovalService(eng, clock=lambda: now)
     asm = {"id": "ASM-1", "statement": "EUR only", "basis": "AGENT_INFERENCE", "risk_if_wrong": "MEDIUM",
            "owner": "owner", "validation_status": "UNVALIDATED", "affects": []}
@@ -743,7 +744,7 @@ def test_spec_approval_through_the_real_approval_effects_and_guards(tmp_path):
             for c in STAKEHOLDER_CLASSES]
     eng.put_record("stakeholder_map", PRJ, {"map": smap, "digest": __import__("asmh.req.review", fromlist=["x"]).stakeholder_map_digest(smap)}, project_id=PRJ,
                    actor={"id": "asmh-requirements", "kind": "service"}, idempotency_key="map")
-    rv, _ = svc.record_quality_review(PRJ, reviewer=owner, verdicts={i: "PASS" for i in quality_items([rid])},
+    rv, _ = svc.record_quality_review(PRJ, reviewer=owner, verdicts={i: {"verdict": "PASS", "evidence": "checked"} for i in quality_items([rid])},
                                       idempotency_key="qr")
     with store.read() as u:
         rbinds = requirement_review_binds(ReadView(u), rv)

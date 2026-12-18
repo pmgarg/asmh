@@ -122,6 +122,10 @@ STALL_PROBES = {"DISCOVERY": ("P02",), "REQUIREMENTS": ("P03", "P04"), "RESEARCH
                 "IMPLEMENTATION": ("P10",)}
 
 
+def _requirement_review(a: Mapping[str, Any]) -> bool:
+    return a.get("kind") == "REVIEW" and (a.get("subject") or {}).get("type") == "requirement_review"
+
+
 @dataclass(frozen=True)
 class HumanDecision:
     """What a human answers to one open approval. `grant` False = deny. `principal` is the K4 principal that acts
@@ -131,6 +135,11 @@ class HumanDecision:
     principal: Mapping[str, str]
     acknowledged_assumptions: tuple[str, ...] = ()
     reason: str = ""
+    # checkpoint 23 B2 (C06.7, FR-RQ-13): a human REQUIREMENT_REVIEW is decided only with a verdict and its evidence
+    # for EVERY checklist item {item: {"verdict": PASS|FAIL|UNVERIFIABLE, "evidence": text}}; without them the
+    # conductor decides nothing. `use` DEVELOPMENT labels a scripted development stand-in (never qualified evidence).
+    verdicts: Mapping[str, Mapping[str, str]] | None = None
+    use: str = "HUMAN"
 
 
 class HumanPort(Protocol):
@@ -713,7 +722,12 @@ class Conductor:
 
     def _answer_approvals(self) -> list[str]:
         out = []
-        for a in self.open_approvals():
+        # C06.7 (checkpoint 23 B2): the human REQUIREMENT_REVIEW of the set is asked first, and a SPEC approval is not
+        # put to anyone while that review does not allow it (B's A01 would refuse the grant): it is asked once the
+        # review is granted, never answered on the way there
+        for a in sorted(self.open_approvals(), key=lambda a: 0 if _requirement_review(a) else 1):
+            if self._held_for_requirement_review(a):
+                continue
             key = f"{a['id']}:{a['binds_digest']}"
             if key in self._answered:
                 continue                 # asked once per (approval, binds): no re-asking the human every round
@@ -727,6 +741,9 @@ class Conductor:
                     self._answered.discard(key)
                 out.append(f"left open {a['id']}")
                 continue
+            if _requirement_review(a):
+                out.append(self._decide_requirement_review(a, d))
+                continue
             if d.grant:
                 self.cp.approvals.grant(a["id"], dict(d.principal), a["binds_digest"],
                                         acknowledged_assumptions=d.acknowledged_assumptions)
@@ -735,6 +752,46 @@ class Conductor:
                 self.cp.approvals.deny(a["id"], dict(d.principal))
                 out.append(f"denied {a['id']} by {d.principal.get('id')}")
         return out
+
+    def _held_for_requirement_review(self, a: Mapping[str, Any]) -> bool:
+        """A SPEC approval of a requirement whose independent requirement-quality review (C06.7) does not allow it
+        yet: B's composed gate (ApprovalGuards.spec_quality_refusal, the same check A01 and Q02 make)."""
+        subj = a.get("subject") or {}
+        guards = getattr(self.cp, "approval_guards", None)
+        if a.get("kind") != "SPEC" or subj.get("type") != "requirement" or guards is None:
+            return False
+        with self.cp.store.read() as u:
+            return guards.spec_quality_refusal(ReadView(u), str(subj.get("id"))) is not None
+
+    def _decide_requirement_review(self, a: Mapping[str, Any], d: HumanDecision) -> str:
+        """The human's decision of a REQUIREMENT_REVIEW (C06.7; checkpoint 23 B2) through C's
+        record_quality_review: the verdicts and evidence of every checklist item are recorded for the review's exact
+        set digest by the deciding principal (an authenticated human of the trusted directory, independent of the
+        set's authors; agents, services and the evaluation operator are refused there and by B), then the REVIEW
+        approval is granted by that same human only when every verdict is PASS and the human grants, and denied
+        otherwise. No verdicts, or a refused decider: nothing is decided, the approval stays open."""
+        subj = a.get("subject") or {}
+        who = dict(d.principal)
+        if not d.verdicts:
+            return (f"left open {a['id']}: a requirement review needs a verdict and evidence for every item "
+                    f"(decision by {who.get('id')} refused)")
+        try:
+            rid, apr = self.cp.requirements.record_quality_review(
+                a["project_id"], reviewer=who, verdicts=d.verdicts, review_id=str(subj.get("id")), use=d.use,
+                notes=d.reason, idempotency_key=f"requirement-review-decide:{subj.get('id')}")
+        except AsmhError as exc:
+            return f"left open {a['id']}: requirement review decision by {who.get('id')} refused: {exc}"[:2000]
+        if apr != a["id"]:
+            return f"left open {a['id']}: requirement review {rid} is asked through {apr}"
+        with self.cp.store.read() as u:
+            rec = u.projections.get("record:requirement_review", rid)
+        passed = rec is not None and rec.data.get("outcome") == "PASS"
+        label = f" (requirement review {rid}, {d.use})"
+        if d.grant and passed:
+            self.cp.approvals.grant(a["id"], who, a["binds_digest"])
+            return f"granted {a['id']} by {who.get('id')}{label}"
+        self.cp.approvals.deny(a["id"], who)
+        return f"denied {a['id']} by {who.get('id')}{label}"
 
     # ------------------------------------------------------------------------------------------------ state
     def pending_retries(self) -> list[str]:

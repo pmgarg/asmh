@@ -121,6 +121,74 @@ The worker did not make Q01 refuse submits that lack a review. That would block 
 * **S1.17.7 stays OPEN (not CANDIDATE_READY, not ACCEPTED).** The automated REQUIREMENT_REVIEW reviewer (agent job, calibrated judge) is deferred and needs a formal CR; the stakeholder map is not yet part of the K5 discovery report (overlay above).
 * **AT-FR-RQ-13 is not passed.** Its text ("a requirement set with an ambiguous and an unverifiable requirement is blocked by the review job; a simulated persona cannot grant SPEC") is met here only with a human reviewer: tests/dev/test_cp22d_requirement_review.py shows FAIL/UNVERIFIABLE verdicts block SPEC and a simulated stakeholder cannot review or grant, but no review *job* finds the defects on its own.
 
-### Residual (not finished on cp22d-rq)
+### Residual (not finished on cp22d-rq) - superseded by checkpoint 23 (branch cp23-rq2)
 
-* **Conductor-driven trials stop at REQUIREMENTS.** The trial conductor (asmh/evals/conductor.py) asks its HumanPort only to decide open approvals; nothing asks a human to *record* the REQUIREMENT_REVIEW verdicts. So every conductor-driven composed trial now ends with the SPEC grant refused (31 tests in tests/dev/test_integration_flow.py fail with `binds_digest_current: ... no independent requirement-quality review`; other trial suites that reach SPEC through the conductor are expected to fail the same way). Proposed follow-up, in the CR-0017 judged-review pattern: open the review record and request its REVIEW approval when the set is submitted, and let the HumanPort decide it with verdicts (a scripted human reviewer in development trials). Unattended evaluation trials remain the open owner question above.
+* ~~Conductor-driven trials stop at REQUIREMENTS.~~ Fixed on cp23-rq2, see "Checkpoint 23 (B2)" below.
+
+### Checkpoint 23 (reviewer item B2): the review on the production path
+
+What changed (no K2/K5 frozen file changed; the contract delta above is unchanged except for the record shape below):
+
+* **Opened by the controller, not by the reviewer.** `RequirementsService.ensure_quality_review(project_id)` opens the
+  review when the requirement set is SUBMITTED (no DRAFT member, at least one PROPOSED) and the stakeholder map is
+  recorded. It runs after every Q01 (`submit_spec`), after `record_stakeholder_map`, and as the composed maintenance
+  job `requirement_review` (HEARTBEAT; covers a crash between Q01 and the request, a changed map or clarification, a
+  request that expired before any decision). `open_quality_review` writes `record:requirement_review` status OPEN with
+  the reviewed set, the set digest and the complete checklist (each requirement x the eight 29148 characteristics,
+  plus SET:complete and SET:consistent), and ONE REVIEW approval request (subject `requirement_review`; binds =
+  `review_binding`: project, set digest and checklist; `authors` = every author of the set, so B's
+  separation_of_duties refuses them in the committing transaction). The review id is derived from (project, set
+  digest): one review per exact set.
+* **Item-level evidence.** Every verdict is `{verdict: PASS|FAIL|UNVERIFIABLE, evidence: non-empty text}`. A missing
+  item, an unknown verdict, a bare verdict or blank evidence is refused at recording and never counts as PASS
+  (`verdict_problems`); SPEC approval also needs the record DECIDED (an OPEN review is never a pass).
+* **Authenticated independent authority.** `record_quality_review` and `record_stakeholder_map` take the principal's
+  roles from the trusted directory (composed port `human_roles` = B's Directory.human_roles), not from the caller's
+  principal dict: the reviewer must be a directory human with the owner or reviewer role (the map: owner), never the
+  evaluation operator, an agent, a service, an unknown "human", an author of the set or a simulated stakeholder. No
+  port composed: refused (fail closed). Before this change any `{kind: human}` dict was accepted (pre-fix probe:
+  `test_only_an_authenticated_human_of_the_directory_decides[who2/who3]` "DID NOT RAISE PolicyDenied").
+* **Exact set digest.** `record_quality_review(review_id=...)` refuses a review whose set digest is no longer the
+  project's current one (stale); the REVIEW approval of a stale review cannot be granted (binds provider None, A04).
+* **Conductor.** `HumanDecision` carries `verdicts` and `use`. For a REVIEW of a `requirement_review` the conductor
+  records the port's verdicts through C (`record_quality_review` with the review id), then B grants by the same human
+  only when the human grants AND every verdict is PASS, and denies otherwise. No verdicts, or a refused decider: nothing
+  is decided, the approval stays open ("left open", not progress). The requirement review is asked first; a SPEC
+  approval whose review gate refuses (B's `spec_quality_refusal`, the same check as A01/Q02) is not put to anyone until
+  the review allows it, so a SPEC request is never answered on the way and never refused into a dead end.
+* **Development stand-ins.** In SCRIPTED trials (tests/dev/test_integration_flow.py `trial`, used by the pi/greenfield
+  and scripted KVM eval suites) the stakeholder map is confirmed and the review decided by the synthetic owner "olivia"
+  (`TrialRequirementReviewer`, `use: DEVELOPMENT` on both records, "DEVELOPMENT" in the conductor's action log), in the
+  same way the scripted source reviewer (CR-0017) and the DEVELOPMENT QA stand-in are composed: test fixtures only,
+  never in asmh/, never for a real-model run. A DEVELOPMENT review is development evidence and never qualified.
+* **Evaluation operator (unchanged).** The CR-0012 operator never decides the review (its HumanPort leaves it open;
+  B's approver_authorised refuses its grant). Consequence, stated plainly: **an unattended benchmark trial, and a
+  real-model development run, stops at REQUIREMENTS (AWAITING_HUMAN) until a real human records the stakeholder map
+  and decides the requirement review.** Owner question (a)/(b)/(c) above remains OPEN.
+
+Tests: tests/dev/test_cp23_requirement_review_flow.py (20): the review opens itself at submission and not while a
+member is DRAFT; an OPEN review never unlocks SPEC; missing/evidence-less/bare verdicts refused; agent, operator,
+unknown human and agent-claiming-human refused (directory); B refuses the operator's grant; the composed conductor
+trial reaches SPEC only through the complete DEVELOPMENT review (review granted before every SPEC grant); an
+operator-only trial waits at REQUIREMENTS with the review pending; a conductor decision with a missing verdict, FAIL,
+UNVERIFIABLE, blank evidence, a stale set digest, no verdicts, an agent, the operator or an author never reaches SPEC.
+Changed fixtures (setup only, no assertion weakened): the verdict helpers of test_cp22d_requirement_review.py,
+test_integration_flow.quality_review and test_requirements.py give `{verdict, evidence}`; test_requirements.py composes
+the directory port and its approvals stub accepts `authors`; two design-stage tests of test_integration_flow.py
+select the design REVIEW approvals by subject type `artifact` (the set's REQUIREMENT_REVIEW is also a REVIEW approval
+now present in those projects; the assertions on the design reviews are unchanged); scripted `trial()` composes
+`TrialRequirementReviewer` around the operator and records the DEVELOPMENT stakeholder map after P01.
+
+Still open after checkpoint 23:
+
+* No qualified (signed, owner-registered reviewer key) requirement-review path exists; the record's `use` label is set by
+  the composing port (DEVELOPMENT for stand-ins, HUMAN otherwise) and no qualified-execution signing gate reads it yet
+  (trial_state does not report it). Until the owner decides the evaluation-project question, a qualified trial cannot
+  carry a requirement review that counts as qualified evidence.
+* The REVIEW approval keeps B's default role for REVIEW (owner); a human with only the reviewer role can record
+  verdicts but cannot grant, so the review stays undecided (fail closed). A dedicated reviewer role needs B's port to
+  pass `required_role` (not done).
+* A review DECIDED whose approval later EXPIRED/STALE/REVOKED with an unchanged set is not reopened (the record is never
+  decided twice); the set must change, or the owner must act. The CR-0017 `reopen_undecidable` pattern is not ported.
+* The automated reviewer (agent job + calibrated judge), the K5 discovery-report overlay for the stakeholder map, the
+  owner-controlled ledger reopening of S1.17.7 and AT-FR-RQ-13: unchanged, OPEN. S1.17.7 is not CANDIDATE_READY.

@@ -192,11 +192,13 @@ class ApprovalsPort:
     def __init__(self, service: ApprovalService, project_of: Callable[[Mapping], str]):
         self.service, self.project_of = service, project_of
 
-    def request(self, kind, subject, *, binds_digest, requested_by, must_acknowledge=()):
+    def request(self, kind, subject, *, binds_digest, requested_by, must_acknowledge=(), authors=()):
+        # `authors` (checkpoint 23 B2): the authors of what the approval decides (the requirement set of a
+        # REQUIREMENT_REVIEW), so B's separation of duties refuses them as approvers in the committing transaction
         return self.service.request(project_id=self.project_of(subject), kind=kind,
                                     scope={"action": f"approve.{kind}", "target": f"{subject['type']}/{subject['id']}"},
                                     binds={"artifact_digests": [binds_digest]}, subject=(subject["type"], subject["id"]),
-                                    requested_by={"id": requested_by, "kind": "agent_role"},
+                                    requested_by={"id": requested_by, "kind": "agent_role"}, authors=list(authors),
                                     required_acknowledgements=list(must_acknowledge))
 
 
@@ -738,6 +740,9 @@ class ControlPlane:
         self.requirements = RequirementsService(self.engine, approvals=ApprovalsPort(self.approvals, self._project_of),
                                                 jobs=self.review_jobs or _NoReviewJobs(), clock=self.clock.iso,
                                                 operator_allowed=self.operator_allowed,   # CR-0012 amendment 1
+                                                # checkpoint 23 B2: the human REQUIREMENT_REVIEW and stakeholder map
+                                                # are decided only by authenticated humans of the trusted directory
+                                                human_roles=self.directory.human_roles,
                                                 # C batch 22: a blocking consultation checkpoints its run just
                                                 # before T07 (guard checkpoint_current); without a work tree port
                                                 # nothing is checkpointed and T07 stays refused (fail closed)
@@ -1654,6 +1659,9 @@ class ControlPlane:
         # cp22 F-runtime-04: a consultation whose T07 committed but whose ASK was never requested (a crash between
         # them) gets its ASK, so the SUSPENDED task can be resumed by the owner's answer
         jobs.register("consultation_ask", HEARTBEAT, lambda: self.requirements.ensure_consultation_asks(project_id))
+        # checkpoint 23 B2 (C06.7): a submitted requirement set has its human REQUIREMENT_REVIEW open (a crash between
+        # Q01 and the request, a changed stakeholder map or clarification, a request that expired before a decision)
+        jobs.register("requirement_review", HEARTBEAT, lambda: self.requirements.ensure_quality_review(project_id))
         if self._reconciler is not None:          # S1.16.2: UNKNOWN intents are observed again until decided
             jobs.register("intent_reconcile", 60.0, self._reconciler.reconcile_pending)
         if project_id in self._gates:
