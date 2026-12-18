@@ -4898,7 +4898,7 @@
    "status": "PARTIAL",
    "blocked_on": "CODE",
    "open_reasons": [
-    "per-AT pass: AT proven only in part",
+    "per-AT pass: AT proven on the composed plane for requirement, policy-bundle and artifact versions (same transaction); evidence-id bindings kept in D's protected store (qualification review packets) go STALE only at use and by the restale sweep, not in the transaction of the evidence change",
     "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
@@ -5252,7 +5252,6 @@
    "status": "PARTIAL",
    "blocked_on": "CODE",
    "open_reasons": [
-    "per-AT pass: AT not proven",
     "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
