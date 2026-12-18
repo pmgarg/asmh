@@ -86,8 +86,19 @@ def merge_tree_passes(run, expected: Iterable[Mapping] | None) -> bool:
     return d.complete and d.mandatory_pass
 
 
+def j03_undecided(iv: IntegrationVerification) -> bool:
+    """cp22 Fverify-05 (N3-07/N4-03: only reasons inherent to the candidate go back to planning): a merge-tree record
+    written FAIL although the verifier's run had no FAIL or ERROR result (run outcome PASS or UNVERIFIABLE: an obligation
+    left unobserved or UNVERIFIABLE, such as a CR-0022 DISK_UNOBSERVED observation or a NOT_RUN test, or an unresolved
+    gap) is the verifier's gap, as T12 reads the same observation (failure_route.undecided_obligations). The K5 record
+    has no UNVERIFIABLE outcome, so the run outcome kept with it decides. A run with a FAIL or ERROR result, a CONFLICT,
+    and an old record without the run outcome stay J03_FAILED."""
+    return iv.record.get("outcome") == "FAIL" and iv.run_outcome in ("PASS", "UNVERIFIABLE")
+
+
 def integration_status(iv: IntegrationVerification | None, host, *, candidate: str) -> tuple[bool, Reason]:
     """``integration_current`` with a coded reason: J03_MISSING, J03_OTHER_CANDIDATE, J03_STALE (target moved),
+    J03_UNDECIDED (``j03_undecided``: the verifier's gap, a WAIT the integration worker re-verifies, bounded),
     J03_FAILED (the merge tree's verification is FAIL, CONFLICT or ERROR: inherent to the candidate), J03_NOT_PASS (any
     other outcome), J03_TREE_DIFFERS; J03_CURRENT when current."""
     if iv is None:
@@ -100,6 +111,10 @@ def integration_status(iv: IntegrationVerification | None, host, *, candidate: s
     if r["target_revision"] != head:
         return False, Reason("J03_STALE", f"J03: target branch moved ({r['target_revision'][:12]} -> "
                                           f"{str(head)[:12]}); the integration evidence is stale, re-integrate")
+    if r["outcome"] == "FAIL" and j03_undecided(iv):
+        return False, Reason("J03_UNDECIDED", f"J03: the merge tree's verification decided nothing against the "
+                                              f"candidate (run {iv.run_outcome}: an obligation unobserved or "
+                                              "UNVERIFIABLE, or a gap); verify the merge tree again")
     if r["outcome"] != "PASS":
         code = "J03_FAILED" if r["outcome"] in ("FAIL", "CONFLICT", "ERROR") else "J03_NOT_PASS"
         return False, Reason(code, f"J03: integration verification of the merge tree is {r['outcome']}")

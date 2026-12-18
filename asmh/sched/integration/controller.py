@@ -86,7 +86,8 @@ class MergeRequest:
     source_branch: str
     target_branch: str
     target_revision_at_request: str
-    status: str = "AWAITING_VERIFICATION"     # AUTHORISED | REFUSED | MERGED | MISMATCH | EVIDENCE_NOT_CURRENT
+    status: str = "AWAITING_VERIFICATION"     # AUTHORISED | REFUSED | MERGED | MISMATCH | EVIDENCE_NOT_CURRENT |
+    #                                           SUPERSEDED | INTENT_ABORTED (cp22 Fverify-02: bound of aborted intents)
     intent: str | None = None
     binding: dict | None = None
     refusal: list = field(default_factory=list)
@@ -146,6 +147,7 @@ REASON_KINDS: Mapping[str, str] = {
     "J03_FAILED": PLAN,
     "J03_MISSING": WAIT, "J03_OTHER_CANDIDATE": WAIT, "J03_STALE": WAIT, "J03_NOT_PASS": WAIT,
     "J03_TREE_DIFFERS": WAIT,
+    "J03_UNDECIDED": WAIT,                  # cp22 Fverify-05: the verifier's gap; the worker re-verifies (bounded)
     "UNDECLARED_DEPENDENCIES": PLAN,
     "DEPENDENCIES_NOT_ADMITTED": PLAN,
     "DEPENDENCY_CHECK_ERROR": WAIT,
@@ -159,6 +161,9 @@ REASON_KINDS: Mapping[str, str] = {
     "NO_EVIDENCE": WAIT,
     "INTENTS_UNRECONCILED": WAIT,
 }
+# cp22 Fverify-02: MERGE intents of one merge request that may end ABORTED (nothing merged) before the request is closed
+# INTENT_ABORTED with an incident (project held, owner escalation) instead of being authorised again
+MAX_ABORTED_INTENTS = 3
 # a task in one of these states will never be verified again: its open merge requests are superseded
 TASK_ENDED_UNMERGED = frozenset({"CANCELLED", "INVALIDATED", "FAILED_TERMINAL"})
 
@@ -474,12 +479,52 @@ class IntegrationController:
             mr.status, mr.refusal = "REFUSED", E
             self._put(mr, "refused")
             raise PolicyDenied("merge not authorised", issues=E)
+        # cp22 Fverify-02: the idempotency key carries how many MERGE intents of this request were ABORTED (counted
+        # from committed intents, so a restart counts the same): an authorisation after an aborted intent is a NEW
+        # intent, never the dead one again (crash between submit_intent and the AUTHORISED record: the drained intent
+        # is refused at I01 and aborted; the next round must not bind the request to it)
+        aborted = self.aborted_intents(mr_id)
+        key = record_digest(bind) if not aborted else record_digest({"binding": bind, "after_aborted": aborted})
         iid = submit_intent(self.engine, "MERGE", mr.target_branch, bind, project_id=self.project_id,
-                            actor=INTEGRATION_CONTROLLER, origin=f"merge-request:{mr_id}",
-                            idempotency_key=record_digest(bind))
+                            actor=INTEGRATION_CONTROLLER, origin=f"merge-request:{mr_id}", idempotency_key=key)
         mr.status, mr.intent, mr.binding = "AUTHORISED", iid, bind
         self._put(mr, "authorised")
         return iid
+
+    def aborted_intents(self, mr_id: str) -> list[str]:
+        """The MERGE intents of request ``mr_id`` that ended ABORTED (I05 observed not done, I08 refused at the I01
+        claim): nothing merged for them. From committed state; no engine: none."""
+        if self.engine is None:
+            return []
+        mine = f"merge-request:{mr_id}"
+        with self.engine.store.read() as u:
+            return sorted(p.entity_id for p in u.projections.list("side_effect_intent")
+                          if p.state == "ABORTED" and p.data.get("origin") == mine
+                          and p.data.get("project_id") == self.project_id)
+
+    def intent_aborted(self, mr_id: str) -> dict:
+        """cp22 Fverify-02: the AUTHORISED request's MERGE intent ended ABORTED, so nothing merged (the I01 recheck
+        refused the claim: evidence retired, policy changed, head moved; or the reconciler saw the call not done).
+        The request goes back to AWAITING_VERIFICATION (binding and intent cleared, the abort kept in ``refusal``), so
+        the worker integrates and authorises it again under a new intent. Bounded: once MAX_ABORTED_INTENTS intents of
+        the request were aborted, the request is closed INTENT_ABORTED and an incident holds the project and escalates
+        to the owner (nothing is retried around the I01 check). Returns {"action", "intent", "reason"}."""
+        mr = self._get(mr_id)
+        if mr is None or mr.status != "AUTHORISED":
+            raise Conflict(f"merge request {mr_id} is not AUTHORISED")
+        n = len(self.aborted_intents(mr_id))
+        why = f"MERGE intent {mr.intent} ABORTED: nothing merged ({n} of {MAX_ABORTED_INTENTS} aborted intents)"
+        if n >= MAX_ABORTED_INTENTS:
+            self.open_incident({"kind": "MERGE_INTENT_ABORTED", "target_branch": mr.target_branch,
+                                "merge_request": mr_id, "intent": mr.intent, "aborted_intents": n})
+            mr.status, mr.refusal = "INTENT_ABORTED", [why, "the bound of aborted MERGE intents is spent; the owner "
+                                                       "decides"]
+            self._put(mr, "intent-aborted")
+            return {"action": "ESCALATED", "intent": mr.intent, "reason": "; ".join(mr.refusal)}
+        prior = mr.intent
+        mr.status, mr.intent, mr.binding, mr.refusal = "AWAITING_VERIFICATION", None, None, [why]
+        self._put(mr, f"reauthorise-{n}")
+        return {"action": "REAUTHORISE", "intent": prior, "reason": why}
 
     def recheck(self, binding: Mapping) -> list[str]:
         """I01 intent_authorization_current for MERGE: the whole decision again, and the same binding."""

@@ -188,6 +188,9 @@ NOT_DECISIONS = {
     "verify.product_validation:ProductValidationService.apv_items.item": "inner helper of apv_items (registered)",
     "sched.integration.worker:merge_checks": "factory of the MergeChecks ports; IntegrationController.merge_decision decides",
     "sched.integration.worker:monitor_findings": "returns the NON-PASS monitor verdicts (findings), never a pass",
+    "verify.integration:j03_undecided": "cp22 Fverify-05: classifies a merge-tree record that is NOT PASS (the verifier's "
+                                        "gap: WAIT and re-verify, or a candidate failure: PLAN); it never makes a record "
+                                        "pass: verify.integration:integration_current decides (registered)",
     "sched.integration.worker:IntegrationWorker._settle": "reports the reconcile outcome (verify.integration:reconcile "
                                                           "compares the trees); decides nothing itself",
 }

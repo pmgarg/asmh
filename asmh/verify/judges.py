@@ -241,13 +241,22 @@ class JudgeRegistry:
     RECORD_TYPES = {"item_set": "calibration_item_set", "report": "judge_calibration", "revocation": "judge_revocation"}
 
     def __post_init__(self):
-        if self.engine is not None:
-            rows = []
-            with self.engine.store.read() as u:
-                for kind, rt in self.RECORD_TYPES.items():
-                    rows += [(kind, thaw(p.data)) for p in u.projections.list(f"record:{rt}")]
-            rows = sorted((r for r in rows if r[1].get("project_id") == self.project_id), key=lambda r: r[1]["seq"])
-            self._log = [JudgeRecord(d["seq"], k, d["id"], d["record"], d["status"]) for k, d in rows]
+        self._reload()
+
+    def _reload(self) -> None:
+        """cp22 Fverify-04 (FR-VR-31: a revocation removes PASS authority at once): with an engine the committed
+        records are the log, re-read before every read and every write, so a revocation or report written by another
+        registry instance (another process or composition of the project) counts here at once, and a new record is
+        numbered after the newest committed one. Same seq from two concurrent writers: ordered by (seq, id)."""
+        if self.engine is None:
+            return
+        rows = []
+        with self.engine.store.read() as u:
+            for kind, rt in self.RECORD_TYPES.items():
+                rows += [(kind, thaw(p.data)) for p in u.projections.list(f"record:{rt}")]
+        rows = sorted((r for r in rows if r[1].get("project_id") == self.project_id),
+                      key=lambda r: (r[1]["seq"], str(r[1]["id"])))
+        self._log = [JudgeRecord(d["seq"], k, d["id"], d["record"], d["status"]) for k, d in rows]
 
     # ------------------------------------------------------------------ helpers
     def _roles(self, principal) -> set[str]:
@@ -256,6 +265,7 @@ class JudgeRegistry:
         return set(self.human_roles(str(principal.get("id"))))
 
     def _put(self, kind: str, record: dict, status: str) -> JudgeRecord:
+        self._reload()
         seq = (self._log[-1].seq + 1) if self._log else 1
         aid = new_id("art")
         rec = JudgeRecord(seq, kind, aid, record, status)
@@ -273,15 +283,18 @@ class JudgeRegistry:
         return n
 
     def get(self, aid: str) -> JudgeRecord | None:
+        self._reload()
         return next((r for r in self._log if r.id == aid), None)
 
     def records(self, kind: str | None = None) -> tuple[JudgeRecord, ...]:
+        self._reload()
         return tuple(r for r in self._log if kind is None or r.kind == kind)
 
     def _key_of(self, r: JudgeRecord) -> tuple[str | None, str]:
         return family_key(r.record.get("rubric_family")), judge_identity(r.record.get("judge"))
 
     def _mine(self, family: str, ident: str) -> list[JudgeRecord]:
+        self._reload()
         return [r for r in self._log if r.kind in ("report", "revocation") and self._key_of(r) == (family, ident)]
 
     def latest(self, family, judge) -> JudgeRecord | None:

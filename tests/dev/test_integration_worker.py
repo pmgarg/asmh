@@ -106,7 +106,7 @@ def test_a_target_that_moved_after_the_request_is_judged_on_the_new_head(w):
 
 
 @needs_grader
-def test_an_aborted_intent_is_reported_not_reconciled(w):
+def test_an_aborted_intent_is_not_reconciled_and_the_request_is_authorised_again(w):
     t = task()
     ca = w.repo.commit("a", A)
     mr = w.request(t, ca, "a")
@@ -116,7 +116,12 @@ def test_an_aborted_intent_is_reported_not_reconciled(w):
     w.facts.evidence[t][0]["current"] = False                   # evidence retired before the I01 claim
     w.d.drain()
     (a,) = wk.work(TIC.PRJ)
-    assert a["action"] == "INTENT_ABORTED" and w.ctl.requests[mr].status == "AUTHORISED"
+    # cp22 Fverify-02: nothing merged and nothing is reconciled; the request is not left AUTHORISED on the dead intent
+    # but goes back to be authorised again under a new intent (bounded), which waits while the evidence is retired
+    assert a["action"] == "REAUTHORISE" and w.ctl.requests[mr].status == "AWAITING_VERIFICATION", a
+    assert w.ctl.requests[mr].intent is None
+    (a,) = wk.work(TIC.PRJ)
+    assert a["action"] == "WAITING" and "evidence" in a["reason"].lower(), a
     assert w.repo.host.head("main") == w.repo.main
 
 

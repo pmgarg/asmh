@@ -67,7 +67,9 @@ def test_a_failing_integrated_candidate_is_a_failed_system_verification(s):
                               {"server.py": TVI.SERVER % {"probes": [], "skew": 0}})
     kw = s.sjobs({"request_id": REQUEST, "subject": {"machine": "project", "id": s.p.prj}})
     rec = s.sys.verify(s.p.prj, REQUEST, **dict(kw, candidate=sha, repo=repo))
-    assert rec["outcome"] == "FAIL" and outcomes(s) == ["FAIL", "FAIL"]          # the record and its signed evidence
+    # the record and its signed evidence; the record verified a commit that is not the integrated candidate (the fixture
+    # passes another commit), which the P12 reader names too (cp22 Fverify-01)
+    assert rec["outcome"] == "FAIL" and outcomes(s) == ["FAIL", "NOT_CURRENT_CANDIDATE", "FAIL"]
     with s.p.store.read() as u:
         assert system_failed(ReadView(u), s.p.prj)                     # P11: repairable, back to IMPLEMENTATION
 

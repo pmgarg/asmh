@@ -128,7 +128,16 @@ def approval_current(record: Mapping | None, kind: str, release_id: str, current
     if record["scope"]["target"] != release_id:
         p.append(f"{kind} approval {record['id']} is for {record['scope']['target']}, not {release_id}")
     p += [f"{kind} approval {record['id']}: {x}" for x in binding_problems(record, current)]
+    if kind in RELEASE_APPROVAL_KINDS:
+        # cp22 Fverify-06 (FR-GT-05/06): an approval that binds nothing never goes stale; a release or staging deploy
+        # approval must bind what it approves (the release's artifact digests and its verification evidence)
+        b = record.get("binds") if isinstance(record.get("binds"), Mapping) else {}
+        p += [f"{kind} approval {record['id']} binds no {what}" for what, key in
+              (("artifact digest", "artifact_digests"), ("evidence", "evidence_ids")) if not b.get(key)]
     return p
+
+
+RELEASE_APPROVAL_KINDS = ("RELEASE", "STAGING_DEPLOY")
 
 
 @dataclass(frozen=True)

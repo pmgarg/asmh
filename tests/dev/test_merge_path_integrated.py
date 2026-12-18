@@ -150,12 +150,18 @@ def test_evidence_revoked_between_authorisation_and_i01_aborts_the_merge(m):
     m.drain()
     assert m.intent_state() == "ABORTED"
     (a,) = m.round()
-    assert a["action"] == "INTENT_ABORTED" and m.host.head("main") == m.base and m.baselines() == []
+    # cp22 Fverify-02: nothing merged; the request goes back to be authorised under a new intent, which waits while the
+    # bound evidence stays revoked (never AUTHORISED on the dead intent, never merged)
+    assert a["action"] == "REAUTHORISE" and m.host.head("main") == m.base and m.baselines() == [], a
+    (a,) = m.round()
+    assert a["action"] == "WAITING" and m.host.head("main") == m.base and m.baselines() == [], a
 
 
 @needs_grader
 def test_a_target_moved_between_authorisation_and_i01_aborts_the_merge(m):
-    assert m.round()[0]["action"] == "AUTHORISED"
+    (a,) = m.round()
+    assert a["action"] == "AUTHORISED"
+    first = a["intent"]
     git(m.wc, "checkout", "-q", "main")
     (m.wc / "NOTES.md").write_text("someone else's merge\n")
     git(m.wc, "add", "-A")
@@ -163,7 +169,12 @@ def test_a_target_moved_between_authorisation_and_i01_aborts_the_merge(m):
     git(m.wc, "push", "-q", str(m.host.repo), "main:main")
     m.drain()
     assert m.intent_state() == "ABORTED"
-    assert m.round()[0]["action"] == "INTENT_ABORTED" and m.baselines() == []
+    (a,) = m.round()
+    assert a["action"] == "REAUTHORISE" and m.baselines() == [], a                # cp22 Fverify-02
+    moved = m.host.head("main")
+    (a,) = m.round()                                    # integrated again on the moved head, under a new intent
+    assert a["action"] == "AUTHORISED" and a["intent"] != first, a
+    assert m.ctl.requests[m.mr].integration.record["target_revision"] == moved
 
 
 @needs_grader
