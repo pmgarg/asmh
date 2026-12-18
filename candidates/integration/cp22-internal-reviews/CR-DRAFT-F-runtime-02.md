@@ -192,3 +192,64 @@ Still open after checkpoint 23:
   decided twice); the set must change, or the owner must act. The CR-0017 `reopen_undecidable` pattern is not ported.
 * The automated reviewer (agent job + calibrated judge), the K5 discovery-report overlay for the stakeholder map, the
   owner-controlled ledger reopening of S1.17.7 and AT-FR-RQ-13: unchanged, OPEN. S1.17.7 is not CANDIDATE_READY.
+
+### Checkpoint 23 fix wave (full review Fruntime-01/02, Fcold-03/04; branch cp23-fe)
+
+Implements the owner decision's "authenticated independent authority" and "human-backed" conditions on a real channel.
+S1.17.7 and AT-FR-RQ-13 stay OPEN (not CANDIDATE_READY, not ACCEPTED): the automated reviewer, the K5 discovery-report
+overlay and the K4 operations below are not delivered.
+
+* **Human channel (Fruntime-01), the source/test-review pattern.** `tools/reviewer_cli.py requirement-review` (a
+  verdict and evidence for every item, confirmation phrase, signed with the person's OWN INDEPENDENT_VERIFIER or
+  OWNER_APPROVER key from governance/reviewers/register.json), `stakeholder-map` (OWNER_APPROVER only) and
+  `requirement-review-verify`. `asmh.evals.requirement_review.SignedRequirementReview.step(project)` (conductor worker
+  on the runner: `QualifiedTrialRunner(requirement_review=...)`; a maintenance job on a K4 deployment) writes the
+  packets and ingests the signed files through C: `RequirementsService.record_signed_quality_review` /
+  `record_signed_stakeholder_map` verify the signature against `ControlPlane.reviewer_trust` (fail closed when not
+  composed), bind it to the CURRENT review (project, review id, set digest recomputed from committed state, binding,
+  checklist), take the reviewer from the SIGNER (also a directory human with owner/reviewer role, independent of the
+  set) and record `use: HUMAN` with the signed decision kept (`authentication {path: SIGNED_REVIEWER_KEY, signed}`).
+  C then settles the REVIEW approval through B as that reviewer (`settle_quality_review`). The SPEC approval is
+  granted through the existing K4 `POST .../approvals/{id}:grant` by the bearer token's authenticated human.
+* **Label from the authentication path, never from the caller.** The in-process `record_quality_review` /
+  `record_stakeholder_map` (principal named by the composing code: conductor ports, test stand-ins) record
+  `use: DEVELOPMENT`, `authentication {path: DEVELOPMENT_STAND_IN}`, and refuse `use="HUMAN"` (PolicyDenied).
+  `HumanDecision.use` is informational only; `HumanDecision.signed` carries a signed decision through a conductor port.
+* **FAIL/UNVERIFIABLE (Fruntime-02).** `settle_quality_review` on DEFECTS denies the REVIEW approval AND the SPEC
+  approval of every PROPOSED member with a defect (A02 by the reviewer; Q03 -> DRAFT). The existing CR-0016 SPEC_DENIED
+  rework (bounded by MAX_REWORK, then ESCALATED) opens the ELICITATION rework; `spec_denial` findings now carry
+  `quality_defects` with the reviewer's evidence and the task context shows them. `revise_draft` clears the
+  requirement's `quality_defects`/`quality_review` (the revised set gets a new review). The conductor's
+  `pending_human` no longer lists SPEC approvals held by the review gate.
+* **Lapsed decided review (Fcold-03).** `open_quality_review` re-asks a DECIDED review whose REVIEW approval
+  EXPIRED/REVOKED/STALE (same binding) up to `MAX_REVIEW_REASKS` (3, TBC owner-tunable), then escalates through the
+  plane's WaitBounds (`waits` port: project held, one owner ESCALATION, asked once while held; a GRANTED and released
+  escalation allows another bounded round). The maintenance job `requirement_review` is the trigger.
+* **DEVELOPMENT never qualified (Fcold-04).** `asmh.req.api.qualified_review_problems(view, project, trust)`: the map
+  and every review that gates a PROPOSED/APPROVED requirement must be SIGNED + HUMAN, its kept signature must
+  re-verify NOW against the register (ACTIVE key) and equal the record (signer = reviewer/recorder, same verdicts /
+  map); an APPROVED requirement with no review is a problem. `QualifiedTrialRunner._qualification` adds it to the
+  test-review gate, so a trial with a DEVELOPMENT or unverifiable review is never DONE and never signed qualified.
+
+Contract delta (minimal):
+
+* **K2: none. K5 frozen schemas: none.** Controller-internal record fields added: `authentication` on
+  `record:requirement_review` and `record:stakeholder_map`. New signed file formats (controller/CLI internal, like
+  `asmh-test-review/1`): `asmh-requirement-review-packet/1`, `asmh-requirement-review/1`,
+  `asmh-stakeholder-map-packet/1`, `asmh-stakeholder-map/1`.
+* **K4: no operation added** (the packaged openapi.yaml must stay byte-identical to design/baseline, test_api_authz).
+  Proposed K4 delta for the owner's next baseline amendment (NOT applied): `POST
+  /v1/projects/{projectId}/requirement-reviews/{id}:decide` (principal human; roles reviewer, owner; scope project;
+  mutating; separation_of_duties; body `api/requirement-review-decision` = {verdicts: {item: {verdict: PASS|FAIL|
+  UNVERIFIABLE, evidence: minLength 1}}, notes?}) and `POST /v1/projects/{projectId}/stakeholder-map:confirm`
+  (principal human; roles owner; body `api/stakeholder-map-confirm` = {map: [...as the overlay above]}), each with an
+  `asmh` CLI verb; the actor is the bearer token's principal and the label HUMAN. Until then the CLI channel is
+  reviewer_cli (signed), which FR-IN-03 reachability is claimed for.
+
+Residual (open): a K4-only deployment must compose `SignedRequirementReview.step` as a maintenance job and set
+`ControlPlane.reviewer_trust` (no production K4 composition root exists in the repo to wire it); the runner script that
+builds `QualifiedTrialRunner` must pass `requirement_review=` (otherwise a qualified trial waits at REQUIREMENTS, fail
+closed); a SET-level defect sends every member back, and members the agent does not revise keep their `set ...` defects
+until revised; in the SCRIPTED conductor trial the original ELICITATION task stays VERIFYING (no verification plane),
+so the CR-0016 rework is only reached on a plane whose stage tasks settle (tested with ended runs). The evaluation
+operator question (a)/(b)/(c) remains OPEN.

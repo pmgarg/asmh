@@ -871,6 +871,19 @@ def spec_denial(view, project_id: str) -> tuple[str, dict] | None:
     for rid in sorted(set(denied) - live):
         apr = sorted(denied[rid])[-1]
         findings[rid] = {"approval": apr, "checks": DesignStageController._decision_checks(view, apr)}
+        # checkpoint 23 fix wave Fruntime-02: a SPEC approval denied for the defects the human REQUIREMENT_REVIEW
+        # recorded (C06.7) carries them to the requirements agent's rework
+        q = view.projection("requirement", rid)
+        qd = thaw(q.data) if q is not None else {}
+        defects = list(qd.get("quality_defects") or ())
+        if defects:
+            ptr = qd.get("quality_review") or {}
+            rv = view.projection("record:requirement_review", ptr.get("review_id")) if ptr.get("review_id") else None
+            verdicts = thaw(rv.data).get("verdicts") or {} if rv is not None else {}
+            findings[rid]["quality_defects"] = [
+                {"defect": x, "evidence": (verdicts.get(f"{'SET' if x.startswith('set ') else rid}:"
+                                                        f"{x.removeprefix('set ').split(' ', 1)[0]}") or {})
+                 .get("evidence")} for x in defects]
     if not findings:
         return None
     return content_digest({"spec_denied": {r: f["approval"] for r, f in findings.items()}}), findings

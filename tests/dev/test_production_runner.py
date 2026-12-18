@@ -764,7 +764,12 @@ def test_the_runner_composes_the_qualification_port_as_human_worker_and_gate(p, 
     w.runner.run(_f(w)["trial_id"])
     assert seen["human"] is w.test_review and w.test_review.inner is None      # the runner's own human: none here
     assert seen["workers"]["qualification test review"] == w.test_review.step
-    assert seen["qualification"] == w.test_review.problems
+    # checkpoint 23 fix wave Fcold-04: the gate is the runner's own, the test review's problems PLUS the signed
+    # requirement review re-verification (a DEVELOPMENT review never qualifies); the test review's problems still gate
+    assert seen["qualification"] == w.runner._qualification
+    monkeypatch.setattr(w.test_review, "problems", lambda pid: ["test review open"])
+    gate = seen["qualification"](w.planes[0][0])
+    assert "test review open" in gate and any("requirement review" in x or "stakeholder map" in x for x in gate)
     # CP20-02: the review's product is the one D's product_qualification reads on the trial's own plane
     pid, plane = w.planes[0]
     assert w.test_review.bound == {pid: plane.product_qualification}

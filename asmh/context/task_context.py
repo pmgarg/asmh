@@ -1253,6 +1253,9 @@ class TaskContext:
                 req = u.projections.get("requirement", rid)
                 title = req.data.get("title") if req is not None else None
                 checks = f.get("checks") or {}
+                if f.get("quality_defects"):
+                    # Fruntime-02: the human requirement review's defects (29148 characteristic: verdict, evidence)
+                    checks = {**checks, "requirement_review_defects": list(f["quality_defects"])}
                 lines.append(f"- {rid} \"{title}\" (approval {f.get('approval')} DENIED)"
                              + (": failed checks " + _json(checks) if checks
                                 else ": the approver recorded no reasons; check it against every rule in 'What to "

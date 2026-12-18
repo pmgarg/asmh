@@ -166,7 +166,8 @@ class QualifiedTrialRunner:
                  sign: Callable[[str, Mapping[str, Any]], Mapping[str, Any]], service: str,
                  costs_of: Callable[[str], Mapping[str, float]], human_minutes_of: Callable[[str], Mapping[str, float]],
                  human: Any, protected_roots_of: Callable[[], Mapping[str, Any]],
-                 test_review: Any = None, verification_plane_of: Callable[[str], Any] | None = None, clock: Callable[[], datetime] | None = None, **conductor_kw: Any):
+                 test_review: Any = None, verification_plane_of: Callable[[str], Any] | None = None, clock: Callable[[], datetime] | None = None,
+                 requirement_review: Any = None, **conductor_kw: Any):
         if not getattr(runtime, "evaluation", False) or not getattr(runtime, "require_qualification", False):
             raise PolicyDenied("a registered trial runs only on an evaluation runtime that requires its composed "
                                "qualification (CP15-01, C1)")
@@ -181,6 +182,10 @@ class QualifiedTrialRunner:
             raise PolicyDenied("a registered trial runs only with the human test-review qualification path composed "
                                "(CP19-05)")
         self.test_review = test_review
+        # checkpoint 23 fix wave Fruntime-01: the person's signed requirement review and stakeholder map
+        # (asmh.evals.requirement_review.SignedRequirementReview: packets written, signed decisions ingested) as a
+        # conductor worker. Without it the trial waits at REQUIREMENTS for them (never decided by a stand-in)
+        self.requirement_review = requirement_review
         # CP19-07 (S1.9.1/S1.17.1/S1.18.1/S1.18.4): verification, system verification and merge run on D's production
         # plane composed for this trial's project, never on caller-supplied stand-ins
         if not callable(verification_plane_of):
@@ -285,11 +290,13 @@ class QualifiedTrialRunner:
                 kw.pop("keep_ending_outcomes", None)                     # Fe2e-01: never switched off by a caller
                 self.test_review.inner = self.human                       # every other approval: the runner's human
                 workers = {**dict(kw.pop("workers", None) or {}), **self._plane_workers(pid),
-                           "qualification test review": self.test_review.step}
+                           "qualification test review": self.test_review.step,
+                           **({"requirement review": self.requirement_review.step}
+                              if self.requirement_review is not None else {})}
                 conductor = Conductor(self.cp, pid, human=self.test_review, launcher=self.runtime,
                                       protected_sources=self.protected_sources(pid), authorization=a,
                                       protocol_of=self.protocol_of, trust_of=self.trust_of, execution_of=execution_of,
-                                      workers=workers, qualification=self.test_review.problems,
+                                      workers=workers, qualification=self._qualification,
                                       keep_ending_outcomes=True, **kw)       # cp22 Fe2e-01: what it signs is kept
                 rec = conductor.run()                                     # boundaries 2/3: continues its limits
                 if rec.outcome in WAITING_OUTCOMES:                       # CP19-06: open, resumable, not finished
@@ -299,6 +306,19 @@ class QualifiedTrialRunner:
                 record = self._finish(a, self.pre.entry(trial_id), registration, pid, rec, execution_of())
             self.register.finish(trial_id, execution=record)
             return record
+
+    def _qualification(self, project_id: str) -> list[str]:
+        """The qualified trial's completion gate: the human TEST_REVIEW qualification (CP19-05) and, Fcold-04 (C06.7
+        "a DEVELOPMENT review is never qualified evidence"), the project's stakeholder map and every requirement
+        review that gates its requirements re-verified as owner-signed HUMAN decisions against the reviewer register
+        (asmh.req.api.qualified_review_problems; the record's `use` label alone is never trusted). A DEVELOPMENT or
+        unsigned review keeps the trial from DONE, so it is never signed as a qualified execution."""
+        from asmh.core.api import ReadView
+        from asmh.req.api import qualified_review_problems
+        out = list(self.test_review.problems(project_id) or ())
+        with self.cp.store.read() as u:
+            out += qualified_review_problems(ReadView(u), project_id, self.trust_of())
+        return out
 
     def _recovered(self, trial_id: str) -> None:
         """Checkpoint 22 full review Fcore-02 (FR-CP-05, S1.3.2, C02.7): every (re)start of a trial runs on a plane
