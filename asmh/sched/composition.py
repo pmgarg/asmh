@@ -736,6 +736,7 @@ class ControlPlane:
         self._dependencies: dict[str, DependencyController] = {}
         self.dispatcher.register("gate.evaluate", "C14.evaluator", self._gate_evaluate)
         self.dispatcher.register("checkpoint.tag_last_good", "C02.checkpoints", self.checkpoints.handle_tag_last_good)
+        self._data_protection: Any = None                  # compose_data_protection (cp22 Fpolicy-05)
         # cp22 Fpolicy-02 (FR-SM-07/FR-GT-05): every activation of a new signed bundle is announced as a new POLICY
         # version (Replanner.new_version) to the projects that depend on a bundle, in the fan-out's transaction
         observe = getattr(getattr(self.policy_engine, "registry", None), "observe", None)
@@ -763,6 +764,43 @@ class ControlPlane:
                 self.engine, project_id=pid, node={"type": "POLICY", "id": POLICY_NODE_ID, "version": digest},
                 actor={"id": CONTROL_PLANE, "kind": "service"}, idempotency_key=f"policy-version:{digest}")
         return out
+
+    def compose_data_protection(self, *, data_root: Any, signer: Any, operations_project: str,
+                                backups_root: Any = None, drills_root: Any = None,
+                                other_stores: Mapping[str, Any] | None = None,
+                                retention_days: Mapping[tuple[str, str], int] | None = None,
+                                kms_backup_window_s: float = 7 * 86400.0) -> Any:
+        """S1.13.1/S1.13.2/S1.13.4 (NFR-PR-01/02/03/07) on this plane (cp22 Fpolicy-05): B's per-project encrypted,
+        data-classed ProtectedStore with its KMS under `data_root` (0700), the LifecycleJob (retention, legal holds,
+        crypto-shredding, signed deletion proofs by `signer` as asmh-lifecycle-manager, recorded on the plane), and,
+        with `backups_root`, the BackupSchedule over the plane's durable state store, the protected data store and
+        `other_stores` (e.g. {"evidence": path}). The KMS is NOT copied into data backups (crypto-shredding reaches
+        every backup); the drill proves the restored data decrypts with the KMS's keys. `maintenance(operations_project)`
+        then runs: data_lifecycle and kms_backup daily, backup daily, restore_drill monthly. Composed once."""
+        from pathlib import Path
+        from types import SimpleNamespace
+        from asmh.security.api import BackupSchedule, Kms, LifecycleJob, ProtectedStore, restored_sample_problems
+        if self._data_protection is not None:
+            raise Conflict("data protection is already composed on this control plane")
+        root = Path(data_root)
+        root.mkdir(parents=True, exist_ok=True)
+        os.chmod(root, 0o700)
+        kms = Kms(root / "kms.sqlite", clock=self.clock.ts, backup_window_s=kms_backup_window_s)
+        store = ProtectedStore(root / "protected.sqlite", kms, clock=self.clock.ts, retention_days=retention_days,
+                               log=lambda e: logging.getLogger("asmh.lifecycle").info("%s", dict(e)))
+        backups = None
+        if backups_root is not None:
+            backups = BackupSchedule(
+                self.engine, operations_project, stores={"data": store.path, **dict(other_stores or {})},
+                backups_root=backups_root, drills_root=drills_root or Path(backups_root).with_name("drills"),
+                clock=self.clock.ts,
+                verify_restored=lambda clean, m: restored_sample_problems(kms, clean / m["stores"]["data"]["file"],
+                                                                         live=store),
+                notes={"kms": "not in data backups: the KMS keeps its own wrapped-key snapshots (Kms.backup, rotated "
+                              f"after {kms_backup_window_s:.0f} s) so a destroyed data key leaves every backup"})
+        self._data_protection = SimpleNamespace(kms=kms, store=store, project=operations_project, backups=backups,
+                                                lifecycle=LifecycleJob(store, signer=signer, engine=self.engine))
+        return self._data_protection
 
     def restale_approvals(self, project_id: str) -> list[str]:
         """FR-GT-05 for every subject type (decisions, commits, test bodies, artifacts, evidence, policy bundles): the
@@ -1048,8 +1086,11 @@ class ControlPlane:
             {"inventory": inventory is not None, "suppliers": getattr(inventory, "suppliers", None) is not None})
 
         def build(start_request: Mapping) -> RoutedGateway:
-            g = RoutedGateway(ledger_run, requirements_of(start_request), routes, ledger, dict(transports),
-                              inventory=inventory, risk_class=risk_class, observed_version=observed_version,
+            # cp22 Fpolicy-07: the run's committed terms are a floor under the caller's: the project's risk class
+            # (the stricter one wins) and the task's recorded data classes (added to the run's requirements)
+            req, risk = self._run_model_terms(start_request.get("run_id"), requirements_of(start_request), risk_class)
+            g = RoutedGateway(ledger_run, req, routes, ledger, dict(transports),
+                              inventory=inventory, risk_class=risk, observed_version=observed_version,
                               run_budget=self.budget, run_id=start_request["run_id"], ledger_path=ledger_path,
                               reservation_purpose=reservation_purpose)
             cap = process_budget
@@ -1060,6 +1101,30 @@ class ControlPlane:
                 g.gateway.budget = cap
             return g
         return build
+
+    def _run_model_terms(self, run_id: Any, req: Any, risk_class: str) -> tuple[Any, str]:
+        """(requirements, risk class) for a run's model gateway, never weaker than committed state: the run's
+        project's `risk_class` when stricter than the caller's, and the run's task's `data_classes` added to the
+        requirements' (a route must then allow them). A run not in state keeps the caller's terms (its calls are
+        refused by the run budget, which reserves only for a committed run)."""
+        from dataclasses import replace as _replace
+        from asmh.sched.admission import RISK_ORDER
+        with self.store.read() as u:
+            run = u.projections.get("execution_run", run_id) if isinstance(run_id, str) else None
+            pid = run.data.get("project_id") if run is not None else None
+            project = u.projections.get("project", pid) if isinstance(pid, str) else None
+            task = u.projections.get("task", run.data.get("task_id")) if run is not None else None
+        if run is None:
+            return req, risk_class
+        committed_risk = (project.data.get("risk_class") if project is not None else None)
+        if committed_risk not in RISK_ORDER:
+            raise PolicyDenied(f"run {run_id}: its project has no committed risk class (the model route is refused)")
+        risk = max(risk_class, committed_risk, key=RISK_ORDER.index) if risk_class in RISK_ORDER else committed_risk
+        classes = frozenset(c for c in (task.data.get("data_classes") or ()) if isinstance(c, str)) \
+            if task is not None else frozenset()
+        if classes - frozenset(req.data_classes):
+            req = _replace(req, data_classes=frozenset(req.data_classes) | classes)
+        return req, risk
 
     def model_inventory_problems(self) -> list[str]:
         """Why this plane's model path does not enforce the model inventory (S1.17.3, FR-POL-12) and the supplier
@@ -1486,6 +1551,14 @@ class ControlPlane:
             jobs.register("intent_reconcile", 60.0, self._reconciler.reconcile_pending)
         if project_id in self._gates:
             self._gates[project_id].register_jobs(jobs)
+        dp = self._data_protection
+        if dp is not None and project_id == dp.project:       # cp22 Fpolicy-05: the composed data protection jobs
+            jobs.register("data_lifecycle", 86400.0, dp.lifecycle.run)
+            jobs.register("kms_backup", 86400.0, dp.kms.backup)
+            if dp.backups is not None:
+                jobs.register("backup", 86400.0, dp.backups.backup)
+                if restore is None:
+                    restore = dp.backups.drill
         if restore is not None:
             jobs.register("restore_drill", restore_every_s, restore)
         return jobs

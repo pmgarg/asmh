@@ -222,3 +222,204 @@ def test_denials_are_counted_per_run_across_engine_objects(base_registry):
     r2 = [d2.decide(run_view(), request("launch_rocket", {"n": i}))["reasons"] for i in range(2)]
     assert all("retry_after_deny" in r and "rejection_limit_reached" in r for r in r2), r2
     assert e2.run_denials(run_view().run_id) == 5
+
+
+# ------------------------------------------------------------------------------------------ Fpolicy-04 (P2)
+class _Signer:
+    def __init__(self, fail=False):
+        self.fail, self.calls = fail, 0
+
+    def sign(self, identity, payload, payload_type):
+        from asmh.core.api import Unavailable
+        self.calls += 1
+        if self.fail:
+            raise Unavailable("signer zone unreachable")
+        return {"payload": "x", "payloadType": payload_type, "signatures": []}
+
+
+PRJ0 = "prj_01J00000000000000000000000"
+
+
+def test_crypto_shredded_data_key_leaves_the_kms_file(tmp_path):
+    """Fpolicy-04 (a). Pre-fix: the wrapped data key was still on disk in kms.sqlite / its WAL after the 'shred', and
+    with the KEK from the same file and a data backup taken before, the plaintext came back."""
+    from cryptography.hazmat.primitives.keywrap import InvalidUnwrap, aes_key_unwrap
+    import sqlite3
+    from asmh.security.privacy import Kms, ProtectedStore
+    kms = Kms(tmp_path / "kms.sqlite")
+    store = ProtectedStore(tmp_path / "data.sqlite", kms)
+    rid = store.write(PRJ0, "CUSTOMER_DATA", b"customer: Jane Roe, card 4111-1111-1111-1111")
+    store.backup(tmp_path / "data-backup.sqlite")
+    assert store.delete(PRJ0, [rid], reason="erasure", signer=_Signer())["proof"]["records"][0]["outcome"] == "DELETED"
+    kms._c.close()
+    store._c.close()
+    raw = b"".join(p.read_bytes() for p in tmp_path.glob("kms.sqlite*"))
+    keks = [r[0] for r in sqlite3.connect(tmp_path / "kms.sqlite").execute("SELECT key FROM kek")]
+    found = []
+    for i in range(len(raw) - 39):
+        for kek in keks:
+            try:
+                found.append(aes_key_unwrap(kek, raw[i:i + 40]))
+            except (InvalidUnwrap, ValueError):
+                pass
+    assert found == [], "a destroyed data key is still recoverable from the KMS file"
+
+
+def test_a_deletion_interrupted_before_its_proof_gets_the_proof_at_the_next_run(tmp_path):
+    """Fpolicy-04 (b). Pre-fix: with the signer down the record was DELETED with no proof, and the next retention run
+    returned [] (the record was no longer ACTIVE): no proof ever."""
+    from asmh.core.api import Unavailable
+    from asmh.security.privacy import Kms, ProtectedStore
+    now = [1_000_000.0]
+    kms = Kms(tmp_path / "kms.sqlite", clock=lambda: now[0])
+    store = ProtectedStore(tmp_path / "data.sqlite", kms, clock=lambda: now[0])
+    rid = store.write(PRJ0, "PROMPT_TRACE", b"trace")
+    now[0] += 91 * 86400
+    with pytest.raises(Unavailable):
+        store.retention_job(signer=_Signer(fail=True))
+    assert len(store.pending_deletions()) == 1               # the durable intent survives the failure
+    with pytest.raises(Unavailable):
+        store.retention_job(signer=_Signer(fail=True))       # still down: still pending, nothing lost
+    (out,) = store.retention_job(signer=_Signer())
+    assert [(r["record"], r["outcome"]) for r in out["proof"]["records"]] == [(rid, "DELETED")]
+    assert store.pending_deletions() == [] and [p["proof"]["proof_id"] for p in store.proofs()] == \
+        [out["proof"]["proof_id"]]
+
+
+def test_lifecycle_job_records_a_stored_proof_whose_plane_record_did_not_commit(tmp_path):
+    """Fpolicy-04 (b), LifecycleJob window. Pre-fix: a proof stored by the store but whose record:deletion_proof did
+    not commit was never recorded on the plane."""
+    from asmh.security.privacy import DELETION_RECORD, Kms, LifecycleJob, ProtectedStore
+    store_ = InMemoryStateStore()
+    p = Platform(store_, Clock())
+    kms = Kms(tmp_path / "kms.sqlite", clock=p.clock.ts)
+    data = ProtectedStore(tmp_path / "data.sqlite", kms, clock=p.clock.ts)
+    rid = data.write(PRJ0, "SPEC", b"spec")
+    out = data.delete(PRJ0, [rid], reason="owner request", signer=_Signer())   # the process stops here
+    LifecycleJob(data, signer=_Signer(), engine=p.eng).run()
+    with store_.read() as u:
+        recs = [x.data["proof_id"] for x in u.projections.list(f"record:{DELETION_RECORD}")]
+    assert recs == [out["proof"]["proof_id"]]
+
+
+# ------------------------------------------------------------------------------------------ Fpolicy-05/08 (P2/P3)
+@pytest.fixture
+def protected_plane(tmp_path, identity_keys):
+    from asmh.core.api import SqliteStateStore
+    from asmh.security.api import SigningService
+    from tests.dev.test_evidence import TRUST
+    from tests.dev.test_integration_flow import SVC
+    store = SqliteStateStore(tmp_path / "state.db")
+    p = Platform(store, Clock())
+    pid = new_id("prj")
+    p.eng.create("project", pid, project_id=pid, actor=SVC, idempotency_key="c",
+                 data={"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}})
+    signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST)
+    dp = p.cp.compose_data_protection(data_root=tmp_path / "data", signer=signer, operations_project=pid,
+                                      backups_root=tmp_path / "backups", drills_root=tmp_path / "drills",
+                                      retention_days={(pid, "PROMPT_TRACE"): 1})
+    return p, pid, dp
+
+
+def test_the_plane_composes_lifecycle_backup_and_drill_jobs(protected_plane):
+    """Fpolicy-05. Pre-fix: no ControlPlane composed ProtectedStore/LifecycleJob/BackupSchedule (AttributeError:
+    compose_data_protection); maintenance() registered no backup or lifecycle job."""
+    from asmh.core.api import NotFound
+    from asmh.security.privacy import DELETION_RECORD
+    p, pid, dp = protected_plane
+    trace = dp.store.write(pid, "PROMPT_TRACE", b"prompt: approve expense 42")
+    keep = dp.store.write(pid, "SPEC", b"managers approve expenses")
+    jobs = p.cp.maintenance(pid)
+    assert {"data_lifecycle", "kms_backup", "backup", "restore_drill"} <= set(jobs.jobs)
+    ran = jobs.run_due()
+    assert all(ran[n] == "RAN" for n in ("data_lifecycle", "kms_backup", "backup", "restore_drill")), ran
+    p.clock.advance(days=2)
+    assert jobs.run_due()["data_lifecycle"] == "RAN"
+    with pytest.raises(NotFound):
+        dp.store.read(pid, trace)
+    assert dp.store.read(pid, keep) == b"managers approve expenses"
+    with p.store.read() as u:
+        assert [[dict(o) for o in x.data["outcomes"]] for x in u.projections.list(f"record:{DELETION_RECORD}")] \
+            == [[{"record": trace, "outcome": "DELETED"}]]
+        (drill,) = [x.data for x in u.projections.list("record:restore_drill")]
+    assert drill["verdict"] == "PASS"
+
+
+def test_the_drill_fails_when_restored_data_cannot_be_decrypted(protected_plane):
+    """Fpolicy-08. Pre-fix: the drill only row-counted the data store, so a backup whose records no key can decrypt
+    (the KMS lost) still PASSed."""
+    from asmh.security.api import DrillFailed
+    p, pid, dp = protected_plane
+    dp.store.write(pid, "SPEC", b"managers approve expenses")
+    dp.backups.backup()
+    with dp.kms._lock:
+        dp.kms._c.execute("DELETE FROM dek")                  # the KMS's keys are lost
+    with pytest.raises(DrillFailed, match="KMS cannot decrypt"):
+        dp.backups.drill()
+
+
+# ------------------------------------------------------------------------------------------ Fpolicy-06 (P2)
+def test_gateway_redacts_tool_use_input_thinking_and_the_telemetry_patterns():
+    """Fpolicy-06. Pre-fix: tool_use input strings and thinking text were forwarded unredacted; github_pat_, bearer
+    tokens and card numbers passed (0 redactions)."""
+    import json
+    from asmh.security.model_routes import redact_request
+    akia, ghp, pat = "AKIAABCDEFGHIJKLMNOP", "ghp_" + "a" * 30, "github_pat_" + "B" * 30
+    msgs = [{"role": "user", "content": f"{pat} / Authorization: Bearer {'Zz9' * 10} / card 4111 1111 1111 1111 "
+                                        "/ git as builder@asmh.invalid"},
+            {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": f"the token is {ghp}", "signature": "sig-unchanged"},
+                {"type": "tool_use", "id": "toolu_1", "name": "shell",
+                 "input": {"command": f"aws configure set aws_access_key_id {akia}", "env": [akia]}}]}]
+    out, n = redact_request(json.dumps({"model": "m", "max_tokens": 10, "messages": msgs}).encode())
+    sent = out.decode()
+    for leaked in (akia, ghp, pat, "Zz9Zz9Zz9", "4111 1111 1111 1111"):
+        assert leaked not in sent, leaked
+    body = json.loads(sent)
+    blocks = body["messages"][1]["content"]
+    assert blocks[0]["signature"] == "sig-unchanged" and blocks[1]["id"] == "toolu_1" and blocks[1]["name"] == "shell"
+    assert "builder@asmh.invalid" in sent and n >= 6
+
+
+# ------------------------------------------------------------------------------------------ Fpolicy-07 (P3)
+def test_gateway_builder_takes_the_committed_risk_class_and_task_data_classes():
+    """Fpolicy-07. Pre-fix: the builder used the caller's risk_class ("LOW") and data classes (SOURCE_CODE) for a run
+    of a HIGH-risk project whose task records CUSTOMER_DATA."""
+    from asmh.core.store import projection
+    from asmh.security.api import RunRequirements
+    store = InMemoryStateStore()
+    p = Platform(store, Clock())
+    pid, tid, rid = new_id("prj"), new_id("tsk"), new_id("run")
+    with store.transaction() as u:
+        u.projections.put(projection("project", pid, "ACTIVE", 1, {"project_id": pid, "risk_class": "HIGH"}))
+        u.projections.put(projection("task", tid, "RUNNING", 1, {"project_id": pid, "data_classes": ["CUSTOMER_DATA"]}))
+        u.projections.put(projection("execution_run", rid, "RUNNING", 1, {"project_id": pid, "task_id": tid}))
+    req, risk = p.cp._run_model_terms(rid, RunRequirements(frozenset({"SOURCE_CODE"})), "LOW")
+    assert risk == "HIGH" and req.data_classes == frozenset({"SOURCE_CODE", "CUSTOMER_DATA"})
+
+
+# ------------------------------------------------------------------------------------------ Fpolicy-09 (P3)
+def test_run_token_claims_are_bound_to_the_runs_committed_task_and_project():
+    """Fpolicy-09. Pre-fix: `issue` signed any caller-supplied project/task claim for a run with a valid lease, and a
+    task without current_run_id lent its lease to any run id naming it."""
+    from asmh.core.api import PolicyDenied
+    from asmh.core.store import projection
+    from asmh.security.api import EngineRunLeases, WorkloadIdentityIssuer
+    store = InMemoryStateStore()
+    p = Platform(store, Clock())
+    pid, other, tid, rid = new_id("prj"), new_id("prj"), new_id("tsk"), new_id("run")
+    exp = p.clock.ts() + 600
+    with store.transaction() as u:
+        u.projections.put(projection("task", tid, "RUNNING", 1, {"project_id": pid, "lease_token": 3,
+                                                                  "lease_id": "lse_01J00000000000000000000001", "lease_expires": exp}))
+        u.projections.put(projection("execution_run", rid, "RUNNING", 1, {"project_id": pid, "task_id": tid}))
+    leases = EngineRunLeases(p.eng)
+    assert leases.lease(rid) is None                          # no current_run_id: the lease is lent to no run
+    with store.transaction() as u:
+        t = u.projections.get("task", tid)
+        u.projections.put(projection("task", tid, "RUNNING", 2, {**dict(t.data), "current_run_id": rid}))
+    iss = WorkloadIdentityIssuer({"k1": b"k" * 32}, "k1", leases, clock=p.clock.ts)
+    iss.issue(run_id=rid, task_id=tid, project_id=pid, fencing_token=3, audience="control_plane_run_api")
+    with pytest.raises(PolicyDenied, match="committed task and project"):
+        iss.issue(run_id=rid, task_id=tid, project_id=other, fencing_token=3, audience="control_plane_run_api")
