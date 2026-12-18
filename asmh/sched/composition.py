@@ -72,6 +72,7 @@ from asmh.arch.api import current_design_record
 from asmh.sched.proposals import ProposalPipeline, committed_profiles, design_committers, planner_committers
 from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
+from asmh.sched.waits import WAIT_SUBJECT, WaitBounds, wait_binds
 from asmh.sched.predicates import ControlPredicates
 from asmh.sched.project import CONTROL_PLANE, EXCLUSION_RECORD, ProjectLifecycle, system_failure_routed
 from asmh.sched.replanner import TASK_LIVE, Replanner
@@ -90,6 +91,7 @@ from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, 
 from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
 from asmh.verify.api import judged_review_binds, persistent_protected_store, requirements_view, system_failure
+from asmh.verify.api import request_system_rerun, system_limitation
 from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds
 from asmh.thread.api import proposal_committers as thread_committers
 from asmh.verify.api import (task_verification_guards, DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
@@ -647,6 +649,7 @@ class ControlPlane:
                               RESOLUTION_SUBJECT: request_resolution_binds,   # C: owner resolution (CR-0021)
                               # C: the human REQUIREMENT_REVIEW verdict record (cp22 F-runtime-02, C06.7)
                               QUALITY_SUBJECT: requirement_review_binds,
+                              WAIT_SUBJECT: wait_binds,     # A: escalated persistent wait (checkpoint 23 B7)
                               # B: policy ASK approvals (PEP run path, dep.add, the dependency view review) bind the
                               # active signed bundle (cp22 Fpolicy-01: without it no policy ASK could be granted)
                               **({ASK_SUBJECT: policy_scope_binds(self.policy_engine.registry)}
@@ -749,7 +752,10 @@ class ControlPlane:
                                                 checkpoint=run_checkpointer(self.engine, self.checkpoints.write,
                                                                             workspace_path_of=self.run_work_tree_of)
                                                 if self.run_work_tree_of is not None else None)
-        self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts)
+        # checkpoint 23 B7: bounded persistent waits; a deferred effect parked after its bounded retries (C02.8) is a
+        # terminal disposition escalated to the owner (alert at park time, and the parked_effects sweep after a crash)
+        self.waits = WaitBounds(self.engine, clock=self.clock.dt)
+        self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts, alert=self._outbox_parked)
         self._reconciler: Reconciler | None = None
         self._gates: dict[str, GateService] = {}
         self._integration: dict[str, IntegrationController] = {}
@@ -1939,6 +1945,7 @@ class ControlPlane:
         # T10 once the lease runs out, instead of RUNNING forever (real-model run 9)
         jobs.register("lease_reap", HEARTBEAT, lambda: self.leases.reap(project_id))
         jobs.register("approval_expiry", 60.0, self.approvals.expire_due)
+        jobs.register("parked_effects", 60.0, lambda: self.escalate_parked_effects(project_id))    # checkpoint 23 B7
         jobs.register("approval_restale", 60.0, lambda: self.restale_approvals(project_id))   # cp22 Fpolicy-02
         if self.policy_engine is not None:
             jobs.register("policy_version", 60.0, self.announce_policy_bundle)               # cp22 Fpolicy-02
@@ -2276,10 +2283,21 @@ class ControlPlane:
             if f is None or system_failure_routed(view, project_id, f["record"]):
                 return None
         if not f.get("failure_class"):
+            # checkpoint 23 B7 (CR-DRAFT-D-system-verification-dead-end, option A: no new K2 transition): K2 has no
+            # exit for a non-repairable FAIL, so the project is HELD and the owner gets ONE explicit ESCALATION naming
+            # the record, candidate, classes and diagnosis (never PASS, never silent); P12 still needs PASS evidence
+            why = (f"diagnosis {f['diagnosis'].get('recovery_class')} / {f['diagnosis'].get('recovery_action')}: "
+                   f"no repairable class, P11 not fired")
+            esc = self._system_escalation(project_id, f"system-failure:{f['record']}", f["record"],
+                                          f"system verification FAILED with no repairable class ({why})",
+                                          {"system_record": f["record"], "system_request": f["request_id"],
+                                           "candidate": f["candidate"], "failure_classes": list(f["failure_classes"]),
+                                           "diagnosis": {k: f["diagnosis"].get(k) for k in
+                                                         ("label", "recovery_class", "recovery_action")}})
+            if esc is None:
+                return None
             return {"action": "SYSTEM_FAILURE_NOT_REPAIRABLE", "record": f["record"],
-                    "failure_classes": list(f["failure_classes"]),
-                    "reason": f"diagnosis {f['diagnosis'].get('recovery_class')} / "
-                              f"{f['diagnosis'].get('recovery_action')}: no repairable class, P11 not fired"}
+                    "failure_classes": list(f["failure_classes"]), "reason": why, **esc}
         cmd = Command("project", project_id, "P11", prj.version, {"id": CONTROL_PLANE, "kind": "service"},
                       f"system-failed:{f['record']}", project_id,
                       guard_inputs={"system_outcome": "FAIL", "failure_class": f["failure_class"],
@@ -2287,8 +2305,82 @@ class ControlPlane:
         try:
             self.engine.transition(cmd)
         except AsmhError as e:
-            return {"action": "P11_REFUSED", "record": f["record"], "reason": f"{type(e).__name__}: {e}"}
+            # checkpoint 23 B7: a P11 that keeps being refused is a counted wait (escalated at the bound), never a
+            # silent loop
+            why = f"{type(e).__name__}: {e}"
+            b = self.waits.observe(project_id, f"system-route:{f['record']}", f"P11 refused: {why}",
+                                   details={"system_record": f["record"]})
+            return {"action": "P11_REFUSED", "record": f["record"], "reason": why, "bound": b}
         return {"action": "P11", "record": f["record"], "failure_class": f["failure_class"]}
+
+    def route_system_limitation(self, project_id: str) -> dict | None:
+        """Checkpoint 23 B7 (CR-DRAFT-D-system-verification-dead-end option A; no new K2 transition): the project's
+        latest system verification of the current request is UNVERIFIABLE (a gap, no evidence, an uncovered criterion,
+        missing product validation). The first one gets ONE automatic re-run (a new system request, deterministic per
+        record); an UNVERIFIABLE re-run holds the project and raises ONE owner ESCALATION. None: nothing to route."""
+        with self.store.read() as u:
+            view = ReadView(u)
+            prj = view.projection("project", project_id)
+            lim = system_limitation(view, project_id) if prj is not None and prj.state == "VERIFICATION" else None
+        if lim is None:
+            return None
+        key = f"system-limitation:{lim['record']}"
+        if lim["rerun_of"] is None and self.waits.record(project_id, key) is None:
+            req = request_system_rerun(self.engine, project_id, lim["record"], clock=self.clock.iso,
+                                       reason="UNVERIFIABLE: one automatic re-run (checkpoint 23 B7)")
+            return {"action": "SYSTEM_RERUN", "record": lim["record"], "request": req}
+        esc = self._system_escalation(project_id, key, lim["record"],
+                                      "system verification UNVERIFIABLE " + ("again after its automatic re-run"
+                                                                             if lim["rerun_of"] else "(re-run spent)"),
+                                      {"system_record": lim["record"], "system_request": lim["request_id"],
+                                       "candidate": lim["candidate"], "rerun_of": lim["rerun_of"],
+                                       "problems": lim["problems"]})
+        return None if esc is None else {"action": "SYSTEM_UNVERIFIABLE", "record": lim["record"], **esc}
+
+    def _system_escalation(self, project_id: str, key: str, record_id: str, reason: str,
+                           details: Mapping[str, Any]) -> dict | None:
+        """Hold + owner ESCALATION for a system result K2 has no transition for (once per record; see WaitBounds).
+        After the owner GRANTS the escalation and releases the hold, the system verification runs again (a new request
+        for the record, per release); a DENIED or lapsed ask with the hold released is escalated again."""
+        if self.waits.owner_granted(project_id, key):
+            cur = self.waits.record(project_id, key) or {}
+            gen = int(cur.get("generation", 0))
+            req = request_system_rerun(self.engine, project_id, record_id, clock=self.clock.iso,
+                                       reason="re-run after the owner's escalation decision", generation=gen + 1)
+            return {"wait": "OWNER_RELEASED", "request": req}
+        b = self.waits.escalate(project_id, key, reason, details=details)
+        return {"wait": b["action"], "escalation": b.get("escalation"), "wait_record": b["record"]}
+
+    def _outbox_parked(self, item: Any) -> None:
+        """C02.8 alert of the dispatcher: a deferred effect PARKED after its bounded retries is a terminal disposition:
+        its project is held and the owner gets one ESCALATION (escalate_parked_effects also sweeps after a crash)."""
+        try:
+            self.escalate_parked_effects(only=(item.event_id, item.effect))
+        except AsmhError:
+            pass          # the dispatcher goes on; the parked_effects sweep escalates the row on its next run
+
+    def escalate_parked_effects(self, project_id: str | None = None, *, only: tuple[str, str] | None = None) -> list[dict]:
+        """Checkpoint 23 B7: every PARKED outbox row (of ``project_id``, or all) gets its owner escalation once (wait key
+        per event and effect; idempotent, durable: the sweep after a restart finds a row parked before the crash).
+        A row whose event names no project is reported only (no project to hold)."""
+        out = []
+        with self.store.read() as u:
+            rows = [(i, u.events.get(i.event_id)) for i in u.outbox.items("PARKED")
+                    if only is None or (i.event_id, i.effect) == only]
+        for item, ev in rows:
+            pid = ev.project_id if ev is not None else None
+            if project_id is not None and pid != project_id:
+                continue
+            if not isinstance(pid, str) or not pid:
+                out.append({"action": "PARKED_NO_PROJECT", "event": item.event_id, "effect": item.effect})
+                continue
+            b = self.waits.escalate(pid, f"outbox:{item.event_id}:{item.effect}",
+                                    f"deferred effect {item.effect} PARKED after {item.attempts} attempts",
+                                    details={"event_id": item.event_id, "effect": item.effect,
+                                             "attempts": item.attempts, "last_error": str(item.last_error or "")[:300]})
+            out.append({"action": "PARKED_ESCALATED", "event": item.event_id, "effect": item.effect,
+                        "wait": b["action"], "escalation": b.get("escalation"), "wait_record": b["record"]})
+        return out
 
     def exclude_from_increment(self, project_id: str, task_id: str, *, reason: str, actor: Mapping[str, str]) -> str:
         """Cold review N2-16: a human owner's explicit exclusion of a SUCCEEDED build task's verified candidate from the

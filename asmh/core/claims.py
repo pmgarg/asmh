@@ -157,6 +157,10 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/req/service.py::ensure_quality_review": (
         "NON_AUTHORITY", "trigger only (checkpoint 23 B2): a review of the current set whose REVIEW approval is "
         "REQUESTED, GRANTED or DENIED is not opened again; nothing is authorised by it"),
+    "asmh/sched/waits.py::owner_granted": (
+        "AUTHORITY", "checkpoint 23 B7: the owner's decision of an escalated persistent wait counts only when the "
+                     "approval IS that wait's (kind ESCALATION, project, subject = the wait record, target, binds = the "
+                     "escalation digest; WaitBounds._release) and the project hold is released"),
     "asmh/req/service.py::_request_ask": (
         "NON_AUTHORITY", "dedupe only (cp22 F-runtime-04): an ASK already requested or granted for exactly this "
         "consultation record (binds digest) is linked to it instead of asking the owner twice; resume still needs "
