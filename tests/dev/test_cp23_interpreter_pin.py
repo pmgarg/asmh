@@ -42,7 +42,12 @@ from asmh.evals import interpreter_pin as IP
 
 ROOT = Path(__file__).resolve().parents[2]
 UV = shutil.which("uv") or "/root/.local/bin/uv"
-UV_PY = Path(os.path.realpath(getattr(sys, "_base_executable", None) or sys.executable))
+# the uv-managed CPython this suite COPIES (whichever interpreter runs the tests: the dev venv or a system-Python venv)
+_RUNNING = Path(os.path.realpath(getattr(sys, "_base_executable", None) or sys.executable))
+_XY = f"{sys.version_info[0]}.{sys.version_info[1]}"
+_UV_PYS = sorted(Path(os.path.realpath(p)) for p in (Path.home() / ".local" / "share" / "uv" / "python").glob(
+    f"cpython-{_XY}.*-linux-*/bin/python{_XY}"))
+UV_PY = _RUNNING if "/uv/python/" in str(_RUNNING) else (_UV_PYS[-1] if _UV_PYS else _RUNNING)
 WHEELS = Path(os.environ.get("ASMH_WHEEL_STORE") or Path.home() / ".cache" / "asmh-wheels")
 PLANT = ("json/__init__.py", "pathlib.py", "subprocess.py", "tomllib/__init__.py")
 

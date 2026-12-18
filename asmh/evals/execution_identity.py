@@ -47,8 +47,8 @@ AS IT IS ON DISK and the interpreter that runs it:
   ``tools/verify_interpreter_pin.sh`` before Python starts (the root of trust: see interpreter_pin's bootstrap limit);
 * trust (``problems``): an identity is trustworthy only when the checkout is clean (``dirty`` False) and both
   UNEXPECTED lists are empty, the interpreter carries a pin verdict, and no runtime value is null.
-  ``asmh.evals.trial_resume`` refuses to begin or resume a trial without it (the kept record's identity and this process's), before any carried state is loaded or any model
-  is called; the paid entry points check it before they compose anything paid (``require_trusted``) and then send
+  ``asmh.evals.trial_resume`` refuses to begin or resume a trial without it (the kept record's identity and this
+  process's), before any carried state is loaded or any model is called; the paid entry points check it before they compose anything paid (``require_trusted``) and then send
   every later import's bytecode to a fresh private cache (``isolate_bytecode``), so a ``__pycache__`` file planted
   after the check is never read.
 

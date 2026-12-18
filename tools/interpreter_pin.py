@@ -5,8 +5,10 @@ interpreter being pinned: ``make`` checks the target installation's bytes agains
 and only then starts the target (``-I -S``) to read its version, bytecode tag and paths.
 
   # uv-managed CPython: the python-build-standalone archive and the SHA-256 its release SHA256SUMS names
-  python3 -I tools/interpreter_pin.py make --python ~/.local/share/uv/python/cpython-3.12.13-linux-x86_64-gnu/bin/python3.12 \\
-      --archive cpython-3.12.13+20260718-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz --archive-sha256 5854aa6e...
+  python3 -I tools/interpreter_pin.py make \\
+      --python ~/.local/share/uv/python/cpython-3.12.13-linux-x86_64-gnu/bin/python3.12 \\
+      --archive cpython-3.12.13+20260718-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz \\
+      --archive-sha256 5854aa6e...
 
   # Ubuntu's system Python: every file (and link target) against the Debian package database's md5sums/conffiles
   python3 -I tools/interpreter_pin.py make --python /usr/bin/python3.12 --dpkg
