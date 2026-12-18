@@ -44,6 +44,10 @@ def records(p, kind):
 
 
 def test_the_planes_jobs_back_up_and_the_monthly_drill_restores_into_a_clean_directory(plane):
+    """Proves AT-NFR-PR-07: the plane's monthly restore_drill job restores the state store (with its event log) and the
+    evidence store from the daily backup into a clean directory and records the measured RPO and RTO against their
+    targets (the encrypted variant with the KMS restored from its separate custodian is
+    test_cp22d_data_protection.py::test_the_kms_key_backup_goes_to_the_separate_custodian_and_the_drill_restores_from_it)."""
     p, pid, sched, jobs, clock, tmp = plane
     out = jobs.run_due()
     assert out["backup"] == "RAN" and out["restore_drill"] == "RAN", out
