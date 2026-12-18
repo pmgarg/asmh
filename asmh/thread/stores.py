@@ -31,11 +31,45 @@ from asmh.core.api import Conflict, NotFound, PolicyDenied, ValidationError, can
 _HEX = set("0123456789abcdef")
 
 
+# K5 data classes a plane store may hold (SECRET lives only in the vault). Mirrors common.schema.json#/$defs/dataClass
+STORE_DATA_CLASSES = frozenset({"SOURCE_CODE", "SPEC", "PROMPT_TRACE", "PROJECT_MEMORY", "TEST_DATA", "CUSTOMER_DATA",
+                                "EVIDENCE_AUDIT"})
+
+
+def _require_tag(tag: Any, what: str) -> str:
+    """cp22d Fpolicy-05 (NFR-PR-01): a write without a valid K5 data-class tag is refused (fail closed)."""
+    if tag == "SECRET":
+        raise PolicyDenied(f"{what} refused: SECRET is stored only in the vault")
+    if not isinstance(tag, str) or tag not in STORE_DATA_CLASSES:
+        raise ValidationError(f"{what} refused: data-class tag {tag!r} is not a K5 data class (NFR-PR-01)")
+    return tag
+
+
+def _sensitive_gate(cipher: Any, tag: str) -> None:
+    """Checkpoint 23 fix wave 2 (Fpolicy-08 / P2-POLICY-CORE-03): a store built with the plane's cipher applies the
+    plane's sensitive-class gate (CUSTOMER_DATA refused while data protection is not proved), whoever built it."""
+    gate = getattr(cipher, "sensitive_gate", None)
+    if gate is not None:
+        gate(tag)
+
+
 class ArtifactStore:
-    def __init__(self, root: str | os.PathLike):
-        self.root = Path(root)
+    """cp22d Fpolicy-05: every object carries its K5 data class (`put(data, data_class=...)`, kept beside the object as
+    `<digest>.class`, read-only); an untagged put is refused, and the same bytes stored again under another class are
+    refused (one object, one class: its retention and model exposure follow it)."""
+
+    def __init__(self, root: str | os.PathLike, *, project_id: str | None = None, cipher: Any = None):
+        """cp23 B1 (Fpolicy-05, NFR-PR-04): with `cipher` (asmh.security ProjectCipher) the store is bound to ONE
+        project and every object is sealed on disk under that project's content key, its digest and data class bound
+        as associated data (the path stays the plaintext digest: content addressing); `get` opens and re-hashes."""
+        if cipher is not None and not (isinstance(project_id, str) and project_id.startswith("prj_")):
+            raise ValidationError("an encrypted artifact store is bound to one project (prj_ id)")
+        self.root, self.project_id, self.cipher = Path(root), project_id, cipher
         self.root.mkdir(parents=True, exist_ok=True)
         os.chmod(self.root, 0o700)
+
+    def _aad(self, digest: str, tag: str) -> dict[str, Any]:
+        return {"store": "artifact", "digest": digest, "class": tag}
 
     def _path(self, digest: str) -> Path:
         if not (isinstance(digest, str) and digest.startswith("sha256:") and len(digest) == 71
@@ -44,24 +78,41 @@ class ArtifactStore:
         h = digest[7:]
         return self.root / h[:2] / h
 
-    def put(self, data: bytes) -> str:
+    def put(self, data: bytes, *, data_class: str | None = None) -> str:
+        tag = _require_tag(data_class, "artifact write")
+        _sensitive_gate(self.cipher, tag)
         if not isinstance(data, (bytes, bytearray)):
             raise ValidationError("artifacts are stored as bytes")
         digest = "sha256:" + hashlib.sha256(data).hexdigest()
         p = self._path(digest)
         p.parent.mkdir(exist_ok=True)
+        tag_path = p.with_name(p.name + ".class")
         try:
             fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
         except FileExistsError:
             self.get(digest)                    # existing object must still match its digest
+            if self.data_class(digest) != tag:
+                raise Conflict(f"artifact {digest} is stored as {self.data_class(digest)}, not {tag}")
             return digest
         try:
+            tag_path.unlink(missing_ok=True)          # a tag left by an interrupted put of these same bytes
+            tfd = os.open(tag_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+            with os.fdopen(tfd, "w") as f:
+                f.write(tag)
+        except BaseException:
+            os.close(fd)
+            os.unlink(p)
+            raise
+        try:
+            body = bytes(data) if self.cipher is None else self.cipher.seal(self.project_id, self._aad(digest, tag),
+                                                                           bytes(data))
             with os.fdopen(fd, "wb") as f:
-                f.write(data)
+                f.write(body)
                 f.flush()
                 os.fsync(f.fileno())
         except BaseException:
             os.unlink(p)
+            tag_path.unlink(missing_ok=True)
             raise
         return digest
 
@@ -74,12 +125,22 @@ class ArtifactStore:
         if not stat.S_ISREG(st.st_mode):
             raise Conflict(f"artifact {digest} is not a regular file")
         data = p.read_bytes()
+        if self.cipher is not None:
+            data = self.cipher.open(self.project_id, self._aad(digest, self.data_class(digest)), data)
         if "sha256:" + hashlib.sha256(data).hexdigest() != digest:
             raise Conflict(f"artifact {digest} was modified on disk (content no longer matches its digest)")
         return data
 
     def exists(self, digest: str) -> bool:
         return self._path(digest).exists()
+
+    def data_class(self, digest: str) -> str:
+        """The object's K5 data class. An object without its tag (stored before cp22d) is refused, not guessed."""
+        p = self._path(digest)
+        try:
+            return _require_tag(p.with_name(p.name + ".class").read_text().strip(), f"artifact {digest}")
+        except FileNotFoundError:
+            raise PolicyDenied(f"artifact {digest} carries no data-class tag (NFR-PR-01)") from None
 
     def overwrite(self, digest: str, data: bytes) -> None:
         """There is no overwrite: every attempt is refused (FR-DT-03)."""
@@ -124,10 +185,13 @@ def subject_key(record: Mapping[str, Any]) -> str:
 
 
 class EvidenceStore:
-    def __init__(self, path: str | os.PathLike, verifier: Any, *, project_id: str):
+    def __init__(self, path: str | os.PathLike, verifier: Any, *, project_id: str, cipher: Any = None):
+        """cp23 B1: with `cipher` every stored envelope (the evidence payload body) is sealed under the project's
+        content key; the index columns (ids, subject key, outcome, signer, payload digest) stay in clear and are bound
+        as associated data, so a row cannot be moved to another record, store or project."""
         if not isinstance(project_id, str) or not project_id.startswith("prj_"):
             raise ValidationError("an evidence store is bound to one project (prj_ id)")
-        self.project_id = project_id
+        self.project_id, self.cipher = project_id, cipher
         self._listeners: list[Callable[[str], None]] = []
         self.verifier = verifier
         self._lock = threading.Lock()
@@ -140,16 +204,35 @@ class EvidenceStore:
     def close(self) -> None:
         self._conn.close()
 
+    _COLS = "record_id, kind, evidence_id, subject_key, outcome, signer, payload_digest, envelope"
+
+    def _aad(self, row: tuple) -> dict[str, Any]:
+        return {"store": "evidence", "record_id": row[0], "kind": row[1], "evidence_id": row[2],
+                "subject_key": row[3], "outcome": row[4], "signer": row[5], "payload_digest": row[6]}
+
+    def _text(self, row: tuple) -> str:
+        """The envelope text of a stored row, opened when the store is encrypted (a plaintext row in an encrypted
+        store, or a sealed row that does not open for this row, is refused)."""
+        if self.cipher is None:
+            return row[7]
+        try:
+            sealed = json.loads(row[7])
+        except ValueError:
+            sealed = None
+        return self.cipher.open_json(self.project_id, self._aad(row), sealed)
+
     def _insert(self, row: tuple) -> None:
         record_id, envelope = row[0], row[-1]
         with self._lock:
-            cur = self._conn.execute("SELECT envelope FROM evidence WHERE record_id = ?", (record_id,)).fetchone()
+            cur = self._conn.execute(f"SELECT {self._COLS} FROM evidence WHERE record_id = ?", (record_id,)).fetchone()
             if cur is not None:
-                if cur[0] == envelope:
+                if self._text(cur) == envelope:
                     return                                     # byte-identical repeat: no-op
                 raise Conflict(f"record {record_id} already stored; evidence is append-only (overwrite refused)")
-            self._conn.execute("INSERT INTO evidence (record_id, kind, evidence_id, subject_key, outcome, signer, "
-                               "payload_digest, envelope) VALUES (?,?,?,?,?,?,?,?)", row)
+            if self.cipher is not None:
+                row = row[:-1] + (canonical_json(self.cipher.seal_json(self.project_id, self._aad(row), envelope)
+                                                 ).decode("utf-8"),)
+            self._conn.execute(f"INSERT INTO evidence ({self._COLS}) VALUES (?,?,?,?,?,?,?,?)", row)
 
     def on_revocation(self, listener: Callable[[str], None]) -> None:
         """Called with the evidence id after each NEW signed revocation is stored (gate/approval invalidation)."""
@@ -160,6 +243,8 @@ class EvidenceStore:
         rec = v.record
         if rec["project_id"] != self.project_id:
             raise PolicyDenied(f"evidence of project {rec['project_id']} refused by the store of {self.project_id}")
+        _require_tag(rec.get("data_class"), f"evidence {rec.get('id')}")      # cp22d Fpolicy-05 (NFR-PR-01)
+        _sensitive_gate(self.cipher, rec["data_class"])
         env_text = canonical_json(envelope).decode("utf-8")
         self._insert((rec["id"], "EVIDENCE", rec["id"], subject_key(rec), rec["result"]["outcome"],
                       v.signer_identity, v.payload_digest, env_text))
@@ -181,8 +266,25 @@ class EvidenceStore:
         return rec["revocation_id"]
 
     def _row(self, evidence_id: str, kind: str):
-        return self._conn.execute("SELECT envelope FROM evidence WHERE evidence_id = ? AND kind = ? ORDER BY seq "
-                                  "LIMIT 1", (evidence_id, kind)).fetchone()
+        row = self._conn.execute(f"SELECT {self._COLS} FROM evidence WHERE evidence_id = ? AND kind = ? ORDER BY seq "
+                                 "LIMIT 1", (evidence_id, kind)).fetchone()
+        return None if row is None else (self._text(row),)
+
+    def _envelopes(self, where: str, params: tuple = ()) -> list[str]:
+        return [self._text(r) for r in self._conn.execute(
+            f"SELECT {self._COLS} FROM evidence WHERE {where} ORDER BY seq", params).fetchall()]
+
+    def unsealed_count(self) -> int:
+        """cp23 B1: rows whose envelope is not sealed (0 on an encrypted store written only through it)."""
+        n = 0
+        for (e,) in self._conn.execute("SELECT envelope FROM evidence"):
+            try:
+                v = json.loads(e)
+            except ValueError:
+                v = None
+            if not (isinstance(v, dict) and v.get("asmh_sealed") == "v1"):
+                n += 1
+        return n
 
     def get(self, evidence_id: str) -> Mapping[str, Any]:
         """The evidence record, re-verified on every read (a tampered row is rejected, not served)."""
@@ -208,7 +310,7 @@ class EvidenceStore:
     def revocation_envelopes(self) -> list[dict[str, Any]]:
         """Every signed revocation envelope of this store, each verified before it is returned, in storage order."""
         out = []
-        for (e,) in self._conn.execute("SELECT envelope FROM evidence WHERE kind = 'REVOCATION' ORDER BY seq"):
+        for e in self._envelopes("kind = 'REVOCATION'"):
             env = json.loads(e)
             self.verifier.verify_revocation(env)
             out.append(env)
@@ -216,14 +318,13 @@ class EvidenceStore:
 
     def revoked_ids(self) -> set[str]:
         out = set()
-        for (env,) in self._conn.execute("SELECT envelope FROM evidence WHERE kind = 'REVOCATION'"):
+        for env in self._envelopes("kind = 'REVOCATION'"):
             out.add(self.verifier.verify_revocation(json.loads(env)).record["evidence_id"])
         return out
 
     def all_evidence(self) -> list[Mapping[str, Any]]:
         """Every evidence record of this project, re-verified on read (a tampered row raises, it is never served)."""
-        rows = self._conn.execute("SELECT envelope FROM evidence WHERE kind = 'EVIDENCE' ORDER BY seq").fetchall()
-        recs = [self.verifier.verify_evidence(json.loads(e)).record for (e,) in rows]
+        recs = [self.verifier.verify_evidence(json.loads(e)).record for e in self._envelopes("kind = 'EVIDENCE'")]
         return [r for r in recs if r["project_id"] == self.project_id]
 
     def by_subject(self, record_like: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -232,6 +333,5 @@ class EvidenceStore:
         if record_like.get("project_id", self.project_id) != self.project_id:
             raise PolicyDenied("cross-project evidence lookup refused")
         key = subject_key({**record_like, "project_id": self.project_id})
-        rows = self._conn.execute("SELECT envelope FROM evidence WHERE subject_key = ? AND kind = 'EVIDENCE' "
-                                  "ORDER BY seq", (key,)).fetchall()
-        return [self.verifier.verify_evidence(json.loads(e)).record for (e,) in rows]
+        return [self.verifier.verify_evidence(json.loads(e)).record
+                for e in self._envelopes("subject_key = ? AND kind = 'EVIDENCE'", (key,))]

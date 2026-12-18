@@ -100,6 +100,9 @@ def test_requirements_view_and_environment_come_from_committed_records():
         assert rv.digest == requirements_digest(v, p.prj)
     assert rv.mandatory_criteria == (f"{rid}.AC1",) and f"{rid}.AC1" in rv.known_criteria
     comp = compilation(p.prj, rid, [("TO-ADD", 2, [f"{rid}.AC1"])])
+    # CP23 setup: the shared compilation() helper now yields a routable API_OPERATION design (CP22-05); this test needs
+    # a UI design first, then an API one, to show the runtime kinds (and the browser image) follow the committed design
+    comp["interfaces"] = [dict(i, kind="UI_VIEW") for i in comp["interfaces"]]
     IF.manual_design(p, comp, review=False)
     assert pv.requirements(p.prj).approved_interfaces == tuple(comp["interfaces"])
     assert pv.runtime_interfaces(p.prj) == ["UI_VIEW"] and pv.service(p.prj).browser_image is not None

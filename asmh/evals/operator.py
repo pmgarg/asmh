@@ -277,8 +277,11 @@ class EvaluationOperator:
                 out.append(f"left {p.entity_id} for a human: {sorted(failed)}")
                 continue
             self._write_act(p.entity_id, project_id, d.pending(), extra, key=act)      # N06
+            # Fruntime-02 (pass 2): the submit is keyed by the content AND the attached set review, so an unchanged
+            # member returned with its set is submitted again once the revised set has a new review (keyed by the
+            # content only, its second Q01 replayed the first and never happened)
             requirements.submit_attached_spec(p.entity_id, actor=dict(OPERATOR),
-                                              idempotency_key=f"operator-spec:{p.entity_id}:{key[1]}")
+                                              idempotency_key=f"operator-spec:{p.entity_id}:{key[1]}:{key[2]}")
             self._write_act(p.entity_id, project_id, d, extra, key=act)
             # checkpoint 21 (CP19-01 pi-runtime drill): the act counts as done only once it took effect and its final
             # record is written. Marked before, an act that raised (the submit refused) stayed PENDING for good: the
@@ -549,7 +552,7 @@ def _spec_submit_effects(u: Any, project_id: str) -> list[dict]:
     event history: {requirement, version (requirement data version), review_binding_digest, event}."""
     out, last = [], {}
     for ev in u.events.since(0, project_id=project_id):
-        pr = ((ev.envelope.get("payload") or {}).get("projection") or {})
+        pr = ((ev.payload or {}).get("projection") or {})
         if pr.get("entity_type") != "requirement":
             continue
         rid, state, data = pr.get("entity_id"), pr.get("state"), thaw(pr.get("data") or {})

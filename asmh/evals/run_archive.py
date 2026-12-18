@@ -24,8 +24,13 @@ revoked in the run's store (archived with the run) or invalidated later (``evals
 vacuous results of runs 40/41/43, RM-43) never makes a positive case. A refusal is classified:
 
   REGRESSION          the case is a bound positive and a check that PASSED then refuses now: blocks the paid run;
-  CORRECT_REJECTION   the invalidation list names the test as defective: refusing it now is right;
-  STRENGTHENED        only checks the archived analysis did not have refuse it (a new or stricter check): listed;
+  NEW_CHECK_REFUSES_BOUND_POSITIVE
+                      the case is a bound positive and only checks the archived analysis did not have refuse it
+                      (checkpoint 22 FEVALS-05, owner decision 2026-12-18: run 44's class): blocks the paid run;
+  CORRECT_REJECTION   an owner invalidation SIGNED with an OWNER_APPROVER key of the governance ref's reviewer
+                      register, bound to this exact case, its evidence and every refusing check, names the test as
+                      defective (asmh.evals.replay_gate; FEVALS-05: a plain ``defective_test`` entry releases nothing);
+  STRENGTHENED        only checks the archived analysis did not have refuse a case WITHOUT PASS authority: listed;
   STILL_REFUSED       the analysis refused it then too;
   UNCONFIRMED         no bound positive (no evidence, revoked or invalidated evidence, stale test): listed.
 
@@ -56,8 +61,12 @@ format 3; digests only, never a body). Each case carries ``evidence_authority``:
                requirement, candidate or attempt, an attempt that ran another body of the test (a differing digest),
                ran no test with this handle, or did not pass it, a stale test.
 
-Only a PASS case can be a REGRESSION; every other refusal stays listed (UNCONFIRMED / CORRECT_REJECTION / STRENGTHENED
-/ STILL_REFUSED as above). Nothing is inferred from the whole-suite digest or the free-text ``result.details``.
+Only a case with verified PASS authority can be a REGRESSION or a NEW_CHECK_REFUSES_BOUND_POSITIVE; every other
+refusal stays listed (UNCONFIRMED / CORRECT_REJECTION / STRENGTHENED / STILL_REFUSED as above). Nothing is inferred from
+the whole-suite digest or the free-text ``result.details``. Checkpoint 22 FEVALS-05: an invalidation entry still keeps
+a case's evidence out of the bound-positive count (``evidence_authority`` EXCLUDED), but only an owner-signed one
+(asmh.evals.replay_gate: OWNER_APPROVER of the governance ref's register, bound to the case, its evidence, reason and
+every refusing check) releases a blocking classification; ``gate_bound_positive`` says whether the case still blocks.
 
 Archive completeness (ARCHIVE_INCOMPLETE, blocks like INCOMPLETE): ``archive.json`` declares what the archive must
 hold (files, the protected-test handles, the evidence ids the run's projections name, the projection count); a
@@ -158,7 +167,9 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import stat
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -194,7 +205,14 @@ INVENTORY_HEAD = "inventory-head.json"            # CP21-03: the root's MACed co
 INVENTORY_HEAD_FORMAT = "asmh-run-archive-inventory-head/1"
 INVENTORY_GENESIS_PREV = "sha256:" + "0" * 64
 INVENTORY_GENESIS_OPS = ("genesis", "rekey")
-INVENTORY_OPS = INVENTORY_GENESIS_OPS + ("prepare", "commit", "abort", "baseline_root", "baseline", "retire")
+INVENTORY_OPS = INVENTORY_GENESIS_OPS + ("prepare", "commit", "abort", "baseline_root", "baseline", "retire",
+                                         "adopt", "retire_key", "migrate_root", "migrate")      # CP22-04: the last four
+# CP22-04: the owner-operation entries of the chain; each written from CP23 carries the owner-signed authorization
+# (asmh.evals.replay_gate, OWNER_APPROVER of the governance register) that the gate re-verifies
+OWNER_ENTRY_OPS = ("baseline_root", "retire", "adopt", "retire_key", "migrate_root", "rekey")
+ROOT_UNKNOWN = "ROOT_UNKNOWN"                       # CP22-04: an archive root the runner's inventory never named
+NO_HISTORY = "NO_HISTORY"                           # CP22-04: an owner-signed first bootstrap, nothing committed since
+HISTORY = "HISTORY"
 INV_BOOTSTRAP, INV_VALID, INV_LOST, INV_INVALID, INV_ROLLBACK = (
     "BOOTSTRAP", "VALID", "INVENTORY_LOST", "INVENTORY_INVALID", "INVENTORY_ROLLBACK")
 # checkpoint 22 cold review C1-05: BOOTSTRAP is never ok by itself (a wiped runner looks the same); a first bootstrap
@@ -212,8 +230,17 @@ _REPO = Path(__file__).resolve().parents[2]
 INVALIDATIONS_FORMAT = "asmh-replay-invalidations/1"
 FILES = ("archive.json", "projections.jsonl", "protected-tests.json", "evidence.json")
 LEGACY_FILES = ("archive.json", "projections.jsonl", "protected-tests.json")
-BLOCKING = ("REGRESSION",)
+# FEVALS-05 (owner decision 2026-12-18 10:24 UTC, Option A with safeguards): a check the archived analysis did not have
+# that refuses a bound positive (verified, cryptographically bound PASS evidence of the exact test) blocks paid
+# execution like a regression of an existing check (run 44's class); STRENGTHENED stays for cases without PASS
+# authority (UNCONFIRMED legacy or unbound): listed, never blocking
+NEW_CHECK_REFUSES_BOUND_POSITIVE = "NEW_CHECK_REFUSES_BOUND_POSITIVE"
+BLOCKING = ("REGRESSION", NEW_CHECK_REFUSES_BOUND_POSITIVE)
 INCOMPLETE = "ARCHIVE_INCOMPLETE"
+# cp23 F-EVALS-03: the problem prefix of a test binding whose read FAILED at archive time (ARCHIVE_INCOMPLETE); the
+# second form is what archives written before this marker recorded for the same failure
+BINDING_UNREADABLE = "BINDING_UNREADABLE"
+_LEGACY_UNREADABLE = ("the test binding could not be read (", "the run's event log is unreadable (")
 AUTHORITY = ("PASS", "UNCONFIRMED", "EXCLUDED")
 EVIDENCE_AUTHORITY = "B EvidenceStore.get (signature and project re-verified) at archive time"
 BINDING_AUTHORITY = "D asmh.verify.api.evidence_tests over the project's event log at archive time"
@@ -545,7 +572,7 @@ def _retirable(root: Path, key: bytes | None) -> dict[str, dict]:
     return out
 
 
-def retire_key(root: Path, *, write: bool = False) -> dict:
+def retire_key(root: Path, *, write: bool = False, authorization: Any = None, trust: Any = None) -> dict:
     """The owner's step for archives this runner can no longer verify (CP21 cold review 3 N3-03): after a key
     rotation, or when the runner's key is lost (KEY_LOST) and cannot be restored. Lists every retirable archive
     (:func:`_retirable`) with the key_id its seal claims and its present digest; with ``write``, records them in the
@@ -564,15 +591,22 @@ def retire_key(root: Path, *, write: bool = False) -> dict:
                      if (root / f"run-{r}").is_dir() and seal_status(root / f"run-{r}")["status"] != SEALED) \
         if st is not None and st["status"] == INV_VALID else []
     out = {"archives": archives, "new_key": new_key, "written": False, "refused": refused,
-           "lost": _lost_with_key(root) if new_key else []}
+           "lost": _lost_with_key(root) if new_key else [],
+           "request": owner_op_request("retire_key", root, archives=archives, new_key=new_key)}
     if not write or not (archives or new_key):        # a lost key is replaced even when nothing is listed
         return out
+    auth = _authorize(out["request"], authorization, trust)       # CP22-04: the owner's signed act
     if new_key:
         with _inventory_lock(create=True):
             key, why = _seal_key(create=True)
             if key is None:
                 raise SealKeyError(why)
-            out["rekey"] = _rekey_inventory(root, key, archives)
+            out["rekey"] = _rekey_inventory(root, key, archives, auth)
+    elif st is not None and st["status"] == INV_VALID:            # the signed act is in the chain (applies once)
+        with _inventory_lock():
+            inv = _append(key, st["_inv"], {"op": "retire_key", "root": st["root"], "by": "owner",
+                                            "archives": sorted(archives), "authorization": auth})
+            _write_head(root, key, inv["head"])
     prev = retired_keys(root, key)
     entries = dict(prev["archives"]) if prev["status"] == "VALID" else {}
     at = _now()
@@ -938,12 +972,22 @@ def _root_view(entries: Iterable[Mapping], rid: str) -> dict:
     retired: dict[str, dict] = {}
     last = None
     for e in entries:
-        if e.get("root") != rid:
+        if e.get("root") != rid and e.get("from_root") != rid:
             continue
         op, last = e.get("op"), e.get("seq")
-        if op == "baseline_root":
+        if op in ("baseline_root", "genesis", "rekey", "adopt", "retire_key", "migrate_root"):
             continue
         run = str(e.get("run"))
+        if op == "migrate":                          # CP22-04: the owner's migration of a committed archive
+            if e.get("root") == rid:
+                pending.pop(run, None)
+                retired.pop(run, None)
+                committed[run] = {"digest": e.get("digest"), "seq": e.get("seq"), "op": op}
+            else:                                    # moved out of this root: never committed here again
+                committed.pop(run, None)
+                retired[run] = {"seq": e.get("seq"), "digest": e.get("digest"), "moved_to": None,
+                                "migrated_to": e.get("root")}
+            continue
         if op == "prepare":
             pending[run] = {"digest": e.get("digest"), "prev": (committed.get(run) or {}).get("digest"),
                             "seq": e.get("seq")}
@@ -1084,6 +1128,10 @@ def _inventory_problems(d: Path, seal: str) -> list[str]:
             if p is not None and p["digest"] == digest:
                 out.append(f"an interrupted archive write: prepared at inventory entry {p['seq']} but never "
                            "committed (recovery settles it)")
+            elif run in st["retired"] and st["retired"][run].get("migrated_to"):
+                out.append(f"migrated by the owner to another archive root at inventory entry "
+                           f"{st['retired'][run]['seq']}: a copy left or restored in the old root is never committed "
+                           "again (CP22-04)")
             elif run in st["retired"]:
                 out.append(f"retired by the owner at inventory entry {st['retired'][run]['seq']}: a retired archive "
                            "brought back is never committed again")
@@ -1136,8 +1184,9 @@ def _resolve_pending(root: Path, key: bytes, st: Mapping) -> tuple[list[dict], l
 
 
 def _expected_problems(st: Mapping, root: Path) -> list[dict]:
-    """Every archive the inventory committed (in ``root`` and in every other root it names) that is not where it was
-    committed: a missing directory, the whole root lost, or (in another root) a changed digest."""
+    """Every archive the inventory committed in ``root`` that is not where it was committed: a missing directory or the
+    whole root lost. CP22-04: :func:`replay` calls it for EVERY archive root the inventory names (and replays the
+    archives there), so another root's archives are no longer only checked for presence."""
     out = []
     root = Path(root)
     for run, c in sorted(st["committed"].items()):
@@ -1151,19 +1200,345 @@ def _expected_problems(st: Mapping, root: Path) -> list[dict]:
         if not (root / f"run-{run}").is_dir() and run not in st["committed"]:
             out.append({"archive": f"run-{run}", "root": root.name, "classification": ARCHIVE_LOST, "problems": [
                 f"an archive write prepared at inventory entry {p['seq']} was neither committed nor recovered"]})
-    for rid, v in sorted(st["other_roots"].items()):
-        other = Path(rid)
-        for run, c in sorted(v["committed"].items()):
-            d = other / f"run-{run}"
-            why = ("missing" + ("" if other.is_dir() else " (the whole archive root is missing)")) if not d.is_dir() \
-                else None if _content_digest(d) == c["digest"] else "changed since it was committed"
-            if why:
-                out.append({"archive": f"run-{run}", "root": other.name, "classification": ARCHIVE_LOST, "problems": [
-                    f"committed in another archive root of this runner at inventory entry {c['seq']} and {why}"]})
     return out
 
 
-def record_inventory(root: Path, *, write: bool = False) -> dict:
+# ------------------------------------------- owner-signed archive-authority operations (checkpoint 22 review CP22-04)
+def runner_binding() -> str:
+    """The identity of this runner's archive authority that an owner operation is bound to: the resolved seal key and
+    witness locations and the host name (a digest: no path is printed). Another config or witness directory is
+    another runner: an authorization signed for this one never applies there."""
+    return "sha256:" + hashlib.sha256(_canonical({
+        "seal_key": os.path.realpath(seal_key_path()), "witness": os.path.realpath(witness_path()),
+        "host": socket.gethostname()})).hexdigest()
+
+
+def _rid_digest(rid: str) -> str:
+    return "sha256:" + hashlib.sha256(str(rid).encode("utf-8")).hexdigest()
+
+
+def _file_digest(p: Path) -> str | None:
+    if not os.path.lexists(p):
+        return None
+    try:
+        if not stat.S_ISREG(os.lstat(p).st_mode):
+            return "not a regular file"
+        return "sha256:" + hashlib.sha256(Path(p).read_bytes()).hexdigest()
+    except OSError:
+        return "unreadable"
+
+
+def owner_op_request(op: str, root: Path, **items: Any) -> dict:
+    """What the owner signs for an archive-authority operation (the dry run prints it): the operation, this runner
+    (:func:`runner_binding`), the archive root (digest and name), the digests of the runner's inventory and witness
+    bytes AS THEY ARE NOW (so a signed operation applies once: every operation rewrites both) and its own items."""
+    root = Path(root)
+    return {"op": op, "binding": json.loads(_canonical({
+        "runner": runner_binding(), "root": _rid_digest(_root_id(root)), "root_name": root.name,
+        "inventory": _file_digest(inventory_path()), "witness": _file_digest(witness_path()), **items}))}
+
+
+def checkpoint_request(root: Path, *, checkpoints: Any = None, trust: Any = None) -> dict:
+    """cp23 fix wave 2 (F-EVALS-01): what the owner signs as an archive chain checkpoint (``replay_checks.py
+    --checkpoint-request`` prints it): this runner (:func:`runner_binding`), the archive root (digest and name), the
+    seal key id, the hash of the chain's genesis entry and its head (position and hash), read from the VALID inventory;
+    ``chain``: the inventory entries from genesis to the head (cp23 pass 3 P3-ER-01: the owner's CLI recomputes the
+    hash chain and checks itself that it extends every earlier checkpoint of the owner's governance list); ``extends``:
+    this runner's own dry-run diagnosis against the governance copy (``checkpoints``), for the workflow log only: it
+    is runner-written, so the owner's CLI never reads or shows it. InventoryError while the inventory is not VALID
+    for ``root``."""
+    from asmh.evals import replay_gate as RG
+    root = Path(root)
+    key, why = _seal_key(create=False)
+    if key is None:
+        raise InventoryError(f"no usable seal key: {why}")
+    with _inventory_lock():
+        st = inventory_state(root)
+        if st["status"] != INV_VALID:
+            raise InventoryError(f"the archive inventory is {st['status']}: " + "; ".join(st["problems"]))
+        entries = st["_inv"]["entries"]
+    rid = _rid_digest(_root_id(root))
+    extends = RG.archive_checkpoint_status(checkpoints, entries, runner=runner_binding(), root=rid,
+                                           key_id=_key_id(key), trust=trust)
+    return {"kind": RG.CHECKPOINT_REQUEST_KIND, "binding": json.loads(_canonical({
+        "runner": runner_binding(), "root": rid, "root_name": root.name, "key_id": _key_id(key),
+        "genesis": _entry_hash(entries[0]), "head": dict(st["head"])})),
+        "chain": json.loads(_canonical(list(entries))),
+        "extends": {"ok": bool(extends["generation"]) and not [p for p in extends["problems"]
+                                                                 if "MISMATCH" in p or "REFUSED" in p],
+                    "generation": extends["generation"], "head": extends["head"], "tail": extends["tail"],
+                    "problems": extends["problems"]}}
+
+
+def _authorize(request: Mapping, authorization: Any, trust: Any) -> dict:
+    """The owner-signed record authorizing exactly ``request`` (verified against the governance register), or
+    InventoryError: nothing is written."""
+    from asmh.evals import replay_gate as RG
+    probs = RG.archive_op_problems(authorization, request, trust)
+    if probs:
+        raise InventoryError(f"OWNER_AUTHORIZATION refused for {request.get('op')}: " + "; ".join(probs))
+    return json.loads(_canonical(dict(authorization)))
+
+
+def _known_roots(entries: Iterable[Mapping]) -> list[str]:
+    """Every archive root the inventory names, in order of first appearance."""
+    out: list[str] = []
+    for e in entries:
+        for k in ("root", "from_root"):
+            r = e.get(k)
+            if isinstance(r, str) and r and r not in out:
+                out.append(r)
+    return out
+
+
+def _has_history(entries: Iterable[Mapping]) -> bool:
+    """Anything was ever committed or retired (NO_HISTORY: only a first bootstrap / adoption since)."""
+    return any(e.get("op") in ("prepare", "commit", "baseline", "retire", "migrate")
+               or (e.get("op") == "rekey" and (e.get("previous") or e.get("lost_committed_archives")
+                                               or e.get("retired_archives")))
+               or (e.get("op") == "baseline_root" and e.get("replaces_lost_inventory")) for e in entries)
+
+
+# cp23 F-EVALS-01: the owner operation each inventory entry that carries an authorization records
+AUTHORIZED_OP_OF_ENTRY = {"genesis": "first_bootstrap", "adopt": "adopt_inventory", "baseline_root": "record_inventory",
+                          "retire": "retire_archive", "retire_key": "retire_key", "rekey": "retire_key",
+                          "migrate_root": "migrate_root"}
+
+
+def _inventory_digest_at(key: bytes, entries: list[Mapping], i: int) -> str | None:
+    """The digest of the inventory file as :func:`_write_inventory` wrote it holding ``entries[:i]`` (None: no
+    inventory yet): what :func:`owner_op_request` bound an operation appended at entry ``i`` to."""
+    if i <= 0:
+        return None
+    prefix = [dict(x) for x in entries[:i]]
+    body = {"format": INVENTORY_FORMAT, "key_id": _key_id(key), "entries": prefix,
+            "head": {"seq": i - 1, "hash": _entry_hash(prefix[-1])}}
+    data = json.dumps({**body, "mac": _mac(key, body)}, indent=1, sort_keys=True)
+    return "sha256:" + hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def _signature_id(a: Mapping) -> str:
+    return "sha256:" + hashlib.sha256(_canonical({"body": a.get("body"), "signature": a.get("signature")})).hexdigest()
+
+
+def entry_authorization_problems(entries: list[Mapping], i: int, trust: Any, key: bytes | None) -> list[str]:
+    """cp23 F-EVALS-01: why the owner-signed record embedded in inventory entry ``i`` does not authorize THAT entry,
+    re-verified at replay time (never only at write time): the signature (governance register), the operation the
+    entry records, this runner (:func:`runner_binding`), the entry's archive root, the exact chain state before the
+    entry (the inventory bytes it was signed over; a first bootstrap only at the genesis of a runner with no inventory
+    and no witness; a key replacement over the inventory it replaced), the entry's own items (run and digest, archives,
+    destination root, adopted head), the record's validity window at the entry's time, and single use (one signed
+    record authorizes one entry). A copy of a genuine record from another runner, root, chain state or operation, or
+    an expired one, never authorizes anything."""
+    from asmh.evals import replay_gate as RG
+    e = entries[i]
+    a = e.get("authorization")
+    probs = RG.archive_op_signature_problems(a, trust)
+    if probs:
+        return probs
+    body = json.loads(_canonical(dict(a["body"])))
+    op = e.get("op")
+    b = body.get("binding") if isinstance(body.get("binding"), dict) else {}
+    want = AUTHORIZED_OP_OF_ENTRY.get(op)
+    if body.get("op") != want:
+        probs.append(f"the signed record authorizes {body.get('op')!r}, not this {op!r} entry ({want!r})")
+    if b.get("runner") != runner_binding():
+        probs.append("the signed record is bound to another runner (another host, seal key or witness location)")
+    if b.get("root") != _rid_digest(str(e.get("root"))):
+        probs.append("the signed record is bound to another archive root")
+    if op == "genesis":
+        if i != 0 or b.get("inventory") is not None or b.get("witness") is not None:
+            probs.append("a first bootstrap authorizes only the genesis of a runner with no inventory and no witness")
+    elif op == "rekey":
+        if i != 0 or b.get("inventory") != ((e.get("previous") or {}).get("digest")):
+            probs.append("the signed key replacement is bound to another inventory than the one it replaced")
+    elif op == "baseline_root" and all(x.get("op") == "genesis" and x.get("authorization") is None
+                                       for x in entries[:i]):
+        pass        # a baseline over a lost inventory: bound to bytes that are gone (recorded: replaces_lost_inventory)
+    elif key is None or b.get("inventory") != _inventory_digest_at(key, entries, i):
+        probs.append("the signed record is bound to another inventory state than the chain before this entry "
+                     "(replayed from elsewhere, or reused)")
+    after = [x for x in entries[i + 1:]]
+    if op == "retire":
+        if (b.get("run"), b.get("digest")) != (e.get("run"), e.get("digest")):
+            probs.append("the signed retirement names another archive or digest")
+    elif op == "retire_key":
+        if sorted(b.get("archives") or ()) != sorted(e.get("archives") or ()) or b.get("new_key"):
+            probs.append("the signed key retirement names other archives")
+    elif op == "rekey":
+        if sorted(b.get("archives") or ()) != sorted(e.get("retired_archives") or ()) or b.get("new_key") is not True:
+            probs.append("the signed key replacement names other archives")
+    elif op == "adopt":
+        head = {"seq": i - 1, "hash": _entry_hash(entries[i - 1])} if i else None
+        if b.get("head") != e.get("adopted_head") or e.get("adopted_head") != head:
+            probs.append("the signed adoption names another inventory head")
+    elif op == "migrate_root":
+        moved = {}
+        for x in after:
+            if x.get("op") != "migrate" or x.get("from_root") != e.get("root"):
+                break
+            moved[f"run-{x.get('run')}"] = x.get("digest")
+        if b.get("to_root") != _rid_digest(str(e.get("to_root"))) or (b.get("archives") or {}) != moved:
+            probs.append("the signed migration names another destination or other archives")
+    elif op == "baseline_root":
+        base = {}
+        for x in after:
+            if x.get("op") != "baseline" or x.get("root") != e.get("root"):
+                break
+            base[f"run-{x.get('run')}"] = x.get("digest")
+        if (b.get("archives") or {}) != base:
+            probs.append("the signed baseline names other archives")
+    t, d, x = RG._epoch(e.get("at")), RG._epoch(body.get("decided_at")), RG._epoch(body.get("expires_at"))
+    if t is None or d is None or x is None or not d <= t <= x or x - d > RG.ARCHIVE_OP_MAX_VALID_S:
+        probs.append("the entry was not written within the signed record's validity window")
+    sid = _signature_id(a)
+    if any(isinstance(y.get("authorization"), Mapping) and _signature_id(y["authorization"]) == sid
+           for y in entries[:i]):
+        probs.append("the signed record already authorized an earlier entry (single use)")
+    return probs
+
+
+def owner_authority(entries: list[Mapping], trust: Any, key: bytes | None = None, *,
+                    now: float | None = None) -> dict:
+    """{authorized, problems, root_of_trust, root_of_trust_current} of an inventory chain (CP22-04): ``authorized``
+    only when an entry carries an owner-signed first bootstrap, adoption, baseline or key retirement verified against
+    the governance register (``trust``), and every owner-operation entry after the last such one (retire, migration,
+    baseline, key retirement) carries a verified owner-signed authorization of its own operation. A runner state
+    anyone could create (another config or witness directory, a writer's own genesis, an unsigned owner-style entry)
+    is never authorized.
+
+    cp23 F-EVALS-01: "verified" is :func:`entry_authorization_problems` (signature AND binding to the entry, chain
+    state, items, window and single use), re-checked here at every replay; a signature alone authorizes nothing.
+    ``key``: the runner's seal key (the chain state an operation was signed over is recomputed with it; default: the
+    runner's own). ``root_of_trust_current``: the root of trust's signed window contains ``now`` (the gate requires it
+    for a chain with no archive history, :func:`asmh.evals.replay_gate.record_gate_pass`)."""
+    from asmh.evals import replay_gate as RG
+    if key is None:
+        key, _why = _seal_key(create=False)
+    root_at, probs, refused = None, [], []
+    for i, e in enumerate(entries):
+        a = e.get("authorization")
+        if a is None:
+            continue
+        p = entry_authorization_problems(entries, i, trust, key)
+        if not p and (a.get("body") or {}).get("op") in RG.ARCHIVE_ROOT_OF_TRUST_OPS:
+            root_at = i
+        elif p and isinstance(a, Mapping) and (a.get("body") or {}).get("op") in RG.ARCHIVE_ROOT_OF_TRUST_OPS:
+            refused += [f"inventory entry {e.get('seq')} ({e.get('op')}): {x}" for x in p]
+    if root_at is None:
+        probs.append("no owner-signed first bootstrap, adoption, baseline or key retirement in the runner's archive "
+                     "inventory (the owner runs replay_checks.py --first-bootstrap or --adopt-inventory with a signed "
+                     "--authorization)")
+        probs += refused
+    marker = None
+    for i, e in enumerate(entries):
+        op = e.get("op")
+        if op in OWNER_ENTRY_OPS or op == "genesis":
+            marker = e
+        if root_at is None or i <= root_at:
+            continue
+        if op in OWNER_ENTRY_OPS:
+            p = entry_authorization_problems(entries, i, trust, key)
+            if p:
+                probs += [f"inventory entry {e.get('seq')} ({op}): {x}" for x in p]
+        elif op in ("baseline", "migrate"):          # covered only by the signed marker entry that lists it
+            body = ((marker or {}).get("authorization") or {}).get("body") or {}
+            listed = (body.get("binding") or {}).get("archives") or {}
+            if f"run-{e.get('run')}" not in listed or listed.get(f"run-{e.get('run')}") != e.get("digest"):
+                probs.append(f"inventory entry {e.get('seq')} ({op} of run-{e.get('run')}) is not listed by the "
+                             "owner's signed operation before it")
+    current = False
+    if root_at is not None:
+        body = entries[root_at]["authorization"].get("body") or {}
+        t = float(time.time() if now is None else now)
+        d, x = RG._epoch(body.get("decided_at")), RG._epoch(body.get("expires_at"))
+        current = d is not None and x is not None and d <= t <= x
+    return {"authorized": not probs, "problems": probs,
+            "root_of_trust": None if root_at is None else entries[root_at].get("seq"),
+            "root_of_trust_current": current}
+
+
+def adopt_inventory(root: Path, *, write: bool = False, authorization: Any = None, trust: Any = None) -> dict:
+    """The owner's adoption of an inventory chain written before CP22-04 (or by a writer's own genesis): the owner
+    vouches for the chain as it is now (bound to the digest of its bytes) with a signed ``adopt_inventory``. Refused
+    while the inventory is not VALID for ``root``."""
+    root = Path(root)
+    key, why = _seal_key(create=False)
+    if key is None:
+        raise InventoryError(f"no usable seal key: {why}")
+    with _inventory_lock():
+        st = inventory_state(root)
+        if st["status"] != INV_VALID:
+            raise InventoryError(f"the archive inventory is {st['status']}: " + "; ".join(st["problems"]))
+        known = _known_roots(st["_inv"]["entries"])
+        if known and st["root"] not in known:
+            raise InventoryError(f"{ROOT_UNKNOWN}: the runner's archive inventory never named this archive root")
+        request = owner_op_request("adopt_inventory", root, head=st["head"])
+        out = {"request": request, "written": False}
+        if not write:
+            return out
+        auth = _authorize(request, authorization, trust)
+        inv = _append(key, st["_inv"], {"op": "adopt", "root": st["root"], "by": "owner", "authorization": auth,
+                                        "adopted_head": st["head"]})
+        if root.is_dir():
+            _write_head(root, key, inv["head"])
+        return {**out, "written": True, "head": inv["head"]}
+
+
+def migrate_root(src: Path, dst: Path, *, write: bool = False, authorization: Any = None, trust: Any = None) -> dict:
+    """The owner's migration of every committed archive of archive root ``src`` to ``dst`` (CP22-04): each must be
+    present with its committed digest; the inventory records a signed ``migrate_root`` and one ``migrate`` entry per
+    archive (the archive is committed in ``dst`` and closed in ``src``), then the directories are moved. A copy left
+    or restored in ``src`` is never committed again. A crash between the record and the move blocks (ARCHIVE_LOST in
+    ``dst``, not committed in ``src``) until the owner finishes the move."""
+    src, dst = Path(src), Path(dst)
+    key, why = _seal_key(create=False)
+    if key is None:
+        raise InventoryError(f"no usable seal key: {why}")
+    with _inventory_lock():
+        st = inventory_state(src)
+        if st["status"] != INV_VALID:
+            raise InventoryError(f"the archive inventory is {st['status']}: " + "; ".join(st["problems"]))
+        rid, did = st["root"], _root_id(dst)
+        if rid == did:
+            raise InventoryError("an archive root is never migrated onto itself")
+        if st["pending"]:
+            raise InventoryError("an archive write of this root is not settled (run the replay first)")
+        if not st["committed"]:
+            raise InventoryError("no committed archive in this archive root to migrate")
+        bad = sorted(f"run-{r}" for r, c in st["committed"].items()
+                     if not (src / f"run-{r}").is_dir() or _content_digest(src / f"run-{r}") != c["digest"])
+        if bad:
+            raise InventoryError(f"committed archive(s) {', '.join(bad)} missing or changed: restore or retire them "
+                                 "first (a migration never drops committed authority)")
+        clash = sorted(f"run-{r}" for r in st["committed"] if os.path.lexists(dst / f"run-{r}"))
+        if clash:
+            raise InventoryError(f"{', '.join(clash)} already exist(s) in the destination archive root")
+        dv = inventory_state(dst) if dst.is_dir() or did in _known_roots(st["_inv"]["entries"]) else None
+        if dv is not None and dv["status"] != INV_VALID:
+            raise InventoryError(f"the destination archive root is {dv['status']}: " + "; ".join(dv["problems"]))
+        archives = {f"run-{r}": c["digest"] for r, c in sorted(st["committed"].items())}
+        request = owner_op_request("migrate_root", src, to_root=_rid_digest(did), to_name=dst.name,
+                                   archives=archives)
+        out = {"request": request, "archives": archives, "written": False}
+        if not write:
+            return out
+        auth = _authorize(request, authorization, trust)
+        inv = _append(key, st["_inv"], {"op": "migrate_root", "root": rid, "to_root": did, "by": "owner",
+                                        "authorization": auth},
+                      *({"op": "migrate", "root": did, "from_root": rid, "run": n[len("run-"):], "digest": dg}
+                        for n, dg in archives.items()))
+        dst = _private_dir(dst)
+        for n in archives:
+            os.rename(src / n, dst / n)
+        _fsync_dir(src)
+        _fsync_dir(dst)
+        _write_head(src, key, inv["head"])
+        _write_head(dst, key, inv["head"])
+        return {**out, "written": True, "head": inv["head"]}
+
+
+def record_inventory(root: Path, *, write: bool = False, authorization: Any = None, trust: Any = None) -> dict:
     """The owner's step for a runner that held a seal key before the inventory existed (checkpoint 21 writers), or
     whose inventory is lost for good: list every archive under ``root`` sealed with this runner's key (verified SEALED,
     format 4: signed and bound evidence) with its digest and, with ``write``, record them as ``baseline`` entries.
@@ -1199,12 +1574,16 @@ def record_inventory(root: Path, *, write: bool = False) -> dict:
                 if isinstance(h, dict) else None
         except (ValueError, OSError):
             pass
-        out = {"archives": archives, "skipped": skipped, "replaces_lost_inventory": lost, "written": False}
+        request = owner_op_request("record_inventory", root, archives=archives)
+        out = {"archives": archives, "skipped": skipped, "replaces_lost_inventory": lost, "written": False,
+               "request": request}
         if not write:
             return out
+        auth = _authorize(request, authorization, trust)          # CP22-04: the owner's signed act
         new: list[dict] = [] if inv["entries"] else [
             {"op": "genesis", "reason": "owner baseline (replay_checks.py --record-inventory)", "by": "owner"}]
         new.append({"op": "baseline_root", "root": rid, "replaces_lost_inventory": lost, "by": "owner",
+                    "authorization": auth,
                     "lost_witness": _witness_claim(_read_witness()) if not inv["entries"] else None,
                     "skipped": dict(sorted(skipped.items()))})
         new += [{"op": "baseline", "root": rid, "run": _run_of(Path(n)), "digest": dg, "by": "owner"}
@@ -1215,7 +1594,8 @@ def record_inventory(root: Path, *, write: bool = False) -> dict:
         return {**out, "written": True, "head": inv["head"]}
 
 
-def retire_archive(root: Path, run: str, *, reason: str = "", write: bool = False) -> dict:
+def retire_archive(root: Path, run: str, *, reason: str = "", write: bool = False, authorization: Any = None,
+                   trust: Any = None) -> dict:
     """The owner's explicit, traceable retirement of one committed archive (CP21-03): the inventory records a
     ``retire`` entry (run, committed digest, reason, where the directory went) and the directory, if present, is moved
     under ``retired/`` (never replayed). A retired archive brought back is never committed again; nothing here can
@@ -1236,9 +1616,11 @@ def retire_archive(root: Path, run: str, *, reason: str = "", write: bool = Fals
             raise InventoryError(f"run-{run} is not a committed archive of this archive root")
         d = root / f"run-{run}"
         out = {"archive": d.name, "digest": c["digest"], "seq": c["seq"], "present": d.is_dir(),
-               "matches": d.is_dir() and _content_digest(d) == c["digest"], "written": False}
+               "matches": d.is_dir() and _content_digest(d) == c["digest"], "written": False,
+               "request": owner_op_request("retire_archive", root, run=run, digest=c["digest"])}
         if not write:
             return out
+        auth = _authorize(out["request"], authorization, trust)   # CP22-04: the owner's signed act
         moved = None
         if d.is_dir():
             dest = _private_dir(root / RETIRED_DIR) / f"{d.name}-{secrets.token_hex(4)}"
@@ -1247,7 +1629,8 @@ def retire_archive(root: Path, run: str, *, reason: str = "", write: bool = Fals
             moved = f"{RETIRED_DIR}/{dest.name}"
         inv = _append(key, st["_inv"], {"op": "retire", "root": st["root"], "run": run, "digest": c["digest"],
                                         "present_digest_matched": out["matches"], "moved_to": moved,
-                                        "reason": str(reason)[:500] or "owner retirement", "by": "owner"})
+                                        "reason": str(reason)[:500] or "owner retirement", "by": "owner",
+                                        "authorization": auth})
         if root.is_dir():
             _write_head(root, key, inv["head"])
         if moved:
@@ -1257,7 +1640,7 @@ def retire_archive(root: Path, run: str, *, reason: str = "", write: bool = Fals
         return {**out, "written": True, "moved_to": moved, "inventory_seq": inv["head"]["seq"]}
 
 
-def _rekey_inventory(root: Path, key: bytes, retired: Iterable[str]) -> dict:
+def _rekey_inventory(root: Path, key: bytes, retired: Iterable[str], authorization: Any = None) -> dict:
     """After the owner replaced a lost key (:func:`retire_key`): the old inventory (MACed with the lost key, so never
     verifiable again) is kept aside, traceably, and a new chain starts with a ``rekey`` entry naming the old file's
     digest, the key and head it claims, the archives retired with it and every archive it claims committed in
@@ -1276,7 +1659,8 @@ def _rekey_inventory(root: Path, key: bytes, retired: Iterable[str]) -> dict:
                     "head": old["head"], "kept_as": aside.name}
     inv = _append(key, {"entries": []}, {"op": "rekey", "previous": previous, "root": _root_id(root),
                                          "retired_archives": sorted(retired), "lost_committed_archives": lost,
-                                         "lost_witness": _witness_claim(_read_witness()), "by": "owner"})
+                                         "lost_witness": _witness_claim(_read_witness()), "by": "owner",
+                                         "authorization": authorization})
     if Path(root).is_dir():
         _write_head(root, key, inv["head"])
     return {"previous": previous, "lost": lost}
@@ -1289,7 +1673,7 @@ def _lost_with_key(root: Path) -> list[str]:
     return sorted(f"run-{r}" for r in claimed["committed"] if not (Path(root) / f"run-{r}").is_dir())
 
 
-def first_bootstrap(root: Path) -> dict:
+def first_bootstrap(root: Path, *, authorization: Any = None, trust: Any = None) -> dict:
     """Checkpoint 22 cold review C1-05: the owner's explicit first bootstrap of a genuinely new runner
     (``replay_checks.py --first-bootstrap``, carried by a workflow dispatch input, so the act is visible in the run's
     record). Allowed only while :func:`inventory_state` is BOOTSTRAP: no seal key, no inventory, no archive authority
@@ -1307,13 +1691,15 @@ def first_bootstrap(root: Path) -> dict:
                                  + "".join(f"; {p}" for p in st["problems"] if not p.startswith(BOOTSTRAP_UNCONFIRMED))
                                  + "): a first bootstrap is never recorded over prior or lost archive authority")
     refuse_unless_new()                               # refused before anything (the config directory) is created
+    request = owner_op_request("first_bootstrap", root)
+    auth = _authorize(request, authorization, trust)  # CP22-04: an owner-signed record of THIS runner and root
     with _inventory_lock(create=True):
         refuse_unless_new()                           # and again under the runner-wide lock
         key, why = _seal_key(create=True)
         if key is None:
             raise SealKeyError(why)
         inv = _append(key, {"entries": []}, {
-            "op": "genesis", "by": "owner",
+            "op": "genesis", "by": "owner", "root": _root_id(root), "authorization": auth,
             "reason": "owner first bootstrap (replay_checks.py --first-bootstrap): no seal key, no archive inventory, "
                       "no archive authority witness and no sealed history on this runner"})
         root = _private_dir(root)
@@ -1331,6 +1717,13 @@ def write_archive(root: Path, run: str, store: Any, project_id: str, protected: 
     ``evidence_store``: B's signed evidence store of the project, whose revocations are archived with the run
     (CP19-04: revoked evidence never makes a positive replay case). CP21 P2-5: assembled in a staging directory,
     every file written atomically and durably, sealed last (the commit point), then renamed into place."""
+    if getattr(store, "content_cipher", None) is not None:
+        from asmh.core.api import PolicyDenied
+        # checkpoint 23 fix Fcold-05: an archive holds the run's projections and protected bodies OPENED, outside the
+        # per-project encryption, retention and crypto-shredding boundary; a data-protected plane never writes one
+        raise PolicyDenied("run archive refused: the store is under per-project encryption (data protection composed) "
+                           "and an archive would copy its opened content outside that boundary (development runs "
+                           "on synthetic data only)")
     run = str(run)
     if not _RUN.fullmatch(run):
         raise ValueError("a run archive name is letters, digits, '.', '_' or '-'")
@@ -1420,7 +1813,7 @@ def _fill(d: Path, run: str, store: Any, project_id: str, protected: Any, contro
             revoked = None
     wanted = _referenced_evidence(rows)
     ev = _archive_evidence(evidence_store, wanted)
-    ev.update(_test_bindings(store, project_id, ev["records"]))
+    ev.update(_test_bindings(store, project_id, ev["records"], rows))
     _write(d / "evidence.json", json.dumps(ev, indent=1, sort_keys=True, default=_plain))
     _write(d / "archive.json", json.dumps({"format": FORMAT, "run": run, "project_id": project_id,
                                            "projections": len(rows), "protected_tests": len(tests),
@@ -1468,21 +1861,57 @@ class _EventLog:
 
     def __init__(self, store: Any):
         events = list(store.iter_events())
+        self.count = len(events)
         self.store = type("_Events", (), {"iter_events": staticmethod(lambda: iter(events))})()
 
 
-def _test_bindings(store: Any, project_id: str, records: Mapping[str, Any]) -> dict:
+def _attempts_listing(rows: Iterable[Mapping]) -> dict[str, list[str]]:
+    """evidence id -> the ids of the run's committed ``record:verification_attempt`` projections that list it."""
+    out: dict[str, list[str]] = {}
+    for r in rows or ():
+        if r.get("type") != ATTEMPT:
+            continue
+        ids = ((r.get("data") or {}).get("evidence_ids") or {}) if isinstance(r.get("data"), Mapping) else {}
+        for e in (ids.values() if isinstance(ids, Mapping) else ()):
+            out.setdefault(str(e), []).append(str(r.get("id")))
+    return out
+
+
+def _silent_read(eid: str, b: Mapping, listing: Mapping[str, list], events: int | None) -> str | None:
+    """cp23 fix wave 2 (P2-EVALS-04): why a binding the reader returned WITHOUT raising is still a reader failure
+    (None: it is not): the reader saw no attempt listing ``eid`` while the run's committed attempt projection lists it
+    (the event log and the projections disagree: a reader or store inconsistency, never a property of the evidence),
+    or the event log yielded no event at all for a run that holds verified evidence."""
+    if b.get("attempt_id"):
+        return None
+    if events == 0:
+        return (f"{BINDING_UNREADABLE}: the run's event log yielded no event at all, but the run holds verified "
+                f"evidence {eid} (an empty read is never an unconfirmed binding)")
+    if listing.get(str(eid)):
+        return (f"{BINDING_UNREADABLE}: the event log yielded no verification attempt listing evidence {eid}, but the "
+                f"run's committed attempt projection(s) {', '.join(sorted(listing[str(eid)]))} list it (a silent "
+                "reader or store inconsistency, never a property of the evidence)")
+    return None
+
+
+def _test_bindings(store: Any, project_id: str, records: Mapping[str, Any], rows: Iterable[Mapping] = ()) -> dict:
     """D's direct binding of every archived (verified) evidence record to the exact protected tests its attempt ran
     (``evidence_tests``): {attempt_id, obligation_id, tests [{handle, test_digest, outcome}], suite, problems} per
     evidence id. Handles and digests only. A binding that cannot be read is recorded with that problem (never
-    dropped, never inferred): the replay treats it as unconfirmed."""
+    dropped, never inferred). cp23 F-EVALS-03: a binding whose READ failed (an exception in the reader, an unreadable
+    event log) is marked :data:`BINDING_UNREADABLE` and makes the archive ARCHIVE_INCOMPLETE (blocks): a reader defect
+    must never turn every case into UNCONFIRMED and the replay into a passing VACUOUS one. A binding D reports with
+    a problem of the record itself (legacy attempt, no test for the obligation) stays UNCONFIRMED, as before."""
     from asmh.core.api import thaw
     from asmh.verify.api import evidence_tests
     out: dict[str, dict] = {}
+    listing = _attempts_listing(rows)
+    events = None
     try:
         engine = _EventLog(store) if records else None
-    except Exception as e:                           # noqa: BLE001 - no event log: every binding unconfirmed
-        engine, why = None, f"the run's event log is unreadable ({type(e).__name__})"
+        events = engine.count if engine is not None else None
+    except Exception as e:                           # noqa: BLE001 - no event log: the archive is INCOMPLETE
+        engine, why = None, f"{BINDING_UNREADABLE}: the run's event log is unreadable ({type(e).__name__})"
     for eid, rec in records.items():
         if engine is None:
             out[eid] = {"attempt_id": None, "obligation_id": (rec or {}).get("obligation_id"), "tests": [],
@@ -1492,8 +1921,11 @@ def _test_bindings(store: Any, project_id: str, records: Mapping[str, Any]) -> d
             b = evidence_tests(engine, project_id, thaw(rec))
         except Exception as e:                       # noqa: BLE001 - recorded as a problem, never as a binding
             b = {"attempt_id": None, "obligation_id": (rec or {}).get("obligation_id"), "tests": [], "suite": {},
-                 "problems": [f"the test binding could not be read ({type(e).__name__})"]}
+                 "problems": [f"{BINDING_UNREADABLE}: the test binding could not be read ({type(e).__name__})"]}
         out[eid] = {k: thaw(b.get(k)) for k in BINDING_KEYS}
+        silent = _silent_read(eid, out[eid], listing, events)
+        if silent:                                   # P2-EVALS-04: an empty read is a reader failure too
+            out[eid]["problems"] = [silent] + list(out[eid].get("problems") or ())
     return {"binding_authority": BINDING_AUTHORITY if records else None, "tests": out}
 
 
@@ -1531,13 +1963,46 @@ def _design(rows: list[dict]) -> Mapping | None:
     return content if isinstance(content, dict) and not validate_design_compilation(content) else None
 
 
-def _criteria(rows: list[dict]) -> dict[str, dict]:
-    out = {}
-    for r in rows:
-        if r["type"] == "requirement" and r["state"] == "APPROVED":
-            for c in r["data"].get("acceptance_criteria") or ():
-                out[c["id"]] = {k: c.get(k) for k in ("given", "when", "then")}
-    return out
+class _RowsView:
+    """The archived projection rows as the read view D's ``criteria_texts`` reads (``projections(type)``)."""
+
+    def __init__(self, rows: list[dict]):
+        self._rows = rows
+
+    def projections(self, entity_type: str) -> list[Any]:
+        from types import SimpleNamespace
+        return [SimpleNamespace(entity_type=r["type"], entity_id=r["id"], state=r["state"], version=r["version"],
+                                data=r["data"]) for r in self._rows if r["type"] == entity_type]
+
+
+def _criteria(rows: list[dict], project_id: str) -> dict[str, dict]:
+    """The run's current APPROVED criterion texts exactly as the live checks get them (cp23 F-EVALS-03): D's
+    ``criteria_texts`` over the archived rows, so each carries its requirement {id, version} binding (CP22-05: the
+    route check refuses a criterion text without it against a design that pins requirement versions) and a stale
+    requirement's criteria are left out. A private copy of that function here drifted from it once (every real
+    case then replayed as a ``route`` REGRESSION); it is never copied again."""
+    from asmh.verify.api import criteria_texts
+    return criteria_texts(_RowsView(rows), project_id)
+
+
+LEGACY_UNROUTABLE = "LEGACY_UNROUTABLE"
+# the enum of K5 requirement.schema.json "kind" (required, no default; the same set D routes by:
+# asmh.verify.capabilities.REQUIREMENT_KINDS, which this module may not import)
+K5_REQUIREMENT_KINDS = ("BUSINESS", "FUNCTIONAL", "NON_FUNCTIONAL")
+
+
+def _unroutable_requirement(crit: Mapping) -> str | None:
+    """cp23 fix wave 2 (P2-EVALS-03): why an archived criterion text's requirement binding cannot be routed by the
+    current check (None: it can): K5 requirement.schema.json REQUIRES ``kind`` (no default) and ``statement``; an
+    archived row without them predates their routing (Fverify-01)."""
+    req = crit.get("requirement") if isinstance(crit, Mapping) else None
+    if not isinstance(req, Mapping):
+        return None
+    if req.get("kind") not in K5_REQUIREMENT_KINDS or not str(req.get("statement") or "").strip():
+        return (f"{LEGACY_UNROUTABLE}: the archived requirement {req.get('id')} v{req.get('version')} carries no "
+                f"K5 kind/statement (kind {req.get('kind')!r}; both are required by the schema, with no default): the "
+                "current route check cannot be replayed on it (never a regression, never a bound positive)")
+    return None
 
 
 def _digest(body: str) -> str:
@@ -1606,8 +2071,16 @@ def load_invalidations(path: Path | None) -> list[dict]:
 
 
 def _invalidated(inv: Iterable[Mapping], run: str, case: Mapping) -> list[Mapping]:
+    """The entries naming this case: a plain (legacy, unsigned) entry by its selectors; an owner-signed record
+    (asmh.evals.replay_gate) by its run and handle, its exact binding then checked by ``invalidation_problems``."""
+    from asmh.evals.replay_gate import is_signed
     hits = []
     for e in inv:
+        if is_signed(e):
+            b = e["body"]
+            if str(b.get("run")) == str(run) and b.get("handle") == case.get("handle"):
+                hits.append(e)
+            continue
         if str(e.get("run")) != str(run):
             continue
         if any(e.get(k) is not None and e.get(k) != case.get(k) for k in ("handle", "obligation", "test_digest")):
@@ -1712,14 +2185,21 @@ def _binding(eid: str, b: Any, case: Mapping, handle: str, digest: str) -> tuple
     return [], excluded
 
 
-def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = ()) -> dict:
+def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = (), trust: Any = None) -> dict:
     """The current analysis of every archived protected test of one run (no model call), each case bound to its test
-    digest, requirement version, candidate and evidence, and every refusal classified (see the module text)."""
+    digest, requirement version, candidate and evidence, and every refusal classified (see the module text).
+
+    FEVALS-05: ``trust`` is a ReviewerTrust over the reviewer register of the PROTECTED governance ref (None: no owner
+    signature can be verified). Every invalidation entry naming a case keeps its evidence out of the bound positives
+    (``evidence_authority`` EXCLUDED, as before); only an owner-signed record bound to the exact case and every check
+    refusing it now RELEASES a blocking classification. ``gate_bound_positive``: the case is verified PASS evidence
+    and no authenticated owner decision released it (the blocking classes need it)."""
+    from asmh.evals.replay_gate import invalidation_problems, selector
     from asmh.req.api import criterion_facets
     from asmh.verify.api import analyse_test as analyse
     inv = list(invalidations)
     comp = _design(a["rows"])
-    crits = _criteria(a["rows"])
+    crits = _criteria(a["rows"], a.get("project_id"))
     verified = _verified_cases(a["rows"])
     approved = _approved_versions(a["rows"])
     revoked = a.get("revoked_evidence")
@@ -1751,16 +2231,34 @@ def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = ()) -> dict:
         auth, missing, contra = _authority(a, t, case, attempts)
         unbound += missing
         excluded += contra
+        # FEVALS-05: verified historical evidence (PASS before any invalidation) vs unconfirmed legacy evidence
+        verified_pass = not excluded and not unbound and auth == "PASS"
         hits = _invalidated(inv, a["run"], case)
         if hits:
-            excluded.append("invalidated: " + "; ".join(f"{h.get('ref')}: {h.get('reason')}" for h in hits))
+            excluded.append("invalidated: " + "; ".join(f"{selector(h).get('ref')}: {selector(h).get('reason')}"
+                                                        for h in hits))
         case["evidence_authority"] = "EXCLUDED" if excluded else "UNCONFIRMED" if unbound or auth != "PASS" else "PASS"
         case["bound_positive"] = case["evidence_authority"] == "PASS"
+        case["verified_positive"] = verified_pass
+        case["gate_bound_positive"] = verified_pass
+        case["invalidations"] = {"released": [], "refused": []}
         case["unbound"] = excluded + unbound
         ob, crit = obligations.get(ob_id), crits.get(rec.get("criterion"))
         if ob is None or crit is None:
             case.update(now=None, refused_by=[], classification="NOT_REPLAYABLE",
                         why="obligation or criterion not in the run's accepted design/requirements")
+            out.append(case)
+            continue
+        legacy = _unroutable_requirement(crit)
+        if legacy:
+            # cp23 fix wave 2 (P2-EVALS-03): an archived requirement row without the K5-required kind/statement
+            # (written before those fields were routed, Fverify-01) cannot be routed by the current check: never read
+            # as a REGRESSION of that check, and never a bound positive either (the current analysis cannot confirm
+            # it). Listed as LEGACY_UNROUTABLE, non-blocking, like an UNCONFIRMED legacy case.
+            case.update(now=None, refused_by=[], classification=LEGACY_UNROUTABLE, why=legacy,
+                        evidence_authority="UNCONFIRMED" if case["evidence_authority"] == "PASS"
+                        else case["evidence_authority"], bound_positive=False, gate_bound_positive=False)
+            case["unbound"] = case["unbound"] + [legacy]
             out.append(case)
             continue
         fac = criterion_facets(crit)
@@ -1771,16 +2269,31 @@ def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = ()) -> dict:
         case.update(now=r["ok"], refused_by=refused_by,
                     why="; ".join(f"{k}: {r['checks'][k]['detail']}" for k in refused_by))
         then_checks = then.get("checks") or {}
+        released = []
+        if not r["ok"]:
+            for h in hits:                       # FEVALS-05: only an authenticated owner decision releases a refusal
+                probs = invalidation_problems(h, case, refused_by, trust)
+                sel = selector(h)
+                if probs:
+                    case["invalidations"]["refused"].append({"ref": sel.get("ref"), "why": "; ".join(probs)})
+                else:
+                    released.append(sel)
+                    case["invalidations"]["released"].append(
+                        {"ref": sel.get("ref"), "checks": list(sel.get("checks") or ()),
+                         "defective_test": sel.get("defective_test"),
+                         "signer": dict(sel.get("reviewer") or {})})
+        case["gate_bound_positive"] = verified_pass and not released
         if r["ok"]:
             case["classification"] = "ACCEPTED"
-        elif any(h.get("defective_test") for h in hits):
+        elif any(h.get("defective_test") is True for h in released):
             case["classification"] = "CORRECT_REJECTION"
         elif then.get("ok") is False:
             case["classification"] = "STILL_REFUSED"
         elif all(k not in then_checks for k in refused_by):
-            case["classification"] = "STRENGTHENED"
-        elif case["bound_positive"] and any((then_checks.get(k) or {}).get("ok") is not False for k in refused_by
-                                            if k in then_checks):
+            case["classification"] = NEW_CHECK_REFUSES_BOUND_POSITIVE if case["gate_bound_positive"] \
+                else "STRENGTHENED"
+        elif case["gate_bound_positive"] and any((then_checks.get(k) or {}).get("ok") is not False for k in refused_by
+                                                 if k in then_checks):
             case["classification"] = "REGRESSION"
         else:
             case["classification"] = "UNCONFIRMED"
@@ -1854,6 +2367,21 @@ def archive_problems(d: Path) -> list[str]:
             unbound = sorted(set(ev.get("records") or {}) - set(bound))
             if unbound:
                 out.append(f"evidence without its archived test binding: {', '.join(unbound)}")
+            unread = sorted(str(e) for e, b in bound.items() if isinstance(b, Mapping) and any(
+                isinstance(p, str) and (p.startswith(BINDING_UNREADABLE) or p.startswith(_LEGACY_UNREADABLE))
+                for p in b.get("problems") or ()))
+            if unread:                   # cp23 F-EVALS-03: a reader failure is never an unconfirmed (passing) case
+                out.append(f"the test binding of {', '.join(unread)} could not be read when the archive was written "
+                           "(a reader failure, not a property of the evidence): the archive is incomplete")
+            # cp23 fix wave 2 (P2-EVALS-04): archives written before the write-time check: a binding with no attempt
+            # for evidence the archived attempt projections list is the same silent reader failure
+            listing = _attempts_listing(a["rows"])
+            silent = sorted(str(e) for e, b in bound.items() if e not in unread and isinstance(b, Mapping)
+                            and _silent_read(str(e), b, listing, None))
+            if silent:
+                out.append(f"the archived test binding of {', '.join(silent)} names no verification attempt, but the "
+                           "archived attempt projections list that evidence (a silent reader failure when the "
+                           "archive was written): the archive is incomplete")
     return out
 
 
@@ -1931,30 +2459,97 @@ def _recover(root: Path) -> dict:
     return {"restored": restored, "quarantined": quarantined, "resolved": resolved}
 
 
-def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted: bool = True) -> dict:
+def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted: bool = True,
+           trust: Any = None, checkpoints: Any = "env") -> dict:
     """Replay every archive under ``root``. ``ok`` is False while any REGRESSION or INCOMPLETE archive exists.
     ``bound_positives`` counts the cases with PASS authority (the only ones that can be a REGRESSION); with none the
     gate is ``vacuous``. Interrupted writes (a staging directory, an older copy, a torn directory of the earlier
     writer) are recovered or quarantined first (:func:`recover`), never blocking; a ``run-*`` archive whose seal was
     removed or downgraded is never quarantined: it is ARCHIVE_INCOMPLETE and blocks (CP21 N2-07). CP21-03: ``ok`` is
     also False while the runner's archive inventory is not VALID (checkpoint 22 cold review C1-05: BOOTSTRAP too, until
-    the owner's explicit :func:`first_bootstrap`), or any archive it committed (in this root or another root it
-    names) is missing (``missing``, ARCHIVE_LOST)."""
+    the owner's explicit :func:`first_bootstrap`), or any archive it committed is missing (``missing``, ARCHIVE_LOST).
+    FEVALS-05: ``ok`` is also False while a NEW check refuses a bound positive (NEW_CHECK_REFUSES_BOUND_POSITIVE);
+    ``trust`` (ReviewerTrust over the PROTECTED governance ref's reviewer register, or None) verifies the owner-signed
+    invalidations, the only ones that release a blocking case.
+
+    Checkpoint 22 review CP22-04: the archive root given is only where the replay starts. It replays EVERY archive
+    root the runner's inventory names (each committed archive, and every ``run-*`` directory there, with each root's
+    own head and lost-archive checks), so selecting, initializing, renaming or moving to another root can never drop a
+    committed archive's regression. A root the inventory never named is ROOT_UNKNOWN (blocks: a new or empty root is
+    never read as "no history"). ``roots`` reports each root with its counts; ``history`` is NO_HISTORY only while
+    nothing was ever committed or retired (an owner-signed first bootstrap): never regression coverage.
+    ``inventory.owner_authorized`` says whether the chain descends from an owner-signed root of trust and every owner
+    operation in it is signed (:func:`owner_authority`, against ``trust``): the gate pass requires it.
+
+    cp23 fix wave 2 (F-EVALS-01 R1/R2/R3): ``inventory.checkpoint`` is the chain checked against the owner-signed
+    chain-head checkpoints ``checkpoints`` (the governance ref's list, ``replay_gate.governance_checkpoints``; None:
+    absent; default: the list named by ``$ASMH_ARCHIVE_CHECKPOINTS``, never a file inside the checkout) by
+    :func:`asmh.evals.replay_gate.archive_checkpoint_status`: the gate pass requires it ``ok``."""
+    from asmh.evals import replay_gate as RG
+    if isinstance(checkpoints, str) and checkpoints == "env":
+        checkpoints, _probs = RG.governance_checkpoints(os.environ.get(RG.CHECKPOINTS_ENV), checkout=_REPO)
     inv = load_invalidations(invalidations)
+    root = Path(root)
     with _inventory_lock():                        # CP21-03: no archive write interleaves with recovery and reading
         rec = recover(root) if recover_interrupted else {"restored": [], "quarantined": [], "resolved": []}
         key = key_state(root)                      # N3-03: KEY_LOST blocks (never every case UNCONFIRMED)
         st = inventory_state(root)                 # CP21-03: what this runner committed, and where
-        runs, incomplete = [], []
-        for d in sorted(Path(root).glob("run-*")):
-            if not d.is_dir():
-                continue
-            probs = archive_problems(d)
-            if probs:
-                incomplete.append({"archive": d.name, "classification": INCOMPLETE, "problems": probs})
-                continue
-            runs.append(replay_archive(load(d), inv))
-        lost = _expected_problems(st, root) if st["status"] == INV_VALID else []
+        # the verified chain (MAC, hash chain), also when this root's head or the witness disagrees with it: every
+        # root it names is replayed whatever the root given
+        entries = st["_inv"]["entries"] if "_inv" in st else []
+        known = _known_roots(entries)
+        root_problems = []
+        if known and st["root"] not in known:
+            root_problems.append({"root": root.name, "classification": ROOT_UNKNOWN, "problems": [
+                f"{ROOT_UNKNOWN}: the runner's archive inventory never named this archive root (a new, empty, renamed, "
+                f"moved or linked root is never read as no history); the inventory names {len(known)} root(s), all "
+                "replayed here; the owner migrates a root with replay_checks.py --migrate-root"]})
+        roots = [(root, st)] + [(Path(r), None) for r in known if r != st["root"]]
+        runs, incomplete, lost, per_root = [], [], [], []
+        for n, (r, rst) in enumerate(roots):
+            if n and recover_interrupted and r.is_dir():
+                o = recover(r)
+                for k in ("restored", "quarantined", "resolved"):
+                    rec[k] = list(rec.get(k) or ()) + list(o.get(k) or ())
+            rst = rst if rst is not None else inventory_state(r)
+            row = {"root": r.name, "id": _rid_digest(_root_id(r))[:23], "requested": n == 0,
+                   "inventory": rst["status"], "committed": len(rst["committed"]), "archives": 0, "tests": 0,
+                   "bound_positives": 0, "blocking": 0, "missing": 0, "incomplete": 0}
+            if n and rst["status"] != INV_VALID:   # another root's own head disagrees (copied, rolled back)
+                incomplete.append({"archive": "(archive root)", "root": r.name, "classification": INCOMPLETE,
+                                   "problems": [f"the archive root is {rst['status']}: {p}" for p in rst["problems"]]})
+                row["incomplete"] += 1
+            for d in (sorted(r.glob("run-*")) if r.is_dir() else ()):
+                if not d.is_dir():
+                    continue
+                probs = archive_problems(d)
+                if probs:                          # another root's entries name it (the given root's: as before)
+                    incomplete.append({"archive": d.name, **({"root": r.name} if n else {}),
+                                       "classification": INCOMPLETE, "problems": probs})
+                    row["incomplete"] += 1
+                    continue
+                x = replay_archive(load(d), inv, trust)
+                x["root"] = r.name
+                for t in x["tests"]:
+                    t["root"] = r.name
+                runs.append(x)
+                row["archives"] += 1
+                row["tests"] += len(x["tests"])
+                row["bound_positives"] += sum(1 for t in x["tests"] if t.get("evidence_authority") == "PASS")
+                row["blocking"] += len(x["false_refusals"])
+            if rst["status"] == INV_VALID:
+                m = _expected_problems(rst, r)
+                lost += m
+                row["missing"] = len(m)
+            per_root.append(row)
+        authority_chain = owner_authority(entries, trust) if entries else {
+            "authorized": False, "problems": [f"the archive inventory is {st['status']}"], "root_of_trust": None,
+            "root_of_trust_current": False}
+        history = (HISTORY if _has_history(entries) else NO_HISTORY) if entries else None
+        ckey, _why = _seal_key(create=False)
+        checkpoint = RG.archive_checkpoint_status(
+            checkpoints, entries if st["status"] == INV_VALID else [], runner=runner_binding(),
+            root=_rid_digest(st["root"]), key_id=_key_id(ckey) if ckey else None, trust=trust)
     false = [x for r in runs for x in r["false_refusals"]]
     cases = [x for r in runs for x in r["tests"]]
     authority = {k: sum(1 for x in cases if x.get("evidence_authority") == k) for k in AUTHORITY}
@@ -1964,11 +2559,16 @@ def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted
     inventory = {"status": st["status"], "problems": list(st["problems"]), "head": st["head"],
                  "committed": len(st["committed"]), "retired": len(st["retired"]),
                  "other_roots": len(st["other_roots"]), "bootstrap": st["status"] == INV_BOOTSTRAP,
-                 "resolved": list(rec.get("resolved") or ())}
+                 "resolved": list(rec.get("resolved") or ()), "roots": len(known),
+                 "owner_authorized": authority_chain["authorized"],
+                 "authorization_problems": authority_chain["problems"],
+                 "root_of_trust": authority_chain["root_of_trust"],
+                 "root_of_trust_current": authority_chain["root_of_trust_current"], "checkpoint": checkpoint}
     return {"archives": len(runs), "tests": len(cases),
             "ok": not false and not incomplete and key["status"] != KEY_LOST and st["status"] in INVENTORY_OK
-            and not lost,                          # C1-05: BOOTSTRAP is not ok (BOOTSTRAP_UNCONFIRMED)
-            "key": key, "inventory": inventory, "missing": lost,
+            and not lost and not root_problems,    # C1-05: BOOTSTRAP is not ok; CP22-04: nor an unknown root
+            "key": key, "inventory": inventory, "missing": lost, "root_problems": root_problems,
+            "roots": per_root, "history": history,
             "bound_positives": authority["PASS"], "authority": authority, "vacuous": authority["PASS"] == 0,
             "seals": seals, "false_refusals": false, "incomplete": incomplete, "quarantined": rec["quarantined"],
             "restored": rec["restored"], "refusals": [x for r in runs for x in r["refusals"]], "runs": runs}
@@ -1977,10 +2577,11 @@ def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted
 def public_summary(r: Mapping) -> dict:
     """What may be printed (a public job log): no test body, no analysis detail (it can quote test code), no key."""
     keep = ("run", "handle", "obligation", "criterion", "then", "now", "verified_obligation", "bound_positive",
-            "evidence_authority", "classification", "refused_by")
+            "gate_bound_positive", "evidence_authority", "classification", "refused_by")
     return {"archives": r["archives"], "tests": r["tests"], "ok": r["ok"], "incomplete": r["incomplete"],
             "key": dict(r.get("key") or {}), "inventory": dict(r.get("inventory") or {}),
-            "missing": list(r.get("missing") or ()),
+            "missing": list(r.get("missing") or ()), "root_problems": list(r.get("root_problems") or ()),
+            "roots": list(r.get("roots") or ()), "history": r.get("history"),
             "bound_positives": r.get("bound_positives", 0), "authority": r.get("authority") or {},
             "vacuous": r.get("vacuous", True), "seals": r.get("seals") or {},
             "quarantined": list(r.get("quarantined") or ()), "restored": list(r.get("restored") or ()),
@@ -1995,7 +2596,11 @@ def write_private_report(root: Path, r: Mapping) -> Path:
     return f
 
 
-__all__ = ["ARCHIVE_LOST", "AUTHORITY", "BOOTSTRAP_UNCONFIRMED", "FORMAT", "INVENTORY", "INVENTORY_HEAD", "KEY_LOST",
+__all__ = ["HISTORY", "NO_HISTORY", "ROOT_UNKNOWN", "adopt_inventory", "migrate_root", "owner_authority",
+           "entry_authorization_problems", "AUTHORIZED_OP_OF_ENTRY", "BINDING_UNREADABLE",
+           "owner_op_request", "runner_binding",
+           "ARCHIVE_LOST", "AUTHORITY", "BLOCKING", "BOOTSTRAP_UNCONFIRMED", "FORMAT",
+           "NEW_CHECK_REFUSES_BOUND_POSITIVE", "INVENTORY", "INVENTORY_HEAD", "KEY_LOST",
            "LEGACY_FORMATS",
            "LEGACY_MANIFEST", "INCOMPLETE", "INVALIDATIONS_FORMAT", "RETIRED_KEYS", "SEAL_KEY_ENV", "InventoryError",
            "LegacyManifestError", "SealKeyError", "VACUOUS", "archive_problems", "inventory_path", "inventory_state",

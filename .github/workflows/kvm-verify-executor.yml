@@ -22,7 +22,10 @@ env:
 jobs:
   verify-executor:
     if: github.repository == 'pmgarg/asmh'
-    runs-on: [self-hosted, linux, kvm]
+    # checkpoint 22 FEVALS-04: never on the asmh-paid runner (its provider key, trial-state, seal and reservation
+    # registries): `asmh-free` is carried only by the other KVM runner (owner step: add the label there, never
+    # on the asmh-paid runner); without it this job waits in the queue instead of landing on the paid runner
+    runs-on: [self-hosted, linux, kvm, asmh-free]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

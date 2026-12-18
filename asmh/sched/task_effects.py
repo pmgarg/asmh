@@ -77,6 +77,13 @@ def _last_good_after_regression(view, task) -> tuple[str, int] | None:
     p = view.projection(f"record:{LAST_GOOD}", checkpoint_id(task.entity_id, 0))
     if p is None or p.data.get("task_id") != task.entity_id:
         return None
+    if p.data.get("tagged") is False:
+        # C02.checkpoints recorded that the verified run had no work tree (NO_WORK_TREE): nothing to restore, the
+        # repair starts from its own last checkpoint. Only a non-build task can have one: on a build task it is not
+        # tag_last_good's record (fail closed)
+        if task.data.get("kind") in ("IMPLEMENTATION", "REPAIR") or p.data.get("outcome") != "NO_WORK_TREE":
+            raise Conflict(f"task {task.entity_id}: an untagged last-good record on a build task (fail closed)")
+        return None
     run_id, seq = p.data.get("run_id"), p.data.get("seq")
     if not isinstance(run_id, str) or not isinstance(seq, int) or isinstance(seq, bool) or seq <= 0:
         raise Conflict(f"task {task.entity_id}: its last-good record names no run checkpoint (fail closed)")

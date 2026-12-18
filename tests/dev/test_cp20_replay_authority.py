@@ -30,7 +30,7 @@ from types import SimpleNamespace
 import pytest
 
 import asmh.verify.api as VAPI
-from asmh.core.api import NotFound, bytes_digest, record_digest
+from asmh.core.api import Event, NotFound, bytes_digest, freeze, record_digest
 from asmh.evals import run_archive as RA
 from asmh.evals.run_archive import (INVALIDATIONS_FORMAT, archive_problems, load, public_summary, replay,
                                     replay_archive, write_archive)
@@ -137,10 +137,12 @@ class _Engine:
             last = dict(r.data)
             first = {k: last[k] for k in ("subject", "run_id", "candidate", "started_at", "project_id")}
             for v, data in ((1, dict(first, status="STARTED")), (2, last)):
-                out.append(SimpleNamespace(envelope={
+                # cp23 F-EVALS-03: the production event type (cp23 B1: readers take the OPENED payload from
+                # ``Event.payload``; the envelope's payload is the stored, possibly sealed, form)
+                out.append(Event(freeze({
                     "id": f"evt_{r.entity_id}_{v}", "project_id": PRJ, "actor": dict(VERIFIER),
                     "subject": {"type": r.entity_type, "id": r.entity_id, "version": v},
-                    "payload": {"projection": {"data": data}}}))
+                    "payload": {"projection": {"data": data}}})))
         return iter(out)
 
 
@@ -179,7 +181,10 @@ def _rows(*, observed=((OB, EID),), attempt_ids=None, ran=RAN):
         attempt["tests"] = ran
     return [
         {"entity_type": "requirement", "entity_id": REQ, "state": "APPROVED", "version": 3, "last_seq": 1,
-         "data": {"project_id": PRJ, "version": 2, "acceptance_criteria": [
+         # cp23 fix wave 2 (P2-EVALS-03): K5 requirement.schema.json requires kind and statement (routed since
+         # Fverify-01); a row without them replays as LEGACY_UNROUTABLE
+         "data": {"project_id": PRJ, "version": 2, "kind": "FUNCTIONAL",
+                  "statement": "The service returns a stored item to the client.", "acceptance_criteria": [
              {"id": CRIT, "given": "a stored item", "when": "the client reads it", "then": "it is returned"}]}},
         {"entity_type": "record:design_compilation", "entity_id": "rec_design", "state": "RECORDED", "version": 1,
          "last_seq": 2, "data": {"project_id": PRJ, "content": {"test_obligations": [{"id": OB}, {"id": "OB-2"}]}}},
@@ -258,15 +263,22 @@ def test_signed_evidence_of_the_exact_archived_test_is_a_bound_positive_and_its_
 
 
 def test_strengthening_and_correct_rejection_stay_distinct_from_regression(run, monkeypatch):
+    legacy = _archive(run, "str-unconfirmed")              # before the evidence is in the store: no PASS authority
     run.ev.append_evidence(_evidence(run.producer))
     d = _archive(run, "str")
     monkeypatch.setattr(VAPI, "analyse_test", lambda rec, body, ob, comp, **kw: {
         "ok": False, "checks": {"operation": {"ok": True, "detail": ""}, "a_new_check": {"ok": False, "detail": "x"}}})
+    # checkpoint 22 FEVALS-05 (owner 2026-12-18, Option A): a new check refusing a bound positive blocks (was
+    # STRENGTHENED); STRENGTHENED stays for unconfirmed evidence
     c = _case(d)
-    assert c["evidence_authority"] == "PASS" and c["classification"] == "STRENGTHENED"
+    assert c["evidence_authority"] == "PASS" and c["classification"] == "NEW_CHECK_REFUSES_BOUND_POSITIVE"
+    c = _case(legacy)
+    assert c["evidence_authority"] == "UNCONFIRMED" and c["classification"] == "STRENGTHENED"
+    # FEVALS-05: a plain (unsigned) defective_test entry no longer releases anything; only an owner-signed record
+    # does (tests/dev/test_cp22d_replay_gate.py)
     inv = [{"run": "str", "obligation": OB, "reason": "defective test", "ref": "RM-x", "defective_test": True}]
     c = _case(d, inv)
-    assert c["classification"] == "CORRECT_REJECTION" and c["evidence_authority"] == "EXCLUDED"
+    assert c["classification"] == "NEW_CHECK_REFUSES_BOUND_POSITIVE" and c["evidence_authority"] == "EXCLUDED"
 
 
 # ------------------------------------------------------------------------------------------- negative: exact test
@@ -318,7 +330,10 @@ def test_invalidated_evidence_is_excluded(run, tmp_path):
         {"run": "inv", "evidence_ids": [EID], "reason": "vacuous", "ref": "RM-43"}]}))
     r = replay(run.tmp / "archive", invalidations=f)
     c = r["runs"][0]["tests"][0]
-    assert c["evidence_authority"] == "EXCLUDED" and c["classification"] == "UNCONFIRMED" and r["ok"]
+    # FEVALS-05: the unsigned entry keeps the evidence out of the bound positives but releases nothing: the refusal
+    # of the verified evidence still blocks (only an owner-signed record releases it, test_cp22d_replay_gate.py)
+    assert c["evidence_authority"] == "EXCLUDED" and c["classification"] == "REGRESSION" and not r["ok"]
+    assert r["bound_positives"] == 0 and c["gate_bound_positive"]
 
 
 # --------------------------------------------------------------------------------- negative: missing authority

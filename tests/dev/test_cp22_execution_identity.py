@@ -64,6 +64,10 @@ def _copy_tracked(dst: Path) -> None:
             os.symlink(os.readlink(src), d)
         else:
             shutil.copy2(src, d)
+    # CP23 F-EVALS-02 (setup only): the reviewed interpreter pin (governance/interpreter-pin.txt, protected: the
+    # owner's file at the trusted ref) of this interpreter, committed as the runner's checkout carries it
+    from tests.dev.test_cp23_interpreter_pin import pin_entry, pin_text
+    (dst / "governance" / "interpreter-pin.txt").write_text(pin_text(pin_entry(sys.executable, "this")))
     _git(dst, "init", "-q")
     _git(dst, "add", "-A", "-f", ".")
     _git(dst, "commit", "-qm", "cp22 fixture checkout")
@@ -87,11 +91,29 @@ def _make_venv(dst: Path, checkout: Path) -> Path:
         return out
     shutil.copytree(src, site, symlinks=True, dirs_exist_ok=True, ignore=ignore)
     (site / "_asmh_checkout.pth").write_text(f"{checkout}\n")
+    # the copied editable install names ITS checkout; `uv sync` in the fixture checkout would name this one (CP22-02,
+    # checkpoint 23: an editable install of another checkout is refused). Setup only, as uv writes it
+    import base64
+    import hashlib
+    for di in site.glob("asmh-*.dist-info"):
+        body = json.dumps({"url": checkout.resolve().as_uri(), "dir_info": {"editable": True}},
+                          separators=(",", ":")).encode()
+        (di / "direct_url.json").write_bytes(body)
+        digest = base64.urlsafe_b64encode(hashlib.sha256(body).digest()).rstrip(b"=").decode()
+        rows = [f"{di.name}/direct_url.json,sha256={digest},{len(body)}" if r.startswith(f"{di.name}/direct_url.json,")
+                else r for r in (di / "RECORD").read_text().splitlines()]
+        (di / "RECORD").write_text("\n".join(rows) + "\n")
     return dst / "bin" / "python"
 
 
 @pytest.fixture(scope="module")
 def runtime(tmp_path_factory):
+    # CP22-02 (checkpoint 23): the environment is verified against the uv.lock's hash-pinned wheels, read from the
+    # content-addressed store ($ASMH_WHEEL_STORE or ~/.cache/asmh-wheels; downloaded once and verified against the
+    # lock, as the paid workflow's fetch step does). Setup only: no assertion of these tests changes.
+    from asmh.evals import trusted_manifest as TM
+    missing = TM.fetch(ROOT, TM.default_store())
+    assert not missing, missing
     base = tmp_path_factory.mktemp("cp22-runtime")
     checkout = base / "checkout"
     checkout.mkdir()
@@ -401,7 +423,7 @@ def _synthetic(**over) -> TR.Environment:
     interp = {"format": INTERPRETER_FORMAT, "implementation": "cpython-312", "version": "3.12.8", "magic": "cb0d0d0a",
               "executable": "/usr/bin/python3.12", "executable_sha256": "sha256:" + "6" * 64, "prefix": "/v",
               "environment_sha256": "sha256:" + "8" * 64, "base_prefix": "/usr", "stdlib_sha256": "sha256:" + "9" * 64,
-              "unexpected": []}
+              "unexpected": [], "pin": {"label": "system-3.12.8", "manifest_sha256": "9" * 64}}  # CP23 F-EVALS-02
     base = {"harness": harness, "model_id": "claude-haiku-5-5",
             "runtime": {"pi_image": {"name": "p", "id": "sha256:" + "1" * 64}, "interpreter": interp},
             "config": {"rounds": 1}}
@@ -623,8 +645,11 @@ def test_the_qualification_producer_binds_only_a_clean_immutable_checkout(rt):
 
 def test_the_usd0_gate_tool_passes_a_clean_checkout_and_refuses_an_injected_input(rt, tmp_path):
     """tools/execution_gate.py, the isolated-mode workflow gate (patch proposed for the protected workflows: it
-    runs before anything else of the checkout, with a fresh bytecode cache)."""
-    cmd = [str(rt.python), "-I", "-X", f"pycache_prefix={tmp_path / 'pyc'}", "tools/execution_gate.py"]
+    runs before anything else of the checkout, with a fresh bytecode cache). Checkpoint 23 CP22-02: the gate starts
+    -I -S, so it cannot import pytest to verify pytest-rewritten bytecode that earlier tests of this module wrote
+    into the shared runtime venv (refused, fail closed; a runner's venv is fresh): a fresh fixture venv here."""
+    python = _make_venv(tmp_path / "gate-venv", rt.checkout)
+    cmd = [str(python), "-I", "-S", "-X", f"pycache_prefix={tmp_path / 'pyc'}", "tools/execution_gate.py"]
     ok = subprocess.run(cmd, cwd=rt.checkout, env=_env(rt), capture_output=True, text=True, timeout=600)
     assert ok.returncode == 0, ok.stderr[-3000:]
     shown = json.loads(ok.stdout)
@@ -640,7 +665,7 @@ def test_the_gate_accepts_uvs_venv_inside_the_checkout_and_still_refuses_an_inje
     every paid run was refused: "sys.path .../.venv/lib/.../site-packages: not a tracked directory"), while an
     untracked input in the checkout itself is still refused."""
     python = _make_venv(rt.checkout / ".venv", rt.checkout)
-    cmd = [str(python), "-I", "-X", f"pycache_prefix={tmp_path / 'pyc'}", "tools/execution_gate.py"]
+    cmd = [str(python), "-I", "-S", "-X", f"pycache_prefix={tmp_path / 'pyc'}", "tools/execution_gate.py"]
     ok = subprocess.run(cmd, cwd=rt.checkout, env=_env(rt), capture_output=True, text=True, timeout=600)
     assert ok.returncode == 0, ok.stderr[-3000:]
     shown = json.loads(ok.stdout)

@@ -58,6 +58,9 @@ class World:
         self.started = 0
         self.cp = ComposedPlane(engine=self.eng, store=self.eng.store,
                                 model_inventory_problems=lambda: [],   # its gateways enforce the inventory
+                                # cp22d Fpolicy-05: its data protection holds (composed for real and checked in
+                                # tests/dev/test_cp22d_data_protection.py)
+                                data_protection_problems=lambda: [],
                                 # Fcore-02: the plane's C02.7 start-up recovery (ControlPlane.start, composed for real
                                 # in tests/dev/test_cp22_full_core.py); it ran and left nothing to refuse
                                 start=self._start, recovery_problems=lambda: [])
@@ -70,6 +73,9 @@ class World:
                                                           "criteria": {c: "PASS" for c in CRITERIA}})
         self.mechanisms = mechanisms(p, self.pre.slices, plane=self.cp)
         self.test_review = TestReviewPort()
+        # checkpoint 23 pass 2 P2-RV-01 setup: the runner requires the person's signed requirement-review channel on its
+        # own plane (composed for real in tests/dev/test_cp23_fix2_review.py); a stand-in that records its turns here
+        self.requirement_review = RequirementReviewStandIn(self.cp)
         self.planes = []                          # (project, plane) the runner composed
         self.plane_of = self._plane
         self.runner = self._runner()
@@ -97,10 +103,10 @@ class World:
             service=SERVICE, costs_of=lambda pid: {"infra_usd": 0.25}, human_minutes_of=lambda pid: {
                 "approval_review": 1.0, "fallback_qa": 0.0}, human=None, protected_roots_of=lambda: self.roots,
             test_review=self.test_review, verification_plane_of=lambda pid: self.plane_of(pid), max_rounds=3,
-            wait=lambda s: None)
+            requirement_review=self.requirement_review, wait=lambda s: None)
 
     def _plane(self, pid):
-        plane = PlaneStandIn(pid)
+        plane = PlaneStandIn(pid, cp=self.cp)
         self.planes.append((pid, plane))
         return plane
 
@@ -118,19 +124,53 @@ class World:
         return pid
 
 
+class _StandInEnvironment:
+    def current_digest(self):
+        return "sha256:" + "e" * 64
+
+
 class PlaneStandIn:
     """Stands for D's VerificationPlane of one project (asmh.sched.integration.plane; composed for real in
     tests/dev/test_verification_plane.py and the trial harness): its workers record the projects they are run for;
     its product qualification (CP20-02, D's product_qualification composed on the plane's ports) is a marker the
     runner must bind into the qualification test review."""
 
-    def __init__(self, pid, names=("verification", "system", "integration"), product=True):
+    def __init__(self, pid, names=("verification", "system", "integration"), product=True, cp=None):
         self.project_id, self.names, self.ran = pid, names, []
         self.product_qualification = (lambda view, q: {"qualifying": False, "problems": ["stand-in"]}) \
             if product else None
+        # checkpoint 23 Fverify-03 setup: a plane's currency readers are bound to its live environment and registered
+        # on the control plane (as asmh.sched.integration.plane.verification_plane does); the runner checks both
+        self.environment = _StandInEnvironment()
+        self.versions = lambda pid_, d: None
+        self.system_evidence = lambda view, pid_: []
+        for fn in (self.versions, self.system_evidence):
+            fn.environment_digest_of = self.environment.current_digest
+        if self.product_qualification is not None:
+            self.product_qualification.environment_digest_of = self.environment.current_digest
+        if cp is not None:                    # the stand-in control plane has no register_currency: its registry
+            if getattr(cp, "currency_ports", None) is None:
+                cp.currency_ports = {}
+            cp.currency_ports[pid] = (self.versions, self.system_evidence)
+
+    def __setattr__(self, name, value):
+        if name == "product_qualification" and callable(value) and "environment" in self.__dict__:
+            value.environment_digest_of = self.environment.current_digest      # a test's own reader, same binding
+        object.__setattr__(self, name, value)
 
     def workers(self):
         return {n: (lambda pid, n=n: self.ran.append((n, pid)) or []) for n in self.names}
+
+
+class RequirementReviewStandIn:
+    """Stands for asmh.evals.requirement_review.SignedRequirementReview bound to the runner's plane: records its turns."""
+
+    def __init__(self, cp):
+        self.cp, self.stepped = cp, []
+
+    def step(self, pid):
+        self.stepped.append(pid)
+        return []
 
 
 class TestReviewPort:
@@ -761,7 +801,12 @@ def test_the_runner_composes_the_qualification_port_as_human_worker_and_gate(p, 
     w.runner.run(_f(w)["trial_id"])
     assert seen["human"] is w.test_review and w.test_review.inner is None      # the runner's own human: none here
     assert seen["workers"]["qualification test review"] == w.test_review.step
-    assert seen["qualification"] == w.test_review.problems
+    # checkpoint 23 fix wave Fcold-04: the gate is the runner's own, the test review's problems PLUS the signed
+    # requirement review re-verification (a DEVELOPMENT review never qualifies); the test review's problems still gate
+    assert seen["qualification"] == w.runner._qualification
+    monkeypatch.setattr(w.test_review, "problems", lambda pid: ["test review open"])
+    gate = seen["qualification"](w.planes[0][0])
+    assert "test review open" in gate and any("requirement review" in x or "stakeholder map" in x for x in gate)
     # CP20-02: the review's product is the one D's product_qualification reads on the trial's own plane
     pid, plane = w.planes[0]
     assert w.test_review.bound == {pid: plane.product_qualification}
@@ -806,7 +851,7 @@ def test_concurrent_trials_on_their_own_planes_are_each_qualified_on_their_own_p
     w.runner = w._runner()
 
     def plane(pid):                      # each project's plane: its product reader names the plane it belongs to
-        pl = PlaneStandIn(pid)
+        pl = PlaneStandIn(pid, cp=w.cp)
         pl.product_qualification = lambda view, q, mine=pid: {"plane": mine, "asked": q, "qualifying": False,
                                                               "problems": [f"read on the plane of {mine}"]}
         w.planes.append((pid, pl))
@@ -877,7 +922,7 @@ def _kw(w):
                 create_project=w.create, protected_sources=dict, grader=w._grade, sign=lambda f, b: {},
                 service=SERVICE, costs_of=dict, human_minutes_of=dict, human=None,
                 protected_roots_of=lambda: w.roots, test_review=w.test_review,
-                verification_plane_of=lambda pid: PlaneStandIn(pid))
+                verification_plane_of=lambda pid: PlaneStandIn(pid, cp=w.cp), requirement_review=w.requirement_review)
 
 
 @pytest.mark.parametrize("gaps", [

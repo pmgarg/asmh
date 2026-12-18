@@ -19,6 +19,13 @@ sandbox in CI) and EXECUTION (a recorded KVM or real-model workflow run). Readin
 mandatory integration item is open (whatever else is recorded: never concealed), else EXECUTION_EVIDENCED (composed and
 an execution run), COMPOSED_EVIDENCED, COMPONENT_ONLY or NO_EVIDENCE.
 
+Builder holds (checkpoint 23; candidates/integration/traceability-holds.json): the ledger is a protected governance
+file that only the owner's workflow changes. Until it does, a builder hold can only LOWER what the register shows for a
+story: it adds an open integration item (readiness OPEN_INTEGRATION) and, with `reopen: true`, classifies the story as
+INCOMPLETE whatever the ledger status says. It never raises a class or a readiness, never removes a ledger item, and a
+hold on a story outside the phase 1 backlog fails --check. Each hold names its source (review, owner decision) and the
+ledger edit the owner is asked to make.
+
   python tools/traceability_register.py [--out-dir candidates/integration]   # writes .md and .json
   python tools/traceability_register.py --check                               # exit 1 if a story is missing
 """
@@ -37,6 +44,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BACKLOG = ROOT / "design/baseline/tools/source-data/backlog.yaml"
 RTM = ROOT / "design/baseline/07-rtm.csv"
 LEDGER = ROOT / "governance/implementation-ledger.json"
+HOLDS = ROOT / "candidates/integration/traceability-holds.json"
 OWNER_WORDS = ("owner", "held-out", "held out", "key ceremony", "z6", "sealed-2")
 
 
@@ -143,18 +151,49 @@ def readiness(e: dict) -> str:
     return "NO_EVIDENCE"
 
 
+def holds(path: Path = HOLDS) -> list[dict]:
+    """The builder holds (see the module docstring); none when the file is absent."""
+    if not path.is_file():
+        return []
+    return list(json.loads(path.read_text(encoding="utf-8")).get("holds") or [])
+
+
+def apply_holds(e: dict, hs: list[dict]) -> dict:
+    """The ledger entry as the register shows it under the story's builder holds: each hold adds an open integration
+    item; `reopen` classifies an IMPLEMENTED/CANDIDATE_READY story as IN_PROGRESS. Lower only, never higher."""
+    if not hs:
+        return e
+    e = dict(e)
+    e["integration_pending"] = list(e.get("integration_pending") or []) + [
+        {"item": f"[builder hold {h.get('since', '?')}, {h.get('source', '?')}] {h['item']}"} for h in hs]
+    if any(h.get("reopen") for h in hs) and e.get("status") in ("CANDIDATE_READY", "IMPLEMENTED"):
+        e["ledger_status_before_hold"] = e.get("status")
+        e["status"] = "IN_PROGRESS"
+    return e
+
+
 def build() -> dict:
     stories, req, led = backlog_stories(), rtm(), json.loads(LEDGER.read_text(encoding="utf-8"))
     ledger = led["stories"]
     rows, missing = [], []
+    hold_list = holds()
+    known = {s["id"] for s in stories}
+    bad_holds = [str(h.get("story")) for h in hold_list if h.get("story") not in known or not h.get("item")]
     for s in stories:
         e = ledger.get(s["id"])
         if e is None:
             missing.append(s["id"])
             e = {}
+        mine = [h for h in hold_list if h.get("story") == s["id"]]
+        e = apply_holds(e, mine) if e else e
         reqs = list(s.get("reqs") or e.get("requirements") or [])
         r = [req.get(x) or {} for x in reqs]
         cls, why = classify(e) if e else ("INCOMPLETE", ["not in the ledger"])
+        if e.get("ledger_status_before_hold"):
+            why = [w.replace("ledger status IN_PROGRESS",
+                             f"ledger status {e['ledger_status_before_hold']}, reopened by a builder hold") for w in why]
+        if mine:
+            why = why + [f"{len(mine)} builder hold(s) pending the owner's ledger update"]
         cand = e.get("candidate") or {}
         rows.append({
             "story": s["id"], "title": s.get("title"), "epic": s.get("epic"), "requirements": reqs,
@@ -162,7 +201,9 @@ def build() -> dict:
             "contracts": sorted({c for x in r for c in x.get("contracts", "").split() if c}),
             "acceptance": s.get("ac"), "implementation": list(e.get("code_refs") or []),
             "production_path": production_path(e), "tests": list(e.get("acceptance_tests") or []),
-            "evidence_scope": e.get("evidence_scope"), "ledger_status": e.get("status"),
+            "evidence_scope": e.get("evidence_scope"),
+            "ledger_status": e.get("ledger_status_before_hold") or e.get("status"),
+            "builder_holds": [{k: h.get(k) for k in ("item", "source", "since", "reopen", "ledger_edit")} for h in mine],
             "candidate": {k: cand.get(k) for k in ("branch", "commit", "ci_run") if cand.get(k)},
             "open_integration": _open_items(e.get("integration_pending")),
             "limitations": e.get("limitations"), "class": cls, "class_reasons": why,
@@ -173,6 +214,8 @@ def build() -> dict:
         counts[x["class"]] = counts.get(x["class"], 0) + 1
         ready[x["evidence_readiness"]] = ready.get(x["evidence_readiness"], 0) + 1
     return {"format": "asmh-phase1-traceability/2", "stories": len(rows), "missing_from_ledger": missing,
+            "builder_holds": sorted({h["story"] for h in hold_list if h.get("story") in known}),
+            "bad_holds": bad_holds,
             "classes": dict(sorted(counts.items())), "evidence_readiness": dict(sorted(ready.items())), "rows": rows}
 
 
@@ -186,6 +229,10 @@ def markdown(reg: dict) -> str:
            "CANDIDATE_READY is a builder submission status, not acceptance.", ""]
     if reg["missing_from_ledger"]:
         out += [f"Missing from the ledger: {', '.join(reg['missing_from_ledger'])}", ""]
+    if reg.get("builder_holds"):
+        out += [f"Builder holds (candidates/integration/traceability-holds.json, lower only, pending the owner's ledger "
+                f"update): {', '.join(reg['builder_holds'])}. A held story's Evidence column shows its ledger status; "
+                "its class and readiness include the hold.", ""]
     out += ["| Story | Title | Requirements | Design | Contracts | Implementation | Production path | Tests | "
             "Evidence | Class | Evidence readiness (kinds) |", "|---|---|---|---|---|---|---|---|---|---|---|"]
     for x in reg["rows"]:
@@ -214,12 +261,14 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     reg = build()
     if a.check:
-        print(json.dumps({k: reg[k] for k in ("stories", "missing_from_ledger", "classes", "evidence_readiness")}, indent=1))
-        return 1 if reg["missing_from_ledger"] or reg["stories"] != 105 else 0
+        print(json.dumps({k: reg[k] for k in ("stories", "missing_from_ledger", "builder_holds", "bad_holds", "classes",
+                                              "evidence_readiness")}, indent=1))
+        return 1 if reg["missing_from_ledger"] or reg["bad_holds"] or reg["stories"] != 105 else 0
     a.out_dir.mkdir(parents=True, exist_ok=True)
     (a.out_dir / "phase1-traceability-register.json").write_text(json.dumps(reg, indent=1) + "\n", encoding="utf-8")
     (a.out_dir / "phase1-traceability-register.md").write_text(markdown(reg), encoding="utf-8")
-    print(json.dumps({k: reg[k] for k in ("stories", "missing_from_ledger", "classes", "evidence_readiness")}, indent=1))
+    print(json.dumps({k: reg[k] for k in ("stories", "missing_from_ledger", "builder_holds", "bad_holds", "classes",
+                                          "evidence_readiness")}, indent=1))
     return 0
 
 

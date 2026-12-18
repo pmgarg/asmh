@@ -80,7 +80,7 @@ class DeployedSigner:
             time.sleep(0.2)
         self.ready = json.loads((self.state / "ready.json").read_text())
         return evidence_path_from_client(pid, self.ready["clients"][CTRL], store_path=self.state.parent / "evidence.sqlite",
-                                         trust_policy=json.loads(TRUST_FILE.read_text()))
+                                         trust_policy=json.loads(TRUST_FILE.read_text()), cipher=None)
 
     def stop(self):
         if self.proc is not None and self.proc.poll() is None:

@@ -34,6 +34,7 @@ from asmh.verify.api import validate_design_compilation
 from asmh.verify.capabilities import (BLACK_BOX_TEST, IN_PROCESS_TEST, PRODUCT_JOURNEY, UNRESOLVED, design_routes,
                                       obligation_route, route_needs, route_problem_for_test, unroutable)
 from asmh.verify.protected_store import CONTROLLER
+from tests.dev.cp23_neutral_texts import NEUTRAL_REQUIREMENT
 from tests.dev import test_verify_protected_store as PS
 from tests.dev.test_cp20_product_qualification_scope import Product
 from tests.dev.test_design_stage import NOW, World, _no_request_in_these_fixtures, preds  # noqa: F401
@@ -91,7 +92,10 @@ def design(obligations, *, interfaces=INTERFACES, project_id=PRJ, versions=((R, 
 
 
 def text(given="a running service", when="a client sends POST /readings", then="the response is 201"):
-    return {"given": given, "when": when, "then": then}
+    # CP23 (CP22-05) setup: the production texts (design_stage.approved_criterion_texts, product_loop.criteria_texts)
+    # carry the requirement version they are current at; routing compares it with the design's requirement_versions
+    # (checkpoint 23 Fverify-01 setup: and the requirement's kind and statement, as the production binding has them)
+    return {"given": given, "when": when, "then": then, "requirement": {"id": R, "version": 1, **NEUTRAL_REQUIREMENT}}
 
 
 # the approved criteria's given/when/then; AC6..AC9 need what no phase 1 route has, written ONLY in the criterion
@@ -117,7 +121,6 @@ SUPPORTED = {
     "TO-API-BY-PATH": (ob("TO-API-BY-PATH", ["IF-API"], [AC[1]], trigger=("CALL", "/readings")), BLACK_BOX_TEST),
     "TO-API-BENIGN": (ob("TO-API-BENIGN", ["IF-API"], [AC[10]], preconditions=["redistribute the old readings"],
                          fixtures=["a kafkaesque backlog of 3 readings"]), BLACK_BOX_TEST),
-    "TO-API-EMPTY-TEXT": (ob("TO-API-EMPTY-TEXT", ["IF-API"], [AC[11]]), BLACK_BOX_TEST),
     "TO-CONVERT": (ob("TO-CONVERT", ["IF-CONVERT"], [AC[4]], tier=1, trigger=("CALL", "to_celsius")), IN_PROCESS_TEST),
     "TO-INSTALL": (ob("TO-INSTALL", ["IF-INSTALL"], [AC[3]], tier=1, trigger=("CLI", "install.sh")), PRODUCT_JOURNEY),
 }
@@ -146,6 +149,9 @@ UNSUPPORTED = {
     "TO-CRIT-EVENT": (ob("TO-CRIT-EVENT", ["IF-API"], [AC[8]]), "event"),
     "TO-CRIT-TIMING": (ob("TO-CRIT-TIMING", ["IF-API"], [AC[9]]), "timing bound"),
     "TO-CRIT-NO-TEXT": (ob("TO-CRIT-NO-TEXT", ["IF-API"], [AC[1], AC[12]]), f"{AC[12]} has no approved text"),
+    # CP23 (CP22-05): moved from SUPPORTED. An approved criterion with an empty given/when/then has needs nobody can
+    # check, so it is refused (fail closed) instead of being routed as needless
+    "TO-API-EMPTY-TEXT": (ob("TO-API-EMPTY-TEXT", ["IF-API"], [AC[11]]), "have no given/when/then text"),
     "TO-STEP-CONCURRENCY": (ob("TO-STEP-CONCURRENCY", ["IF-API"], [AC[1]],
                                expected={"state_changes": ["both concurrently submitted readings are stored"]}),
                             "concurren"),
@@ -192,15 +198,19 @@ def test_a_partially_unresolved_interface_list_is_a_design_defect_not_a_route():
     assert "TO-PARTIAL-REF->IF-GONE" in DS.derive_coverage(comp, list(TEXTS))["dangling_references"]
 
 
-def test_absent_criteria_texts_derive_no_text_need_but_keep_every_contract_need():
+def test_absent_criteria_texts_route_nothing_and_keep_every_contract_need():
+    """CP23 (CP22-05, independent review: "empty criteria map routed too"): this test asserted, before checkpoint 23,
+    that with criteria_texts={} the SUPPORTED obligations and TO-CRIT-NO-TEXT kept their route. That was the defect:
+    with no approved texts nothing shows the criteria-only needs are absent. The assertion now is the reverse: {}
+    routes nothing (NEED_CRITERION_TEXT), and the contract needs are still found first where they exist."""
     comp = composed()
     for oid, (o, route) in SUPPORTED.items():
-        assert obligation_route(o, comp, criteria_texts={}) == (route, None), oid
+        r, why = obligation_route(o, comp, criteria_texts={})
+        assert r is None and why.code == "NEED_CRITERION_TEXT", (oid, why)
     for oid in ("TO-MIXED-HW-TRIGGER", "TO-MIXED-HW", "TO-REF-UNKNOWN", "TO-CLI-AS-CALL", "TO-STEP-CONCURRENCY"):
         assert obligation_route(_ob(comp, oid), comp, criteria_texts={})[0] is None, oid
-    # with no approved texts at all ({}: there are none) the criterion-only needs cannot be seen; with texts, a covered
-    # criterion missing from them is refused rather than read as "no need"
-    assert obligation_route(_ob(comp, "TO-CRIT-NO-TEXT"), comp, criteria_texts={}) == (BLACK_BOX_TEST, None)
+    r, why = obligation_route(_ob(comp, "TO-CRIT-NO-TEXT"), comp, criteria_texts={})
+    assert r is None and why.code == "NEED_CRITERION_TEXT", why
 
 
 def test_design_routes_and_unroutable_keep_every_obligation_and_its_contract():
@@ -385,7 +395,9 @@ def test_qualification_keeps_the_supported_route_and_never_qualifies_a_hardware_
     _replace_design(q, mixed)
     q.merge("b" * 40)
     rec = q.system()                                  # the (test double) verifier reports PASS for both obligations
-    assert rec["outcome"] == "PASS", rec["problems"]
+    # CP23 (CP22-05): before checkpoint 23 this asserted PASS (system verification did not re-route its obligations);
+    # system verification now applies the same route rule, so the test double's PASS is never a system PASS
+    assert rec["outcome"] == "UNVERIFIABLE" and any("CP22-05" in p and "hardware" in p for p in rec["problems"]), rec
     s = q.scope()
     assert not s["qualifying"]
     assert [o["id"] for o in s["obligations"]] == ["TO-ADD", "TO-LIST"]          # listed, not silently omitted

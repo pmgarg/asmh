@@ -51,12 +51,44 @@ class Build:
         self.result = {"commit": self.sha, "claims": [f"{self.crit}: a manager can approve a pending expense"]}
 
         # B's current_versions_of from committed state: what the controller's job recorded + requirements + store now
+        # (checkpoint 23 Fverify-03 setup: the live environment is a required port: this fixture's Docker executor's
+        # identity read now, never the job's recorded digest)
+        from asmh.core.api import record_digest
         self.versions = verification_versions(self.p.eng, lambda pid: self.store if pid == self.p.prj else None,
-                                              policy_digest_of=lambda pid: POLICY["digest"])
+                                              policy_digest_of=lambda pid: POLICY["digest"],
+                                              environment_digest_of=self.versions_env)
+
+    def versions_env(self):
+        from asmh.core.api import record_digest
+        return record_digest(self.verifier.executor.identity())
 
     def design(self, obligations=None):
-        IF.manual_design(self.p, compilation(self.p.prj, self.rid, obligations or [("TO-ADD", 2, [self.crit])]),
-                         review=False)
+        obligations = obligations or [("TO-ADD", 2, [self.crit])]
+        self.approve_criteria({c for _o, _t, cs in obligations for c in cs})
+        c = compilation(self.p.prj, self.rid, obligations)
+        # CP23 (CP22-05) setup: a design pins every APPROVED requirement version (as P07's requirement_version_problems
+        # requires); task and system verification now refuse an obligation whose criterion is not current under it
+        from asmh.core.api import ReadView
+        from asmh.sched import design_stage as DS
+        with self.p.store.read() as u:
+            c["requirement_versions"] = [{"id": k, "version": v} for k, v in
+                                         sorted(DS.approved_requirement_versions(ReadView(u), self.p.prj).items())]
+        IF.manual_design(self.p, c, review=False)
+
+    def approve_criteria(self, ids):
+        """CP23 (CP22-05) setup: a criterion of the task's own requirement that a fixture obligation covers is an
+        approved criterion of it, with given/when/then (routing refuses an unknown criterion)."""
+        from dataclasses import replace
+        own = sorted(c for c in ids if c.startswith(f"{self.rid}."))
+        with self.p.store.transaction() as u:
+            pr = u.projections.get("requirement", self.rid)
+            d = thaw(pr.data)
+            have = {a.get("id") for a in d.get("acceptance_criteria") or ()}
+            add = [dict(IF.crit(), id=c) for c in own if c not in have]
+            if add:
+                d["acceptance_criteria"] = [*(d.get("acceptance_criteria") or ()), *add]
+                d["criteria"] = sorted({*(d.get("criteria") or ()), *(a["id"] for a in add)})
+                u.projections.put(replace(pr, data=d))
 
     def jobs(self, **over):
         kw = dict(repo_of=lambda d: self.repo, product_of=lambda pid: PRODUCT,
@@ -64,6 +96,19 @@ class Build:
                   run_result_of=lambda view, d, run_id: self.result if run_id == d.get("current_run_id") else None)
         kw.update(over)
         return build_jobs(self.p.eng, **kw)
+
+
+def commit_design(p, rid, obligation_ids):
+    """Checkpoint 23 Fverify-02 setup: verify_task verifies the expected obligation set derived from committed state
+    (the task's criteria under the CURRENT design), never a caller's list. A fixture that verifies obligations
+    ``obligation_ids`` commits the design that expects exactly them (tier 2, covering the task's criterion)."""
+    from asmh.core.api import ReadView
+    from asmh.sched import design_stage as DS
+    c = compilation(p.prj, rid, [(o, 2, [f"{rid}.AC1"]) for o in obligation_ids])
+    with p.store.read() as u:
+        c["requirement_versions"] = [{"id": k, "version": v} for k, v in
+                                     sorted(DS.approved_requirement_versions(ReadView(u), p.prj).items())]
+    IF.manual_design(p, c, review=False)
 
 
 @pytest.fixture
@@ -117,7 +162,10 @@ def test_versions_name_no_candidate_for_a_job_of_another_run(b):
     d["verification_job"] = {"by": "asmh-verification-controller", "run_id": "run_01J00000000000000000000009",
                              "candidate": "a" * 40, "candidate_digest": "sha256:" + "1" * 64}
     cur = b.versions(b.p.prj, d)
-    assert cur.source_commit is None and cur.artifact_digests == frozenset() and cur.environment_digest is None
+    assert cur.source_commit is None and cur.artifact_digests == frozenset()
+    # checkpoint 23 Fverify-03: the environment is the live one (required port), never any job's recorded digest; the
+    # old assertion (None for another run's job) tested the removed record fallback
+    assert cur.environment_digest == b.versions_env() and "environment_digest" not in d["verification_job"]
     assert cur.policy_bundle_digest == POLICY["digest"]
 
 

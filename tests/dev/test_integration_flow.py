@@ -382,6 +382,35 @@ def to_requirements(p, evaluation=None):
     return p.task_of("ELICITATION")
 
 
+def stakeholder_map():
+    """A minimal C06.7 stakeholder map: the owner is the consulted end user; every other class is not applicable."""
+    from asmh.req.review import STAKEHOLDER_CLASSES
+    return [{"class": c, "concerns": ["approve and track expenses"], "status": "CONSULTED", "stakeholder_ids": ["olivia"]}
+            if c == "end_user" else {"class": c, "concerns": [], "status": "NOT_APPLICABLE",
+                                     "reason": "single-team expense tool: no such stakeholder", "stakeholder_ids": []}
+            for c in STAKEHOLDER_CLASSES]
+
+
+def quality_review(p, reviewer=OWNER):
+    """cp22 F-runtime-02 (C06.7, FR-RQ-13): the human REQUIREMENT_REVIEW of the project's CURRENT requirement set,
+    every 29148 item PASS, granted by the reviewer; SPEC approval needs it. The stakeholder map is recorded first when
+    the project has none (at discovery: DISCOVERY or REQUIREMENTS)."""
+    from asmh.core.api import ReadView
+    from asmh.req.api import current_review_set, quality_items
+    with p.store.read() as u:
+        has_map = u.projections.get("record:stakeholder_map", p.prj) is not None
+    if not has_map:
+        p.req.record_stakeholder_map(p.prj, stakeholder_map(), recorded_by=OWNER, idempotency_key=f"map-{p.prj}")
+    with p.store.read() as u:
+        entries, _, digest = current_review_set(ReadView(u), p.prj)
+    _, apr = p.req.record_quality_review(p.prj, reviewer=reviewer,
+                                         verdicts={i: {"verdict": "PASS", "evidence": f"checked {i}"}
+                                                   for i in quality_items([e["id"] for e in entries])},
+                                         idempotency_key=f"qr-{digest}")
+    p.grant(apr, reviewer)
+    return apr
+
+
 def approved_requirement(p, elic, criterion=None):
     task = {**thaw(elic.data), "id": elic.entity_id}
     rid = p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
@@ -390,6 +419,7 @@ def approved_requirement(p, elic, criterion=None):
                              "assumption_ids": []}, idempotency_key="d1")
     assert p.req.submit_spec(rid, review=p.req.current_review(rid), elicitation_report=None, idempotency_key="s1") == "PROPOSED"
     apr = p.proj("requirement", rid).data["pending_spec_approval"]              # created by B's in-txn effect
+    quality_review(p)                                                           # C06.7 human REQUIREMENT_REVIEW
     return rid, apr
 
 
@@ -405,6 +435,7 @@ def approved_new_version(p, rid, statement="A manager can approve or reject a pe
     with pytest.raises(PreconditionFailed):
         p.fire("requirement", rid, "Q04", OWNER)                                # successor not APPROVED yet
     assert p.req.submit_spec(new, review=p.req.current_review(new), elicitation_report=None, idempotency_key=f"s-{new}") == "PROPOSED"
+    quality_review(p)                                                           # C06.7 human REQUIREMENT_REVIEW
     p.grant(p.proj("requirement", new).data["pending_spec_approval"], OWNER)
     p.fire("requirement", new, "Q02")
     return new
@@ -1144,9 +1175,11 @@ def test_non_converging_project_is_held_with_an_escalation(store):
     assert reg["convergence"]["state"] == "STALLED"
     prj = p.proj("project", p.prj)
     assert prj.data["on_hold"] is True and prj.data["hold_reason"] == "CONVERGENCE_STALLED"
+    # checkpoint 23 pass 3: the STALLED ask is the project's convergence wait (WaitBounds), its subject the wait record
+    from asmh.sched.waits import wait_record_id
     esc = [a for a in p.listing("approval") if a.data.get("kind") == "ESCALATION"
-           and a.data["subject"] == {"type": "project", "id": p.prj}]
-    assert len(esc) == 1 and esc[0].state == "REQUESTED"                        # B's approval for the owner
+           and a.data["subject"] == {"type": "persistent_wait", "id": wait_record_id(p.prj, "convergence-stalled")}]
+    assert len(esc) == 1 and esc[0].state == "REQUESTED" and esc[0].data["project_id"] == p.prj   # B's, for the owner
     assert p.tick()["T03"] == []                                                # nothing is leased on hold
     passed[f"{rid}.AC1"] = ("PASS", [new_id("evd")])
     caps.on_evidence(p.prj, idempotency_key="ev-1")                             # evidence events still derive
@@ -1628,7 +1661,8 @@ def test_agent_design_records_reach_implementation_only_through_an_independent_r
     assert adv() == []
     assert p.cp.design_stage.step(p.prj) == [f"review requested {rec.entity_id}"]
     assert p.cp.design_stage.step(p.prj) == []                              # one request per digest
-    (review,) = [a for a in p.listing("approval") if a.data["kind"] == "REVIEW"]
+    # the design-stage reviews (subject artifact); the set's human REQUIREMENT_REVIEW (C06.7) is a REVIEW too
+    (review,) = [a for a in p.listing("approval") if a.data["kind"] == "REVIEW" and a.data["subject"]["type"] == "artifact"]
     assert thaw(review.data["authors"]) == [agent["id"]]
     p.grant(review.entity_id, REVIEWER)
     assert adv() == ["P05"]
@@ -1671,7 +1705,8 @@ def test_a_denied_design_review_is_not_requested_again_for_the_same_digest(store
     (rw,) = p.cp.design_stage.step(p.prj)                                    # CR-0016: one rework task, no re-review
     assert rw.startswith("rework DESIGN task tsk_"), rw
     assert p.cp.design_stage.step(p.prj) == []                              # the rework task is live
-    assert len([a for a in p.listing("approval") if a.data["kind"] == "REVIEW"]) == 1
+    assert len([a for a in p.listing("approval") if a.data["kind"] == "REVIEW"
+                and a.data["subject"]["type"] == "artifact"]) == 1    # design reviews (not the C06.7 review)
     (task,) = [t for t in p.tasks() if t.data["kind"] == "DESIGN"]
     (why,) = thaw(task.data["reason"])
     assert why["type"] == "REVIEW_DENIED" and why["id"] == dr.entity_id and why["record"] == did
@@ -2560,6 +2595,16 @@ class ScriptedAgents:
         """D's test_body_of port for the scripted runs: the run's own output with that content digest."""
         return self.outputs.get((ctx.run.run_id, digest))
 
+    def _started(self, run, t):
+        """What the real runtime's RequestBuilder records at every run start (its `started` port, C's production
+        record_run_context): the context bundle the run was started on. A scripted run's bundle is its task and run
+        (no ContextBundles here); C02.checkpoints records a verified build run's candidate checkpoint on it."""
+        from asmh.adapters.runflow import record_run_context
+        from asmh.core.api import record_digest
+        digest = record_digest({"scripted_context": t.entity_id, "run": run, "kind": t.data.get("kind")})
+        record_run_context(self.p.eng)(run, {"task_id": t.entity_id, "mode": self.p.proj("execution_run", run).data.get(
+            "mode"), "context_bundle": {"ref": f"scripted/{run}", "digest": digest}})
+
     def launch_all(self, pid):
         out = []
         for t in self.p.tasks():
@@ -2570,6 +2615,7 @@ class ScriptedAgents:
                 continue
             self.done.add(t.entity_id)
             tok = run_task(self.p, t.entity_id)
+            self._started(run, t)
             bearer = self.ids.issue(run_id=run, task_id=t.entity_id, project_id=pid, fencing_token=tok,
                                     audience="control_plane_run_api").token
             over = {}
@@ -3162,10 +3208,42 @@ class TrialSourceReviewer:
         return None                      # decided (granted or denied) by the review itself, not by the conductor
 
 
+class TrialRequirementReviewer:
+    """DEVELOPMENT stand-in for the human REQUIREMENT_REVIEW (C06.7, FR-RQ-13; checkpoint 23 B2) of a SCRIPTED trial.
+    The REVIEW approval of a `requirement_review` is decided by the synthetic owner "olivia" (DIRECTORY: a human with
+    the owner role, no author of the set) with a PASS verdict AND evidence for every checklist item, through the
+    conductor's HumanDecision (C's record_quality_review, then B's grant by the same human), labelled `use`
+    DEVELOPMENT in the review record: development evidence, never qualified. The evaluation operator never decides it
+    (it leaves it open). Never composed for a real-model run: there an unattended run waits on a real person
+    (AWAITING_HUMAN). Every other approval and attribute: the wrapped port."""
+
+    REVIEWER = OWNER
+
+    def __init__(self, p, inner):
+        self.p, self.inner = p, inner
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def decide(self, a):
+        from asmh.evals.conductor import HumanDecision
+        subj = a.get("subject") or {}
+        if a.get("kind") != "REVIEW" or subj.get("type") != "requirement_review":
+            return self.inner.decide(a)
+        with self.p.store.read() as u:
+            rec = u.projections.get("record:requirement_review", subj.get("id"))
+        items = list(rec.data.get("items") or ()) if rec is not None else []
+        return HumanDecision(grant=True, principal=dict(self.REVIEWER), use="DEVELOPMENT",
+                             reason="scripted DEVELOPMENT requirement review (C06.7)",
+                             verdicts={i: {"verdict": "PASS", "evidence": f"scripted development review of {i}"}
+                                       for i in items})
+
+
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
-          policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None):
+          policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None,
+          log_anchor=None, requirement_review=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3190,6 +3268,16 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     state (no create, no P01, the product repository already exists). Only the model double's memory is carried.
     The C02.7 recovery runs before the conductor's first round.
     `conductor_opts`: extra Conductor arguments (CP19-01: `durable_limits`, `human_wait_s`).
+    `requirement_review` (checkpoint 23 TB-2; asmh.evals.requirement_review.RequirementReviewChannel): the owner's
+    channel for the stakeholder map and the REQUIREMENT_REVIEW on the runner, as the source review's: the plane gets
+    the governance register (ControlPlane.reviewer_trust) and the review directory (ControlPlane.requirement_review_dir,
+    so its `signed_requirement_review` maintenance job writes the packets and ingests the owner's signed files), the
+    register's ACTIVE OWNER_APPROVER identities join the directory as owners, and NO development stand-in decides
+    (no DEVELOPMENT map, no TrialRequirementReviewer, scripted agents or not): the project waits at REQUIREMENTS for
+    the owner's signatures (AWAITING_HUMAN). A real-model run always composes it (tests/dev/kvm_real_model_trial.py).
+    `log_anchor` (checkpoint 23 F-core-02): the runner's signed event-log anchor (asmh.evals.trial_resume
+    log_anchor_of). A fresh trial starts the plane (ControlPlane.start: the anchor's bootstrap binds the empty store)
+    before anything is written; a resume verifies the kept store against it in ControlPlane.start.
     `dependencies` (checkpoint 19 section 9, B's dependency scenario): {"registry", "org", "admission_policy",
     "wheelhouse"[, "environment"]}: B's production dependency controller of the trial project is composed before the
     first agent run (cp.dependency_controller, so an agent's dependency.add reaches it through the proposal pipeline),
@@ -3226,7 +3314,11 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     runtime = PiRuntime(work, clock, microvm=microvm, real_model=real_model) if pi else None
     # a composed source review (SourceReviewPort) or qualification test review (CP19-05) adds the owner-registered
     # reviewers to the identity directory
-    extra = {**getattr(source_review, "principals", {}), **getattr(test_review, "principals", {})}
+    extra: dict = {}
+    for port in (source_review, test_review, requirement_review):      # TB-2: the owner's requirement review too
+        for k, v in getattr(port, "principals", {}).items():
+            have = extra.setdefault(k, {"kind": v["kind"], "roles": []})
+            have["roles"] = sorted(set(have["roles"]) | set(v.get("roles") or ()))
     directory = Directory({**{k: dict(v) for k, v in OPERATOR_DIRECTORY.principals.items()},
                            **{k: dict(v) for k, v in extra.items()
                               if k not in OPERATOR_DIRECTORY.principals}}) if extra else OPERATOR_DIRECTORY
@@ -3236,8 +3328,15 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
                  **({"policy_engine": _policy_engine(policy_registry, store)} if policy_registry else {}),
                  **(runtime.trial.control_plane_kwargs() if runtime else {}),
                  **({"protected_root": work.parent / f"{work.name}-protected", "sandbox_roots": (work,)}
-                    if persistent else {}))
+                    if persistent else {}),
+                 **({"log_anchor": log_anchor} if log_anchor is not None else {}),
+                 **({"reviewer_trust": requirement_review.trust,
+                     "requirement_review_dir": requirement_review.review_dir}
+                    if requirement_review is not None else {}))
+    p.requirement_review = requirement_review
     store._clock = p.clock.dt              # one clock for the store's outbox stamps and the plane (both wall time live)
+    if log_anchor is not None and not resume:
+        p.recovery = p.cp.start()          # F-core-02: the anchor's first bootstrap binds the empty trial store
     p.prj = resume["project"] if resume else new_id("prj")
     if policy_bundle is not None:                       # ControlPlane.policy_registry: durable high water, then load
         from asmh.policy.api import EngineBundleHighWater
@@ -3249,12 +3348,16 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
         p.cp.protected_stores.update(resume["protected"])
     from asmh.evals.api import protocol_digest
     from asmh.verify.api import verification_versions
-    versions.append(verification_versions(p.eng, p.cp.protected_store_of, policy_digest_of=lambda pid: POL))
+    # checkpoint 23 Fverify-03 setup: until the verification plane is composed (it replaces both readers with its
+    # env-bound ones) nothing is verified and no live environment is known: nothing is current
+    versions.append(verification_versions(p.eng, p.cp.protected_store_of, policy_digest_of=lambda pid: POL,
+                                          environment_digest_of=None))
     if evidence is not None:
         from asmh.thread.api import evidence_status
         from asmh.verify.api import system_evidence
         sysev.append(system_evidence(evidence_store_of=evidence.store, protected_store_of=p.cp.protected_store_of,
-                                     evidence_status=evidence_status, policy_digest_of=lambda pid: POL))
+                                     evidence_status=evidence_status, policy_digest_of=lambda pid: POL,
+                                     environment_digest_of=None))
         p.sysev = sysev                     # run 37: rebound with the product suite once product validation exists
     p.task_budget = runtime.TASK_BUDGET if runtime else BUDGET
     p.registration = registration
@@ -3444,6 +3547,11 @@ def _new_trial_project(p, proto, runtime):
                                       "slice": "SLICE-1",
                                       **({"registration": p.registration} if p.registration else {})}})
     fire_project(p.eng, p.prj, "P01", actor=TRIAL_RUNNER, key="p01")
+    if getattr(runtime, "real_model", None) is None and getattr(p, "requirement_review", None) is None:
+        # checkpoint 23 B2 (C06.7): the stakeholder map is confirmed at discovery by the owner; in a SCRIPTED trial by
+        # the DEVELOPMENT owner stand-in (labelled DEVELOPMENT, never qualified evidence)
+        p.req.record_stakeholder_map(p.prj, stakeholder_map(), recorded_by=OWNER, use="DEVELOPMENT",
+                                     idempotency_key=f"map-{p.prj}")
 
 
 def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human, merges,
@@ -3462,6 +3570,9 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         b2 = p.cp.run_endpoints(policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids,
                                 pipeline=p.cp.proposal_pipeline(decide=decide, verify_ports=ports))
         agents.append(ScriptedAgents(p, b2, ids, script))
+        if p.cp.run_work_tree_of is None:
+            # as PiTrial.bind composes the trial's run_workspace_path: a scripted build run's work tree is its clone
+            p.cp.run_work_tree_of = lambda run_id: p.repos.get(run_id)
         if resume:
             agents[0].done, agents[0].outputs, agents[0].results = (set(resume["agents"]["done"]),
                                                                     dict(resume["agents"]["outputs"]),
@@ -3469,6 +3580,11 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
     op = EvaluationOperator(store, rule, test_facts=p.cp.protected_test_facts,
                             qa_manifests={"SLICE-1": (template, pre)}, operator_allowed=p.cp.operator_allowed,
                             record=p.cp.engine.put_record)
+    if getattr(runtime, "real_model", None) is None and getattr(p, "requirement_review", None) is None:
+        # checkpoint 23 B2: the human REQUIREMENT_REVIEW of a SCRIPTED trial is decided by the DEVELOPMENT stand-in
+        # (labelled, never qualified evidence); a real-model run waits for a real person (the operator never decides it)
+        # and so does any trial with the owner's requirement review channel (TB-2: signed files only)
+        op = TrialRequirementReviewer(p, op)
     build_job = plane = None
     install = None
     if dependencies is not None:            # B's dependency controller, composed before any agent run (section 9)
@@ -3579,8 +3695,11 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         p.world.append((p, agents[0]))
     try:
         if resume:                                         # C02.7 on start of the new process
-            p.recovery = p.cp.recovery(relaunch=lambda: agents[0].launch_all(p.prj)).start()
+            # checkpoint 23 F-core-02: through ControlPlane.start (the signed log anchor first, once per plane),
+            # never the bare RecoveryManager entry (which an anchored plane refuses)
+            p.recovery = p.cp.start(relaunch=lambda: agents[0].launch_all(p.prj))
         rec = p.conductor.run()
+        p.cp.anchor_due(force=True)                        # F-core-01: the orderly end's head signed (0: no anchor)
     except Exception as exc:          # run 39: the caller's report reads the plane of a trial that crashed mid-loop
         exc.trial_plane = (p, op)
         raise

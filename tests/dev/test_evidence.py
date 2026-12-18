@@ -289,8 +289,8 @@ def test_signer_authorises_each_request_by_record_type(signer):
 # ------------------------------------------------------------------------------------------- S1.12.2 stores
 def test_artifact_store_write_once(tmp_path):
     s = ArtifactStore(tmp_path / "a")
-    d = s.put(b"hello")
-    assert s.put(b"hello") == d and s.get(d) == b"hello"
+    d = s.put(b"hello", data_class="SOURCE_CODE")                 # cp22d Fpolicy-05: every write carries its class
+    assert s.put(b"hello", data_class="SOURCE_CODE") == d and s.get(d) == b"hello"
     with pytest.raises(Conflict):
         s.overwrite(d, b"other")
     p = tmp_path / "a" / d[7:9] / d[7:]
@@ -300,7 +300,7 @@ def test_artifact_store_write_once(tmp_path):
     with pytest.raises(Conflict):
         s.get(d)
     with pytest.raises(Conflict):
-        s.put(b"hello")                                            # the stored object no longer matches: refuse
+        s.put(b"hello", data_class="SOURCE_CODE")                  # the stored object no longer matches: refuse
     with pytest.raises(NotFound):
         s.get("sha256:" + "9" * 64)
     with pytest.raises(ValidationError):

@@ -273,6 +273,16 @@ INTERFACE_RULE = ("Send each `interface_contract.update` only after your `design
                   "field unchanged). A contract whose interface differs from the compilation is refused; to change an "
                   "interface, first submit a revised `design_compilation.submit`, then its contracts.")
 
+# Checkpoint 23 pass 2 P2-RV-04: told up front, before any gate refuses it. Phase 1 routes every obligation of a
+# NON_FUNCTIONAL requirement to NEED_NFR_ACCEPTANCE (no verifier route: asmh.verify.capabilities), so P07 refuses the
+# design as a verifier capability gap and the owner is asked (DENY: the requirements behind it are revised)
+NFR_PHASE1_RULE = ("Phase 1 cannot verify non-functional targets: no phase 1 verifier measures latency, throughput, "
+                   "load, availability, resource use or other quality targets, so a NON_FUNCTIONAL requirement (or a "
+                   "target written into a functional one) makes the design stop at the design review as a verifier "
+                   "capability gap for the owner to decide. Draft only what a protected test or the product journey "
+                   "can observe (Given/When/Then); record a quality goal the request states as an open question or "
+                   "assumption for the owner instead of a requirement.")
+
 DELIVERABLES: dict[str, str] = {
     "DISCOVERY": "Study the accepted request (and, for an existing product, the workspace). Deliver exactly one "
                  "`discovery_report.submit` proposal: the report states the problem, stakeholders, users, journeys, "
@@ -292,6 +302,7 @@ DELIVERABLES: dict[str, str] = {
                    "no clause or statement uses a vague word ('fast', 'secure', 'simple', 'many', ...) without a "
                    "number; a NON_FUNCTIONAL draft has `quality_characteristic` and `target`; no two drafts share a "
                    "Given/When with a different Then.\n"
+                   + NFR_PHASE1_RULE + "\n"
                    "To revise one of your DRAFT requirements, send `requirement.draft` again with the SAME title: it "
                    "replaces that draft's content (a PROPOSED or APPROVED requirement is never changed this way).\n"
                    "Every draft cites `source_refs` or `assumption_ids`. An assumption id (ASM-n) must already be "
@@ -321,7 +332,7 @@ DELIVERABLES: dict[str, str] = {
               "once and respects `call_edges`; `low_confidence_extractions` is empty; `compilation.project_id` is "
               "this project; interface `status` is PROPOSED and node `implementation_state` NOT_STARTED.\n"
               + CLI_CRITERION_RULE + "\n" + INTERFACE_RULE
-              + "\n" + ADR_RULE,
+              + "\n" + ADR_RULE + "\n" + NFR_PHASE1_RULE,
     "PLANNING": "Plan the implementation of the approved design. Deliver exactly one `task_graph.update`: "
                 "`objectives` are this cycle's selected objectives from the capability register (at most three), "
                 "and each added task (kind IMPLEMENTATION, role builder) names one of them, a completion check, "
@@ -1054,7 +1065,8 @@ class TaskContext:
         a worker never revises against a denial that is not on record."""
         from asmh.core.interfaces import record_digest
         if kind == "ELICITATION":
-            return self._spec_rework(u, pid, task) + self._spec_denied_rework(u, pid, task)
+            return (self._spec_rework(u, pid, task) + self._spec_denied_rework(u, pid, task)
+                    + self._capability_gap_rework(u, pid, task))
         if kind == "VERIFICATION_JOB" and task.get("assurance_type") == "TEST_AUTHORING":
             return self._test_review_rework(u, pid, task)
         if kind in DEFECT_REPORT_KINDS:
@@ -1253,6 +1265,9 @@ class TaskContext:
                 req = u.projections.get("requirement", rid)
                 title = req.data.get("title") if req is not None else None
                 checks = f.get("checks") or {}
+                if f.get("quality_defects"):
+                    # Fruntime-02: the human requirement review's defects (29148 characteristic: verdict, evidence)
+                    checks = {**checks, "requirement_review_defects": list(f["quality_defects"])}
                 lines.append(f"- {rid} \"{title}\" (approval {f.get('approval')} DENIED)"
                              + (": failed checks " + _json(checks) if checks
                                 else ": the approver recorded no reasons; check it against every rule in 'What to "
@@ -1262,6 +1277,28 @@ class TaskContext:
                       "submit a new `elicitation_report.submit`."]
             out.append(CandidateItem("DEFECT_REPORT", f"rework/spec-denied/{str(r.get('digest'))[-16:]}",
                                      _cap("\n".join(lines), self.max_chars), "SPEC", pinned=True))
+        return out
+
+    def _capability_gap_rework(self, u, pid: str, task: Mapping[str, Any]) -> list[CandidateItem]:
+        """Checkpoint 23 pass 2 P2-RV-04: an ELICITATION revision task opened because the owner DENIED carrying a
+        verifier capability gap. The reason {type VERIFIER_CAPABILITY_GAP_DENIED, record <gap record>, digest} is shown
+        only when the committed gap record of this project says so (disposition REVISION_TASK, same digest)."""
+        out = []
+        for r in task.get("reason") or ():
+            if not isinstance(r, Mapping) or r.get("type") != "VERIFIER_CAPABILITY_GAP_DENIED":
+                continue
+            g = u.projections.get("record:verifier_capability_gap", str(r.get("record")))
+            d = thaw(g.data) if g is not None else {}
+            if d.get("project_id") != pid or d.get("disposition") != "REVISION_TASK" or d.get("digest") != r.get("digest"):
+                continue
+            text = "\n".join([
+                "Revision after the owner DENIED a verifier capability gap (phase 1 cannot verify these obligations):",
+                _json(list(d.get("gaps") or ())[:20]), NFR_PHASE1_RULE,
+                "Bring each requirement behind these obligations back to what phase 1 verifies: ask the owner with "
+                "`consultation.request` to withdraw or defer the unverifiable target, then apply the answer with "
+                "`requirement.clarify` (an APPROVED requirement changes only through that path)."])
+            out.append(CandidateItem("DEFECT_REPORT", f"rework/capability-gap/{str(r.get('digest'))[-16:]}",
+                                     _cap(text, self.max_chars), "SPEC", pinned=True))
         return out
 
     def _parameters(self, u, pid, pdata, task) -> list[CandidateItem]:

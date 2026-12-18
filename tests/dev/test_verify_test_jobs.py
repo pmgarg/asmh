@@ -25,7 +25,16 @@ def compilation(pid, rid, obligations):
     c = json.loads(EXAMPLE.read_text())
     c["project_id"] = pid
     c["requirement_versions"] = [{"id": rid, "version": 1}]
-    tmpl = c["test_obligations"][0]
+    tmpl = copy.deepcopy(c["test_obligations"][0])
+    # CP23 (CP22-05) setup: the K5 example's obligation (an EVENT trigger on an unnamed UI_VIEW) has no verification
+    # route, and task/system verification now re-route every expected obligation (as P07 and submit always did), so
+    # the template is the routable shape the composed tests meant: a CALL of an HTTP operation the design defines
+    crits = sorted({x for _o, _t, cs in obligations for x in cs})
+    c["interfaces"][0].update(kind="API_OPERATION", name="POST /expenses", realises=crits or c["interfaces"][0]["realises"],
+                              signature={"method": "POST", "path": "/expenses"})
+    tmpl.update(interfaces=[c["interfaces"][0]["id"]])
+    tmpl["contract"].update(trigger={"kind": "CALL", "ref": "POST /expenses"},
+                            assertions=[{"subject": "status", "operator": "EQUALS", "expected": 201}])
     c["test_obligations"] = [dict(copy.deepcopy(tmpl), id=oid, tier=tier, criteria=crit) for oid, tier, crit in obligations]
     return c
 

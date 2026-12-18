@@ -250,6 +250,36 @@ def runner_key(state_dir: Path | str | None = None) -> bytes:
     return key
 
 
+LOG_ANCHOR_DIR = "log-anchor"              # in the state directory: the trial store's signed checkpoint inventory
+LOG_WITNESS_DIR = "trial-log-witness"      # beside the runner key, OUTSIDE the state directory: its witnesses
+LOG_ANCHOR_KEY_LABEL = b"asmh trial event-log anchor checkpoint key v1"
+
+
+def log_anchor_of(state_dir: Path | str, reservation: str) -> Any:
+    """Checkpoint 23 F-core-02: the development trial's signed event-log anchor, composed from the runner's state.
+
+    * key: derived (HMAC-SHA256) from the runner-held trial-state key (outside the checkout and the state directory,
+      ``runner_key``), so it is never the record's own MAC key and never travels with the store it protects;
+    * anchor file: ``<state>/log-anchor/anchor.json`` (the control plane's, outside the work tree's sandbox root);
+    * witness: ``<runner key dir>/trial-log-witness/<reservation>.json``, outside the state directory, so a loss or
+      rollback of the state directory never takes the witness with it;
+    * store id: ``asmh-trial:<base reservation>``: distinct per trial store (never the shared default).
+    No owner-authorization verifier is composed: a development trial's adopt/restore is refused (a lost or cut store
+    is never re-anchored; the trial is not resumed)."""
+    from asmh.core.api import LogAnchor
+    if not isinstance(reservation, str) or not reservation or "/" in reservation or "\\" in reservation \
+            or reservation.startswith(".") or _run_id_refusal(reservation):
+        raise TrialStateError(f"log anchor: not a reservation id: {reservation!r}")
+    state_dir = Path(state_dir)
+    key = hmac.new(runner_key(state_dir), LOG_ANCHOR_KEY_LABEL, hashlib.sha256).digest()
+    witness = key_file().parent / LOG_WITNESS_DIR / f"{reservation}.json"
+    sd = state_dir.resolve()
+    if witness.resolve() == sd or witness.resolve().is_relative_to(sd):
+        raise TrialStateError("the trial's log-anchor witness must be outside the state directory")
+    return LogAnchor(state_dir / LOG_ANCHOR_DIR / "anchor.json", key, witness=witness,
+                     store_id=f"asmh-trial:{reservation}")
+
+
 def _key_id(key: bytes) -> str:
     return "hmac-key:" + hashlib.sha256(b"asmh-trial-state-key-id\0" + key).hexdigest()[:16]
 

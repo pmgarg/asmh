@@ -915,7 +915,7 @@ def _records_by(u: Any, project_id: str, record_type: str, writer: Mapping[str, 
     `by_writer` is True only when every version of that record was committed by `writer`."""
     out: dict[str, dict] = {}
     for ev in u.events.since(0, project_id=project_id):
-        pr = ((ev.envelope.get("payload") or {}).get("projection") or {})
+        pr = ((ev.payload or {}).get("projection") or {})
         if pr.get("entity_type") != f"record:{record_type}":
             continue
         rid = str(pr.get("entity_id"))

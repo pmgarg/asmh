@@ -166,7 +166,8 @@ class QualifiedTrialRunner:
                  sign: Callable[[str, Mapping[str, Any]], Mapping[str, Any]], service: str,
                  costs_of: Callable[[str], Mapping[str, float]], human_minutes_of: Callable[[str], Mapping[str, float]],
                  human: Any, protected_roots_of: Callable[[], Mapping[str, Any]],
-                 test_review: Any = None, verification_plane_of: Callable[[str], Any] | None = None, clock: Callable[[], datetime] | None = None, **conductor_kw: Any):
+                 test_review: Any = None, verification_plane_of: Callable[[str], Any] | None = None, clock: Callable[[], datetime] | None = None,
+                 requirement_review: Any = None, **conductor_kw: Any):
         if not getattr(runtime, "evaluation", False) or not getattr(runtime, "require_qualification", False):
             raise PolicyDenied("a registered trial runs only on an evaluation runtime that requires its composed "
                                "qualification (CP15-01, C1)")
@@ -181,6 +182,16 @@ class QualifiedTrialRunner:
             raise PolicyDenied("a registered trial runs only with the human test-review qualification path composed "
                                "(CP19-05)")
         self.test_review = test_review
+        # checkpoint 23 fix wave Fruntime-01: the person's signed requirement review and stakeholder map
+        # (asmh.evals.requirement_review.SignedRequirementReview: packets written, signed decisions ingested) as a
+        # conductor worker. Checkpoint 23 pass 2 P2-RV-01: REQUIRED. Without it nobody was asked for the map or the
+        # review and the trial ended STALLED at REQUIREMENTS (not a waiting outcome: finished as a failure)
+        if requirement_review is None or not callable(getattr(requirement_review, "step", None)) \
+                or getattr(requirement_review, "cp", None) is not cp:
+            raise PolicyDenied("a registered trial runs only with the person's signed requirement review and "
+                               "stakeholder map channel composed on its own plane (SignedRequirementReview; "
+                               "C06.7, P2-RV-01)")
+        self.requirement_review = requirement_review
         # CP19-07 (S1.9.1/S1.17.1/S1.18.1/S1.18.4): verification, system verification and merge run on D's production
         # plane composed for this trial's project, never on caller-supplied stand-ins
         if not callable(verification_plane_of):
@@ -259,6 +270,14 @@ class QualifiedTrialRunner:
                                                                          "composition (S1.17.3)"])())
         if gaps:
             raise PolicyDenied(f"trial {trial_id}: " + "; ".join(gaps))
+        # cp22d Fpolicy-05 (owner decision 2026-12-18, S1.13.1/S1.13.4): a qualified trial runs only on a plane whose
+        # data protection holds: data classes enforced on every write, backups with a separately held KMS key backup,
+        # and every store, evidence, artifact, temporary, log and backup path on verified encrypted storage. A plane
+        # without the check is refused too (fail closed); nothing starts (no start line, no project, no spend)
+        dp_problems = list(getattr(self.cp, "data_protection_problems", lambda: [
+            "the plane reports no data-protection check (S1.13.1)"])())
+        if dp_problems:
+            raise PolicyDenied(f"trial {trial_id}: data protection: " + "; ".join(dp_problems), issues=dp_problems)
         self._recovered(trial_id)
         with self._trial_lock(trial_id):
             entry = self.register.entries.get(trial_id)
@@ -276,12 +295,16 @@ class QualifiedTrialRunner:
                 kw = dict(self.conductor_kw)
                 kw.pop("keep_ending_outcomes", None)                     # Fe2e-01: never switched off by a caller
                 self.test_review.inner = self.human                       # every other approval: the runner's human
+                self._development_reviews(trial_id, pid)
+                kw.pop("signed_requirement_reviews", None)               # P3-RV-08: never switched off by a caller
                 workers = {**dict(kw.pop("workers", None) or {}), **self._plane_workers(pid),
-                           "qualification test review": self.test_review.step}
+                           "qualification test review": self.test_review.step,
+                           "requirement review": self.requirement_review.step}
                 conductor = Conductor(self.cp, pid, human=self.test_review, launcher=self.runtime,
+                                      signed_requirement_reviews=True,
                                       protected_sources=self.protected_sources(pid), authorization=a,
                                       protocol_of=self.protocol_of, trust_of=self.trust_of, execution_of=execution_of,
-                                      workers=workers, qualification=self.test_review.problems,
+                                      workers=workers, qualification=self._qualification,
                                       keep_ending_outcomes=True, **kw)       # cp22 Fe2e-01: what it signs is kept
                 rec = conductor.run()                                     # boundaries 2/3: continues its limits
                 if rec.outcome in WAITING_OUTCOMES:                       # CP19-06: open, resumable, not finished
@@ -291,6 +314,34 @@ class QualifiedTrialRunner:
                 record = self._finish(a, self.pre.entry(trial_id), registration, pid, rec, execution_of())
             self.register.finish(trial_id, execution=record)
             return record
+
+    def _development_reviews(self, trial_id: str, project_id: str) -> None:
+        """P3-RV-08: a trial project that already holds a DEVELOPMENT (scripted, caller-named) stakeholder map or
+        requirement review can never qualify (the completion gate refuses it): refused before any round, so no run
+        is spent on it. New decisions are taken only signed (the conductor's signed_requirement_reviews)."""
+        with self.cp.store.read() as u:
+            m = u.projections.get("record:stakeholder_map", project_id)
+            dev = [f"stakeholder map ({m.data.get('use')})"] if m is not None and m.data.get("use") != "HUMAN" else []
+            dev += [f"requirement review {r.entity_id} ({r.data.get('use')})"
+                    for r in u.projections.list("record:requirement_review")
+                    if r.data.get("project_id") == project_id and r.data.get("status") == "DECIDED"
+                    and r.data.get("use") != "HUMAN"]
+        if dev:
+            raise PolicyDenied(f"trial {trial_id}: project {project_id} holds development requirement-review evidence "
+                               f"that can never qualify: {dev} (P3-RV-08)", issues=dev)
+
+    def _qualification(self, project_id: str) -> list[str]:
+        """The qualified trial's completion gate: the human TEST_REVIEW qualification (CP19-05) and, Fcold-04 (C06.7
+        "a DEVELOPMENT review is never qualified evidence"), the project's stakeholder map and every requirement
+        review that gates its requirements re-verified as owner-signed HUMAN decisions against the reviewer register
+        (asmh.req.api.qualified_review_problems; the record's `use` label alone is never trusted). A DEVELOPMENT or
+        unsigned review keeps the trial from DONE, so it is never signed as a qualified execution."""
+        from asmh.core.api import ReadView
+        from asmh.req.api import qualified_review_problems
+        out = list(self.test_review.problems(project_id) or ())
+        with self.cp.store.read() as u:
+            out += qualified_review_problems(ReadView(u), project_id, self.trust_of())
+        return out
 
     def _recovered(self, trial_id: str) -> None:
         """Checkpoint 22 full review Fcore-02 (FR-CP-05, S1.3.2, C02.7): every (re)start of a trial runs on a plane
@@ -332,6 +383,11 @@ class QualifiedTrialRunner:
         if not callable(pq):
             raise PolicyDenied(f"the verification plane of {pid} composes no product qualification: the qualification "
                                f"test review has no complete product to review (CP20-02)")
+        # checkpoint 23 full review Fverify-03: T12/T22/P10/P12 read currency through the plane's env-bound readers
+        from asmh.sched.api import currency_problem
+        why = currency_problem(self.cp, plane)
+        if why:
+            raise PolicyDenied(f"trial project {pid}: environment currency is not bound: {why}")
         # cold review P2-10: bound for THIS project only (one review serves every trial project of the runner; a
         # shared attribute would let the plane composed last answer for every project)
         self.test_review.bind_product_qualification(pid, pq)

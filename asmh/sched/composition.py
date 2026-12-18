@@ -30,8 +30,11 @@ Rules
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
+import sqlite3
 import subprocess
 import threading
 
@@ -57,7 +60,8 @@ from asmh.policy.api import ASK_SUBJECT, policy_scope_binds
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, PolicyEnforcementPoint, compose_binds,
                              dispatch_by_machine, make_effects, run_permission_decider)
 from asmh.req.api import (REQUIREMENT_GUARDS, RESOLUTION_RECORD, RESOLUTION_SUBJECT, RequirementsService,
-                           compose_resolution_reader, request_resolution_binds, requirement_binds)
+                           compose_resolution_reader, request_resolution_binds, requirement_binds,
+                           QUALITY_RECORD, QUALITY_SUBJECT, requirement_review_binds, spec_quality_problem)
 from asmh.req.api import proposal_committers as req_committers
 from asmh.sched.integration.controller import (BASELINE_RECORD, INTEGRATION_CONTROLLER, BaselineSources,
                                                IntegrationController, latest_verified_baseline)
@@ -71,6 +75,7 @@ from asmh.arch.api import current_design_record
 from asmh.sched.proposals import ProposalPipeline, committed_profiles, design_committers, planner_committers
 from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
+from asmh.sched.waits import PARKED_DISPOSITION, WAIT_SUBJECT, WaitBounds, parked_disposition_id, wait_binds
 from asmh.sched.predicates import ControlPredicates
 from asmh.sched.project import CONTROL_PLANE, EXCLUSION_RECORD, ProjectLifecycle, system_failure_routed
 from asmh.sched.replanner import TASK_LIVE, Replanner
@@ -89,6 +94,7 @@ from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, 
 from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
 from asmh.verify.api import judged_review_binds, persistent_protected_store, requirements_view, system_failure
+from asmh.verify.api import request_system_rerun, system_limitation
 from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds
 from asmh.thread.api import proposal_committers as thread_committers
 from asmh.verify.api import (task_verification_guards, DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
@@ -101,6 +107,8 @@ K2 = k2()
 PREDICATES = frozenset(p.split("(")[0].strip() for t in K2.transitions.values() for p in t.pre)
 IN_TXN = frozenset(e for e, v in K2.effect_registry.items() if v.get("timing") == "in_txn")
 MAX_ATTEMPTS = 3                                   # LLD C03.4 max_attempts default (TBC); a task's own value wins
+ANCHOR_EVERY_EVENTS = 25     # checkpoint 23 F-core-01 (TBC): anchor the head after this many new events ...
+ANCHOR_EVERY_S = 60.0        # ... or this many plane-clock seconds (the conductor also anchors at every round)
 
 
 class Clock:
@@ -117,6 +125,13 @@ class Clock:
 
     def iso(self) -> str:
         return self.now().strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def integration_incident_wait_key(inc: Mapping[str, Any]) -> str:
+    """WaitBounds key of an integration incident's owner escalation (checkpoint 23 pass 3): one per incident kind,
+    target branch and MERGE intent (or merge request), so the same incident again finds its own wait."""
+    subj = inc.get("intent") or inc.get("merge_request") or inc.get("merge_commit") or ""
+    return f"integration-incident:{inc.get('kind')}:{inc.get('target_branch')}:{subj}"
 
 
 def project_binds(view, project_id):
@@ -191,12 +206,22 @@ class ApprovalsPort:
     def __init__(self, service: ApprovalService, project_of: Callable[[Mapping], str]):
         self.service, self.project_of = service, project_of
 
-    def request(self, kind, subject, *, binds_digest, requested_by, must_acknowledge=()):
+    def request(self, kind, subject, *, binds_digest, requested_by, must_acknowledge=(), authors=()):
+        # `authors` (checkpoint 23 B2): the authors of what the approval decides (the requirement set of a
+        # REQUIREMENT_REVIEW), so B's separation of duties refuses them as approvers in the committing transaction
         return self.service.request(project_id=self.project_of(subject), kind=kind,
                                     scope={"action": f"approve.{kind}", "target": f"{subject['type']}/{subject['id']}"},
                                     binds={"artifact_digests": [binds_digest]}, subject=(subject["type"], subject["id"]),
-                                    requested_by={"id": requested_by, "kind": "agent_role"},
+                                    requested_by={"id": requested_by, "kind": "agent_role"}, authors=list(authors),
                                     required_acknowledgements=list(must_acknowledge))
+
+    def grant(self, approval_id, approver, binds_digest):
+        """B's A01 by `approver` (its guards decide: authorised human, separation of duties, binds current)."""
+        return self.service.grant(approval_id, dict(approver), binds_digest)
+
+    def deny(self, approval_id, approver):
+        """B's A02 by `approver` (its guards decide)."""
+        return self.service.deny(approval_id, dict(approver))
 
 
 LOCK_ORDER_ENV = "ASMH_LOCK_ORDER_CHECK"     # "1": the debug lock-order checker is on (the test suite sets it)
@@ -590,6 +615,11 @@ class ControlPlane:
     # registered by that project's verification plane (`register_vacuity`); a project with none is not run, so its
     # vacuity stays NOT_RUN and the operator's rule v6 refuses the TEST_REVIEW (fail closed)
     vacuity_ports: dict = field(default_factory=dict)
+    # checkpoint 23 full review Fverify-03: project id -> (versions, system_evidence) of that project's verification
+    # plane, its readers bound to the plane's live EnvironmentCurrency (register_currency). For a registered project
+    # they replace the free `current_versions_of` / `system_evidence` kwargs at T12, T22, P10 and P12; the qualified
+    # trial runner refuses a project whose registered readers are not its plane's env-bound ones
+    currency_ports: dict = field(default_factory=dict)
     # D's persistent tier-2 store (review A4/RC3): with `protected_root` and no explicit protected_store_of, every
     # project's store is persistent_protected_store(root, ...) (SQLite, sealed, controller-only location; refused when
     # the root is inside or contains any of `sandbox_roots`, the roots every run sandbox and workspace lives under)
@@ -610,10 +640,22 @@ class ControlPlane:
     # verifies the chain against them; the maintenance job anchors the verified heads. None = truncation of an
     # unanchored tail is detectable only by projection divergence, and a qualified trial refuses the plane
     log_anchor: Any = None
+    # checkpoint 23 fix wave Fruntime-01 (C06.7, FR-IN-03): the owner's reviewer register (asmh.evals.reviewers
+    # ReviewerTrust over governance/reviewers/register.json) that authenticates a person's SIGNED requirement review and
+    # stakeholder map (tools/reviewer_cli.py requirement-review / stakeholder-map). Only that path records `use: HUMAN`.
+    # None = no HUMAN requirement review can be recorded (fail closed; in-process stand-ins are DEVELOPMENT)
+    reviewer_trust: Any = None
+    # checkpoint 23 pass 2 P2-RV-01: the review directory of the person's signed requirement review and stakeholder map
+    # on a K4 deployment (asmh.evals.requirement_review.SignedRequirementReview): its packets are written and its signed
+    # files ingested by the `signed_requirement_review` maintenance job. None = no file channel on this plane (a
+    # runner composes the same step as a conductor worker)
+    requirement_review_dir: Any = None
 
     def __post_init__(self):
         self._started = None                    # Fcore-02: this plane object's C02.7 recovery outcome (start())
         self._start_lock = threading.Lock()
+        self._in_start = threading.local()      # F-core-02 (cp23): recovery() of an anchored plane only inside start()
+        self._anchored_at: float | None = None  # F-core-01 (cp23): plane-clock time of this process's last anchor
         self._placement_checked = False         # Fcore-07: the state store's placement was audited
         self._require_store_placement()
         # CP19-01 pi-runtime drill: the ONE process-wide lock every control-plane mutation of a channel request
@@ -642,6 +684,9 @@ class ControlPlane:
                                   lambda pid: self.protected_store_of(pid) if self.protected_store_of else None),
                               "judged_review": judged_review_binds,     # D: human judged review (CR-0017 part 2)
                               RESOLUTION_SUBJECT: request_resolution_binds,   # C: owner resolution (CR-0021)
+                              # C: the human REQUIREMENT_REVIEW verdict record (cp22 F-runtime-02, C06.7)
+                              QUALITY_SUBJECT: requirement_review_binds,
+                              WAIT_SUBJECT: wait_binds,     # A: escalated persistent wait (checkpoint 23 B7)
                               # B: policy ASK approvals (PEP run path, dep.add, the dependency view review) bind the
                               # active signed bundle (cp22 Fpolicy-01: without it no policy ASK could be granted)
                               **({ASK_SUBJECT: policy_scope_binds(self.policy_engine.registry)}
@@ -662,7 +707,8 @@ class ControlPlane:
                                               operator_rule_digest=self._operator_rule_digest,
                                               merge_binding_current=self._merge_binding_current,
                                               policy_engine=self.policy_engine,
-                                              decision_context=self._intent_decision_context)
+                                              decision_context=self._intent_decision_context,
+                                              spec_quality=spec_quality_problem)
         # CR-0021: a request part's exclusion, ambiguity or conflict counts as resolved only through B's owner-only
         # reader (a GRANTED owner ASK decided by a human owner, bound to the current resolution record)
         compose_resolution_reader(self.approval_guards.owner_resolution_current)
@@ -675,12 +721,16 @@ class ControlPlane:
             if clash:
                 raise ValidationError(f"{n}: machines {sorted(clash)} offered by A and B")
             scoped[n].update(ps)
-        self.checkpoints = Checkpoints(None, workspace_of=self.workspace_of, clock=self.clock.ts)
+        # the run's Git work tree for C02.checkpoints: `workspace_of` (run data), else the plane's `run_work_tree_of`
+        # (run id), read at use so a runtime composed later (PiTrial.bind) supplies it: tag_last_good then records a
+        # build run's verified candidate from its tree when the run ended between two checkpoint rounds
+        self.checkpoints = Checkpoints(None, workspace_of=self.workspace_of or self._run_tree_of_run,
+                                       clock=self.clock.ts)
         parts = (("A", self.leases.guards()), ("A", BudgetControl.guards()), ("A", self.checkpoints.guards()), ("A", SchedulerGuards().predicates()), ("A", self.lifecycle.predicates()),
                  ("A", self.task_effects.guards()), ("A", self.capabilities.guards()),
                  ("A", ControlPredicates(directory=self.directory, approval_ok=self._approval_ok,
                                          brownfield_verified=self.brownfield_verified,
-                                         system_evidence=self.system_evidence,
+                                         system_evidence=self._system_evidence,
                                          runtime_manifest=self.runtime_manifest or runtime_manifest_of_records,
                                          retirement_evidence=self.retirement_evidence,
                                          system_failure=system_failure).predicates()),
@@ -690,8 +740,7 @@ class ControlPlane:
                  ("B", self.approval_guards.guards()),
                  ("A+B", {n: dispatch_by_machine(n, ps) for n, ps in scoped.items()}),
                  ("B", trace_guards(self._trace_versions)),
-                 ("B", evidence_guards(self.evidence_store_of or (lambda _pid: None),
-                                       self.current_versions_of or (lambda _pid, _d: CurrentVersions()))),
+                 ("B", evidence_guards(self.evidence_store_of or (lambda _pid: None), self._current_versions)),
                  ("C", REQUIREMENT_GUARDS), ("C", CapabilityRegister().guards()), ("C", dict(self.runtime_guards)),
                  ("D", self._verification_guards()), ("D", dict(DEFECT_GUARDS)))
         for owner, part in parts:
@@ -727,20 +776,32 @@ class ControlPlane:
         self.run_checkpoint: Callable[[str], Any] | None = None
         self.budget = BudgetControl(self.engine, checkpoint=self._checkpoint_run, serial=self.mutations)
         self.triggers = TriggerRouter(self.engine)        # condition-triggered K2 transitions (advance after each step)
+        # checkpoint 23 B7: bounded persistent waits; a deferred effect parked after its bounded retries (C02.8) is a
+        # terminal disposition escalated to the owner (alert at park time, and the parked_effects sweep after a crash)
+        self.waits = WaitBounds(self.engine, clock=self.clock.dt)
+        self.capabilities.waits = self.waits    # checkpoint 23 pass 3: the convergence STALLED ask is a bounded wait
         self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt,   # reviews, ADRs, checks
-                                                 escalate=self._escalate)   # CR-0022 condition 12: capability gaps
+                                                 escalate=self._escalate,   # CR-0022 condition 12: capability gaps
+                                                 waits=self.waits)   # Fruntime-02: a spent/unrevised stage -> owner
         if self.review_jobs is None and self.review_budget is not None:
             self.review_jobs = ReviewJobService(self.engine, self.clock.iso, dict(self.review_budget))
         self.requirements = RequirementsService(self.engine, approvals=ApprovalsPort(self.approvals, self._project_of),
                                                 jobs=self.review_jobs or _NoReviewJobs(), clock=self.clock.iso,
                                                 operator_allowed=self.operator_allowed,   # CR-0012 amendment 1
+                                                # checkpoint 23 B2: the human REQUIREMENT_REVIEW and stakeholder map
+                                                # are decided only by authenticated humans of the trusted directory
+                                                human_roles=self.directory.human_roles,
+                                                # Fruntime-01: signed decisions verified against the owner's register
+                                                reviewer_trust=self.reviewer_trust,
+                                                # Fcold-03: a lapsed decided review is re-asked, then escalated
+                                                waits=self.waits,
                                                 # C batch 22: a blocking consultation checkpoints its run just
                                                 # before T07 (guard checkpoint_current); without a work tree port
                                                 # nothing is checkpointed and T07 stays refused (fail closed)
                                                 checkpoint=run_checkpointer(self.engine, self.checkpoints.write,
                                                                             workspace_path_of=self.run_work_tree_of)
                                                 if self.run_work_tree_of is not None else None)
-        self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts)
+        self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts, alert=self._outbox_parked)
         self._reconciler: Reconciler | None = None
         self._gates: dict[str, GateService] = {}
         self._integration: dict[str, IntegrationController] = {}
@@ -780,38 +841,648 @@ class ControlPlane:
                                 backups_root: Any = None, drills_root: Any = None,
                                 other_stores: Mapping[str, Any] | None = None,
                                 retention_days: Mapping[tuple[str, str], int] | None = None,
-                                kms_backup_window_s: float = 7 * 86400.0) -> Any:
+                                kms_backup_window_s: float = 7 * 86400.0,
+                                kms_custody_root: Any = None, kms_custodian_key: bytes | None = None,
+                                evidence_root: Any = None, artifacts_root: Any = None, temp_dir: Any = None,
+                                logs_dir: Any = None, owner_authorizer: Callable[..., Any] | None = None,
+                                archive_root: Any = None, encryption_status: Callable[..., Any] | None = None) -> Any:
         """S1.13.1/S1.13.2/S1.13.4 (NFR-PR-01/02/03/07) on this plane (cp22 Fpolicy-05): B's per-project encrypted,
         data-classed ProtectedStore with its KMS under `data_root` (0700), the LifecycleJob (retention, legal holds,
         crypto-shredding, signed deletion proofs by `signer` as asmh-lifecycle-manager, recorded on the plane), and,
         with `backups_root`, the BackupSchedule over the plane's durable state store, the protected data store and
         `other_stores` (e.g. {"evidence": path}). The KMS is NOT copied into data backups (crypto-shredding reaches
         every backup); the drill proves the restored data decrypts with the KMS's keys. `maintenance(operations_project)`
-        then runs: data_lifecycle and kms_backup daily, backup daily, restore_drill monthly. Composed once."""
+        then runs: data_lifecycle and kms_backup daily, backup daily, restore_drill monthly. Composed once.
+
+        cp22d (owner decision 2026-12-18, Modified Option A): the plane's state store rejects every unclassified write
+        from here on (`asmh.security.data_protection.classify_write`; every event carries its data class); with
+        `kms_custody_root` and `kms_custodian_key` the KMS's key backup goes to that SEPARATE custodian target under
+        the custodian's own key with every data backup, the drill decrypts the restored data with a KMS restored from
+        it, and the lifecycle job rotates it within the KMS backup window (crypto-shredding preserved). The data-
+        protection boundary (state store, log anchor, data root, evidence, artifacts, temporary files, logs, backups,
+        drills, KMS custody) is checked by `data_protection_problems()`: every path must be on verified encrypted
+        storage before a qualified trial runs.
+
+        Checkpoint 23 fix wave: `owner_authorizer` (asmh.policy.api project_key_authorizer over the owner's signer
+        register) verifies the owner's signed authorization of every key revocation, reinstatement and project shred
+        (None: all three are refused); `archive_root`, when this deployment keeps run archives, joins the checked
+        boundary (a run archive is never written from a protected store: asmh.evals.run_archive); sensitive classes
+        (CUSTOMER_DATA) are refused while data_protection_problems() is non-empty (Fpolicy-08).
+
+        Checkpoint 23 fix wave 2: the gate applies to every store built with the plane's cipher (artifact, evidence,
+        sealed log) and reads only a result computed with the COMPOSED encryption check (`encryption_status`, default
+        asmh.security.data_protection.encryption_status; `dp.encryption_status`), never a caller's per-call stand-in."""
+        import tempfile
         from pathlib import Path
         from types import SimpleNamespace
-        from asmh.security.api import BackupSchedule, Kms, LifecycleJob, ProtectedStore, restored_sample_problems
+        from asmh.security.api import (BackupSchedule, Kms, KmsCustody, LifecycleJob, ProjectCipher, ProtectedStore,
+                                       SealedLog, classify_write, restored_sample_problems)
         if self._data_protection is not None:
             raise Conflict("data protection is already composed on this control plane")
         root = Path(data_root)
+        custody = None
+        if (kms_custody_root is None) != (kms_custodian_key is None):
+            raise ValidationError("the KMS custodian target needs both its root and the custodian's key")
+        if kms_custody_root is not None:
+            c_root = Path(os.path.abspath(kms_custody_root))
+            for other in (root, backups_root, drills_root):
+                if other is None:
+                    continue
+                o = Path(os.path.abspath(other))
+                if c_root == o or o in c_root.parents or c_root in o.parents:
+                    raise PolicyDenied(f"the KMS custodian target {c_root} must be separate from {o} (it holds the "
+                                       f"keys of what is backed up there)")
         root.mkdir(parents=True, exist_ok=True)
         os.chmod(root, 0o700)
         kms = Kms(root / "kms.sqlite", clock=self.clock.ts, backup_window_s=kms_backup_window_s)
+        if kms_custody_root is not None:
+            custody = KmsCustody(kms_custody_root, kms_custodian_key, clock=self.clock.ts)
+            kms.custody = custody
+        # cp23 B1 (Fpolicy-05 owner decision 2026-12-18): per-project envelope encryption at the content boundary:
+        # one content key per project in this KMS; the state store seals every new event payload and projection data
+        # field, and the plane's evidence and artifact stores, logs and backups hold only sealed project content
+        cipher = ProjectCipher(kms)
+        sealed_log = SealedLog(logs_dir, cipher) if logs_dir is not None else None
+
+        def lifecycle_log(e: Mapping[str, Any]) -> None:
+            logging.getLogger("asmh.lifecycle").info("lifecycle event of %s", e.get("project") or e.get("project_id"))
+            pid = e.get("project") or e.get("project_id")
+            if sealed_log is not None and isinstance(pid, str) and cipher.readable(pid):
+                sealed_log.append(pid, dict(e))           # the content of the event: sealed under its project's key
         store = ProtectedStore(root / "protected.sqlite", kms, clock=self.clock.ts, retention_days=retention_days,
-                               log=lambda e: logging.getLogger("asmh.lifecycle").info("%s", dict(e)))
+                               log=lifecycle_log)
+        restored_kms: dict[str, Any] = {}
+
+        def kms_of_backup(clean: Any, m: Mapping[str, Any]) -> Any:
+            if custody is None:
+                return kms
+            if not m.get("kms_custody"):
+                raise PolicyDenied("no KMS custodian backup to restore the data keys from")
+            key = os.fspath(clean)
+            if key not in restored_kms:                   # one restored KMS per drill, never the live KMS
+                restored_kms.clear()
+                restored_kms[key] = custody.restore(m["kms_custody"], clean / "kms-restored.sqlite")
+            return restored_kms[key]
+
+        def restored_cipher(clean: Any, m: Mapping[str, Any]) -> Any:
+            return ProjectCipher(kms_of_backup(clean, m))
+
+        def verify_restored(clean: Any, m: Mapping[str, Any]) -> list[str]:
+            data_file = clean / m["stores"]["data"]["file"]
+            if custody is not None and not m.get("kms_custody"):
+                return ["no KMS custodian backup to restore the data keys from"]
+            return restored_sample_problems(kms_of_backup(clean, m), data_file, live=store)
         backups = None
         if backups_root is not None:
             backups = BackupSchedule(
                 self.engine, operations_project, stores={"data": store.path, **dict(other_stores or {})},
                 backups_root=backups_root, drills_root=drills_root or Path(backups_root).with_name("drills"),
-                clock=self.clock.ts,
-                verify_restored=lambda clean, m: restored_sample_problems(kms, clean / m["stores"]["data"]["file"],
-                                                                         live=store),
-                notes={"kms": "not in data backups: the KMS keeps its own wrapped-key snapshots (Kms.backup, rotated "
-                              f"after {kms_backup_window_s:.0f} s) so a destroyed data key leaves every backup"})
+                clock=self.clock.ts, verify_restored=verify_restored,
+                # cp23 B1: the operations project's content key (which seals the backup record itself) exists before
+                # the custodian copy is taken, so a KMS lost after it is recovered with every key the backup needs
+                kms_custody=(lambda: (kms.project_content_key(operations_project, create=True),
+                                      custody.export(kms))[1]) if custody is not None else None,
+                restored_cipher=restored_cipher,
+                notes={"kms": "not in data backups: the KMS's keys are backed up only at the separate custodian "
+                              "target under the custodian's key (KmsCustody) and in its own snapshots (Kms.backup), "
+                              f"both rotated after {kms_backup_window_s:.0f} s, so a destroyed data key leaves every "
+                              "backup"})
+        from asmh.security.api import SENSITIVE_CLASSES
+
+        def sensitive_gate(tag: str) -> None:
+            if tag in SENSITIVE_CLASSES and self._dp_problems != []:
+                why = (self._dp_problems or ["data protection not checked yet (data_protection_problems)"])[0]
+                raise PolicyDenied(f"{tag} write refused: data protection is not proved on this plane ({why}); only "
+                                   f"synthetic or public data until it is (Fpolicy-08)")
+
+        def classifier(entity_type: str, data: Mapping[str, Any]) -> str:
+            tag = classify_write(entity_type, data)
+            sensitive_gate(tag)
+            return tag
+        self._dp_problems: list[str] | None = None          # None = never checked: sensitive classes refused
+        self.store.write_classifier = classifier            # NFR-PR-01: unclassified writes are refused from here on
+        store.sensitive_gate = sensitive_gate
+        cipher.sensitive_gate = sensitive_gate              # checkpoint 23 fix wave 2: artifact/evidence/log stores
+        # checkpoint 23 pass 3 (P3-PC-03): a missing record data key reads as a crypto-shred only when the plane's
+        # hash-chained log records the project's (owner-verified) shred, never because the KMS file says so
+        store.shred_status = self._recorded_shred_status
+        from asmh.core.api import SqliteStateStore
+        if isinstance(self.store, SqliteStateStore):
+            self.store.content_cipher = cipher              # cp23 B1: new events and projections sealed per project
+        boundary = {"state store": getattr(self.store, "path", None), "data root (KMS, protected store)": root,
+                    "evidence": evidence_root, "artifacts": artifacts_root,
+                    "temporary files": temp_dir if temp_dir is not None else tempfile.gettempdir(),
+                    "logs": logs_dir, "backups": backups_root,
+                    "restore drills": (drills_root or Path(backups_root).with_name("drills"))
+                    if backups_root is not None else None,
+                    "KMS custody": kms_custody_root}
+        anchor = getattr(self.log_anchor, "path", None)
+        if anchor is not None:
+            boundary["event-log anchor"] = anchor
+        for name, path in sorted(dict(other_stores or {}).items()):
+            boundary[f"store {name}"] = path
+        if archive_root is not None:
+            boundary["run archive"] = archive_root
+        roots = {"evidence": evidence_root, "artifacts": artifacts_root, "logs": logs_dir,
+                 "temp": temp_dir if temp_dir is not None else tempfile.gettempdir()}
+        cipher.roots = dict(roots)                          # Fpolicy-06: evidence stores bound to the evidence root
+
+        def artifact_store(project_id: str) -> Any:
+            """The project's encrypted artifact store (cp23 B1): its own directory under the artifacts root."""
+            from asmh.thread.api import ArtifactStore
+            if artifacts_root is None:
+                raise ValidationError("no artifacts root in the data-protection boundary")
+            return ArtifactStore(Path(artifacts_root) / project_id, project_id=project_id, cipher=cipher)
+
+        def evidence_store(project_id: str, verifier: Any) -> Any:
+            """The project's encrypted evidence store (cp23 B1) under the evidence root."""
+            from asmh.thread.api import EvidenceStore
+            if evidence_root is None:
+                raise ValidationError("no evidence root in the data-protection boundary")
+            Path(evidence_root).mkdir(parents=True, exist_ok=True)
+            return EvidenceStore(Path(evidence_root) / f"{project_id}.sqlite", verifier, project_id=project_id,
+                                 cipher=cipher)
         self._data_protection = SimpleNamespace(kms=kms, store=store, project=operations_project, backups=backups,
-                                                lifecycle=LifecycleJob(store, signer=signer, engine=self.engine))
+                                                lifecycle=LifecycleJob(store, signer=signer, engine=self.engine),
+                                                custody=custody, boundary=boundary, cipher=cipher, log=sealed_log,
+                                                roots=roots, other_stores=dict(other_stores or {}),
+                                                artifact_store=artifact_store, evidence_store=evidence_store,
+                                                owner_authorizer=owner_authorizer,
+                                                encryption_status=encryption_status)
+        for status in self._key_status_records():          # a revocation or shred the log recorded stays pinned
+            if status["status"] in ("REVOKED", "SHREDDED", "SHRED_PENDING"):
+                cipher.block(status["subject_project"], "REVOKED" if status["status"] == "REVOKED" else "SHREDDED")
+        for project, kids in self._sealed_kids().items():  # Fpolicy-05: the key ids the sealed content names
+            if kids:
+                cipher.note_kid(project, kids[-1])
         return self._data_protection
+
+    # ---------------------------------------------- cp23 B1: project key revocation and crypto-shredding
+    def _key_status_rows(self) -> list[dict[str, Any]]:
+        """Every recorded key status (`record:project_key_status`, hash-chained in the log), in log order."""
+        with self.store.read() as u:
+            rows = [(p.last_seq, p.entity_id, thaw(p.data)) for p in u.projections.list("record:project_key_status")]
+            if getattr(self.store, "content_cipher", None) is not None:
+                # checkpoint 23 fix wave 2 (P2-POLICY-CORE-01): under per-project encryption a key status is a
+                # security record accepted only from a SEALED row (a store-file writer without the KMS cannot write
+                # one); a plaintext one is a forgery: refused, never acted on
+                plain = [rid for _s, rid, _d in rows if not u.projections.sealed("record:project_key_status", rid)]
+                if plain:
+                    raise PolicyDenied(f"key status record(s) {', '.join(sorted(plain))} are not sealed under the "
+                                       f"plane's cipher: forged or downgraded, refused (human restore required)")
+        return [{**d, "_id": rid} for _seq, rid, d in sorted(rows, key=lambda r: (r[0], r[1]))]
+
+    def _key_status_records(self) -> list[dict[str, Any]]:
+        """The latest recorded key status per project, ordered by the log (not by a counter)."""
+        latest: dict[str, dict[str, Any]] = {}
+        for r in self._key_status_rows():
+            latest.pop(r["subject_project"], None)
+            latest[r["subject_project"]] = r
+        return list(latest.values())
+
+    def project_key_binding(self, project_id: str) -> dict[str, Any]:
+        """What the owner's PROJECT_KEY_CONTROL authorization for `project_id` binds besides the operation and a
+        nonce: this plane (its operations project) and the project's latest recorded key status (`prior`: its record
+        id, None before any). An authorization signed for an earlier status is refused once the status moved on."""
+        dp = self._require_dp()
+        latest = [r for r in self._key_status_records() if r["subject_project"] == project_id]
+        return {"plane": dp.project, "prior": latest[-1]["_id"] if latest else None}
+
+    def _owner_key_decision(self, operation: str, project_id: str, authorization: Any,
+                            actor: Mapping[str, str] | None) -> dict[str, Any]:
+        """Checkpoint 23 fix Fpolicy-01/02: the owner's signed authorization of a key operation, verified by the
+        composed owner_authorizer, bound (plane, project, operation, prior status) and single use (its nonce and
+        envelope digest must not appear in any recorded key status). A caller-supplied `actor` is never authority."""
+        dp = self._require_dp()
+        if authorization is None:
+            raise PolicyDenied(f"project key {operation} needs the owner's signed PROJECT_KEY_CONTROL authorization "
+                               f"(a caller-supplied actor {dict(actor or {})!r} is not an authority)")
+        verify = getattr(dp, "owner_authorizer", None)
+        if verify is None:
+            raise PolicyDenied(f"project key {operation} refused: no owner-authorization verifier is composed")
+        request = {"capability": "PROJECT_KEY_CONTROL", "operation": operation, "project": project_id,
+                   **self.project_key_binding(project_id)}
+        grant = verify(authorization, request)
+        if not isinstance(grant, Mapping) or not grant.get("decided_by") or not grant.get("nonce") \
+                or not grant.get("authorization"):
+            raise PolicyDenied(f"project key {operation}: the authorization names no decider, nonce or digest")
+        for r in self._key_status_rows():
+            if r.get("nonce") == grant["nonce"] or r.get("authorization") == grant["authorization"]:
+                raise PolicyDenied(f"project key {operation}: this owner authorization (or its nonce) was already "
+                                   f"used ({r['_id']}): single use")
+        return {"by": {"kind": "human", "id": str(grant["decided_by"]), "keyid": str(grant.get("keyid")),
+                       "decision_ref": str(grant.get("decision_ref"))},
+                "authorization": grant["authorization"], "nonce": grant["nonce"],
+                "envelope": thaw(authorization), "prior": request["prior"], "verified_at": grant.get("verified_at")}
+
+    def _record_key_status(self, project_id: str, status: str, reason: str, decision: Mapping[str, Any],
+                           extra: Mapping[str, Any] | None = None) -> str:
+        dp = self._data_protection
+        rid = new_id("art")
+        self.engine.put_record("project_key_status", rid,
+                               {"project_id": dp.project, "subject_project": project_id, "status": status,
+                                "reason": str(reason), "at": self.clock.ts(), "by": dict(decision["by"]),
+                                "authorization": decision.get("authorization"), "nonce": decision.get("nonce"),
+                                **dict(extra or {})},
+                               project_id=dp.project, actor={"id": CONTROL_PLANE, "kind": "service"},
+                               idempotency_key=rid)
+        return rid
+
+    def _require_dp(self) -> Any:
+        if self._data_protection is None:
+            raise PolicyDenied("data protection is not composed on this plane")
+        return self._data_protection
+
+    def revoke_project_key(self, project_id: str, *, reason: str, authorization: Any = None,
+                           actor: Mapping[str, str] | None = None) -> str:
+        """Key revocation (NFR-PR-04): every read and write of the project's sealed content is refused (state store,
+        evidence, artifacts, logs, protected store) until reinstated. Recorded in the operations project's log.
+        Checkpoint 23 fix: only on the owner's signed authorization (`_owner_key_decision`)."""
+        dp = self._require_dp()
+        if project_id == dp.project:
+            raise PolicyDenied("the operations project's key is never revoked (its records hold the key status)")
+        decision = self._owner_key_decision("revoke", project_id, authorization, actor)
+        dp.kms.revoke_project(project_id, reason=reason)
+        dp.cipher.block(project_id, "REVOKED")
+        return self._record_key_status(project_id, "REVOKED", reason, decision)
+
+    def reinstate_project_key(self, project_id: str, *, reason: str, authorization: Any = None,
+                              actor: Mapping[str, str] | None = None) -> str:
+        """Reinstate a revoked key on the owner's signed authorization. Checkpoint 23 fix Fpolicy-03: the chain is
+        verified against the signed log anchor and the projections against the log (LLD C02.7 `recover`) BEFORE
+        anything is rebuilt: projections ahead of the log (a cut or rewritten log) send the store read-only, the key
+        stays revoked and nothing is rebuilt."""
+        from asmh.core.api import recover as _recover
+        dp = self._require_dp()
+        decision = self._owner_key_decision("reinstate", project_id, authorization, actor)
+        if dp.kms.project_status(project_id) != "REVOKED":
+            raise PolicyDenied(f"project {project_id}'s key is not revoked (a shredded key is never reinstated)")
+        cps, key = (), None
+        if self.log_anchor is not None:
+            cps, key = tuple(self.log_anchor.checkpoints()), self.log_anchor.key
+        dp.cipher.unblock(project_id)              # its content takes part in the check (withheld until now)
+        report = _recover(self.store, checkpoints=cps, checkpoint_key=key)
+        if report.read_only:
+            dp.cipher.block(project_id, "REVOKED")
+            raise Unavailable(f"reinstate of {project_id} refused: {report.reason or 'chain verification failed'} "
+                              f"(the store is read-only; human restore required; the key stays revoked)")
+        dp.kms.reinstate_project(project_id, reason=reason)
+        return self._record_key_status(project_id, "ACTIVE", reason, decision)
+
+    def shred_project(self, project_id: str, *, reason: str, authorization: Any = None,
+                      actor: Mapping[str, str] | None = None) -> dict[str, Any]:
+        """Crypto-shredding of a whole project (NFR-PR-02/03/04, LLD C19.4): its KMS key and every data key it wraps
+        are destroyed in the KMS, its snapshots and every custodian backup; its sealed projections and protected
+        records are dropped; its events stay in the hash chain as ciphertext nobody can open. Other projects stay
+        readable.
+
+        Checkpoint 23 fix: only on the owner's signed authorization (Fpolicy-02); refused while ANY legal hold
+        (record or class scope) exists on the project (Fpolicy-01); the hash-chained SHRED_PENDING intent is recorded
+        BEFORE anything is destroyed, each step is idempotent and `complete_project_shreds` finishes an interrupted
+        shred (Fpolicy-04); it ends with a signed proof of deletion (asmh-lifecycle-manager) and the SHREDDED record."""
+        dp = self._require_dp()
+        if project_id == dp.project:
+            raise PolicyDenied("the operations project is never shredded (its records hold the deletion proof)")
+        decision = self._owner_key_decision("shred", project_id, authorization, actor)
+        holds = dp.store.holds(project_id)
+        if holds:
+            raise PolicyDenied(f"project {project_id} is under legal hold ({', '.join(h['scope'] for h in holds)}): "
+                               f"held records are retained (NFR-PR-03); release the holds first")
+        if dp.kms.project_status(project_id) == "SHREDDED":
+            raise PolicyDenied(f"project {project_id} is already shredded")
+        # checkpoint 23 fix wave 2 (P2-POLICY-CORE-01): the intent keeps the owner's signed envelope (and the prior
+        # status and verification time it was checked against) so its completion re-verifies the owner, not the row
+        intent = self._record_key_status(project_id, "SHRED_PENDING", reason, decision,
+                                         {"envelope": decision["envelope"], "prior": decision["prior"],
+                                          "verified_at": decision["verified_at"]})
+        return self._complete_shred(project_id, intent)
+
+    def _verified_shred_intent(self, project_id: str, intent: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Checkpoint 23 fix wave 2 (P2-POLICY-CORE-01): a SHRED_PENDING intent is completed only when the owner's
+        signed envelope it keeps verifies again (owner key of the signer register, this plane, this project,
+        operation shred, the key status that preceded the intent in the log as `prior`, in force when the intent was
+        verified), its digest and nonce are the intent's and appear in no other key status, and no legal hold exists
+        on the project. Returns (the intent, the verified `by`)."""
+        dp = self._require_dp()
+        rows = self._key_status_rows()
+        idx = next((i for i, r in enumerate(rows) if r["_id"] == intent), None)
+        if idx is None:
+            raise PolicyDenied(f"no key status {intent}")
+        rec = rows[idx]
+        if rec.get("status") != "SHRED_PENDING" or rec.get("subject_project") != project_id:
+            raise PolicyDenied(f"key status {intent} is not a shred intent for {project_id}")
+        env = rec.get("envelope")
+        if not isinstance(env, Mapping):
+            raise PolicyDenied(f"shred intent {intent} of {project_id} keeps no owner authorization envelope: not "
+                               f"completed (owner action: a new owner-authorized shred_project)")
+        verify = getattr(dp, "owner_authorizer", None)
+        if verify is None:
+            raise PolicyDenied(f"shred intent {intent}: no owner-authorization verifier is composed")
+        before = [r for r in rows[:idx] if r.get("subject_project") == project_id]
+        request = {"capability": "PROJECT_KEY_CONTROL", "operation": "shred", "project": project_id,
+                   "plane": dp.project, "prior": before[-1]["_id"] if before else None}
+        if rec.get("verified_at") is not None:
+            request["decided_at"] = rec["verified_at"]
+        grant = verify(env, request)
+        if not isinstance(grant, Mapping) or not grant.get("decided_by") or not grant.get("nonce") \
+                or grant.get("authorization") != rec.get("authorization") or grant.get("nonce") != rec.get("nonce"):
+            raise PolicyDenied(f"shred intent {intent}: the owner authorization it keeps is not the one it records")
+        for r in rows:
+            if r["_id"] != intent and r.get("intent") != intent and (
+                    r.get("nonce") == grant["nonce"] or r.get("authorization") == grant["authorization"]):
+                raise PolicyDenied(f"shred intent {intent}: its owner authorization was already used ({r['_id']}): "
+                                   f"single use")
+        holds = dp.store.holds(project_id)
+        if holds:
+            raise PolicyDenied(f"shred intent {intent}: project {project_id} is under legal hold "
+                               f"({', '.join(h['scope'] for h in holds)}): held records are retained (NFR-PR-03); "
+                               f"the shred completes after the holds are released")
+        by = {"kind": "human", "id": str(grant["decided_by"]), "keyid": str(grant.get("keyid")),
+              "decision_ref": str(grant.get("decision_ref"))}
+        return rec, by
+
+    def _complete_shred(self, project_id: str, intent: str) -> dict[str, Any]:
+        dp = self._data_protection
+        rec, by = self._verified_shred_intent(project_id, intent)
+        rec = {**rec, "by": by}
+        dp.cipher.block(project_id, "SHREDDED")
+        out = dp.kms.shred_project(project_id, reason=rec["reason"])            # idempotent
+        out["protected_records_shredded"] = dp.store.mark_project_shredded(project_id)
+        with self.store.transaction() as u:
+            out["projections_dropped"] = u.projections.drop_project(project_id) if hasattr(
+                u.projections, "drop_project") else 0
+        proof_id = "evd_" + intent.split("_", 1)[1]
+        proof = dp.store.project_shred_proof(
+            proof_id, project_id, rec["reason"],
+            {k: v for k, v in out.items() if k in ("data_keys_destroyed", "kms_snapshots_rewritten",
+                                                   "custody_backups_rewritten", "keys_left")},
+            rec["by"], dp.lifecycle.signer)
+        from asmh.core.api import canonical_json
+        env_sha = hashlib.sha256(canonical_json(proof["envelope"])).hexdigest()
+        out["proof_id"] = proof_id
+        out["record"] = self._record_key_status(
+            project_id, "SHREDDED", rec["reason"], rec,
+            {"intent": intent, "proof_id": proof_id, "proof_envelope_sha256": env_sha,
+             **{k: v for k, v in out.items() if k not in ("project", "record", "proof_id")}})
+        out["status"] = "SHREDDED"
+        return out
+
+    def complete_project_shreds(self, *, escalate: bool = False) -> list[dict[str, Any]]:
+        """Finish every project shred whose SHRED_PENDING intent is the latest recorded status (an interrupted shred:
+        crash, KMS or signer failure); idempotent. A direct call raises PolicyDenied for every refused intent.
+
+        `escalate=True` (the data_lifecycle job; checkpoint 23 pass 3 P3-PC-02): a refused intent (a legal hold
+        placed after it, no or an unverifiable owner envelope) is a durable owner item, not a job error retried for
+        ever: ONE ESCALATION of the operations project per intent (WaitBounds key `shred-intent:<intent id>`), and
+        while it is held the job does nothing for that intent. After the owner GRANTs it and releases the hold the
+        intent is tried again (a new refusal is escalated again); a DENY is durable (reopen_wait). The other
+        intents and the retention run are never stopped by it."""
+        dp = self._data_protection
+        if dp is None:
+            return []
+        out, refused = [], []
+        for r in self._key_status_records():
+            if r["status"] != "SHRED_PENDING":
+                continue
+            key = f"shred-intent:{r['_id']}"
+            if escalate and self.waits.held(dp.project, key):
+                out.append({"intent": r["_id"], "project": r["subject_project"], "status": "SHRED_PENDING",
+                            "wait": "HELD"})
+                continue
+            try:
+                done = self._complete_shred(r["subject_project"], r["_id"])
+            except PolicyDenied as e:       # checkpoint 23 fix wave 2: an unverifiable or held intent is not done
+                if not escalate:
+                    refused.append(str(e))
+                    continue
+                b = self.waits.escalate(
+                    dp.project, key,
+                    f"project {r['subject_project']}: the recorded crypto-shred intent {r['_id']} cannot be completed: "
+                    f"{e} (owner: release the legal hold or record a new owner-authorized shred_project, then GRANT "
+                    f"this escalation and release the hold)",
+                    details={"intent": r["_id"], "subject_project": r["subject_project"], "refusal": str(e)[:500]})
+                out.append({"intent": r["_id"], "project": r["subject_project"], "status": "SHRED_PENDING",
+                            "refused": str(e), "wait": b["action"], "escalation": b.get("escalation"),
+                            "wait_record": b["record"]})
+                continue
+            if escalate:
+                dec = self.waits.owner_decision(dp.project, key)
+                if dec is not None:
+                    self.waits.dispose(dp.project, key, approval=dec[1])     # the decided escalation was used
+            out.append(done)
+        if refused:
+            raise PolicyDenied("; ".join(refused))
+        return out
+
+    def run_data_lifecycle(self) -> dict[str, Any]:
+        """The data_lifecycle maintenance job (checkpoint 23 pass 3 P3-PC-02): interrupted project shreds are
+        completed (a refused intent is escalated to the owner, never a job error), and the retention / deletion run
+        (NFR-PR-03) ALWAYS runs for every project, whatever happened to the shreds. An unexpected shred failure (KMS
+        or signer down) is re-raised AFTER the retention run, so the job is recorded FAILED and retried."""
+        dp = self._require_dp()
+        shreds: list[dict[str, Any]] = []
+        failure: BaseException | None = None
+        try:
+            shreds = self.complete_project_shreds(escalate=True)
+        except Exception as e:  # noqa: BLE001 - retention must not depend on it; re-raised below
+            failure = e
+        retention = dp.lifecycle.run()
+        if failure is not None:
+            raise failure
+        return {"shreds": shreds, "retention": retention}
+
+    def _recorded_shred_status(self, project_id: str) -> str | None:
+        """Checkpoint 23 pass 3 (P3-PC-03): the project's latest key status in the plane's hash-chained log
+        (SHRED_PENDING / SHREDDED / REVOKED / ACTIVE...), or None (none recorded, or the records do not verify)."""
+        try:
+            rows = [r for r in self._key_status_records() if r.get("subject_project") == project_id]
+        except AsmhError:
+            return None
+        return rows[-1].get("status") if rows else None
+
+    def _sealed_kids(self) -> dict[str, list[str]]:
+        """Checkpoint 23 fix Fpolicy-05: project -> the content key ids its sealed events name, in log order (read
+        from the sealed headers in the state store, never from the KMS)."""
+        import base64
+        from asmh.security.api import ProjectCipher
+        out: dict[str, list[str]] = {}
+        path = getattr(self.store, "path", None)
+        if path is None:
+            return out
+        c = sqlite3.connect(f"file:{os.fspath(path)}?mode=ro", uri=True)
+        try:
+            rows = c.execute("SELECT project_id, payload FROM events ORDER BY seq").fetchall()
+        finally:
+            c.close()
+        for project, payload in rows:
+            try:
+                sealed = json.loads(payload).get("sealed")
+                if not (isinstance(sealed, dict) and sealed.get("asmh_sealed") == "v1"):
+                    continue
+                kid = ProjectCipher.header(base64.b64decode(sealed["blob"]))["kid"]
+            except Exception:  # noqa: BLE001 - an unreadable header is the chain's/opener's concern, not a kid
+                continue
+            kids = out.setdefault(sealed.get("project") or project, [])
+            if not kids or kids[-1] != kid:
+                if kid in kids:
+                    kids.remove(kid)
+                kids.append(kid)
+        return out
+
+    def data_protection_problems(self, *, encryption_status: Callable[..., Any] | None = None) -> list[str]:
+        """cp22d Fpolicy-05 (owner decision 2026-12-18; S1.13.1/S1.13.4, NFR-PR-01/02/04/07): why this plane may not
+        hold project data under the phase 1 data-protection constraint. Empty = data protection composed, every state
+        store write data-classed, backups with the KMS's key backup at a separate custodian target, and EVERY path of
+        the boundary (state store, log anchor, data root, evidence, artifacts, temporary files, logs, backups, drills,
+        KMS custody, other stores) verified on an encrypted (dm-crypt) volume by reading the kernel's mount table: a
+        configuration flag never counts. A qualified trial refuses the plane while this is non-empty
+        (asmh.evals.production); a development run reports it and continues on synthetic or public data only.
+        `encryption_status` is the check port (default asmh.security.data_protection.encryption_status)."""
+        from asmh.security.api import unencrypted_paths
+        dp = self._data_protection
+        if dp is None:
+            return ["data protection is not composed on this plane (ControlPlane.compose_data_protection: data "
+                    "classes, KMS, retention, backups; S1.13.1, S1.13.4)"]
+        out = []
+        if getattr(self.store, "write_classifier", None) is None:
+            out.append("the state store does not reject unclassified writes (NFR-PR-01)")
+        if getattr(self.store, "path", None) is None:
+            out.append("the state store is not a durable file store (it cannot be backed up or checked at rest)")
+        if dp.backups is None:
+            out.append("no backup schedule is composed (NFR-PR-07)")
+        if dp.custody is None:
+            out.append("the KMS's key backup has no separate custodian target (Fpolicy-08: a lost KMS loses every "
+                       "backup)")
+        out += self._content_encryption_problems(dp)
+        port = encryption_status if encryption_status is not None else getattr(dp, "encryption_status", None)
+        kw = {} if port is None else {"status": port}
+        out += unencrypted_paths(dp.boundary, **kw)
+        if encryption_status is None:
+            # Fpolicy-08: what the sensitive-class gate reads; checkpoint 23 fix wave 2: only a result of the
+            # COMPOSED check, never one computed with a caller's per-call stand-in status
+            self._dp_problems = list(out)
+        return out
+
+    def _content_encryption_problems(self, dp: Any) -> list[str]:
+        """cp23 B1: every content path that is not under per-project encryption, found by reading what is stored
+        (never by a flag): unsealed events or projections in the state store, unsealed evidence rows, artifact or log
+        files without the sealed envelope, plaintext plane working copies in the temporary directory, and a KMS whose
+        key status disagrees with the status the hash-chained log recorded (a rolled-back or swapped key file)."""
+        import sqlite3
+        from pathlib import Path
+        from asmh.security.api import unsealed_files
+        out = []
+        if getattr(self.store, "content_cipher", None) is not dp.cipher:
+            out.append("state store: per-project content encryption is not installed (a durable SqliteStateStore is "
+                       "required; NFR-PR-04)")
+        else:
+            from asmh.core.api import genesis_identity_only
+            with self.store.read() as u:
+                plain = [ev for ev in u.events.since(0) if not ev.sealed]
+                rows = u.projections.unsealed()
+            # checkpoint 23 fix wave 2 (P2-POLICY-CORE-05): the F-core-01 genesis carries only the store's identity
+            # (no project content): when it is the FIRST event and exactly that shape (and its row is exactly its
+            # data), it is the one plaintext record allowed on a store protected after its first start
+            genesis = None
+            if plain and plain[0].seq == 1:
+                genesis = genesis_identity_only(plain[0].envelope, plain[0].envelope["payload"])
+            if genesis is not None:
+                g = plain.pop(0)
+                rows = [r for r in rows if not (r[0] == g.envelope["subject"]["type"] and r[1] == g.subject_id
+                                                and r[2] == g.seq and r[3] == genesis)]
+            events, projections = len(plain), len(rows)
+            if events or projections:
+                out.append(f"state store: {events} events and {projections} projections hold content that is not "
+                           f"sealed per project (written before per-project encryption; the log is append-only, so a "
+                           f"new store is required)")
+        ev_files = [p for p in dict(dp.other_stores).values() if p is not None]
+        if dp.roots.get("evidence") is not None and Path(dp.roots["evidence"]).is_dir():
+            ev_files += sorted(Path(dp.roots["evidence"]).glob("*.sqlite"))
+        for f in ev_files:
+            try:
+                c = sqlite3.connect(f"file:{os.fspath(f)}?mode=ro", uri=True)
+                try:
+                    if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='evidence'").fetchone():
+                        continue
+                    rows = c.execute("SELECT envelope FROM evidence").fetchall()
+                finally:
+                    c.close()
+            except sqlite3.Error as e:
+                out.append(f"evidence store {os.fspath(f)}: cannot be checked ({e.__class__.__name__})")
+                continue
+            bad = sum(1 for (e,) in rows if not _sealed_envelope_text(e))     # structural (Fpolicy-06)
+            if bad:
+                out.append(f"evidence store {os.fspath(f)}: {bad} rows are not sealed per project")
+        for role in ("artifacts", "logs"):
+            root = dp.roots.get(role)
+            if root is not None:
+                plain = unsealed_files(root)
+                if plain:
+                    out.append(f"{role} ({os.fspath(root)}): {len(plain)} files are not sealed per project, e.g. "
+                               f"{plain[0]}")
+        tmp = dp.roots.get("temp")
+        if tmp is not None and Path(tmp).is_dir():
+            work = sorted(n for n in os.listdir(tmp) if n.startswith("asmh-"))
+            if work:
+                out.append(f"temporary files ({os.fspath(tmp)}): {len(work)} plaintext plane working copies "
+                           f"({work[0]}, ...): tool working trees cannot be sealed per project (volume encryption "
+                           f"and deletion only)")
+        if dp.custody is not None:
+            for name in dp.custody.unreadable():
+                out.append(f"KMS custodian backup {name} does not open with the custodian key: it can neither be "
+                           f"restored from nor purged of a shredded project's keys (owner action: remove or "
+                           f"replace it; Fpolicy-04)")
+        try:
+            statuses = self._key_status_records()
+        except PolicyDenied as e:                  # checkpoint 23 fix wave 2: a forged key status is a problem
+            out.append(f"key status records: {e}")
+            statuses = []
+        for rec in statuses:
+            if rec["status"] == "SHRED_PENDING":
+                out.append(f"project {rec['subject_project']}: crypto-shred recorded ({rec['_id']}) but not completed "
+                           f"(ControlPlane.complete_project_shreds / the data_lifecycle job finishes it once the "
+                           f"owner's authorization it keeps verifies and no legal hold remains)")
+        shredded = {r["subject_project"] for r in statuses if r["status"] in ("SHREDDED", "SHRED_PENDING")}
+        # checkpoint 23 pass 3 (P3-PC-03): a project the KMS FILE says is shredded without a shred recorded in the log
+        # (a forged or swapped KMS status: its keys "destroyed" with no owner decision and no proof) is a problem, and
+        # its content keys are still checked below (only the log's record excuses them)
+        for project, st in sorted(dp.kms.project_statuses().items()):
+            if st == "SHREDDED" and project not in shredded:
+                out.append(f"KMS: project {project} is SHREDDED in the KMS file but no crypto-shred of it is recorded "
+                           f"in the log (no owner decision, no deletion proof): a forged or swapped KMS status or a "
+                           f"key loss; recover the KMS from its custodian backup")
+        for project, kids in sorted(self._sealed_kids().items()):
+            if project in shredded:
+                continue
+            for kid in kids:
+                if not dp.kms.has_content_key(project, kid):
+                    out.append(f"KMS: content of project {project} is sealed under key {kid} that the KMS cannot "
+                               f"produce (key file rolled back, swapped or lost; recover it from the custodian "
+                               f"backup; Fpolicy-05)")
+        # checkpoint 23 fix wave 2 (P2-POLICY-CORE-04): a protected record whose data key the KMS lacks (an older KMS
+        # copy) is a key loss: recorded and reported, never taken for a crypto-shred (that has a status and a proof)
+        missing = dp.store.missing_data_keys()
+        for project, rid in missing:
+            dp.kms.record_key_loss(project, f"data key of record {rid}")
+            out.append(f"KMS: the data key of protected record {rid} of project {project} is missing (key lost: an "
+                       f"older or damaged KMS file; the record was neither deleted nor shredded and has no deletion "
+                       f"proof); recover the KMS from its custodian backup")
+        live = {f"data key of record {rid}" for _p, rid in missing}
+        for project, what, _at in dp.kms.key_losses():
+            if what in live:
+                continue
+            if what.startswith("data key of record "):
+                out.append(f"KMS: the {what} of project {project} was found lost (recorded key loss): the record is "
+                           f"unreadable until the KMS is recovered from its custodian backup")
+                continue
+            out.append(f"KMS: the {what} of project {project} was lost and a new key minted: content sealed under the "
+                       f"lost key is unreadable until the KMS is recovered from its custodian backup")
+        for rec in statuses:
+            have = dp.kms.project_status(rec["subject_project"])
+            if rec["status"] in ("REVOKED", "SHREDDED") and have != rec["status"]:
+                out.append(f"KMS: project {rec['subject_project']} is recorded {rec['status']} in the log but the KMS "
+                           f"says {have} (key file rolled back or swapped)")
+        return out
 
     def restale_approvals(self, project_id: str) -> list[str]:
         """FR-GT-05 for every subject type (decisions, commits, test bodies, artifacts, evidence, policy bundles): the
@@ -852,7 +1523,7 @@ class ControlPlane:
                     return False, "no obligation set recorded by the verification controller"
                 pid = d.get("project_id") or ctx.command.project_id        # review A08: only observations that
                 store = self.evidence_store_of(pid) if self.evidence_store_of else None   # resolve in B's store
-                current = self.current_versions_of(pid, d) if self.current_versions_of else CurrentVersions()
+                current = self._current_versions(pid, d)
                 observed = resolved_observations(obs["observed"], store, current, candidate=obs["candidate"],
                                                  evidence_status=evidence_status)
                 out = verification_outcome(obs["expected"], observed, ctx.entity.data.get("kind"),
@@ -880,8 +1551,7 @@ class ControlPlane:
                 **{n: recovery(n) for n in RECOVERY_GUARDS},
                 # S1.16.1: no_unresolved_gap (T12), candidate_current (T22) over the same store and versions
                 **task_verification_guards(evidence_store_of=self.evidence_store_of or (lambda _pid: None),
-                                           current_versions_of=self.current_versions_of
-                                           or (lambda _pid, _d: CurrentVersions()),
+                                           current_versions_of=self._current_versions,
                                            evidence_status=evidence_status)}
 
     def _trace_versions(self, view, project_id: str):
@@ -896,7 +1566,7 @@ class ControlPlane:
         # naming it), as the capability register reads them (_store_criterion_results, SR-17). With the project's
         # LATEST build task's versions only, the evidence of every earlier task of a multi-task increment named
         # another candidate, was never CURRENT, and P10's trace report stayed INCOMPLETE for good.
-        builds = self._verified_builds(view, project_id) if self.current_versions_of is not None else {}
+        builds = self._verified_builds(view, project_id) if self.versions_provider(project_id) is not None else {}
         by_criterion: dict[str, Callable[[str, str], str | None]] = {}
 
         def evidence(t: str, i: str) -> str | None:
@@ -909,7 +1579,7 @@ class ControlPlane:
                 return project(t, i)
             if crit not in by_criterion:
                 by_criterion[crit] = evidence_node_versions(
-                    store, self.current_versions_of(project_id, builds[crit][1]), revoked)
+                    store, self._current_versions(project_id, builds[crit][1]), revoked)
             return by_criterion[crit](t, i)
 
         def extra(t: str, i: str):
@@ -936,13 +1606,13 @@ class ControlPlane:
     def _project_versions(self, view, project_id: str) -> CurrentVersions | None:
         """The versions in force for the project's increment: those of its latest verified build task (D's
         verification_versions over that task's verification job). No build verified yet, or no provider: None."""
-        if self.current_versions_of is None:
+        if self.versions_provider(project_id) is None:
             return None
         builds = self._verified_builds(view, project_id)
         if not builds:
             return None
         _, data = max(builds.values(), key=lambda b: b[0])
-        return self.current_versions_of(project_id, data)
+        return self._current_versions(project_id, data)
 
     def trace_maintainer(self) -> Any:
         """B's trace maintenance (P10 trace_report_complete): one step per conductor round derives realises links
@@ -982,7 +1652,7 @@ class ControlPlane:
         out: dict[str, tuple[str | None, list[str]]] = {}
         for crit in criteria:
             task_data = builds.get(crit, (None, {}))[1]
-            current = self.current_versions_of(project_id, task_data) if self.current_versions_of else CurrentVersions()
+            current = self._current_versions(project_id, task_data)
             rid = criterion_requirement(crit)
             req = view.projection("requirement", rid)
             if req is None:
@@ -999,7 +1669,8 @@ class ControlPlane:
 
     def _project_of(self, subject: Mapping) -> str:
         with self.store.read() as u:
-            kind = f"record:{RESOLUTION_RECORD}" if subject["type"] == RESOLUTION_SUBJECT else subject["type"]
+            kind = (f"record:{RESOLUTION_RECORD}" if subject["type"] == RESOLUTION_SUBJECT
+                    else f"record:{QUALITY_RECORD}" if subject["type"] == QUALITY_SUBJECT else subject["type"])
             p = u.projections.get(kind, subject["id"])
         pid = None if p is None else p.data.get("project_id")
         if not isinstance(pid, str):
@@ -1032,9 +1703,11 @@ class ControlPlane:
                             expected_version=p.version)
 
     def _escalate(self, project_id: str, payload: Mapping[str, Any]) -> str:
-        """Convergence STALLED: an ESCALATION approval for the owner on the project, bound to the project's
-        current binds (no binds: refused, fail closed). The register record carries the summary; the request is
-        idempotent on it."""
+        """The BARE escalation port (an ESCALATION approval for the owner on the project, bound to the project's
+        current binds; no binds: refused, fail closed; idempotent on the payload). Checkpoint 23 pass 3: the composed
+        convergence STALLED ask, the integration incident and the capability gap go through the plane's WaitBounds
+        instead (re-asked on a lapse, used once, a DENY durable and listed); this port is only their fallback when a
+        controller is built without WaitBounds."""
         with self.store.read() as u:
             binds = self.subject_binds["project"](ReadView(u), project_id)
         if binds is None:
@@ -1050,7 +1723,12 @@ class ControlPlane:
                  checkpoint_key: bytes | None = None, alert: Callable[[str], None] | None = None) -> RecoveryManager:
         """LLD C02.7 on start: chain check (read-only on failure), rebuild, lease expiry through the reaper, outbox
         re-dispatch through this process's dispatcher, EXECUTING intents to UNKNOWN. `relaunch` is C's
-        RunLauncher.launch_all over the projects (REQUESTED runs have no K2 expiry before R01)."""
+        RunLauncher.launch_all over the projects (REQUESTED runs have no K2 expiry before R01).
+        Checkpoint 23 F-core-02: a plane that composes a signed log anchor runs its recovery ONLY through ``start``
+        (which checks the anchor first); any other entry (the old development-runner resume) is refused."""
+        if self.log_anchor is not None and not getattr(self._in_start, "on", False):
+            raise PolicyDenied("this control plane composes a signed event-log anchor: its recovery runs only through "
+                               "ControlPlane.start (which verifies the chain against the anchor first; F-core-02)")
         return RecoveryManager(self.engine, leases=self.leases, dispatcher=self.dispatcher, relaunch=relaunch,
                                checkpoints=checkpoints, checkpoint_key=checkpoint_key, alert=alert)
 
@@ -1066,25 +1744,60 @@ class ControlPlane:
         with self._start_lock:
             if self._started is None:
                 anchor = self.log_anchor
-                if anchor is not None and not anchor.exists() and next(iter(self.store.iter_events()), None) is not None:
-                    # second pass N-01: the anchor file is written at the first verified start, so a store with
-                    # events and no file is a deleted anchor (a cut log could otherwise re-anchor itself)
-                    self.store.enter_read_only("the signed event-log anchor file is missing for a store that already "
-                                               "has events (deleted, or never adopted): human restore or "
-                                               "LogAnchor.adopt")
-                    raise Unavailable(f"the control plane's store is read-only: {self.store.read_only_reason}")
-                cps = anchor.checkpoints() if anchor is not None else ()
+                cps = ()
+                if anchor is not None:
+                    # N-01 + CP22-03: the anchor inventory (whole-list MAC, generation, identity) is checked with its
+                    # separately located witness. An empty store with neither is the first bootstrap (recorded);
+                    # a store with events and no anchor, an emptied/stripped/older/foreign inventory or a missing
+                    # or corrupt witness sends the store read-only with the diagnostics (never re-anchored here)
+                    try:
+                        cps = anchor.open_for_start(self.store)
+                    except Unavailable:
+                        raise Unavailable(f"the control plane's store is read-only: {self.store.read_only_reason}") \
+                            from None
                 with self.mutations:
-                    out = self.recovery(relaunch=relaunch, checkpoints=cps,
-                                        checkpoint_key=anchor.key if anchor is not None else None, alert=alert).start()
+                    self._in_start.on = True
+                    try:
+                        out = self.recovery(relaunch=relaunch, checkpoints=cps,
+                                            checkpoint_key=anchor.key if anchor is not None else None,
+                                            alert=alert).start()
+                    finally:
+                        self._in_start.on = False
                 if anchor is not None and not out.read_only:
                     anchor.anchor(self.store)
+                    self._anchored_at = self.clock.ts()
                 self._started = out
             out = self._started
         if out.read_only:
             raise Unavailable(f"the control plane's store is read-only after recovery: "
-                              f"{getattr(self.store, 'read_only_reason', None) or 'chain verification failed'}")
+                              f"{getattr(self.store, 'read_only_reason', None) or 'chain verification failed'} "
+                              f"(human action: investigate the event chain against the signed log anchor "
+                              f"(LogAnchor.state) and restore the store from backup; nothing was re-anchored)")
         return out
+
+    def anchor_due(self, *, force: bool = False) -> int:
+        """Checkpoint 23 F-core-01: anchor the store's head when it moved since the last signed checkpoint, and
+        ``force`` or ANCHOR_EVERY_EVENTS events or ANCHOR_EVERY_S plane-clock seconds have passed since this process
+        last anchored. Called by the ``log_anchor`` maintenance job every heartbeat and by the conductor at every
+        round (force), so a store-only cut can reach back at most to the previous round. Returns the new
+        checkpoints (0: nothing to anchor, no anchor composed, or a read-only store; a failed verification raises)."""
+        anchor = self.log_anchor
+        if anchor is None or getattr(self.store, "read_only", False) or \
+                (self._started is not None and self._started.read_only):
+            return 0
+        with self.store.read() as u:
+            head = u.events.last_seq()
+        st = anchor.state()
+        held = max((int(c["seq"]) for c in st.checkpoints), default=0) if st.status == "VALID" else -1
+        if 0 <= held and head <= held:
+            return 0
+        now = self.clock.ts()
+        if not force and held >= 0 and head - held < ANCHOR_EVERY_EVENTS and self._anchored_at is not None \
+                and now - self._anchored_at < ANCHOR_EVERY_S:
+            return 0
+        new = anchor.anchor(self.store)
+        self._anchored_at = now
+        return len(new)
 
     def recovery_problems(self) -> list[str]:
         """Why this plane may not run a qualified trial yet (Fcore-01/02/07): recovery not run in this process, its
@@ -1096,6 +1809,21 @@ class ControlPlane:
             out.append("the control plane's store is read-only (chain or projection divergence)")
         if self.log_anchor is None:
             out.append("no signed event-log anchor is composed (LLD C02.1: log truncation undetectable)")
+        else:
+            # CP22-03: qualified execution needs the authenticated inventory AND its separate witness, still VALID
+            # now (an inventory emptied, rolled back or a witness removed after start is refused here too)
+            state_of = getattr(self.log_anchor, "state", None)
+            if getattr(self.log_anchor, "witness", None) is None or not callable(state_of):
+                out.append("the signed event-log anchor has no separately located witness (CP22-03: an emptied or "
+                           "older anchor inventory would be undetectable)")
+            elif self._started is not None:
+                try:
+                    st = state_of()
+                    status, why = st.status, list(st.problems)
+                except Exception as exc:                  # noqa: BLE001 - any doubt is a problem, never a pass
+                    status, why = "UNREADABLE", [f"{type(exc).__name__}: {exc}"]
+                if status != "VALID":
+                    out.append(f"the signed event-log anchor inventory is {status} (CP22-03): " + "; ".join(why))
         if not self._placement_checked:
             out.append("the state store's placement outside every sandbox root was not audited (FR-CP-03)")
         return out
@@ -1117,6 +1845,13 @@ class ControlPlane:
                                    "(FR-CP-03)")
             if os.path.isdir(os.path.dirname(os.path.abspath(anchor))):
                 require_safe_store(anchor, sandbox_roots=tuple(roots))
+        witness = getattr(self.log_anchor, "witness", None)
+        if witness is not None:                   # CP22-03: the anchor's witness is the control plane's too
+            if is_under_any(witness, tuple(roots)):
+                raise PolicyDenied("the event-log anchor witness is inside (or contains) a sandbox or workspace root "
+                                   "(FR-CP-03)")
+            if os.path.isdir(os.path.dirname(os.path.abspath(witness))):
+                require_safe_store(witness, sandbox_roots=tuple(roots))
         self._placement_checked = True
 
     def _projection_consistency(self) -> int:
@@ -1308,8 +2043,7 @@ class ControlPlane:
         store = self.evidence_store_of(project_id) if self.evidence_store_of else None
         if store is None:
             raise PreconditionFailed(f"no evidence store composed for {project_id}: a baseline cannot be verified")
-        current = (self.current_versions_of(project_id, dict(task_data or {})) if self.current_versions_of
-                   else CurrentVersions())
+        current = self._current_versions(project_id, dict(task_data or {}))
         return start_increment(baseline, evidence_store=store, current=current, repo=repo, workspace=workspace,
                                approval_current=self.intake_approval_current(project_id))
 
@@ -1527,8 +2261,20 @@ class ControlPlane:
             raise Conflict(f"project {project_id} already has an integration controller")
 
         def incident(inc: Mapping[str, Any]) -> None:
-            self._hold(project_id, f"{inc.get('kind')}: {inc.get('target_branch')}")
-            self._escalate(project_id, {"incident": dict(inc)})
+            # checkpoint 23 pass 3 (escalation class): the incident's owner ask is a bounded persistent wait (one per
+            # incident kind and intent; the project held, as before): bound to the wait's escalation digest, asked
+            # again when it lapses undecided (the persistent_waits job), a GRANT + hold release used once (the same
+            # incident again is a new generation, a new ask), a DENY durable and listed (WaitBounds.denied). Before,
+            # the ask was idempotent on its payload: a lapsed ask was never re-asked or listed, and the same incident
+            # again returned the old (decided or lapsed) approval
+            key = integration_incident_wait_key(inc)
+            if any(d.get("key") == key for d in self.waits.denied(project_id)):
+                return                       # the owner DENIED it and released the hold: durable, listed
+            self.waits.escalate(project_id, key,
+                                f"integration incident {inc.get('kind')} on {inc.get('target_branch')}: the owner "
+                                "decides (GRANT + hold release: the project continues; DENY: it stays held)",
+                                details={"incident": thaw(dict(inc))},      # held, as before, with its own reason
+                                hold_reason=f"{inc.get('kind')}: {inc.get('target_branch')}")
         ctl = IntegrationController(host, checks, engine=self.engine, project_id=project_id, open_incident=incident,
                                     baseline=BaselineSources(self.config_digest, self.capability_register_digest,
                                                              self.build_artifacts))
@@ -1580,6 +2326,11 @@ class ControlPlane:
         vc = VerificationController(self.engine, verifier, publisher, self.clock.iso)
         vc.register(self.dispatcher)
         return vc
+
+    def _run_tree_of_run(self, run: Mapping[str, Any]) -> Any:
+        """C02.checkpoints' `workspace_of` port from `run_work_tree_of` (run id -> host work tree, or None)."""
+        locate, rid = self.run_work_tree_of, (run or {}).get("id")
+        return locate(rid) if locate is not None and isinstance(rid, str) else None
 
     def _checkpoint_run(self, run_id: str) -> Any:
         """The plane's run-checkpoint port for control-plane suspensions: `run_checkpoint` when composed, else the
@@ -1643,19 +2394,34 @@ class ControlPlane:
         # T10 once the lease runs out, instead of RUNNING forever (real-model run 9)
         jobs.register("lease_reap", HEARTBEAT, lambda: self.leases.reap(project_id))
         jobs.register("approval_expiry", 60.0, self.approvals.expire_due)
+        jobs.register("parked_effects", 60.0, lambda: self.escalate_parked_effects(project_id))    # checkpoint 23 B7
         jobs.register("approval_restale", 60.0, lambda: self.restale_approvals(project_id))   # cp22 Fpolicy-02
         if self.policy_engine is not None:
             jobs.register("policy_version", 60.0, self.announce_policy_bundle)               # cp22 Fpolicy-02
         # cp22 F-runtime-04: a consultation whose T07 committed but whose ASK was never requested (a crash between
         # them) gets its ASK, so the SUSPENDED task can be resumed by the owner's answer
         jobs.register("consultation_ask", HEARTBEAT, lambda: self.requirements.ensure_consultation_asks(project_id))
+        # checkpoint 23 B2 (C06.7): a submitted requirement set has its human REQUIREMENT_REVIEW open (a crash between
+        # Q01 and the request, a changed stakeholder map or clarification, a request that expired before a decision)
+        jobs.register("requirement_review", HEARTBEAT, lambda: self.requirements.ensure_quality_review(project_id))
+        if self.requirement_review_dir is not None:
+            # P2-RV-01: the person's signed requirement review / stakeholder map ingested as a maintenance job (the map
+            # packet proposed from the discovery report, the review packet for the open ask, the signed files checked)
+            from asmh.evals.api import SignedRequirementReview
+            rr = SignedRequirementReview(self, self.requirement_review_dir,
+                                         log=logging.getLogger("asmh.requirement_review").warning)
+            jobs.register("signed_requirement_review", HEARTBEAT, lambda: rr.step(project_id))
         if self._reconciler is not None:          # S1.16.2: UNKNOWN intents are observed again until decided
             jobs.register("intent_reconcile", 60.0, self._reconciler.reconcile_pending)
         if project_id in self._gates:
             self._gates[project_id].register_jobs(jobs)
         dp = self._data_protection
         if dp is not None and project_id == dp.project:       # cp22 Fpolicy-05: the composed data protection jobs
-            jobs.register("data_lifecycle", 86400.0, dp.lifecycle.run)
+            # checkpoint 23 fix: an interrupted project shred is completed first (Fpolicy-04), and the data-
+            # protection status the sensitive-class gate reads is refreshed (Fpolicy-08)
+            # checkpoint 23 pass 3 (P3-PC-02): retention always runs; a refused shred intent is an owner escalation
+            jobs.register("data_lifecycle", 86400.0, self.run_data_lifecycle)
+            jobs.register("data_protection_check", 3600.0, lambda: len(self.data_protection_problems()))
             jobs.register("kms_backup", 86400.0, dp.kms.backup)
             if dp.backups is not None:
                 jobs.register("backup", 86400.0, dp.backups.backup)
@@ -1664,8 +2430,13 @@ class ControlPlane:
         if restore is not None:
             jobs.register("restore_drill", restore_every_s, restore)
         # Fcore-01 (LLD C02.1 nightly chain verification + signed checkpoint, C02.3 weekly consistency check)
+        # checkpoint 23 F-core-01: the head is anchored every heartbeat (the nightly cadence left a whole session's
+        # history unanchored, cuttable by a store-only writer); the conductor also anchors at every round
         if self.log_anchor is not None:
-            jobs.register("log_anchor", 86400.0, lambda: len(self.log_anchor.anchor(self.store)))
+            jobs.register("log_anchor", HEARTBEAT, lambda: self.anchor_due(force=True))
+        # checkpoint 23 F-core-03: an escalated wait whose owner ask lapsed undecided is asked again (and its project
+        # held again) even when no controller looks at its subject any more
+        jobs.register("persistent_waits", HEARTBEAT, lambda: len(self.waits.reask_lapsed(project_id)))
         jobs.register("projection_consistency", 7 * 86400.0, self._projection_consistency)
         return jobs
 
@@ -1951,6 +2722,30 @@ class ControlPlane:
         section of its own is open)."""
         vacuity_run(store, PROTECTED_CONTROLLER, handle, executor, port=port, released=self.mutations.released)
 
+    def register_currency(self, project_id: str, versions: Callable[[str, Mapping], Any],
+                          system_evidence: Callable[[Any, str], Any]) -> None:
+        """Checkpoint 23 full review Fverify-03: the currency readers of ONE project, composed by its verification
+        plane over its live EnvironmentCurrency (task/merge versions and P12 system evidence)."""
+        if not isinstance(project_id, str) or not project_id or not callable(versions) or not callable(system_evidence):
+            raise ValidationError("register_currency: a project id and both readers are required")
+        self.currency_ports[project_id] = (versions, system_evidence)
+
+    def versions_provider(self, project_id: str) -> Callable[[str, Mapping], Any] | None:
+        """The project's current_versions_of: its plane's registered reader, else the free kwarg (None: none)."""
+        port = self.currency_ports.get(project_id)
+        return port[0] if port else self.current_versions_of
+
+    def _current_versions(self, project_id: str, task_data: Mapping) -> Any:
+        fn = self.versions_provider(project_id)
+        return fn(project_id, task_data) if fn is not None else CurrentVersions()
+
+    def _system_evidence(self, view: Any, project_id: str) -> Any:
+        """P12's system evidence reader of the project (registered plane reader first); none composed: no outcome,
+        so P12 refuses (fail closed)."""
+        port = self.currency_ports.get(project_id)
+        fn = port[1] if port else self.system_evidence
+        return fn(view, project_id) if fn is not None else []
+
     def register_vacuity(self, project_id: str, executor: Any, port_of: Callable[[], int]) -> None:
         """Cold review N2-15: the null-candidate vacuity port of ONE project (its verification plane's isolated executor
         and ``port_of()`` -> the product's test interface port, read at use, so a product configured later counts).
@@ -1977,10 +2772,21 @@ class ControlPlane:
             if f is None or system_failure_routed(view, project_id, f["record"]):
                 return None
         if not f.get("failure_class"):
+            # checkpoint 23 B7 (CR-DRAFT-D-system-verification-dead-end, option A: no new K2 transition): K2 has no
+            # exit for a non-repairable FAIL, so the project is HELD and the owner gets ONE explicit ESCALATION naming
+            # the record, candidate, classes and diagnosis (never PASS, never silent); P12 still needs PASS evidence
+            why = (f"diagnosis {f['diagnosis'].get('recovery_class')} / {f['diagnosis'].get('recovery_action')}: "
+                   f"no repairable class, P11 not fired")
+            esc = self._system_escalation(project_id, f"system-failure:{f['record']}", f["record"],
+                                          f"system verification FAILED with no repairable class ({why})",
+                                          {"system_record": f["record"], "system_request": f["request_id"],
+                                           "candidate": f["candidate"], "failure_classes": list(f["failure_classes"]),
+                                           "diagnosis": {k: f["diagnosis"].get(k) for k in
+                                                         ("label", "recovery_class", "recovery_action")}})
+            if esc is None:
+                return None
             return {"action": "SYSTEM_FAILURE_NOT_REPAIRABLE", "record": f["record"],
-                    "failure_classes": list(f["failure_classes"]),
-                    "reason": f"diagnosis {f['diagnosis'].get('recovery_class')} / "
-                              f"{f['diagnosis'].get('recovery_action')}: no repairable class, P11 not fired"}
+                    "failure_classes": list(f["failure_classes"]), "reason": why, **esc}
         cmd = Command("project", project_id, "P11", prj.version, {"id": CONTROL_PLANE, "kind": "service"},
                       f"system-failed:{f['record']}", project_id,
                       guard_inputs={"system_outcome": "FAIL", "failure_class": f["failure_class"],
@@ -1988,8 +2794,139 @@ class ControlPlane:
         try:
             self.engine.transition(cmd)
         except AsmhError as e:
-            return {"action": "P11_REFUSED", "record": f["record"], "reason": f"{type(e).__name__}: {e}"}
+            # checkpoint 23 B7: a P11 that keeps being refused is a counted wait (escalated at the bound), never a
+            # silent loop
+            why = f"{type(e).__name__}: {e}"
+            b = self.waits.observe(project_id, f"system-route:{f['record']}", f"P11 refused: {why}",
+                                   details={"system_record": f["record"]})
+            return {"action": "P11_REFUSED", "record": f["record"], "reason": why, "bound": b}
         return {"action": "P11", "record": f["record"], "failure_class": f["failure_class"]}
+
+    def route_system_limitation(self, project_id: str) -> dict | None:
+        """Checkpoint 23 B7 (CR-DRAFT-D-system-verification-dead-end option A; no new K2 transition): the project's
+        latest system verification of the current request is UNVERIFIABLE (a gap, no evidence, an uncovered criterion,
+        missing product validation). The first one gets ONE automatic re-run (a new system request, deterministic per
+        record); an UNVERIFIABLE re-run holds the project and raises ONE owner ESCALATION. None: nothing to route."""
+        with self.store.read() as u:
+            view = ReadView(u)
+            prj = view.projection("project", project_id)
+            lim = system_limitation(view, project_id) if prj is not None and prj.state == "VERIFICATION" else None
+        if lim is None:
+            return None
+        key = f"system-limitation:{lim['record']}"
+        if lim["rerun_of"] is None and self.waits.record(project_id, key) is None:
+            req = request_system_rerun(self.engine, project_id, lim["record"], clock=self.clock.iso,
+                                       reason="UNVERIFIABLE: one automatic re-run (checkpoint 23 B7)")
+            return {"action": "SYSTEM_RERUN", "record": lim["record"], "request": req}
+        esc = self._system_escalation(project_id, key, lim["record"],
+                                      "system verification UNVERIFIABLE " + ("again after its automatic re-run"
+                                                                             if lim["rerun_of"] else "(re-run spent)"),
+                                      {"system_record": lim["record"], "system_request": lim["request_id"],
+                                       "candidate": lim["candidate"], "rerun_of": lim["rerun_of"],
+                                       "problems": lim["problems"]})
+        return None if esc is None else {"action": "SYSTEM_UNVERIFIABLE", "record": lim["record"], **esc}
+
+    def _system_escalation(self, project_id: str, key: str, record_id: str, reason: str,
+                           details: Mapping[str, Any]) -> dict | None:
+        """Hold + owner ESCALATION for a system result K2 has no transition for (once per record; see WaitBounds).
+        After the owner GRANTS the escalation and releases the hold, the system verification runs again (a new request
+        for the record, per release); a lapsed ask is escalated again; a DENIED one stays held (durable, P3-RV-07)
+        until the owner re-opens it (reopen_wait)."""
+        if self.waits.owner_granted(project_id, key):
+            cur = self.waits.record(project_id, key) or {}
+            gen = int(cur.get("generation", 0))
+            req = request_system_rerun(self.engine, project_id, record_id, clock=self.clock.iso,
+                                       reason="re-run after the owner's escalation decision", generation=gen + 1)
+            return {"wait": "OWNER_RELEASED", "request": req}
+        b = self.waits.escalate(project_id, key, reason, details=details)
+        return {"wait": b["action"], "escalation": b.get("escalation"), "wait_record": b["record"]}
+
+    def _outbox_parked(self, item: Any) -> None:
+        """C02.8 alert of the dispatcher: a deferred effect PARKED after its bounded retries is a terminal disposition:
+        its project is held and the owner gets one ESCALATION (escalate_parked_effects also sweeps after a crash)."""
+        try:
+            self.escalate_parked_effects(only=(item.event_id, item.effect))
+        except AsmhError as exc:
+            # the dispatcher goes on and the parked_effects sweep retries, but a failed escalation is never silent
+            # (checkpoint 23 fix Fcold-01: a refused write here used to leave the parked effect unreported)
+            logging.getLogger("asmh.outbox").error("escalation of parked effect %s/%s failed: %s", item.event_id,
+                                                   item.effect, exc)
+
+    def escalate_parked_effects(self, project_id: str | None = None, *, only: tuple[str, str] | None = None) -> list[dict]:
+        """Checkpoint 23 B7: every PARKED outbox row (of ``project_id``, or all) gets its owner escalation once (wait key
+        per event and effect; idempotent, durable: the sweep after a restart finds a row parked before the crash).
+        A row whose event names no project is reported only (no project to hold)."""
+        out = []
+        with self.store.read() as u:
+            rows = [(i, u.events.get(i.event_id)) for i in u.outbox.items("PARKED")
+                    if only is None or (i.event_id, i.effect) == only]
+        for item, ev in rows:
+            pid = ev.project_id if ev is not None else None
+            if project_id is not None and pid != project_id:
+                continue
+            if not isinstance(pid, str) or not pid:
+                out.append({"action": "PARKED_NO_PROJECT", "event": item.event_id, "effect": item.effect})
+                continue
+            key = f"outbox:{item.event_id}:{item.effect}"
+            done = self._dispose_parked(pid, key, item)
+            if done is not None:
+                out.append(done)
+                continue
+            b = self.waits.escalate(pid, key,
+                                    f"deferred effect {item.effect} PARKED after {item.attempts} attempts (the "
+                                    f"owner's GRANT requeues it, DENY discards it, once the hold is released)",
+                                    details={"event_id": item.event_id, "effect": item.effect,
+                                             "attempts": item.attempts, "last_error": str(item.last_error or "")[:300]})
+            out.append({"action": "PARKED_ESCALATED", "event": item.event_id, "effect": item.effect,
+                        "wait": b["action"], "escalation": b.get("escalation"), "wait_record": b["record"]})
+        return out
+
+    def _dispose_parked(self, project_id: str, key: str, item: Any) -> dict | None:
+        """Checkpoint 23 Fcold-02: the owner's decision of a PARKED row's OWN escalation acts on the row once the
+        project hold is released: GRANTED requeues it (attempts reset, due now), DENIED discards it (never performed).
+        The disposition record (naming the approval and who decided) and the outbox change commit in ONE transaction;
+        each decision is used once (a row that parks again after its requeue is escalated again: a new generation, a
+        new ask). None: no unused released decision (the caller escalates / re-asks)."""
+        dec = self.waits.owner_decision(project_id, key)
+        if dec is None:
+            return None
+        state, approval, decided_by = dec
+        rid = parked_disposition_id(approval)
+        with self.store.read() as u:
+            used = u.projections.get(f"record:{PARKED_DISPOSITION}", rid) is not None
+        if used:
+            if state == "DENIED":                   # P3-RV-07: a used DENY is not the owner's pending item (heal)
+                self.waits.dispose(project_id, key, approval=approval)
+            return None                             # this decision was used already: escalate the new parking
+        # the decision is this wait's own (WaitBounds._own_ask: subject, target, binds = the escalation digest)
+        disposition = "REQUEUE" if state == "GRANTED" else "DISCARD"
+        now = self.clock.ts()
+        note = f"{disposition} by the owner's decision {approval} ({state})"
+        data = {"project_id": project_id, "wait_key": key, "event_id": item.event_id, "effect": item.effect,
+                "attempts": item.attempts, "approval": approval, "decision": state, "decided_by": decided_by,
+                "disposition": "REQUEUED" if disposition == "REQUEUE" else "DISCARDED", "at": self.clock.iso()}
+        try:
+            self.engine.put_record(PARKED_DISPOSITION, rid, data, project_id=project_id,
+                                   actor={"id": CONTROL_PLANE, "kind": "service"},
+                                   idempotency_key=f"parked-disposition:{approval}",
+                                   then=lambda ctx: ctx.dispose_parked(item.event_id, item.effect, disposition,
+                                                                       now=now, note=note))
+        except Conflict:
+            return {"action": "PARKED_DISPOSITION_RACED", "event": item.event_id, "effect": item.effect}
+        if state == "DENIED":
+            self.waits.dispose(project_id, key, approval=approval)   # used: no longer the owner's pending item
+        return {"action": "PARKED_" + data["disposition"], "event": item.event_id, "effect": item.effect,
+                "approval": approval, "decision": state}
+
+    def reopen_wait(self, project_id: str, key: str, *, actor: Mapping[str, str]) -> dict:
+        """Checkpoint 23 pass 2 P3-RV-07: the human owner re-opens a wait whose escalation they DENIED (a DENY is a
+        durable disposition: nothing re-asks it by itself). Only an authenticated human with the owner role of the
+        trusted directory; the wait then counts from zero again (WaitBounds.reopen)."""
+        aid = (actor or {}).get("id")
+        if (actor or {}).get("kind") != "human" or not self.directory.is_human(aid) \
+                or "owner" not in set(self.directory.human_roles(aid)):
+            raise PolicyDenied("only a human owner re-opens an escalation they denied (P3-RV-07)")
+        return self.waits.reopen(project_id, key, by={"id": aid, "kind": "human"})
 
     def exclude_from_increment(self, project_id: str, task_id: str, *, reason: str, actor: Mapping[str, str]) -> str:
         """Cold review N2-16: a human owner's explicit exclusion of a SUCCEEDED build task's verified candidate from the
@@ -2041,7 +2978,8 @@ class ControlPlane:
         worker turn per round (order_missing) orders one TEST_AUTHORING verification job per tier-2 obligation of the
         current design record without a usable protected test."""
         return ProtectedTestJobs(self.engine, self.clock.iso, dict(budget), self.protected_store_of,
-                                 approvals=self.approvals)
+                                 approvals=self.approvals,
+                                 waits=self.waits)   # checkpoint 23 pass 3: a spent rework bound's ask is a bounded wait
 
     def _approved_criteria(self, project_id: str) -> list[str]:
         with self.store.read() as u:
@@ -2100,3 +3038,12 @@ __all__ = ["ADAPTER_EFFECTS", "ApprovalsPort", "Clock", "ControlPlane", "IN_TXN"
            "SANDBOX_BACKEND_EFFECTS", "Unlocked",
            "SANDBOX_WORKER", "SerializedRunEndpoints", "SerializedStore", "project_binds", "sandbox_worker",
            "task_binds"]
+
+
+def _sealed_envelope_text(text: str) -> bool:
+    """An evidence row's stored envelope is a sealed per-project value (parsed, never a substring test)."""
+    try:
+        v = json.loads(text)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(v, dict) and v.get("asmh_sealed") == "v1" and isinstance(v.get("blob"), str)

@@ -37,6 +37,14 @@ from tests.dev.test_integration_flow import evidence, trial  # noqa: F401 (the c
 CRASH = 77
 
 
+def _owner(tmp_path, monkeypatch):
+    """Checkpoint 22 CP22-04: the owner's archive-authority steps (--first-bootstrap, --record-inventory --yes,
+    --retire-archive --yes, --retire-key --yes) and the gate pass need the owner's signature on a test governance
+    register (synthetic keys, tmp_path only): setup only, no assertion changes."""
+    from tests.dev.test_cp23_archive_roots import owner_authority_for
+    return owner_authority_for(tmp_path, monkeypatch)
+
+
 def _rc():
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
     import replay_checks
@@ -334,7 +342,7 @@ def test_key_loss_or_a_different_key_fails_closed(run, seal_key, tmp_path, capsy
     assert r["inventory"]["status"] == "VALID" and [x["handle"] for x in r["false_refusals"]] == [H]
 
 
-def test_a_lost_key_is_retired_traceably_and_recreates_no_authority(run, seal_key, capsys):
+def test_a_lost_key_is_retired_traceably_and_recreates_no_authority(run, seal_key, capsys, monkeypatch):
     """The owner's --retire-key after a key lost for good: the old inventory is kept aside (digest, key id, head in
     the new chain's rekey entry), a committed archive that went missing with it is listed and recorded as lost, and
     every archive the lost key sealed replays UNCONFIRMED, never PASS."""
@@ -347,7 +355,9 @@ def test_a_lost_key_is_retired_traceably_and_recreates_no_authority(run, seal_ke
     os.unlink(seal_key)
     rc, out = _main(capsys, "--retire-key", root)
     assert rc == 0 and "RETIRE: LOST run-gone" in out and "RETIRE: run-kept" in out and "DRY RUN" in out
-    rc, out = _main(capsys, "--retire-key", "--yes", root)
+    ow = _owner(run.tmp, monkeypatch)                               # CP22-04: the owner's signed step
+    rc, out = _main(capsys, "--retire-key", "--yes", "--authorization",
+                    ow.file(ow.sign(RA.retire_key(root)["request"])), root)
     assert rc == 0 and seal_key.is_file()
     rekey = _inv()["entries"][0]
     assert rekey["op"] == "rekey" and rekey["lost_committed_archives"] == ["run-gone"]
@@ -434,6 +444,9 @@ def test_a_crash_after_the_inventory_prepare_is_settled_by_recovery(run, monkeyp
     assert (now == before) == (point != "before_commit")
     assert RA.inventory_state(root)["committed"]["y"]["digest"] == now and not RA.inventory_state(root)["pending"]
     assert r["bound_positives"] == (0 if point == "before_commit" else 1)
+    ow = _owner(run.tmp, monkeypatch)
+    ow.adopt(root)                                                  # CP22-04: a gate pass needs the owner's root
+    ow.checkpoint(root)                                             # cp23 fix wave 2: and its signed chain head
     rc, out = _main(capsys, root)
     assert rc == 0
     _archive(run, "y")                                              # restart: the next write commits normally
@@ -484,7 +497,7 @@ def _legacy_dir(root: Path, name: str) -> Path:
     return d
 
 
-def test_a_first_bootstrap_is_permitted_and_reported_vacuous(run, seal_key, capsys):
+def test_a_first_bootstrap_is_permitted_and_reported_vacuous(run, seal_key, capsys, monkeypatch):
     """Checkpoint 22 cold review C1-05: permitted only as the owner's explicit act (--first-bootstrap); without it
     nothing anywhere is BOOTSTRAP_UNCONFIRMED and blocks (a wiped runner looks the same)."""
     root = run.tmp / "archive"
@@ -496,8 +509,15 @@ def test_a_first_bootstrap_is_permitted_and_reported_vacuous(run, seal_key, caps
     assert not r["ok"] and r["inventory"]["status"] == "BOOTSTRAP" and r["inventory"]["bootstrap"] and r["vacuous"]
     rc, out = _main(capsys, root)
     assert rc == 1 and "BOOTSTRAP_UNCONFIRMED" in out and RA.VACUOUS in out and not seal_key.exists()
-    rc, out = _main(capsys, "--first-bootstrap", root)               # the owner's explicit first bootstrap
-    assert rc == 0 and "FIRST_BOOTSTRAP" in out and "REPLAY: PASS (VACUOUS)" in out and seal_key.exists()
+    ow = _owner(run.tmp, monkeypatch)                               # CP22-04: the owner's signed first bootstrap
+    rc, out = _main(capsys, "--first-bootstrap", "--authorization",
+                    ow.file(ow.sign(RA.owner_op_request("first_bootstrap", root))), root)
+    # cp23 fix wave 2 (F-EVALS-01 R1/R2/R3): the new chain passes the gate only once the owner signed its head
+    assert rc == 1 and "FIRST_BOOTSTRAP" in out and "NO_CHECKPOINT" in out and "REPLAY: PASS" not in out
+    assert seal_key.exists()
+    ow.checkpoint(root)
+    rc, out = _main(capsys, root)
+    assert rc == 0 and "REPLAY: PASS (VACUOUS)" in out
     run.ev.append_evidence(_evidence(run.producer))
     _archive(run, "first")                                          # the first archive: commit under that genesis
     g = _inv()["entries"][0]
@@ -532,7 +552,9 @@ def test_a_key_without_an_inventory_is_lost_until_the_owner_baselines_it(run, se
     rc, out = _main(capsys, "--record-inventory", root)
     assert rc == 0 and "DRY RUN" in out and f"INVENTORY: run-cp21 {RA._content_digest(sealed)}" in out
     assert "NOT RECORDED run-45" in out and "NOT RECORDED run-46" in out and not RA.inventory_path().exists()
-    rc, out = _main(capsys, "--record-inventory", "--yes", root)
+    ow = _owner(run.tmp, monkeypatch)                               # CP22-04: the owner's signed step
+    auth = ow.file(ow.sign(RA.record_inventory(root)["request"]))
+    rc, out = _main(capsys, "--record-inventory", "--yes", "--authorization", auth, root)
     assert rc == 0 and "RECORDED 1" in out
     assert [e["op"] for e in _inv()["entries"]] == ["genesis", "baseline_root", "baseline"]
     r = replay(root)
@@ -541,11 +563,12 @@ def test_a_key_without_an_inventory_is_lost_until_the_owner_baselines_it(run, se
     r = replay(root)
     assert r["ok"] and {c["run"]: c["evidence_authority"] for x in r["runs"] for c in x["tests"]} == {
         "cp21": "PASS"}
-    assert _main(capsys, "--record-inventory", "--yes", root)[0] == 2              # never over committed history
+    rc, out = _main(capsys, "--record-inventory", "--yes", "--authorization", auth, root)
+    assert rc == 2 and "already records this archive root" in out                  # never over committed history
 
 
 # ----------------------------------------------------------------------------------------------- 7. retirement
-def test_an_explicit_retirement_is_traceable_and_a_retired_copy_never_returns(run, capsys):
+def test_an_explicit_retirement_is_traceable_and_a_retired_copy_never_returns(run, capsys, monkeypatch):
     run.ev.append_evidence(_evidence(run.producer))
     root = run.tmp / "archive"
     d = _archive(run, "old")
@@ -554,7 +577,10 @@ def test_an_explicit_retirement_is_traceable_and_a_retired_copy_never_returns(ru
     shutil.copytree(d, copy)
     rc, out = _main(capsys, "--retire-archive", "old", root)
     assert rc == 0 and "DRY RUN" in out and d.is_dir() and _inv()["entries"][-1]["op"] == "commit"
-    rc, out = _main(capsys, "--retire-archive", "old", "--yes", "--reason", "superseded by run 50", root)
+    ow = _owner(run.tmp, monkeypatch)                               # CP22-04: the owner's signed step
+    auth = ow.file(ow.sign(RA.retire_archive(root, "old")["request"]))
+    rc, out = _main(capsys, "--retire-archive", "old", "--yes", "--reason", "superseded by run 50", "--authorization",
+                    auth, root)
     assert rc == 0 and "RETIRED at inventory entry" in out and not d.exists()
     e = _inv()["entries"][-1]
     assert e["op"] == "retire" and e["run"] == "old" and e["reason"] == "superseded by run 50" and e["by"] == "owner"
@@ -565,15 +591,18 @@ def test_an_explicit_retirement_is_traceable_and_a_retired_copy_never_returns(ru
     r = replay(root)
     assert not r["ok"] and "never committed again" in " ".join(r["incomplete"][0]["problems"])
     shutil.rmtree(d)
-    assert _main(capsys, "--retire-archive", "nope", "--yes", root)[0] == 2         # only a committed archive
+    rc, out = _main(capsys, "--retire-archive", "nope", "--yes", "--authorization", auth, root)
+    assert rc == 2 and "not a committed archive" in out                            # only a committed archive
 
 
-def test_a_missing_committed_archive_can_be_retired_only_explicitly(run, capsys):
+def test_a_missing_committed_archive_can_be_retired_only_explicitly(run, capsys, monkeypatch):
     run.ev.append_evidence(_evidence(run.producer))
     root = run.tmp / "archive"
     shutil.rmtree(_archive(run, "lost"))
     assert not replay(root)["ok"]
-    rc, out = _main(capsys, "--retire-archive", "lost", "--yes", root)
+    ow = _owner(run.tmp, monkeypatch)                               # CP22-04: the owner's signed step
+    rc, out = _main(capsys, "--retire-archive", "lost", "--yes", "--authorization",
+                    ow.file(ow.sign(RA.retire_archive(root, "lost")["request"])), root)
     assert rc == 0 and "MISSING" in out
     e = _inv()["entries"][-1]
     assert e["op"] == "retire" and e["moved_to"] is None and e["present_digest_matched"] is False

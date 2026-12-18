@@ -617,7 +617,10 @@ class RuntimeManifestRegistry:
                                   known_criteria=frozenset(req.known_criteria) | set(cmap.values()),
                                   approved_interfaces=req.approved_interfaces)
         names = {o.get("id"): set(o.get("criteria") or []) for o in template_obligations(template)}
-        mappings = [{"requirement": dict((criteria_texts[c] or {}).get("requirement") or {}), "criterion": c,
+        # the version binding {id, version} only (checkpoint 23 Fverify-01 added the requirement's kind/statement/NFR
+        # fields to the routing texts; the QA attestation binds the requirement version, as before)
+        mappings = [{"requirement": {k: v for k, v in dict((criteria_texts[c] or {}).get("requirement") or {}).items()
+                                     if k in ("id", "version")}, "criterion": c,
                      "reference_criterion": ref,
                      "obligations": sorted(body["obligations"][oid] for oid, cs in names.items() if ref in cs),
                      "protocol_digest": protocol_digest} for c, ref in sorted(cmap.items())]

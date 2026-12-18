@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
 from asmh.arch.api import current_design_record
-from asmh.core.api import AsmhError, Conflict, ReadView, new_id, record_digest, thaw
+from asmh.core.api import AsmhError, Conflict, PolicyDenied, ReadView, new_id, record_digest, thaw
 from asmh.verify.attempts import attempt_tests, executor_of, finish_attempt, recover_attempts, start_attempt
 from asmh.verify.build_jobs import SUITE_ID
 from asmh.verify.environments import record_environment
@@ -97,6 +97,19 @@ def system_scope(compilation: Mapping, criteria: tuple[str, ...]) -> dict:
             "obligation_criteria": {e["id"]: [c for c in covers.get(e["id"], ()) if c in served] for e in expected}}
 
 
+def committed_system_expected(engine: Any, project_id: str) -> list[str] | None:
+    """Fverify-02: the ids of the obligations a system verification of the project must verify, from committed state
+    (system_scope of the CURRENT design compilation over the in-scope criteria: what system_jobs gives). None: no
+    current valid design compilation (the strict rule of an old caller then applies)."""
+    with engine.store.read() as u:
+        view = ReadView(u)
+        criteria, _versions = in_scope_criteria(view, project_id)
+        comp, _why = _compilation(current_design_record(view, project_id))
+    if comp is None:
+        return None
+    return sorted(e["id"] for e in system_scope(comp, criteria)["expected"])
+
+
 def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Callable[[str], Mapping | None],
                 protected_store_of: Callable[[str], Any]) -> Callable[[Mapping], dict | None]:
     """``fn(request) -> SystemVerification.verify kwargs | None`` (None: an input is missing; the request waits)."""
@@ -113,6 +126,12 @@ def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Calla
                 or store is None or comp is None:
             return None
         scope = system_scope(comp, criteria)
+        # CP22-05: every expected obligation still has a route under the CURRENT approved criteria
+        from asmh.verify.capabilities import unrouted_obligations
+        from asmh.verify.product_loop import criteria_texts
+        with engine.store.read() as u:
+            texts = criteria_texts(ReadView(u), pid)
+        unrouted = unrouted_obligations(comp, [e["id"] for e in scope["expected"]], criteria_texts=texts)
         plan = VerificationPlan(
             task_id=request["request_id"], task_kind="SYSTEM", risk_class=(prj.data.get("risk_class") if prj else None) or "MEDIUM",
             criteria=scope["level2"], build_command=tuple(product["build_command"]),
@@ -124,7 +143,7 @@ def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Calla
         return {"candidate": candidate, "repo": repo, "plan": plan, "requirement_versions": versions,
                 "suite": {"suite_id": SUITE_ID, "digest": store.suite_digest()}, "criteria": criteria, "tree": tree,
                 "expected": scope["expected"], "cli_criteria": scope["cli_criteria"], "uncovered": scope["uncovered"],
-                "obligation_criteria": scope["obligation_criteria"]}
+                "obligation_criteria": scope["obligation_criteria"], "unrouted": unrouted}
     return job
 
 
@@ -139,6 +158,13 @@ class SystemVerification:
     # of this worker. It sends a project whose latest system verification FAILED with a repairable class back to
     # IMPLEMENTATION (ControlPlane.route_system_failure). None = not composed: a failure then only stops P12
     on_failure: Callable[[str], Any] | None = None
+    # checkpoint 23 B7: A's route of a system result K2 has no transition for (UNVERIFIABLE: one automatic re-run, then
+    # the owner's escalation and a project hold; ControlPlane.route_system_limitation), run after every round too
+    on_limitation: Callable[[str], Any] | None = None
+    # checkpoint 23 B7: A's bounded waits (asmh.sched.waits.WaitBounds: observe/clear/held). A request whose inputs stay
+    # missing is counted per request and escalated to the owner at the bound; once escalated it is not run until the
+    # owner releases it (no accidental progress). None = not composed: the wait is reported only (old behaviour)
+    waits: Any = None
     _live: set = field(default_factory=set, init=False, repr=False)
 
     def _records(self, view: Any, project_id: str) -> list[dict]:
@@ -161,7 +187,8 @@ class SystemVerification:
     def verify(self, project_id: str, request_id: str, *, candidate: str, repo: Any, plan: VerificationPlan,
                requirement_versions: Mapping[str, int], suite: Mapping[str, str], criteria: Iterable[str] | None = None,
                expected: Iterable[Mapping] | None = None, cli_criteria: Iterable[str] = (), uncovered: Iterable[str] = (),
-               obligation_criteria: Mapping[str, Iterable[str]] | None = None, tree: str | None = None) -> dict:
+               obligation_criteria: Mapping[str, Iterable[str]] | None = None, tree: str | None = None,
+               unrouted: Iterable[str] = ()) -> dict:
         """Run the system suite on ``candidate`` and record the outcome (run 37: the obligation rule, as T12 and the merge
         tree apply it, not "a level 2 result for every criterion"):
 
@@ -171,9 +198,20 @@ class SystemVerification:
         (``product.publish_system_cli_evidence``), and some evidence was signed. FAIL when a result or an obligation FAILED.
         Otherwise UNVERIFIABLE, with the reasons recorded (``problems``). Without ``expected`` (an old caller) the whole run
         must PASS and every criterion needs a level 2 result (the strict rule)."""
+        expected = None if expected is None else [dict(e) for e in expected]      # read twice (judge, CP22-05)
         with self.engine.store.read() as u:
             if any(r["request_id"] == request_id for r in self._records(ReadView(u), project_id)):
                 raise Conflict(f"system verification request {request_id} is already served")
+        # checkpoint 23 full review Fverify-02: with a current design, the expected obligation set is the one derived
+        # from committed state (system_scope over the in-scope criteria), whatever the caller passes; an absent,
+        # partial or padded set is refused before any attempt, and the committed set is re-routed in full below
+        committed = committed_system_expected(self.engine, project_id)
+        if committed is not None:
+            from asmh.verify.build_jobs import expected_set_problem
+            mismatch = expected_set_problem(expected, committed)
+            if mismatch:
+                raise PolicyDenied(f"system verification refused: {mismatch} (Fverify-02: the committed set is "
+                                   "verified, never a caller's)")
         aid = start_attempt(self.engine, project_id, subject={"kind": "system_request", "id": request_id},
                             run_id=None, candidate=candidate, clock=self.clock)          # review CP16-01
         self._live.add(aid)
@@ -195,6 +233,16 @@ class SystemVerification:
         crit = tuple(criteria) if criteria is not None else tuple(plan.criteria)
         outcome, problems, cli_ids, missing = self._judge(project_id, run, ids, plan, crit, expected, tuple(cli_criteria),
                                                           tuple(uncovered), tree)
+        if expected is not None or committed is not None:
+            # CP22-05: re-checked from committed state, whoever built the job (no alternate route); Fverify-02: over
+            # the committed expected set
+            from asmh.verify.build_jobs import current_unrouted
+            oids = committed if committed is not None else [dict(e).get("id") for e in expected]
+            unrouted = sorted(set(unrouted) | set(current_unrouted(self.engine, project_id, oids)))
+        if tuple(unrouted):
+            # CP22-05: an expected obligation with no route under the current approved criteria is never PASS
+            problems = list(problems) + [f"obligations without a verification route (CP22-05): {list(unrouted)}"]
+            outcome = "FAIL" if outcome == "FAIL" else "UNVERIFIABLE"
         data = {"project_id": project_id, "request_id": request_id, "by": CONTROLLER["id"], "candidate": run.candidate.commit,
                 "candidate_digest": run.candidate.digest, "environment_digest": record_digest(dict(run.executor)),
                 "suite": dict(suite), "criteria": list(crit), "level2_criteria": list(plan.criteria),
@@ -275,23 +323,42 @@ class SystemVerification:
         out = []
         self.recover(project_id)
         for r in self.pending(project_id):
+            key = f"system-request:{r['request_id']}"
+            if self.waits is not None and self.waits.held(project_id, key):
+                out.append({"request": r["request_id"], "action": "HELD",
+                            "reason": "the owner's escalation of this request's wait is open (not run until released)"})
+                continue
             kw = system_job(r)
             if kw is None:
-                out.append({"request": r["request_id"], "action": "WAITING", "reason": "an input of the system run is missing"})
+                out.append(self._waiting(project_id, key, r["request_id"], "an input of the system run is missing"))
                 continue
             try:
                 rec = self.verify(project_id, r["request_id"], **kw)
             except AsmhError as e:
-                out.append({"request": r["request_id"], "action": "WAITING", "reason": f"{type(e).__name__}: {e}"})
+                out.append(self._waiting(project_id, key, r["request_id"], f"{type(e).__name__}: {e}"))
                 continue
+            if self.waits is not None:
+                self.waits.clear(project_id, key)
             out.append({"request": r["request_id"], "action": "VERIFIED", "outcome": rec["outcome"], "record": rec["id"]})
-        if self.on_failure is not None:
+        for route in (self.on_failure, self.on_limitation):
+            if route is None:
+                continue
             # every round, not only right after a FAIL: a crash between the record and P11 is routed on the next round
             # (the route fires at most once per record and only while the project is in VERIFICATION)
-            routed = self.on_failure(project_id)
+            routed = route(project_id)
             if routed:
                 out.append(dict(routed))
         return out
+
+    def _waiting(self, project_id: str, key: str, request_id: str, reason: str) -> dict:
+        """Checkpoint 23 B7: a WAITING round of a system request, counted (durably) and escalated at the bound."""
+        a = {"request": request_id, "action": "WAITING", "reason": reason}
+        if self.waits is not None:
+            b = self.waits.observe(project_id, key, reason, details={"system_request": request_id})
+            a["bound"] = b
+            if b["action"] != "WAIT_COUNTED":
+                a["action"] = b["action"]
+        return a
 
 
 def _latest(view: Any, project_id: str) -> dict | None:
@@ -326,7 +393,7 @@ def not_current_system_record(view: Any, project_id: str, rec: Mapping) -> list[
 
 
 def system_versions(view: Any, project_id: str, rec: Mapping, store: Any, policy_digest: str | None,
-                    environment_digest: str | None = None, product_suite: tuple[str, str] | None = None):
+                    environment_digest: str | None, product_suite: tuple[str, str] | None = None):
     """CurrentVersions of a system record: the integrated candidate, the requirements, protected suite and policy in force,
     and (run 37) with ``product_suite`` = (ACTIVE manifest digest, product-validation environment digest) the product
     validation suite, current only in its own environment (B's suite_environments), for the CLI-only criteria records."""
@@ -339,13 +406,15 @@ def system_versions(view: Any, project_id: str, rec: Mapping, store: Any, policy
         extra["suite_environments"] = {PRODUCT_SUITE_ID: product_suite[1]}
     return CurrentVersions(requirements=versions, source_commit=rec["candidate"],
                            artifact_digests=frozenset([rec["candidate_digest"]]), suites=suites,
-                           environment_digest=environment_digest or rec["environment_digest"],
+                           # cp22 Fverify-07 / checkpoint 23 Fverify-03: the live environment (required), never the
+                           # record's own one; None (unknown, or not the pinned one) leaves nothing current
+                           environment_digest=environment_digest,
                            policy_bundle_digest=policy_digest, **extra)
 
 
 def system_evidence(*, evidence_store_of: Callable[[str], Any], protected_store_of: Callable[[str], Any],
                     evidence_status: Callable[..., str], policy_digest_of: Callable[[str], str | None],
-                    environment_digest_of: Callable[[], str] | None = None,
+                    environment_digest_of: Callable[[], str | None] | None,
                     product_suite_of: Callable[[str], tuple[str, str] | None] | None = None
                     ) -> Callable[[Any, str], list[str]]:
     """Reader for A's ``system_evidence_current`` port: (view, project_id) -> outcomes of the latest system verification.
@@ -367,7 +436,7 @@ def system_evidence(*, evidence_store_of: Callable[[str], Any], protected_store_
         if set(crit) - set(rec["criteria"]):
             out.append("SCOPE_CHANGED")
         cur = system_versions(view, project_id, rec, protected_store_of(project_id), policy_digest_of(project_id),
-                              environment_digest_of() if environment_digest_of else None,
+                              environment_digest_of() if environment_digest_of is not None else None,
                               product_suite_of(project_id) if product_suite_of is not None else None)
         revoked = store.revoked_ids()
         for eid in rec["evidence"].values():
@@ -380,6 +449,7 @@ def system_evidence(*, evidence_store_of: Callable[[str], Any], protected_store_
             out.append(e["result"]["outcome"] if st == "CURRENT" and e["subject"]["source_commit"] == rec["candidate"]
                        else st)
         return out if rec["evidence"] else out + ["NO_EVIDENCE"]
+    outcomes.environment_digest_of = environment_digest_of      # Fverify-03: what the qualified runner checks
     return outcomes
 
 
@@ -405,6 +475,43 @@ def system_failure(view: Any, project_id: str) -> dict | None:
             "failure_class": diag["label"] if diag["recovery_action"] == "REPAIR" else None}
 
 
+def system_limitation(view: Any, project_id: str) -> dict | None:
+    """Checkpoint 23 B7 (CR-DRAFT-D-system-verification-dead-end option A): the project's LATEST system verification
+    when it is UNVERIFIABLE and serves the project's latest system request (K2 has no transition for it: P11 is for a
+    repairable FAIL, P12 needs PASS). ``rerun_of``: the record whose automatic re-run this request is (None: the first
+    run), read from the request record the verification controller wrote. None otherwise."""
+    rec = _latest(view, project_id)
+    if rec is None or rec["outcome"] != "UNVERIFIABLE":
+        return None
+    if latest_system_request(view, project_id) != rec["request_id"]:
+        return None
+    req = view.projection(f"record:{REQUEST_RECORD}", rec["request_id"])
+    rerun_of = req.data.get("rerun_of") if req is not None and req.data.get("by") == CONTROLLER["id"] else None
+    return {"record": rec["id"], "request_id": rec["request_id"], "candidate": rec.get("candidate"),
+            "problems": [str(x)[:300] for x in (rec.get("problems") or ())][:10], "rerun_of": rerun_of}
+
+
+def request_system_rerun(engine: Any, project_id: str, record_id: str, *, clock: Callable[[], str], reason: str,
+                         generation: int = 0) -> str:
+    """Checkpoint 23 B7: a new project-subject verification request (as P10's ``verification.enqueue(system)`` records
+    it) to run system verification again after record ``record_id``; deterministic id per (record, generation), created
+    once (expected version 0: a concurrent second request is refused, never doubled). Returns the request id."""
+    import hashlib
+    rid = new_id("art", ms=0, rand=hashlib.sha256(f"rerun\x00{record_id}\x00{generation}".encode()).digest()[:10])
+    with engine.store.read() as u:
+        if u.projections.get(f"record:{REQUEST_RECORD}", rid) is not None:
+            return rid
+    try:
+        engine.put_record(REQUEST_RECORD, rid, {"subject": {"machine": "project", "id": project_id}, "transition_id": "P10",
+                                                "event_id": None, "scope": "system", "run_id": None,
+                                                "enqueued_at": clock(), "by": CONTROLLER["id"], "reason": str(reason)[:300],
+                                                "rerun_of": record_id, "rerun_generation": int(generation)},
+                          project_id=project_id, actor=dict(CONTROLLER), idempotency_key=f"system-rerun:{record_id}:{generation}")
+    except Conflict:
+        pass                                   # a concurrent route created it
+    return rid
+
+
 def system_failed(view: Any, project_id: str) -> bool:
     """For A's ``system_verification_failed`` (P11): the latest system verification FAILED (a repairable result)."""
     rec = _latest(view, project_id)
@@ -412,5 +519,6 @@ def system_failed(view: Any, project_id: str) -> bool:
 
 
 __all__ = ["SYSTEM_RECORD", "SystemVerification", "in_scope_criteria", "integrated_baseline", "integrated_candidate",
-           "latest_system_request", "not_current_system_record", "system_evidence", "system_failed", "system_failure", "system_jobs", "system_scope", "system_versions"]
+           "latest_system_request", "not_current_system_record", "request_system_rerun", "system_evidence", "system_failed", "system_failure",
+           "system_jobs", "system_limitation", "system_scope", "system_versions"]
 

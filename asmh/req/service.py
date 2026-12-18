@@ -10,11 +10,25 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping, Protocol
 
-from asmh.core.api import Command, Conflict, NotFound, PolicyDenied, TransitionEngine, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import AsmhError, Command, Conflict, NotFound, PolicyDenied, TransitionEngine, ValidationError, new_id, record_digest, thaw
 from asmh.req import intake, records
-from asmh.req.review import apply_quality_review, review_rounds
+from asmh.req.review import apply_quality_review, review_rounds, stakeholder_map_digest, stakeholder_map_problems
 
 ACTOR = {"id": "asmh-requirements", "kind": "service"}
+OPERATOR_ID = "asmh-eval-operator"            # CR-0012 evaluation operator: never a human reviewer
+USES = ("HUMAN", "DEVELOPMENT")              # DEVELOPMENT: a scripted development stand-in, never qualified evidence
+MAP_WAIT = "stakeholder-map"                  # P2-RV-01: WaitBounds key of a submitted set waiting for its stakeholder map
+MAX_REVIEW_REASKS = 3                         # TBC (owner-tunable): re-asks of a decided review's lapsed REVIEW approval
+
+
+class ReviewRevoked(ValidationError):
+    """Checkpoint 23 pass 2 P2-RV-03: the owner REVOKED the review's REVIEW grant. A revocation is the owner's decision,
+    never a lapse: nothing re-asks it by itself (and no kept signature answers it); the owner re-opens the review
+    (``reopen_quality_review``), or the set is revised (a new set, a new review)."""
+
+
+class ReviewEscalated(ValidationError):
+    """Fcold-03: a decided requirement review whose REVIEW approval lapsed past the bound was escalated to the owner."""
 
 
 class ApprovalPort(Protocol):
@@ -29,7 +43,9 @@ class JobPort(Protocol):
 class RequirementsService:
     def __init__(self, engine: TransitionEngine, *, approvals: ApprovalPort, jobs: JobPort,
                  clock: Callable[[], str], operator_allowed: Callable[[str], bool] = lambda project_id: False,
-                 checkpoint: Callable[[str], Any] | None = None):
+                 checkpoint: Callable[[str], Any] | None = None,
+                 human_roles: Callable[[str], Any] | None = None, reviewer_trust: Any = None,
+                 waits: Any = None):
         """`operator_allowed(project_id)`: may a service principal (the evaluation operator, CR-0012 amendment 1)
         do the owner's spec submit on this project? The composition answers True only for evaluation projects;
         the default refuses every service principal, so production is unchanged."""
@@ -40,6 +56,18 @@ class RequirementsService:
         # checkpoint at the current task and run versions; the service takes it just before T07. Without the port
         # nothing is checkpointed and the guard refuses the suspension (never relaxed).
         self.checkpoint = checkpoint
+        # checkpoint 23 B2: `human_roles(principal id)` -> roles of an authenticated HUMAN in the trusted directory (B's
+        # owner-maintained Directory.human_roles). The REQUIREMENT_REVIEW and the stakeholder map are decided only by
+        # such humans; without the port nobody is (fail closed).
+        self.human_roles = human_roles
+        # checkpoint 23 fix wave Fruntime-01: the owner's reviewer register (asmh.evals.reviewers.ReviewerTrust over
+        # governance/reviewers/register.json) that authenticates a signed requirement review or stakeholder map. Only
+        # that path records `use: HUMAN`; without it no decision is HUMAN (fail closed).
+        self.reviewer_trust = reviewer_trust
+        # Fcold-03: `waits` = the plane's WaitBounds (bounded owner ESCALATION, checkpoint 23 B7). A decided review
+        # whose REVIEW approval lapsed is asked again at most MAX_REVIEW_REASKS times, then escalated to the owner (a
+        # GRANTED escalation allows another bounded round of re-asks); never a silent dead end.
+        self.waits = waits
 
     # ------------------------------------------------------------------------------------------- reads
     def get(self, machine: str, entity_id: str):
@@ -83,6 +111,9 @@ class RequirementsService:
                 if k in p.data and k not in data]
         if gone:
             raise ValidationError(f"a revision cannot drop {gone}: draft a new requirement instead")
+        # Fruntime-02: the defects of the requirement review that sent it back are answered by this revision; the
+        # revised content gets a new review of the new set (its set digest changes), so they no longer block Q01
+        data = {**data, "quality_defects": [], "quality_review": None}
         self._put("requirement", req_id, data, "DRAFT requirement revised (rework)")
         return req_id
 
@@ -241,6 +272,12 @@ class RequirementsService:
         payload = {"approval": req, **({"submitted_by": dict(submitted_by)} if submitted_by else {})}
         r = self.engine.transition(Command("requirement", req_id, "Q01", p.version, ACTOR,
                                            idempotency_key, p.data["project_id"], payload=payload))
+        # checkpoint 23 B2 (C06.7): the set is submitted once no member is DRAFT: its human REQUIREMENT_REVIEW is
+        # opened now (the maintenance job `requirement_review` opens it too, should this fail or crash here)
+        try:
+            self.ensure_quality_review(p.data["project_id"])
+        except AsmhError:
+            pass
         return r.state
 
     def apply_quality_review(self, req_ids: list[str], result: Mapping[str, Any]) -> dict[str, list[str]]:
@@ -253,6 +290,449 @@ class RequirementsService:
             self._put("requirement", r, {"quality_defects": own, "quality_review": result.get("job_id")},
                       "requirement quality review recorded")
         return defects
+
+    # ------------------------------------------------------------------- human REQUIREMENT_REVIEW (cp22 F-runtime-02)
+    def _authenticated_human(self, who: Mapping[str, Any], roles: frozenset[str], what: str) -> dict[str, str]:
+        """The principal as an authenticated human holding one of `roles` in the trusted directory (the composed
+        `human_roles` port, B's owner-maintained Directory), never as the caller describes it. Agents, services and the
+        evaluation operator hold no human roles; no port composed: refused (fail closed). checkpoint 23 B2."""
+        w = dict(who or {})
+        pid = w.get("id")
+        if w.get("kind") != "human" or not isinstance(pid, str) or not pid or pid == OPERATOR_ID:
+            raise PolicyDenied(f"{what} is decided by a human: agents, services and the evaluation operator are "
+                               "refused (C06.7; cp22 F-runtime-02)")
+        held = frozenset(self.human_roles(pid)) if self.human_roles is not None else frozenset()
+        if not held & roles:
+            raise PolicyDenied(f"{pid} is not an authenticated human with a {sorted(roles)} role in the trusted "
+                               f"directory: {what} refused" + ("" if self.human_roles is not None
+                                                                 else " (no directory port composed: fail closed)"))
+        return {"id": pid, "kind": "human"}
+
+    def record_stakeholder_map(self, project_id: str, smap: list, *, recorded_by: Mapping[str, str],
+                               idempotency_key: str, use: str = "DEVELOPMENT") -> int:
+        """C06.7 stakeholder map, recorded at discovery (project DISCOVERY or REQUIREMENTS, before SPEC), confirmed by
+        an owner of the trusted directory (C07.2 step 1): every class CONSULTED, SIMULATED or NOT_APPLICABLE, with a
+        reason where needed (stakeholder_map_problems). A malformed map is refused. A new map changes the requirement
+        set digest, so every requirement-quality review made before it is stale.
+
+        This in-process path takes the principal the CALLER names, so it is a development stand-in: the record is
+        labelled DEVELOPMENT (never qualified evidence) and `use` HUMAN is refused here (checkpoint 23 fix wave
+        Fruntime-01): a HUMAN map comes only through :meth:`record_signed_stakeholder_map`. Returns the version."""
+        if use != "DEVELOPMENT":
+            raise PolicyDenied("use HUMAN is set only by the authenticated signed path (record_signed_stakeholder_map); "
+                               "a caller-named principal is a DEVELOPMENT stand-in (Fruntime-01)")
+        who = self._authenticated_human(recorded_by, frozenset({"owner"}), "the stakeholder map (owner confirms it)")
+        return self._store_map(project_id, smap, who, "DEVELOPMENT", {"path": "DEVELOPMENT_STAND_IN"},
+                               idempotency_key)
+
+    def record_signed_stakeholder_map(self, project_id: str, signed: Mapping[str, Any], *,
+                                      idempotency_key: str) -> int:
+        """The owner's stakeholder map confirmation signed with their own OWNER_APPROVER key (tools/reviewer_cli.py
+        stakeholder-map): verified against the composed reviewer register; the recorder is the SIGNER (also an owner
+        of the trusted directory), the label HUMAN, and the signed confirmation is kept for qualified re-verification."""
+        from asmh.req import signed_review as SR
+        body = SR.verify_map(signed, self.reviewer_trust, project_id=project_id)
+        who = self._authenticated_human({"id": body["confirmed_by"]["identity"], "kind": "human"},
+                                        frozenset({"owner"}), "the stakeholder map (owner confirms it)")
+        return self._store_map(project_id, body["map"], who, SR.HUMAN,
+                               {"path": SR.SIGNED, "signed": thaw(dict(signed))}, idempotency_key)
+
+    def _store_map(self, project_id: str, smap: Any, who: Mapping[str, str], use: str,
+                   authentication: Mapping[str, Any], idempotency_key: str) -> int:
+        from asmh.req import review as RV
+        pj = self.get("project", project_id)
+        if pj.state not in ("DISCOVERY", "REQUIREMENTS"):
+            raise ValidationError(f"project is {pj.state}: the stakeholder map is recorded at discovery")
+        m = thaw(smap)
+        if not isinstance(m, list) or not all(isinstance(e, dict) for e in m):
+            raise ValidationError("the stakeholder map is a list of class entries")
+        errs = stakeholder_map_problems(m)
+        if errs:
+            raise ValidationError("stakeholder map refused: " + "; ".join(errs[:6]))
+        with self.engine.store.read() as u:
+            prior = u.projections.get(f"record:{RV.MAP_RECORD}", project_id)
+        data = {"map": m, "digest": stakeholder_map_digest(m), "recorded_by": dict(who), "use": use,
+                "authentication": thaw(dict(authentication)), "recorded_at": self.now()}
+        version = self.engine.put_record(RV.MAP_RECORD, project_id, data, project_id=project_id, actor=ACTOR,
+                                         idempotency_key=idempotency_key,
+                                         expected_version=prior.version if prior is not None else 0).version
+        self.ensure_quality_review(project_id)
+        return version
+
+    def _review_state(self, project_id: str):
+        """(entries, map record or None, set digest, members by id) of the project's requirement set now."""
+        from asmh.core.api import ReadView
+        from asmh.req import review as RV
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            entries, _, digest = records.current_review_set(view, project_id)
+            m = u.projections.get(f"record:{RV.MAP_RECORD}", project_id)
+            members = {p.entity_id: p for p in u.projections.list("requirement")
+                       if p.data.get("project_id") == project_id and RV.in_review_set(p.state, p.data)}
+        return entries, m, digest, members
+
+    def _review_approvals(self, review_id: str) -> list:
+        from asmh.req import review as RV
+        with self.engine.store.read() as u:
+            return [a for a in u.projections.list("approval") if a.data.get("kind") == "REVIEW"
+                    and thaw(a.data.get("subject") or {}) == {"type": RV.QUALITY_SUBJECT, "id": review_id}]
+
+    def open_quality_review(self, project_id: str) -> tuple[str, str]:
+        """Open the human REQUIREMENT_REVIEW of the project's CURRENT requirement set (controller act; C06.7,
+        FR-RQ-13; checkpoint 23 B2): `record:requirement_review` status OPEN, bound to the exact set digest (every
+        member's id, version, spec_binding and authors, and the stakeholder map digest), with the complete checklist
+        (each requirement x the eight 29148 characteristics, and the set's completeness and consistency), and ONE
+        REVIEW approval request for it (subject `requirement_review`, binds = review_binding: project, set digest and
+        checklist; the set's authors are its authors, so B's separation of duties refuses them as approvers). Nothing
+        is decided here. Idempotent per set digest (the id is derived from it). A review whose request can no longer
+        be decided (EXPIRED, STALE, REVOKED) before it was decided gets a new request. Returns (review id, approval
+        id)."""
+        from asmh.req import review as RV
+        entries, m, digest, _ = self._review_state(project_id)
+        if m is None:
+            raise ValidationError("no stakeholder map recorded at discovery: the requirement set cannot be reviewed")
+        if not entries:
+            raise ValidationError(f"project {project_id} has no requirement to review")
+        rid = RV.review_id(project_id, digest)
+        with self.engine.store.read() as u:
+            p = u.projections.get(f"record:{RV.QUALITY_RECORD}", rid)
+        if p is None:
+            rec = {"assurance_type": "REQUIREMENT_REVIEW", "status": "OPEN", "set": entries,
+                   "stakeholder_map_digest": thaw(m.data).get("digest"), "set_digest": digest,
+                   "items": RV.quality_items([e["id"] for e in entries]), "opened_at": self.now()}
+            try:
+                self.engine.put_record(RV.QUALITY_RECORD, rid, rec, project_id=project_id, actor=ACTOR,
+                                       idempotency_key=f"requirement-review-open:{rid}", expected_version=0)
+            except Conflict:
+                pass                                       # opened by another process meanwhile
+            with self.engine.store.read() as u:
+                p = u.projections.get(f"record:{RV.QUALITY_RECORD}", rid)
+        d = thaw(p.data)
+        asks = self._review_approvals(rid)
+        live = sorted((a.data.get("created_at", ""), a.entity_id) for a in asks
+                      if a.state in ("REQUESTED", "GRANTED", "DENIED"))
+        if live:
+            return rid, live[-1][1]
+        # P2-RV-03: a REVOKED ask is the owner's decision, not a lapse: asked again only once the owner re-opened it
+        reopened = {x.get("revoked") for x in d.get("reopened") or ()}
+        revoked = sorted(a.entity_id for a in asks if a.state == "REVOKED" and a.entity_id not in reopened)
+        if revoked:
+            raise ReviewRevoked(f"the owner revoked the REVIEW approval {revoked[-1]} of requirement review {rid}: "
+                                "not asked again until the owner re-opens it (reopen_quality_review) or the set "
+                                "is revised")
+        if d.get("status") == "DECIDED":
+            # Fcold-03: the decision is kept (the record is never decided twice), but its REVIEW approval lapsed
+            # (EXPIRED, REVOKED, STALE: a crash between the decision and the grant, or nobody granted in time). The
+            # same binding (unchanged set) is asked again, at most MAX_REVIEW_REASKS times; after that the owner is
+            # asked through the plane's bounded ESCALATION, never a silent dead end
+            lapsed = [a for a in asks if a.state in ("EXPIRED", "STALE")]     # P2-RV-03: REVOKED is no lapse
+            key = f"requirement-review:{rid}"
+            allowed = MAX_REVIEW_REASKS
+            if self.waits is not None:
+                w = self.waits.record(project_id, key) or {}
+                gen = int(w.get("generation", 0))
+                # the owner GRANTED an earlier escalation of this review and released the hold: ask again (bounded)
+                if self.waits.released_decision(project_id, key) == "GRANTED":
+                    allowed = MAX_REVIEW_REASKS * (gen + 2)
+                elif w and w.get("status") != "ESCALATED":
+                    # P3-RV-07: re-opened by the owner after a DENY (WaitBounds.reopen: a new generation): bounded
+                    allowed = MAX_REVIEW_REASKS * (gen + 1)
+            if len(lapsed) > allowed:
+                reason = (f"requirement review {rid} was decided ({d.get('outcome')}) but its REVIEW approval lapsed "
+                          f"{len(lapsed)} times without a decision (bound {allowed} re-asks)")
+                if self.waits is None:
+                    raise ValidationError(reason + "; no escalation (WaitBounds) port composed")
+                b = self.waits.escalate(project_id, key, reason,
+                                        details={"review_id": rid, "lapsed": sorted(a.entity_id for a in lapsed)})
+                if b.get("action") == "DENIED":
+                    # P3-RV-07: the owner DENIED this escalation: a durable disposition (no re-ask by itself; the
+                    # owner re-opens it with ControlPlane.reopen_wait, or the set is revised)
+                    raise ReviewEscalated(f"{reason}; the owner DENIED its escalation {b.get('escalation')}: held "
+                                          f"until the owner re-opens it ({key})")
+                raise ReviewEscalated(reason)
+        authors = sorted({a for e in d["set"] for a in e.get("authors") or ()})
+        apr = self.approvals.request("REVIEW", {"type": RV.QUALITY_SUBJECT, "id": rid},
+                                     binds_digest=RV.review_binding(d), requested_by=ACTOR["id"], authors=authors)
+        return rid, apr
+
+    def reopen_quality_review(self, project_id: str, *, by: Mapping[str, str]) -> tuple[str, str]:
+        """P2-RV-03: the human OWNER re-opens the current set's requirement review whose REVIEW grant they revoked: a
+        NEW ask (a new approval id) that only a NEW decision answers (a kept signature answers the ask it was signed
+        for, never this one). Returns (review id, the new ask)."""
+        from asmh.req import review as RV
+        who = self._authenticated_human(by, frozenset({"owner"}), "re-opening a revoked requirement review")
+        entries, m, digest, _ = self._review_state(project_id)
+        rid = RV.review_id(project_id, digest)
+        with self.engine.store.read() as u:
+            p = u.projections.get(f"record:{RV.QUALITY_RECORD}", rid)
+        if p is None:
+            raise ValidationError(f"no requirement review of the current set of {project_id}")
+        asks = self._review_approvals(rid)
+        if any(a.state in ("REQUESTED", "GRANTED", "DENIED") for a in asks):
+            raise ValidationError(f"requirement review {rid} has a live ask: nothing to re-open")
+        d = thaw(p.data)
+        done = {x.get("revoked") for x in d.get("reopened") or ()}
+        revoked = sorted(a.entity_id for a in asks if a.state == "REVOKED" and a.entity_id not in done)
+        if not revoked:
+            raise ValidationError(f"requirement review {rid} has no revoked ask to re-open")
+        self.engine.put_record(RV.QUALITY_RECORD, rid, {
+            **{k: x for k, x in d.items() if k != "project_id"},
+            "reopened": [*(d.get("reopened") or ()), *({"revoked": r, "by": who, "at": self.now()} for r in revoked)]},
+            project_id=project_id, actor=ACTOR, idempotency_key=f"requirement-review-reopen:{rid}:{revoked[-1]}",
+            expected_version=p.version)
+        return self.open_quality_review(project_id)
+
+    def review_needs(self, project_id: str) -> list[dict]:
+        """Checkpoint 23 pass 2 P2-RV-01: what only a PERSON can do now for the requirement review of the project (the
+        conductor's pending human work; never a silent STALLED): the stakeholder map the owner must confirm (the set is
+        submitted, its SPEC approvals are held until the map and the review exist), and a review whose grant the owner
+        revoked (re-open it, or revise the set). An open REVIEW ask and an ESCALATION are open approvals already."""
+        from asmh.req import review as RV
+        entries, m, digest, members = self._review_state(project_id)
+        states = {p.state for p in members.values()}
+        if not entries or "PROPOSED" not in states:
+            return []
+        if m is None:
+            w = (self.waits.record(project_id, MAP_WAIT) if self.waits is not None else None) or {}
+            return [{"kind": "STAKEHOLDER_MAP", "project_id": project_id,
+                     "action": "the owner confirms the project's stakeholder map (C06.7: tools/reviewer_cli.py "
+                               "stakeholder-map on <review dir>/<project>/stakeholder-map-packet.json); the "
+                               "requirement review and every SPEC approval wait for it",
+                     "wait": w.get("status"), "since": w.get("first_seen")}]
+        rid = RV.review_id(project_id, digest)
+        with self.engine.store.read() as u:
+            p = u.projections.get(f"record:{RV.QUALITY_RECORD}", rid)
+        asks = self._review_approvals(rid) if p is not None else []
+        if p is None or any(a.state in ("REQUESTED", "GRANTED", "DENIED") for a in asks):
+            return []
+        reopened = {x.get("revoked") for x in thaw(p.data).get("reopened") or ()}
+        revoked = sorted(a.entity_id for a in asks if a.state == "REVOKED" and a.entity_id not in reopened)
+        if revoked:
+            return [{"kind": "REQUIREMENT_REVIEW_REVOKED", "project_id": project_id, "review_id": rid,
+                     "approval": revoked[-1],
+                     "action": "the owner revoked the review's grant: the owner re-opens it "
+                               "(RequirementsService.reopen_quality_review) or the set is revised"}]
+        return []
+
+    def ensure_quality_review(self, project_id: str) -> list[str]:
+        """The production trigger (checkpoint 23 B2): when the project's requirement set is SUBMITTED (no DRAFT member,
+        at least one PROPOSED member awaiting SPEC approval) and the stakeholder map is recorded, the human
+        REQUIREMENT_REVIEW of exactly that set is open with its REVIEW request. Called after every SPEC submit (Q01)
+        and stakeholder map, and as a maintenance job (a clarification, a crash between Q01 and the request).
+        Returns what it opened ([] when nothing was due)."""
+        from asmh.req import review as RV
+        entries, m, digest, members = self._review_state(project_id)
+        states = {p.state for p in members.values()}
+        if m is not None and self.waits is not None:
+            self.waits.clear(project_id, MAP_WAIT)             # a counting map wait ends once the map is recorded
+        if m is None and entries and "DRAFT" not in states and "PROPOSED" in states and self.waits is not None:
+            # P2-RV-01: the set is submitted and its SPEC approvals are held, but nobody confirmed the stakeholder map:
+            # a bounded wait on the plane clock (no per-round write), escalated to the owner at the bound
+            b = self.waits.observe(project_id, MAP_WAIT, "the requirement set is submitted but no stakeholder map is "
+                                   "recorded: the owner confirms it (C06.7)", count=False)
+            return [f"stakeholder map awaited ({b['action']})"] if b["action"] != "WAITING" else []
+        if m is None or not entries or "DRAFT" in states or "PROPOSED" not in states:
+            return []
+        rid = RV.review_id(project_id, digest)
+        if any(a.state in ("REQUESTED", "GRANTED", "DENIED") for a in self._review_approvals(rid)):
+            return []
+        try:
+            rid, apr = self.open_quality_review(project_id)
+        except ReviewRevoked:
+            return []                                    # the owner's revocation stands (review_needs reports it)
+        except ReviewEscalated as exc:
+            return [f"escalated: {exc}"]
+        except (ValidationError, Conflict):
+            return []
+        return [f"opened requirement review {rid} (REVIEW {apr})"]
+
+    def record_quality_review(self, project_id: str, *, reviewer: Mapping[str, str], verdicts: Mapping[str, Any],
+                              idempotency_key: str, review_id: str | None = None, use: str = "DEVELOPMENT",
+                              notes: str = "") -> tuple[str, str]:
+        """The REQUIREMENT_REVIEW decided through an in-process port that names its own principal (C06.7, FR-RQ-13;
+        checkpoint 23 B2): a verdict {verdict PASS|FAIL|UNVERIFIABLE, evidence} on EVERY item of the open review of the
+        project's CURRENT set (`review_id`, when given, must be that review: a stale one is refused). The reviewer is
+        an authenticated human of the trusted directory with the owner or reviewer role, never an author of the set, a
+        simulated stakeholder or the evaluation operator; a missing, unknown or evidence-less verdict is refused. FAIL
+        and UNVERIFIABLE are recorded as `quality_defects` on the DRAFT/PROPOSED members.
+
+        Checkpoint 23 fix wave Fruntime-01: the principal here is whatever the composing code names, so the record is
+        a DEVELOPMENT stand-in (never qualified evidence) and `use` HUMAN is refused: a HUMAN review comes only through
+        :meth:`record_signed_quality_review`, whose reviewer is the signer of a register-verified signature.
+        Returns (review id, REVIEW approval id)."""
+        if use != "DEVELOPMENT":
+            raise PolicyDenied("use HUMAN is set only by the authenticated signed path (record_signed_quality_review); "
+                               "a caller-named principal is a DEVELOPMENT stand-in (Fruntime-01)")
+        return self._decide_quality_review(project_id, reviewer, verdicts, idempotency_key=idempotency_key,
+                                           review_id=review_id, use="DEVELOPMENT",
+                                           authentication={"path": "DEVELOPMENT_STAND_IN"}, notes=notes)
+
+    def quality_review_packet(self, project_id: str) -> dict:
+        """The packet of the project's open REQUIREMENT_REVIEW (the current set), for the person who decides it
+        (tools/reviewer_cli.py requirement-review): review id, set digest, binding, checklist and each member's
+        content. Opens the review (and its REVIEW request) when it is due."""
+        from asmh.req import review as RV
+        from asmh.req import signed_review as SR
+        entries, m, _, members = self._review_state(project_id)
+        states = {p.state for p in members.values()}
+        if m is None or not entries or "DRAFT" in states or "PROPOSED" not in states:
+            raise ValidationError(f"no requirement review is due for {project_id} (no stakeholder map, or the set is "
+                                  "not submitted)")
+        rid, apr = self.open_quality_review(project_id)
+        with self.engine.store.read() as u:
+            rec = thaw(u.projections.get(f"record:{RV.QUALITY_RECORD}", rid).data)
+            reqs = {e["id"]: thaw(u.projections.get("requirement", e["id"]).data) for e in rec["set"]}
+            a = u.projections.get("approval", apr)
+        # P2-RV-03: the packet names the ask a decision answers (only an open one: a decided ask takes no decision)
+        return SR.build_packet(rid, rec, reqs, RV.review_binding(rec),
+                               ask=apr if a is not None and a.state == "REQUESTED" else None)
+
+    def record_signed_quality_review(self, project_id: str, signed: Mapping[str, Any], *,
+                                     idempotency_key: str) -> tuple[str, str]:
+        """The person's REQUIREMENT_REVIEW signed with their OWN owner-registered reviewer key (tools/reviewer_cli.py
+        requirement-review; checkpoint 23 fix wave Fruntime-01). The signature is verified against the composed
+        reviewer register (ACTIVE key, INDEPENDENT_VERIFIER or OWNER_APPROVER) over a decision of exactly the
+        project's CURRENT open review (review id, set digest, binding and checklist); the reviewer is the SIGNER (who
+        must also be a human of the trusted directory with the owner or reviewer role, independent of the set); the
+        label is HUMAN; the signed decision is kept in the record (`authentication`) for qualified re-verification.
+        No register composed, a bad or revoked signature, a foreign or stale review: refused, nothing recorded."""
+        from asmh.req import review as RV
+        from asmh.req import signed_review as SR
+        entries, m, digest, _ = self._review_state(project_id)
+        rid = RV.review_id(project_id, digest)
+        with self.engine.store.read() as u:
+            p = u.projections.get(f"record:{RV.QUALITY_RECORD}", rid)
+        if p is None:
+            raise ValidationError(f"no open requirement review of the current set of {project_id}")
+        rec = thaw(p.data)
+        # P2-RV-03: a signed decision answers exactly the ask now open for this review, once; an expired or revoked
+        # ask's decision (an older copy kept on disk) never answers a later ask
+        ask = sorted((a.data.get("created_at", ""), a.entity_id) for a in self._review_approvals(rid)
+                     if a.state == "REQUESTED")
+        body = SR.verify_decision(signed, self.reviewer_trust, project_id=project_id, review_id=rid,
+                                  set_digest=digest, binding=RV.review_binding(rec), items=list(rec["items"]),
+                                  ask=ask[-1][1] if ask else None)
+        who = {"id": str(body["reviewer"]["identity"]), "kind": "human"}
+        return self._decide_quality_review(project_id, who, body["verdicts"], idempotency_key=idempotency_key,
+                                           review_id=rid, use=SR.HUMAN,
+                                           authentication={"path": SR.SIGNED, "signed": thaw(dict(signed))},
+                                           notes=str(body.get("notes") or ""))
+
+    def _decide_quality_review(self, project_id: str, reviewer: Mapping[str, str], verdicts: Mapping[str, Any], *,
+                               idempotency_key: str, review_id: str | None, use: str,
+                               authentication: Mapping[str, Any], notes: str) -> tuple[str, str]:
+        from asmh.req import review as RV
+        who = self._authenticated_human(reviewer, RV.REVIEWER_ROLES, "the REQUIREMENT_REVIEW")
+        if use not in USES:
+            raise ValidationError(f"use is one of {USES}")
+        entries, m, digest, members = self._review_state(project_id)
+        if m is None:
+            raise ValidationError("no stakeholder map recorded at discovery: the requirement set cannot be reviewed")
+        if not entries:
+            raise ValidationError(f"project {project_id} has no requirement to review")
+        if who["id"] in RV.simulated_stakeholders(thaw(m.data).get("map")):
+            raise PolicyDenied(f"{who['id']} is a simulated stakeholder: a simulated persona never approves anything")
+        if who["id"] in {a for e in entries for a in e["authors"]}:
+            raise PolicyDenied(f"{who['id']} authored a requirement of the set: the review must be independent")
+        current = RV.review_id(project_id, digest)
+        if review_id is not None and review_id != current:
+            raise ValidationError(f"requirement review {review_id} is not the review of the current requirement set "
+                                  "(the set or the stakeholder map changed since it was opened: stale)")
+        rid, apr = self.open_quality_review(project_id)
+        with self.engine.store.read() as u:
+            p = u.projections.get(f"record:{RV.QUALITY_RECORD}", rid)
+            ask = u.projections.get("approval", apr)
+        # P2-RV-02: ONE role rule, checked here before anything is recorded: the decider holds the role the review's
+        # REVIEW ask is requested for (so the same human can settle it); an ask requested for another role is refused
+        need = (thaw(ask.data).get("required_role") if ask is not None else None)
+        if need not in RV.REVIEWER_ROLES or need not in frozenset(self.human_roles(who["id"]) or ()):
+            raise PolicyDenied(f"{who['id']} does not hold the role {need!r} the REVIEW ask {apr} of requirement review "
+                               f"{rid} needs: nothing recorded (P2-RV-02)")
+        d = thaw(p.data)
+        items = list(d["items"])
+        v = thaw(verdicts) if isinstance(verdicts, Mapping) else None
+        if v is None:
+            raise ValidationError("verdicts is a mapping {item: {verdict: PASS|FAIL|UNVERIFIABLE, evidence: text}}")
+        bad = RV.verdict_problems(items, v)
+        if bad:
+            raise ValidationError("requirement-quality review refused: " + "; ".join(bad[:6]))
+        got = {i: {"verdict": v[i]["verdict"], "evidence": str(v[i]["evidence"])[:2000]} for i in items}
+        if d.get("status") == "DECIDED":
+            if d.get("reviewer") != who or d.get("verdicts") != got or d.get("use") != use:
+                raise PolicyDenied(f"requirement review {rid} is decided already by {d.get('reviewer')}: it is never "
+                                   "decided again or otherwise")
+            stored = p
+        else:
+            defects = RV.verdict_defects(items, got)
+            stored = self.engine.put_record(RV.QUALITY_RECORD, rid, {
+                **{k: x for k, x in d.items() if k != "project_id"}, "status": "DECIDED", "verdicts": got,
+                "reviewer": who, "use": use, "authentication": thaw(dict(authentication)), "approval": apr,
+                "defects": defects, "outcome": "DEFECTS" if defects else "PASS", "notes": str(notes)[:2000],
+                "decided_at": self.now()},
+                project_id=project_id, actor=ACTOR, idempotency_key=idempotency_key, expected_version=p.version)
+        rec = thaw(stored.data)
+        ptr = {"review_id": rid, "digest": record_digest(rec)}
+        for e in entries:
+            q = members[e["id"]]
+            if q.state == "APPROVED":
+                continue                     # an approved version is never re-gated by a later review
+            own = rec["defects"].get(e["id"], []) + [f"set {x}" for x in rec["defects"].get("SET", [])]
+            self._put("requirement", e["id"], {"quality_review": ptr, "quality_defects": own},
+                      "independent requirement-quality review recorded (C06.7)")
+        return rid, apr
+
+    def settle_quality_review(self, review_id: str, approval_id: str, binds_digest: str, *, grant: bool,
+                              decider: Mapping[str, str] | None = None) -> list[str]:
+        """B's decision of the review's REVIEW approval by its REVIEWER (the record's reviewer: the authenticated
+        signer, or the development stand-in; never another principal): granted only when the human grants and the
+        outcome is PASS; denied otherwise. Checkpoint 23 fix wave Fruntime-02: on DEFECTS, the SPEC approval of every
+        PROPOSED member the review gates is DENIED too (pass 2: also the members without a defect of their own, marked
+        `returned_with_set`: they are resubmitted with the revised set, never reworked on their own; left PROPOSED,
+        their approvals stopped being current once a sibling changed), by the same human (A02, then Q03: DRAFT); the
+        requirements agent revises it through the existing CR-0016 SPEC_DENIED rework loop (bounded per stage kind
+        and escalated to the owner when exhausted), the defects shown on the requirement; the revised set gets a new
+        review. Returns what was done."""
+        from asmh.req import review as RV
+        with self.engine.store.read() as u:
+            r = u.projections.get(f"record:{RV.QUALITY_RECORD}", review_id)
+            rec = thaw(r.data) if r is not None else {}
+            # Fruntime-02 (pass 2): every PROPOSED member this review gates goes back, not only the defective ones.
+            # The review is ONE decision on the set; a member left PROPOSED kept a SPEC approval whose binds (the set's
+            # automated review and request coverage) stop being current once a sibling is revised, so it could never
+            # be granted and nothing returned it (the composed trial stalled after a correct revision)
+            reqs = [q for q in u.projections.list("requirement")
+                    if q.data.get("project_id") == rec.get("project_id") and q.state == "PROPOSED"
+                    and isinstance(q.data.get("quality_review"), Mapping)
+                    and q.data["quality_review"].get("review_id") == review_id]
+        if rec.get("status") != "DECIDED":
+            raise ValidationError(f"requirement review {review_id} is not decided: nothing to settle")
+        who = dict(rec["reviewer"])
+        if decider is not None and dict(decider).get("id") != who.get("id"):
+            raise PolicyDenied("only the reviewer who decided the requirement review settles its REVIEW approval")
+        label = f" (requirement review {review_id}, {rec.get('use')})"
+        if grant and rec.get("outcome") == "PASS":
+            self.approvals.grant(approval_id, who, binds_digest)
+            return [f"granted {approval_id} by {who['id']}{label}"]
+        self.approvals.deny(approval_id, who)
+        out = [f"denied {approval_id} by {who['id']}{label}"]
+        if rec.get("outcome") == "DEFECTS":
+            for q in sorted(reqs, key=lambda q: q.entity_id):
+                spec = q.data.get("pending_spec_approval")
+                if not spec:
+                    continue
+                own = list(q.data.get("quality_defects") or ())
+                try:
+                    if not own:          # returned with its set: nothing of its own to revise (spec_denial skips it)
+                        self._put("requirement", q.entity_id, {"returned_with_set": review_id},
+                                  "returned with its requirement set (requirement review DEFECTS)")
+                    self.approvals.deny(spec, who)
+                    out.append(f"denied SPEC {spec} of {q.entity_id} by {who['id']}: "
+                               + (f"requirement-quality defects {own[:4]} (Q03: back to DRAFT for revision)" if own
+                                  else "returned with its set (no defect of its own; resubmitted with the revised "
+                                       "set)"))
+                except AsmhError as exc:
+                    out.append(f"SPEC {spec} of {q.entity_id} not denied: {exc}"[:500])
+        return out
 
     def clarify(self, task: Mapping[str, Any], body: Mapping[str, Any]) -> str:
         req = self.get("requirement", body["requirement_ref"]["id"])

@@ -42,6 +42,7 @@ are graded only on admitted hidden tests by the trial runner (runner.py) and exi
 evidence (exit_report.py)."""
 from __future__ import annotations
 
+import logging
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -122,6 +123,10 @@ STALL_PROBES = {"DISCOVERY": ("P02",), "REQUIREMENTS": ("P03", "P04"), "RESEARCH
                 "IMPLEMENTATION": ("P10",)}
 
 
+def _requirement_review(a: Mapping[str, Any]) -> bool:
+    return a.get("kind") == "REVIEW" and (a.get("subject") or {}).get("type") == "requirement_review"
+
+
 @dataclass(frozen=True)
 class HumanDecision:
     """What a human answers to one open approval. `grant` False = deny. `principal` is the K4 principal that acts
@@ -131,6 +136,15 @@ class HumanDecision:
     principal: Mapping[str, str]
     acknowledged_assumptions: tuple[str, ...] = ()
     reason: str = ""
+    # checkpoint 23 B2 (C06.7, FR-RQ-13): a human REQUIREMENT_REVIEW is decided only with a verdict and its evidence
+    # for EVERY checklist item {item: {"verdict": PASS|FAIL|UNVERIFIABLE, "evidence": text}}; without them the
+    # conductor decides nothing. `use` DEVELOPMENT labels a scripted development stand-in (never qualified evidence).
+    verdicts: Mapping[str, Mapping[str, str]] | None = None
+    use: str = "DEVELOPMENT"     # informational only: the label is set by the authentication path, never from here
+    # checkpoint 23 fix wave Fruntime-01: the person's requirement review SIGNED with their own registered reviewer key
+    # (tools/reviewer_cli.py requirement-review). C verifies it against the reviewer register; the reviewer is the
+    # signer (never `principal`) and only this path is labelled HUMAN
+    signed: Mapping[str, Any] | None = None
 
 
 class HumanPort(Protocol):
@@ -192,7 +206,7 @@ class Conductor:
                  protocol_of: Callable[[], Mapping[str, Any]] | None = None, trust_of: Callable[[], Any] | None = None,
                  execution_of: Callable[[], Mapping[str, Any]] | None = None, idle_limit_s: float | None = None,
                  durable_limits: bool = False, qualification: Callable[[str], list[str]] | None = None,
-                 keep_ending_outcomes: bool = False):
+                 keep_ending_outcomes: bool = False, signed_requirement_reviews: bool = False):
         if jobs is None and callable(getattr(cp, "maintenance", None)):
             jobs = cp.maintenance(project_id)
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
@@ -202,6 +216,10 @@ class Conductor:
             progress_sources = cp.progress_sources(project_id)
         self.progress_sources = dict(progress_sources or {})     # name -> fn(project_id) -> token of committed state
         self.human_dependencies = dict(human_dependencies or {})  # name -> fn(project_id) -> [what a person must do]
+        # checkpoint 23 pass 2 P3-RV-08: the qualified trial takes only a SIGNED requirement review (a scripted or
+        # development decision is refused when it is made, so the trial waits for the person instead of running to
+        # its end and failing only at the qualification gate)
+        self.signed_requirement_reviews = bool(signed_requirement_reviews)
         self.human_wait_s = wall_limit_s if human_wait_s is None else human_wait_s
         self.provenance = provenance        # project -> {"isolation": ..., "model": ...} read from the run records
         self.stop_states, self.max_rounds, self.wall_limit_s, self.poll_s = stop_states, max_rounds, wall_limit_s, poll_s
@@ -253,6 +271,7 @@ class Conductor:
     def run(self) -> TrialRecord:
         rec = TrialRecord(self.project_id)
         started = self.monotonic()
+        self._report_data_protection(rec)
         self._eligible_to_start()
         self._declare_protected_inputs()
         self._authorize()
@@ -367,6 +386,18 @@ class Conductor:
         if self.authority is not None:              # an extra composed check may add problems, never remove them
             out += list(self.authority())
         return out
+
+    def _report_data_protection(self, rec: TrialRecord) -> None:
+        """cp22d Fpolicy-05 (owner decision 2026-12-18): a development trial runs on a plane whose data protection may
+        be incomplete (synthetic or public data only); what is missing is reported on the record and logged, and the
+        trial continues. A qualified trial never gets here on such a plane: QualifiedTrialRunner.run refuses it."""
+        check = getattr(self.cp, "data_protection_problems", None)
+        problems = list(check()) if callable(check) else ["the plane reports no data-protection check (S1.13.1)"]
+        if problems:
+            rec.labels["data_protection"] = {"problems": problems,
+                                             "mode": "development only: synthetic or public test data"}
+            logging.getLogger("asmh.evals.conductor").warning("data protection incomplete (development run, synthetic "
+                                                              "or public data only): %s", "; ".join(problems))
 
     def _eligible_to_start(self) -> None:
         """CP17-06, before anything of a registered trial is declared, committed or spent: its authority recheck is
@@ -573,8 +604,10 @@ class Conductor:
         else:
             self._save(rec)
         rec.completion = self.completion()
+        dp = rec.labels.get("data_protection")
         rec.labels = {"isolation": "UNDECLARED", "model": "UNDECLARED",
-                      **(dict(self.provenance(self.project_id)) if self.provenance else {})}
+                      **(dict(self.provenance(self.project_id)) if self.provenance else {}),
+                      **({"data_protection": dp} if dp else {})}
         return rec
 
     @staticmethod
@@ -601,11 +634,37 @@ class Conductor:
         return "STALLED"
 
     def pending_human(self) -> list[dict]:
-        """What only a person can do now: the project's open approvals and each declared human dependency."""
+        """What only a person can do now: the project's open approvals and each declared human dependency. A SPEC
+        approval held back by the requirement review (never put to anyone until the review allows it) is not a
+        person's pending work (checkpoint 23 fix wave Fruntime-02)."""
         out = [{"approval": a["id"], "kind": a.get("kind"), "required_role": a.get("required_role"),
-                "expires_at": a.get("expires_at")} for a in self.open_approvals()]
+                "expires_at": a.get("expires_at")} for a in self.open_approvals()
+               if not self._held_for_requirement_review(a)]
+        for name, fn in self.builtin_human_dependencies().items():
+            out += [{"dependency": name, **dict(d)} for d in (fn(self.project_id) or [])]
         for name, fn in self.human_dependencies.items():
             out += [{"dependency": name, **dict(d)} for d in (fn(self.project_id) or [])]
+        return out
+
+    def builtin_human_dependencies(self) -> dict[str, Callable[[str], list[dict]]]:
+        """Checkpoint 23 pass 2 P2-RV-01 / P3-RV-07: what a person must do that is not an open approval, read from the
+        composed plane itself (never left to the caller to register): the stakeholder map the owner must confirm or a
+        requirement review whose grant the owner revoked (C's review_needs), and every escalation the owner DENIED (a
+        durable disposition only the owner re-opens: WaitBounds.denied). Without them a run whose held SPEC approvals
+        wait for the map ended STALLED with nothing pending."""
+        out: dict[str, Callable[[str], list[dict]]] = {}
+        req = getattr(self.cp, "requirements", None)
+        if callable(getattr(req, "review_needs", None)):
+            out["requirement review"] = req.review_needs
+        ds = getattr(self.cp, "design_stage", None)
+        if callable(getattr(ds, "human_needs", None)):
+            out["verifier capability gap"] = ds.human_needs                 # P2-RV-04: the owner's change
+        waits = getattr(self.cp, "waits", None)
+        if callable(getattr(waits, "denied", None)):
+            out["owner-denied escalation"] = lambda pid: [
+                {"kind": "OWNER_DENIED_ESCALATION", **d,
+                 "action": "the owner re-opens it (ControlPlane.reopen_wait) or changes the subject"}
+                for d in waits.denied(pid)]
         return out
 
     def _seq(self) -> int:
@@ -655,6 +714,11 @@ class Conductor:
             self._turn(rec, "checkpoints", lambda: [" ".join(str(a.get(k)) for k in ("action", "run", "why", "reason")
                                                              if a.get(k)) for a in self.cp.checkpoint_live_runs(pid)])
             bookkeeping += self._seq() - before
+        if callable(getattr(self.cp, "anchor_due", None)):
+            # checkpoint 23 F-core-01: the head is signed into the log anchor at every round (writes no event), so a
+            # store-only writer can cut at most what the current round committed
+            self._turn(rec, "log_anchor", lambda: (lambda n: [f"anchored {n} checkpoints"] if n else [])(
+                self.cp.anchor_due(force=True)))
         moved = max(0, self._seq() - seq0 - bookkeeping)
         now = rec.actions[n0:]
         tokens = self._read_tokens(rec)
@@ -713,8 +777,13 @@ class Conductor:
 
     def _answer_approvals(self) -> list[str]:
         out = []
-        for a in self.open_approvals():
-            key = f"{a['id']}:{a['binds_digest']}"
+        # C06.7 (checkpoint 23 B2): the human REQUIREMENT_REVIEW of the set is asked first, and a SPEC approval is not
+        # put to anyone while that review does not allow it (B's A01 would refuse the grant): it is asked once the
+        # review is granted, never answered on the way there
+        for a in sorted(self.open_approvals(), key=lambda a: 0 if _requirement_review(a) else 1):
+            if self._held_for_requirement_review(a):
+                continue
+            key = f"{a['id']}:{a['binds_digest']}" + self._review_gate_key(a)
             if key in self._answered:
                 continue                 # asked once per (approval, binds): no re-asking the human every round
             self._answered.add(key)
@@ -727,6 +796,9 @@ class Conductor:
                     self._answered.discard(key)
                 out.append(f"left open {a['id']}")
                 continue
+            if _requirement_review(a):
+                out.append(self._decide_requirement_review(a, d))
+                continue
             if d.grant:
                 self.cp.approvals.grant(a["id"], dict(d.principal), a["binds_digest"],
                                         acknowledged_assumptions=d.acknowledged_assumptions)
@@ -735,6 +807,64 @@ class Conductor:
                 self.cp.approvals.deny(a["id"], dict(d.principal))
                 out.append(f"denied {a['id']} by {d.principal.get('id')}")
         return out
+
+    def _review_gate_key(self, a: Mapping[str, Any]) -> str:
+        """Fruntime-02 (pass 2): a SPEC approval is asked again once the requirement review that gates it changes (a
+        revised set gets a new review): before, a SPEC approval left open while the old review gated it was never put
+        to anyone again (asked once per approval and binds), so a revision that passed its new review stalled."""
+        subj = a.get("subject") or {}
+        if a.get("kind") != "SPEC" or subj.get("type") != "requirement":
+            return ""
+        with self.cp.store.read() as u:
+            q = u.projections.get("requirement", str(subj.get("id")))
+        ptr = thaw(q.data).get("quality_review") if q is not None else None
+        return f":{record_digest(ptr)}" if ptr else ""
+
+    def _held_for_requirement_review(self, a: Mapping[str, Any]) -> bool:
+        """A SPEC approval of a requirement whose independent requirement-quality review (C06.7) does not allow it
+        yet: B's composed gate (ApprovalGuards.spec_quality_refusal, the same check A01 and Q02 make)."""
+        subj = a.get("subject") or {}
+        guards = getattr(self.cp, "approval_guards", None)
+        if a.get("kind") != "SPEC" or subj.get("type") != "requirement" or guards is None:
+            return False
+        with self.cp.store.read() as u:
+            return guards.spec_quality_refusal(ReadView(u), str(subj.get("id"))) is not None
+
+    def _decide_requirement_review(self, a: Mapping[str, Any], d: HumanDecision) -> str:
+        """The human's decision of a REQUIREMENT_REVIEW (C06.7; checkpoint 23 B2 and fix wave Fruntime-01/02):
+
+        * a SIGNED decision (``d.signed``): C verifies it against the reviewer register and records it as HUMAN with
+          the SIGNER as reviewer (``record_signed_quality_review``); ``d.principal`` is ignored;
+        * otherwise the port's verdicts are recorded through C's in-process ``record_quality_review`` for the
+          principal the port names: a DEVELOPMENT stand-in (C refuses HUMAN there).
+
+        Then C settles the REVIEW approval through B by the record's reviewer (``settle_quality_review``): granted only
+        when every verdict is PASS and the human grants, denied otherwise; on DEFECTS the SPEC approval of each
+        defective requirement is denied too (Q03 -> DRAFT -> the CR-0016 rework loop revises it). No verdicts, or a
+        refused decider: nothing is decided, the approval stays open."""
+        subj = a.get("subject") or {}
+        who = dict(d.principal)
+        if self.signed_requirement_reviews and d.signed is None:
+            return (f"left open {a['id']}: a qualified trial takes only the person's SIGNED requirement review "
+                    f"(tools/reviewer_cli.py requirement-review); the decision by {who.get('id')} is a development "
+                    f"stand-in (P3-RV-08)")
+        try:
+            if d.signed is not None:
+                rid, apr = self.cp.requirements.record_signed_quality_review(
+                    a["project_id"], d.signed, idempotency_key=f"requirement-review-signed:{subj.get('id')}")
+            elif not d.verdicts:
+                return (f"left open {a['id']}: a requirement review needs a verdict and evidence for every item "
+                        f"(decision by {who.get('id')} refused)")
+            else:
+                rid, apr = self.cp.requirements.record_quality_review(
+                    a["project_id"], reviewer=who, verdicts=d.verdicts, review_id=str(subj.get("id")),
+                    notes=d.reason, idempotency_key=f"requirement-review-decide:{subj.get('id')}")
+        except AsmhError as exc:
+            return f"left open {a['id']}: requirement review decision by {who.get('id')} refused: {exc}"[:2000]
+        if apr != a["id"]:
+            return f"left open {a['id']}: requirement review {rid} is asked through {apr}"
+        return "; ".join(self.cp.requirements.settle_quality_review(rid, a["id"], a["binds_digest"],
+                                                                    grant=bool(d.grant)))
 
     # ------------------------------------------------------------------------------------------------ state
     def pending_retries(self) -> list[str]:

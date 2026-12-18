@@ -117,10 +117,11 @@ from asmh.verify.build_jobs import build_jobs, verification_versions  # noqa: E4
 
 __all__ += ["build_jobs", "verification_versions"]
 # system-level verification (K2 P10 effect, P11/P12 readers; batch 27)
-from asmh.verify.system import (SystemVerification, system_evidence, system_failed, system_failure,  # noqa: E402
-                                system_jobs, system_scope)
+from asmh.verify.system import (SystemVerification, request_system_rerun, system_evidence, system_failed,  # noqa: E402
+                                system_failure, system_jobs, system_limitation, system_scope)
 
-__all__ += ["SystemVerification", "system_evidence", "system_failed", "system_failure", "system_jobs", "system_scope"]
+__all__ += ["SystemVerification", "request_system_rerun", "system_evidence", "system_failed", "system_failure",
+            "system_jobs", "system_limitation", "system_scope"]
 # product validation inside the build loop (durable sessions, merge-tree session; batch 27)
 from asmh.verify.product_loop import (PRODUCT_SUITE_ID, RUNTIME_INTERFACE_KINDS, ProductValidation,  # noqa: E402
                                      criteria_texts, requirements_view)
@@ -149,6 +150,10 @@ from asmh.verify.qualification import qualification_problems, run_suite, suite_d
 __all__ += ["qualification_problems", "run_suite", "suite_digest", "verifier_version"]
 # signed typed records, signed qualification, execution environments (review N07, N03/N04; batch 35)
 from asmh.verify.environments import environment_of, isolation_of, record_environment  # noqa: E402
+# cp22 Fverify-07 (owner decision 2026-12-18): live verification environment identity, per-project pin, bounded recovery
+from asmh.verify.env_currency import (EnvironmentCurrency, environment_identity, pinned,  # noqa: E402
+                                      recover_environment, verification_config)
+__all__ += ["EnvironmentCurrency", "environment_identity", "pinned", "recover_environment", "verification_config"]
 from asmh.verify.qualification import sign_result as sign_qualification  # noqa: E402
 from asmh.verify.typed_records import sign_typed_record, verify_typed_record  # noqa: E402
 
@@ -198,10 +203,12 @@ __all__ += ["DEFAULT_LAUNCH", "OVERLAY_KEYS", "RESERVED_LAUNCH_MARKERS", "RESERV
 from asmh.verify.capabilities import (BLACK_BOX_TEST, CAPABILITIES, HUMAN_REVIEW, IN_PROCESS_TEST,  # noqa: E402
                                       PRODUCT_JOURNEY, ROUTE_UNRESOLVED, UNRESOLVED, design_defect, design_routes,
                                       obligation_route, register, route_problem_for_test, route_reason_kind,
-                                      unroutable)
+                                      unroutable, route_coverage, unrouted_obligations, NEED_CLASSES,
+                                      criterion_text_entry)
 
 __all__ += ["ROUTE_UNRESOLVED", "design_defect", "route_reason_kind", "UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "design_routes",
-            "obligation_route", "register", "route_problem_for_test", "unroutable"]
+            "obligation_route", "register", "route_problem_for_test", "unroutable",
+            "route_coverage", "unrouted_obligations", "NEED_CLASSES", "criterion_text_entry"]
 
 # CR-0022: controller view of the candidate's disk (protected-test `disk` expectation)
 from asmh.verify.disk import (SCOPES as DISK_SCOPES, SIDE_EFFECT_CLASSES, STARTS as DISK_STARTS,  # noqa: E402

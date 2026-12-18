@@ -18,9 +18,10 @@ Contract tests build their own register and records with test keys; there is no 
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError
@@ -100,3 +101,104 @@ class WaiverAuthority:
         if self.trusted_records() is None:
             return False, "trusted C14 records unavailable"
         return True, ""
+
+
+LOG_ANCHOR_RECOVERY = "LOG_ANCHOR_RECOVERY"
+PROJECT_KEY_CONTROL = "PROJECT_KEY_CONTROL"
+# checkpoint 23 fix (Fpolicy-07): an owner authorization of an operation that rewrites trust state is short-lived
+MAX_OPERATION_AUTHORIZATION = timedelta(hours=24)
+
+
+def _envelope_digest(envelope: Mapping[str, Any]) -> str:
+    from asmh.core.api import canonical_json
+    return "sha256:" + hashlib.sha256(canonical_json(dict(envelope))).hexdigest()
+
+
+def _bound_operation(envelope: Mapping[str, Any], trust: PolicyTrust, capability: str, request: Mapping[str, Any],
+                     now: datetime) -> tuple[OwnerAuthorization, dict[str, Any]]:
+    """The checks shared by the single-operation owner authorizations: an owner key, the capability, in force now,
+    at most MAX_OPERATION_AUTHORIZATION long, the exact operation, and a non-empty nonce."""
+    auth = verify_owner_authorization(envelope, trust)
+    if auth.capability != capability or request.get("capability") != capability:
+        raise PolicyDenied(f"the owner authorization is for {auth.capability}, not {capability}")
+    if not (auth.granted_at <= now < auth.expires_at):
+        raise PolicyDenied(f"the owner's {capability} authorization is not in force")
+    if auth.expires_at - auth.granted_at > MAX_OPERATION_AUTHORIZATION:
+        raise PolicyDenied(f"the owner's {capability} authorization is valid for longer than "
+                           f"{MAX_OPERATION_AUTHORIZATION} (a single operation is authorized for a short window)")
+    predicate = (json.loads(base64.b64decode(envelope["payload"])).get("predicate") or {})
+    if predicate.get("operation") != request.get("operation"):
+        raise PolicyDenied(f"the owner authorized {predicate.get('operation')!r}, not {request.get('operation')!r}")
+    nonce = predicate.get("nonce")
+    if not isinstance(nonce, str) or not nonce:
+        raise PolicyDenied(f"the owner's {capability} authorization carries no nonce (single use cannot be proved)")
+    return auth, predicate
+
+
+def log_anchor_recovery_authorizer(trust: PolicyTrust, *, clock: Callable[[], datetime] | None = None
+                                   ) -> Callable[[Mapping[str, Any], Mapping[str, Any]], dict[str, Any]]:
+    """Independent review CP22-03: the verifier asmh.core LogAnchor.adopt / .restore call before they (re)establish a
+    signed event-log anchor inventory. It accepts only an OWNER AUTHORIZATION (as above: a human `owner` key of the
+    signer register) with capability LOG_ANCHOR_RECOVERY, in force now, whose `projects` list names the anchor's
+    store id and whose predicate names the exact `operation` ("adopt" / "restore"), a nonce, and the exact store `head`
+    ({events, seq, hash}) the owner validated: an authorization for another store, operation or head (a log cut after
+    the owner's review) is refused. Returns {decided_by, decision_ref, keyid} for the anchor's init record."""
+    now_of = clock or (lambda: datetime.now(timezone.utc))
+
+    def check(envelope: Mapping[str, Any], request: Mapping[str, Any]) -> dict[str, Any]:
+        if request.get("operation") not in ("adopt", "restore"):
+            raise ValidationError(f"not a log anchor recovery operation: {request.get('operation')!r}")
+        # checkpoint 23 fix wave 2 (Fpolicy-07): adopt too is at most 24 h long and carries a nonce (single use is
+        # recorded in the store's anchor mark: asmh.core.log_anchor)
+        auth, predicate = _bound_operation(envelope, trust, LOG_ANCHOR_RECOVERY, request, now_of())
+        if request.get("store_id") not in auth.projects:
+            raise PolicyDenied(f"the owner's authorization does not cover store {request.get('store_id')!r}")
+        if predicate.get("head") != dict(request.get("head") or {}):
+            raise PolicyDenied("the owner's authorization names another store head than the one present (the log "
+                               "changed after the owner validated it)")
+        if request.get("operation") == "restore" and predicate.get("replaces") != dict(request.get("replaces") or {}):
+            # checkpoint 23 fix Fpolicy-07: bound to the exact damaged anchor and witness the owner inspected, so the
+            # envelope cannot restore any later state (a log cut back to the same head after more work)
+            raise PolicyDenied("the owner's restore authorization names other anchor/witness files than the ones "
+                               "present (LogAnchor.recovery_binding): the inventory changed after the owner's review")
+        return {"decided_by": auth.decided_by, "decision_ref": auth.decision_ref, "keyid": auth.keyid,
+                "nonce": predicate.get("nonce"), "authorization": _envelope_digest(envelope)}
+
+    return check
+
+
+def project_key_authorizer(trust: PolicyTrust, *, clock: Callable[[], datetime] | None = None
+                           ) -> Callable[[Mapping[str, Any], Mapping[str, Any]], dict[str, Any]]:
+    """Checkpoint 23 fix (Fpolicy-01/02; LLD C19.4, NFR-PR-02/03/04): the verifier ControlPlane.revoke_project_key,
+    reinstate_project_key and shred_project call. It accepts only an OWNER AUTHORIZATION (a human `owner` key of the
+    signer register, as above) with capability PROJECT_KEY_CONTROL, in force now and at most 24 h long, whose
+    `projects` list names the project and whose predicate names the exact `operation` (revoke / reinstate / shred),
+    the `plane` (the operations project that records key status), the `prior` key-status record the owner saw
+    (ControlPlane.project_key_binding; None before any) and a `nonce`. The plane refuses a nonce or envelope it
+    recorded before (single use, in its hash-chained log). Returns {decided_by, decision_ref, keyid, nonce,
+    authorization (the envelope's digest)}."""
+    now_of = clock or (lambda: datetime.now(timezone.utc))
+
+    def check(envelope: Mapping[str, Any], request: Mapping[str, Any]) -> dict[str, Any]:
+        if request.get("operation") not in ("revoke", "reinstate", "shred"):
+            raise ValidationError(f"not a project key operation: {request.get('operation')!r}")
+        now = now_of()
+        at = request.get("decided_at")
+        if at is not None:
+            # checkpoint 23 fix wave 2 (P2-POLICY-CORE-01): completing an interrupted shred re-verifies the envelope
+            # kept in its SHRED_PENDING intent as of the time the intent was recorded (never a future time)
+            if not isinstance(at, (int, float)) or isinstance(at, bool) or at > now.timestamp():
+                raise PolicyDenied("the recorded decision time of the authorization is not a past time")
+            now = datetime.fromtimestamp(float(at), timezone.utc)
+        auth, predicate = _bound_operation(envelope, trust, PROJECT_KEY_CONTROL, request, now)
+        if request.get("project") not in auth.projects:
+            raise PolicyDenied(f"the owner's authorization does not cover project {request.get('project')!r}")
+        for k in ("plane", "prior"):
+            if predicate.get(k) != request.get(k):
+                raise PolicyDenied(f"the owner's authorization names {k} {predicate.get(k)!r}, not "
+                                   f"{request.get(k)!r} (the key status changed after the owner's decision)")
+        return {"decided_by": auth.decided_by, "decision_ref": auth.decision_ref, "keyid": auth.keyid,
+                "nonce": predicate["nonce"], "authorization": _envelope_digest(envelope),
+                "verified_at": now.timestamp()}
+
+    return check

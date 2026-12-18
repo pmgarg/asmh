@@ -135,22 +135,26 @@ def test_replay_classifies_each_refusal_against_its_bound_case(store, evidence, 
     assert not r["ok"] and {x["handle"] for x in r["false_refusals"]} >= {h}
     assert all(x["classification"] == "REGRESSION" and x["refused_by"] == ["operation"] for x in r["false_refusals"])
 
-    # 2. the same refusal when the evidence was invalidated after the run: UNCONFIRMED (listed, not blocking); when
-    #    the list names the test as defective: CORRECT_REJECTION
+    # 2. the same refusal when an UNSIGNED entry invalidates the evidence or names the test as defective: checkpoint
+    #    22 FEVALS-05 (owner 2026-12-18), a plain entry releases nothing (the case still blocks); only an owner-signed
+    #    record does (UNCONFIRMED / CORRECT_REJECTION then: tests/dev/test_cp22d_replay_gate.py)
     inv = _invalidations(tmp_path, {"run": "t2", "obligation": ob, "reason": "vacuous", "ref": "RM-43"})
     r = replay(root, invalidations=inv)
-    assert r["ok"] and {x["classification"] for x in r["refusals"]} == {"UNCONFIRMED"}
+    assert not r["ok"] and {x["classification"] for x in r["false_refusals"]} == {"REGRESSION"}
     inv = _invalidations(tmp_path, {"run": "t2", "obligation": ob, "reason": "defective test", "ref": "RM-43",
                                     "defective_test": True})
-    assert {x["classification"] for x in replay(root, invalidations=inv)["refusals"]} == {"CORRECT_REJECTION"}
+    r = replay(root, invalidations=inv)
+    assert not r["ok"] and {x["classification"] for x in r["false_refusals"]} == {"REGRESSION"}
 
-    # 3. a check the archived analysis did not have (legitimate strengthening): STRENGTHENED, never blocking
+    # 3. a check the archived analysis did not have refusing bound positives: FEVALS-05, it blocks (run 44's class;
+    #    was STRENGTHENED, non-blocking)
     monkeypatch.undo()
     _stricter(monkeypatch, "a_new_check")
     root = tmp_path / "r3"
     _copy(src, root, "t2")
     r = replay(root)
-    assert r["ok"] and r["refusals"] and {x["classification"] for x in r["refusals"]} == {"STRENGTHENED"}
+    assert not r["ok"] and r["refusals"]
+    assert {x["classification"] for x in r["refusals"]} == {"NEW_CHECK_REFUSES_BOUND_POSITIVE"}
 
     # 4. evidence revoked in the run's store: no positive case, so the stricter check does not block
     monkeypatch.undo()
@@ -201,16 +205,27 @@ def test_an_incomplete_archive_blocks_and_is_reported_apart_and_nothing_confiden
     assert "incomplete archive" in out and "missing protected-tests.json" in out
 
 
-def test_the_replay_command_passes_with_no_archive_and_never_prints_a_body(tmp_path, capsys):
+def test_the_replay_command_passes_with_no_archive_and_never_prints_a_body(tmp_path, capsys, monkeypatch):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
     import replay_checks
+    from asmh.evals import run_archive as RA
+    from tests.dev.test_cp23_archive_roots import owner_authority_for
     # checkpoint 22 cold review C1-05: on a runner with no archive authority at all the first bootstrap is never
     # inferred (BOOTSTRAP_UNCONFIRMED, blocking) until the owner's explicit --first-bootstrap
     assert replay_checks.main([str(tmp_path / "none")]) == 1
     out = capsys.readouterr().out
     assert "BOOTSTRAP_UNCONFIRMED" in out and not (tmp_path / "none").exists()
-    assert replay_checks.main(["--first-bootstrap", str(tmp_path / "archive")]) == 0
-    capsys.readouterr()
-    assert replay_checks.main([str(tmp_path / "none")]) == 0      # an archive root this runner never committed to
+    ow = owner_authority_for(tmp_path, monkeypatch)        # CP22-04: the first bootstrap is an owner-SIGNED act
+    auth = ow.file(ow.sign(RA.owner_op_request("first_bootstrap", tmp_path / "archive")))
+    # cp23 fix wave 2 (F-EVALS-01 R1/R2/R3): written, but no gate pass before the owner signs the new chain's head
+    assert replay_checks.main(["--first-bootstrap", "--authorization", str(auth), str(tmp_path / "archive")]) == 1
     out = capsys.readouterr().out
-    assert "NO_ARCHIVE" in out and "nothing to replay" in out
+    assert "NO_HISTORY" in out and "NO_CHECKPOINT" in out and "REPLAY: PASS" not in out
+    ow.checkpoint(tmp_path / "archive")
+    assert replay_checks.main([str(tmp_path / "archive")]) == 0   # the bootstrapped root: NO_HISTORY, never coverage
+    out = capsys.readouterr().out
+    assert "NO_HISTORY" in out and "REPLAY: PASS (VACUOUS)" in out
+    # CP22-04 (was: rc 0, NO_ARCHIVE): an archive root this runner's inventory never named is refused, never a pass
+    assert replay_checks.main([str(tmp_path / "none")]) == 1
+    out = capsys.readouterr().out
+    assert "ROOT_UNKNOWN" in out and "REPLAY: FAIL" in out and not (tmp_path / "none").exists()

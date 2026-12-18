@@ -205,7 +205,7 @@ def _history(u: Any, project_id: str, record_type: str) -> dict[str, list[dict[s
     """Every version of every record:<record_type> of the project, oldest first: {id: [{data, actor, version}]}."""
     out: dict[str, list[dict[str, Any]]] = {}
     for ev in u.events.since(0, project_id=project_id):
-        pr = ((ev.envelope.get("payload") or {}).get("projection") or {})
+        pr = ((ev.payload or {}).get("projection") or {})
         if pr.get("entity_type") != f"record:{record_type}":
             continue
         a = thaw(ev.envelope.get("actor")) or {}

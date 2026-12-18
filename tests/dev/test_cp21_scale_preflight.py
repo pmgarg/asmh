@@ -168,6 +168,13 @@ def build_project() -> dict[str, Any]:
     for i, rid in enumerate(rids):
         assert p.req.submit_spec(rid, review=p.req.current_review(rid), elicitation_report=None,
                                  idempotency_key=f"spec-{i}") == "PROPOSED"
+    # C06.7 (FR-RQ-13; checkpoint 23 B2/Fruntime-01): SPEC approval needs the requirement-quality review of the whole
+    # current set and the stakeholder map, decided through C's real path (record_quality_review + B's grant by the
+    # reviewer), labelled DEVELOPMENT (an in-process principal, never qualified evidence)
+    apr = F.quality_review(p)
+    reviews = [r.data for r in p.listing("record:requirement_review") if r.data.get("approval") == apr]
+    assert [(r["status"], r["use"]) for r in reviews] == [("DECIDED", "DEVELOPMENT")], reviews
+    assert p.proj("record:stakeholder_map", p.prj).data["use"] == "DEVELOPMENT"
     for rid in rids:
         p.grant(p.proj("requirement", rid).data["pending_spec_approval"], F.OWNER)
         p.fire("requirement", rid, "Q02")

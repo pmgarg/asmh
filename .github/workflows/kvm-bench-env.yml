@@ -1,5 +1,8 @@
-# S0.3.7 on the owner's self-hosted KVM runner (WSL2, label `kvm`). Runs ONLY on pushes to phase0/s0.3.7* branches of
-# this repository or a manual dispatch; never on pull_request, so code from forks never reaches the owner's machine.
+# S0.3.7 on the owner's self-hosted KVM runner (WSL2, label `kvm`). Runs ONLY on a manual dispatch; never on push or
+# pull_request. Checkpoint 22 full review FEVALS-04: the push trigger (phase0/s0.3.7*) is removed: a push ran the pushed
+# branch's code on the asmh-paid runner, next to the provider key, the trial-state, archive-seal and reservation
+# registries, with no owner dispatch, and its key check read the provider key on every push. The key check runs only
+# on a dispatch too (defence in depth if a push trigger is ever added back).
 # Rootless: build the trial rootfs (docker), fetch the pinned Firecracker + kernel (hash-checked), boot one microVM
 # with NO network and run the in-guest isolation probe (MICROVM_NO_NETWORK); then boot one with a single tap whose
 # only reachable peer is the model gateway (MICROVM_GATEWAY_ONLY). The tap and firewall come from the root-owned
@@ -15,10 +18,11 @@
 # CP21-04 / cold review 1 C1-02: tools/execution_gate.py (USD 0, isolated mode, fresh bytecode cache) runs after uv sync,
 # before anything of the checkout runs or reads the key, and again just before each paid step; the key check and the
 # paid steps run in isolated mode with a fresh bytecode cache and check the identity themselves before any key is read.
+# CP22-02 / cp23 F-EVALS-04: the key check and both paid steps start through tools/trusted_run.py (-I -S: the venv's
+# start-up code never runs; the identity is verified against the uv.lock wheels before the target is imported), as in
+# pi-smoke, qualify-slice and real-model-trial.
 name: kvm-bench-env
 on:
-  push:
-    branches: ["phase0/s0.3.7", "phase0/s0.3.7-*"]
   workflow_dispatch:
     inputs:
       ledger_run:
@@ -71,6 +75,11 @@ jobs:
     # asmh-paid runs paid or stateful work, so a reservation is never used once on each runner
     runs-on: [self-hosted, linux, kvm, asmh-paid]
     timeout-minutes: 1440      # a full CR-0006 baseline boots hundreds of microVMs (hours)
+    env:
+      # cp23 fix wave 2 (P2-EVALS-01): no Python process of this paid job writes bytecode into the pinned
+      # interpreter, the environment or the checkout (the -I steps also run -B / a fresh pycache_prefix;
+      # PYTHONPYCACHEPREFIX is not set job-wide: the execution identity refuses it)
+      PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Authoritative model-spend ledger from the protected governance ref (never the dispatched checkout's copy)
@@ -81,10 +90,36 @@ jobs:
           git fetch --no-tags --depth=1 origin +refs/heads/governance/phase1-controls:refs/remotes/origin/governance/phase1-controls
           git show origin/governance/phase1-controls:governance/budget/model-spend.json > "$ASMH_MODEL_LEDGER"
           test -s "$ASMH_MODEL_LEDGER"
+      - name: Reviewer register from the protected governance ref (verifies owner-signed replay invalidations; never the checkout's copy)
+        if: github.event_name == 'workflow_dispatch' && (inputs.trial_budget_usd != '' || inputs.baseline_budget_usd != '')
+        env:
+          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
+        run: |
+          git show origin/governance/phase1-controls:governance/reviewers/register.json > "$ASMH_REVIEWER_REGISTER"
+          test -s "$ASMH_REVIEWER_REGISTER"
+      - name: Archive chain checkpoints from the protected governance ref (the owner-signed chain heads the replay gate requires; never the checkout's copy; cp23 F-EVALS-01)
+        env:
+          ASMH_ARCHIVE_CHECKPOINTS: ${{ runner.temp }}/archive-chain-checkpoints.json
+        run: |
+          git fetch --no-tags --depth=1 origin +refs/heads/governance/phase1-controls:refs/remotes/origin/governance/phase1-controls
+          git show origin/governance/phase1-controls:governance/archive-chain-checkpoints.json > "$ASMH_ARCHIVE_CHECKPOINTS"
+          test -s "$ASMH_ARCHIVE_CHECKPOINTS"
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
-      - run: uv sync --frozen
+      - name: "Interpreter pin (USD 0, CP23 F-EVALS-02, P2-EVALS-01): the system interpreter's bytes, bytecode caches included, against the committed governance pin, with coreutils/git only, before any Python runs (uv sync starts the interpreter)"
+        run: |
+          sh tools/verify_interpreter_pin.sh /usr/bin/python3.12
+          echo "UV_PYTHON=/usr/bin/python3.12" >> "$GITHUB_ENV"
+          echo "UV_PYTHON_DOWNLOADS=never" >> "$GITHUB_ENV"
+      - name: "uv sync (P2-EVALS-01: the interpreter it starts writes no bytecode and reads none of the installation's caches)"
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: PYTHONPYCACHEPREFIX="$(mktemp -d)" uv sync --frozen
+      - name: "Interpreter pin (USD 0, CP23 F-EVALS-02, P2-EVALS-01): the venv's interpreter is the pinned one (readlink, pyvenv.cfg home) and still byte for byte the pin, bytecode caches included"
+        run: sh tools/verify_interpreter_pin.sh .venv/bin/python
+      - name: "Hash-pinned wheels of uv.lock (USD 0, CP22-02): content-addressed store, every artifact verified against the lock before it is kept"
+        run: .venv/bin/python -I -S -B -X pycache_prefix="$(mktemp -d)" tools/execution_gate.py fetch --wheels "$HOME/.cache/asmh-wheels"
       - name: "Execution identity (USD 0, CP21-04, cold review 1 C1-02): a clean immutable checkout and an interpreter and environment loading nothing outside it, before anything of the checkout runs or reads the key"
-        run: uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py
+        run: .venv/bin/python -I -S -X pycache_prefix="$RUNNER_TEMP/pyc-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py --wheels "$HOME/.cache/asmh-wheels"
       - name: Host prerequisites
         run: |
           ls -l /dev/kvm && test -r /dev/kvm && test -w /dev/kvm
@@ -92,7 +127,8 @@ jobs:
           mkfs.ext4 -V 2>&1 | head -1
           command -v debugfs
       - name: Gateway key on this host is private and accepted (free GET /v1/models; key never printed)
-        run: uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-key-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/bench_env.py check-key
+        if: github.event_name == 'workflow_dispatch'
+        run: .venv/bin/python -I -S -X pycache_prefix="$RUNNER_TEMP/pyc-key-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/trusted_run.py --wheels "$HOME/.cache/asmh-wheels" tools/bench_env.py check-key
       - name: Pinned Firecracker and guest kernel (SHA-256 checked)
         run: uv run --frozen python tools/bench_env.py fetch "$HOME/.cache/asmh-bench"
       - name: Trial rootfs
@@ -122,9 +158,18 @@ jobs:
         run: |
           if [ -n "$TRIAL" ] && [ -n "$BASELINE" ]; then echo "refused: one paid step per dispatch (a reservation is claimed by one process)"; exit 2; fi
           python3 -I tools/model_budget.py check --reservation "$LEDGER_RUN" --usd "${TRIAL:-$BASELINE}" --purpose benchmark --ledger "$ASMH_MODEL_LEDGER"
+      - name: Replay current checks over archived real agent output (USD 0; no paid run if it fails; checkpoint 22 FEVALS-05)
+        # a regression, a NEW check refusing a bound positive, or an incomplete archive fails; a pass is recorded for
+        # this commit and run and the paid tool requires it (asmh.evals.replay_gate); prints no test body
+        if: github.event_name == 'workflow_dispatch' && inputs.trial_budget_usd != ''
+        env:
+          ASMH_ARCHIVE_CHECKPOINTS: ${{ runner.temp }}/archive-chain-checkpoints.json
+          PYTHONDONTWRITEBYTECODE: "1"
+          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
+        run: PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --frozen python -B tools/replay_checks.py "$HOME/asmh-run-archive"
       - name: "Execution identity again just before the paid trial (USD 0, CP21-04, C1-02): earlier steps left nothing in the checkout or the environment"
         if: github.event_name == 'workflow_dispatch' && inputs.trial_budget_usd != ''
-        run: uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-gate2-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py
+        run: .venv/bin/python -I -S -X pycache_prefix="$RUNNER_TEMP/pyc-gate2-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py --wheels "$HOME/.cache/asmh-wheels"
       - name: One real agent trial through the gateway (manual dispatch with a budget only; spends money)
         if: github.event_name == 'workflow_dispatch' && inputs.trial_budget_usd != ''
         env:
@@ -132,7 +177,7 @@ jobs:
           ASMH_LEDGER_RUN: ${{ inputs.ledger_run }}
           ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
         run: |
-          uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-trial-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/bench_env.py trial --artefacts "$HOME/.cache/asmh-bench" \
+          .venv/bin/python -I -S -X pycache_prefix="$RUNNER_TEMP/pyc-trial-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/trusted_run.py --wheels "$HOME/.cache/asmh-wheels" tools/bench_env.py trial --artefacts "$HOME/.cache/asmh-bench" \
             --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$RUNNER_TEMP/trial" --net-slot 1 --budget-usd "$BUDGET"
       - name: Trial console log
         if: always() && github.event_name == 'workflow_dispatch' && inputs.trial_budget_usd != ''
@@ -173,9 +218,18 @@ jobs:
             echo "-----END USAGE SUMMARY $src-----"
           done
           exit $rc
+      - name: Replay current checks over archived real agent output (USD 0; no paid run if it fails; checkpoint 22 FEVALS-05)
+        # a regression, a NEW check refusing a bound positive, or an incomplete archive fails; a pass is recorded for
+        # this commit and run and the paid tool requires it (asmh.evals.replay_gate); prints no test body
+        if: github.event_name == 'workflow_dispatch' && inputs.baseline_budget_usd != ''
+        env:
+          ASMH_ARCHIVE_CHECKPOINTS: ${{ runner.temp }}/archive-chain-checkpoints.json
+          PYTHONDONTWRITEBYTECODE: "1"
+          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
+        run: PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --frozen python -B tools/replay_checks.py "$HOME/asmh-run-archive"
       - name: "Execution identity again just before the paid baseline (USD 0, CP21-04, C1-02): earlier steps left nothing in the checkout or the environment"
         if: github.event_name == 'workflow_dispatch' && inputs.baseline_budget_usd != ''
-        run: uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-gate3-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py
+        run: .venv/bin/python -I -S -X pycache_prefix="$RUNNER_TEMP/pyc-gate3-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py --wheels "$HOME/.cache/asmh-wheels"
       - name: CR-0006 pipeline baseline (manual dispatch with an owner-approved cap only; spends money)
         if: github.event_name == 'workflow_dispatch' && inputs.baseline_budget_usd != ''
         env:
@@ -193,7 +247,7 @@ jobs:
           EXTRA=""
           [ "$MODE" = run ] && EXTRA="--parallel $PAR"
           # shellcheck disable=SC2086
-          uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-baseline-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/pipeline_baseline.py "$MODE" --artefacts "$HOME/.cache/asmh-bench" \
+          .venv/bin/python -I -S -X pycache_prefix="$RUNNER_TEMP/pyc-baseline-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/trusted_run.py --wheels "$HOME/.cache/asmh-wheels" tools/pipeline_baseline.py "$MODE" --artefacts "$HOME/.cache/asmh-bench" \
             --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$OUT" --budget-usd "$BUDGET" $ARGS $EXTRA
           [ "$MODE" = run ] || exit 0
           bash tools/print_baseline_report.sh "$OUT/report.json"

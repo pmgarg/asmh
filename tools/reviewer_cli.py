@@ -64,6 +64,23 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
   reviewer_cli.py test-review-verify --packet PACKET.json --decision DECISION.json [--register PATH]
         check a signed test review against its packet and the reviewer register
 
+  reviewer_cli.py requirement-review --packet PACKET.json --out DECISION.json --credential-file PATH
+        [--verdict "ITEM=VERDICT:EVIDENCE" ...] [--notes TEXT]
+        Checkpoint 23 fix wave Fruntime-01 (C06.7, FR-RQ-13): the person's REQUIREMENT_REVIEW of a project's submitted
+        requirement set (the packet the controller writes to <review dir>/<project>/<review id>/packet.json). Each
+        requirement is shown; give PASS, FAIL or UNVERIFIABLE AND the evidence for every item (each requirement x the
+        eight 29148 characteristics, plus SET:complete and SET:consistent), asked on the terminal when --verdict is not
+        given; type the confirmation phrase; the decision is signed with your own INDEPENDENT_VERIFIER or
+        OWNER_APPROVER key. Write it as decision.json next to the packet: the controller verifies it against the
+        reviewer register and records it as a HUMAN review by you (never a stand-in). FAIL/UNVERIFIABLE send the
+        defective requirements back for revision
+  reviewer_cli.py stakeholder-map --packet MAP-PACKET.json --out FILE --credential-file PATH
+        Fruntime-01: OWNER_APPROVER only. Confirm the project's stakeholder map (every class CONSULTED, SIMULATED or
+        NOT_APPLICABLE, C06.7) shown from the packet (<review dir>/<project>/stakeholder-map-packet.json); write it as
+        stakeholder-map.json there
+  reviewer_cli.py requirement-review-verify --packet PACKET.json --decision DECISION.json [--register PATH]
+        check a signed requirement review against its packet and the reviewer register
+
   reviewer_cli.py reconcile --state DIR --reason TEXT --credential-file PATH [--lost-process-charged-usd USD]
         [--out FILE]
         Checkpoint 21 cold review 2 N2-08: the owner's signed reconciliation of a kept real-model trial on the runner
@@ -75,6 +92,39 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         overwritten). The resume verifies it against the reviewer register of the PROTECTED governance ref (the
         workflow's $ASMH_REVIEWER_REGISTER, never the dispatched checkout's) and the exact identity record: it applies
         once, to this generation only. The key must be registered ACTIVE on governance/phase1-controls
+
+  reviewer_cli.py archive-op --request REQUEST.json --reason TEXT --ref REF --credential-file PATH --out FILE
+        Checkpoint 22 CP22-04: OWNER_APPROVER only. Sign the REQUEST a dry run of tools/replay_checks.py printed (first
+        bootstrap, inventory adoption or baseline, archive or key retirement, root migration): bound to the runner,
+        archive root, the runner's current inventory and witness bytes and the listed archives; valid 24 h at most and
+        once. The runner verifies it against the governance ref's reviewer register
+
+  reviewer_cli.py archive-checkpoint --request REQUEST.json --generation N [--max-tail K] --reason TEXT --ref REF
+        --checkpoints GOVERNANCE-CHECKPOINTS.json --register GOVERNANCE-REGISTER.json [--reroot]
+        --credential-file PATH --out FILE
+        Checkpoint 23 fix wave 2 (F-EVALS-01): OWNER_APPROVER only. Sign the archive chain head REQUEST that
+        `tools/replay_checks.py --checkpoint-request` printed on the runner (runner, archive root, seal key id, genesis
+        and head hash, and the chain itself; N one more than your previous checkpoint of this runner and root; K
+        entries the chain may grow before you sign again, default 0; valid 7 days at most; random nonce). Sign only a
+        head a passing replay of a dispatched job printed. Checkpoint 23 pass 3 (P3-ER-01): the CLI checks the
+        extension ITSELF, from YOUR copy of governance/archive-chain-checkpoints.json and reviewer-register.json on
+        governance/phase1-controls (--checkpoints, --register) and the request's hash chain, and never reads the
+        request's runner-written "extends": it refuses a head that does not extend every checkpoint of this runner and
+        root since your last re-root, and a generation that is not the next one. --reroot (only when it does not
+        extend) signs an explicit re-root for a key retirement or migration YOU made: a runner-side rebuild looks the
+        same. Add the record to the "checkpoints" list of governance/archive-chain-checkpoints.json on
+        governance/phase1-controls: the paid gate fails closed without a current one
+
+  reviewer_cli.py replay-invalidation --report REPLAY-REPORT.json --run RUN --handle HANDLE --reason TEXT --ref REF
+        [--defective-test] --credential-file PATH --out FILE
+        Checkpoint 22 FEVALS-05 (owner decision 2026-12-18): the owner's signed invalidation of ONE blocking replay case
+        (REGRESSION or NEW_CHECK_REFUSES_BOUND_POSITIVE) from the private replay report on the runner
+        (<archive root>/replay-report.json): binds the run, test, test digest, candidate, attempt, evidence ids, the
+        checks refusing it now, the reason and the reference; shows them, asks for the confirmation phrase, and signs
+        with your own OWNER_APPROVER key (registered ACTIVE on governance/phase1-controls). Add the written entry to
+        evals/replay/invalidated.json. --defective-test: the check is right and the test is defective
+        (CORRECT_REJECTION); without it the evidence is invalidated. If the test is valid and the check is wrong, do
+        not sign: fix the check.
 
 The credential file path may also come from ASMH_REVIEWER_CREDENTIAL_FILE (a path, never a key).
 """
@@ -332,6 +382,49 @@ def test_review(cred, packet: dict, *, verdicts: list[str], notes: str, confirm,
     return sign_decision(body, cred, confirm)
 
 
+def _ask_requirement_item(item: str, packet: dict) -> dict:
+    if not sys.stdin.isatty():
+        raise PolicyDenied("give --verdict ITEM=VERDICT:EVIDENCE for every item, or run on an interactive terminal")
+    rid = item.split(":", 1)[0]
+    req = next((r for r in packet.get("requirements") or () if r["id"] == rid), None)
+    if req is not None:
+        sys.stderr.write(f"\nRequirement {rid} v{req.get('version')}: {req.get('title')}\n  {req.get('statement')}\n"
+                         f"  Criteria: {json.dumps(req.get('acceptance_criteria'), sort_keys=True)}\n")
+    sys.stderr.write(f"Item {item}\n  (PASS, FAIL or UNVERIFIABLE) ")
+    sys.stderr.flush()
+    verdict = input("> ").strip().upper()
+    sys.stderr.write("  Evidence (what you checked): ")
+    sys.stderr.flush()
+    return {"verdict": verdict, "evidence": input("> ").strip()}
+
+
+def requirement_review(cred, packet: dict, *, verdicts: list[str], notes: str, confirm,
+                       ask=_ask_requirement_item) -> dict:
+    """The person's signed REQUIREMENT_REVIEW of one packet (see asmh.req.signed_review)."""
+    from asmh.req.api import review_decision_body, sign_review_decision
+    given = {}
+    for v in verdicts:
+        item, sep, rest = v.rpartition("=")
+        verdict, sep2, evidence = rest.partition(":")
+        if not sep or not item or not sep2:
+            raise ValidationError(f"--verdict {v!r}: expected ITEM=VERDICT:EVIDENCE")
+        given[item] = {"verdict": verdict.strip().upper(), "evidence": evidence.strip()}
+    extra = sorted(set(given) - set(packet.get("items") or ()))
+    if extra:
+        raise ValidationError(f"verdicts for items not in the review: {extra}")
+    items = {i: given[i] if i in given else ask(i, packet) for i in packet.get("items") or ()}
+    body = review_decision_body(packet, items, identity=cred.identity, role=cred.role, key_id=cred.key_id,
+                                notes=notes)
+    return sign_review_decision(body, cred, confirm)
+
+
+def stakeholder_map(cred, packet: dict, *, confirm) -> dict:
+    """The owner's signed confirmation of a project's stakeholder map (see asmh.req.signed_review)."""
+    from asmh.req.api import sign_stakeholder_map, stakeholder_map_body
+    body = stakeholder_map_body(packet, identity=cred.identity, role=cred.role, key_id=cred.key_id)
+    return sign_stakeholder_map(body, cred, confirm)
+
+
 def reconcile(cred, state: Path, *, reason: str, lost_process_charged_usd: float | None, confirm) -> dict:
     """The owner's signed reconciliation of the trial kept in `state` (see asmh.evals.trial_resume, N2-08). The change
     is the one the refused resume recorded, accepted only when it answers the CURRENT identity record. Cold review 3
@@ -356,6 +449,101 @@ def reconcile(cred, state: Path, *, reason: str, lost_process_charged_usd: float
     body = TR.reconciliation_body(rec, accept=accept, reason=reason, identity=cred.identity, role=cred.role,
                                   key_id=cred.key_id, lost_process_charged_usd=lost_process_charged_usd)
     return TR.sign_reconciliation(body, cred, confirm)
+
+
+def replay_invalidation(cred, report: dict, *, run: str, handle: str, reason: str, ref: str, defective_test: bool,
+                        confirm) -> dict:
+    """FEVALS-05: the owner's signed invalidation of one blocking replay case of the private replay report, bound to
+    the case and the checks refusing it now (asmh.evals.replay_gate). OWNER_APPROVER only."""
+    from asmh.evals import replay_gate as RG
+    from asmh.evals.run_archive import BLOCKING
+    if cred.role not in RG.INVALIDATION_SIGNER_ROLES:
+        raise PolicyDenied(f"{cred.identity} holds {cred.role}: a replay invalidation is signed with the owner's "
+                           f"{'/'.join(RG.INVALIDATION_SIGNER_ROLES)} key only")
+    cases = [c for r in report.get("runs") or () for c in r.get("tests") or ()
+             if str(c.get("run")) == str(run) and c.get("handle") == handle]
+    if len(cases) != 1:
+        raise ValidationError(f"the replay report holds {len(cases)} case(s) of run {run} test {handle}, not one")
+    case = cases[0]
+    if case.get("classification") not in BLOCKING:
+        raise ValidationError(f"case {handle} of run {run} is {case.get('classification')}, not blocking: nothing to "
+                              "invalidate")
+    try:
+        body = RG.invalidation_body(case, checks=case.get("refused_by") or (), reason=reason, ref=ref,
+                                    defective_test=defective_test, identity=cred.identity, role=cred.role,
+                                    key_id=cred.key_id)
+        return RG.sign_invalidation(body, cred, confirm)
+    except ValueError as e:
+        raise ValidationError(str(e)) from None
+
+
+def archive_op(cred, request: dict, *, reason: str, ref: str, confirm) -> dict:
+    """CP22-04: the owner's signed authorization of one archive-authority operation (first bootstrap, adoption,
+    baseline, archive or key retirement, root migration) exactly as the runner's dry run printed its REQUEST
+    (asmh.evals.replay_gate). OWNER_APPROVER only."""
+    from asmh.evals import replay_gate as RG
+    if cred.role not in RG.ARCHIVE_OP_SIGNER_ROLES:
+        raise PolicyDenied(f"{cred.identity} holds {cred.role}: an archive-authority operation is signed with the "
+                           f"owner's {'/'.join(RG.ARCHIVE_OP_SIGNER_ROLES)} key only")
+    try:
+        body = RG.archive_op_body(request, reason=reason, ref=ref, identity=cred.identity, role=cred.role,
+                                  key_id=cred.key_id)
+        return RG.sign_archive_op(body, cred, confirm)
+    except ValueError as e:
+        raise ValidationError(str(e)) from None
+
+
+def archive_checkpoint(cred, request: dict, *, generation: int, max_tail: int, reason: str, ref: str,
+                       confirm, checkpoints: list | None = None, trust=None, reroot: bool = False) -> dict:
+    """cp23 fix wave 2 (F-EVALS-01): the owner's signed checkpoint of the runner's archive chain head, exactly as
+    ``replay_checks.py --checkpoint-request`` printed it (asmh.evals.replay_gate). OWNER_APPROVER only.
+    cp23 pass 3 (P3-ER-01): ``checkpoints`` (the owner's governance checkpoint list) and ``trust`` (the governance
+    register) are required: the CLI computes the extension itself (replay_gate.checkpoint_extension over the request's
+    hash chain) and NEVER reads the request's runner-written ``extends``; it refuses a head that does not extend every
+    verified checkpoint of this runner and root since the last re-root (unless ``reroot``, the owner's explicit
+    re-root, which it refuses when the head does extend or there is nothing to re-root), and any generation but the
+    next one."""
+    from asmh.evals import replay_gate as RG
+    if cred.role not in RG.CHECKPOINT_SIGNER_ROLES:
+        raise PolicyDenied(f"{cred.identity} holds {cred.role}: an archive chain checkpoint is signed with the owner's "
+                           f"{'/'.join(RG.CHECKPOINT_SIGNER_ROLES)} key only")
+    ext = RG.checkpoint_extension(request, checkpoints, trust=trust)
+    refuse = list(ext["chain_problems"])
+    if not refuse and ext["next_generation"] is None:
+        refuse = list(ext["problems"])
+    if not refuse and generation != ext["next_generation"]:
+        refuse.append(f"generation {generation} is not the next one of this runner and root in your governance list "
+                      f"({ext['next_generation']})")
+    if not refuse and reroot:
+        if ext["first"]:
+            refuse.append("--reroot: there is no earlier checkpoint of this runner and root to re-root")
+        elif ext["ok"]:
+            refuse.append("--reroot: the head extends your earlier checkpoints; no re-root is needed (sign without it)")
+        elif any("CHECKPOINT_REFUSED" in p for p in ext["problems"]):
+            refuse += ext["problems"]
+    elif not refuse and not ext["ok"]:
+        refuse += ext["problems"] + ["sign only a head that extends your earlier checkpoints, or (only for a key "
+                                     "retirement or migration you made yourself) an explicit --reroot"]
+    if refuse:
+        raise ValidationError("archive chain checkpoint refused, nothing signed: " + "; ".join(refuse))
+    try:
+        body = RG.checkpoint_body(request, generation=generation, max_tail=max_tail, reason=reason, ref=ref,
+                                  identity=cred.identity, role=cred.role, key_id=cred.key_id, reroot=bool(reroot))
+        return RG.sign_checkpoint(body, cred, confirm, extends=ext)
+    except ValueError as e:
+        raise ValidationError(str(e)) from None
+
+
+def _governance_checkpoint_list(path: str) -> list:
+    """The owner's own copy of governance/archive-chain-checkpoints.json (a missing or malformed file is refused)."""
+    from asmh.evals import replay_gate as RG
+    try:
+        m = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValidationError(f"--checkpoints {path}: unreadable ({type(e).__name__})") from None
+    if not isinstance(m, dict) or m.get("format") != RG.CHECKPOINTS_FORMAT or not isinstance(m.get("checkpoints"), list):
+        raise ValidationError(f"--checkpoints {path}: not a {RG.CHECKPOINTS_FORMAT} document")
+    return list(m["checkpoints"])
 
 
 def main(argv=None, confirm=_tty_confirm) -> int:
@@ -431,12 +619,42 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--out", required=True)
     p.add_argument("--verdict", action="append", default=[])
     p.add_argument("--notes", default="")
+    p = sub.add_parser("requirement-review")
+    p.add_argument("--credential-file")
+    p.add_argument("--packet", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--verdict", action="append", default=[])
+    p.add_argument("--notes", default="")
+    p = sub.add_parser("stakeholder-map")
+    p.add_argument("--credential-file")
+    p.add_argument("--packet", required=True)
+    p.add_argument("--out", required=True)
+    p = sub.add_parser("requirement-review-verify")
+    p.add_argument("--packet", required=True)
+    p.add_argument("--decision", required=True)
+    p.add_argument("--register", default=str(ROOT / "governance/reviewers/register.json"))
     p = sub.add_parser("reconcile")
     p.add_argument("--credential-file")
     p.add_argument("--state", required=True)
     p.add_argument("--reason", required=True)
     p.add_argument("--lost-process-charged-usd", type=float)
     p.add_argument("--out")
+    p = sub.add_parser("replay-invalidation")
+    p.add_argument("--credential-file")
+    for a in ("--report", "--run", "--handle", "--reason", "--ref", "--out"):
+        p.add_argument(a, required=True)
+    p.add_argument("--defective-test", action="store_true")
+    p = sub.add_parser("archive-op")
+    p.add_argument("--credential-file")
+    for a in ("--request", "--reason", "--ref", "--out"):
+        p.add_argument(a, required=True)
+    p = sub.add_parser("archive-checkpoint")
+    p.add_argument("--credential-file")
+    for a in ("--request", "--reason", "--ref", "--out", "--checkpoints", "--register"):
+        p.add_argument(a, required=True)
+    p.add_argument("--generation", type=int, required=True)
+    p.add_argument("--max-tail", type=int, default=0)
+    p.add_argument("--reroot", action="store_true")
     args = ap.parse_args(argv)
     from asmh.evals.trial_resume import TrialStateError
     try:
@@ -489,6 +707,51 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             _write_new(args.out + ".partial", signed)
             os.rename(args.out + ".partial", args.out)
             print(f"signed test review written to {args.out}")
+        elif args.cmd in ("requirement-review", "stakeholder-map"):
+            cred = load_credential(_cred_path(args))
+            packet = json.loads(Path(args.packet).read_text(encoding="utf-8"))
+            signed = (requirement_review(cred, packet, verdicts=args.verdict, notes=args.notes, confirm=confirm)
+                      if args.cmd == "requirement-review" else stakeholder_map(cred, packet, confirm=confirm))
+            if Path(args.out).exists():
+                raise ValidationError(f"{args.out} exists: nothing written")
+            _write_new(args.out + ".partial", signed)       # the controller reads only the complete file
+            os.rename(args.out + ".partial", args.out)
+            print(f"signed {args.cmd} written to {args.out}")
+        elif args.cmd == "requirement-review-verify":
+            from asmh.req.api import verify_review_decision
+            packet = json.loads(Path(args.packet).read_text(encoding="utf-8"))
+            body = verify_review_decision(json.loads(Path(args.decision).read_text(encoding="utf-8")),
+                                          ReviewerTrust(ReviewerRegister.load(Path(args.register))),
+                                          project_id=packet["project_id"], review_id=packet["review_id"],
+                                          set_digest=packet["set_digest"], binding=packet["binding"],
+                                          items=list(packet["items"]))
+            print(json.dumps({"verified": True, "reviewer": body["reviewer"], "verdicts": body["verdicts"],
+                              "review_id": body["review_id"], "reviewed_at": body["reviewed_at"]}, indent=1))
+        elif args.cmd == "replay-invalidation":
+            signed = replay_invalidation(load_credential(_cred_path(args)),
+                                         json.loads(Path(args.report).read_text(encoding="utf-8")), run=args.run,
+                                         handle=args.handle, reason=args.reason, ref=args.ref,
+                                         defective_test=args.defective_test, confirm=confirm)
+            _write_new(args.out, signed)
+            print(f"signed replay invalidation written to {args.out}: add it to the entries of "
+                  "evals/replay/invalidated.json")
+        elif args.cmd == "archive-op":
+            req = json.loads(Path(args.request).read_text(encoding="utf-8"))
+            signed = archive_op(load_credential(_cred_path(args)), req, reason=args.reason, ref=args.ref,
+                                confirm=confirm)
+            _write_new(args.out, signed)
+            print(f"signed archive-authority operation written to {args.out}: run the step on the runner with --yes "
+                  "--authorization FILE (or --first-bootstrap --authorization FILE)")
+        elif args.cmd == "archive-checkpoint":
+            req = json.loads(Path(args.request).read_text(encoding="utf-8"))
+            signed = archive_checkpoint(load_credential(_cred_path(args)), req, generation=args.generation,
+                                        max_tail=args.max_tail, reason=args.reason, ref=args.ref, confirm=confirm,
+                                        checkpoints=_governance_checkpoint_list(args.checkpoints),
+                                        trust=ReviewerTrust(ReviewerRegister.load(Path(args.register))),
+                                        reroot=args.reroot)
+            _write_new(args.out, signed)
+            print(f"signed archive chain checkpoint written to {args.out}: add it to the \"checkpoints\" list of "
+                  "governance/archive-chain-checkpoints.json on governance/phase1-controls")
         elif args.cmd == "reconcile":
             out = Path(args.out or Path(args.state) / "reconciliation.json")
             if out.exists():

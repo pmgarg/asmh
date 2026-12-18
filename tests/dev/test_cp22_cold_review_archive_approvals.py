@@ -81,7 +81,14 @@ def test_a_wiped_runner_config_dir_and_archive_root_never_pass_as_a_first_bootst
     assert rc != 0 and "REPLAY: FAIL" in out, out
 
 
-def test_a_genuinely_new_runner_bootstraps_only_through_the_explicit_owner_step(run, seal_key, capsys):
+def _owner(tmp_path, monkeypatch):
+    """Checkpoint 22 CP22-04: the first bootstrap and the lost-key retirement are owner-SIGNED acts (synthetic keys on
+    a test governance register under tmp_path): setup only."""
+    from tests.dev.test_cp23_archive_roots import owner_authority_for
+    return owner_authority_for(tmp_path, monkeypatch)
+
+
+def test_a_genuinely_new_runner_bootstraps_only_through_the_explicit_owner_step(run, seal_key, capsys, monkeypatch):
     """Nothing anywhere (no key, no inventory, no witness, no archive): the gate blocks as BOOTSTRAP_UNCONFIRMED and
     writes nothing until the owner's explicit --first-bootstrap, which records the genesis (by the owner) and the
     unsealed legacy runs (45/46 shape) as pre-seal; from then on the runner needs no flag, and the flag is refused."""
@@ -96,8 +103,11 @@ def test_a_genuinely_new_runner_bootstraps_only_through_the_explicit_owner_step(
     assert not r["ok"] and r["inventory"]["status"] == "BOOTSTRAP" and r["inventory"]["bootstrap"]
     rc, out = _main(capsys, root)
     assert rc == 1 and "BOOTSTRAP_UNCONFIRMED" in out and not seal_key.exists()
-    rc, out = _main(capsys, "--first-bootstrap", root)               # the owner's explicit act
-    assert rc == 0 and "FIRST_BOOTSTRAP" in out and RA.VACUOUS in out, out
+    ow = _owner(run.tmp, monkeypatch)                               # CP22-04: the owner's signed act
+    auth = ow.file(ow.sign(RA.owner_op_request("first_bootstrap", root)))
+    rc, out = _main(capsys, "--first-bootstrap", "--authorization", auth, root)   # the owner's explicit act
+    # cp23 fix wave 2 (F-EVALS-01 R1/R2/R3): no gate pass until the owner signs the new chain's head
+    assert rc == 1 and "FIRST_BOOTSTRAP" in out and RA.VACUOUS in out and "NO_CHECKPOINT" in out, out
     g = _entries()[0]
     assert g["op"] == "genesis" and g["by"] == "owner" and "--first-bootstrap" in g["reason"]
     assert set(RA.legacy_manifest(root)["archives"]) == {"run-45", "run-46"}
@@ -105,11 +115,12 @@ def test_a_genuinely_new_runner_bootstraps_only_through_the_explicit_owner_step(
     assert RA.witness_path().parent != seal_key.parent and root not in RA.witness_path().parents
     r = replay(root)
     assert r["ok"] and r["inventory"]["status"] == "VALID" and not r["inventory"]["bootstrap"] and r["vacuous"]
+    ow.checkpoint(root)                                             # cp23 fix wave 2: the owner's chain head
     rc, out = _main(capsys, root)                                   # bootstrapped: no flag needed any more
     assert rc == 0 and "REPLAY: PASS (VACUOUS)" in out
     before = RA.inventory_path().read_bytes()
-    rc, out = _main(capsys, "--first-bootstrap", root)               # never again over recorded authority
-    assert rc == 2 and "FIRST_BOOTSTRAP REFUSED" in out
+    rc, out = _main(capsys, "--first-bootstrap", "--authorization", auth, root)   # never again over recorded authority
+    assert rc == 2 and "FIRST_BOOTSTRAP REFUSED" in out and "not a new runner" in out
     assert RA.inventory_path().read_bytes() == before
     run.ev.append_evidence(_evidence(run.producer))
     _archive(run, "first")                                          # the first archive commits under that genesis
@@ -119,7 +130,8 @@ def test_a_genuinely_new_runner_bootstraps_only_through_the_explicit_owner_step(
     assert {c["run"]: c["evidence_authority"] for x in r["runs"] for c in x["tests"]} == {"first": "PASS"}
 
 
-def test_the_witness_outside_the_config_dir_and_root_refuses_a_bootstrap_after_a_wipe(run, seal_key, capsys):
+def test_the_witness_outside_the_config_dir_and_root_refuses_a_bootstrap_after_a_wipe(run, seal_key, capsys,
+                                                                                     monkeypatch):
     """A second witness of the inventory head lives outside the config directory and the archive root: a wipe of
     those two leaves it, so even the explicit bootstrap is refused (the owner is told authority existed). The owner's
     traceable remedy for authority lost for good is the lost-key retirement: a new key whose rekey entry names the
@@ -130,8 +142,10 @@ def test_the_witness_outside_the_config_dir_and_root_refuses_a_bootstrap_after_a
     head = RA.inventory_state(root)["head"]
     shutil.rmtree(seal_key.parent)
     shutil.rmtree(root)
-    rc, out = _main(capsys, "--first-bootstrap", root)               # pre-fix: the flag is read as the root: rc 0
-    assert rc == 2 and "FIRST_BOOTSTRAP REFUSED" in out, out
+    ow = _owner(run.tmp, monkeypatch)                               # CP22-04: even with the owner's signature
+    auth = ow.file(ow.sign(RA.owner_op_request("first_bootstrap", root)))
+    rc, out = _main(capsys, "--first-bootstrap", "--authorization", auth, root)   # pre-fix: flag read as root: rc 0
+    assert rc == 2 and "FIRST_BOOTSTRAP REFUSED" in out and "not a new runner" in out, out
     assert not seal_key.parent.exists()                             # refused: nothing written
     rc, out = _main(capsys, root)
     assert rc == 1 and "KEY_LOST" in out and "witness" in out, out
@@ -140,11 +154,15 @@ def test_the_witness_outside_the_config_dir_and_root_refuses_a_bootstrap_after_a
     root.mkdir()
     rc, out = _main(capsys, "--retire-key", root)                    # dry run
     assert rc == 0 and "DRY RUN" in out and not seal_key.exists()
-    rc, out = _main(capsys, "--retire-key", "--yes", root)
+    rc, out = _main(capsys, "--retire-key", "--yes", "--authorization",
+                    ow.file(ow.sign(RA.retire_key(root)["request"])), root)
     assert rc == 0, out
     g = _entries()[0]
     assert g["op"] == "rekey" and g["by"] == "owner"
     assert g["lost_witness"]["seq"] == head["seq"] and g["lost_witness"]["hash"] == head["hash"]
+    rc, out = _main(capsys, root)                                   # cp23 fix wave 2: a new key, a new chain:
+    assert rc == 1 and "NO_CHECKPOINT" in out and "REPLAY: PASS" not in out   # no gate pass before the owner ...
+    ow.checkpoint(root)                                             # ... signs its head
     rc, out = _main(capsys, root)
     assert rc == 0 and "REPLAY: PASS (VACUOUS)" in out and "BOOTSTRAP:" not in out
 

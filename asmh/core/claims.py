@@ -147,6 +147,51 @@ def _not_admitted() -> dict[str, tuple[str, str]]:
 CLAIM_CONTROLS.update({k: v for k, v in _not_admitted().items() if k not in CLAIM_CONTROLS})
 
 GRANTED_USES: dict[str, tuple[str, str]] = {
+    "asmh/req/records.py::spec_quality_problem": (
+        "AUTHORITY", "cp22 F-runtime-02 (C06.7): the REVIEW approval of the human REQUIREMENT_REVIEW verdict record is "
+        "GRANTED by the record's reviewer and binds exactly the record and the CURRENT requirement-set digest"),
+    "asmh/req/service.py::open_quality_review": (
+        "NON_AUTHORITY", "dedupe only (checkpoint 23 B2): a REVIEW approval of this requirement review already "
+        "REQUESTED, GRANTED or DENIED is returned instead of asking again; SPEC approval is decided by "
+        "records.spec_quality_problem, which re-checks the grant, its approver and its binds"),
+    "asmh/req/service.py::reopen_quality_review": (
+        "NON_AUTHORITY", "checkpoint 23 pass 2 P2-RV-03: refuses to re-open while an ask is REQUESTED, GRANTED or "
+        "DENIED; it only asks again (a new ask that only a new decision answers); nothing is authorised by it"),
+    "asmh/req/service.py::review_needs": (
+        "NON_AUTHORITY", "checkpoint 23 pass 2 P2-RV-01: reporting only (a person's pending work): a review with a "
+        "REQUESTED, GRANTED or DENIED ask is not reported revoked; nothing is authorised by it"),
+    "asmh/sched/design_stage.py::_gap_dispositions": (
+        "AUTHORITY", "checkpoint 23 pass 2 P2-RV-04: the owner's GRANTED / DENIED decision of the capability gap's "
+        "OWN escalation ask (its id kept on the gap record; with WaitBounds, the ask-only wait's own ask via "
+        "WaitBounds.owner_decision, checkpoint 23 pass 3 P3-ER-02) picks the disposition, used once per gap record "
+        "(optimistic concurrency); a lapsed ask is only asked again; P07 is not relaxed by it"),
+    "asmh/sched/waits.py::dispose": (
+        "NON_AUTHORITY", "checkpoint 23 pass 2 P3-RV-07: bookkeeping only: marks a wait whose OWN decided ask "
+        "(GRANTED/DENIED, via _own_ask) its controller already used; nothing is authorised by it"),
+    "asmh/req/service.py::ensure_quality_review": (
+        "NON_AUTHORITY", "trigger only (checkpoint 23 B2): a review of the current set whose REVIEW approval is "
+        "REQUESTED, GRANTED or DENIED is not opened again; nothing is authorised by it"),
+    "asmh/sched/waits.py::_release": (
+        "AUTHORITY", "checkpoint 23 F-core-03 / Fverify-05: a persistent wait is RELEASED only by its OWN escalation "
+                     "(WaitBounds._own_ask: kind ESCALATION, project, subject = the wait record, target, binds = the "
+                     "escalation digest) GRANTED and the project hold released; EXPIRED / REVOKED is asked again, a "
+                     "released DENIED ask is a durable disposition (held, never re-asked by itself: pass 2 P3-RV-07; "
+                     "only the human owner re-opens it through ControlPlane.reopen_wait), never a release"),
+    "asmh/sched/waits.py::owner_decision": (
+        "AUTHORITY", "checkpoint 23 Fcold-02: the owner's GRANTED/DENIED decision of the wait's OWN escalation (binds = "
+                     "the escalation digest, via _own_ask) once the hold is released; the parked-effect disposition "
+                     "uses each decision once"),
+    "asmh/sched/waits.py::reask_lapsed": (
+        "NON_AUTHORITY", "checkpoint 23 F-core-03: trigger only: an escalation whose ask is REQUESTED, GRANTED or DENIED "
+                         "is not re-asked by the sweep; nothing is authorised by it"),
+    "asmh/sched/composition.py::_dispose_parked": (
+        "AUTHORITY", "checkpoint 23 Fcold-02: a PARKED outbox row is requeued (GRANTED) or discarded (DENIED) only by "
+                     "WaitBounds.owner_decision (this row's own escalation, binds = its digest, hold released), "
+                     "each decision used once (deterministic disposition record per approval)"),
+    "asmh/sched/waits.py::owner_granted": (
+        "AUTHORITY", "checkpoint 23 B7: the owner's decision of an escalated persistent wait counts only when the "
+                     "approval IS that wait's (kind ESCALATION, project, subject = the wait record, target, binds = the "
+                     "escalation digest; WaitBounds._release) and the project hold is released"),
     "asmh/req/service.py::_request_ask": (
         "NON_AUTHORITY", "dedupe only (cp22 F-runtime-04): an ASK already requested or granted for exactly this "
         "consultation record (binds digest) is linked to it instead of asking the owner twice; resume still needs "
@@ -230,6 +275,12 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/verify/test_jobs.py::bind_reviews": (
         "NON_AUTHORITY", "finds GRANTED TEST_REVIEW approvals of the project's critical protected tests and hands each to "
         "ProtectedTestStore.record_review, which re-checks the approver and the binding itself (D 3a4349e)"),
+    "asmh/verify/test_jobs.py::_escalation_wait": (
+        "AUTHORITY", "checkpoint 23 pass 3 (escalation class): the owner's GRANT of a spent rework bound's escalation "
+        "counts only through WaitBounds.owner_decision (this ask-only wait's OWN ask: subject = the wait record, binds = "
+        "the escalation digest) and only for the rework slot the escalation names; used once (the slot RELEASED with "
+        "optimistic concurrency, the wait DISPOSED): one more bounded round of MAX_REWORK rework jobs, nothing else; "
+        "a decision of an earlier slot is disposed of, never applied"),
     "asmh/security/dep_install.py::granted_problem": (
         "AUTHORITY", "B's dependency install authority (CP15-07): GRANTED, same project, scope exactly (action, target, "
         "params_digest: dep.add params digest or dep.admit view digest), binds_digest == digest of the bound policy "

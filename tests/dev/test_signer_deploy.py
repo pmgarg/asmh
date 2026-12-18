@@ -216,7 +216,7 @@ def test_production_composition_refuses_unscoped_keys(tmp_path, keyring, identit
     reg.write_text(json.dumps(keyring.records() + legacy.public_keys()))
     _, store = project_evidence_path(PA, address=("127.0.0.1", 9), server_name="signer", client_dir=tmp_path,
                                      identity=CTRL, key_register=reg, store_path=tmp_path / "e.sqlite",
-                                     trust_policy=TRUST)
+                                     trust_policy=TRUST, cipher=None)   # signer path under test, not sealing
     with pytest.raises(EvidenceRejected, match="not bound to a project"):
         store.append_evidence(EvidenceProducer(legacy).produce(_record(PA)))
     svc = ProjectSigningService(keyring, trust_policy=TRUST)
@@ -254,10 +254,11 @@ def test_deployment_entry_point_reads_the_issued_client_config(tmp_path):
                                                "key_register": str(tmp_path / "reg.json")}))
     (tmp_path / "reg.json").write_text("[]")
     with pytest.raises(ValidationError, match="not issued for project"):
-        evidence_path_from_client(PB, d, store_path=tmp_path / "b.sqlite", trust_policy=TRUST)
-    prod, store = evidence_path_from_client(PA, d, store_path=tmp_path / "a.sqlite", trust_policy=TRUST)
+        evidence_path_from_client(PB, d, store_path=tmp_path / "b.sqlite", trust_policy=TRUST, cipher=None)
+    prod, store = evidence_path_from_client(PA, d, store_path=tmp_path / "a.sqlite", trust_policy=TRUST,
+                                            cipher=None)
     assert prod.signer.project_id == PA and store.project_id == PA
     store.close()
     (d / "client.json").write_text(json.dumps({"format": "other"}))
     with pytest.raises(ValidationError, match="signer client config"):
-        evidence_path_from_client(PA, d, store_path=tmp_path / "c.sqlite", trust_policy=TRUST)
+        evidence_path_from_client(PA, d, store_path=tmp_path / "c.sqlite", trust_policy=TRUST, cipher=None)

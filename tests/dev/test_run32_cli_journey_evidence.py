@@ -50,8 +50,9 @@ class World:
         self.pv = ProductValidation(self.p.eng, self.p.clock.iso, services_of=lambda pid: self.services,
                                     human_roles=lambda i: ROLES.get(i, ()), workdir=tmp_path, publisher=self.pub)
         self.tmp = tmp_path
+        # (checkpoint 23 Fverify-03 setup: the verifier's live environment is a required port; no verifier runs here)
         self.versions = verification_versions(self.p.eng, lambda pid: None, policy_digest_of=lambda pid: POLICY["digest"],
-                                              product_suite_of=self.pv.product_suite)
+                                              product_suite_of=self.pv.product_suite, environment_digest_of=None)
 
     def register(self, m=None):
         m = copy.deepcopy(m or IS.manifest())

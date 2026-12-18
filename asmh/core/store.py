@@ -28,16 +28,18 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterator, Mapping, Protocol
 
-from asmh.core.eventlog import (ChainReport, Event, EventDraft, build_event, genesis_hash, utc_timestamp,
-                                verify_chain)
+from asmh.core.eventlog import (ChainProblem, ChainReport, Event, EventDraft, _no_nonfinite, build_event,
+                                genesis_hash, is_sealed_payload, utc_timestamp, verify_chain)
 from asmh.core.frozen import FrozenDict, freeze, thaw
-from asmh.core.interfaces import (Conflict, NotFound, Unavailable, ValidationError, canonical_json, new_id,
-                                  record_digest)
+from asmh.core.interfaces import (Conflict, NotFound, PolicyDenied, Unavailable, ValidationError, canonical_json,
+                                  new_id, record_digest)
 
 MAX_OUTBOX_ATTEMPTS = 10          # LLD C02.8: after 10 attempts park and alert; never drop
 BUSY_RETRIES = 5                  # LLD C02.8: SQLite busy -> retry with jitter up to 5 times, then 503
 
 OUTBOX_PENDING, OUTBOX_DONE, OUTBOX_PARKED = "PENDING", "DONE", "PARKED"
+OUTBOX_DISCARDED = "DISCARDED"   # checkpoint 23 Fcold-02: a PARKED row the owner's decision discarded (never performed)
+PARKED_DISPOSITIONS = ("REQUEUE", "DISCARD")
 
 
 class DuplicateEvent(Conflict):
@@ -124,6 +126,7 @@ class OutboxRepository(Protocol):
     def due(self, now: float, limit: int = 100) -> list[OutboxItem]: ...
     def mark_done(self, event_id: str, effect: str) -> OutboxItem: ...
     def record_failure(self, event_id: str, effect: str, error: str, retry_at: float) -> OutboxItem: ...
+    def dispose_parked(self, event_id: str, effect: str, disposition: str, *, now: float, note: str) -> OutboxItem: ...
     def items(self, state: str | None = None) -> list[OutboxItem]: ...
 
 
@@ -137,6 +140,21 @@ class UnitOfWork(Protocol):
     projections: ProjectionRepository
     outbox: OutboxRepository
     idempotency: IdempotencyRepository
+
+
+def event_aad(project_id: str, event_id: str, seq: int, type_: str, subject_type: str, subject_id: str
+              ) -> dict[str, Any]:
+    """cp23 B1: the record identity a sealed event payload is bound to (its clear, hash-chained metadata)."""
+    return {"store": "state", "kind": "event", "project": project_id, "id": event_id, "seq": seq, "type": type_,
+            "subject": [subject_type, subject_id]}
+
+
+def projection_aad(project_id: str, entity_type: str, entity_id: str, state: str, version: int, last_seq: int
+                   ) -> dict[str, Any]:
+    """cp23 B1: the record identity a sealed projection data field is bound to (an older ciphertext of the same entity
+    carries another version and sequence number and does not open under the current row's)."""
+    return {"store": "state", "kind": "projection", "project": project_id, "entity": [entity_type, entity_id],
+            "state": state, "version": version, "last_seq": last_seq}
 
 
 def projections_digest(items: list[Projection]) -> str:
@@ -162,6 +180,46 @@ class StateStore(ABC):
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self.max_outbox_attempts = max_outbox_attempts
         self.read_only_reason: str | None = None
+        # cp22d Fpolicy-05 (NFR-PR-01): the plane's data-class policy, (entity type, record data) -> K5 class, raising
+        # for an unclassified write. Set by the control plane's data protection; every event then carries its class
+        # in its payload (inside the hash chain) and every projection write is checked (refused writes roll back)
+        self.write_classifier: Callable[[str, Mapping[str, Any]], str] | None = None
+        # cp23 B1 (Fpolicy-05 owner decision 2026-12-18; NFR-PR-04): per-project envelope encryption at the store's
+        # serialization boundary. When set (by the control plane's data protection, on a SqliteStateStore), every
+        # NEW event payload and projection data field is sealed under its project's content key (AES-256-GCM, the
+        # record's identity as associated data); the hash chain covers the sealed form, and ids, digests, versions,
+        # sequence numbers, timestamps, data classes and project ids stay in clear. The port: seal_json(project, aad,
+        # value) -> sealed, open_json(project, aad, sealed) -> value, readable(project) -> bool.
+        self.content_cipher = None
+        self._anchor_mark: str | None = None
+
+    # checkpoint 23 fix wave 2 (Fpolicy-09): installing the cipher fixes the point from which every event and every
+    # projection row must be sealed (protected_from); a plaintext record after it is a downgrade/forgery
+    @property
+    def content_cipher(self) -> Any:
+        return self.__dict__.get("_content_cipher")
+
+    @content_cipher.setter
+    def content_cipher(self, cipher: Any) -> None:
+        self.__dict__["_content_cipher"] = cipher
+        if cipher is not None:
+            self._cipher_installed()
+
+    def _cipher_installed(self) -> None:
+        pass
+
+    def protected_from(self) -> int | None:
+        """The first sequence number from which every event payload and projection row must be sealed (None: no
+        per-project encryption on this store). A store that cannot hold sealed content has none."""
+        return None
+
+    # checkpoint 23 fix wave 2 (Fpolicy-07): the signed log anchor's mark kept IN the store (outside the event rows a
+    # cut removes): asmh.core.log_anchor writes and checks it (MACed under the checkpoint key)
+    def anchor_mark(self) -> str | None:
+        return self._anchor_mark
+
+    def set_anchor_mark(self, text: str) -> None:
+        self._anchor_mark = str(text)
 
     @property
     def read_only(self) -> bool:
@@ -175,9 +233,59 @@ class StateStore(ABC):
         if self.read_only_reason:
             raise Unavailable(f"state store is read-only: {self.read_only_reason}", reason=self.read_only_reason)
 
+    def _classify(self, entity_type: str, data: Any) -> str | None:
+        fn = self.write_classifier
+        return None if fn is None else fn(entity_type, data if isinstance(data, Mapping) else {})
+
     def _build(self, draft: EventDraft, seq: int, prev: str | None) -> Event:
-        return build_event(draft, seq=seq, prev_hash=prev or genesis_hash(draft.project_id), event_id=self._ids(),
-                           ts=utc_timestamp(self._clock()))
+        if self.write_classifier is not None:
+            payload = thaw(draft.payload) if draft.payload is not None else {}
+            after = payload.get("projection") if isinstance(payload.get("projection"), Mapping) else None
+            tag = self._classify(after["entity_type"] if after and "entity_type" in after else draft.subject_type,
+                                 (after or {}).get("data") or {})
+            if payload.get("data_class", tag) != tag:
+                raise ValidationError(f"event data_class {payload['data_class']!r} differs from its record's {tag!r}")
+            draft = replace(draft, payload={**payload, "data_class": tag})
+        event_id = self._ids()
+        cipher = self.content_cipher
+        if cipher is not None:
+            payload = thaw(draft.payload) if draft.payload is not None else {}
+            _no_nonfinite(payload)
+            sealed: dict[str, Any] = {"sealed": cipher.seal_json(draft.project_id, event_aad(
+                draft.project_id, event_id, seq, draft.type, draft.subject_type, draft.subject_id), payload)}
+            if "data_class" in payload:
+                sealed["data_class"] = payload["data_class"]
+            draft = replace(draft, payload=sealed)
+        ev = build_event(draft, seq=seq, prev_hash=prev or genesis_hash(draft.project_id), event_id=event_id,
+                         ts=utc_timestamp(self._clock()))
+        return self._opened(ev)
+
+    # -- cp23 B1: per-project content encryption ----------------------------------------------------------
+    def _opened(self, ev: Event) -> Event:
+        """`ev` with this store's opener when its payload is sealed (opened lazily: the chain needs only the sealed
+        form, so a shredded or revoked project's events still verify)."""
+        if self.content_cipher is None:
+            return ev
+        if not is_sealed_payload(ev.envelope["payload"]):
+            floor = self.protected_from()
+            if floor is not None and ev.seq >= floor:
+                return Event(ev.envelope, refused=_downgrade_reason("event", ev.seq, floor))
+            return ev
+        return Event(ev.envelope, opener=self._open_event)
+
+    def _open_event(self, env: Mapping[str, Any]) -> dict[str, Any]:
+        cipher = self.content_cipher
+        if cipher is None:
+            raise Unavailable("sealed event payload and no content cipher on this store")
+        subj = env["subject"]
+        return cipher.open_json(env["project_id"], event_aad(env["project_id"], env["id"], env["seq"], env["type"],
+                                                             subj["type"], subj["id"]), thaw(env["payload"]["sealed"]))
+
+    def content_readable(self, project_id: str) -> bool:
+        """False when the project's content is withheld (key REVOKED or SHREDDED): rebuild and the divergence check
+        skip its events; its projections are not listed."""
+        cipher = self.content_cipher
+        return True if cipher is None else bool(cipher.readable(project_id))
 
     @abstractmethod
     def transaction(self) -> Any: ...
@@ -189,7 +297,19 @@ class StateStore(ABC):
     def iter_events(self) -> Iterator[Event]: ...
 
     def verify_chain(self, *, checkpoints=(), checkpoint_key: bytes | None = None) -> ChainReport:
-        return verify_chain(self.iter_events(), checkpoints=checkpoints, checkpoint_key=checkpoint_key)
+        events = list(self.iter_events())
+        report = verify_chain(events, checkpoints=checkpoints, checkpoint_key=checkpoint_key)
+        floor = self.protected_from()
+        if floor is None:
+            return report
+        # checkpoint 23 fix wave 2 (Fpolicy-09): under per-project encryption a plaintext event at or after the point
+        # protection began is a forgery (the public code appends a correctly chained plaintext event): the chain does
+        # not verify, so start, the anchor job and reinstate send the store read-only
+        bad = [ChainProblem(e.seq, e.project_id, _downgrade_reason("event", e.seq, floor)) for e in events
+               if e.seq >= floor and not e.sealed]
+        if not bad:
+            return report
+        return ChainReport(False, report.events, report.heads, tuple(report.problems) + tuple(bad[:100]))
 
     def verify_or_read_only(self, **kw) -> ChainReport:
         """LLD C02.7 step 1: verify the chain; on failure enter read-only mode."""
@@ -293,6 +413,7 @@ class _MemProjections:
         d = self._u._w()
         cur = d.projections.get((p.entity_type, p.entity_id))
         _check_expected(cur, expected_version, p)
+        self._u._s._classify(p.entity_type, p.data)
         self._u._set(d.projections, (p.entity_type, p.entity_id), p)
         return p
 
@@ -349,6 +470,9 @@ class _MemOutbox:
 
     def record_failure(self, event_id, effect, error, retry_at) -> OutboxItem:
         return self._update(event_id, effect, lambda c: _failed(c, error, retry_at, self._u._s.max_outbox_attempts))
+
+    def dispose_parked(self, event_id, effect, disposition, *, now, note) -> OutboxItem:
+        return self._update(event_id, effect, lambda c: _disposed(c, disposition, now, note))
 
     def items(self, state: str | None = None) -> list[OutboxItem]:
         return sorted((i for i in self._u._r().outbox.values() if state in (None, i.state)), key=lambda i: i.order)
@@ -476,6 +600,16 @@ def _row_event(row: tuple) -> Event:
     return Event(freeze(env))
 
 
+def _downgrade_reason(what: str, seq: Any, floor: int) -> str:
+    return (f"plaintext {what} (seq {seq}) at or after seq {floor}, where per-project encryption began on this store: "
+            f"not sealed, so not written by this plane (a forgery with the public code; checkpoint 23 Fpolicy-09): "
+            f"downgrade refused")
+
+
+def _is_sealed_value(v: Any) -> bool:
+    return isinstance(v, Mapping) and v.get("asmh_sealed") == "v1" and isinstance(v.get("project"), str)
+
+
 def _row_projection(row) -> Projection:
     return Projection(row[0], row[1], row[2], row[3], freeze(json.loads(row[4])), row[5])
 
@@ -525,11 +659,11 @@ class _SqlEvents:
     def find(self, subject_id, idempotency_key) -> Event | None:
         row = self._u._x(f"SELECT {', '.join(_EVENT_COLS)} FROM events WHERE subject_id=? AND idempotency_key=?",
                          (subject_id, idempotency_key)).fetchone()
-        return _row_event(row) if row else None
+        return self._u._s._opened(_row_event(row)) if row else None
 
     def get(self, event_id) -> Event | None:
         row = self._u._x(f"SELECT {', '.join(_EVENT_COLS)} FROM events WHERE id=?", (event_id,)).fetchone()
-        return _row_event(row) if row else None
+        return self._u._s._opened(_row_event(row)) if row else None
 
     def head(self, project_id) -> tuple[int, str] | None:
         row = self._u._x("SELECT seq, hash FROM events WHERE project_id=? ORDER BY seq DESC LIMIT 1",
@@ -549,25 +683,90 @@ class _SqlEvents:
         if limit is not None:
             sql += " LIMIT ?"
             params.append(int(limit))
-        return [_row_event(r) for r in self._u._x(sql, params).fetchall()]
+        return [self._u._s._opened(_row_event(r)) for r in self._u._x(sql, params).fetchall()]
 
 
 class _SqlProjections:
     def __init__(self, u: _SqliteUoW):
         self._u = u
 
+    def _open(self, row) -> Projection:
+        """cp23 B1: a sealed data field is opened under the project it names, bound to the row's identity."""
+        data = json.loads(row[4])
+        cipher = self._u._s.content_cipher
+        if cipher is not None and not (isinstance(data, dict) and _is_sealed_value(data.get("sealed"))):
+            # a plaintext row is served only when the event that wrote it was itself written before per-project
+            # encryption (migration-free legacy rows) AND recorded exactly this row; a plaintext row behind a sealed
+            # event is a downgrade, and so is one naming no event (last_seq 0 or a seq the log does not hold) or an
+            # event that wrote another entity or other data (checkpoint 23 fix Fpolicy-09: legacy status is never
+            # inferred from last_seq alone)
+            floor = self._u._s.protected_from()
+            if floor is not None and (not row[5] or row[5] >= floor):
+                # checkpoint 23 fix wave 2: after protection began nothing is written in plaintext (an event plus the
+                # row it "wrote", appended with the public code, is a consistent forgery, not a legacy row)
+                raise PolicyDenied(f"projection {row[0]}/{row[1]} is not sealed: "
+                                   + _downgrade_reason("row", row[5], floor))
+            ev = self._u._x("SELECT payload FROM events WHERE seq=?", (row[5],)).fetchone() if row[5] else None
+            payload = json.loads(ev[0]) if ev is not None else None
+            after = payload.get("projection") if isinstance(payload, dict) else None
+            if ev is None or is_sealed_payload(payload) or not isinstance(after, dict) or \
+                    (after.get("entity_type"), after.get("entity_id")) != (row[0], row[1]) or \
+                    after.get("data") != data:
+                raise PolicyDenied(f"projection {row[0]}/{row[1]} is not sealed and is not the legacy row its event "
+                                   f"wrote before per-project encryption: downgrade refused")
+        if cipher is not None and isinstance(data, dict) and _is_sealed_value(data.get("sealed")):
+            pid = data["sealed"].get("project")
+            ev = self._u._x("SELECT project_id FROM events WHERE seq=?", (row[5],)).fetchone() if row[5] else None
+            if ev is not None and ev[0] != pid:
+                raise PolicyDenied(f"projection {row[0]}/{row[1]} is sealed for {pid!r} but was written by an event "
+                                   f"of {ev[0]!r}: refused")
+            data = cipher.open_json(pid, projection_aad(pid, row[0], row[1], row[2], row[3], row[5]), data["sealed"])
+        return Projection(row[0], row[1], row[2], row[3], freeze(data), row[5])
+
+    def _withheld(self, row) -> bool:
+        """A sealed row of a project whose content is withheld (key REVOKED or SHREDDED)."""
+        cipher = self._u._s.content_cipher
+        if cipher is None:
+            return False
+        data = json.loads(row[4])
+        return (isinstance(data, dict) and _is_sealed_value(data.get("sealed"))
+                and not cipher.readable(data["sealed"].get("project")))
+
     def get(self, entity_type, entity_id) -> Projection | None:
         row = self._u._x("SELECT entity_type, entity_id, state, version, data, last_seq FROM projections "
                          "WHERE entity_type=? AND entity_id=?", (entity_type, entity_id)).fetchone()
-        return _row_projection(row) if row else None
+        return self._open(row) if row else None
+
+    def _project_of(self, p: Projection) -> str:
+        """The project whose key seals `p`: the project of the event that wrote it (its last_seq), else the record's
+        own project_id; a projection with neither is refused under per-project encryption (fail closed)."""
+        row = self._u._x("SELECT project_id FROM events WHERE seq=?", (p.last_seq,)).fetchone() if p.last_seq else None
+        if row:
+            return row[0]
+        pid = p.data.get("project_id") if isinstance(p.data, Mapping) else None
+        if isinstance(pid, str) and pid:
+            return pid
+        if p.entity_type == "project":
+            return p.entity_id
+        raise ValidationError(f"projection {p.entity_type}/{p.entity_id} has no project to seal it under (cp23 B1, "
+                              f"per-project encryption, fail closed)")
 
     def put(self, p: Projection, *, expected_version=None) -> Projection:
         self._u._x("SELECT 1", write=True)
         _check_expected(self.get(p.entity_type, p.entity_id), expected_version, p)
+        tag = self._u._s._classify(p.entity_type, p.data)
+        stored: Any = p.data
+        cipher = self._u._s.content_cipher
+        if cipher is not None:
+            pid = self._project_of(p)
+            stored = {"sealed": cipher.seal_json(pid, projection_aad(pid, p.entity_type, p.entity_id, p.state,
+                                                                     p.version, p.last_seq), thaw(p.data))}
+            if tag is not None:
+                stored["data_class"] = tag
         self._u._x("INSERT INTO projections(entity_type, entity_id, state, version, data, last_seq) "
                    "VALUES (?,?,?,?,?,?) ON CONFLICT(entity_type, entity_id) DO UPDATE SET state=excluded.state, "
                    "version=excluded.version, data=excluded.data, last_seq=excluded.last_seq",
-                   (p.entity_type, p.entity_id, p.state, p.version, _text(p.data), p.last_seq), write=True)
+                   (p.entity_type, p.entity_id, p.state, p.version, _text(stored), p.last_seq), write=True)
         return p
 
     def list(self, entity_type=None) -> list[Projection]:
@@ -575,10 +774,58 @@ class _SqlProjections:
         params: tuple = ()
         if entity_type is not None:
             sql, params = sql + " WHERE entity_type=?", (entity_type,)
-        return [_row_projection(r) for r in self._u._x(sql + " ORDER BY entity_type, entity_id", params).fetchall()]
+        rows = self._u._x(sql + " ORDER BY entity_type, entity_id", params).fetchall()
+        return [self._open(r) for r in rows if not self._withheld(r)]
 
     def clear(self) -> None:
-        self._u._x("DELETE FROM projections", write=True)
+        if self._u._s.content_cipher is None:
+            self._u._x("DELETE FROM projections", write=True)
+            return
+        # cp23 B1: rows of a withheld (revoked) project stay; their events are skipped by the rebuild
+        rows = self._u._x("SELECT entity_type, entity_id, state, version, data, last_seq FROM projections").fetchall()
+        for r in rows:
+            if not self._withheld(r):
+                self._u._x("DELETE FROM projections WHERE entity_type=? AND entity_id=?", (r[0], r[1]), write=True)
+
+    def drop_project(self, project_id: str) -> int:
+        """cp23 B1: delete every sealed projection row of `project_id` (after its key was shredded: unreadable)."""
+        n = 0
+        for r in self._u._x("SELECT entity_type, entity_id, data FROM projections").fetchall():
+            data = json.loads(r[2])
+            if isinstance(data, dict) and _is_sealed_value(data.get("sealed")) and \
+                    data["sealed"].get("project") == project_id:
+                self._u._x("DELETE FROM projections WHERE entity_type=? AND entity_id=?", (r[0], r[1]), write=True)
+                n += 1
+        return n
+
+    def sealed(self, entity_type: str, entity_id: str) -> bool:
+        """Whether the stored row's data is sealed per project (checkpoint 23 fix wave 2: security records such as the
+        key status are accepted only from a sealed row under a cipher)."""
+        row = self._u._x("SELECT data FROM projections WHERE entity_type=? AND entity_id=?",
+                         (entity_type, entity_id)).fetchone()
+        if row is None:
+            return False
+        data = json.loads(row[0])
+        return isinstance(data, dict) and _is_sealed_value(data.get("sealed"))
+
+    def unsealed(self) -> list[tuple[str, str, int, Any]]:
+        """(entity type, id, last_seq, data) of every projection row whose data is not sealed."""
+        out = []
+        for et, eid, d, seq in self._u._x("SELECT entity_type, entity_id, data, last_seq FROM projections "
+                                          "ORDER BY entity_type, entity_id").fetchall():
+            data = json.loads(d)
+            if not (isinstance(data, dict) and _is_sealed_value(data.get("sealed"))):
+                out.append((et, eid, seq, data))
+        return out
+
+    def unsealed_count(self) -> int:
+        """cp23 B1: projection rows whose data is not sealed (written before per-project encryption)."""
+        n = 0
+        for (d,) in self._u._x("SELECT data FROM projections").fetchall():
+            data = json.loads(d)
+            if not (isinstance(data, dict) and _is_sealed_value(data.get("sealed"))):
+                n += 1
+        return n
 
     def digest(self) -> str:
         return projections_digest(self.list())
@@ -625,6 +872,9 @@ class _SqlOutbox:
 
     def record_failure(self, event_id, effect, error, retry_at) -> OutboxItem:
         return self._store(_failed(self._cur(event_id, effect), error, retry_at, self._u._s.max_outbox_attempts))
+
+    def dispose_parked(self, event_id, effect, disposition, *, now, note) -> OutboxItem:
+        return self._store(_disposed(self._cur(event_id, effect), disposition, now, note))
 
     def items(self, state=None) -> list[OutboxItem]:
         sql, params = _OUTBOX_SELECT, ()
@@ -705,6 +955,51 @@ class SqliteStateStore(StateStore):
             require_safe_store(self.path, **placement)
         if verify_on_open:
             self.verify_or_read_only(checkpoints=checkpoints, checkpoint_key=checkpoint_key)
+
+    # -- checkpoint 23 fix wave 2: protection start point (Fpolicy-09) and the log anchor's mark (Fpolicy-07) -----
+    def _cipher_installed(self) -> None:
+        """The cipher fixes the protection start point at the next sequence number (when the log holds no sealed
+        event yet; the first sealed event fixes it otherwise, see protected_from)."""
+        if "_conn" not in self.__dict__:
+            return
+        with self._lock:
+            last = self._exec("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
+        cur = self.__dict__.get("_cipher_floor")
+        self.__dict__["_cipher_floor"] = last + 1 if cur is None else min(cur, last + 1)
+
+    def protected_from(self) -> int | None:
+        """The lower of: the first SEALED event in the log (only a holder of a project content key writes one, so a
+        store-file writer cannot move it) and the sequence at which this handle installed the cipher. Every event and
+        projection row from there on must be sealed."""
+        if self.content_cipher is None:
+            return None
+        first = self.__dict__.get("_sealed_from")
+        if first is None:
+            with self._lock:
+                first = self._exec("SELECT MIN(seq) FROM events WHERE json_extract(payload, '$.sealed.asmh_sealed') "
+                                   "= 'v1'").fetchone()[0]
+            if first is not None:
+                self.__dict__["_sealed_from"] = first
+        found = [x for x in (first, self.__dict__.get("_cipher_floor")) if x is not None]
+        return min(found) if found else None
+
+    def anchor_mark(self) -> str | None:
+        with self._lock:
+            row = self._exec("SELECT value FROM meta WHERE key='log_anchor_mark'").fetchone()
+        return row[0] if row else None
+
+    def set_anchor_mark(self, text: str) -> None:
+        with self._lock:
+            if self._in_txn:
+                raise Conflict("the log anchor mark is written outside a transaction")
+            self._begin("IMMEDIATE")
+            try:
+                self._exec("INSERT INTO meta(key, value) VALUES ('log_anchor_mark', ?) ON CONFLICT(key) DO UPDATE "
+                           "SET value=excluded.value", (str(text),))
+                self._conn.execute("COMMIT")
+            except BaseException:
+                self._rollback()
+                raise
 
     def _schema_version(self) -> str | None:
         try:
@@ -805,7 +1100,7 @@ class SqliteStateStore(StateStore):
     def iter_events(self) -> Iterator[Event]:
         with self.read() as u:
             rows = u._x(f"SELECT {', '.join(_EVENT_COLS)} FROM events ORDER BY seq").fetchall()
-        return (_row_event(r) for r in rows)
+        return (self._opened(_row_event(r)) for r in rows)
 
     def close(self) -> None:
         with self._lock:
@@ -838,6 +1133,18 @@ def _done(cur: OutboxItem) -> OutboxItem:
     if cur.state == OUTBOX_PARKED:
         raise Conflict("parked outbox item needs a human decision", event_id=cur.event_id, effect=cur.effect)
     return replace(cur, state=OUTBOX_DONE, last_error=None)
+
+
+def _disposed(cur: OutboxItem, disposition: str, now: float, note: str) -> OutboxItem:
+    """Checkpoint 23 Fcold-02: the human disposition of a PARKED row (the caller checks the owner's decision and
+    records it in the same transaction): REQUEUE (attempts reset, due now) or DISCARD (never performed)."""
+    if cur.state != OUTBOX_PARKED:
+        raise Conflict(f"outbox item is {cur.state}, not PARKED", event_id=cur.event_id, effect=cur.effect)
+    if disposition == "REQUEUE":
+        return replace(cur, state=OUTBOX_PENDING, attempts=0, next_at=float(now), last_error=str(note)[:2000])
+    if disposition == "DISCARD":
+        return replace(cur, state=OUTBOX_DISCARDED, last_error=str(note)[:2000])
+    raise ValidationError(f"unknown parked-effect disposition {disposition!r} (REQUEUE or DISCARD)")
 
 
 def _failed(cur: OutboxItem, error: str, retry_at: float, max_attempts: int) -> OutboxItem:

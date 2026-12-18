@@ -44,6 +44,10 @@ MAX_VERIFY_ERRORS = 2     # controller refusals of one run's verification job be
 REVIEW_FAMILIES = {"derivation_scope": "REQUIREMENT_REVIEW", "requirement_quality": "REQUIREMENT_REVIEW"}
 
 
+# checkpoint 23 F-core-03 N1: task-verification rounds that did not move the task on (counted, never a reset)
+COUNTED_VERIFICATION_WAITS = frozenset({"WAITING", "ERROR", "ROUTE_ERROR", "T12_REFUSED"})
+
+
 @dataclass
 class ReviewJobService:
     engine: Any
@@ -172,7 +176,17 @@ class VerificationController:
     # VERIFICATION checkpoint is missing or behind the task gets one (asmh.verify.verification_checkpoints). None: none
     # is written and T07 from VERIFYING stays refused (fail closed)
     checkpoint: Any = None
+    # checkpoint 23 B7: A's bounded waits (asmh.sched.waits.WaitBounds, composed by the verification plane). A task whose
+    # verification keeps WAITING (environment changed and not re-pinned, no job inputs, an unavailable dependency) is
+    # counted durably per task; at the bound its project is held and the owner escalated once, and the task is not
+    # verified until the owner releases it. None: waits are reported only (the old behaviour)
+    waits: Any = None
     checkpoint_report: list = field(default_factory=list, init=False, repr=False)
+    # cp22 Fverify-07: project id -> fn() -> why the project's verification environment is not its pinned one (None:
+    # it is), registered by each project's plane (EnvironmentCurrency.problem). A T12 refused while the environment
+    # changed is never routed (no defect report, no T10 for an environment change): the task waits for fresh
+    # verification after the owner's re-pin (asmh.verify.env_currency.recover_environment)
+    environment_problem_of: dict = field(default_factory=dict, init=False, repr=False)
     _jobs: dict = field(default_factory=dict, init=False, repr=False)
     _live: set = field(default_factory=set, init=False, repr=False)
     _lock: Any = field(default_factory=threading.Lock, init=False, repr=False)
@@ -214,6 +228,29 @@ class VerificationController:
                 raise Conflict(f"a verification job of task {task_id} is running")
             self._jobs[task_id] = job
         pid = p.data["project_id"]
+        expected = [dict(e) for e in expected]
+        from asmh.verify.build_jobs import committed_task_expected, current_unrouted, expected_set_problem
+        # Fverify-02: the expected set is derived from committed state (task + current design), never the caller's
+        committed = committed_task_expected(self.engine, task_id)
+        mismatch = expected_set_problem(expected, committed) if committed is not None else None
+        if mismatch:
+            job.done.set()
+            with self._lock:
+                if self._jobs.get(task_id) is job:
+                    self._jobs.pop(task_id, None)
+            raise PolicyDenied(f"verification refused: {mismatch} (Fverify-02: the committed set is verified, "
+                               "never a caller's)")
+        unrouted = current_unrouted(self.engine, pid, committed if committed is not None
+                                    else [e.get("id") for e in expected])
+        if unrouted:
+            # CP22-05: re-checked here from committed state whoever built the job (no alternate route): refused before
+            # any attempt or verifier call; the worker takes the bounded refusal route (_verification_error)
+            job.done.set()
+            with self._lock:
+                if self._jobs.get(task_id) is job:
+                    self._jobs.pop(task_id, None)
+            raise PolicyDenied(f"verification refused: obligations without a verification route under the current "
+                               f"approved criteria (CP22-05): {unrouted}")
         try:
             # review CP16-01: every execution is its own immutable attempt, committed BEFORE the verifier is called
             aid = start_attempt(self.engine, pid, subject={"kind": "task", "id": task_id}, run_id=run_id,
@@ -438,16 +475,36 @@ class VerificationController:
         for tid in self.settled_unfinished(project_id):
             # a build task whose obligation set of the current run is recorded but which is still VERIFYING (the
             # controller stopped between recording and T12, or an earlier T12 was refused without a route)
+            if self.waits is not None and self.waits.held(project_id, f"task-verification:{tid}"):
+                # checkpoint 23 F-core-03 audit: an escalated verification is not completed either until released
+                out.append({"task": tid, "action": "HELD",
+                            "reason": "the owner's escalation of this verification's wait is open (not run until released)"})
+                continue
             res = self.complete(tid)
             if res["action"] == "T12_REFUSED":
-                res["route"] = self.route_failure(tid, f"{res.get('reason')}: {res.get('failed')}")
+                res = self._route_or_wait(project_id, tid, res)
             out.append(res)
         for r in self.pending(project_id):
             tid = r["subject"]["id"]
+            if self.waits is not None and self.waits.held(project_id, f"task-verification:{tid}"):
+                out.append({"task": tid, "action": "HELD",
+                            "reason": "the owner's escalation of this verification's wait is open (not run until released)"})
+                continue
             try:
                 kind = self._task(tid).data.get("kind")
                 if kind in BUILD_TASK_KINDS:
-                    kw = build_job(r) if build_job is not None else None
+                    envfn = self.environment_problem_of.get(project_id)
+                    env_why = envfn(unavailable=False) if envfn is not None else None
+                    if env_why:        # cp22 Fverify-07: no verification outside the pinned environment (no attempt)
+                        out.append({"task": tid, "action": "WAITING", "environment": env_why, "reason": env_why})
+                        continue
+                    try:
+                        kw = build_job(r) if build_job is not None else None
+                    except PolicyDenied as e:
+                        # CP22-05: a job the controller refuses deterministically (an expected obligation with no
+                        # route) takes the bounded refusal path, never an endless ERROR/WAITING loop
+                        out.append(self._verification_error(tid, e))
+                        continue
                     if kw is None:
                         out.append({"task": tid, "action": "WAITING", "reason": "no build verification job composed for it"})
                         continue
@@ -459,8 +516,9 @@ class VerificationController:
                     res = self.complete(tid)
                     res["run_outcome"] = getattr(run, "outcome", None)
                     if res["action"] == "T12_REFUSED":
-                        # run 19: a refused T12 never leaves the task VERIFYING (T13 with a defect report, or T10)
-                        res["route"] = self.route_failure(tid, f"{res.get('reason')}: {res.get('failed')}")
+                        # run 19: a refused T12 never leaves the task VERIFYING (T13 with a defect report, or T10),
+                        # except while the verification environment changed (cp22 Fverify-07: it waits)
+                        res = self._route_or_wait(project_id, tid, res)
                 else:
                     self.settle_non_build(tid, expected_of=expected_of)
                     res = self.complete(tid)
@@ -469,10 +527,40 @@ class VerificationController:
             except AsmhError as e:
                 res = {"task": tid, "action": "ERROR", "reason": f"{type(e).__name__}: {e}"}
             out.append(res)
+        if self.waits is not None:
+            out = [self._bounded(project_id, res) for res in out]
         if self.checkpoint is not None:
             from asmh.verify.verification_checkpoints import checkpoint_verifying
             self.checkpoint_report = checkpoint_verifying(self.engine, self.checkpoint, project_id)
         return out
+
+    def _bounded(self, project_id: str, res: dict) -> dict:
+        """Checkpoint 23 B7: a WAITING verification of a task is counted (escalated at the bound); progress clears it."""
+        tid = res.get("task")
+        if not isinstance(tid, str) or res.get("action") == "HELD":
+            return res
+        key = f"task-verification:{tid}"
+        # checkpoint 23 F-core-03 N1: an ERROR, a refused T12 left unrouted or a ROUTE_ERROR is no progress: it counts
+        # toward the bound like WAITING and never resets it (an alternating WAITING / error task is still escalated)
+        if res.get("action") in COUNTED_VERIFICATION_WAITS:
+            b = self.waits.observe(project_id, key, str(res.get("reason") or "waiting"), details={"task": tid})
+            res = dict(res, bound=b)
+            if b["action"] != "WAIT_COUNTED":
+                res["action"] = b["action"]
+            return res
+        self.waits.clear(project_id, key)
+        return res
+
+    def _route_or_wait(self, project_id: str, task_id: str, res: dict) -> dict:
+        """cp22 Fverify-07: a T12 refused while the project's verification environment is not its pinned one waits
+        (ENVIRONMENT_CHANGED: no defect report, no T10); otherwise the failure route as before."""
+        fn = self.environment_problem_of.get(project_id)
+        why = fn() if fn is not None else None
+        if why:
+            return dict(res, action="WAITING", environment=why,
+                        reason=f"T12 refused while the verification environment is not current: {why}")
+        res["route"] = self.route_failure(task_id, f"{res.get('reason')}: {res.get('failed')}")
+        return res
 
     def _verification_error(self, task_id: str, error: Exception) -> dict:
         """Run 31: a verification job that the controller itself refuses (the evidence cannot be published, the plan is

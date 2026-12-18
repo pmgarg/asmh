@@ -83,8 +83,16 @@ class EventDraft:
 
 @dataclass(frozen=True)
 class Event:
-    """A stored event. Immutable: `envelope` is a deep-frozen K5 envelope; `as_dict()` returns a fresh copy."""
+    """A stored event. Immutable: `envelope` is a deep-frozen K5 envelope; `as_dict()` returns a fresh copy.
+
+    cp23 B1: on a store with per-project content encryption the envelope's payload is SEALED (`{"data_class",
+    "sealed"}`; the hash chain covers the sealed form) and `opener` (the store's) opens it: `payload` is then the
+    plaintext payload, opened on first use; `envelope` and `as_dict()` stay the stored (sealed) form."""
     envelope: FrozenDict
+    opener: Any = field(default=None, compare=False, repr=False)
+    # checkpoint 23 fix wave 2 (Fpolicy-09): set by a protected store for a PLAINTEXT payload written after per-project
+    # encryption began (a downgrade/forgery): reading the payload is refused with this reason
+    refused: str | None = field(default=None, compare=False, repr=False)
 
     @property
     def seq(self) -> int:
@@ -116,7 +124,21 @@ class Event:
 
     @property
     def payload(self) -> FrozenDict:
-        return self.envelope["payload"]
+        p = self.envelope["payload"]
+        if self.refused:
+            from asmh.core.interfaces import PolicyDenied
+            raise PolicyDenied(self.refused)
+        if self.opener is None or not is_sealed_payload(p):
+            return p
+        opened = self.__dict__.get("_opened")
+        if opened is None:
+            opened = freeze(self.opener(self.envelope))
+            object.__setattr__(self, "_opened", opened)
+        return opened
+
+    @property
+    def sealed(self) -> bool:
+        return is_sealed_payload(self.envelope["payload"])
 
     @property
     def prev_hash(self) -> str:
@@ -128,6 +150,12 @@ class Event:
 
     def as_dict(self) -> dict[str, Any]:
         return thaw(self.envelope)
+
+
+def is_sealed_payload(payload: Any) -> bool:
+    """cp23 B1: an event payload sealed per project (`{"data_class": ..., "sealed": {"asmh_sealed": "v1", ...}}`)."""
+    return (isinstance(payload, Mapping) and isinstance(payload.get("sealed"), Mapping)
+            and payload["sealed"].get("asmh_sealed") == "v1")
 
 
 def _validator():
@@ -320,9 +348,14 @@ def same_request(existing: Event, draft: EventDraft, *, compare: Callable[[Event
     if compare is not None:
         return compare(existing, draft)
     env = existing.envelope
-    return (env["type"] == draft.type and env["subject"]["id"] == draft.subject_id
-            and env.get("transition_id") == draft.transition_id
-            and env["payload_digest"] == record_digest(thaw(draft.payload or {})))
+    same = (env["type"] == draft.type and env["subject"]["id"] == draft.subject_id
+            and env.get("transition_id") == draft.transition_id)
+    if is_sealed_payload(env["payload"]):          # cp23 B1: compare the opened payload, not the sealed form
+        mine = thaw(draft.payload or {})
+        theirs = thaw(existing.payload)
+        return same and {k: v for k, v in theirs.items() if k != "data_class"} == {
+            k: v for k, v in mine.items() if k != "data_class"}
+    return same and env["payload_digest"] == record_digest(thaw(draft.payload or {}))
 
 
 def require_same_request(existing: Event, draft: EventDraft) -> Event:

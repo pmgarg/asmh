@@ -64,7 +64,7 @@ def test_fcore01_signed_log_anchor_detects_a_truncation_the_projections_hide(tmp
     from asmh.core.api import LogAnchor, rebuild
     path = tmp_path / "state" / "s.db"
     path.parent.mkdir(mode=0o700)
-    anchor = LogAnchor(tmp_path / "anchor" / "log-anchor.json", KEY)
+    anchor = LogAnchor(tmp_path / "anchor" / "log-anchor.json", KEY, witness=tmp_path / "witness" / "w.json")
     s = SqliteStateStore(path)
     p = Platform(s, log_anchor=anchor)
     p.cp.start()                                               # recovery before commands (writes the anchor file)
@@ -90,8 +90,9 @@ def test_fcore01_maintenance_registers_chain_anchor_and_consistency_jobs(tmp_pat
     """Pre-fix: maintenance() registered neither the nightly chain verification/anchor nor the C02.3 consistency
     check (failed: `assert {...} <= set(jobs.jobs)`)."""
     from asmh.core.api import LogAnchor
-    anchor = LogAnchor(tmp_path / "a.json", KEY)
+    anchor = LogAnchor(tmp_path / "a" / "a.json", KEY, witness=tmp_path / "w" / "w.json")  # CP22-03: its witness
     p = Platform(InMemoryStateStore(), log_anchor=anchor)
+    p.cp.start()                  # CP22-03: the anchor is initialized (first bootstrap) by the start before any event
     to_planning(p)
     jobs = p.cp.maintenance(p.prj)
     assert {"log_anchor", "projection_consistency"} <= set(jobs.jobs)
@@ -337,14 +338,15 @@ def test_fcore07_a_safely_placed_store_and_anchor_are_audited_and_reported(tmp_p
     state.mkdir(mode=0o700)
     s = SqliteStateStore(state / "s.db")
     p = Platform(s, sandbox_roots=(str(tmp_path / "sandboxes"),),
-                 log_anchor=LogAnchor(state / "anchor.json", KEY))
+                 log_anchor=LogAnchor(state / "anchor.json", KEY, witness=tmp_path / "witness" / "w.json"))
     assert p.cp.recovery_problems() == ["the control plane's C02.7 recovery has not run in this process "
                                         "(ControlPlane.start)"]
     p.cp.start()
     assert p.cp.recovery_problems() == []
     with pytest.raises(PolicyDenied, match="anchor"):
         Platform(s, sandbox_roots=(str(tmp_path / "sandboxes"),),
-                 log_anchor=LogAnchor(tmp_path / "sandboxes" / "anchor.json", KEY))
+                 log_anchor=LogAnchor(tmp_path / "sandboxes" / "anchor.json", KEY,
+                                      witness=tmp_path / "witness" / "w.json"))
     s.close()
 
 

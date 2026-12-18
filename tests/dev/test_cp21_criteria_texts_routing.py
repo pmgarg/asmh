@@ -27,6 +27,7 @@ from asmh.sched import design_stage as DS
 
 from tests.dev.test_design_stage import NOW, World, _no_request_in_these_fixtures, preds  # noqa: F401
 from tests.dev.test_integration_flow import store  # noqa: F401  (fixture)
+from tests.dev.cp23_neutral_texts import NEUTRAL_TEXTS, NeutralTexts  # CP23 setup: approved, needless criterion texts
 
 ROOT = Path(__file__).resolve().parents[2]
 RESTART_THEN = "the response is HTTP 200, also after the service is restarted"
@@ -63,10 +64,11 @@ def test_design_stage_refuses_a_restart_criterion_on_a_route_that_cannot_restart
     (rec,) = _gap_records(w)
     assert rec.data["cause"] == "VERIFIER_CAPABILITY_GAP" and any("restart" in g for g in rec.data["gaps"])
     assert len(esc) == 1 and any("criterion it covers needs a restart" in g for g in esc[0]["gaps"])
-    # the restart is written only in the criterion: the contract-only routing (no texts) would have passed it
+    # the restart is written only in the criterion: the same design with needless (neutral) approved texts of the
+    # same requirement version routes (CP23: texts are never absent now; an absent text is itself refused)
     with w.store.read() as u:
         comp = DS.compilation_of(current_design_record(ReadView(u), w.prj))[0]
-    assert DS.capability_gaps(comp, criteria_texts={}) == []
+    assert DS.capability_gaps(comp, criteria_texts=NeutralTexts.bound(comp)) == []
 
 
 def test_the_same_design_without_the_restart_text_has_no_capability_gap():

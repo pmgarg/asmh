@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from asmh.core.api import ValidationError
+from asmh.core.api import PolicyDenied, ValidationError
 from asmh.security.api import LiveKeyRegister, RemoteSigner
 from asmh.thread.evidence import EvidenceProducer, EvidenceVerifier
 from asmh.thread.stores import EvidenceStore
@@ -38,21 +38,45 @@ def register_file(path: str | os.PathLike) -> Any:
 def project_evidence_path(project_id: str, *, address: tuple[str, int], server_name: str,
                           client_dir: str | os.PathLike, identity: str, key_register: str | os.PathLike,
                           store_path: str | os.PathLike, trust_policy: Mapping[str, Any],
-                          security_approvers: Iterable[str] = ()) -> tuple[EvidenceProducer, EvidenceStore]:
+                          cipher: Any, security_approvers: Iterable[str] = ()
+                          ) -> tuple[EvidenceProducer, EvidenceStore]:
+    """`cipher` (cp23 B1): the plane's per-project content cipher (ControlPlane data protection's `cipher`); with
+    it the evidence store seals every envelope under the project's key.
+
+    Checkpoint 23 fix Fpolicy-06: `cipher` has no default (a forgotten argument was a plaintext store nobody scanned);
+    only an explicit `cipher=None` (development, synthetic data) builds an unsealed store. With a composed cipher the
+    store must lie under the plane's evidence root, where data_protection_problems() scans every row."""
+    if cipher is not None:
+        _require_in_evidence_root(cipher, store_path)
     records = register_file(key_register)
     signer = RemoteSigner(tuple(address), client_dir=Path(client_dir), server_name=server_name, identity=identity,
                           project_id=project_id, register=records)
     verifier = EvidenceVerifier(trust_policy, LiveKeyRegister(records), security_approvers=security_approvers,
                                 require_project_keys=True)
-    return EvidenceProducer(signer), EvidenceStore(store_path, verifier, project_id=project_id)
+    return EvidenceProducer(signer), EvidenceStore(store_path, verifier, project_id=project_id, cipher=cipher)
+
+
+def _require_in_evidence_root(cipher: Any, store_path: str | os.PathLike) -> None:
+    roots = getattr(cipher, "roots", None)
+    if roots is None:                     # a cipher outside a composed plane (contract tests): nothing to bind to
+        return
+    root = roots.get("evidence")
+    if root is None:
+        raise PolicyDenied("no evidence root in the plane's data-protection boundary: the evidence store would not "
+                           "be checked (ControlPlane.compose_data_protection(evidence_root=...))")
+    real, base = os.path.realpath(store_path), os.path.realpath(root)
+    if os.path.commonpath([real, base]) != base:
+        raise PolicyDenied(f"evidence store {os.fspath(store_path)} is outside the plane's evidence root {root}: "
+                           f"data_protection_problems() would never check it (NFR-PR-04)")
 
 
 CLIENT_FORMAT = "asmh-signer-client/1"
 
 
 def evidence_path_from_client(project_id: str, client_dir: str | os.PathLike, *, store_path: str | os.PathLike,
-                              trust_policy: Mapping[str, Any], key_register: str | os.PathLike | None = None,
-                              security_approvers: Iterable[str] = ()) -> tuple[EvidenceProducer, EvidenceStore]:
+                              trust_policy: Mapping[str, Any], cipher: Any,
+                              key_register: str | os.PathLike | None = None, security_approvers: Iterable[str] = ()
+                              ) -> tuple[EvidenceProducer, EvidenceStore]:
     """Deployment entry point: the verification controller's host has the client directory the signer zone issued
     (`clients/<identity>/`: ca.pem, cert.pem, key.pem, client.json). `key_register` overrides client.json's path
     when the register is mounted or copied elsewhere on this host. Refuses a project the certificate was not issued
@@ -66,4 +90,4 @@ def evidence_path_from_client(project_id: str, client_dir: str | os.PathLike, *,
     return project_evidence_path(project_id, address=tuple(cfg["address"]), server_name=cfg["server_name"],
                                  client_dir=d, identity=cfg["identity"],
                                  key_register=key_register or cfg["key_register"], store_path=store_path,
-                                 trust_policy=trust_policy, security_approvers=security_approvers)
+                                 trust_policy=trust_policy, security_approvers=security_approvers, cipher=cipher)

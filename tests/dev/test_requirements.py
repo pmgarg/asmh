@@ -137,7 +137,7 @@ class Approvals:                       # stand-in for the WS-B approvals port (r
     def __init__(self):
         self.requests = []
 
-    def request(self, kind, subject, *, binds_digest, requested_by, must_acknowledge=()):
+    def request(self, kind, subject, *, binds_digest, requested_by, must_acknowledge=(), authors=()):
         self.requests.append({"kind": kind, "subject": subject, "binds": binds_digest, "by": requested_by})
         return new_id("apr")
 
@@ -700,12 +700,13 @@ def test_spec_approval_through_the_real_approval_effects_and_guards(tmp_path):
     from datetime import datetime, timezone
     from asmh.core.api import Conflict
     from asmh.policy.api import ApprovalGuards, ApprovalService, Directory, dispatch_by_machine, make_effects
-    from asmh.req.api import requirement_binds
+    from asmh.req.api import requirement_binds, requirement_review_binds, spec_quality_problem
     now = datetime(2026, 12, 12, 9, 0, tzinfo=timezone.utc)
     store = SqliteStateStore(tmp_path / "s.db")
     k = TransitionEngine(store, guards={}, effects={}).k2
-    providers = {"requirement": requirement_binds}
-    b = ApprovalGuards(Directory({"olivia": {"kind": "human", "roles": ["owner"]}}), providers, clock=lambda: now)
+    providers = {"requirement": requirement_binds, "requirement_review": requirement_review_binds}
+    b = ApprovalGuards(Directory({"olivia": {"kind": "human", "roles": ["owner"]}}), providers, clock=lambda: now,
+                       spec_quality=spec_quality_problem)   # cp22 F-runtime-02: C's real requirement-quality gate
     guards = {p.split("(")[0].strip(): (lambda ctx: True) for t in k.transitions.values() for p in t.pre}
     guards.update(b.guards())
     guards.update({n: dispatch_by_machine(n, ps) for n, ps in b.machine_scoped().items()})
@@ -713,8 +714,13 @@ def test_spec_approval_through_the_real_approval_effects_and_guards(tmp_path):
     effects = {e: (lambda ctx: None) for e, v in k.effect_registry.items() if v.get("timing") == "in_txn"}
     effects.update(make_effects(providers, clock=lambda: now))
     eng = TransitionEngine(store, guards=guards, effects=effects)
-    svc = RequirementsService(eng, approvals=Approvals(), jobs=Jobs(), clock=lambda: TS)
     approvals = ApprovalService(eng, clock=lambda: now)
+    # checkpoint 23 pass 2 P2-RV-02: the REVIEW ask of the requirement review is B's real approval (its required role
+    # is what the decider must hold), so C is composed onto B's ApprovalService as the plane composes it
+    from asmh.sched.composition import ApprovalsPort
+    svc = RequirementsService(eng, approvals=ApprovalsPort(approvals, lambda subject: PRJ), jobs=Jobs(),
+                              clock=lambda: TS,
+                              human_roles=b.directory.human_roles)   # checkpoint 23 B2: the trusted directory
     asm = {"id": "ASM-1", "statement": "EUR only", "basis": "AGENT_INFERENCE", "risk_if_wrong": "MEDIUM",
            "owner": "owner", "validation_status": "UNVALIDATED", "affects": []}
     rep = report(assumptions=[asm])
@@ -733,6 +739,23 @@ def test_spec_approval_through_the_real_approval_effects_and_guards(tmp_path):
         approvals.grant(apr.entity_id, owner, "sha256:" + "0" * 64, acknowledged_assumptions=["ASM-1"])
     with pytest.raises(ValidationError, match="acknowledge"):
         approvals.grant(apr.entity_id, owner, rec["binds_digest"])
+    # cp22 F-runtime-02: no SPEC grant without the human REQUIREMENT_REVIEW of the current set
+    with pytest.raises(PreconditionFailed):
+        approvals.grant(apr.entity_id, owner, rec["binds_digest"], acknowledged_assumptions=["ASM-1"])
+    from asmh.core.api import ReadView
+    from asmh.req.review import STAKEHOLDER_CLASSES
+    smap = [{"class": c, "concerns": ["x"], "status": "NOT_APPLICABLE", "reason": "test", "stakeholder_ids": []}
+            for c in STAKEHOLDER_CLASSES]
+    eng.put_record("stakeholder_map", PRJ, {"map": smap, "digest": __import__("asmh.req.review", fromlist=["x"]).stakeholder_map_digest(smap)}, project_id=PRJ,
+                   actor={"id": "asmh-requirements", "kind": "service"}, idempotency_key="map")
+    rv, rapr = svc.record_quality_review(PRJ, reviewer=owner, verdicts={i: {"verdict": "PASS", "evidence": "checked"} for i in quality_items([rid])},
+                                         idempotency_key="qr")
+    with store.read() as u:
+        rbinds = requirement_review_binds(ReadView(u), rv)
+    rrec = approvals.record(rapr)                            # C opened the review's REVIEW ask through B
+    assert rrec["kind"] == "REVIEW" and rrec["state"] == "REQUESTED" and rrec["scope"]["target"] == f"requirement_review/{rv}"
+    approvals.grant(rapr, owner, rrec["binds_digest"])
+    assert approvals.record(rapr)["state"] == "GRANTED" and rbinds
     p = svc.get("requirement", rid)
     with pytest.raises(PreconditionFailed):                  # Q02 refused while the SPEC approval is not granted
         eng.transition(Command("requirement", rid, "Q02", p.version, owner, "q02-early", PRJ))

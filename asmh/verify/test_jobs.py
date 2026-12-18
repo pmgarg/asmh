@@ -26,6 +26,13 @@ requirement stays PROPOSED until a human TEST_REVIEW is granted (FR-VR-06), whic
   ``record:test_rework`` records (one per (key, attempt slot), created with expected_version 0, so restarts, duplicate
   steps and concurrent steps never exceed the bound); then the obligation is ESCALATED to the owner (an ESCALATION
   approval, no task). Nothing is granted, no reviewer or check changes: the new test needs its own TEST_REVIEW.
+  Checkpoint 23 pass 3 (escalation class): with the plane's WaitBounds (``waits``) that escalation is a bounded ASK-ONLY
+  wait (key :func:`rework_wait_key`, the project not held, as before): bound to the wait's escalation digest, asked again
+  when it lapses undecided (EXPIRED, REVOKED, STALE), the owner's GRANT used once (the spent slot is RELEASED: one more
+  bounded round of MAX_REWORK rework jobs for the order key; the wait DISPOSED), a DENY durable (never asked again,
+  listed by ``WaitBounds.denied``; the owner re-opens it). Without WaitBounds the bare approval port asks again on a
+  lapse with a NEW idempotency key (before, the reused key and the "any ESCALATION names this record" check swallowed
+  every later ask), at most MAX_ESCALATION_ASKS times, then reports REWORK_ESCALATION_UNDECIDED.
 * Fail closed: no current design record or no valid compilation -> nothing to order (P07 refuses anyway); no protected
   store composed -> ``NO_STORE`` and nothing ordered.
 """
@@ -138,6 +145,13 @@ def review_request_port(approvals: Any, store_of: Callable[[str], Any], *, reque
 ORDER_KEY = "test_order"
 REWORK_RECORD = "test_rework"
 MAX_REWORK = 2          # CR-0016 revision 2: rework jobs per order key before the obligation escalates to the owner
+MAX_ESCALATION_ASKS = 3     # TBC (owner-tunable): asks of one rework escalation through the bare approval port
+LIVE_ASK = ("REQUESTED", "GRANTED", "DENIED")
+
+
+def rework_wait_key(key: str) -> str:
+    """WaitBounds key of the owner escalation of order key ``key`` whose rework bound is spent (checkpoint 23 pass 3)."""
+    return f"test-rework:{key}"
 OPERATOR_ID = "asmh-eval-operator"
 
 
@@ -191,6 +205,7 @@ class ProtectedTestJobs:
     risk_class: str = "MEDIUM"
     max_attempts: int = 2
     approvals: Any = None                         # B's ApprovalService (bind_reviews re-requests through it)
+    waits: Any = None                             # the plane's WaitBounds: a spent bound's escalation is a bounded wait
     review_role: str = "reviewer"
 
     def _read(self, project_id: str):
@@ -236,7 +251,7 @@ class ProtectedTestJobs:
             reworks = [thaw(p.data) for p in view.projections(f"record:{REWORK_RECORD}")
                        if p.data.get("project_id") == project_id]
             answered = {r.get("dispute") for r in reworks if r.get("dispute")}
-            spent = {r["key"]: r["id"] for r in reworks if r.get("status") == "ESCALATED"}
+            spent = {r["key"]: r for r in reworks if r.get("status") == "ESCALATED"}
             # run 35: a dispute the failure route raised and no rework slot answered yet (one per obligation)
             disputes = {p.data["obligation_id"]: thaw(p.data) for p in view.projections(f"record:{DISPUTE_RECORD}")
                         if p.data.get("project_id") == project_id and p.entity_id not in answered}
@@ -256,8 +271,12 @@ class ProtectedTestJobs:
             refs, key = self._refs_key(o, reqs, ddig)
             prior = jobs.get(key)
             if key in spent:                    # the rework bound of this key is spent: the owner decides, no new job
-                out.append({"obligation": oid, "action": "REWORK_ESCALATED", "rework": spent[key],
-                            "reason": "the rework bound of this obligation is spent; the owner's escalation decides"})
+                act = {"action": "REWORK_ESCALATED"}
+                if self.waits is not None:      # the bounded wait: a lapsed ask asked again, a decision used once
+                    act = self._escalation_wait(project_id, spent[key])
+                out.append({"obligation": oid, "rework": spent[key]["id"],
+                            "reason": "the rework bound of this obligation is spent; the owner's escalation decides",
+                            **act})
                 continue
             dispute = disputes.get(oid)
             if dispute is not None and (prior is None or prior.state in ENDED):
@@ -420,7 +439,7 @@ class ProtectedTestJobs:
         if newer_pending:
             return {**base, "action": "DENIED", "reason": "a newer test of this obligation is under review"}
         n = len(mine)
-        escalate = n >= MAX_REWORK
+        escalate = self._bound_spent(mine)
         rid = rework_id(project_id, key, n + 1)
         tid = None if escalate else rework_task_id(rid)
         reason = [{"type": "REVIEW_DENIED", "id": approval_id, "record": h, "digest": item["body_digest"],
@@ -462,7 +481,7 @@ class ProtectedTestJobs:
         if spent is not None:
             return {**base, **self._escalate(project_id, spent, item), "rework": spent["id"]}
         n = len(mine)
-        escalate = n >= MAX_REWORK
+        escalate = self._bound_spent(mine)
         rid = rework_id(project_id, key, n + 1)
         tid = None if escalate else rework_task_id(rid)
         reason = [{"type": "TEST_DISPUTED", "id": dispute["id"], "record": item["handle"], "digest": item["body_digest"],
@@ -488,23 +507,85 @@ class ProtectedTestJobs:
             return {**base, **self._escalate(project_id, body, item), "rework": rid}
         return {**base, "action": "REWORK_ORDERED", "rework": rid, "task": tid, "attempt": n + 1}
 
+    @staticmethod
+    def _bound_spent(mine: list) -> bool:
+        """The rework bound of an order key: MAX_REWORK rework jobs per owner round (each owner GRANT of the spent
+        bound's escalation, a RELEASED slot, allows one more round; checkpoint 23 pass 3)."""
+        done = sum(1 for r in mine if r.get("status") == "REWORK_TASK")
+        released = sum(1 for r in mine if r.get("status") == "RELEASED")
+        return done >= MAX_REWORK * (released + 1)
+
     def _escalate(self, project_id: str, body: Mapping, item: Mapping) -> dict:
         """The owner's ESCALATION for an obligation whose rework bound is spent (no task). Requested after the
-        ESCALATED record commits; a later step re-requests it only when no ESCALATION names this record."""
+        ESCALATED record commits. With WaitBounds: :meth:`_escalation_wait`. With the bare approval port, a later step
+        re-requests it when no LIVE ask (REQUESTED, GRANTED, DENIED) names this record: a lapsed one (EXPIRED,
+        REVOKED, STALE) is asked again under a new idempotency key, at most MAX_ESCALATION_ASKS asks."""
+        if self.waits is not None:
+            return self._escalation_wait(project_id, body)
         target = f"{REWORK_RECORD}/{body['id']}"
         with self.engine.store.read() as u:
-            have = [p.entity_id for p in ReadView(u).projections("approval")
-                    if p.data.get("project_id") == project_id and p.data.get("kind") == "ESCALATION"
-                    and (p.data.get("scope") or {}).get("target") == target]
-        if have:
-            return {"action": "REWORK_ESCALATED", "escalation": have[0]}
+            asks = sorted(((p.data.get("created_at") or "", p.entity_id, p.state) for p in ReadView(u).projections("approval")
+                           if p.data.get("project_id") == project_id and p.data.get("kind") == "ESCALATION"
+                           and (p.data.get("scope") or {}).get("target") == target))
+        live = [a for _, a, st in asks if st in LIVE_ASK]
+        if live:
+            return {"action": "REWORK_ESCALATED", "escalation": live[-1]}
         if self.approvals is None:
             return {"action": "REWORK_ESCALATED", "reason": "no approval service composed to reach the owner"}
+        if len(asks) >= MAX_ESCALATION_ASKS:
+            return {"action": "REWORK_ESCALATION_UNDECIDED", "escalation": asks[-1][1], "asks": len(asks),
+                    "reason": f"{len(asks)} owner asks of this spent rework bound lapsed undecided"}
         eid = self.approvals.request(
             project_id=project_id, kind="ESCALATION", scope={"action": "approve.ESCALATION", "target": target},
             binds=review_binds(item), subject=(REVIEW_SUBJECT, item["handle"]), requested_by=dict(CONTROLLER),
-            required_role="owner", expires_in_s=REVIEW_EXPIRES_S, idempotency_key=f"test-rework-escalation:{body['id']}")
-        return {"action": "REWORK_ESCALATED", "escalation": eid}
+            required_role="owner", expires_in_s=REVIEW_EXPIRES_S,
+            idempotency_key=f"test-rework-escalation:{body['id']}:{len(asks) + 1}")   # a new ask per lapse
+        return {"action": "REWORK_ESCALATED", "escalation": eid, **({"asks": len(asks) + 1} if asks else {})}
+
+    def _escalation_wait(self, project_id: str, body: Mapping) -> dict:
+        """Checkpoint 23 pass 3: the spent bound's escalation as a bounded ASK-ONLY wait of the order key. The owner's
+        GRANT of THIS slot's ask (owner_decision: the wait's own ask, bound to its escalation digest) is used once:
+        the slot is RELEASED (one more bounded round) and the wait DISPOSED. A GRANT of an earlier slot's ask (its use
+        committed, its disposal lost) is disposed of and never applied to this slot. A DENY is durable (REWORK_DENIED:
+        never asked again, listed by WaitBounds.denied). A lapsed ask is asked again by ``escalate`` (REASK)."""
+        key = rework_wait_key(body["key"])
+        dec = self.waits.owner_decision(project_id, key)
+        if dec is not None and dec[0] == "GRANTED":
+            mine = ((self.waits.record(project_id, key) or {}).get("escalation") or {}).get("details") or {}
+            if mine.get("rework") == body["id"]:
+                if not self._release_slot(project_id, body["id"], dec[1]):
+                    return {"action": "REWORK_ESCALATED", "escalation": dec[1],
+                            "reason": "another step is using the owner's decision; re-read next step"}
+                self.waits.dispose(project_id, key, approval=dec[1])
+                return {"action": "REWORK_RELEASED", "escalation": dec[1],
+                        "reason": f"the owner granted another bounded round of {MAX_REWORK} rework jobs"}
+            self.waits.dispose(project_id, key, approval=dec[1])     # an earlier slot's decision: already used
+        r = self.waits.escalate(
+            project_id, key,
+            f"the rework bound of protected-test obligation {body.get('obligation_id')} is spent ({body.get('attempt')} "
+            f"rework slots): the owner decides (GRANT: another bounded round of {MAX_REWORK}; DENY: no more rework)",
+            details={"rework": body["id"], "obligation": body.get("obligation_id"), "key": body["key"],
+                     "handle": body.get("handle"), "digest": body.get("digest")},
+            hold=False)                         # ask-only, as before: a spent rework bound never held the project
+        if r["action"] == "DENIED":
+            return {"action": "REWORK_DENIED", "escalation": r.get("escalation"),
+                    "reason": "the owner denied more rework of this obligation (durable; only the owner re-opens it)"}
+        return {"action": "REWORK_ESCALATED", "escalation": r.get("escalation"),
+                **({"asked_again": True} if r["action"] == "ESCALATION_REASKED" else {})}
+
+    def _release_slot(self, project_id: str, rid: str, approval: str) -> bool:
+        with self.engine.store.read() as u:
+            p = ReadView(u).projection(f"record:{REWORK_RECORD}", rid)
+        if p is None or p.data.get("status") != "ESCALATED":
+            return False
+        try:
+            self.engine.put_record(REWORK_RECORD, rid, {**thaw(p.data), "status": "RELEASED",
+                                                        "released": {"approval": approval, "at": self.clock()}},
+                                   project_id=project_id, actor=dict(CONTROLLER),
+                                   idempotency_key=f"test-rework-release:{rid}", expected_version=p.version)
+            return True
+        except Conflict:
+            return False
 
     def _task_data(self, project_id: str, rec, ddig: str, obligation: Mapping, refs: list, key: str, *, tid: str = "",
                    rework: Mapping | None = None, reason: list | None = None) -> dict:
@@ -547,5 +628,5 @@ class ProtectedTestJobs:
         return tid
 
 
-__all__ = ["ENDED", "MAX_REWORK", "ORDER_KEY", "REWORK_RECORD", "ProtectedTestJobs", "decision_checks", "criterion_requirement", "protected_test_binds", "review_binds",
+__all__ = ["ENDED", "MAX_ESCALATION_ASKS", "MAX_REWORK", "rework_wait_key", "ORDER_KEY", "REWORK_RECORD", "ProtectedTestJobs", "decision_checks", "criterion_requirement", "protected_test_binds", "review_binds",
            "review_request_port", "rework_id", "rework_task_id"]

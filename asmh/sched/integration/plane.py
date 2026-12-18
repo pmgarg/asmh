@@ -26,9 +26,9 @@ from asmh.core.api import ValidationError
 from asmh.sched.integration.controller import IntegrationController
 from asmh.sched.turns import sandbox_worker
 from asmh.sched.integration.worker import IntegrationWorker, merge_checks
-from asmh.verify.api import (EvidencePublisher, HumanJudgedReview, ProductValidation, SystemVerification,
-                             VerifierService, build_jobs, product_qualification, system_evidence, system_jobs,
-                             verification_versions)
+from asmh.verify.api import (EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation,
+                             SystemVerification, VerifierService, build_jobs, product_qualification, system_evidence,
+                             system_jobs, verification_versions)
 
 PLANE_FORMAT = "asmh-verification-plane/1"
 
@@ -50,6 +50,8 @@ class VerificationPlane:
     # test review binds its packet generations to it)
     product_qualification: Callable[[Any, str], Any] | None = None
     checks: Any = None
+    # cp22 Fverify-07: the project's verification environment currency (live identity, pin, owner recovery)
+    environment: Any = None
     integration: IntegrationController | None = None
     worker: IntegrationWorker | None = None
     composed: dict = field(default_factory=dict)
@@ -85,13 +87,24 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                        candidate_source_of: Callable[[str], Any] | None = None,
                        dependencies: Callable[..., Any] | None = None,
                        merge_ports: Mapping[str, Any] | None = None, controller: Any = None,
-                       services_of: Callable[[str], Mapping] = lambda _pid: {}) -> VerificationPlane:
+                       services_of: Callable[[str], Mapping] = lambda _pid: {},
+                       dependency_lockfile: Path | None = None,
+                       verification_config_of: Callable[[], Mapping] | None = None,
+                       environment_ttl_s: float | None = None) -> VerificationPlane:
     """Compose the plane of ``project_id`` on ``cp`` (module doc). ``policy`` = {"version", "digest"} of the policy
     bundle in force (the evidence binds it); ``repo_of(task data)`` the candidate repository of a build task;
     ``system_repo_of(pid)`` the integrated product repository; ``dependencies`` B's dependency controller install port
     (CP16-04). With ``merges`` the integration side is composed too: ``host`` (the product repository host),
     ``repo_name``, ``policy_allows``, ``human_roles`` (B's role records: QA and judged review are human) and
-    ``qa_signers`` (the protected QA signer register) are then required."""
+    ``qa_signers`` (the protected QA signer register) are then required.
+
+    cp22 Fverify-07 (owner decision 2026-12-18, K3 sections 1 and 3): the verification environment is read LIVE from
+    this composition (asmh.verify.env_currency.EnvironmentCurrency over ``executor``, ``dependency_lockfile`` (default:
+    the verifier runner image's hash-pinned requirements) and ``verification_config_of`` (default: the verifier's
+    configuration in force with ``harness_version``)), pinned for the project at its first verification, bound by every
+    new evidence record (VerifierService ``identity_of``) and passed as ``environment_digest_of`` to every composed
+    currency reader (task/T12 and merge versions, P12 system evidence, product qualification), so evidence of another
+    environment reads STALE at every gate; ``environment_ttl_s`` bounds how long a read identity is reused."""
     _need(executor=executor, workdir=workdir, evidence_producer=evidence_producer, evidence_store_of=evidence_store_of,
           evidence_status=evidence_status, policy=policy, harness_version=harness_version, product_of=product_of,
           repo_of=repo_of, run_result_of=run_result_of, system_repo_of=system_repo_of,
@@ -117,14 +130,21 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     # S1.9.6 (checkpoint 19): level 4 falls back to a human semantic review (no calibrated judge before phase 4); with
     # no human role records there is no reviewer and level 4 stays UNVERIFIABLE (never PASS)
     semantic = HumanJudgedReview(cp.engine, cp.approvals, human_roles=human_roles) if human_roles is not None else None
+    env = EnvironmentCurrency(cp.engine, project_id, executor, lockfile=dependency_lockfile,
+                              config_of=verification_config_of, harness_version=harness_version, clock=cp.clock.iso,
+                              **({"ttl_s": environment_ttl_s} if environment_ttl_s is not None else {}))
     verifier = VerifierService(executor, store, work / "verify",
                                **({"dependencies": dependencies} if dependencies is not None else {}),
-                               semantic_review=semantic)
+                               semantic_review=semantic, identity_of=env.verification_identity)
     publisher = EvidencePublisher(evidence_producer, evidence_store_of(project_id), project_id, cp.clock.iso,
                                   {"version": policy["version"], "digest": policy["digest"]}, harness_version)
     vc = controller if controller is not None else cp.verification(verifier, publisher)
     if getattr(vc, "checkpoint", None) is None and getattr(cp, "checkpoints", None) is not None:
         vc.checkpoint = cp.checkpoints.write          # S1.3.1: VERIFICATION checkpoints of verifying tasks
+    if hasattr(vc, "waits") and getattr(vc, "waits", None) is None:
+        vc.waits = getattr(cp, "waits", None)        # checkpoint 23 B7: task verification waits are bounded too
+    if isinstance(getattr(vc, "environment_problem_of", None), dict):
+        vc.environment_problem_of[project_id] = env.problem     # Fverify-07: a changed environment waits, never routes
     build_job = build_jobs(cp.engine, repo_of=repo_of, product_of=product_of, protected_store_of=store_of,
                            run_result_of=run_result_of)
     system = SystemVerification(cp.engine, verifier, publisher, cp.clock.iso)
@@ -132,17 +152,26 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     # the control plane's route (C03 drives the project lifecycle): a repairable FAIL of the current system request
     # sends the project back to IMPLEMENTATION with a PLANNING task; the guard re-reads the record (never by hand)
     system.on_failure = getattr(cp, "route_system_failure", None)
+    # checkpoint 23 B7: UNVERIFIABLE (no K2 transition) is re-run once, then held and escalated by the control plane;
+    # a request whose inputs stay missing is a bounded, durable wait
+    system.on_limitation = getattr(cp, "route_system_limitation", None)
+    system.waits = getattr(cp, "waits", None)
     system_job = system_jobs(cp.engine, repo_of=system_repo_of, product_of=product_of, protected_store_of=store_of)
     policy_digest_of = (lambda _pid: policy["digest"])
+    env_of = env.current_digest              # Fverify-07: the live, pinned environment, never the record's own
     plane = VerificationPlane(project_id, verifier, publisher, vc, build_job, system, system_job,
-                              composed={"format": PLANE_FORMAT, "merges": bool(merges)})
-    plane.versions = verification_versions(cp.engine, store_of, policy_digest_of=policy_digest_of)
+                              composed={"format": PLANE_FORMAT, "merges": bool(merges)}, environment=env)
+    plane.versions = verification_versions(cp.engine, store_of, policy_digest_of=policy_digest_of,
+                                           environment_digest_of=env_of)
     plane.system_evidence = system_evidence(evidence_store_of=evidence_store_of, protected_store_of=store_of,
-                                            evidence_status=evidence_status, policy_digest_of=policy_digest_of)
+                                            evidence_status=evidence_status, policy_digest_of=policy_digest_of,
+                                            environment_digest_of=env_of)
     plane.product_qualification = product_qualification(evidence_store_of=evidence_store_of,
                                                         protected_store_of=store_of, evidence_status=evidence_status,
-                                                        policy_digest_of=policy_digest_of)
+                                                        policy_digest_of=policy_digest_of,
+                                                        environment_digest_of=env_of)
     if not merges:
+        _register_currency(cp, plane)
         return plane
     _need(host=host, repo_name=repo_name, policy_allows=policy_allows, human_roles=human_roles, qa_signers=qa_signers)
     (work / "product").mkdir(parents=True, exist_ok=True)
@@ -157,13 +186,14 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     # checks read the CLI records with it
     plane.system_evidence = system_evidence(evidence_store_of=evidence_store_of, protected_store_of=store_of,
                                             evidence_status=evidence_status, policy_digest_of=policy_digest_of,
-                                            product_suite_of=pv.product_suite)
+                                            environment_digest_of=env_of, product_suite_of=pv.product_suite)
     plane.product_qualification = product_qualification(evidence_store_of=evidence_store_of,
                                                         protected_store_of=store_of, evidence_status=evidence_status,
                                                         policy_digest_of=policy_digest_of,
+                                                        environment_digest_of=env_of,
                                                         product_suite_of=pv.product_suite)
     plane.versions = verification_versions(cp.engine, store_of, policy_digest_of=policy_digest_of,
-                                           product_suite_of=pv.product_suite)
+                                           environment_digest_of=env_of, product_suite_of=pv.product_suite)
     versions = plane.versions
     plane.checks = merge_checks(cp.engine, evidence_store_of=evidence_store_of, evidence_status=evidence_status,
                                 current_versions_of=lambda pid, d: versions(pid, d), policy_allows=policy_allows,
@@ -177,8 +207,39 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                                                       protected=set(protected_branches))})
     plane.worker = IntegrationWorker(lambda pid: ctl if pid == project_id else None, verifier,
                                      job_of=lambda t: build_job({"subject": {"id": t}}), clock=cp.clock.iso, product=pv,
+                                     waits=getattr(cp, "waits", None),               # checkpoint 23 B7
                                      **({"candidate_source_of": candidate_source_of} if candidate_source_of else {}))
+    _register_currency(cp, plane)
     return plane
 
 
-__all__ = ["PLANE_FORMAT", "VerificationPlane", "verification_plane"]
+def _register_currency(cp: Any, plane: Any) -> None:
+    """Checkpoint 23 full review Fverify-03: the control plane's T12/T22/P10/P12 currency readers of this project are
+    the plane's env-bound ones (never a free constructor kwarg that may read the record's own environment)."""
+    reg = getattr(cp, "register_currency", None)
+    if callable(reg):
+        reg(plane.project_id, plane.versions, plane.system_evidence)
+
+
+def currency_problem(cp: Any, plane: Any) -> str | None:
+    """Why the control plane's currency readers of the plane's project are not the plane's readers bound to the
+    plane's own live verification environment (None: they are). The qualified trial runner refuses on any."""
+    env = getattr(plane, "environment", None)
+    current = getattr(env, "current_digest", None)
+    if current is None:
+        return "the verification plane composes no live verification environment (Fverify-03)"
+    port = (getattr(cp, "currency_ports", None) or {}).get(getattr(plane, "project_id", None))
+    if port is None:
+        return f"no currency readers of project {plane.project_id} are registered on the control plane (Fverify-03)"
+    if port[0] is not plane.versions or port[1] is not plane.system_evidence:
+        return (f"the control plane's currency readers of project {plane.project_id} are not its verification "
+                "plane's (Fverify-03)")
+    for name, fn in (("task/merge versions", plane.versions), ("system evidence", plane.system_evidence),
+                     ("product qualification", getattr(plane, "product_qualification", None))):
+        if getattr(fn, "environment_digest_of", None) != current:
+            return (f"the {name} currency reader of project {plane.project_id} is not bound to the plane's live "
+                    "verification environment (Fverify-03)")
+    return None
+
+
+__all__ = ["PLANE_FORMAT", "VerificationPlane", "currency_problem", "verification_plane"]

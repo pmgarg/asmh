@@ -60,9 +60,37 @@ def _paid_env(tmp_path: Path) -> dict:
     no key (nothing can be read or spent)."""
     home = tmp_path / "home"
     home.mkdir(parents=True, exist_ok=True)
-    return {"ASMH_MODEL_LEDGER": str(_ledger(tmp_path / "gov.json")), "ASMH_LEDGER_RUN": "bench-1",
+    from asmh.evals import trusted_manifest as TM     # CP22-02: the hash-pinned wheel store of the runner (setup only)
+    return {"ASMH_WHEEL_STORE": str(TM.default_store().resolve()),
+            "ASMH_MODEL_LEDGER": str(_ledger(tmp_path / "gov.json")), "ASMH_LEDGER_RUN": "bench-1",
             "ASMH_RESERVATION_REGISTRY": str(tmp_path / "reg" / "consumed.json"), "HOME": str(home),
             "HTTPS_PROXY": "http://127.0.0.1:9"}
+
+
+def _gate_pass(rt, env: dict) -> dict:
+    """Checkpoint 22 FEVALS-05: a paid step runs only after a passing $0 replay of this commit in this dispatch
+    (asmh.evals.replay_gate.require_gate_pass, after the identity check). For the clean controls below, record one for
+    the fixture checkout under the step's own runner config (a test seal key), as tools/replay_checks.py would."""
+    from asmh.evals import replay_gate as RG
+    from asmh.evals import run_archive as RA
+    key = Path(env["HOME"]) / ".config" / "asmh" / "run-archive-seal.key"
+    old = os.environ.get(RA.SEAL_KEY_ENV)
+    os.environ[RA.SEAL_KEY_ENV] = str(key)
+    try:
+        assert RA._seal_key(create=True)[0] is not None
+        # CP22-04: a passing replay of an owner-authorized inventory (setup of the clean control only); cp23
+        # F-EVALS-01: with archive history (an empty one passes only under a current owner root of trust)
+        # cp23 fix wave 2: anchored by the owner's chain-head checkpoint (replay_gate.archive_checkpoint_status)
+        RG.record_gate_pass({"ok": True, "history": RA.HISTORY, "inventory": {
+                                "owner_authorized": True, "checkpoint": {"ok": True, "id": "sha256:test-checkpoint",
+                                                                          "generation": 1}}},
+                            commit=RG.checkout_commit(rt.checkout))
+    finally:
+        if old is None:
+            os.environ.pop(RA.SEAL_KEY_ENV, None)
+        else:
+            os.environ[RA.SEAL_KEY_ENV] = old
+    return {**env, RA.SEAL_KEY_ENV: str(key)}
 
 
 # ================================================================== C1-02: the paid benchmark tools
@@ -154,7 +182,7 @@ def test_c1_02_the_paid_benchmark_trial_refuses_before_its_artefacts_key_or_gate
     assert bad.returncode != 0 and REFUSED in out and INJECTED in out, out[-3000:]
     assert "pinned artefact" not in out and not (tmp_path / "out").exists(), out[-3000:]
     (rt.checkout / INJECTED).unlink()
-    ok = _run(rt, args, env=_paid_env(tmp_path / "b"))
+    ok = _run(rt, args, env=_gate_pass(rt, _paid_env(tmp_path / "b")))
     out = ok.stdout + ok.stderr
     assert ok.returncode == 1 and REFUSED not in out and "is not the pinned artefact" in out, out[-3000:]
 
@@ -186,7 +214,7 @@ def test_c1_02_the_paid_pipeline_baseline_refuses_before_it_reads_a_key(rt, tmp_
     assert bad.returncode != 0 and REFUSED in out and INJECTED in out, out[-3000:]
     assert ".config/asmh" not in out and "file_secret" not in out, out[-3000:]
     (rt.checkout / INJECTED).unlink()
-    ok = _run(rt, args, env=_paid_env(tmp_path / "b"))
+    ok = _run(rt, args, env=_gate_pass(rt, _paid_env(tmp_path / "b")))
     out = ok.stdout + ok.stderr
     assert ok.returncode != 0 and REFUSED not in out and ".config/asmh" in out, out[-3000:]     # the (absent) key
 
@@ -209,9 +237,9 @@ def test_c1_03_the_isolated_gate_refuses_a_variable_a_later_step_would_honour(rt
     evil.mkdir()
     (evil / "sitecustomize.py").write_text(EVIL_SITE)
     v = value.format(evil=evil, tmp=tmp_path)
-    r = _run(rt, ["-X", f"pycache_prefix={tmp_path / 'pyc'}", "tools/execution_gate.py"], env={var: v})
+    r = _run(rt, ["-S", "-X", f"pycache_prefix={tmp_path / 'pyc'}", "tools/execution_gate.py"], env={var: v})
     assert r.returncode == 1 and f"${var} is set" in r.stderr and not r.stdout, r.stdout[-2000:] + r.stderr[-2000:]
-    clean = _run(rt, ["-X", f"pycache_prefix={tmp_path / 'pyc'}", "tools/execution_gate.py"])
+    clean = _run(rt, ["-S", "-X", f"pycache_prefix={tmp_path / 'pyc'}", "tools/execution_gate.py"])
     assert clean.returncode == 0, clean.stderr[-3000:]
 
 
@@ -295,7 +323,7 @@ def _site(venv: Path) -> Path:
 
 
 def _gate(rt, python: Path, tmp_path: Path) -> subprocess.CompletedProcess:
-    return _run(rt, ["-X", f"pycache_prefix={tmp_path / 'pyc'}", "tools/execution_gate.py"], python=python)
+    return _run(rt, ["-S", "-X", f"pycache_prefix={tmp_path / 'pyc'}", "tools/execution_gate.py"], python=python)
 
 
 def _b64(data: bytes) -> str:
@@ -313,7 +341,9 @@ def test_c1_07_reviewer_probe_a_planted_pth_in_the_in_checkout_venv_is_refused_a
     (_site(rt.checkout / ".venv") / "zz_evil.pth").write_text(
         f"import pathlib; pathlib.Path({str(marker)!r}).write_text('EVIL .pth ran before the gate')\n")
     bad = _gate(rt, python, tmp_path)
-    assert marker.exists()                                   # it did run: the gate must not pass it
+    # checkpoint 23 CP22-02: the gate now starts -I -S, so the planted start-up code does NOT run before the check
+    # (before: `assert marker.exists()`, it ran first); the gate still refuses it by name
+    assert not marker.exists()
     assert bad.returncode == 1 and "zz_evil.pth" in bad.stderr and not bad.stdout, bad.stderr[-3000:]
 
 

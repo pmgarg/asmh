@@ -30,6 +30,11 @@ jobs:
     # asmh-paid runs paid or stateful work, so a reservation is never used once on each runner
     runs-on: [self-hosted, linux, kvm, asmh-paid]
     timeout-minutes: 45
+    env:
+      # cp23 fix wave 2 (P2-EVALS-01): no Python process of this paid job writes bytecode into the pinned
+      # interpreter, the environment or the checkout (the -I steps also run -B / a fresh pycache_prefix;
+      # PYTHONPYCACHEPREFIX is not set job-wide: the execution identity refuses it)
+      PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Authoritative model-spend ledger from the protected governance ref (never the dispatched checkout's copy)
@@ -39,10 +44,35 @@ jobs:
           git fetch --no-tags --depth=1 origin +refs/heads/governance/phase1-controls:refs/remotes/origin/governance/phase1-controls
           git show origin/governance/phase1-controls:governance/budget/model-spend.json > "$ASMH_MODEL_LEDGER"
           test -s "$ASMH_MODEL_LEDGER"
+      - name: Reviewer register from the protected governance ref (verifies owner-signed replay invalidations; never the checkout's copy)
+        env:
+          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
+        run: |
+          git show origin/governance/phase1-controls:governance/reviewers/register.json > "$ASMH_REVIEWER_REGISTER"
+          test -s "$ASMH_REVIEWER_REGISTER"
+      - name: Archive chain checkpoints from the protected governance ref (the owner-signed chain heads the replay gate requires; never the checkout's copy; cp23 F-EVALS-01)
+        env:
+          ASMH_ARCHIVE_CHECKPOINTS: ${{ runner.temp }}/archive-chain-checkpoints.json
+        run: |
+          git fetch --no-tags --depth=1 origin +refs/heads/governance/phase1-controls:refs/remotes/origin/governance/phase1-controls
+          git show origin/governance/phase1-controls:governance/archive-chain-checkpoints.json > "$ASMH_ARCHIVE_CHECKPOINTS"
+          test -s "$ASMH_ARCHIVE_CHECKPOINTS"
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
-      - run: uv sync --frozen
+      - name: "Interpreter pin (USD 0, CP23 F-EVALS-02, P2-EVALS-01): the system interpreter's bytes, bytecode caches included, against the committed governance pin, with coreutils/git only, before any Python runs (uv sync starts the interpreter)"
+        run: |
+          sh tools/verify_interpreter_pin.sh /usr/bin/python3.12
+          echo "UV_PYTHON=/usr/bin/python3.12" >> "$GITHUB_ENV"
+          echo "UV_PYTHON_DOWNLOADS=never" >> "$GITHUB_ENV"
+      - name: "uv sync (P2-EVALS-01: the interpreter it starts writes no bytecode and reads none of the installation's caches)"
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: PYTHONPYCACHEPREFIX="$(mktemp -d)" uv sync --frozen
+      - name: "Interpreter pin (USD 0, CP23 F-EVALS-02, P2-EVALS-01): the venv's interpreter is the pinned one (readlink, pyvenv.cfg home) and still byte for byte the pin, bytecode caches included"
+        run: sh tools/verify_interpreter_pin.sh .venv/bin/python
+      - name: "Hash-pinned wheels of uv.lock (USD 0, CP22-02): content-addressed store, every artifact verified against the lock before it is kept"
+        run: .venv/bin/python -I -S -B -X pycache_prefix="$(mktemp -d)" tools/execution_gate.py fetch --wheels "$HOME/.cache/asmh-wheels"
       - name: "Execution identity (USD 0, CP21-04): a clean immutable checkout and an interpreter loading nothing outside it, before anything of the checkout runs"
-        run: uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py
+        run: .venv/bin/python -I -S -X pycache_prefix="$RUNNER_TEMP/pyc-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py --wheels "$HOME/.cache/asmh-wheels"
       - name: Smoke tool present on this commit
         run: test -f tools/pi_smoke.py && test -f tools/build_pi_image.sh
       - name: Aggregate model budget (owner cap across all workstreams and runners; review 2026-12-12 item 7)
@@ -53,11 +83,19 @@ jobs:
         run: python3 -I tools/model_budget.py check --reservation "$LEDGER_RUN" --usd "$BUDGET" --purpose smoke --ledger "$ASMH_MODEL_LEDGER"
       - name: Pi runtime image (pinned Node and Pi lockfile, hash-checked)
         run: bash tools/build_pi_image.sh
+      - name: Replay current checks over archived real agent output (USD 0; no paid run if it fails; checkpoint 22 FEVALS-05)
+        # a regression, a NEW check refusing a bound positive, or an incomplete archive fails; a pass is recorded for
+        # this commit and run and the paid tool requires it (asmh.evals.replay_gate); prints no test body
+        env:
+          ASMH_ARCHIVE_CHECKPOINTS: ${{ runner.temp }}/archive-chain-checkpoints.json
+          PYTHONDONTWRITEBYTECODE: "1"
+          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
+        run: PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --frozen python -B tools/replay_checks.py "$HOME/asmh-run-archive"
       - name: "Execution identity again just before the paid smoke (USD 0, CP21-04): earlier steps left nothing in the checkout"
-        run: uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-gate2-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py
+        run: .venv/bin/python -I -S -X pycache_prefix="$RUNNER_TEMP/pyc-gate2-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py --wheels "$HOME/.cache/asmh-wheels"
       - name: One real-model Pi run through B's gateway (spends at most the budget)
         env:
           BUDGET: ${{ inputs.budget_usd }}
           LEDGER_RUN: ${{ inputs.ledger_run }}
           ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
-        run: uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-smoke-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/pi_smoke.py --budget-usd "$BUDGET" --ledger-run "$LEDGER_RUN" --ledger-file "$ASMH_MODEL_LEDGER"
+        run: .venv/bin/python -I -S -X pycache_prefix="$RUNNER_TEMP/pyc-smoke-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/trusted_run.py --wheels "$HOME/.cache/asmh-wheels" tools/pi_smoke.py --budget-usd "$BUDGET" --ledger-run "$LEDGER_RUN" --ledger-file "$ASMH_MODEL_LEDGER"

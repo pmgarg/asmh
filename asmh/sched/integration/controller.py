@@ -156,6 +156,7 @@ REASON_KINDS: Mapping[str, str] = {
     "CONSTRAINT_GRAPH_NOT_PASS": WAIT,
     "PV_SESSION_FAILED": PLAN,
     "PV_NOT_PASS": WAIT, "PV_NO_SESSION": WAIT, "PV_NO_MANIFEST": WAIT, "PV_MANIFEST_NOT_CURRENT": WAIT,
+    "PV_ENVIRONMENT_UNAVAILABLE": WAIT,      # checkpoint 23 Fverify-04: an image of the PV environment cannot be inspected
     "PV_NO_TREE": WAIT,
     "EVIDENCE_NOT_PASS": PLAN,
     "NO_EVIDENCE": WAIT,
