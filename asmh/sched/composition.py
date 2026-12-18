@@ -46,7 +46,8 @@ from asmh.arch.api import CapabilityRegister, design_binds
 from asmh.context.api import IncrementStart, VerifiedBaseline, start_increment
 from asmh.core.api import (Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
-                           evaluation_of, k2, new_id, record_digest, thaw)
+                           evaluation_of, k2, new_id, record_digest, thaw,
+                           AHEAD_OF_LOG, projection_divergence)
 
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark
 from asmh.adapters.api import (run_checkpointer, IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
@@ -76,7 +77,7 @@ from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTRO
 from asmh.sched.task_effects import TaskRunEffects, task_binds
 from asmh.sched.budget import BudgetControl
 from asmh.sched.turns import SANDBOX_WORKER, sandbox_worker, vacuity_run
-from asmh.sched.recovery import RecoveryManager
+from asmh.sched.recovery import RecoveryManager, RecoveryOutcome
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.security.api import (DependencyController, EngineRunLeases, IsolationRecorder, RoutedGateway, RunCredentials,
                                Budget, SandboxManager, WorkloadIdentityIssuer, api_token_verifier, broker_effects,
@@ -578,8 +579,17 @@ class ControlPlane:
     policy_engine: Any = None
     # cold review 4 N4-06: the debug lock-order checker (PlaneLock.check_order; the test suite turns it on)
     lock_order_check: bool = field(default_factory=lambda: os.environ.get(LOCK_ORDER_ENV) == "1")
+    # checkpoint 22 Fcore-01 (LLD C02.1/C02.3, NFR-AU-01): asmh.core.api LogAnchor, the control plane's signed
+    # (project, seq, hash) checkpoints of the event log in a file outside the store and every sandbox. start()
+    # verifies the chain against them; the maintenance job anchors the verified heads. None = truncation of an
+    # unanchored tail is detectable only by projection divergence, and a qualified trial refuses the plane
+    log_anchor: Any = None
 
     def __post_init__(self):
+        self._started = None                    # Fcore-02: this plane object's C02.7 recovery outcome (start())
+        self._start_lock = threading.Lock()
+        self._placement_checked = False         # Fcore-07: the state store's placement was audited
+        self._require_store_placement()
         # CP19-01 pi-runtime drill: the ONE process-wide lock every control-plane mutation of a channel request
         # thread and every conductor turn runs under (PlaneLock)
         self.mutations = PlaneLock(check_order=self.lock_order_check)
@@ -933,6 +943,73 @@ class ControlPlane:
         RunLauncher.launch_all over the projects (REQUESTED runs have no K2 expiry before R01)."""
         return RecoveryManager(self.engine, leases=self.leases, dispatcher=self.dispatcher, relaunch=relaunch,
                                checkpoints=checkpoints, checkpoint_key=checkpoint_key, alert=alert)
+
+    def start(self, *, relaunch: Callable[[], list[str]] | None = None,
+              alert: Callable[[str], None] | None = None) -> RecoveryOutcome:
+        """Checkpoint 22 Fcore-02 (FR-CP-05, S1.3.2, C02.7): the recovery a control-plane process runs before it
+        accepts commands, ONCE per plane object (this process's composition of the store): chain verification against
+        the signed log checkpoints (`log_anchor`), projection divergence (ahead of the log: read-only), rebuild, the
+        lease reaper, the outbox re-dispatch, EXECUTING intents to UNKNOWN and every orphaned budget reservation
+        settled at its reserved maximum. A later call returns the same outcome (a second run in the same process would
+        settle the reservations of this process's own calls in flight). On a verified chain the heads are anchored.
+        Raises Unavailable when the store is read-only (nothing else runs; human restore)."""
+        with self._start_lock:
+            if self._started is None:
+                anchor = self.log_anchor
+                cps = anchor.checkpoints() if anchor is not None else ()
+                with self.mutations:
+                    out = self.recovery(relaunch=relaunch, checkpoints=cps,
+                                        checkpoint_key=anchor.key if anchor is not None else None, alert=alert).start()
+                if anchor is not None and not out.read_only:
+                    anchor.anchor(self.store)
+                self._started = out
+            out = self._started
+        if out.read_only:
+            raise Unavailable(f"the control plane's store is read-only after recovery: "
+                              f"{getattr(self.store, 'read_only_reason', None) or 'chain verification failed'}")
+        return out
+
+    def recovery_problems(self) -> list[str]:
+        """Why this plane may not run a qualified trial yet (Fcore-01/02/07): recovery not run in this process, its
+        store read-only, no signed log anchor composed, or its store's placement never audited."""
+        out = []
+        if self._started is None:
+            out.append("the control plane's C02.7 recovery has not run in this process (ControlPlane.start)")
+        elif self._started.read_only or getattr(self.store, "read_only", False):
+            out.append("the control plane's store is read-only (chain or projection divergence)")
+        if self.log_anchor is None:
+            out.append("no signed event-log anchor is composed (LLD C02.1: log truncation undetectable)")
+        if not self._placement_checked:
+            out.append("the state store's placement outside every sandbox root was not audited (FR-CP-03)")
+        return out
+
+    def _require_store_placement(self) -> None:
+        """Fcore-07 (FR-CP-03, S1.1.4): a SQLite state store composed with the sandbox roots is audited here (inside
+        or containing a sandbox root, group/world writable, owned by a sandbox identity: refused). Without roots the
+        audit cannot run; recovery_problems() then names it and a qualified trial refuses the plane."""
+        path = getattr(self.store, "path", None)
+        if path is None or not self.sandbox_roots:
+            return
+        from asmh.core.api import is_under_any, require_safe_store
+        roots = (self.sandbox_roots,) if isinstance(self.sandbox_roots, (str, os.PathLike)) else self.sandbox_roots
+        require_safe_store(path, sandbox_roots=tuple(roots))
+        anchor = getattr(self.log_anchor, "path", None)
+        if anchor is not None:                    # the anchor file is the control plane's too (LLD C02.1)
+            if is_under_any(anchor, tuple(roots)):
+                raise PolicyDenied("the event-log anchor file is inside (or contains) a sandbox or workspace root "
+                                   "(FR-CP-03)")
+            if os.path.isdir(os.path.dirname(os.path.abspath(anchor))):
+                require_safe_store(anchor, sandbox_roots=tuple(roots))
+        self._placement_checked = True
+
+    def _projection_consistency(self) -> int:
+        """C02.3 consistency job: the live projections against the log's after-states in one read snapshot. Events
+        and projections commit together, so any divergence in operation is tampering or truncation: read-only."""
+        d = projection_divergence(self.store)
+        if d.ahead or d.behind:
+            self.store.enter_read_only(AHEAD_OF_LOG if d.ahead else "projections behind the event log in operation")
+            raise Unavailable(f"projection divergence: {len(d.ahead)} ahead, {d.behind} behind the event log")
+        return 0
 
     # ------------------------------------------------------------------------------------------- model path (B+C)
     def model_gateway_for(self, *, ledger_run: str, ledger: Mapping[str, Any], routes, transports: Mapping[str, Any],
@@ -1414,6 +1491,10 @@ class ControlPlane:
             self._gates[project_id].register_jobs(jobs)
         if restore is not None:
             jobs.register("restore_drill", restore_every_s, restore)
+        # Fcore-01 (LLD C02.1 nightly chain verification + signed checkpoint, C02.3 weekly consistency check)
+        if self.log_anchor is not None:
+            jobs.register("log_anchor", 86400.0, lambda: len(self.log_anchor.anchor(self.store)))
+        jobs.register("projection_consistency", 7 * 86400.0, self._projection_consistency)
         return jobs
 
     def external_operations(self, adapters: Mapping[str, Any]) -> Reconciler:

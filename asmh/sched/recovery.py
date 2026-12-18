@@ -4,7 +4,8 @@
 control plane, a worker harness or a sandbox:
 
 1. verify the event chain (and the signed log checkpoints); on failure the store is read-only, `alert` is called and
-   NOTHING else runs (fail closed);
+   NOTHING else runs (fail closed). A projection AHEAD of the log (events truncated or rewritten under intact
+   projections, checkpoint 22 Fcore-01) is the same: read-only, never rebuilt;
 2. rebuild the projections when any is behind the log;
 3. every task in LEASED, RUNNING or VERIFYING whose lease has expired: R14 on its current run, coupled with T05, T08
    or T10, through the lease reaper (credentials revoked, sandbox destroyed). The next lease RESTARTs from the last
@@ -83,9 +84,12 @@ class RecoveryManager:
         t0 = time.monotonic()
         rep = recover(self.engine.store, checkpoints=self.checkpoints, checkpoint_key=self.checkpoint_key)
         if not rep.chain_ok or rep.read_only:
-            self.alert("event chain verification failed: store is read-only; human restore from backup required")
-            return RecoveryOutcome(False, True, False, 0, None, elapsed_s=time.monotonic() - t0,
-                                   notes=("read-only: steps 3-7 not run",))
+            why = rep.reason or "event chain verification failed"
+            self.alert(f"{why}: store is read-only; human restore from backup required")
+            return RecoveryOutcome(rep.chain_ok, True, False, rep.stale_projections, None,
+                                   elapsed_s=time.monotonic() - t0,
+                                   notes=("read-only: steps 3-8 not run", why,
+                                          *(f"ahead of the log: {k}" for k in rep.ahead[:20])))
         notes: list[str] = []
         relaunched: list[str] = []
         if self.relaunch is not None and self._requested_runs():

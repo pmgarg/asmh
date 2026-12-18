@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import TRIAL_RUNNER, Conflict, PolicyDenied, evaluation_of, thaw
+from asmh.core.api import TRIAL_RUNNER, Conflict, PolicyDenied, Unavailable, evaluation_of, thaw
 from asmh.security.api import exposure_problems
 from asmh.evals import protected_roots as roots_inventory
 from asmh.evals.arms import ASMH, ArmMechanism, arm_kind, mechanism_problems
@@ -259,6 +259,7 @@ class QualifiedTrialRunner:
                                                                          "composition (S1.17.3)"])())
         if gaps:
             raise PolicyDenied(f"trial {trial_id}: " + "; ".join(gaps))
+        self._recovered(trial_id)
         with self._trial_lock(trial_id):
             entry = self.register.entries.get(trial_id)
             if entry is not None and entry.outcome is not None:          # boundary 6: finished (seal is separate)
@@ -288,6 +289,26 @@ class QualifiedTrialRunner:
                 record = self._finish(a, self.pre.entry(trial_id), registration, pid, rec, execution_of())
             self.register.finish(trial_id, execution=record)
             return record
+
+    def _recovered(self, trial_id: str) -> None:
+        """Checkpoint 22 full review Fcore-02 (FR-CP-05, S1.3.2, C02.7): every (re)start of a trial runs on a plane
+        whose recovery ran in THIS process before anything else: chain verified against the signed log anchor,
+        projection divergence refused, expired leases reaped, EXECUTING intents to UNKNOWN (reconciled, never
+        performed again) and every reservation a crashed gateway call left RESERVED settled at its maximum, so the
+        signed execution never under-reports spend. ControlPlane.start runs once per plane object; a read-only store,
+        a plane without the log anchor or without its store placement audited is refused (no start line, no spend)."""
+        start = getattr(self.cp, "start", None)
+        problems_of = getattr(self.cp, "recovery_problems", None)
+        if not callable(start) or not callable(problems_of):
+            raise PolicyDenied(f"trial {trial_id}: the plane composes no start-up recovery (C02.7, Fcore-02)")
+        try:
+            start()
+        except Unavailable as exc:
+            raise PolicyDenied(f"trial {trial_id}: the control plane's recovery left its store read-only: {exc}") \
+                from None
+        problems = list(problems_of())
+        if problems:
+            raise PolicyDenied(f"trial {trial_id}: " + "; ".join(problems), issues=problems)
 
     def _plane_workers(self, pid: str) -> dict[str, Callable[[str], Any]]:
         """The conductor workers of D's verification plane composed for the trial project ``pid`` (CP19-07). The plane
@@ -402,6 +423,12 @@ class QualifiedTrialRunner:
     def _finish(self, a: Any, entry: Mapping[str, Any], registration: str, pid: str, rec: Any,
                 observed: Mapping[str, Any]) -> dict[str, Any]:
         st = trial_state(self.cp, pid, authorization={"digest": a.digest, "content": a.content()})
+        if st.get("open_reservations"):
+            # Fcore-02: a model call still RESERVED has no booked spend; signing now would under-report the trial's
+            # model spend (the arms are cost-matched). The next start of a runner process settles it (C02.7 step 8)
+            raise PolicyDenied(f"trial {a.trial_id}: {len(st['open_reservations'])} budget reservation(s) of project "
+                               f"{pid} are still open: no execution is signed with unbooked spend (Fcore-02)",
+                               issues=list(st["open_reservations"]))
         # CP17-03 item 5 / CP18-05, post-execution: every agent run's recorded host exposure (B's run isolation
         # record) reaches none of the roots of the deployment's protected-root inventory, which is still the one the
         # authorization binds; else no signed execution exists for the trial and it can never be a result

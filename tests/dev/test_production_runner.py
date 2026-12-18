@@ -55,8 +55,12 @@ class World:
         self.path = path
         self.reg = TrialRegister(BATCH, path, preregistration=self.pre)
         self.eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
+        self.started = 0
         self.cp = ComposedPlane(engine=self.eng, store=self.eng.store,
-                                model_inventory_problems=lambda: [])   # its gateways enforce the inventory
+                                model_inventory_problems=lambda: [],   # its gateways enforce the inventory
+                                # Fcore-02: the plane's C02.7 start-up recovery (ControlPlane.start, composed for real
+                                # in tests/dev/test_cp22_full_core.py); it ran and left nothing to refuse
+                                start=self._start, recovery_problems=lambda: [])
         self.runtime = Runtime()
         self.created, self.graded = [], []
         self.candidate, self.env = dict(HARNESS), ENV
@@ -69,6 +73,9 @@ class World:
         self.planes = []                          # (project, plane) the runner composed
         self.plane_of = self._plane
         self.runner = self._runner()
+
+    def _start(self):
+        self.started += 1
 
     def restart(self):
         """A new runner process: the register replayed from disk, the same plane (its committed state)."""

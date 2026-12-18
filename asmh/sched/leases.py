@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Callable
+from typing import Any, Callable
 
 from asmh.core.api import Command, Conflict, EffectContext, GuardContext, NotFound, TransitionEngine, thaw
 
@@ -128,25 +128,37 @@ class LeaseManager:
         the same step as its own work. Raises Conflict (409) on a stale or non-integer token or an expired lease."""
         with self.engine.store.read() as u:
             task = u.projections.get("task", task_id)
+        return self.check_live(task_id, task, token)
+
+    def check_live(self, task_id: str, task: Any, token, now: float | None = None) -> LeaseView:
+        """The FR-CP-15 check on a task projection as the caller holds it: inside a committing transaction (the unit
+        of work's own read), it is the check "in the same step" as the commit (checkpoint 22 Fcore-05)."""
         if task is None:
             raise NotFound(f"no task {task_id}")
         lease = lease_of(task.data)
         if not _is_token(token) or token != lease.token:
             raise Conflict("stale fencing token", task_id=task_id)
-        if not lease.live(self.now()):
+        if not lease.live(self.now() if now is None else now):
             raise Conflict("lease expired: worker authority has ended", task_id=task_id)
         return lease
 
     def renew(self, task_id: str, token, *, ttl: float | None = None) -> LeaseView:
-        """Heartbeat: only the current token holder, only before expiry; never beyond the policy TTL from now."""
-        self.lease_live(task_id, token)
+        """Heartbeat: only the current token holder, only before expiry; never beyond the policy TTL from now. The
+        token and expiry are checked, and the new expiry computed, in the transaction that writes it (Fcore-05: a
+        check in an earlier read let a lease that expired in between be renewed, resurrecting its authority)."""
         want = self.ttl if ttl is None else min(float(ttl), self.ttl)
         with self.engine.store.read() as u:
             task = u.projections.get("task", task_id)
-        project = task.data.get("project_id")
-        self.engine.record_data("task", task_id, {"lease_expires": self.now() + want},
-                                expected_version=task.version, project_id=project, actor=REAPER, note="lease renewed")
-        return lease_of({**thaw(task.data), "lease_expires": self.now() + want})
+        self.check_live(task_id, task, token)                  # cheap early refusal; re-checked at commit below
+
+        def at_commit(cur):
+            now = self.now()
+            self.check_live(task_id, cur, token, now)
+            return {"lease_expires": now + want}
+        p = self.engine.record_data("task", task_id, {}, expected_version=task.version,
+                                    project_id=task.data.get("project_id"), actor=REAPER, note="lease renewed",
+                                    check=at_commit)
+        return lease_of(p.data)
 
     def lease(self, run_id: str) -> tuple[int, float] | None:
         """B's identity LeaseView port (S1.5.3): (fencing token, expiry) of the run's current lease, or None when the
