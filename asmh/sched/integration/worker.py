@@ -257,15 +257,21 @@ class IntegrationWorker:
         out = []
         for mr_id, mr in sorted(ctl.project_requests().items()):
             a = {"merge_request": mr_id, "task": mr.task}
-            if mr.status == "AWAITING_VERIFICATION":
-                a.update(self._integrate(ctl, project_id, mr_id, mr))
-            elif mr.status == "AUTHORISED":
-                a.update(self._settle(ctl, mr_id, mr))
-            elif mr.status == "REFUSED" and self._return_unfinished(ctl, project_id, mr_id, mr):
-                # cp22 Fverify-08: a counted return whose T20 a crash interrupted is finished (not counted again)
-                a.update(self._refused(ctl, project_id, mr_id, mr, list(mr.refusal)))
-            else:
-                continue
+            try:
+                if mr.status == "AWAITING_VERIFICATION":
+                    a.update(self._integrate(ctl, project_id, mr_id, mr))
+                elif mr.status == "AUTHORISED":
+                    a.update(self._settle(ctl, mr_id, mr))
+                elif mr.status == "REFUSED" and self._return_unfinished(ctl, project_id, mr_id, mr):
+                    # cp22 Fverify-08: a counted return whose T20 a crash interrupted is finished (not counted again)
+                    a.update(self._refused(ctl, project_id, mr_id, mr, list(mr.refusal)))
+                else:
+                    continue
+            except Unavailable as e:
+                # cp22 Fverify-07: a dependency of the decision (the verification environment's identity) cannot be
+                # read: this request's decision is not taken this round (fail closed); the other requests and the
+                # control plane go on
+                a.update(action="WAITING", reason=f"Unavailable: {e.detail}")
             out.append(a)
         return out
 

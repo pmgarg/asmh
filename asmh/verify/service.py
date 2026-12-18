@@ -806,6 +806,10 @@ class VerifierService:
     # checkpoint 19 section 11 (S1.9.6): level 4 fallback before phase 4, a human semantic review port
     # (HumanJudgedReview: bind(project_id, snapshot)(check, observations) -> judge result); None = UNVERIFIABLE
     semantic_review: Any = None
+    # cp22 Fverify-07 (owner decision 2026-12-18): the verification environment identity every evidence record binds
+    # (asmh.verify.env_currency.EnvironmentCurrency.verification_identity: executor identity with the verifier image
+    # digest, dependency lockfile and verification configuration digests, pinned per project); None = the executor's
+    identity_of: Any = None
     _deps: Any = field(default=None, repr=False)
 
     def verify(self, *, repo: Path, commit: str, plan: VerificationPlan, builder: Mapping,
@@ -822,7 +826,7 @@ class VerifierService:
                 verifying_run=verifying_run, impact_report=impact_report, test_components=test_components,
                 protected_handles=protected_handles)
         check_separation(CONTROLLER, builder=builder, candidate_run=candidate_run, verifying_run=verifying_run)
-        ident = self.executor.identity()
+        ident = self.identity_of() if self.identity_of is not None else self.executor.identity()
         base = Path(tempfile.mkdtemp(prefix="run-", dir=self.workdir))
         fc = freeze(repo, commit, base / "candidate")
         levels = select_levels(task_kind=plan.task_kind, risk_class=plan.risk_class, has_criteria=bool(plan.criteria),

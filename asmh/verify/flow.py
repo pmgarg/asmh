@@ -173,6 +173,11 @@ class VerificationController:
     # is written and T07 from VERIFYING stays refused (fail closed)
     checkpoint: Any = None
     checkpoint_report: list = field(default_factory=list, init=False, repr=False)
+    # cp22 Fverify-07: project id -> fn() -> why the project's verification environment is not its pinned one (None:
+    # it is), registered by each project's plane (EnvironmentCurrency.problem). A T12 refused while the environment
+    # changed is never routed (no defect report, no T10 for an environment change): the task waits for fresh
+    # verification after the owner's re-pin (asmh.verify.env_currency.recover_environment)
+    environment_problem_of: dict = field(default_factory=dict, init=False, repr=False)
     _jobs: dict = field(default_factory=dict, init=False, repr=False)
     _live: set = field(default_factory=set, init=False, repr=False)
     _lock: Any = field(default_factory=threading.Lock, init=False, repr=False)
@@ -440,13 +445,18 @@ class VerificationController:
             # controller stopped between recording and T12, or an earlier T12 was refused without a route)
             res = self.complete(tid)
             if res["action"] == "T12_REFUSED":
-                res["route"] = self.route_failure(tid, f"{res.get('reason')}: {res.get('failed')}")
+                res = self._route_or_wait(project_id, tid, res)
             out.append(res)
         for r in self.pending(project_id):
             tid = r["subject"]["id"]
             try:
                 kind = self._task(tid).data.get("kind")
                 if kind in BUILD_TASK_KINDS:
+                    envfn = self.environment_problem_of.get(project_id)
+                    env_why = envfn(unavailable=False) if envfn is not None else None
+                    if env_why:        # cp22 Fverify-07: no verification outside the pinned environment (no attempt)
+                        out.append({"task": tid, "action": "WAITING", "environment": env_why, "reason": env_why})
+                        continue
                     kw = build_job(r) if build_job is not None else None
                     if kw is None:
                         out.append({"task": tid, "action": "WAITING", "reason": "no build verification job composed for it"})
@@ -459,8 +469,9 @@ class VerificationController:
                     res = self.complete(tid)
                     res["run_outcome"] = getattr(run, "outcome", None)
                     if res["action"] == "T12_REFUSED":
-                        # run 19: a refused T12 never leaves the task VERIFYING (T13 with a defect report, or T10)
-                        res["route"] = self.route_failure(tid, f"{res.get('reason')}: {res.get('failed')}")
+                        # run 19: a refused T12 never leaves the task VERIFYING (T13 with a defect report, or T10),
+                        # except while the verification environment changed (cp22 Fverify-07: it waits)
+                        res = self._route_or_wait(project_id, tid, res)
                 else:
                     self.settle_non_build(tid, expected_of=expected_of)
                     res = self.complete(tid)
@@ -473,6 +484,17 @@ class VerificationController:
             from asmh.verify.verification_checkpoints import checkpoint_verifying
             self.checkpoint_report = checkpoint_verifying(self.engine, self.checkpoint, project_id)
         return out
+
+    def _route_or_wait(self, project_id: str, task_id: str, res: dict) -> dict:
+        """cp22 Fverify-07: a T12 refused while the project's verification environment is not its pinned one waits
+        (ENVIRONMENT_CHANGED: no defect report, no T10); otherwise the failure route as before."""
+        fn = self.environment_problem_of.get(project_id)
+        why = fn() if fn is not None else None
+        if why:
+            return dict(res, action="WAITING", environment=why,
+                        reason=f"T12 refused while the verification environment is not current: {why}")
+        res["route"] = self.route_failure(task_id, f"{res.get('reason')}: {res.get('failed')}")
+        return res
 
     def _verification_error(self, task_id: str, error: Exception) -> dict:
         """Run 31: a verification job that the controller itself refuses (the evidence cannot be published, the plan is

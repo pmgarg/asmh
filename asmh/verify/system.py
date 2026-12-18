@@ -325,8 +325,11 @@ def not_current_system_record(view: Any, project_id: str, rec: Mapping) -> list[
     return out
 
 
+RECORDED = object()      # system_versions: the environment the record itself names (no live environment composed)
+
+
 def system_versions(view: Any, project_id: str, rec: Mapping, store: Any, policy_digest: str | None,
-                    environment_digest: str | None = None, product_suite: tuple[str, str] | None = None):
+                    environment_digest: Any = RECORDED, product_suite: tuple[str, str] | None = None):
     """CurrentVersions of a system record: the integrated candidate, the requirements, protected suite and policy in force,
     and (run 37) with ``product_suite`` = (ACTIVE manifest digest, product-validation environment digest) the product
     validation suite, current only in its own environment (B's suite_environments), for the CLI-only criteria records."""
@@ -339,7 +342,10 @@ def system_versions(view: Any, project_id: str, rec: Mapping, store: Any, policy
         extra["suite_environments"] = {PRODUCT_SUITE_ID: product_suite[1]}
     return CurrentVersions(requirements=versions, source_commit=rec["candidate"],
                            artifact_digests=frozenset([rec["candidate_digest"]]), suites=suites,
-                           environment_digest=environment_digest or rec["environment_digest"],
+                           # cp22 Fverify-07: a composed live environment is never replaced by the record's own one;
+                           # None (not the pinned environment) leaves nothing current (fail closed)
+                           environment_digest=(rec["environment_digest"] if environment_digest is RECORDED
+                                               else environment_digest),
                            policy_bundle_digest=policy_digest, **extra)
 
 
@@ -367,7 +373,7 @@ def system_evidence(*, evidence_store_of: Callable[[str], Any], protected_store_
         if set(crit) - set(rec["criteria"]):
             out.append("SCOPE_CHANGED")
         cur = system_versions(view, project_id, rec, protected_store_of(project_id), policy_digest_of(project_id),
-                              environment_digest_of() if environment_digest_of else None,
+                              environment_digest_of() if environment_digest_of else RECORDED,
                               product_suite_of(project_id) if product_suite_of is not None else None)
         revoked = store.revoked_ids()
         for eid in rec["evidence"].values():
@@ -411,6 +417,6 @@ def system_failed(view: Any, project_id: str) -> bool:
     return rec is not None and rec["outcome"] == "FAIL"
 
 
-__all__ = ["SYSTEM_RECORD", "SystemVerification", "in_scope_criteria", "integrated_baseline", "integrated_candidate",
+__all__ = ["RECORDED", "SYSTEM_RECORD", "SystemVerification", "in_scope_criteria", "integrated_baseline", "integrated_candidate",
            "latest_system_request", "not_current_system_record", "system_evidence", "system_failed", "system_failure", "system_jobs", "system_scope", "system_versions"]
 
