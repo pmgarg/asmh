@@ -262,6 +262,8 @@ def integration_errors(plan: dict, changes, base: str | None, head: str | None) 
     trees = _trees(ws_refs + gov_refs + ([head] if head else []))
     here = trees.get(head, {}) if head else {}
     authors = {plan.get("integration_owner", "A"), "EXIT"}
+    if plan.get("integration_writes_all"):                # owner decision 2026-12-18: one thread owns all code
+        authors |= set(plan["workstreams"])
 
     def refs_of(owners):
         if owners == {"GOV"}:
