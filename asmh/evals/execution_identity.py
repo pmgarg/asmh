@@ -58,7 +58,8 @@ EXECUTION_FORMAT = "asmh-execution-identity/1"
 INTERPRETER_FORMAT = "asmh-interpreter-identity/1"
 # the only untracked locations a trusted checkout may hold (relative to its root; fnmatch on the whole path): data a
 # test run writes. Never importable (dot-named directories, data files) and checked to hold no code
-PERMITTED_OUTPUTS = (".pytest_cache", ".hypothesis", "test-results.xml", "validator*.json", "validator*.md")
+PERMITTED_OUTPUTS = (".pytest_cache", ".hypothesis", ".import_linter_cache", ".mypy_cache", ".ruff_cache",
+                     "test-results.xml", "validator*.json", "validator*.md")
 CODE_SUFFIXES = frozenset({".py", ".pyc", ".pyo", ".pyd", ".pyw", ".pyz", ".pyi", ".so", ".dylib", ".pth", ".whl",
                            ".egg", ".zip", ".sh", ".bash", ".js", ".mjs", ".cjs", ".ini", ".cfg", ".toml", ".egg-link"})
 CODE_NAMES = frozenset({"conftest.py", "sitecustomize.py", "usercustomize.py", "pytest.ini", "tox.ini", "setup.cfg",
