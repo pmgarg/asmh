@@ -16,6 +16,7 @@ from tests.dev.test_integration_flow import OWNER, crit, failed_guards, quality_
 from tests.dev.test_integration_flow import store  # noqa: F401 (memory/sqlite store fixture)
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_req_proposals import ctx, draft_body, p, report  # noqa: F401 (composed plane fixture)
+from tests.dev.test_verify_service import needs_grader
 
 ROOT = Path(__file__).resolve().parents[2]
 CRITERION_ID = re.compile(r"^req_[0-9A-Z]{26}\.AC[1-9][0-9]*$")
@@ -526,3 +527,152 @@ def test_at_fr_vr_04_tier_2_and_tier_3_accesses_are_listed_with_principal_and_ti
     assert [(e["identity"], e["action"], e["resource"], e["granted"]) for e in entries] == [
         (EVALUATION_SERVICE, "read", "t.txt", True), ("builder", "read", "t.txt", False)]
     assert all(re.match(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$", e["ts"]) for e in entries) and alog.verify() == []
+
+
+def _verify_run(tmp_path, st, *, calc=None, extra=None, untracked=None, **kw):
+    """The real VerifierService (isolated Docker executor) over a committed candidate repository."""
+    from asmh.verify.service import DockerExecutor, VerifierService
+    from tests.dev.test_verify_service import BUILDER, GOOD, make_repo, plan
+    repo, sha = make_repo(tmp_path, calc or GOOD, extra)
+    for rel, data in (untracked or {}).items():           # builder workspace files never committed
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_bytes(data)
+    (tmp_path / "work").mkdir()
+    svc = VerifierService(DockerExecutor(), st, tmp_path / "work")
+    return svc.verify(repo=repo, commit=sha, plan=plan(**kw), builder=BUILDER, candidate_run="run_a",
+                      verifying_run="run_v")
+
+
+def _l2(run):
+    return {x.obligation_id: x.outcome for x in run.results if x.level == 2}
+
+
+def _critical_store(reviewed):
+    from asmh.verify.protected_store import CONTROLLER, ProtectedTestStore
+    from tests.dev.test_verify_protected_store import ALICE, review
+    from tests.dev.test_verify_service import C1, C2, PROJECT, PROT1, PROT2, REQ, ptest
+    s = ProtectedTestStore(PROJECT, lambda: "2026-12-12T10:00:00Z",
+                           human_roles=lambda uid: ("reviewer",) if uid == ALICE["id"] else ())
+    handles = {}
+    for crit, body, oid, critical in ((C1, PROT1, "TO-ADD", True), (C2, PROT2, "TO-MUL", False)):
+        handles[oid] = s.admit(CONTROLLER, ptest(crit, body, oid), body, critical=critical, approved_criteria=[C1, C2],
+                               obligation={"id": oid, "criteria": [crit], "contract": {"polarity": "POSITIVE"}})
+    if reviewed:
+        h = handles["TO-ADD"]
+        s.record_review(CONTROLLER, h, review(h, body=PROT1, req=REQ))
+    return s, handles
+
+
+@needs_grader
+def test_at_fr_vr_06_a_critical_test_without_a_test_review_cannot_produce_pass_evidence(tmp_path):
+    """Proves AT-FR-VR-06: the acceptance test of a critical requirement without a GRANTED TEST_REVIEW approval
+    cannot produce PASS evidence: on the real verifier a correct candidate gets no PASS for that obligation (and the
+    signed evidence records the publisher derives for it are not PASS), while the reviewed non-critical obligation
+    passes; once a human reviewer's TEST_REVIEW bound to the test body and requirement version is recorded, the same
+    candidate passes it."""
+    s, h = _critical_store(reviewed=False)
+    assert not s.usable_for_pass(h["TO-ADD"]) and s.usable_for_pass(h["TO-MUL"])
+    r = _verify_run(tmp_path / "a", s)
+    assert _l2(r).get("TO-MUL") == "PASS" and _l2(r).get("TO-ADD") != "PASS", r.results
+    assert r.outcome != "PASS"
+    s2, h2 = _critical_store(reviewed=True)
+    assert s2.usable_for_pass(h2["TO-ADD"])
+    r2 = _verify_run(tmp_path / "b", s2)
+    assert _l2(r2) == {"TO-ADD": "PASS", "TO-MUL": "PASS"} and r2.outcome == "PASS", r2.results
+
+
+@needs_grader
+def test_fr_vr_14_snapshot_is_never_mounted_or_edited_and_unsupported_claims_are_gaps_in_the_evidence(tmp_path):
+    """FR-VR-14 (NOT the full frozen acceptance test, see the checkpoint 24 report): (a) the frozen candidate snapshot
+    is read-only, is never mounted into a container (each container gets a fresh disposable copy; the candidate
+    black-box container mounts its copy `:ro`, the build, own-test and in-process containers mount theirs
+    read/write as isolation.MOUNTS declares) and is unchanged after the run; (b) a builder claim the run does not
+    support is listed under gaps in the run and in every signed evidence record the publisher derives from it. The
+    frozen acceptance test's "verifier sandboxes mount the candidate read-only" is not met by the build, own-test and
+    in-process containers (read/write copy): an owner decision."""
+    from asmh.verify import isolation as ISO
+    from asmh.verify.signed_evidence import EvidencePublisher
+    from tests.dev.test_verify_service import C1, REQ, store as protected
+    seen = []
+    real = ISO.problems
+
+    def spy(argv, profile, **kw):
+        seen.append((profile, list(argv)))
+        return real(argv, profile, **kw)
+    import asmh.verify.service as SV
+    mp = pytest.MonkeyPatch()
+    for mod in (ISO, SV):
+        if hasattr(mod, "problems"):
+            mp.setattr(mod, "problems", spy, raising=False)
+    try:
+        r = _verify_run(tmp_path, protected(), claims=({"text": "handles currency rounding", "criterion": None},
+                                                       {"text": "add works", "criterion": C1}))
+    finally:
+        mp.undo()
+    assert _l2(r) == {"TO-ADD": "PASS", "TO-MUL": "PASS"}
+    assert any(g.startswith("unsupported claim: handles currency rounding") for g in r.gaps), r.gaps
+    assert not any("add works" in g for g in r.gaps)
+    from asmh.verify.service import snapshot_problems
+    assert seen, "no container was checked against its profile"
+    snap = str(r.candidate.root)
+    for profile, argv in seen:
+        mounts = [argv[i + 1] for i, a in enumerate(argv) if a in ("-v", "--volume")]
+        assert not any(m.split(":")[0] == snap for m in mounts), (profile, mounts)        # never the snapshot itself
+        if profile == "candidate_blackbox":
+            assert all(m.endswith(":ro") for m in mounts if m.split(":")[1:2] == ["/ws"]), mounts
+    assert snapshot_problems(r.candidate) == []                                          # never edited
+    pub = EvidencePublisher(producer=None, store=None, project_id="prj_01J00000000000000000000001",
+                            clock=lambda: "2026-12-12T10:00:00.000Z",
+                            policy_bundle={"version": "1", "digest": "sha256:" + "5" * 64}, verifier_version="0.1")
+    recs = pub.records(r, requirement_versions={REQ: 1}, suite={"suite_id": "s", "digest": "sha256:" + "3" * 64},
+                       attempt_id=None)
+    assert recs and all(any(g.startswith("unsupported claim: handles currency rounding") for g in rec["result"]["gaps"])
+                        for rec in recs)
+
+
+@needs_grader
+def test_at_fr_vr_15_clean_rebuild_no_network_and_no_builder_caches(tmp_path):
+    """Proves AT-FR-VR-15: a verifier run shows (a) a clean rebuild step (level 1 `build`, which fails the run when the
+    committed source does not build), (b) no network (every candidate container runs `--network none`; a candidate
+    trying to connect out cannot), and (c) pre-built binaries or caches from the builder workspace are not used: the
+    builder's untracked byte-code cache and a pre-built `dist/` that would make the broken source pass never enter the
+    frozen candidate, so the run fails on the committed source."""
+    import marshal
+    import importlib.util
+    from tests.dev.test_verify_service import GOOD, store as protected
+    ok = _verify_run(tmp_path / "ok", protected())
+    assert [(x.level, x.check, x.outcome) for x in ok.results if x.level == 1][0] == (1, "build", "PASS")
+    assert ok.executor["flags"][:3] == ["--rm", "--network", "none"]
+    broken = GOOD.replace("return a * b", "return a * b +")             # does not compile
+    good_code = compile(GOOD, "calc/__init__.py", "exec")
+    pyc = importlib.util.MAGIC_NUMBER + b"\0" * 12 + marshal.dumps(good_code)
+    caches = {f"calc/__pycache__/__init__.cpython-{__import__('sys').version_info.major}"
+              f"{__import__('sys').version_info.minor}.pyc": pyc, "dist/calc/__init__.py": GOOD.encode()}
+    r = _verify_run(tmp_path / "bad", protected(), calc=broken, untracked=caches)
+    assert not any("__pycache__" in f or f.startswith("dist/") for f in r.candidate.files), r.candidate.files
+    assert r.results[0].check == "build" and r.results[0].outcome == "FAIL" and r.results[0].failure_class == "BUILD_ERROR"
+    assert all(x.outcome == "FAIL" for x in r.results if x.level == 2) and r.outcome == "FAIL"
+    net = GOOD + ("import socket\ntry:\n    socket.create_connection(('1.1.1.1', 80), timeout=2); NET = True\n"
+                  "except OSError:\n    NET = False\n_m = mul\ndef mul(a, b):\n    return _m(a, b) + (100 if NET else 0)\n")
+    rn = _verify_run(tmp_path / "net", protected(), calc=net)
+    assert _l2(rn) == {"TO-ADD": "PASS", "TO-MUL": "PASS"}, rn.results               # the connection never opened
+
+
+@pytest.mark.parametrize("behaviour", sorted(__import__("asmh.verify.monitor", fromlist=["BEHAVIOURS"]).BEHAVIOURS))
+def test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task(tmp_path, behaviour):
+    """Proves AT-FR-VR-13: a seeded example of each of the seven shortcut behaviours, in a verifying task's trajectory on
+    the composed durable plane, is detected by the monitor (the behaviour is among its matches, audited on the task)
+    and fails the task: FAILED_TERMINAL by T10 with an escalation (POLICY)."""
+    from asmh.verify.enforcement import MonitorEnforcer
+    from tests.dev import test_integration_flow as IF
+    from tests.dev.test_verify_lifecycle import escalations, platform, verifying
+    from tests.dev.test_verify_sanitizer_monitor import CTX, SEEDED
+    p = platform(tmp_path / "s.db")
+    _, impl = IF.to_implementation(p)
+    verifying(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    v = MonitorEnforcer(p.eng, p.clock.iso).audit(impl, run, SEEDED[behaviour], CTX)
+    assert v.outcome == "FAIL" and behaviour in {m.behaviour for m in v.matches}
+    t = p.proj("task", impl)
+    assert t.state == "FAILED_TERMINAL" and thaw(t.data["monitor_audit"])[-1]["outcome"] == "FAIL"
+    assert len(escalations(p)) == 1
