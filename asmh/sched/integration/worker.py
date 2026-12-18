@@ -50,8 +50,10 @@ from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
 from asmh.verify.api import MONITOR_AUDIT as MONITOR
 from asmh.verify.api import (RUNTIME_INTERFACE_KINDS, ProductValidation, resolved_observations, verification_outcome,
                              verify_merge_tree)
-from asmh.verify.api import j03_undecided
+from asmh.verify.api import Reason, j03_undecided
 from asmh.verify.api import design_compilation as _compilation
+
+CHECK_ERROR = "DEPENDENCY_CHECK_ERROR"      # checkpoint 24: the check could not run (a wait), not an undeclared package
 
 INTENT_DONE = ("CONFIRMED", "RECONCILED")
 # K6 subject of the merge-boundary dependency re-check (B's policy fixtures use the same shape for this controller)
@@ -177,17 +179,17 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
         t = task(task_id)
         cand = t.get("candidate")
         if cand is None:
-            return [f"no frozen candidate for {task_id}: dependencies cannot be checked (fail closed)"]
+            return [Reason(CHECK_ERROR, f"no frozen candidate for {task_id}: dependencies cannot be checked (fail closed)")]
         if undeclared_dependencies_of is not None:
             return list(undeclared_dependencies_of(task_id, cand))
         d = data(task_id) or {}
         host = host_of(d.get("project_id")) if host_of else None
         if host is None:
-            return ["no dependency admission reader and no repository host composed (fail closed)"]
+            return [Reason(CHECK_ERROR, "no dependency admission reader and no repository host composed (fail closed)")]
         try:
             changed = host.changed_paths(host.head(target_branch), cand)
         except AsmhError as e:
-            return [f"the candidate's changes cannot be read ({type(e).__name__}): fail closed"]
+            return [Reason(CHECK_ERROR, f"the candidate's changes cannot be read ({type(e).__name__}): fail closed")]
         # B's section 9: the ROOT asmh.deps.json is the one sanctioned declaration of admitted dependencies; when a
         # dependency controller is composed for the project it checks that file on the exact merge tree (dependencies
         # below), so it is not "undeclared". Every other manifest, and any nested asmh.deps.json, is still flagged;

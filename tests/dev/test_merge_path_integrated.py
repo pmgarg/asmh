@@ -145,6 +145,8 @@ def test_the_exact_merge_tree_is_verified_merged_under_i01_and_reconciled_on_cur
 
 @needs_grader
 def test_evidence_revoked_between_authorisation_and_i01_aborts_the_merge(m):
+    """Proves AT-FR-TG-12: retired evidence refused (evidence revoked after the authorisation: the MERGE intent is
+    ABORTED at I01 on the composed plane, main unchanged, no baseline, never merged on the dead intent)."""
     assert m.round()[0]["action"] == "AUTHORISED"
     m.revoke_all()
     m.drain()
@@ -159,6 +161,8 @@ def test_evidence_revoked_between_authorisation_and_i01_aborts_the_merge(m):
 
 @needs_grader
 def test_a_target_moved_between_authorisation_and_i01_aborts_the_merge(m):
+    """Proves AT-FR-TG-12: moved head refused (main moved after the authorisation: the intent is ABORTED at I01 on
+    the composed plane; only a new integration on the moved head is authorised, under a new intent)."""
     (a,) = m.round()
     assert a["action"] == "AUTHORISED"
     first = a["intent"]

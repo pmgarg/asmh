@@ -54,7 +54,10 @@ def _compose(plane, **kw):
 
 # ------------------------------------------------------------------------------------- (1) data-class tagging
 def test_the_state_store_refuses_an_unclassified_write_once_data_protection_is_composed(plane):
-    """Pre-fix: the plane's state store accepted any record type without a data class (no error raised)."""
+    """Pre-fix: the plane's state store accepted any record type without a data class (no error raised).
+
+    Proves AT-NFR-PR-01 on the composed plane: a write with no data class, with a tag that is not a K5 data class, or
+    of the SECRET class is rejected by the plane's state store and nothing is stored."""
     from tests.dev.test_integration_flow import SVC
     p, pid, _, _ = plane
     _compose(plane)
