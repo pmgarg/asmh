@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import secrets
 import threading
 
 import pytest
@@ -306,8 +307,11 @@ def test_the_trial_driver_composes_a_per_trial_anchor_from_runner_state(tmp_path
     from asmh.evals import trial_resume as TR
     keyf = tmp_path / "cfg" / "trial-state-key"
     keyf.parent.mkdir(mode=0o700)
-    keyf.write_bytes(os.urandom(32))
+    # the key in the format TR.runner_key makes and reads (hex text, newline-stripped): random RAW bytes made this test
+    # fail ~4% of runs (a leading/trailing whitespace byte is stripped, "shorter than 32 bytes"), with or without load
+    keyf.write_text(secrets.token_hex(32) + "\n")
     os.chmod(keyf, 0o600)
+    assert len(TR.runner_key()) == 64
     monkeypatch.setenv(TR.KEY_ENV, str(keyf))
     state = tmp_path / "runs" / "r-1"
     state.mkdir(parents=True, mode=0o700)
