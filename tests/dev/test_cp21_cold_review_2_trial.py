@@ -122,7 +122,10 @@ class Upstream:
 
     def __call__(self, path, headers, body):
         self.calls += 1
-        return 200, "application/json", json.dumps({"usage": {"input_tokens": 50, "output_tokens": self.out}}).encode()
+        # checkpoint 23 CP22-01: a protocol-complete Messages answer (it settles measured)
+        return 200, "application/json", json.dumps({"type": "message", "stop_reason": "end_turn", "usage": {
+            "input_tokens": 50, "output_tokens": self.out, "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0}}).encode()
 
 
 def paid_route(budget_usd: float) -> ModelRoute:

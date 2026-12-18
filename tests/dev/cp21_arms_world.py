@@ -71,7 +71,8 @@ class ScriptedProvider:
             content.append({"type": "text", "text": t["text"]})
         out = {"id": f"msg_{len(self.calls)}", "type": "message", "role": "assistant", "model": req["model"],
                "content": content, "stop_reason": "tool_use" if t.get("tools") else "end_turn",
-               "usage": {"input_tokens": len(body) // 4, "output_tokens": int(t.get("output_tokens", 40))}}
+               "usage": {"input_tokens": len(body) // 4, "output_tokens": int(t.get("output_tokens", 40)),
+                         "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}}   # complete (CP22-01)
         return 200, "application/json", json.dumps(out).encode()
 
 

@@ -55,6 +55,11 @@ Overruns (cold review 1 C1-09). A settlement above the call's held maximum (a pr
 max_tokens or the byte bound) is charged as measured, recorded in the account (`overruns`, `overrun_events`) and in the
 witness, and CLOSES the account (`blocked`): every later call on the reservation is refused `[OVERRUN]` before it is
 forwarded, until the owner reconciles on the ledger and reserves anew.
+
+What a settlement rests on (checkpoint 23 CP22-01). B's gateway settles a call below its held maximum only on
+protocol-complete, valid provider usage (asmh.security.gateway.assess_usage) and says so (`basis` "MEASURED"); every
+other settlement books the maximum (or more) with basis "MAXIMUM". The account keeps both apart (`measured_usd`,
+`uncertain_usd`, `uncertain_calls`) and `account()` reports `inflight_usd` and `exposure_usd` (settled + in flight).
 """
 from __future__ import annotations
 
@@ -456,7 +461,9 @@ def _own_account(d: dict[str, Any], reservation: str, purpose: str | None, path:
         return {}
     if not (isinstance(acct, dict) and _num(acct.get("limit_usd")) and _num(acct.get("settled_usd"))
             and isinstance(acct.get("inflight"), dict) and all(_num(v) for v in acct["inflight"].values())
-            and isinstance(acct.get("calls"), int)):
+            and isinstance(acct.get("calls"), int)
+            and all(_num(acct.get(k, 0.0)) for k in ("measured_usd", "uncertain_usd"))
+            and isinstance(acct.get("uncertain_calls", 0), int)):
         raise PolicyDenied(f"[REGISTRY] the account of reservation {reservation!r} in {path} is malformed "
                            f"(fail closed)")
     return acct
@@ -507,11 +514,17 @@ def reserve(reservation: str, purpose: str, amount_usd: float, limit_usd: float,
             return ticket
 
 
-def settle(reservation: str, ticket: str, charged_usd: float, path: Path | str | None = None) -> None:
+def settle(reservation: str, ticket: str, charged_usd: float, path: Path | str | None = None, *,
+           basis: str | None = None) -> None:
     """Settle a forwarded call's ticket with its measured cost (charged even above the held maximum: the overrun is
     counted, never hidden; an unknown cost (NaN) keeps the whole maximum). A ticket settles once: an unknown or already
     settled ticket is refused `[SETTLEMENT]` and changes nothing. If this never happens (crash, lost write), the call
-    stays in the account at its maximum: it is never released."""
+    stays in the account at its maximum: it is never released.
+
+    Checkpoint 23 CP22-01: `basis` is what the charge rests on, as B's gateway decided it (asmh.security.gateway
+    assess_usage): "MEASURED" (complete provider usage) adds to the account's `measured_usd`; anything else (the
+    gateway's "MAXIMUM", or no basis at all) adds to `uncertain_usd` / `uncertain_calls` (booked conservatively, the
+    actual cost unproven). The account's `settled_usd` holds both."""
     path = _resolve(path, reservation)
     with _LOCK:
         _check_bound(reservation, path)
@@ -535,19 +548,33 @@ def settle(reservation: str, ticket: str, charged_usd: float, path: Path | str |
                                    f"{round(acct['settled_usd'] + cost, 6)} of a limit of USD {acct['limit_usd']}); "
                                    f"flagged for the owner's reconciliation")
             acct["settled_usd"] += cost
+            if basis == "MEASURED":
+                acct["measured_usd"] = float(acct.get("measured_usd", 0.0)) + cost
+            else:
+                acct["uncertain_usd"] = float(acct.get("uncertain_usd", 0.0)) + cost
+                acct["uncertain_calls"] = int(acct.get("uncertain_calls", 0)) + 1
             _commit(path, d, reservation, wit, w)
 
 
 def account(reservation: str, path: Path | str | None = None) -> dict[str, Any]:
     """The reservation's account as the registry holds it (read-only; for reports and tests): {purpose, limit_usd,
-    settled_usd, inflight: {ticket: maximum}, calls, overruns, overrun_events, blocked}; {} when it has no account."""
+    settled_usd, inflight: {ticket: maximum}, calls, overruns, overrun_events, blocked}; {} when it has no account.
+    Checkpoint 23 CP22-01 diagnostics: `measured_usd` (settled on complete provider usage), `uncertain_usd` /
+    `uncertain_calls` (booked at the maximum, usage unproven), `inflight_usd` (maxima still held) and `exposure_usd`
+    (settled + in flight: what the reservation may have spent, never above `limit_usd` by the account's rule)."""
     held = claims(path).get(reservation)
     if not isinstance(held, dict) or not isinstance(held.get("account"), dict):
         return {}
     a = held["account"]
-    return {"purpose": held.get("purpose"), "limit_usd": a.get("limit_usd"), "settled_usd": a.get("settled_usd"),
-            "inflight": dict(a.get("inflight") or {}), "calls": a.get("calls"), "overruns": a.get("overruns", 0),
-            "overrun_events": list(a.get("overrun_events") or []), "blocked": a.get("blocked", "")}
+    inflight = dict(a.get("inflight") or {})
+    flying = sum(v for v in inflight.values() if _num(v))
+    settled = a.get("settled_usd")
+    return {"purpose": held.get("purpose"), "limit_usd": a.get("limit_usd"), "settled_usd": settled,
+            "inflight": inflight, "calls": a.get("calls"), "overruns": a.get("overruns", 0),
+            "overrun_events": list(a.get("overrun_events") or []), "blocked": a.get("blocked", ""),
+            "measured_usd": a.get("measured_usd", 0.0), "uncertain_usd": a.get("uncertain_usd", 0.0),
+            "uncertain_calls": a.get("uncertain_calls", 0), "inflight_usd": flying,
+            "exposure_usd": (settled if _num(settled) else float("nan")) + flying}
 
 
 class Authority:
@@ -562,5 +589,5 @@ class Authority:
     def reserve(self, amount_usd: float) -> str:
         return reserve(self.reservation, self.purpose, amount_usd, self.limit_usd, self.path)
 
-    def settle(self, ticket: str, charged_usd: float) -> None:
-        settle(self.reservation, ticket, charged_usd, self.path)
+    def settle(self, ticket: str, charged_usd: float, *, basis: str | None = None) -> None:
+        settle(self.reservation, ticket, charged_usd, self.path, basis=basis)

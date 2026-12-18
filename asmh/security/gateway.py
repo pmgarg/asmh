@@ -12,8 +12,10 @@ gateway (for example `ANTHROPIC_BASE_URL=http://<gateway>:<port>`); the gateway
 * strips every client credential and non-allow-listed header, injects the credential from the host-side secret
   source (never logged, never returned), resolves the upstream name, refuses any resolved address on the deny floor
   (egress.decide_resolved) and connects to the checked address with TLS verification for the original name;
-* settles the reservation with the usage the provider reports (JSON or SSE), or keeps the full reservation when
-  usage cannot be read, and appends one usage record per call (no prompts, no headers, no secrets).
+* settles the reservation with the usage the provider reports (JSON or SSE) ONLY when the answer is
+  protocol-complete and every billing field is present and valid (assess_usage, checkpoint 23 CP22-01); any other
+  answer (incomplete, cut, invalid, contradictory, an error, an unsupported format, a transport failure) books the
+  full reservation, and appends one usage record per call (no prompts, no headers, no secrets).
 
 Not implemented here (documented limits): request redaction and data-class routing (phase 1 C19.2), multiple
 providers.
@@ -34,7 +36,7 @@ import urllib.request
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Callable, Mapping, Protocol
+from typing import Any, Callable, Mapping, Protocol
 
 from asmh.core.api import PolicyDenied, ValidationError
 from asmh.security.egress import EgressPolicy
@@ -105,9 +107,16 @@ class UsageRecord:
     cache_read_input_tokens: int = 0
     ephemeral_5m_input_tokens: int = 0
     ephemeral_1h_input_tokens: int = 0
-    usage_reported: bool = False
+    usage_reported: bool = False          # True only when the answer's usage is COMPLETE (assess_usage)
     over_reservation: bool = False
     refused: str = ""
+    # checkpoint 23 CP22-01: what the charge rests on. usage_status COMPLETE (measured), else INCOMPLETE, INVALID,
+    # ERROR, UNSUPPORTED or TRANSPORT_ERROR (booked at the reserved maximum, or above it when valid partial figures
+    # already show more); usage_problem says why; uncertain_usd is the part of the charge no complete usage proves
+    # (charge minus the cost the valid partial figures show; 0 when measured)
+    usage_status: str = ""
+    usage_problem: str = ""
+    uncertain_usd: float = 0.0
 
 
 class Budget:
@@ -233,42 +242,240 @@ def _content_blocks(req: dict):
                         yield from (x for x in b["content"] if isinstance(x, dict))
 
 
-def parse_usage(content_type: str, body: bytes) -> dict | None:
-    keys = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
-    split = ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+# --------------------------------------------------------------------- usage completeness (checkpoint 23 CP22-01)
+# The pinned provider is the Anthropic Messages API. A forwarded call settles BELOW its reserved maximum only when
+# its answer is protocol-complete and every billing field is present and valid; anything else books the maximum.
+#  * non-streaming: HTTP 200, application/json, an object of `type: "message"` with a non-empty `stop_reason` and a
+#    `usage` object holding input_tokens, output_tokens, cache_creation_input_tokens and cache_read_input_tokens;
+#  * streaming: HTTP 200, text/event-stream, every event terminated by a blank line; exactly one `message_start`
+#    first (its message.usage), content events, one or more `message_delta` (cumulative usage, output_tokens
+#    required; the last one carries the final non-empty stop_reason), exactly one `message_stop` as the last event;
+#    `ping` anywhere after message_start; an `error` event makes the call an error;
+#  * the four counts are non-negative integers (never bool, float, string or null; a missing field is never taken as
+#    zero); the optional `cache_creation` TTL split (ephemeral_5m_input_tokens / ephemeral_1h_input_tokens) holds
+#    the same kind of counts and never more than cache_creation_input_tokens; cumulative figures never go down.
+USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+SPLIT_FIELDS = ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+COMPLETE, INCOMPLETE, INVALID, ERROR, UNSUPPORTED, TRANSPORT_ERROR = (
+    "COMPLETE", "INCOMPLETE", "INVALID", "ERROR", "UNSUPPORTED", "TRANSPORT_ERROR")
+MEASURED, MAXIMUM = "MEASURED", "MAXIMUM"           # what a settlement rests on (the registry records it)
 
-    def take(u, out):
-        for k in keys:
-            if isinstance(u, dict) and isinstance(u.get(k), int):
-                out[k] = max(out.get(k, 0), u[k])
-        cc = u.get("cache_creation") if isinstance(u, dict) else None
-        for k in split:
-            if isinstance(cc, dict) and isinstance(cc.get(k), int):
-                out[k] = max(out.get(k, 0), cc[k])
+
+@dataclass(frozen=True)
+class UsageVerdict:
+    """What a provider answer proves about the call's cost. `usage` only when COMPLETE (every required field,
+    validated); `partial` holds the valid counts seen whatever the status (a lower bound used only to charge MORE than
+    the maximum when it already shows more, never less); `reason` says what is missing or wrong."""
+    status: str
+    usage: dict | None
+    partial: dict
+    reason: str = ""
+
+    @property
+    def complete(self) -> bool:
+        return self.status == COMPLETE
+
+
+def _count(x: Any) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool) and x >= 0
+
+
+class _Bad(Exception):
+    def __init__(self, status: str, reason: str):
+        super().__init__(reason)
+        self.status, self.reason = status, reason
+
+
+def _take(u: Any, where: str, partial: dict, required: tuple[str, ...] = ()) -> dict:
+    """The billing counts of one usage object (validated); invalid -> _Bad(INVALID); missing required -> INCOMPLETE."""
+    if not isinstance(u, dict):
+        raise _Bad(INCOMPLETE if u is None else INVALID,
+                   f"{where}: usage is {'absent' if u is None else 'not an object'}")
+    out: dict[str, int] = {}
+    for k in USAGE_FIELDS:
+        if k in u:
+            if not _count(u[k]):
+                raise _Bad(INVALID, f"{where}: usage.{k} is {u[k]!r}, not a non-negative integer")
+            out[k] = u[k]
+            partial[k] = max(partial.get(k, 0), u[k])
+    if "cache_creation" in u:
+        cc = u["cache_creation"]
+        if not isinstance(cc, dict):
+            raise _Bad(INVALID, f"{where}: usage.cache_creation is not an object")
+        for k in SPLIT_FIELDS:
+            if k in cc:
+                if not _count(cc[k]):
+                    raise _Bad(INVALID, f"{where}: usage.cache_creation.{k} is {cc[k]!r}, not a non-negative integer")
+                out[k] = cc[k]
+    missing = [k for k in required if k not in out]
+    if missing:
+        raise _Bad(INCOMPLETE, f"{where}: usage lacks {', '.join(missing)} (never taken as zero)")
+    return out
+
+
+def _final(u: dict, where: str) -> dict:
+    """The complete usage: all four counts, and a TTL split that fits within cache_creation_input_tokens."""
+    missing = [k for k in USAGE_FIELDS if k not in u]
+    if missing:
+        raise _Bad(INCOMPLETE, f"{where}: usage lacks {', '.join(missing)} (never taken as zero)")
+    if sum(u.get(k, 0) for k in SPLIT_FIELDS) > u["cache_creation_input_tokens"]:
+        raise _Bad(INVALID, f"{where}: the cache_creation TTL split exceeds cache_creation_input_tokens "
+                            f"(contradictory usage)")
+    return dict(u)
+
+
+def _sse_events(text: str) -> tuple[list[tuple[str | None, str]], bool]:
+    """(events as (event name, data), whether the stream ended on an event boundary), by the SSE framing rules:
+    `field: value` lines, a blank line dispatches, `:` comment lines and fields other than event/data are ignored."""
+    events: list[tuple[str | None, str]] = []
+    name: str | None = None
+    data: list[str] | None = None
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    pending = lines.pop() != ""                      # a last line with no line end: the stream was cut inside it
+    open_event = False
+    for line in lines:
+        if line == "":
+            if data is not None:
+                events.append((name, "\n".join(data)))
+            name, data, open_event = None, None, False
+            continue
+        open_event = True
+        if line.startswith(":"):
+            continue
+        field, _, value = line.partition(":")
+        value = value[1:] if value.startswith(" ") else value
+        if field == "event":
+            name = value
+        elif field == "data":
+            data = (data or []) + [value]
+    return events, not (pending or open_event)
+
+
+def _assess_sse(text: str, partial: dict) -> dict:
+    events, terminated = _sse_events(text)
+    started = stopped = False
+    start_u: dict | None = None
+    deltas: list[tuple[dict, Any]] = []
+    for name, raw in events:
+        try:
+            ev = json.loads(raw)
+        except ValueError:
+            raise _Bad(INVALID, "a stream event's data is not JSON (malformed or cut)") from None
+        if not isinstance(ev, dict) or not isinstance(ev.get("type"), str):
+            raise _Bad(INVALID, "a stream event's data is not an event object")
+        t = ev["type"]
+        if name is not None and name != t:
+            raise _Bad(INVALID, f"stream event named {name!r} carries a {t!r} event (contradictory frame)")
+        if stopped:
+            raise _Bad(INVALID, f"a {t!r} event after message_stop (duplicate or stale frame)")
+        if t == "error":
+            raise _Bad(ERROR, "the stream carries an error event")
+        if t == "message_start":
+            if started:
+                raise _Bad(INVALID, "a second message_start (duplicate or stale frame)")
+            msg = ev.get("message")
+            started = True
+            start_u = _take(msg.get("usage") if isinstance(msg, dict) else None, "message_start", partial,
+                            required=("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+            continue
+        if not started:
+            if t == "ping":
+                continue
+            raise _Bad(INVALID, f"a {t!r} event before message_start")
+        if t == "ping":
+            continue
+        if t.startswith("content_block_"):
+            if deltas:
+                raise _Bad(INVALID, f"a {t!r} event after message_delta (out of order)")
+            continue
+        if t == "message_delta":
+            u = _take(ev.get("usage"), "message_delta", partial, required=("output_tokens",))
+            d = ev.get("delta")
+            deltas.append((u, d.get("stop_reason") if isinstance(d, dict) else None))
+            continue
+        if t == "message_stop":
+            stopped = True
+            continue
+        if "usage" in ev:
+            raise _Bad(INVALID, f"an unrecognised {t!r} event carries usage")
+    if not started:
+        raise _Bad(INCOMPLETE, "the stream has no message_start")
+    if not deltas:
+        raise _Bad(INCOMPLETE, "the stream has no message_delta (no final output usage)")
+    if not stopped:
+        raise _Bad(INCOMPLETE, "the stream has no message_stop (not complete)")
+    if not terminated:
+        raise _Bad(INCOMPLETE, "the stream ends inside an event (cut)")
+    final = dict(start_u or {})
+    for u, _ in deltas:                                   # cumulative: never below what an earlier frame reported
+        for k, v in u.items():
+            if k in USAGE_FIELDS and v < final.get(k, 0):
+                raise _Bad(INVALID, f"message_delta usage.{k} {v} is below the {final[k]} reported earlier "
+                                    f"(stale or contradictory frame)")
+            final[k] = v
+    stop = deltas[-1][1]
+    if not isinstance(stop, str) or not stop:
+        raise _Bad(INCOMPLETE, "the last message_delta has no stop_reason")
+    return _final(final, "stream")
+
+
+def _assess_json(body: bytes, partial: dict) -> dict:
     try:
-        if "text/event-stream" in content_type:
-            out: dict[str, int] = {}
-            for line in body.decode("utf-8", "replace").splitlines():
-                if not line.startswith("data:"):
-                    continue
-                ev = json.loads(line[5:].strip() or "{}")
-                u = (ev.get("message") or {}).get("usage") if ev.get("type") == "message_start" else ev.get("usage")
-                take(u, out)
-            return out or None
-        u = json.loads(body).get("usage")
-        if not isinstance(u, dict):
-            return None
-        out = {}
-        take(u, out)
-        return out
-    except (ValueError, AttributeError):
-        return None
+        doc = json.loads(body)
+    except ValueError:
+        raise _Bad(INVALID, "the JSON answer is malformed or cut") from None
+    if not isinstance(doc, dict):
+        raise _Bad(INVALID, "the JSON answer is not an object")
+    if doc.get("type") == "error":
+        raise _Bad(ERROR, "the provider answered an error object")
+    u = _take(doc.get("usage"), "message", partial)
+    if doc.get("type") != "message":
+        raise _Bad(UNSUPPORTED, f"the JSON answer is not a message (type {doc.get('type')!r})")
+    stop = doc.get("stop_reason")
+    if not isinstance(stop, str) or not stop:
+        raise _Bad(INCOMPLETE, "the message has no stop_reason (not a final message)")
+    return _final(u, "message")
+
+
+def assess_usage(status: int, content_type: str, body: bytes) -> UsageVerdict:
+    """Checkpoint 23 CP22-01: whether a provider answer proves the call's cost (see the rules above). Only a COMPLETE
+    verdict may settle a call below its reserved maximum."""
+    partial: dict[str, int] = {}
+    ctype = (content_type or "").split(";")[0].strip().lower()
+    try:
+        if not isinstance(body, (bytes, bytearray)):
+            raise _Bad(UNSUPPORTED, "the answer is not bytes")
+        if ctype == "text/event-stream":
+            try:
+                text = bytes(body).decode("utf-8")
+            except UnicodeDecodeError:
+                raise _Bad(INVALID, "the stream is not UTF-8") from None
+            usage = _assess_sse(text, partial)
+        elif ctype == "application/json":
+            usage = _assess_json(bytes(body), partial)
+        else:
+            raise _Bad(UNSUPPORTED, f"unsupported response format {content_type!r}")
+        if status != 200:
+            raise _Bad(ERROR, f"provider HTTP status {status}")
+        return UsageVerdict(COMPLETE, usage, partial)
+    except _Bad as e:
+        st = ERROR if status != 200 else e.status
+        why = e.reason if status == 200 or e.status == ERROR else f"provider HTTP status {status}; {e.reason}"
+        return UsageVerdict(st, None, partial, why)
+    except Exception as e:                           # noqa: BLE001 - e.g. RecursionError on hostile nesting
+        return UsageVerdict(INVALID, None, partial, f"the answer cannot be read: {type(e).__name__}")
+
+
+def parse_usage(content_type: str, body: bytes) -> dict | None:
+    """The complete usage of an HTTP 200 answer (assess_usage), else None (the caller books the maximum)."""
+    v = assess_usage(200, content_type, body)
+    return v.usage if v.complete else None
 
 
 class Authority(Protocol):
     """A reservation's aggregate spend account (asmh.security.reservation_registry.Authority)."""
     def reserve(self, amount_usd: float) -> str: ...
-    def settle(self, ticket: str, charged_usd: float) -> None: ...
+    def settle(self, ticket: str, charged_usd: float, *, basis: str | None = None) -> None: ...
 
 
 class Transport(Protocol):
@@ -512,15 +719,17 @@ class ModelGateway:
         self.unsettled = 0                # calls whose aggregate settlement could not be recorded (held at maximum)
         self._lock = threading.Lock()
 
-    def _log(self, rec: UsageRecord) -> None:
+    def _log(self, rec: UsageRecord, sink: list | None = None) -> None:
         with self._lock:
             self.records.append(rec)
+            if sink is not None:          # this call's own record (a caller settling it never reads another's)
+                sink.append(rec)
             if self.cfg.usage_log:
                 with open(self.cfg.usage_log, "a", encoding="utf-8") as f:
                     f.write(json.dumps(asdict(rec), sort_keys=True) + "\n")
 
     def handle(self, path: str, headers: Mapping[str, str], body: bytes, *,
-               authority: "Authority | None" = None) -> tuple[int, str, bytes]:
+               authority: "Authority | None" = None, sink: list | None = None) -> tuple[int, str, bytes]:
         """Forward one request. `authority` (checkpoint 22 CP21-05): the reservation's ONE aggregate account
         (asmh.security.reservation_registry.Authority, bound by B's RoutedGateway on a paid route): the call's maximum
         is held in it, after this gateway's own Budget, before anything is forwarded (refusal: 429, nothing
@@ -533,13 +742,13 @@ class ModelGateway:
             why = ("[AUTHORITY] the provider upstream is reached only through a reservation's aggregate account "
                    "(B's RoutedGateway on a paid route); a bare model gateway has none "
                    f"(its transport reaches {reach})")
-            self._log(UsageRecord(time.time(), path, "", 403, 0.0, 0.0, refused=why))
+            self._log(UsageRecord(time.time(), path, "", 403, 0.0, 0.0, refused=why), sink)
             return 403, "application/json", json.dumps({"error": {"type": "gateway_refused",
                                                                   "message": why}}).encode()
         try:
             model, max_tokens = check_request(self.cfg, path, body)
         except (PolicyDenied, ValidationError) as e:
-            self._log(UsageRecord(time.time(), path, "", 403, 0.0, 0.0, refused=str(e)))
+            self._log(UsageRecord(time.time(), path, "", 403, 0.0, 0.0, refused=str(e)), sink)
             return 403, "application/json", json.dumps({"error": {"type": "gateway_refused",
                                                                   "message": str(e)}}).encode()
         price = self.cfg.prices[model]
@@ -547,7 +756,7 @@ class ModelGateway:
         try:
             self.budget.reserve(reserve)
         except PolicyDenied as e:
-            self._log(UsageRecord(time.time(), path, model, 429, 0.0, 0.0, refused=str(e)))
+            self._log(UsageRecord(time.time(), path, model, 429, 0.0, 0.0, refused=str(e)), sink)
             return 429, "application/json", json.dumps({"error": {"type": "budget_exhausted",
                                                                   "message": str(e)}}).encode()
         ticket = None
@@ -556,7 +765,7 @@ class ModelGateway:
                 ticket = authority.reserve(reserve)
             except PolicyDenied as e:
                 self.budget.release(reserve)
-                self._log(UsageRecord(time.time(), path, model, 429, 0.0, 0.0, refused=str(e)))
+                self._log(UsageRecord(time.time(), path, model, 429, 0.0, 0.0, refused=str(e)), sink)
                 return 429, "application/json", json.dumps({"error": {"type": "budget_exhausted",
                                                                       "message": str(e)}}).encode()
             except BaseException:
@@ -572,28 +781,42 @@ class ModelGateway:
                 status, ctype, rbody = self.transport(path, fwd, body)
         except Exception as e:                       # noqa: BLE001 - outcome unknown: keep the full reservation
             charged = self.budget.settle(reserve, float("nan"))
-            self._settle_authority(authority, ticket, charged)
-            self._log(UsageRecord(time.time(), path, model, 502, reserve, charged, refused=f"upstream: {type(e).__name__}"))
+            self._settle_authority(authority, ticket, charged, MAXIMUM)
+            self._log(UsageRecord(time.time(), path, model, 502, reserve, charged,
+                                  refused=f"upstream: {type(e).__name__}",
+                                  usage_status=TRANSPORT_ERROR, usage_problem=f"transport: {type(e).__name__}",
+                                  uncertain_usd=charged), sink)
             return 502, "application/json", json.dumps({"error": {"type": "gateway_upstream_error",
                                                                   "message": type(e).__name__}}).encode()
-        usage = parse_usage(ctype, rbody)
-        if usage is not None:
-            charged = self.budget.settle(reserve, actual_usd(usage, price, unsplit_write_factor=write_factor(body)))
+        # checkpoint 23 CP22-01: below the maximum only on COMPLETE usage; otherwise the maximum (or the valid
+        # partial figures when they already show more: an overrun, recorded and closing the account), never less
+        verdict = assess_usage(status, ctype, rbody)
+        if verdict.complete:
+            charged = self.budget.settle(reserve, actual_usd(verdict.usage, price,
+                                                             unsplit_write_factor=write_factor(body)))
+            basis, uncertain = MEASURED, 0.0
         else:
-            charged = self.budget.settle(reserve, float("nan"))
-        self._settle_authority(authority, ticket, charged)
-        self._log(UsageRecord(time.time(), path, model, status, reserve, charged, usage_reported=usage is not None,
-                              over_reservation=charged > reserve + 1e-12, **(usage or {})))
+            shown = actual_usd(verdict.partial, price, unsplit_write_factor=CACHE_WRITE_FACTOR)
+            charged = self.budget.settle(reserve, max(reserve, shown))
+            basis, uncertain = MAXIMUM, max(charged - shown, 0.0)
+        self._settle_authority(authority, ticket, charged, basis)
+        figures = {k: v for k, v in (verdict.usage or verdict.partial).items()
+                   if k in USAGE_FIELDS or k in SPLIT_FIELDS}
+        self._log(UsageRecord(time.time(), path, model, status, reserve, charged, usage_reported=verdict.complete,
+                              over_reservation=charged > reserve + 1e-12, usage_status=verdict.status,
+                              usage_problem=verdict.reason, uncertain_usd=round(uncertain, 12), **figures), sink)
         return status, ctype, rbody
 
-    def _settle_authority(self, authority: "Authority | None", ticket: str | None, charged: float) -> None:
-        """Settle the aggregate account with this gateway's charge. A settlement that cannot be recorded (registry
-        unwritable) leaves the call held at its maximum there (never released, never counted twice); the provider's
-        answer is still returned, since the call happened."""
+    def _settle_authority(self, authority: "Authority | None", ticket: str | None, charged: float,
+                          basis: str) -> None:
+        """Settle the aggregate account with this gateway's charge, once per ticket, with what it rests on (`basis`
+        MEASURED: complete usage; MAXIMUM: booked at the maximum, usage unproven). A settlement that cannot be
+        recorded (registry unwritable) leaves the call held at its maximum there (never released, never counted
+        twice); the provider's answer is still returned, since the call happened."""
         if authority is None or ticket is None:
             return
         try:
-            authority.settle(ticket, charged)
+            authority.settle(ticket, charged, basis=basis)
         except PolicyDenied:
             self.unsettled += 1
 
