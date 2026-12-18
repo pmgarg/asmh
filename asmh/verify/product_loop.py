@@ -85,7 +85,8 @@ def criteria_texts(view: Any, project_id: str) -> dict[str, dict]:
         for c in d.get("acceptance_criteria") or []:
             if isinstance(c, Mapping) and isinstance(c.get("id"), str):
                 out[c["id"]] = {**{k: c.get(k) for k in ("given", "when", "then")},
-                                "requirement": {"id": p.entity_id, "version": d.get("version")}}
+                                # CP22-05: the version approved_requirement_versions (P07) compares the design with
+                                "requirement": {"id": p.entity_id, "version": int(d.get("version", p.version))}}
     return out
 
 

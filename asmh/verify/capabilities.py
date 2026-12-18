@@ -125,7 +125,12 @@ ROUTE_REASON_KINDS: Mapping[str, str] = {
         "NEED_CRITERION_TEXT", "NEED_TRIGGER", "NEED_JOURNEY", "NEED_OPERATOR", "NEED_EVENTS", "NEED_OBSERVATION",
         "NEED_SIDE_EFFECT", "NEED_DISK_VIEW", "NEED_RESTART", "NEED_LEVEL", "NEED_TIMING", "NEED_CONCURRENCY",
         "NEED_DEPENDENCY", "NEED_LANGUAGE", "NEED_CONTROLLER_OBSERVATION", "NEED_NETWORK_INTERFACE", "NEED_INTERFACE",
-        "NEED_TRIGGER_KIND", "NEED_TRIGGER_TARGET")},
+        "NEED_TRIGGER_KIND", "NEED_TRIGGER_TARGET",
+        # CP22-05 (checkpoint 23): an obligation mapping no current approved criterion, a criterion of another
+        # requirement version than the design was compiled from, no assertion, a hardware need written in text, and
+        # text whose meaning for a need class is unresolved (clarification needed: never routed as covered)
+        "NEED_CRITERION_MAPPING", "NEED_CRITERION_CURRENT", "NEED_ASSERTION", "NEED_HARDWARE",
+        "NEED_CLARIFICATION")},
 }
 
 
@@ -454,7 +459,8 @@ def register_limit(obligation: Mapping, compilation: Mapping, route: str, *,
                                  "whose timing is not calibrated")
     segments = _need_segments(obligation, criteria_texts)
     text = " ".join(" ".join(segments).lower().split())
-    if not cap.get("concurrency") and (m := _CONCURRENCY_RE.search(text) or _CONCURRENCY_CLASS_RE.search(text)):
+    if not cap.get("concurrency") and (m := _CONCURRENCY_RE.search(text) or _CONCURRENCY_CLASS_RE.search(text)
+                                       or _OVERLAP_RE.search(text)):      # CP22-05: overlap phrased as an order
         return _r("NEED_CONCURRENCY", f"{oid}: concurrent requests ({m.group(0)!r} in its steps, effects or criterion "
                                       f"text) need a concurrency harness the {route} route does not have")
     if not cap.get("dependency_services"):
@@ -686,7 +692,8 @@ def _require_texts(criteria_texts: Any) -> None:
     branch); None ("not passed") is refused rather than read as "no restart needed"."""
     if not isinstance(criteria_texts, Mapping):
         raise TypeError("criteria_texts is required: the approved criteria's given/when/then "
-                        "(asmh.verify.api.criteria_texts(view, project_id)); pass {} only when there are none")
+                        "(asmh.verify.api.criteria_texts(view, project_id)); {} routes nothing (CP22-05: every "
+                        "mapped criterion must be a current approved one)")
 
 
 def _criteria_text(obligation: Mapping, criteria_texts: Mapping) -> str:
@@ -709,60 +716,317 @@ def route_needs(route: str, obligation: Mapping, compilation: Mapping, *, criter
     against every need, whatever chose it: the trigger, each assertion operator, each expected-result kind (outputs,
     state changes, events, errors), each declared side effect, a restart of the candidate, and the register's own
     limits. A supported interface type never hides an unsupported observation. ``criteria_texts`` (required, cold
-    review 4 N4-04): the approved criteria's given/when/then (asmh.verify.api.criteria_texts); an empty mapping says
-    there are none, None is refused. CP21-02: also every interface the obligation names, the trigger's kind and the
+    review 4 N4-04): the approved criteria's given/when/then (asmh.verify.api.criteria_texts); None is refused, and
+    (CP22-05) an empty mapping, or one missing any criterion the obligation maps, proves nothing and is refused too
+    (criteria_mapping_problem); every need class of NEED_CLASSES must be covered (route_coverage). CP21-02: also every interface the obligation names, the trigger's kind and the
     interface its ref names (coverage_problem), the needs written in any step, effect or covered criterion text
     (register_limit), and a covered criterion with no approved text when texts are given (its needs are unknown)."""
     _require_texts(criteria_texts)
+    return next((why for _cls, why in _coverage(route, obligation, compilation, criteria_texts) if why), None)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# CP22-05 (checkpoint 23, independent review): a route is accepted only when EVERY need class of the obligation is
+# positively shown covered by the route's register entry. The classes and what shows each one covered:
+#   criteria     the obligation maps >= 1 criterion; each is a CURRENT APPROVED criterion (in ``criteria_texts``, with
+#                given/when/then text, of the requirement version the design compilation pins); an empty texts map,
+#                a missing, empty, partial, unknown or stale mapping is refused (NEED_CRITERION_MAPPING/_TEXT/_CURRENT)
+#   interface    every interface resolves and the route reaches it (coverage_problem), its language runs, its level has
+#                an executor, and no hardware is named in any text (NEED_HARDWARE)
+#   trigger      the trigger kind is one the route performs, its ref names an interface of the obligation it can act on
+#   assertion    >= 1 assertion, each operator observable by the route (NEED_ASSERTION / NEED_OPERATOR); assertion
+#                subjects and values are scanned for needs like any text (an elapsed-time subject is a timing need)
+#   observation  every expected-result kind is one the route observes, tier 2 is controller-observed
+#   input        contract.inputs and the trigger payload (keys and values) carry no unsupported or unresolved need
+#   scenario     scenario_step, preconditions, fixtures; sequence: contract.sequence; cleanup: contract.cleanup;
+#                each scanned on its own for every need class below and for unresolved semantics
+#   event        no events_emitted, EMITS, EVENT/MESSAGE trigger or event text (the register has no bus)
+#   timing       no timing contract and no time bound in any text; vague timing ("immediately", "soon") is UNRESOLVED
+#   concurrency  no simultaneity in any text, including overlap phrased as order ("before the preceding response
+#                arrives", "without waiting for", "back-to-back")
+#   dependency   no dependency service in any text
+#   state        no restart/persistence need, state observations only through operators/kinds the route observes
+#   side effect  CR-0022 disk expectations the route can observe
+# Text that is ambiguous for a need class ("while", "until", "immediately", "eventually", "appropriate", "and/or" ...)
+# is NOT routed: it is a NEED_CLARIFICATION capability gap, escalated by the existing bounded route (P07 escalates it
+# to the owner as a verifier capability gap; submit, TEST_REVIEW analysis, task/system verification and product
+# qualification refuse). The recognisers remain heuristics over free text: they establish refusals, never proof of
+# completeness. Positive proof of completeness needs typed, independently reviewed need declarations, a K5 change
+# (cp23-CR-DRAFT-typed-verification-needs.md); until the owner decides it, CP19-03/CP20-03 stay OPEN.
+# ---------------------------------------------------------------------------------------------------------------------
+NEED_CLASSES = ("criteria", "interface", "trigger", "assertion", "observation", "input", "scenario", "event",
+                "sequence", "timing", "concurrency", "dependency", "state", "side_effect", "cleanup")
+
+# overlap written as an order of requests and responses, without the word "concurrent"
+_OVERLAP_RE = re.compile(
+    r"(?<![\w-])before\s+(?:\S+\s+){0,5}?(?:responses?|repl(?:y|ies)|results?|requests?|calls?|operations?|"
+    r"submissions?|ones?|acknowledg\w*|answers?)\s+(?:\S+\s+){0,3}?(?:arriv\w*|return\w*|complet\w*|finish\w*|"
+    r"ends?|ended|comes?\s+back|came\s+back|(?:is|are|was|were)\s+(?:received|sent|returned|answered|done|over|"
+    r"processed|handled)|(?:has|have|had)\s+(?:been\s+)?(?:received|returned|answered|sent|completed|finished|"
+    r"processed))(?![\w-])|"
+    r"(?<![\w-])without\s+(?:first\s+)?waiting\s+(?:for|on)(?![\w-])|"
+    r"(?<![\w-])(?:preceding|previous|prior|earlier|first|other|outstanding|pending|unanswered|unfinished|ongoing)\s+"
+    r"(?:[\w-]+\s+)?(?:requests?|calls?|operations?|submissions?|jobs?|transactions?|responses?|uploads?|writes?)\s+"
+    r"(?:is|are|has|have|was|were)\s+(?:still\s+)?(?:not\s+(?:yet\s+)?)?(?:pending|outstanding|open|unanswered|"
+    r"in\s+progress|running|unfinished|incomplete|returned|answered|completed?|finished|arrived|processing)(?![\w-])|"
+    r"(?<![\w-])(?:has|have|had)\s+not\s+yet\s+(?:been\s+)?(?:returned|answered|completed|finished|responded|"
+    r"received|arrived|ended|processed)(?![\w-])|"
+    r"(?<![\w-])(?:back[- ]to[- ]back|(?:quick|rapid|fast|immediate)\s+succession|pipelin(?:e|ed|ing)\s+"
+    r"(?:requests?|calls?)|fire[- ]and[- ]forget|outstanding\s+requests?|overlap\w*|same\s+(?:second|millisecond))"
+    r"(?![\w-])|"
+    r"(?<![\w-])(?:during|amid|amidst)\s+(?:another|a\s+second|the\s+other|an\s+earlier|a\s+previous|the\s+first|"
+    r"other|a\s+concurrent|an\s+ongoing|ongoing|a\s+pending)\s+|"
+    r"(?<![\w-])(?:block\w*|stall\w*|starv\w*|wait\w*\s+for|delay\w*|serializ\w*|serialis\w*)\s+(?:\S+\s+){0,2}?"
+    r"(?:other|another|concurrent|subsequent|parallel|later)\s+(?:[\w-]+\s+)?(?:requests?|calls?|clients?|callers?|"
+    r"sessions?|users?|connections?|operations?|writers?|readers?)(?![\w-])")
+
+# a need class whose meaning the text leaves unresolved: never routed as covered, clarification needed
+_UNRESOLVED_RE: tuple[tuple[str, re.Pattern], ...] = (
+    ("timing", re.compile(
+        r"(?<![\w-])(?:immediate(?:ly)?|right\s+away|straight\s+away|as\s+soon\s+as(?:\s+possible)?|asap|soon|"
+        r"shortly|timely|in\s+time|on\s+time|without\s+(?:undue\s+|any\s+)?(?:delay|lag|waiting)|rapid(?:ly)?|"
+        r"swift(?:ly)?|responsive(?:ly|ness)?|eventual(?:ly)?|real[- ]?time|instant(?:ly|aneous(?:ly)?)?|"
+        r"(?:after|for|in)\s+(?:a\s+(?:short\s+|brief\s+|little\s+)?)(?:while|moment|delay|pause|bit)|momentarily|"
+        r"delay(?:s|ed|ing)?|lag(?:s|ged|ging)?|stale|fresh|up[- ]to[- ]date|in\s+due\s+course|at\s+(?:some|a\s+later)"
+        r"\s+(?:point|time))(?![\w-])")),
+    ("sequence", re.compile(
+        r"(?<![\w-])(?:while|whilst|until|till|as\s+long\s+as|whenever|in\s+between|from\s+time\s+to\s+time|"
+        r"occasionally|sometimes|intermittent(?:ly)?|repeatedly|retr(?:y|ies|ied|ying)|keeps?\s+(?:trying|polling|"
+        r"checking)|poll(?:s|ed|ing)?)(?![\w-])")),
+    ("assertion", re.compile(
+        r"(?<![\w-])(?:appropriate(?:ly)?|reasonabl[ey]|user[- ]friendly|intuitive(?:ly)?|seamless(?:ly)?|graceful(?:ly)?|"
+        r"robust(?:ly)?|efficient(?:ly)?|as\s+(?:needed|necessary|required|appropriate|expected)|if\s+(?:possible|"
+        r"needed|necessary|appropriate|applicable)|where\s+(?:possible|appropriate|applicable)|etc\.?|and/or|tbd|tbc|"
+        r"to\s+be\s+(?:decided|determined|confirmed|defined)|usually|typically|normally|generally|mostly|in\s+most\s+"
+        r"cases|most\s+of\s+the\s+time|almost|nearly|roughly|approximately|more\s+or\s+less|may\s+or\s+may\s+not|"
+        r"not\s+necessarily|not\s+always|if\s+any|sufficient(?:ly)?|adequate(?:ly)?|some\s+(?:kind|sort)\s+of|"
+        r"or\s+(?:similar|equivalent)|and\s+so\s+on)(?![\w-])")),
+)
+
+# a device, sensor or other hardware the text needs, whatever interface kind the design gave it (no phase 1 route has
+# hardware, a device or a simulator)
+_HARDWARE_RE = re.compile(
+    r"(?<![\w-])(?:sensors?|actuators?|gpio|usb|bluetooth|serial\s+ports?|uart|i2c|spi\s+bus|can\s+bus|modbus|"
+    r"firmware|microcontrollers?|embedded\s+(?:devices?|boards?|systems?|controllers?)|(?:physical|connected|"
+    r"attached|hardware|iot|peripheral|external|medical|wearable|edge)\s+devices?|peripherals?|cameras?|webcams?|"
+    r"microphones?|printers?|barcode\s+(?:readers?|scanners?)|card\s+readers?|nfc|rfid|gps\s+(?:receivers?|"
+    r"modules?|devices?|sensors?|fix)|accelerometers?|gyroscopes?|thermostats?|thermometers?|motors?|servos?|"
+    r"hardware|robots?|robotic|drones?|plcs?|scada|oscilloscopes?|smart\s+(?:meters?|plugs?|locks?|lights?|bulbs?)|"
+    r"raspberry\s+pi|arduino|dongles?|keypads?|touch\s*screens?|led\s+(?:lights?|strips?|indicators?))(?![\w-])")
+
+# an assertion subject that observes time (what the test reads is elapsed time, a duration or a delay)
+_SUBJECT_TIMING_RE = re.compile(
+    r"(?<![\w-])(?:elapsed|duration|latenc(?:y|ies)|delay|wait(?:ed|ing)?|time\s+taken|response\s+time|took|ms|"
+    r"millis(?:econds?)?|secs?|seconds?|minutes?|time\s*outs?|timeout|deadline|ttl|throughput|rps|qps)(?![\w-])")
+
+
+def _data_text(value: Any) -> str:
+    """Keys and leaves of a data value as words: snake_case, dotted.names and camelCase split, lower-cased."""
+    out = []
+    for s in _strings(value):
+        s = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", s)
+        out.append(re.sub(r"[_.]+", " ", s))
+    return " ".join(" ".join(out).lower().split())
+
+
+def _has_text(t: Any) -> bool:
+    if isinstance(t, Mapping):
+        return any(str(t.get(k) or "").strip() for k in ("given", "when", "then", "text"))
+    return t is not None and bool(str(t).strip())
+
+
+def criteria_mapping_problem(obligation: Mapping, compilation: Mapping, criteria_texts: Mapping) -> Reason | None:
+    """CP22-05: why the obligation's criterion mapping is not complete and current (None: it is). The obligation must
+    map at least one criterion; each must be an APPROVED, current criterion with given/when/then text in
+    ``criteria_texts`` (an EMPTY map proves nothing: every mapped criterion is then unknown); when the text carries its
+    requirement binding ({id, version}, as asmh.verify.api.criteria_texts and design_stage.approved_criterion_texts
+    give it), that requirement version must be the one the design compilation pins in ``requirement_versions`` (an
+    older or newer requirement version is stale), and the criterion id must belong to that requirement. A compilation
+    that pins versions with a text that carries no binding cannot be shown current (refused); a binding with no pin is
+    refused likewise."""
+    oid = obligation.get("id")
+    crit = obligation.get("criteria")
+    if not isinstance(crit, (list, tuple)) or not crit or not all(isinstance(c, str) and c.strip() for c in crit):
+        return _r("NEED_CRITERION_MAPPING", f"{oid}: it maps no current approved criterion (criteria {crit!r}); a "
+                                            "route covers the needs of the criteria an obligation verifies, so an "
+                                            "obligation without them has needs nobody can check")
+    unknown = sorted({c for c in crit if c not in criteria_texts})
+    if unknown:
+        return _r("NEED_CRITERION_TEXT", f"{oid}: criteria {unknown} are not current APPROVED criteria "
+                                         f"({len(criteria_texts)} approved criterion texts given), so their "
+                                         "verification needs cannot be derived or checked")
+    blank = sorted({c for c in crit if not _has_text(criteria_texts.get(c))})
+    if blank:
+        return _r("NEED_CRITERION_TEXT", f"{oid}: criteria {blank} have no given/when/then text, so their "
+                                         "verification needs cannot be checked")
+    pinned = compilation.get("requirement_versions")
+    pins = {str(x.get("id")): x.get("version") for x in pinned or () if isinstance(x, Mapping)}
+    stale = []
+    for c in crit:
+        t = criteria_texts.get(c)
+        req = t.get("requirement") if isinstance(t, Mapping) else None
+        if not isinstance(req, Mapping):
+            if pins:
+                stale.append(f"{c} (no requirement version binding to compare with the design's)")
+            continue
+        rid, ver = str(req.get("id")), req.get("version")
+        owner, dot, _ac = c.partition(".")
+        if dot and owner.startswith("req_") and owner != rid:
+            stale.append(f"{c} (text bound to another requirement {rid})")
+        elif rid not in pins:
+            stale.append(f"{c} (requirement {rid} v{ver} is not a requirement version the design compiled from)")
+        elif pins[rid] != ver:
+            stale.append(f"{c} (requirement {rid} is v{ver}; the design compiled v{pins[rid]})")
+    if stale:
+        return _r("NEED_CRITERION_CURRENT", f"{oid}: criterion mapping is not current: {'; '.join(stale)}; the "
+                                            "design must be recompiled against the current approved requirements")
+    return None
+
+
+def _clarify(oid: Any, where: str, cls: str, m: re.Match) -> Reason:
+    return _r("NEED_CLARIFICATION", f"{oid}: {where} says {m.group(0)!r}, which leaves its {cls} need unresolved "
+                                    "(is it a measurable bound, a simultaneity, an order, a condition?): it is not "
+                                    "routed; the owner clarifies the criterion or the design re-expresses it "
+                                    "measurably (bounded escalation as a verifier capability gap)")
+
+
+def _text_need(route: str, oid: Any, where: str, text: str) -> Reason | None:
+    """The first unsupported or unresolved need in one field's text (lower-cased, whitespace collapsed)."""
+    cap = CAPABILITIES[route]
+    if not text:
+        return None
+    if not cap.get("concurrency") and (m := _CONCURRENCY_RE.search(text) or _CONCURRENCY_CLASS_RE.search(text)
+                                       or _OVERLAP_RE.search(text)):
+        return _r("NEED_CONCURRENCY", f"{oid}: {where} needs overlapping or concurrent requests ({m.group(0)!r}), "
+                                      f"which the {route} route cannot issue or observe")
+    if not cap.get("dependency_services"):
+        local = _LOCAL_STORE_RE.sub(" local-store ", text)
+        if m := _DEPENDENCY_RE.search(text) or _DEPENDENCY_CLASS_RE.search(local):
+            return _r("NEED_DEPENDENCY", f"{oid}: {where} needs a dependency service ({m.group(0)!r}), which the "
+                                         f"{route} route never starts")
+    if not cap.get("events") and (m := _EVENT_RE.search(text)):
+        return _r("NEED_EVENTS", f"{oid}: {where} needs a published event or message ({m.group(0)!r})")
+    if m := _TIMING_RE.search(text) or _TIMING_CLASS_RE.search(text):
+        return _r("NEED_TIMING", f"{oid}: {where} needs a timing bound ({m.group(0)!r}); the verifier's test traffic "
+                                 "timing is not calibrated")
+    if not cap.get("restart") and (m := _RESTART_RE.search(text)):
+        return _r("NEED_RESTART", f"{oid}: {where} needs a restart of the candidate ({m.group(0)!r})")
+    if m := _HARDWARE_RE.search(text):
+        return _r("NEED_HARDWARE", f"{oid}: {where} needs hardware ({m.group(0)!r}): "
+                                   f"{MISSING_FOR_KIND['HARDWARE_INTERFACE']}, which no phase 1 route has")
+    for cls, rx in _UNRESOLVED_RE:
+        if m := rx.search(text):
+            return _clarify(oid, where, cls, m)
+    return None
+
+
+def _norm_text(parts: Any) -> str:
+    return " ".join(" ".join(s for s in _strings(parts) if s).lower().split())
+
+
+def _field_needs(route: str, obligation: Mapping, criteria_texts: Mapping) -> list[tuple[str, Reason | None]]:
+    """(need class, problem) per field: every text an obligation or its criteria can state a need in, each on its
+    own, including the data fields (inputs, trigger payload, assertions) earlier rounds treated as needless data."""
+    oid = obligation.get("id")
+    contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
+    trigger = contract.get("trigger") if isinstance(contract.get("trigger"), Mapping) else {}
+    assertions = [a for a in contract.get("assertions") or () if isinstance(a, Mapping)]
+    crit_text = []
+    for c in obligation.get("criteria") or () if isinstance(obligation.get("criteria"), (list, tuple)) else ():
+        t = criteria_texts.get(c) if isinstance(c, str) else None
+        if isinstance(t, Mapping):
+            crit_text += [str(t.get(k) or "") for k in ("given", "when", "then", "text")]
+        elif t is not None:
+            crit_text.append(str(t))
+    fields = [
+        ("criteria", "the text of a criterion it covers", _norm_text(crit_text)),
+        ("scenario", "its scenario step, preconditions or fixtures",
+         _norm_text([obligation.get("scenario_step"), contract.get("preconditions"), contract.get("fixtures")])),
+        ("input", "its inputs or trigger payload", _data_text([contract.get("inputs"), trigger.get("payload")])),
+        ("sequence", "its sequence", _norm_text(contract.get("sequence"))),
+        ("observation", "its expected results", _norm_text(contract.get("expected"))),
+        ("assertion", "its assertions", _data_text([[a.get("subject"), a.get("expected")] for a in assertions])),
+        ("cleanup", "its cleanup", _norm_text(contract.get("cleanup"))),
+    ]
+    out = [(cls, _text_need(route, oid, where, text)) for cls, where, text in fields]
+    timed = [a.get("subject") for a in assertions if _SUBJECT_TIMING_RE.search(_data_text(a.get("subject")))]
+    out.append(("timing", _r("NEED_TIMING", f"{oid}: assertion subject(s) {timed} observe elapsed time, which needs a "
+                                            "latency-qualified harness") if timed else None))
+    return out
+
+
+def _coverage(route: str, obligation: Mapping, compilation: Mapping,
+              criteria_texts: Mapping) -> list[tuple[str, Reason | None]]:
+    """(need class, problem or None) for every check of every need class, in the order route_needs reports them."""
     oid = obligation.get("id")
     cap = CAPABILITIES[route]
     contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
+    out: list[tuple[str, Reason | None]] = []
     # CP21-02: with approved texts given, a covered criterion without one has needs nobody can derive (fail closed)
     untexted = sorted(str(c) for c in obligation.get("criteria") or () if criteria_texts and c not in criteria_texts)
-    if untexted:
-        return _r("NEED_CRITERION_TEXT", f"{oid}: criterion {', '.join(untexted)} has no approved text "
-                                         "(given/when/then) among the approved criteria, so its verification needs "
-                                         "cannot be derived; the obligation must cover APPROVED, current criteria only")
+    out.append(("criteria", _r("NEED_CRITERION_TEXT", f"{oid}: criterion {', '.join(untexted)} has no approved text "
+                               "(given/when/then) among the approved criteria, so its verification needs cannot be "
+                               "derived; the obligation must cover APPROVED, current criteria only")
+                if untexted else None))
     trig = (contract.get("trigger") or {}).get("kind") if isinstance(contract.get("trigger"), Mapping) else None
-    if trig in MISSING_FOR_TRIGGER:
-        return _r("NEED_TRIGGER", f"{oid}: trigger {trig} needs {MISSING_FOR_TRIGGER[trig]}")
-    if trig == "CLI" and route == BLACK_BOX_TEST:
-        return _r("NEED_JOURNEY", f"{oid}: a CLI-triggered obligation is verified by a product-validation journey "
-                                  "only when every criterion it covers is realised only by CLI_COMMAND interfaces "
-                                  "(CR-0018)")
+    out.append(("trigger", _r("NEED_TRIGGER", f"{oid}: trigger {trig} needs {MISSING_FOR_TRIGGER[trig]}")
+                if trig in MISSING_FOR_TRIGGER else None))
+    out.append(("trigger", _r("NEED_JOURNEY", f"{oid}: a CLI-triggered obligation is verified by a product-validation "
+                              "journey only when every criterion it covers is realised only by CLI_COMMAND interfaces "
+                              "(CR-0018)") if trig == "CLI" and route == BLACK_BOX_TEST else None))
     ops = {a.get("operator") for a in contract.get("assertions") or () if isinstance(a, Mapping)} - {None}
     bad_ops = sorted(ops - cap["operators"])
-    if bad_ops:
-        where = {BLACK_BOX_TEST: "over the network interface", IN_PROCESS_TEST: "by an in-process test",
-                 PRODUCT_JOURNEY: "by a product-validation journey (CLI exit status and written files)"}[route]
-        return _r("NEED_OPERATOR", f"{oid}: assertion operators {bad_ops} cannot be observed {where}")
+    where = {BLACK_BOX_TEST: "over the network interface", IN_PROCESS_TEST: "by an in-process test",
+             PRODUCT_JOURNEY: "by a product-validation journey (CLI exit status and written files)"}.get(route, "")
+    out.append(("assertion", _r("NEED_OPERATOR", f"{oid}: assertion operators {bad_ops} cannot be observed {where}")
+                if bad_ops else None))
     expected = contract.get("expected") if isinstance(contract.get("expected"), Mapping) else {}
-    if expected.get("events_emitted"):
-        return _r("NEED_EVENTS", f"{oid}: expected events_emitted needs an event bus the verifier can observe")
+    out.append(("event", _r("NEED_EVENTS", f"{oid}: expected events_emitted needs an event bus the verifier can "
+                            "observe") if expected.get("events_emitted") else None))
     unseen = sorted(k for k in ("outputs", "state_changes", "errors", "side_effects")
                     if expected.get(k) and k not in OBSERVES[route])
-    if unseen:
-        return _r("NEED_OBSERVATION", f"{oid}: the {route} route cannot observe the expected {unseen}")
+    out.append(("observation", _r("NEED_OBSERVATION", f"{oid}: the {route} route cannot observe the expected "
+                                  f"{unseen}") if unseen else None))
     se = side_effect_problems(obligation)
-    if se:
-        return _r("NEED_SIDE_EFFECT", f"{oid}: " + "; ".join(se))
-    if route == PRODUCT_JOURNEY:
-        gone = [e for e in side_effects(obligation) if removal_effect(e)]
-        if gone:
-            return _r("NEED_DISK_VIEW", f"{oid}: side effects {[e[:80] for e in gone]} need the controller's "
-                                        "before/after view of the working directory; a journey only checks that "
-                                        "named files exist with the expected content")
+    out.append(("side_effect", _r("NEED_SIDE_EFFECT", f"{oid}: " + "; ".join(se)) if se else None))
+    gone = [e for e in side_effects(obligation) if removal_effect(e)] if route == PRODUCT_JOURNEY else []
+    out.append(("side_effect", _r("NEED_DISK_VIEW", f"{oid}: side effects {[e[:80] for e in gone]} need the "
+                                  "controller's before/after view of the working directory; a journey only checks "
+                                  "that named files exist with the expected content") if gone else None))
     # cold review P2-4/N2-13: a restart need anywhere in the contract (steps, fixtures, expected results, assertions,
     # inputs) or in the text of a criterion the obligation covers
     if not cap.get("restart"):
-        if restart_need(_all_text(contract)):
-            return _r("NEED_RESTART", f"{oid}: the contract needs a restart of the candidate, which the {route} "
-                                      "route cannot request")
-        if restart_need(_criteria_text(obligation, criteria_texts)):
-            return _r("NEED_RESTART", f"{oid}: a criterion it covers needs a restart of the candidate, which the "
-                                      f"{route} route cannot request")
-    return (register_limit(obligation, compilation, route, criteria_texts=criteria_texts)
-            or coverage_problem(route, obligation, compilation))
+        out.append(("state", _r("NEED_RESTART", f"{oid}: the contract needs a restart of the candidate, which the "
+                                f"{route} route cannot request") if restart_need(_all_text(contract)) else None))
+        out.append(("state", _r("NEED_RESTART", f"{oid}: a criterion it covers needs a restart of the candidate, "
+                                f"which the {route} route cannot request")
+                    if restart_need(_criteria_text(obligation, criteria_texts)) else None))
+    lim = register_limit(obligation, compilation, route, criteria_texts=criteria_texts)
+    out.append(({"NEED_LEVEL": "interface", "NEED_LANGUAGE": "interface", "NEED_CONCURRENCY": "concurrency",
+                 "NEED_DEPENDENCY": "dependency", "NEED_EVENTS": "event"}.get(getattr(lim, "code", ""), "timing"),
+                lim))
+    cov = coverage_problem(route, obligation, compilation)
+    out.append(({"NEED_CONTROLLER_OBSERVATION": "observation", "NEED_TRIGGER_KIND": "trigger",
+                 "NEED_TRIGGER_TARGET": "trigger"}.get(getattr(cov, "code", ""), "interface"), cov))
+    # CP22-05: the mapping is complete and current, there is something to assert, and every field's own text
+    out.append(("criteria", criteria_mapping_problem(obligation, compilation, criteria_texts)))
+    asserted = [a for a in contract.get("assertions") or () if isinstance(a, Mapping) and a.get("operator")]
+    out.append(("assertion", None if asserted else _r("NEED_ASSERTION", f"{oid}: it states no assertion, so nothing "
+                                                       "shows what the route must observe")))
+    out += _field_needs(route, obligation, criteria_texts)
+    return out
+
+
+def route_coverage(route: str, obligation: Mapping, compilation: Mapping, *,
+                   criteria_texts: Mapping) -> dict[str, list[Reason]]:
+    """CP22-05: {need class: the problems found for it} for EVERY class in NEED_CLASSES; a class is covered only when
+    its list is empty. route_needs refuses unless every class is covered (it reports the first problem)."""
+    _require_texts(criteria_texts)
+    out: dict[str, list[Reason]] = {c: [] for c in NEED_CLASSES}
+    for cls, why in _coverage(route, obligation, compilation, criteria_texts):
+        if why:
+            out.setdefault(cls, []).append(why)
+    return out
 
 
 def _choose(obligation: Mapping, compilation: Mapping) -> tuple[str | None, str | None]:
@@ -821,6 +1085,27 @@ def unroutable(compilation: Mapping, *, criteria_texts: Mapping) -> list[str]:
     return [why for _, (r, why) in sorted(design_routes(compilation, criteria_texts=criteria_texts).items()) if r is None and why]
 
 
+def unrouted_obligations(compilation: Mapping, obligation_ids: Any, *, criteria_texts: Mapping) -> list[str]:
+    """CP22-05: the routing reason of every listed obligation (by id) of the CURRENT compilation that has no route
+    (empty: each has one), for the gates that do not admit tests but rely on them (task verification/merge, system
+    verification): a route accepted when a test was admitted is re-checked against the current approved criteria,
+    so a criterion re-approved with a need no route covers, or a stale design, cannot PASS through evidence of an
+    older routing. An id the compilation does not list is a reason too (fail closed); a design defect is a reason as
+    well (there is no route, whatever its kind)."""
+    _require_texts(criteria_texts)
+    by_id = {o.get("id"): o for o in compilation.get("test_obligations") or () if isinstance(o, Mapping)}
+    out = []
+    for oid in sorted(set(obligation_ids)):
+        o = by_id.get(oid)
+        if o is None:
+            out.append(f"{oid}: not an obligation of the current design compilation")
+            continue
+        route, why = obligation_route(o, compilation, criteria_texts=criteria_texts)
+        if route is None:
+            out.append(str(why))
+    return out
+
+
 def route_problem_for_test(test: Mapping, obligation: Mapping, compilation: Mapping, *,
                            criteria_texts: Mapping) -> str | None:
     """For protected_test.submit and the TEST_REVIEW binding: why this test cannot be the obligation's verification
@@ -853,4 +1138,5 @@ def register() -> dict[str, dict[str, Any]]:
 __all__ = ["CAPABILITY_GAP", "DESIGN_DEFECT", "ROUTE_REASON_KINDS", "ROUTE_UNRESOLVED", "Reason", "design_defect",
            "design_vocabulary", "route_reason_kind", "UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW",
            "IN_PROCESS_TEST", "MISSING_FOR_KIND", "MISSING_FOR_TRIGGER", "PRODUCT_JOURNEY", "coverage_problem", "design_routes", "obligation_route", "register",
-           "register_limit", "removal_effect", "restart_need", "route_needs", "route_problem_for_test", "unroutable"]
+           "register_limit", "removal_effect", "restart_need", "route_needs", "NEED_CLASSES", "route_coverage",
+           "criteria_mapping_problem", "unrouted_obligations", "route_problem_for_test", "unroutable"]

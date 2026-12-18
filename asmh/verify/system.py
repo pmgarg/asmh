@@ -113,6 +113,12 @@ def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Calla
                 or store is None or comp is None:
             return None
         scope = system_scope(comp, criteria)
+        # CP22-05: every expected obligation still has a route under the CURRENT approved criteria
+        from asmh.verify.capabilities import unrouted_obligations
+        from asmh.verify.product_loop import criteria_texts
+        with engine.store.read() as u:
+            texts = criteria_texts(ReadView(u), pid)
+        unrouted = unrouted_obligations(comp, [e["id"] for e in scope["expected"]], criteria_texts=texts)
         plan = VerificationPlan(
             task_id=request["request_id"], task_kind="SYSTEM", risk_class=(prj.data.get("risk_class") if prj else None) or "MEDIUM",
             criteria=scope["level2"], build_command=tuple(product["build_command"]),
@@ -124,7 +130,7 @@ def system_jobs(engine: Any, *, repo_of: Callable[[str], Any], product_of: Calla
         return {"candidate": candidate, "repo": repo, "plan": plan, "requirement_versions": versions,
                 "suite": {"suite_id": SUITE_ID, "digest": store.suite_digest()}, "criteria": criteria, "tree": tree,
                 "expected": scope["expected"], "cli_criteria": scope["cli_criteria"], "uncovered": scope["uncovered"],
-                "obligation_criteria": scope["obligation_criteria"]}
+                "obligation_criteria": scope["obligation_criteria"], "unrouted": unrouted}
     return job
 
 
@@ -161,7 +167,8 @@ class SystemVerification:
     def verify(self, project_id: str, request_id: str, *, candidate: str, repo: Any, plan: VerificationPlan,
                requirement_versions: Mapping[str, int], suite: Mapping[str, str], criteria: Iterable[str] | None = None,
                expected: Iterable[Mapping] | None = None, cli_criteria: Iterable[str] = (), uncovered: Iterable[str] = (),
-               obligation_criteria: Mapping[str, Iterable[str]] | None = None, tree: str | None = None) -> dict:
+               obligation_criteria: Mapping[str, Iterable[str]] | None = None, tree: str | None = None,
+               unrouted: Iterable[str] = ()) -> dict:
         """Run the system suite on ``candidate`` and record the outcome (run 37: the obligation rule, as T12 and the merge
         tree apply it, not "a level 2 result for every criterion"):
 
@@ -171,6 +178,7 @@ class SystemVerification:
         (``product.publish_system_cli_evidence``), and some evidence was signed. FAIL when a result or an obligation FAILED.
         Otherwise UNVERIFIABLE, with the reasons recorded (``problems``). Without ``expected`` (an old caller) the whole run
         must PASS and every criterion needs a level 2 result (the strict rule)."""
+        expected = None if expected is None else [dict(e) for e in expected]      # read twice (judge, CP22-05)
         with self.engine.store.read() as u:
             if any(r["request_id"] == request_id for r in self._records(ReadView(u), project_id)):
                 raise Conflict(f"system verification request {request_id} is already served")
@@ -195,6 +203,15 @@ class SystemVerification:
         crit = tuple(criteria) if criteria is not None else tuple(plan.criteria)
         outcome, problems, cli_ids, missing = self._judge(project_id, run, ids, plan, crit, expected, tuple(cli_criteria),
                                                           tuple(uncovered), tree)
+        if expected is not None:
+            # CP22-05: re-checked from committed state, whoever built the job (no alternate route)
+            from asmh.verify.build_jobs import current_unrouted
+            unrouted = sorted(set(unrouted) | set(current_unrouted(self.engine, project_id,
+                                                                   [dict(e).get("id") for e in expected])))
+        if tuple(unrouted):
+            # CP22-05: an expected obligation with no route under the current approved criteria is never PASS
+            problems = list(problems) + [f"obligations without a verification route (CP22-05): {list(unrouted)}"]
+            outcome = "FAIL" if outcome == "FAIL" else "UNVERIFIABLE"
         data = {"project_id": project_id, "request_id": request_id, "by": CONTROLLER["id"], "candidate": run.candidate.commit,
                 "candidate_digest": run.candidate.digest, "environment_digest": record_digest(dict(run.executor)),
                 "suite": dict(suite), "criteria": list(crit), "level2_criteria": list(plan.criteria),

@@ -199,6 +199,9 @@ def test_merge_checks_report_monitor_findings_and_a_library_only_design(b):
     ok, why, _ = c.product_validation(b.task, "t" * 40)               # no design record at all
     assert not ok and "fail closed" in why
     comp = compilation(b.p.prj, b.rid, [("TO-ADD", 2, [b.crit])])
+    # CP23 setup: the shared template's interface is now an HTTP operation (routable); this check needs the K5
+    # example's UI view, so the design declares it here
+    comp["interfaces"] = [dict(i, kind="UI_VIEW") for i in comp["interfaces"]]
     IF.manual_design(b.p, comp, review=False)
     ok, why, _ = c.product_validation(b.task, "t" * 40)               # the example design has a UI view
     assert not ok and "UI_VIEW" in why

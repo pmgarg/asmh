@@ -14,6 +14,7 @@ import pytest
 from asmh.verify.capabilities import (PRODUCT_JOURNEY, design_routes, obligation_route, removal_effect, restart_need,
                                       route_problem_for_test, unroutable)
 from tests.dev.test_cp20_capability_routes_complete import R, cli, comp, ob
+from tests.dev.cp23_neutral_texts import NEUTRAL_TEXTS  # CP23 setup: approved, needless criterion texts
 
 
 @pytest.mark.parametrize("effect", [
@@ -25,7 +26,7 @@ from tests.dev.test_cp20_capability_routes_complete import R, cli, comp, ob
 ])
 def test_innocuous_wording_keeps_the_journey_route(effect):
     assert not removal_effect(effect), effect
-    assert obligation_route(cli(expected={"side_effects": [effect]}), comp(), criteria_texts={}) == (PRODUCT_JOURNEY, None)
+    assert obligation_route(cli(expected={"side_effects": [effect]}), comp(), criteria_texts=NEUTRAL_TEXTS) == (PRODUCT_JOURNEY, None)
 
 
 @pytest.mark.parametrize("effect", ["erases export.csv in the working directory", "truncates export.csv",
@@ -34,7 +35,7 @@ def test_innocuous_wording_keeps_the_journey_route(effect):
                                     "overwrites export.csv in the working directory"])
 def test_removals_rewrites_and_absence_claims_stay_refused_for_a_journey(effect):
     assert removal_effect(effect), effect
-    route, why = obligation_route(cli(expected={"side_effects": [effect]}), comp(), criteria_texts={})
+    route, why = obligation_route(cli(expected={"side_effects": [effect]}), comp(), criteria_texts=NEUTRAL_TEXTS)
     assert route is None, (effect, why)
 
 
@@ -51,7 +52,7 @@ TEXTS = {f"{R}.AC1": {"given": "a stored counter of 3", "when": "the service res
 
 def test_a_restart_written_only_in_the_covered_criterion_is_found():
     o = ob()                                                     # its contract never says restart
-    assert obligation_route(o, comp(), criteria_texts={})[0] == "BLACK_BOX_TEST"
+    assert obligation_route(o, comp(), criteria_texts=NEUTRAL_TEXTS)[0] == "BLACK_BOX_TEST"
     route, why = obligation_route(o, comp(), criteria_texts=TEXTS)
     assert route is None and "a criterion it covers needs a restart" in why
     c = dict(comp(), test_obligations=[o])

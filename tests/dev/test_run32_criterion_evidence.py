@@ -90,6 +90,11 @@ def test_cli_only_criteria_get_no_record_from_a_protected_test(b):
     c = compilation(b.p.prj, b.rid, [("TO-ADD", 2, [b.crit, pkg])])
     c["interfaces"] = [itf("submit", "API_OPERATION", [b.crit], {"method": "POST", "path": "/e"}),
                        itf("install", "CLI_COMMAND", [pkg])]
+    # CP23 (CP22-05) setup: the obligation names an interface of this design (the template's was left dangling) and
+    # the design pins the approved requirement version
+    c["test_obligations"][0].update(interfaces=["IF-SUBMIT"])
+    c["test_obligations"][0]["contract"]["trigger"] = {"kind": "CALL", "ref": "POST /e"}
+    c["requirement_versions"] = [{"id": b.rid, "version": 1}]
     from asmh.core.api import new_id
     rec = b.p.eng.put_record("design_compilation", new_id("art"), {"project_id": b.p.prj, "content": c},
                              project_id=b.p.prj, actor=IF.DESIGNER, idempotency_key=new_id("evt"), expected_version=0)

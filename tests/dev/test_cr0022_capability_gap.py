@@ -16,6 +16,7 @@ from asmh.core.api import new_id
 from asmh.sched import design_stage as DS
 
 from tests.dev.test_design_stage import NOW, World, _no_request_in_these_fixtures, preds  # noqa: F401
+from tests.dev.cp23_neutral_texts import NEUTRAL_TEXTS, NeutralTexts  # CP23 setup: approved, needless criterion texts
 
 
 class Approvals:
@@ -65,9 +66,10 @@ def test_an_obligation_naming_no_interface_is_a_design_defect_not_a_capability_g
     w = World()
     c = w.compilation()
     c["test_obligations"][0]["interfaces"] = ["IF-NOWHERE"]
-    assert DS.capability_gaps(c, criteria_texts={}) == []
-    assert DS.capability_gaps(unroutable(w), criteria_texts={}) and DS.capability_gaps(w.compilation(), criteria_texts={}) == []
-    assert DS.capability_gaps(None, criteria_texts={}) == []
+    tx = NeutralTexts.bound(c)            # CP23 setup: the World's compilation pins its requirement version
+    assert DS.capability_gaps(c, criteria_texts=tx) == []
+    assert DS.capability_gaps(unroutable(w), criteria_texts=tx) and DS.capability_gaps(w.compilation(), criteria_texts=tx) == []
+    assert DS.capability_gaps(None, criteria_texts=NEUTRAL_TEXTS) == []
 
 
 def test_the_gap_is_escalated_once_per_design_digest_and_no_rework_task_is_opened():

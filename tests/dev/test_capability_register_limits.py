@@ -11,6 +11,7 @@ import pytest
 
 from asmh.verify.capabilities import (BLACK_BOX_TEST, IN_PROCESS_TEST, obligation_route, route_problem_for_test,
                                       unroutable)
+from tests.dev.cp23_neutral_texts import NEUTRAL_TEXTS  # CP23 setup: approved, needless criterion texts
 
 R = "req_01J00000000000000000000001"
 API = {"id": "IF-ADD", "kind": "API_OPERATION", "name": "GET /add", "signature": {"method": "GET", "path": "/add"},
@@ -30,12 +31,12 @@ def comp(*ifs):
 
 
 def test_plain_obligations_still_route():
-    assert obligation_route(ob(), comp(), criteria_texts={}) == (BLACK_BOX_TEST, None)
-    assert obligation_route(ob(tier=1, ifs=("IF-LIB",)), comp(), criteria_texts={}) == (IN_PROCESS_TEST, None)
+    assert obligation_route(ob(), comp(), criteria_texts=NEUTRAL_TEXTS) == (BLACK_BOX_TEST, None)
+    assert obligation_route(ob(tier=1, ifs=("IF-LIB",)), comp(), criteria_texts=NEUTRAL_TEXTS) == (IN_PROCESS_TEST, None)
     py = dict(API, binding={"language": "PYTHON", "encoding": "JSON"})
-    assert obligation_route(ob(), comp(py), criteria_texts={}) == (BLACK_BOX_TEST, None)
+    assert obligation_route(ob(), comp(py), criteria_texts=NEUTRAL_TEXTS) == (BLACK_BOX_TEST, None)
     # an in-process SQLite store is not a dependency service
-    assert obligation_route(ob(fixtures=["an empty SQLite database file"]), comp(), criteria_texts={})[0] == BLACK_BOX_TEST
+    assert obligation_route(ob(fixtures=["an empty SQLite database file"]), comp(), criteria_texts=NEUTRAL_TEXTS)[0] == BLACK_BOX_TEST
 
 
 @pytest.mark.parametrize("o,c,needle", [
@@ -55,9 +56,9 @@ def test_plain_obligations_still_route():
 ])
 def test_register_limits_make_the_obligation_unroutable(o, c, needle):
     c = c or comp()
-    route, why = obligation_route(o, c, criteria_texts={})
+    route, why = obligation_route(o, c, criteria_texts=NEUTRAL_TEXTS)
     assert route is None and needle in why, why
     c["test_obligations"] = [o]
-    assert unroutable(c, criteria_texts={}) == [why]
+    assert unroutable(c, criteria_texts=NEUTRAL_TEXTS) == [why]
     mode = "IN_PROCESS" if o["tier"] == 1 else "BLACK_BOX"
-    assert "no verification route" in route_problem_for_test({"mode": mode}, o, c, criteria_texts={})
+    assert "no verification route" in route_problem_for_test({"mode": mode}, o, c, criteria_texts=NEUTRAL_TEXTS)

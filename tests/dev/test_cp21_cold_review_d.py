@@ -14,6 +14,7 @@ from asmh.verify.capabilities import obligation_route
 from tests.dev.test_cp20_capability_routes_complete import cli, comp, ob
 from tests.dev.test_cp20_product_qualification_scope import q  # noqa: F401 (fixture)
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
+from tests.dev.cp23_neutral_texts import NEUTRAL_TEXTS  # CP23 setup: approved, needless criterion texts
 
 
 @pytest.mark.parametrize("o", [
@@ -25,7 +26,7 @@ from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401
                          "state_changes": ["out.json is reloaded after a relaunch"]}),
 ], ids=["state_changes", "assertion-subject", "inputs", "tier1-outputs", "tier1-disk"])
 def test_a_restart_need_anywhere_in_the_contract_is_found(o):
-    route, why = obligation_route(o, comp(), criteria_texts={})
+    route, why = obligation_route(o, comp(), criteria_texts=NEUTRAL_TEXTS)
     assert route is None and "restart" in why, (route, why)
 
 
@@ -33,13 +34,13 @@ def test_a_restart_need_anywhere_in_the_contract_is_found(o):
                                     "overwrites export.csv in the working directory",
                                     "wipes the exports/ directory", "clears export.csv"])
 def test_a_journey_never_verifies_erase_truncate_overwrite_or_wipe(effect):
-    route, why = obligation_route(cli(expected={"side_effects": [effect]}), comp(), criteria_texts={})
+    route, why = obligation_route(cli(expected={"side_effects": [effect]}), comp(), criteria_texts=NEUTRAL_TEXTS)
     assert route is None and ("before/after view" in why or "effect" in why), (route, why)
 
 
 def test_a_journey_still_verifies_a_created_file():
     assert obligation_route(cli(expected={"side_effects": ["creates export.csv in the working directory"]}),
-                            comp(), criteria_texts={})[0] == "PRODUCT_JOURNEY"
+                            comp(), criteria_texts=NEUTRAL_TEXTS)[0] == "PRODUCT_JOURNEY"
 
 
 def test_every_covered_criterion_needs_its_own_current_pass_record(q, monkeypatch):  # noqa: F811

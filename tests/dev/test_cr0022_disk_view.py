@@ -31,6 +31,7 @@ from asmh.verify.service import DockerExecutor, VerifierService
 from tests.dev import test_verify_service as TVS
 from tests.dev.test_cr0020_launch_configuration import C1, make_rec, store
 from tests.dev.test_verify_service import needs_grader
+from tests.dev.cp23_neutral_texts import NEUTRAL_TEXTS  # CP23 setup: approved, needless criterion texts
 
 ROOT = Path(__file__).resolve().parents[2]
 NONE_NEW = {"scope": "working_directory", "start": "empty", "created": [], "changed": [], "removed": []}
@@ -63,10 +64,10 @@ def admit(s, rec, obligation, body=b"def test_x():\n    assert True\n", critical
 
 # ------------------------------------------------------------------ route and admission
 def test_side_effect_obligations_route_to_the_black_box_test_with_a_disk_view():
-    assert obligation_route(ob(), comp(), criteria_texts={}) == (BLACK_BOX_TEST, None)
-    assert "disk expectation" in route_problem_for_test({"mode": "BLACK_BOX"}, ob(), comp(), criteria_texts={})
-    assert route_problem_for_test({"mode": "BLACK_BOX", "disk": NONE_NEW}, ob(), comp(), criteria_texts={}) is None
-    assert route_problem_for_test({"mode": "BLACK_BOX"}, ob(side=()), comp(), criteria_texts={}) is None
+    assert obligation_route(ob(), comp(), criteria_texts=NEUTRAL_TEXTS) == (BLACK_BOX_TEST, None)
+    assert "disk expectation" in route_problem_for_test({"mode": "BLACK_BOX"}, ob(), comp(), criteria_texts=NEUTRAL_TEXTS)
+    assert route_problem_for_test({"mode": "BLACK_BOX", "disk": NONE_NEW}, ob(), comp(), criteria_texts=NEUTRAL_TEXTS) is None
+    assert route_problem_for_test({"mode": "BLACK_BOX"}, ob(side=()), comp(), criteria_texts=NEUTRAL_TEXTS) is None
 
 
 def test_a_side_effect_test_without_a_disk_expectation_is_refused_at_submit():

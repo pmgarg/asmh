@@ -55,8 +55,32 @@ class Build:
                                               policy_digest_of=lambda pid: POLICY["digest"])
 
     def design(self, obligations=None):
-        IF.manual_design(self.p, compilation(self.p.prj, self.rid, obligations or [("TO-ADD", 2, [self.crit])]),
-                         review=False)
+        obligations = obligations or [("TO-ADD", 2, [self.crit])]
+        self.approve_criteria({c for _o, _t, cs in obligations for c in cs})
+        c = compilation(self.p.prj, self.rid, obligations)
+        # CP23 (CP22-05) setup: a design pins every APPROVED requirement version (as P07's requirement_version_problems
+        # requires); task and system verification now refuse an obligation whose criterion is not current under it
+        from asmh.core.api import ReadView
+        from asmh.sched import design_stage as DS
+        with self.p.store.read() as u:
+            c["requirement_versions"] = [{"id": k, "version": v} for k, v in
+                                         sorted(DS.approved_requirement_versions(ReadView(u), self.p.prj).items())]
+        IF.manual_design(self.p, c, review=False)
+
+    def approve_criteria(self, ids):
+        """CP23 (CP22-05) setup: a criterion of the task's own requirement that a fixture obligation covers is an
+        approved criterion of it, with given/when/then (routing refuses an unknown criterion)."""
+        from dataclasses import replace
+        own = sorted(c for c in ids if c.startswith(f"{self.rid}."))
+        with self.p.store.transaction() as u:
+            pr = u.projections.get("requirement", self.rid)
+            d = thaw(pr.data)
+            have = {a.get("id") for a in d.get("acceptance_criteria") or ()}
+            add = [dict(IF.crit(), id=c) for c in own if c not in have]
+            if add:
+                d["acceptance_criteria"] = [*(d.get("acceptance_criteria") or ()), *add]
+                d["criteria"] = sorted({*(d.get("criteria") or ()), *(a["id"] for a in add)})
+                u.projections.put(replace(pr, data=d))
 
     def jobs(self, **over):
         kw = dict(repo_of=lambda d: self.repo, product_of=lambda pid: PRODUCT,

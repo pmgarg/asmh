@@ -202,10 +202,11 @@ __all__ += ["DEFAULT_LAUNCH", "OVERLAY_KEYS", "RESERVED_LAUNCH_MARKERS", "RESERV
 from asmh.verify.capabilities import (BLACK_BOX_TEST, CAPABILITIES, HUMAN_REVIEW, IN_PROCESS_TEST,  # noqa: E402
                                       PRODUCT_JOURNEY, ROUTE_UNRESOLVED, UNRESOLVED, design_defect, design_routes,
                                       obligation_route, register, route_problem_for_test, route_reason_kind,
-                                      unroutable)
+                                      unroutable, route_coverage, unrouted_obligations, NEED_CLASSES)
 
 __all__ += ["ROUTE_UNRESOLVED", "design_defect", "route_reason_kind", "UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "design_routes",
-            "obligation_route", "register", "route_problem_for_test", "unroutable"]
+            "obligation_route", "register", "route_problem_for_test", "unroutable",
+            "route_coverage", "unrouted_obligations", "NEED_CLASSES"]
 
 # CR-0022: controller view of the candidate's disk (protected-test `disk` expectation)
 from asmh.verify.disk import (SCOPES as DISK_SCOPES, SIDE_EFFECT_CLASSES, STARTS as DISK_STARTS,  # noqa: E402

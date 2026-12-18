@@ -339,7 +339,10 @@ def approved_criterion_texts(view, project_id: str) -> dict[str, dict[str, Any]]
             continue
         for c in d.get("acceptance_criteria") or ():
             if isinstance(c, Mapping) and isinstance(c.get("id"), str):
-                texts[c["id"]] = dict(c)
+                # CP22-05: with the requirement version it is current at, so D's routing refuses a design compiled
+                # from another version of it (stale criterion mapping)
+                texts[c["id"]] = {**dict(c), "requirement": {"id": r.entity_id,
+                                                              "version": int(d.get("version", r.version))}}
     return texts
 
 
