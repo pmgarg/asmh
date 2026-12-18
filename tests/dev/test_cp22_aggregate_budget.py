@@ -185,7 +185,8 @@ def arm_controls(gov, provider, run="r:bench", cap=0.05):
                           candidates=None, ledger_path=gov)
 
 
-def test_independent_clients_the_arm_runner_the_bench_tool_and_a_direct_gateway_share_one_account(tmp_path):
+def test_independent_clients_the_arm_runner_the_bench_tool_and_a_direct_gateway_share_one_account(tmp_path,
+                                                                                                   monkeypatch):
     """Same benchmark reservation through three independent constructors: the arm runner's per-session gateway
     (SharedControls.gateway, a fresh route budget per session), tools/bench_env.benchmark_gateway and a direct
     RoutedGateway. Each alone would fit; together they stop at the reservation."""
@@ -198,6 +199,9 @@ def test_independent_clients_the_arm_runner_the_bench_tool_and_a_direct_gateway_
     s2 = arm_controls(gov, p_arm2, cap=0.09).gateway(0.05)             # another session, its own fresh cap
     assert s2.handle("/v1/messages", {}, req())[0] == 200              # 0.030003 + 0.035 <= 0.09
     be = _load("bench_env_cp22", "tools/bench_env.py")
+    # cold review 1 C1-02: the bench tool's gateway needs a process that passed the execution identity check; this
+    # test process stands in for one (the refusal: tests/dev/test_cp22_cold_review_identity.py)
+    monkeypatch.setattr(be.EI, "_VERIFIED", ({"stand-in": "verified process"}, {}))
     tool = be.benchmark_gateway(GatewayConfig("api.anthropic.com", {MODEL: PRICE}, 0.09, lambda: "k"), "r:bench", gov,
                                 transport=p_tool)
     direct = gateway("r:bench", gov, p_direct, purpose=RESERVATION_BENCHMARK, budget=0.09)

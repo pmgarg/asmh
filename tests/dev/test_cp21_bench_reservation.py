@@ -88,7 +88,12 @@ def test_the_benchmark_tools_cap_at_the_per_run_maximum_and_need_the_reservation
     assert be.benchmark_reservation(4.0) == ("r:bench", gov)
 
 
-def test_the_benchmark_gateway_is_b_routed_gateway_on_the_benchmark_reservation(tmp_path):
+def test_the_benchmark_gateway_is_b_routed_gateway_on_the_benchmark_reservation(tmp_path, monkeypatch):
+    # cold review 1 C1-02: benchmark_gateway is composed only in a process that passed the execution identity check;
+    # this test process cannot (foreign sys.path), so it stands in for one that did (the refusal itself:
+    # tests/dev/test_cp22_cold_review_identity.py)
+    from asmh.evals import execution_identity as EI
+    monkeypatch.setattr(EI, "_VERIFIED", ({"stand-in": "verified process"}, {}))
     gov = ledger_file(tmp_path / "gov.json", entry("r:bench", 4.0, ws="A", purpose=BENCH_P))
     up = pb._Upstream(pb.UPSTREAMS["anthropic"])
     rec = RealShaped()

@@ -260,6 +260,8 @@ class VmExecutor:
             raise SystemExit("refused: the paid baseline needs the benchmark reservation and the governance ledger "
                              "(bench_env.benchmark_reservation); nothing was spent")
         self.reservation, self.ledger_path = reservation, ledger_path
+        if session is None and be.EI.verified_identity() is None:
+            be.require_paid_identity()           # cold review 1 C1-02: before the provider key is read
         self.artefacts, self.rootfs, self.out, self.model, self.price = artefacts, rootfs, out, model, price
         self.profile = UPSTREAMS[upstream]
         self.secret = file_secret(self.profile["key_file"]) if session is None else (lambda: "unused")
@@ -573,6 +575,9 @@ def main(argv=None) -> int:
     # cold review 2 N2-05: a paid mode spends only under the dispatch's open benchmark reservation, checked for the
     # whole budget here before anything starts (and by B's gateway before every call)
     a.reservation, a.ledger_path = be.benchmark_reservation(a.budget_usd)
+    # cold review 1 C1-02 (CP21-04): a paid mode runs only in a process with a trustworthy execution identity, checked
+    # before any key is read or anything paid is composed (benchmark_gateway refuses an unchecked process too)
+    be.require_paid_identity()
     if a.cmd == "calibrate":
         return calibrate(a, price)
     spec, verifier = build_spec(a.tasks, a.model, per_cfg, a.trials, UPSTREAMS[a.upstream]["host"],

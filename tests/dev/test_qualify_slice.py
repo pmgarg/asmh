@@ -38,6 +38,19 @@ def world(tmp_path, monkeypatch):
     pins = (Q.file_sha256(str(art / "firecracker")), Q.file_sha256(str(art / "vmlinux")))
     monkeypatch.setattr(Q, "_pins", lambda: pins)                   # the synthetic artefacts stand for the pins
     monkeypatch.setattr(Q, "_trust", lambda register: trust())      # the synthetic owner key stands for the register
+    # cold review 1 C1-03: the producer's candidate is the checkout AND the process running it (require_trusted).
+    # This test process (pytest, PYTHONPATH, another venv) can never be that process, so the INTERPRETER part stands
+    # in as verified; the checkout part stays real (a clean, committed checkout). The interpreter check itself runs in
+    # the fixture runtime of tests/dev/test_cp22_execution_identity.py and test_cp22_cold_review_identity.py.
+    from asmh.evals import execution_identity as EI
+
+    def checkout_only(root):
+        h = EI.checkout_identity(root)
+        if h["dirty"] or h["execution"]["unexpected"]:
+            raise EI.ExecutionIdentityError(f"stand-in: the checkout is not clean: {h['execution']['unexpected'][:8]}")
+        return h, {"stand-in": "verified interpreter"}
+    monkeypatch.setattr(EI, "require_trusted", checkout_only)
+    monkeypatch.setattr(EI, "isolate_bytecode", lambda: None)
     head = _git("rev-parse", "HEAD")
     for k, v in {"GITHUB_RUN_ID": "4242", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "qualify", "GITHUB_SHA": head}.items():
         monkeypatch.setenv(k, v)
