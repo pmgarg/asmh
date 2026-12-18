@@ -309,12 +309,14 @@ class WaitBounds:
         return self._step(project_id, key, reason, details, force=False, count=count)
 
     def escalate(self, project_id: str, key: str, reason: str, *, details: Mapping[str, Any] | None = None,
-                 hold: bool = True) -> dict:
+                 hold: bool = True, hold_reason: str | None = None) -> dict:
         """Escalate ``key`` now (a terminal result); a second call while held is HELD (escalated once).
         ``hold=False`` (checkpoint 23 pass 3 P3-ER-02: a verifier capability gap, which never held its project): an
         ASK-ONLY wait: the same owner ESCALATION bound to the escalation digest, asked again when it lapses, listed
-        when DENIED, but the project is not put on hold, and the owner's decision counts without a hold release."""
-        return self._step(project_id, key, reason, details, force=True, hold=hold)
+        when DENIED, but the project is not put on hold, and the owner's decision counts without a hold release.
+        ``hold_reason`` (checkpoint 23 pass 3: a site whose hold has its own reason, e.g. CONVERGENCE_STALLED): the
+        project's hold reason when this wait holds it (kept on the record, so a re-ask holds with the same reason)."""
+        return self._step(project_id, key, reason, details, force=True, hold=hold, hold_reason=hold_reason)
 
     def clear(self, project_id: str, key: str) -> None:
         """The subject moved on: a counting wait starts from zero. An ESCALATED wait is never cleared here (only the
@@ -334,7 +336,8 @@ class WaitBounds:
                 continue
 
     def _step(self, project_id: str, key: str, reason: str, details: Mapping[str, Any] | None, force: bool,
-              reask_only: bool = False, count: bool = True, hold: bool = True) -> dict:
+              reask_only: bool = False, count: bool = True, hold: bool = True,
+              hold_reason: str | None = None) -> dict:
         if not isinstance(key, str) or not key or not str(reason or "").strip():
             raise ValueError("a wait needs a key and a reason")
         rid = wait_record_id(project_id, key)
@@ -378,6 +381,8 @@ class WaitBounds:
                         "status": "ESCALATED" if hit else "WAITING", "attempts": attempts, "first_seen": first,
                         "last_seen": _iso(now), "last_reason": str(reason)[:500],
                         "bounds": {"max_rounds": self.max_rounds, "max_wait_s": self.max_wait_s}}
+                if hold_reason:
+                    data["hold_reason"] = str(hold_reason)[:200]
                 action = "WAIT_COUNTED"
                 if hit:
                     why = str(reason) if force else (
@@ -408,7 +413,8 @@ class WaitBounds:
         prj = ctx.view.projection("project", project_id)
         if prj is not None and not prj.data.get("on_hold") and self._holds(data):
             ctx.put_entity("project", project_id, prj.state,
-                           {**thaw(prj.data), "on_hold": True, "hold_reason": f"{WAIT_HOLD}: {data['key']}"},
+                           {**thaw(prj.data), "on_hold": True,
+                            "hold_reason": data.get("hold_reason") or f"{WAIT_HOLD}: {data['key']}"},
                            prj.version)
         esc = data["escalation"]
         escalation_in_transaction(ctx, esc["approval"], subject=(WAIT_SUBJECT, rid),

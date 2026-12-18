@@ -27,6 +27,14 @@ convergence(register, k = 3, f = 0.25):
   otherwise PROGRESSING
 on STALLED: project.on_hold = true, hold_reason = CONVERGENCE_STALLED, escalation with the register and the last k cycles
 ```
+
+Checkpoint 23 pass 3 (escalation class, after P3-ER-02): with the plane's WaitBounds (``waits``, composed by the control
+plane) the STALLED escalation IS a bounded persistent wait (key :data:`STALL_WAIT_KEY`, the project held as before): the
+owner's ESCALATION is bound to the wait's escalation digest, asked again when it lapses undecided (EXPIRED, REVOKED,
+STALE: ``reask_lapsed``, the ``persistent_waits`` job), its GRANT + hold release is used once (a later STALLED cycle is
+a new generation and a new ask, never answered by the old decision), and a DENY is durable (the project is not held or
+asked again by a later STALLED cycle; listed as the owner's pending item by ``WaitBounds.denied``; the owner re-opens
+it). Before, the ask was an approval idempotent on its payload that nothing re-asked or listed once it lapsed.
 """
 from __future__ import annotations
 
@@ -47,6 +55,7 @@ WINDOW_K = 3                      # LLD C03.6 k (TBC)
 SPEND_F = 0.25                    # LLD C03.6 f (TBC)
 RULE = "C03.6 convergence(k=3, f=0.25)"
 HOLD_REASON = "CONVERGENCE_STALLED"
+STALL_WAIT_KEY = "convergence-stalled"   # WaitBounds key of the project's STALLED escalation (one per project)
 PUBLIC = ("artifact_type", "schema_version", "project_id", "version", "created_at", "produced_by", "capabilities",
           "cycles", "convergence", "planning")
 
@@ -99,9 +108,10 @@ class ProjectCapabilities:
                  hold: Callable[[str, str], Any] | None = None,
                  escalate: Callable[[str, Mapping[str, Any]], Any] | None = None,
                  clock: Callable[[], datetime] | None = None,
-                 cycle_facts: Callable[[str], Mapping[str, Any]] | None = None):
+                 cycle_facts: Callable[[str], Mapping[str, Any]] | None = None, waits: Any = None):
         self.engine, self.criterion_results = engine, criterion_results
         self.hold, self.escalate = hold, escalate
+        self.waits = waits                  # the plane's WaitBounds: the STALLED ask is a bounded wait (see module doc)
         # FR-TG-08 (CP19-07, S1.2.10): the control plane evaluates convergence each planning cycle. `cycle_facts(pid)`
         # -> {"open_defects": int, "spent_usd": float (the project's cumulative spend)} from committed state; a new
         # planning cycle closes the previous one with them first (none composed: refused, fail closed)
@@ -295,14 +305,26 @@ class ProjectCapabilities:
         return out
 
     def _stall(self, project_id: str, register: dict, prj) -> None:
-        if self.hold is None or self.escalate is None:
+        if self.waits is None and (self.hold is None or self.escalate is None):
             raise Unavailable("convergence STALLED but no hold/escalation path is wired (fail closed)")
+        details = {"reason": HOLD_REASON, "convergence": register["convergence"],
+                   "capabilities": [{k: c[k] for k in ("id", "status", "reopened_count")}
+                                    for c in register["capabilities"]],
+                   "cycles": register["cycles"][-WINDOW_K:]}
+        if self.waits is not None:
+            # the owner DENIED this stall's escalation and released the hold: a durable disposition (listed by
+            # WaitBounds.denied, re-opened only by the owner): neither held again nor asked again by a later cycle
+            if any(d.get("key") == STALL_WAIT_KEY for d in self.waits.denied(project_id)):
+                return
+            # held, as before (hold=True), with the stall's own hold reason; the hold and the ask in one transaction
+            self.waits.escalate(project_id, STALL_WAIT_KEY,
+                                f"{HOLD_REASON}: {register['convergence'].get('reason') or 'no net verified gain'} "
+                                "(the owner decides: GRANT + hold release: planning continues; DENY: it stays held)",
+                                details=details, hold_reason=HOLD_REASON)
+            return
         if prj is None or not prj.data.get("on_hold"):
             self.hold(project_id, HOLD_REASON)
-        self.escalate(project_id, {"reason": HOLD_REASON, "convergence": register["convergence"],
-                                   "capabilities": [{k: c[k] for k in ("id", "status", "reopened_count")}
-                                                    for c in register["capabilities"]],
-                                   "cycles": register["cycles"][-WINDOW_K:]})
+        self.escalate(project_id, details)
 
     # ------------------------------------------------------------------------------------------------ writing
     def _public_checked(self, project_id: str, data: dict, version: int) -> dict:

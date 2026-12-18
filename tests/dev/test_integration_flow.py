@@ -1175,9 +1175,11 @@ def test_non_converging_project_is_held_with_an_escalation(store):
     assert reg["convergence"]["state"] == "STALLED"
     prj = p.proj("project", p.prj)
     assert prj.data["on_hold"] is True and prj.data["hold_reason"] == "CONVERGENCE_STALLED"
+    # checkpoint 23 pass 3: the STALLED ask is the project's convergence wait (WaitBounds), its subject the wait record
+    from asmh.sched.waits import wait_record_id
     esc = [a for a in p.listing("approval") if a.data.get("kind") == "ESCALATION"
-           and a.data["subject"] == {"type": "project", "id": p.prj}]
-    assert len(esc) == 1 and esc[0].state == "REQUESTED"                        # B's approval for the owner
+           and a.data["subject"] == {"type": "persistent_wait", "id": wait_record_id(p.prj, "convergence-stalled")}]
+    assert len(esc) == 1 and esc[0].state == "REQUESTED" and esc[0].data["project_id"] == p.prj   # B's, for the owner
     assert p.tick()["T03"] == []                                                # nothing is leased on hold
     passed[f"{rid}.AC1"] = ("PASS", [new_id("evd")])
     caps.on_evidence(p.prj, idempotency_key="ev-1")                             # evidence events still derive

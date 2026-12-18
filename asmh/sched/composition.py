@@ -127,6 +127,13 @@ class Clock:
         return self.now().strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def integration_incident_wait_key(inc: Mapping[str, Any]) -> str:
+    """WaitBounds key of an integration incident's owner escalation (checkpoint 23 pass 3): one per incident kind,
+    target branch and MERGE intent (or merge request), so the same incident again finds its own wait."""
+    subj = inc.get("intent") or inc.get("merge_request") or inc.get("merge_commit") or ""
+    return f"integration-incident:{inc.get('kind')}:{inc.get('target_branch')}:{subj}"
+
+
 def project_binds(view, project_id):
     """Binds of a project-scoped approval (DISCOVERY): the accepted discovery report's digest."""
     d = view.projection("project", project_id)
@@ -772,6 +779,7 @@ class ControlPlane:
         # checkpoint 23 B7: bounded persistent waits; a deferred effect parked after its bounded retries (C02.8) is a
         # terminal disposition escalated to the owner (alert at park time, and the parked_effects sweep after a crash)
         self.waits = WaitBounds(self.engine, clock=self.clock.dt)
+        self.capabilities.waits = self.waits    # checkpoint 23 pass 3: the convergence STALLED ask is a bounded wait
         self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt,   # reviews, ADRs, checks
                                                  escalate=self._escalate,   # CR-0022 condition 12: capability gaps
                                                  waits=self.waits)   # Fruntime-02: a spent/unrevised stage -> owner
@@ -1695,9 +1703,11 @@ class ControlPlane:
                             expected_version=p.version)
 
     def _escalate(self, project_id: str, payload: Mapping[str, Any]) -> str:
-        """Convergence STALLED: an ESCALATION approval for the owner on the project, bound to the project's
-        current binds (no binds: refused, fail closed). The register record carries the summary; the request is
-        idempotent on it."""
+        """The BARE escalation port (an ESCALATION approval for the owner on the project, bound to the project's
+        current binds; no binds: refused, fail closed; idempotent on the payload). Checkpoint 23 pass 3: the composed
+        convergence STALLED ask, the integration incident and the capability gap go through the plane's WaitBounds
+        instead (re-asked on a lapse, used once, a DENY durable and listed); this port is only their fallback when a
+        controller is built without WaitBounds."""
         with self.store.read() as u:
             binds = self.subject_binds["project"](ReadView(u), project_id)
         if binds is None:
@@ -2251,8 +2261,20 @@ class ControlPlane:
             raise Conflict(f"project {project_id} already has an integration controller")
 
         def incident(inc: Mapping[str, Any]) -> None:
-            self._hold(project_id, f"{inc.get('kind')}: {inc.get('target_branch')}")
-            self._escalate(project_id, {"incident": dict(inc)})
+            # checkpoint 23 pass 3 (escalation class): the incident's owner ask is a bounded persistent wait (one per
+            # incident kind and intent; the project held, as before): bound to the wait's escalation digest, asked
+            # again when it lapses undecided (the persistent_waits job), a GRANT + hold release used once (the same
+            # incident again is a new generation, a new ask), a DENY durable and listed (WaitBounds.denied). Before,
+            # the ask was idempotent on its payload: a lapsed ask was never re-asked or listed, and the same incident
+            # again returned the old (decided or lapsed) approval
+            key = integration_incident_wait_key(inc)
+            if any(d.get("key") == key for d in self.waits.denied(project_id)):
+                return                       # the owner DENIED it and released the hold: durable, listed
+            self.waits.escalate(project_id, key,
+                                f"integration incident {inc.get('kind')} on {inc.get('target_branch')}: the owner "
+                                "decides (GRANT + hold release: the project continues; DENY: it stays held)",
+                                details={"incident": thaw(dict(inc))},      # held, as before, with its own reason
+                                hold_reason=f"{inc.get('kind')}: {inc.get('target_branch')}")
         ctl = IntegrationController(host, checks, engine=self.engine, project_id=project_id, open_incident=incident,
                                     baseline=BaselineSources(self.config_digest, self.capability_register_digest,
                                                              self.build_artifacts))
@@ -2956,7 +2978,8 @@ class ControlPlane:
         worker turn per round (order_missing) orders one TEST_AUTHORING verification job per tier-2 obligation of the
         current design record without a usable protected test."""
         return ProtectedTestJobs(self.engine, self.clock.iso, dict(budget), self.protected_store_of,
-                                 approvals=self.approvals)
+                                 approvals=self.approvals,
+                                 waits=self.waits)   # checkpoint 23 pass 3: a spent rework bound's ask is a bounded wait
 
     def _approved_criteria(self, project_id: str) -> list[str]:
         with self.store.read() as u:
