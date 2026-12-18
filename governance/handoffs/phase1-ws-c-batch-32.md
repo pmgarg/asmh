@@ -825,3 +825,22 @@ test_pi_composed, test_k1_conformance/wiring/shim, test_trial_runtime 55 passed.
   only place the in-sandbox channel forwards and taps; the host model_channel does not tap.
 - Test: test_model_channel_keepalive slow-observer test (fails without the fix). Composed on integration c13ece8 +
   B cp43 + C cp17y: keepalive, pi_adapter, pi_composed, tool_admission 64 passed.
+
+## cp17aa: a duplicate delivery replays the first ack; only a lost lease stops the run (A's real-Pi drill, Dec 18)
+
+- Root cause: the shim re-sends a delivery with the same idempotency key after its 5 s timeout. The endpoint's
+  engine write (`prepare`, EngineRunSink) runs before the endpoint's own transaction, so the re-send reached it while
+  the first delivery was still being applied; its refusal ("already admitted") became Conflict -> HTTP 409, and the
+  shim read every 409 as a lost lease (exit 3, no result).
+- asmh/adapters/endpoints.py: deliveries of one (run, endpoint, idempotency key) are applied one at a time; a
+  duplicate waits and replays the stored answer. A Conflict from an effect whose key was stored meanwhile replays the
+  stored answer; any other effect Conflict carries reason STATE_CONFLICT.
+- asmh/adapters/sdk.py LEASE_REASONS + lease_lost(status, problem); shim.py stops only on a 409 naming a lease reason
+  (or none, fail safe for an older control plane). Other 409s (IDEMPOTENCY_KEY_REUSED, STATE_CONFLICT) fail that
+  delivery only (DeliveryFailed; the Pi propose tool reports NOT_DELIVERED and the agent may resend).
+- Tests (test_k1_shim): three concurrent deliveries of one key all get the first ack and the effect runs once (fails
+  without the per-key lock: [409, 409, 202]); 409 reasons; an effect conflict is STATE_CONFLICT and the first key
+  still replays. Composed on A's ws-exit-cp21-wip 0dbc4a1: K1, CR-0013/0020 endpoint, runflow, Pi, scripted agent,
+  structural conformance, trial runtime: 386 passed.
+- Limitation: the per-key lock is in-process (one control plane process, as composed); across processes the
+  stored-answer replay after a Conflict covers a duplicate that lost the race once the first has committed.

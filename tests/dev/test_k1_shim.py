@@ -9,6 +9,7 @@ import pytest
 
 from asmh.adapters.api import RunEndpoints, RunRevoked, Shim, ShimConfig
 from asmh.core.api import InMemoryStateStore
+from asmh.core.interfaces import Conflict, new_id
 from tests.dev.k1_support import ARTIFACT_BODY, COMMIT, Clock, Decider, Runs, Sink
 
 USAGE = {"tokens_in": 10, "tokens_out": 5, "cost_usd": 0.0, "wall_seconds": 1.0}
@@ -177,3 +178,104 @@ def test_output_above_the_cap_is_offloaded_with_a_preview(env):
 def test_empty_output_gets_an_explicit_message(env):
     shim = env["make"]()
     assert shim.run_command(["true"]).output == "[asmh: the command produced no output]"
+
+
+# ------------------------------------------------- A's real-Pi drill: a duplicate delivery never kills the run
+def proposal(shim, key, pid):
+    body = shim._header(key)
+    body.update({"proposal_id": pid, "task_id": shim.cfg.task_id, "kind": "artifact.register",
+                 "target": {"entity": "artifact"}, "body": dict(ARTIFACT_BODY)})
+    return body
+
+
+class SlowOnceSink(Sink):
+    """A proposal effect that takes time and refuses a second admission of the same proposal (as an append-only
+    store does), like the engine-backed sink the drill hit."""
+
+    def __init__(self, delay=0.4):
+        super().__init__()
+        self.delay = delay
+
+    def prepare(self, endpoint, run, body):
+        """Like EngineRunSink: the engine write runs BEFORE the endpoint's own transaction (it opens its own), so
+        two concurrent deliveries both reach it unless the endpoint serializes them."""
+        import time as _t
+        if endpoint != "proposals":
+            return None
+        if body["proposal_id"] in self.proposals.get(run.run_id, set()):
+            raise Conflict(f"proposal {body['proposal_id']} already admitted (append-only)")
+        self.proposals.setdefault(run.run_id, set()).add(body["proposal_id"])
+        _t.sleep(self.delay)
+        self.calls.append(("proposal", run.run_id, body["proposal_id"]))
+        return {"proposal_id": body["proposal_id"], "status": "ACCEPTED",
+                "committed": {"entity": "artifact", "id": new_id("art"), "version": 1}}
+
+
+def test_a_duplicate_delivery_sent_while_the_first_is_applied_replays_its_ack(env):
+    """The shim re-sends a delivery after its timeout while the control plane is still applying the first one. The
+    duplicate waits and gets the first ack (idempotent): it is never refused as a 409 the shim reads as a lost lease."""
+    import threading as _th
+    sink = SlowOnceSink()
+    ep = RunEndpoints(store=InMemoryStateStore(), runs=env["runs"], sink=sink, policy=Decider(), clock=env["clock"])
+    v = env["v"]
+    shim = Shim(env["cfg"], Wire(ep, f"tok-{v.run_id}"), stop_runtime=lambda: env["stopped"].append(True))
+    body = proposal(shim, "dup-key-000000001", new_id("prp"))
+    got = []
+
+    def deliver():
+        got.append(ep.handle("proposals", v.run_id, token=f"tok-{v.run_id}", idempotency_key="dup-key-000000001", body=dict(body)))
+    ts = [_th.Thread(target=deliver) for _ in range(3)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(10)
+    assert [r.status for r in got] == [202, 202, 202], [r.body for r in got]
+    assert got[0].body == got[1].body == got[2].body and got[0].body["status"] == "ACCEPTED"
+    assert sink.kinds() == ["proposal"]                                       # applied once
+    ep.close()
+
+
+def test_a_409_that_is_not_a_lost_lease_fails_that_delivery_only(env):
+    """Only a 409 naming a lease reason (or none, fail safe) stops the shim; a state conflict or a reused key refuses
+    that one delivery and the run goes on."""
+    from asmh.adapters.shim import DeliveryFailed
+    from asmh.adapters.sdk import LEASE_REASONS, lease_lost
+    assert all(lease_lost(409, {"reason": r}) for r in LEASE_REASONS)
+    assert lease_lost(409, {"title": "Conflict"}) and lease_lost(409, None)       # no reason: fail safe
+    assert not lease_lost(409, {"reason": "IDEMPOTENCY_KEY_REUSED"}) and not lease_lost(409, {"reason": "STATE_CONFLICT"})
+    assert not lease_lost(200, {"reason": "LEASE_REVOKED"})
+
+    class Answer:
+        def __init__(self, reason):
+            self.reason, self.sent = reason, []
+
+        def __call__(self, endpoint, key, body, timeout_s):
+            self.sent.append(endpoint)
+            return 409, {"status": 409, "title": "Conflict", "reason": self.reason}
+    shim = Shim(env["cfg"], Answer("STATE_CONFLICT"), stop_runtime=lambda: env["stopped"].append(True))
+    with pytest.raises(DeliveryFailed):
+        shim.propose("artifact.register", {"entity": "artifact"}, dict(ARTIFACT_BODY))
+    assert env["stopped"] == [] and shim._stopped is None
+    shim = Shim(env["cfg"], Answer("LEASE_EXPIRED"), stop_runtime=lambda: env["stopped"].append(True))
+    with pytest.raises(RunRevoked):
+        shim.propose("artifact.register", {"entity": "artifact"}, dict(ARTIFACT_BODY))
+    assert env["stopped"] == [True]
+
+
+def test_an_effect_conflict_is_named_state_conflict_and_a_completed_duplicate_replays(env):
+    """A conflict raised by an endpoint's effect carries reason STATE_CONFLICT (never mistaken for a lost lease); a
+    duplicate that finds the first delivery stored replays it even when its own effect would conflict."""
+    sink = SlowOnceSink(delay=0)
+    ep = RunEndpoints(store=InMemoryStateStore(), runs=env["runs"], sink=sink, policy=Decider(), clock=env["clock"])
+    v = env["v"]
+    shim = Shim(env["cfg"], Wire(ep, f"tok-{v.run_id}"), stop_runtime=lambda: env["stopped"].append(True))
+    pid = new_id("prp")
+    send = lambda key: ep.handle("proposals", v.run_id, token=f"tok-{v.run_id}", idempotency_key=key,  # noqa: E731
+                                 body=proposal(shim, key, pid))
+    a = send("first-key-0000001")
+    r = send("second-key-000001")                               # the same proposal under another key: the effect refuses it
+    assert a.status == 202 and r.status == 409 and r.body["reason"] == "STATE_CONFLICT"
+    assert "already admitted" in r.body["detail"]
+    assert send("first-key-0000001") == a and sink.kinds() == ["proposal"]                  # the first key still replays
+    assert env["stopped"] == []
+    ep.close()

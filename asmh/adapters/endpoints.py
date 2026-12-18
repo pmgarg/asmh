@@ -10,7 +10,10 @@ permission, proposals and result. For every request, in this order:
     OUTPUT_INVALID and never repaired (FR-RT-08, A-ARC-8);
  5. the shim header must name this run, its current lease and current fencing token; a stale or revoked lease is
     rejected with 409 and the attempt is logged (A-LLD-01). A revoked lease answers a heartbeat with REVOKED (K1 s5);
- 6. a repeated idempotency key replays the stored response; the same key with a different body is 409 (FR-SM-09);
+ 6. a repeated idempotency key replays the stored response; the same key with a different body is 409 (FR-SM-09).
+    A duplicate that arrives while the first delivery is still being applied (the shim re-sends after its delivery
+    timeout) waits for it and replays its answer: deliveries of one key are applied one at a time. Every 409 names
+    its `reason`; only LEASE_REASONS mean the run's lease is gone (the shim stops only on those);
  7. the endpoint's effect is recorded through the `RunSink` port inside one state-store transaction together with
     the idempotency record, so a crash cannot record the effect without the replayable answer or the reverse.
     A sink whose heartbeat (lease renewal) / proposal / result effect is a write of the core engine (which opens its
@@ -23,6 +26,7 @@ module reaches it only through `RunSink`, so the B2 surface holds no state of it
 from __future__ import annotations
 
 import concurrent.futures
+import threading
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Mapping, Protocol
@@ -91,6 +95,8 @@ class RunEndpoints:
         self._clock = clock
         self._permission_timeout = permission_timeout_s
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="asmh-pdp")
+        self._key_locks: dict[tuple[str, str], list] = {}   # (scope, key) -> [lock, holders]
+        self._key_guard = threading.Lock()
         warm_validators()
 
     def close(self) -> None:
@@ -154,6 +160,32 @@ class RunEndpoints:
             raise Conflict(f"{endpoint}: {problem}", reason=problem)
 
         scope = f"b2:{run_id}:{endpoint}"
+        with self._key_lock(scope, body["idempotency_key"]):
+            return self._once(endpoint, run, body, scope)
+
+    def _key_lock(self, scope: str, key: str):
+        """One delivery of an idempotency key at a time (real-Pi drill, A cp21): a re-send after the shim's delivery
+        timeout used to run the effect a second time beside the first, whose second admission was refused as a
+        Conflict, answered 409 and taken by the shim as a lost lease. Now the duplicate waits and replays."""
+        endpoints = self
+
+        class _Held:
+            def __enter__(self):
+                with endpoints._key_guard:
+                    slot = endpoints._key_locks.setdefault((scope, key), [threading.Lock(), 0])
+                    slot[1] += 1
+                slot[0].acquire()
+                self.slot = slot
+
+            def __exit__(self, *exc):
+                self.slot[0].release()
+                with endpoints._key_guard:
+                    self.slot[1] -= 1
+                    if self.slot[1] == 0:
+                        endpoints._key_locks.pop((scope, key), None)
+        return _Held()
+
+    def _once(self, endpoint: str, run: RunView, body: Mapping[str, Any], scope: str) -> Reply:
         digest = record_digest(body)
         with self._store.read() as r:
             prior = r.idempotency.get(scope, body["idempotency_key"])
@@ -162,20 +194,33 @@ class RunEndpoints:
                 raise Conflict("idempotency key reused with a different request", reason="IDEMPOTENCY_KEY_REUSED")
             return Reply(int(prior.response["status"]), _thaw(prior.response.get("body")))
 
-        decision = self._decide(run, body) if endpoint == "permission" else None
-        prepare = getattr(self._sink, "prepare", None)
-        pre = (prepare(endpoint, run, body) if callable(prepare) and endpoint in ("heartbeat", "proposals", "result")
-               and body.get("task_id", run.task_id) == run.task_id else None)
-        with self._store.transaction() as uow:
-            prior = uow.idempotency.get(scope, body["idempotency_key"])   # lost a race: replay the winner
-            if prior is not None:
-                if prior.request_digest != digest:
-                    raise Conflict("idempotency key reused with a different request", reason="IDEMPOTENCY_KEY_REUSED")
+        try:
+            decision = self._decide(run, body) if endpoint == "permission" else None
+            prepare = getattr(self._sink, "prepare", None)
+            pre = (prepare(endpoint, run, body) if callable(prepare) and endpoint in ("heartbeat", "proposals", "result")
+                   and body.get("task_id", run.task_id) == run.task_id else None)
+            with self._store.transaction() as uow:
+                prior = uow.idempotency.get(scope, body["idempotency_key"])   # lost a race: replay the winner
+                if prior is not None:
+                    if prior.request_digest != digest:
+                        raise Conflict("idempotency key reused with a different request",
+                                       reason="IDEMPOTENCY_KEY_REUSED")
+                    return Reply(int(prior.response["status"]), _thaw(prior.response.get("body")))
+                reply = self._effect(endpoint, uow, run, body, decision, pre)
+                uow.idempotency.put(scope, body["idempotency_key"], digest,
+                                    {"status": reply.status, "body": reply.body})
+            return reply
+        except Conflict as e:
+            # another process applied the same delivery first: its stored answer is the answer (idempotent)
+            with self._store.read() as r:
+                prior = r.idempotency.get(scope, body["idempotency_key"])
+            if prior is not None and prior.request_digest == digest:
                 return Reply(int(prior.response["status"]), _thaw(prior.response.get("body")))
-            reply = self._effect(endpoint, uow, run, body, decision, pre)
-            uow.idempotency.put(scope, body["idempotency_key"], digest,
-                                {"status": reply.status, "body": reply.body})
-        return reply
+            if e.extensions.get("reason") is None:
+                # an effect's own conflict (a stale version, an append-only refusal) is not a lost lease: it is
+                # named so the shim tells the two apart (only LEASE_REASONS stop a run)
+                raise Conflict(e.detail, **{**e.extensions, "reason": "STATE_CONFLICT"}) from e
+            raise
 
     # -------------------------------------------------------------------------------------------------- checks
     @staticmethod
