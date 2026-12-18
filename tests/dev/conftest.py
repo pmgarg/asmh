@@ -27,6 +27,12 @@ def _runner_reservation_registry(request, monkeypatch, tmp_path_factory):
     # so each test starts with this process's binding table empty (restored after the test)
     from asmh.security import reservation_registry
     monkeypatch.setattr(reservation_registry, "_BOUND", {})
+    # cold review 1 C1-01: the claims' witnesses live where no environment variable moves them (the runner account's
+    # home); each test gets its own witness root, in process (a test child process sets it from
+    # CP22_TEST_WITNESS_ROOT itself: production code reads no variable for it)
+    witness = tmp_path_factory.mktemp("reservation-witness")
+    monkeypatch.setattr(reservation_registry, "WITNESS_ROOT", witness)
+    monkeypatch.setenv("CP22_TEST_WITNESS_ROOT", str(witness))
 
 
 @pytest.fixture(autouse=True)

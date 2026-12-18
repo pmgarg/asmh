@@ -20,12 +20,18 @@ providers.
 """
 from __future__ import annotations
 
+import contextvars
+import functools
 import http.client
 import json
 import socket
 import ssl
+import sys
 import threading
 import time
+import types
+import urllib.request
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Mapping, Protocol
@@ -269,9 +275,205 @@ class Transport(Protocol):
     def __call__(self, path: str, headers: dict[str, str], body: bytes) -> tuple[int, str, bytes]: ...
 
 
+# ------------------------------------------------------------------ what reaches a provider (cold review 1 C1-06)
+# Whether a call may spend is decided by what the transport can reach, never by what the outermost object declares:
+#  * the provider's transport (PinnedHTTPS) connects only while the call holds a ticket of a reservation's aggregate
+#    account, bound by ModelGateway.handle for that call alone (`_CALL_TICKET`); a wrapper, a relabelled object or a
+#    transport that builds a PinnedHTTPS while it runs reaches nothing without one;
+#  * a call forwarded with NO account runs with no network (`_NO_NETWORK`): a TCP/IP connection opened while it runs
+#    (a raw HTTP client behind a transport declared unpaid) is refused by an audit hook; unix sockets and in-process
+#    test doubles are unaffected;
+#  * `reaches_provider` walks a transport's chain (wrapped callables, closures, the globals its code names, bound
+#    objects, partials, attributes) for the provider's transport or a network client: B's RoutedGateway counts such a
+#    transport as PAID whatever it declares (asmh.security.model_routes.transport_paid), and a bare ModelGateway
+#    refuses it without an account.
+_CALL_TICKET: contextvars.ContextVar[str | None] = contextvars.ContextVar("asmh_gateway_call_ticket", default=None)
+_NO_NETWORK: contextvars.ContextVar[bool] = contextvars.ContextVar("asmh_gateway_no_network", default=False)
+_HOOK_LOCK = threading.Lock()
+_HOOKED = False
+
+
+def _audit(event: str, args: tuple) -> None:
+    if event == "socket.connect" and _NO_NETWORK.get():
+        sock = args[0]
+        if getattr(sock, "family", None) in (socket.AF_INET, socket.AF_INET6):
+            raise PolicyDenied(f"[AUTHORITY] a model call with no reservation account may not open a network "
+                               f"connection (to {args[1]!r}): only B's paid route, under the reservation's aggregate "
+                               f"account, reaches a provider")
+
+
+@contextmanager
+def _no_network():
+    global _HOOKED
+    if not _HOOKED:
+        with _HOOK_LOCK:
+            if not _HOOKED:
+                sys.addaudithook(_audit)
+                _HOOKED = True
+    token = _NO_NETWORK.set(True)
+    try:
+        yield
+    finally:
+        _NO_NETWORK.reset(token)
+
+
+@contextmanager
+def _ticket_bound(ticket: str):
+    token, net = _CALL_TICKET.set(ticket), _NO_NETWORK.set(False)
+    try:
+        yield
+    finally:
+        _NO_NETWORK.reset(net)
+        _CALL_TICKET.reset(token)
+
+
+_SCALARS = (str, bytes, bytearray, int, float, complex, bool, type(None), memoryview, range)
+
+
+def _tcp_http(cls: type) -> bool:
+    """An http.client connection class that connects over TCP/IP: its `connect` is http.client's own (a subclass
+    that connects otherwise, such as the Pi channel's unix-socket connection, is not; one that lies about it is
+    still stopped at run time by the no-network rule)."""
+    return issubclass(cls, http.client.HTTPConnection) and \
+        cls.connect in (http.client.HTTPConnection.connect, http.client.HTTPSConnection.connect)
+
+
+def _network_object(x) -> str:
+    """What `x` is when it can reach a provider over the network ('' when it is not such an object)."""
+    if isinstance(x, PinnedHTTPS):
+        return f"the provider transport PinnedHTTPS({x.host}:{x.port})"
+    if isinstance(x, type):
+        if issubclass(x, PinnedHTTPS):
+            return "the provider transport (PinnedHTTPS)"
+        if _tcp_http(x):
+            return f"a network client ({x.__module__}.{x.__qualname__})"
+        if issubclass(x, urllib.request.OpenerDirector):
+            return "a network client (urllib)"
+        return ""
+    if isinstance(x, http.client.HTTPConnection):
+        sock = getattr(x, "sock", None)
+        tcp = sock.family in (socket.AF_INET, socket.AF_INET6) if isinstance(sock, socket.socket) \
+            else _tcp_http(type(x))
+        return f"a network client ({type(x).__qualname__} to {x.host}:{x.port})" if tcp else ""
+    if isinstance(x, urllib.request.OpenerDirector):
+        return "a network client (urllib)"
+    if isinstance(x, socket.socket) and x.family in (socket.AF_INET, socket.AF_INET6):
+        try:                                       # a connected TCP/IP socket (a listener or an unused socket is no
+            return f"a TCP/IP socket connected to {x.getpeername()!r}"    # client; a connect while called is stopped)
+        except OSError:
+            return ""
+    if x is socket.create_connection or x is urllib.request.urlopen:
+        return f"a network client ({getattr(x, '__module__', '')}.{getattr(x, '__name__', '')})"
+    return ""
+
+
+def _code_names(code: types.CodeType) -> set[str]:
+    names, stack = set(), [code]
+    while stack:
+        c = stack.pop()
+        names.update(c.co_names)
+        stack.extend(k for k in c.co_consts if isinstance(k, types.CodeType))
+    return names
+
+
+def _library(obj_module: str | None) -> bool:
+    """Standard-library code: its internals are not walked (what it holds is still checked where it is reached)."""
+    return (obj_module or "").split(".")[0] in sys.stdlib_module_names
+
+
+def _function_children(f: types.FunctionType) -> list:
+    out: list = []
+    for cell in f.__closure__ or ():
+        try:
+            out.append(cell.cell_contents)
+        except ValueError:
+            pass
+    out.extend(f.__defaults__ or ())
+    out.extend((f.__kwdefaults__ or {}).values())
+    out.extend(vars(f).values())                                   # __wrapped__ and other attributes
+    if _library(getattr(f, "__module__", None)):
+        return out
+    names = _code_names(f.__code__)
+    g = f.__globals__
+    for n in names:
+        if n not in g:
+            continue
+        v = g[n]
+        out.append(v)
+        mods = [v] if isinstance(v, types.ModuleType) else []
+        for _ in range(2):                                         # dotted access: module.attr, module.sub.attr
+            nxt = []
+            for m in mods:
+                for a in names:
+                    av = getattr(m, a, None) if a in vars(m) else None
+                    if av is None:
+                        continue
+                    if isinstance(av, types.ModuleType):
+                        nxt.append(av)
+                    else:
+                        out.append(av)
+            mods = nxt
+    return out
+
+
+def _children(x) -> list:
+    if isinstance(x, (_SCALARS, types.ModuleType, type)):
+        return []
+    if isinstance(x, dict):
+        return list(x.values())[:64]
+    if isinstance(x, (list, tuple, set, frozenset)):
+        return list(x)[:64]
+    if isinstance(x, functools.partial):
+        return [x.func, *x.args, *(x.keywords or {}).values()]
+    if isinstance(x, types.MethodType):
+        return [x.__func__, x.__self__]
+    if isinstance(x, types.FunctionType):
+        return _function_children(x)
+    if isinstance(x, (types.BuiltinFunctionType, types.BuiltinMethodType)):
+        s = getattr(x, "__self__", None)
+        return [] if s is None or isinstance(s, types.ModuleType) else [s]
+    if _library(type(x).__module__):
+        return []
+    out: list = []
+    try:
+        out.extend(object.__getattribute__(x, "__dict__").values())
+    except AttributeError:
+        pass
+    for slot in getattr(type(x), "__slots__", ()) or ():
+        try:
+            out.append(object.__getattribute__(x, slot))
+        except (AttributeError, TypeError):
+            pass
+    call = getattr(type(x), "__call__", None)
+    if isinstance(call, types.FunctionType):
+        out.append(call)
+    return out
+
+
+def reaches_provider(transport, *, max_objects: int = 2000, max_depth: int = 8) -> str:
+    """What in `transport`'s chain can reach a provider over the network (the provider's PinnedHTTPS, an HTTP client,
+    a TCP/IP socket, urllib), '' when nothing reachable is one. Looked for whatever the transport declares about
+    itself. A transport that makes such an object only while it runs is not seen here; it is stopped at run time
+    (PinnedHTTPS needs the call's account ticket; a call with no account has no network)."""
+    seen: set[int] = set()
+    stack = [(transport, 0)]
+    while stack and len(seen) < max_objects:
+        x, depth = stack.pop()
+        if id(x) in seen:
+            continue
+        seen.add(id(x))
+        why = _network_object(x)
+        if why:
+            return why
+        if depth < max_depth:
+            stack.extend((c, depth + 1) for c in _children(x))
+    return ""
+
+
 class PinnedHTTPS:
     """Resolve, check every address against the deny floor, connect to a checked address, verify TLS for the name.
-    Never follows redirects (http.client does not)."""
+    Never follows redirects (http.client does not). Connects only while the call holds a reservation account's ticket
+    (bound by ModelGateway.handle; cold review 1 C1-06), whoever holds or wraps this object."""
 
     def __init__(self, host: str, port: int, policy: EgressPolicy,
                  resolve: Callable[[str, int], list[str]] | None = None, context: ssl.SSLContext | None = None,
@@ -286,6 +488,9 @@ class PinnedHTTPS:
         d = self.policy.decide_resolved(self.host, self.port, addrs)
         if not d.allowed:
             raise PolicyDenied(f"upstream refused: {d.reason}")
+        if _CALL_TICKET.get() is None:
+            raise PolicyDenied("[AUTHORITY] the provider transport connects only for a call that holds a ticket of a "
+                               "reservation's aggregate account (B's paid route); this call holds none")
         conn = http.client.HTTPSConnection(self.host, self.port, timeout=self.timeout, context=self.context)
         raw = socket.create_connection((addrs[0], self.port), timeout=self.timeout)
         conn.sock = self.context.wrap_socket(raw, server_hostname=self.host)
@@ -320,10 +525,14 @@ class ModelGateway:
         (asmh.security.reservation_registry.Authority, bound by B's RoutedGateway on a paid route): the call's maximum
         is held in it, after this gateway's own Budget, before anything is forwarded (refusal: 429, nothing
         forwarded), and settled there with the same charge as here. The provider's own upstream (PinnedHTTPS) is
-        never reached without one: a bare ModelGateway has no reservation."""
-        if authority is None and isinstance(self.transport, PinnedHTTPS):
+        never reached without one: a bare ModelGateway has no reservation. Cold review 1 C1-06: not through a
+        wrapper either (a transport whose chain reaches the provider is refused here without an account; the
+        provider transport connects only under the call's ticket; a call with no account runs with no network)."""
+        reach = reaches_provider(self.transport) if authority is None else ""
+        if reach:
             why = ("[AUTHORITY] the provider upstream is reached only through a reservation's aggregate account "
-                   "(B's RoutedGateway on a paid route); a bare model gateway has none")
+                   "(B's RoutedGateway on a paid route); a bare model gateway has none "
+                   f"(its transport reaches {reach})")
             self._log(UsageRecord(time.time(), path, "", 403, 0.0, 0.0, refused=why))
             return 403, "application/json", json.dumps({"error": {"type": "gateway_refused",
                                                                   "message": why}}).encode()
@@ -358,7 +567,9 @@ class ModelGateway:
         fwd.setdefault("anthropic-version", "2023-06-01")
         fwd[self.cfg.credential_header] = self.cfg.secret()
         try:
-            status, ctype, rbody = self.transport(path, fwd, body)
+            # C1-06: the call's own ticket for the provider transport; with no account, no network at all
+            with (_ticket_bound(ticket) if ticket is not None else _no_network()):
+                status, ctype, rbody = self.transport(path, fwd, body)
         except Exception as e:                       # noqa: BLE001 - outcome unknown: keep the full reservation
             charged = self.budget.settle(reserve, float("nan"))
             self._settle_authority(authority, ticket, charged)

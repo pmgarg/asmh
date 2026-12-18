@@ -830,6 +830,15 @@ def _spend_report(report: dict, gateways: list) -> None:
                                    "path": c["path"]} for c in list(INFLIGHT.values())])
     report.update(inflight_reserved_usd=round(inflight, 6),
                   charged_upper_usd=round(sum(r.charged_usd for r in recs) + inflight, 6))
+    # cold review 1 C1-09: the reservation's ONE aggregate account as the runner registry holds it (calls, settled,
+    # in flight, and any overrun that closed it, for the owner's reconciliation)
+    try:
+        from asmh.security import reservation_registry as RR
+        run = os.environ.get("ASMH_LEDGER_RUN", "")
+        acct = RR.account(run) if run else {}
+    except Exception as e:                      # noqa: BLE001 - reported, never hidden
+        acct = {"error": f"{type(e).__name__}: {e}"[:300]}
+    report.update(reservation_account=acct)
     report.update(model_calls=len(recs), charged_usd=round(sum(r.charged_usd for r in recs), 6),
                   statuses=sorted({str(r.status) for r in recs}),
                   calls=[{"s": round(r.at - t0), "status": r.status, "in": r.input_tokens,

@@ -19,9 +19,12 @@ run with the run's data classes, taken from the task's context bundle:
   cp21 P1-1/P1-2; CP20-06). There is no second, weaker cover rule (cold review 2 N2-17: the construction-time
   `aggregate_cover` on the caller's mapping is gone; the mapping `ledger` is kept in the signature and decides nothing).
 * **Paid.** A route is paid unless the transport that forwards its calls DECLARES itself unpaid (`paid = False`, e.g.
-  `ScriptedTransport`): the route's own upstream (no injected transport, PinnedHTTPS) and any undeclared injected
-  transport (such as tools/pipeline_baseline.py `_Upstream`, a real provider behind another object) are paid
-  (`transport_paid`, the one rule B's gateway and the arm runner's SharedControls use; cold review 2 N2-09).
+  `ScriptedTransport`) AND nothing in its chain reaches a provider: the route's own upstream (no injected transport,
+  PinnedHTTPS), any undeclared injected transport (such as tools/pipeline_baseline.py `_Upstream`, a real provider
+  behind another object) and any transport, declared or not, that wraps or holds the provider's transport or a
+  network client are paid (`transport_paid`, the one rule B's gateway and the arm runner's SharedControls use; cold
+  review 2 N2-09, cold review 1 C1-06). Below that rule, B's ModelGateway lets the provider's transport connect only
+  under the call's account ticket and runs a call without an account with no network.
 * **Runtime single use.** Before the first paid call of a process the gateway claims the reservation in the
   runner-local consumed-reservation registry (asmh.security.reservation_registry): an id claimed by one process is
   refused to every other process, crash or not, for every purpose (cold review 2 N2-10).
@@ -43,7 +46,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError
-from asmh.security.gateway import GatewayConfig, ModelGateway, PinnedHTTPS, Transport
+from asmh.security.gateway import GatewayConfig, ModelGateway, PinnedHTTPS, Transport, reaches_provider
 from asmh.security import reservation_registry
 from asmh.security.reservation_rules import Purpose, allowance, evaluate
 
@@ -167,9 +170,14 @@ class ScriptedTransport:
 
 def transport_paid(transport: Any) -> bool:
     """Cold review 2 N2-09: the ONE rule for whether a model route spends money. None (the route's own upstream),
-    the provider's PinnedHTTPS, and any transport that does not declare `paid` exactly False are PAID; only a
-    transport that declares itself unpaid (`paid = False`, ScriptedTransport) is not."""
+    the provider's PinnedHTTPS, and any transport that does not declare `paid` exactly False are PAID. Cold review 1
+    C1-06: a declaration is never enough on its own: a transport declared unpaid (`paid = False`, ScriptedTransport)
+    is PAID when anything in its chain reaches a provider (the provider's PinnedHTTPS, an HTTP client, a TCP/IP
+    socket: asmh.security.gateway.reaches_provider). Whatever this says, the provider transport connects only under
+    a reservation account's ticket and a call with no account runs with no network (ModelGateway.handle)."""
     if transport is None or isinstance(transport, PinnedHTTPS):
+        return True
+    if reaches_provider(transport):
         return True
     return getattr(transport, "paid", True) is not False
 

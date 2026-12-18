@@ -389,6 +389,8 @@ from pathlib import Path
 from asmh.core.interfaces import PolicyDenied
 from asmh.security.api import RESERVATION_TRIAL, ModelRoute, RoutedGateway, RunRequirements
 from asmh.security.gateway import GatewayConfig, Price
+from asmh.security import reservation_registry as RR
+RR.WITNESS_ROOT = Path(os.environ["CP22_TEST_WITNESS_ROOT"])    # this test's witness root (tests/dev/conftest.py)
 run, gov, calls, then = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 
 def provider(path, headers, body):
