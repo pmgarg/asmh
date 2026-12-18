@@ -72,7 +72,7 @@ from asmh.arch.api import current_design_record
 from asmh.sched.proposals import ProposalPipeline, committed_profiles, design_committers, planner_committers
 from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
-from asmh.sched.waits import WAIT_SUBJECT, WaitBounds, wait_binds
+from asmh.sched.waits import PARKED_DISPOSITION, WAIT_SUBJECT, WaitBounds, parked_disposition_id, wait_binds
 from asmh.sched.predicates import ControlPredicates
 from asmh.sched.project import CONTROL_PLANE, EXCLUSION_RECORD, ProjectLifecycle, system_failure_routed
 from asmh.sched.replanner import TASK_LIVE, Replanner
@@ -104,6 +104,8 @@ K2 = k2()
 PREDICATES = frozenset(p.split("(")[0].strip() for t in K2.transitions.values() for p in t.pre)
 IN_TXN = frozenset(e for e, v in K2.effect_registry.items() if v.get("timing") == "in_txn")
 MAX_ATTEMPTS = 3                                   # LLD C03.4 max_attempts default (TBC); a task's own value wins
+ANCHOR_EVERY_EVENTS = 25     # checkpoint 23 F-core-01 (TBC): anchor the head after this many new events ...
+ANCHOR_EVERY_S = 60.0        # ... or this many plane-clock seconds (the conductor also anchors at every round)
 
 
 class Clock:
@@ -619,6 +621,8 @@ class ControlPlane:
     def __post_init__(self):
         self._started = None                    # Fcore-02: this plane object's C02.7 recovery outcome (start())
         self._start_lock = threading.Lock()
+        self._in_start = threading.local()      # F-core-02 (cp23): recovery() of an anchored plane only inside start()
+        self._anchored_at: float | None = None  # F-core-01 (cp23): plane-clock time of this process's last anchor
         self._placement_checked = False         # Fcore-07: the state store's placement was audited
         self._require_store_placement()
         # CP19-01 pi-runtime drill: the ONE process-wide lock every control-plane mutation of a channel request
@@ -1325,7 +1329,12 @@ class ControlPlane:
                  checkpoint_key: bytes | None = None, alert: Callable[[str], None] | None = None) -> RecoveryManager:
         """LLD C02.7 on start: chain check (read-only on failure), rebuild, lease expiry through the reaper, outbox
         re-dispatch through this process's dispatcher, EXECUTING intents to UNKNOWN. `relaunch` is C's
-        RunLauncher.launch_all over the projects (REQUESTED runs have no K2 expiry before R01)."""
+        RunLauncher.launch_all over the projects (REQUESTED runs have no K2 expiry before R01).
+        Checkpoint 23 F-core-02: a plane that composes a signed log anchor runs its recovery ONLY through ``start``
+        (which checks the anchor first); any other entry (the old development-runner resume) is refused."""
+        if self.log_anchor is not None and not getattr(self._in_start, "on", False):
+            raise PolicyDenied("this control plane composes a signed event-log anchor: its recovery runs only through "
+                               "ControlPlane.start (which verifies the chain against the anchor first; F-core-02)")
         return RecoveryManager(self.engine, leases=self.leases, dispatcher=self.dispatcher, relaunch=relaunch,
                                checkpoints=checkpoints, checkpoint_key=checkpoint_key, alert=alert)
 
@@ -1353,10 +1362,16 @@ class ControlPlane:
                         raise Unavailable(f"the control plane's store is read-only: {self.store.read_only_reason}") \
                             from None
                 with self.mutations:
-                    out = self.recovery(relaunch=relaunch, checkpoints=cps,
-                                        checkpoint_key=anchor.key if anchor is not None else None, alert=alert).start()
+                    self._in_start.on = True
+                    try:
+                        out = self.recovery(relaunch=relaunch, checkpoints=cps,
+                                            checkpoint_key=anchor.key if anchor is not None else None,
+                                            alert=alert).start()
+                    finally:
+                        self._in_start.on = False
                 if anchor is not None and not out.read_only:
                     anchor.anchor(self.store)
+                    self._anchored_at = self.clock.ts()
                 self._started = out
             out = self._started
         if out.read_only:
@@ -1365,6 +1380,30 @@ class ControlPlane:
                               f"(human action: investigate the event chain against the signed log anchor "
                               f"(LogAnchor.state) and restore the store from backup; nothing was re-anchored)")
         return out
+
+    def anchor_due(self, *, force: bool = False) -> int:
+        """Checkpoint 23 F-core-01: anchor the store's head when it moved since the last signed checkpoint, and
+        ``force`` or ANCHOR_EVERY_EVENTS events or ANCHOR_EVERY_S plane-clock seconds have passed since this process
+        last anchored. Called by the ``log_anchor`` maintenance job every heartbeat and by the conductor at every
+        round (force), so a store-only cut can reach back at most to the previous round. Returns the new
+        checkpoints (0: nothing to anchor, no anchor composed, or a read-only store; a failed verification raises)."""
+        anchor = self.log_anchor
+        if anchor is None or getattr(self.store, "read_only", False) or \
+                (self._started is not None and self._started.read_only):
+            return 0
+        with self.store.read() as u:
+            head = u.events.last_seq()
+        st = anchor.state()
+        held = max((int(c["seq"]) for c in st.checkpoints), default=0) if st.status == "VALID" else -1
+        if 0 <= held and head <= held:
+            return 0
+        now = self.clock.ts()
+        if not force and held >= 0 and head - held < ANCHOR_EVERY_EVENTS and self._anchored_at is not None \
+                and now - self._anchored_at < ANCHOR_EVERY_S:
+            return 0
+        new = anchor.anchor(self.store)
+        self._anchored_at = now
+        return len(new)
 
     def recovery_problems(self) -> list[str]:
         """Why this plane may not run a qualified trial yet (Fcore-01/02/07): recovery not run in this process, its
@@ -1970,8 +2009,13 @@ class ControlPlane:
         if restore is not None:
             jobs.register("restore_drill", restore_every_s, restore)
         # Fcore-01 (LLD C02.1 nightly chain verification + signed checkpoint, C02.3 weekly consistency check)
+        # checkpoint 23 F-core-01: the head is anchored every heartbeat (the nightly cadence left a whole session's
+        # history unanchored, cuttable by a store-only writer); the conductor also anchors at every round
         if self.log_anchor is not None:
-            jobs.register("log_anchor", 86400.0, lambda: len(self.log_anchor.anchor(self.store)))
+            jobs.register("log_anchor", HEARTBEAT, lambda: self.anchor_due(force=True))
+        # checkpoint 23 F-core-03: an escalated wait whose owner ask lapsed undecided is asked again (and its project
+        # held again) even when no controller looks at its subject any more
+        jobs.register("persistent_waits", HEARTBEAT, lambda: len(self.waits.reask_lapsed(project_id)))
         jobs.register("projection_consistency", 7 * 86400.0, self._projection_consistency)
         return jobs
 
@@ -2374,13 +2418,51 @@ class ControlPlane:
             if not isinstance(pid, str) or not pid:
                 out.append({"action": "PARKED_NO_PROJECT", "event": item.event_id, "effect": item.effect})
                 continue
-            b = self.waits.escalate(pid, f"outbox:{item.event_id}:{item.effect}",
-                                    f"deferred effect {item.effect} PARKED after {item.attempts} attempts",
+            key = f"outbox:{item.event_id}:{item.effect}"
+            done = self._dispose_parked(pid, key, item)
+            if done is not None:
+                out.append(done)
+                continue
+            b = self.waits.escalate(pid, key,
+                                    f"deferred effect {item.effect} PARKED after {item.attempts} attempts (the "
+                                    f"owner's GRANT requeues it, DENY discards it, once the hold is released)",
                                     details={"event_id": item.event_id, "effect": item.effect,
                                              "attempts": item.attempts, "last_error": str(item.last_error or "")[:300]})
             out.append({"action": "PARKED_ESCALATED", "event": item.event_id, "effect": item.effect,
                         "wait": b["action"], "escalation": b.get("escalation"), "wait_record": b["record"]})
         return out
+
+    def _dispose_parked(self, project_id: str, key: str, item: Any) -> dict | None:
+        """Checkpoint 23 Fcold-02: the owner's decision of a PARKED row's OWN escalation acts on the row once the
+        project hold is released: GRANTED requeues it (attempts reset, due now), DENIED discards it (never performed).
+        The disposition record (naming the approval and who decided) and the outbox change commit in ONE transaction;
+        each decision is used once (a row that parks again after its requeue is escalated again: a new generation, a
+        new ask). None: no unused released decision (the caller escalates / re-asks)."""
+        dec = self.waits.owner_decision(project_id, key)
+        if dec is None:
+            return None
+        state, approval, decided_by = dec
+        rid = parked_disposition_id(approval)
+        with self.store.read() as u:
+            if u.projections.get(f"record:{PARKED_DISPOSITION}", rid) is not None:
+                return None                         # this decision was used already: escalate the new parking
+        # the decision is this wait's own (WaitBounds._own_ask: subject, target, binds = the escalation digest)
+        disposition = "REQUEUE" if state == "GRANTED" else "DISCARD"
+        now = self.clock.ts()
+        note = f"{disposition} by the owner's decision {approval} ({state})"
+        data = {"project_id": project_id, "wait_key": key, "event_id": item.event_id, "effect": item.effect,
+                "attempts": item.attempts, "approval": approval, "decision": state, "decided_by": decided_by,
+                "disposition": "REQUEUED" if disposition == "REQUEUE" else "DISCARDED", "at": self.clock.iso()}
+        try:
+            self.engine.put_record(PARKED_DISPOSITION, rid, data, project_id=project_id,
+                                   actor={"id": CONTROL_PLANE, "kind": "service"},
+                                   idempotency_key=f"parked-disposition:{approval}",
+                                   then=lambda ctx: ctx.dispose_parked(item.event_id, item.effect, disposition,
+                                                                       now=now, note=note))
+        except Conflict:
+            return {"action": "PARKED_DISPOSITION_RACED", "event": item.event_id, "effect": item.effect}
+        return {"action": "PARKED_" + data["disposition"], "event": item.event_id, "effect": item.effect,
+                "approval": approval, "decision": state}
 
     def exclude_from_increment(self, project_id: str, task_id: str, *, reason: str, actor: Mapping[str, str]) -> str:
         """Cold review N2-16: a human owner's explicit exclusion of a SUCCEEDED build task's verified candidate from the

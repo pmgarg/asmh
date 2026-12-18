@@ -22,9 +22,14 @@ reason are kept) and creates the owner's ESCALATION approval (``escalation_in_tr
 bound to the digest of what is escalated. So the escalation is all or nothing, a crash never leaves the decision without
 its ask, and two controllers racing on the bound escalate exactly once (the loser re-reads and sees HELD).
 
-Release: the owner decides the ESCALATION approval (or it expires) and releases the project hold through the K4 hold API.
-Only then does a later round start a new generation of the wait (count from zero). An ESCALATION that EXPIRED while the
-project is still held is asked again (a new approval, same record) so the hold never becomes silent.
+Release: the owner GRANTS this wait's OWN ESCALATION approval and the project hold is released through the K4 hold API.
+Only then does a later round start a new generation of the wait (count from zero). The hold flag is shared by every
+wait of the project, so it never releases a wait by itself (checkpoint 23 Fverify-05): an ask that lapsed undecided
+(EXPIRED, REVOKED, absent or not this wait's) is asked again (a new approval, same record; the project held again)
+whatever the hold, and a DENIED ask whose hold was released is asked again too (a denial never drives the subject).
+``held()`` performs that re-ask itself (checkpoint 23 F-core-03: the merge and task-verification paths only call
+``held()``), and ``reask_lapsed()`` (the ``persistent_waits`` maintenance job) re-asks every escalated wait whose ask
+lapsed, so the hold never becomes silent even when no controller looks at the subject any more.
 
 What this trusts (see tests/dev/test_cp23_bounded_waits.py): the committed wait record (written only by the control
 plane's service actor through the engine, optimistic concurrency, hash-chained events), the project's on_hold attribute
@@ -47,7 +52,15 @@ WAIT_HOLD = "PERSISTENT_WAIT_ESCALATED"
 MAX_WAIT_ROUNDS = 200                    # TBC (owner-tunable): rounds of the same silent wait before escalation
 MAX_WAIT_S = 4 * 3600.0                  # TBC (owner-tunable): plane-clock seconds since the wait's first round
 ESCALATION_EXPIRES_S = 7 * 86400         # as escalation.create (approvals.make_effects)
-REASK_STATES = frozenset({"EXPIRED"})    # an ask that lapsed while the project is still held is asked again
+
+
+PARKED_DISPOSITION = "parked_effect_disposition"   # Fcold-02: the owner-decided REQUEUE / DISCARD of a parked row
+
+
+def parked_disposition_id(approval_id: str) -> str:
+    """Deterministic id of the disposition that uses the owner's decision ``approval_id`` (each decision used once)."""
+    h = hashlib.sha256(f"parked-disposition\x00{approval_id}".encode()).digest()
+    return new_id("art", ms=0, rand=h[:10])
 
 
 def wait_record_id(project_id: str, key: str) -> str:
@@ -92,17 +105,53 @@ class WaitBounds:
         return None if p is None else thaw(p.data) | {"id": rid, "version": p.version}
 
     def held(self, project_id: str, key: str) -> bool:
+        """The wait is ESCALATED and not RELEASED: the caller does nothing for the subject. An ask that lapsed (or a
+        denial whose hold was released) is asked again here, in the same optimistic write as ``observe`` would, so a
+        controller that only calls ``held()`` never leaves the hold silent (F-core-03)."""
         rid = wait_record_id(project_id, key)
         with self.engine.store.read() as u:
             view = ReadView(u)
             p = view.projection(f"record:{WAIT_RECORD}", rid)
             prj = view.projection("project", project_id)
-            return p is not None and p.data.get("status") == "ESCALATED" and \
-                self._release(view, p.data, prj, rid) != "RELEASED"
+            if p is None or p.data.get("status") != "ESCALATED":
+                return False
+            state = self._release(view, p.data, prj, rid)
+        if state == "RELEASED":
+            return False
+        if state == "REASK" and prj is not None:
+            self._step(project_id, key, "escalation asked again (the previous ask lapsed undecided)", None, force=False,
+                       reask_only=True)
+        return True
+
+    def reask_lapsed(self, project_id: str | None = None) -> list[dict]:
+        """The ``persistent_waits`` maintenance sweep: every ESCALATED wait (of ``project_id``, or all) whose ask
+        lapsed undecided (EXPIRED, REVOKED, absent or not its own) is asked again and its project held again, once
+        per lapse (optimistic concurrency with ``held``/``observe``: exactly one re-ask). A decided ask (GRANTED or
+        DENIED) is left to its controller."""
+        out = []
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            due = []
+            for p in view.projections(f"record:{WAIT_RECORD}"):
+                d = p.data
+                pid = d.get("project_id")
+                if d.get("status") != "ESCALATED" or not isinstance(pid, str) or \
+                        (project_id is not None and pid != project_id):
+                    continue
+                prj = view.projection("project", pid)
+                if prj is None or not isinstance(d.get("key"), str):
+                    continue
+                apr = self._own_ask(view, d, p.entity_id)
+                if apr is None or apr.state not in ("REQUESTED", "GRANTED", "DENIED"):   # lapsed undecided only
+                    due.append((pid, d["key"]))
+        for pid, key in due:
+            out.append(self._step(pid, key, "escalation asked again (the previous ask lapsed undecided)", None,
+                                  force=False, reask_only=True))
+        return out
 
     def released_decision(self, project_id: str, key: str) -> str | None:
         """The K2 state of the owner's decision of an ESCALATED wait once it is RELEASED (this wait's own approval
-        decided and the project not on hold), else None."""
+        GRANTED and the project not on hold), else None."""
         rid = wait_record_id(project_id, key)
         with self.engine.store.read() as u:
             view = ReadView(u)
@@ -112,17 +161,31 @@ class WaitBounds:
                 return None
             return view.projection("approval", p.data["escalation"]["approval"]).state
 
+    def owner_decision(self, project_id: str, key: str) -> tuple[str, str, Any] | None:
+        """(state, approval id, approver) of the human owner's decision (GRANTED or DENIED) of this ESCALATED wait's
+        OWN ask once the project hold is released, else None (open, lapsed, not its own, or still held). For a
+        controller whose subject the decision disposes of (Fcold-02: a parked effect requeued or discarded)."""
+        rid = wait_record_id(project_id, key)
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            p = view.projection(f"record:{WAIT_RECORD}", rid)
+            prj = view.projection("project", project_id)
+            if p is None or p.data.get("status") != "ESCALATED" or prj is None or prj.data.get("on_hold"):
+                return None
+            apr = self._own_ask(view, p.data, rid)          # this wait's own ask (binds = the escalation digest)
+            if apr is None or apr.state not in ("GRANTED", "DENIED"):
+                return None
+            return apr.state, apr.entity_id, thaw(apr.data.get("approver"))
+
     def owner_granted(self, project_id: str, key: str) -> bool:
         """The owner GRANTED this wait's own escalation (binds = the escalation digest, subject = the record; checked by
         ``_release``) and released the hold: the escalating controller may take the decided step (e.g. re-run)."""
         return self.released_decision(project_id, key) == "GRANTED"
 
     @staticmethod
-    def _release(view: Any, data: Mapping, prj: Any, record_id: str | None = None) -> str:
-        """RELEASED (the owner decided the ask and the project is not on hold), REASK (no valid ask of this wait, or
-        it lapsed while the project is held: asked again and held again) or HELD. The ask counts only when it IS this wait's: an ESCALATION of this project whose subject is this record
-        and whose binds are the escalation's digest (a record pointing at another decided approval never releases;
-        it is asked again)."""
+    def _own_ask(view: Any, data: Mapping, record_id: str | None) -> Any:
+        """The escalation approval the record names, only when it IS this wait's: an ESCALATION of this project whose
+        subject is this record, whose target is it and whose binds are the escalation's digest; else None."""
         esc = thaw(data.get("escalation")) or {}
         apr = view.projection("approval", esc.get("approval")) if esc.get("approval") else None
         if apr is not None and record_id is not None:
@@ -132,12 +195,24 @@ class WaitBounds:
                     or (d.get("scope") or {}).get("target") != f"{WAIT_RECORD}/{record_id}"
                     or (d.get("binds") or {}).get("artifact_digests") != [esc.get("digest")]):
                 apr = None
+        return apr
+
+    @classmethod
+    def _release(cls, view: Any, data: Mapping, prj: Any, record_id: str | None = None) -> str:
+        """RELEASED: this wait's OWN ask was GRANTED (by a human owner: A01) and the project is not on hold. HELD: the
+        ask is open, or decided while the project is still held. REASK: no valid ask of this wait (absent or not its
+        own), an ask that lapsed undecided (EXPIRED, REVOKED, ...) whatever the shared hold (Fverify-05: the hold may
+        have been lifted for another wait), or a DENIED ask whose hold was released (a denial never drives the
+        subject): asked again and held again."""
+        apr = cls._own_ask(view, data, record_id)
         on_hold = prj is None or bool(prj.data.get("on_hold"))
-        if apr is not None and apr.state != "REQUESTED" and not on_hold:
+        if apr is None:
+            return "REASK"
+        if apr.state == "GRANTED" and not on_hold:      # only the owner's A01 on THIS wait's binds digest releases
             return "RELEASED"
-        if apr is None or (on_hold and apr.state in REASK_STATES):
-            return "REASK"            # no valid ask of this wait (absent or not its own), or it lapsed while held
-        return "HELD"
+        if apr.state == "REQUESTED" or (apr.state in ("GRANTED", "DENIED") and on_hold):
+            return "HELD"
+        return "REASK"
 
     # ------------------------------------------------------------------------------------------------ writing
     def observe(self, project_id: str, key: str, reason: str, *, details: Mapping[str, Any] | None = None) -> dict:
@@ -166,7 +241,8 @@ class WaitBounds:
             except Conflict:
                 continue
 
-    def _step(self, project_id: str, key: str, reason: str, details: Mapping[str, Any] | None, force: bool) -> dict:
+    def _step(self, project_id: str, key: str, reason: str, details: Mapping[str, Any] | None, force: bool,
+              reask_only: bool = False) -> dict:
         if not isinstance(key, str) or not key or not str(reason or "").strip():
             raise ValueError("a wait needs a key and a reason")
         rid = wait_record_id(project_id, key)
@@ -181,7 +257,9 @@ class WaitBounds:
             if prj is None:
                 raise NotFound(f"project {project_id}")
             version = p.version if p is not None else 0
-            if state == "HELD":
+            if state == "HELD" or (reask_only and state != "REASK"):
+                if state == "RELEASED" or state is None:
+                    return {"action": "RELEASED" if state else "NOT_ESCALATED", "record": rid, "key": key}
                 esc = cur["escalation"]
                 return {"action": "HELD", "record": rid, "key": key, "escalation": esc.get("approval"),
                         "reason": esc.get("reason")}
@@ -237,5 +315,5 @@ class WaitBounds:
                                   requested_by=self.actor, now=now, expires_in_s=ESCALATION_EXPIRES_S)
 
 
-__all__ = ["ESCALATION_EXPIRES_S", "MAX_WAIT_ROUNDS", "MAX_WAIT_S", "WAIT_HOLD", "WAIT_RECORD", "WAIT_SUBJECT",
-           "WaitBounds", "wait_binds", "wait_record_id"]
+__all__ = ["ESCALATION_EXPIRES_S", "MAX_WAIT_ROUNDS", "MAX_WAIT_S", "PARKED_DISPOSITION", "WAIT_HOLD", "WAIT_RECORD", "WAIT_SUBJECT",
+           "WaitBounds", "parked_disposition_id", "wait_binds", "wait_record_id"]

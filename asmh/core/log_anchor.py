@@ -31,6 +31,18 @@ whose list was emptied (or had entries removed, or was replaced by an older vali
   chain verifies against every checkpoint that still authenticates individually; the record names who decided and
   what was replaced.
 
+Checkpoint 23 F-core-01 (store-only cut of not-yet-anchored history): the first bootstrap used to record no store
+identity (``first_event`` None, no checkpoint), and ``anchor()`` bound whatever store it saw next, so a writer with
+access to the STORE ONLY could wipe it or swap in a foreign store before the first nightly anchor (and have it bound,
+with no owner). Now the bootstrap of an empty store first commits a GENESIS event into it (``record:store_genesis``:
+this store id and a random nonce; ``_write_genesis``) and generation 1 binds it (``first_event`` and a signed
+checkpoint of its head); ``identity_problems`` refuses a store whose first event is not the bound one AND an inventory
+that binds no identity over a store with events; ``anchor()`` never binds an identity itself (the owner's ``restore``
+does). A crash between the genesis commit and the bootstrap's write is finished by the next start (the store holds
+nothing but this store id's genesis). The control plane anchors the head at every start, every maintenance heartbeat
+and every conductor round (``ControlPlane.anchor_due``); the remaining window (commits since the last anchor) is a
+stated residual.
+
 Trust (owner standing rule): the checkpoint key (control plane credential, outside the store and every sandbox); the
 anchor file and the witness (both written only by the control plane holding that key); the owner's signer register
 for adopt/restore. Residual: an actor who can write BOTH the anchor file and the witness location AND the store can
@@ -53,12 +65,16 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
 from asmh.core.eventlog import checkpoint, checkpoint_signature_ok, key_id, sign_checkpoint, utc_timestamp
-from asmh.core.interfaces import PolicyDenied, Unavailable, ValidationError, canonical_json, is_digest
+from asmh.core.interfaces import (Conflict, PolicyDenied, Unavailable, ValidationError, canonical_json, is_digest,
+                                  new_id)
 
 ANCHOR_FORMAT = "asmh.eventlog.anchors/v2"
 LEGACY_ANCHOR_FORMATS = ("asmh.eventlog.anchors/v1",)
 WITNESS_FORMAT = "asmh.eventlog.anchor-witness/v1"
 RECOVERY_CAPABILITY = "LOG_ANCHOR_RECOVERY"
+GENESIS_RECORD = "store_genesis"          # F-core-01: the first event of an anchored store (its identity)
+GENESIS_FORMAT = "asmh.store-genesis/v1"
+GENESIS_ACTOR = {"id": "asmh-control-plane", "kind": "service"}
 INIT_OPS = ("bootstrap", "adopt", "restore")
 ABSENT, VALID, INVALID = "ABSENT", "VALID", "INVALID"
 KEEP_PER_PROJECT = 64            # the newest anchors of each project (older ones are implied by the chain links)
@@ -294,12 +310,18 @@ class LogAnchor:
         return AnchorState(VALID, (), a_gen, tuple(dict(c) for c in doc["checkpoints"]), doc, wit, interrupted)
 
     def identity_problems(self, store: Any, st: AnchorState | None = None) -> list[str]:
-        """The store against the inventory's identity: its first event must be the one recorded."""
+        """The store against the inventory's identity: its first event must be the one recorded. An inventory that
+        records no identity is accepted only over an EMPTY store (F-core-01: never bound to a store with events by
+        anything but the owner's restore)."""
         st = st or self.state()
         first = (st.doc or {}).get("first_event")
-        if first is None:
-            return []
         have = _first_event(store)
+        if first is None:
+            if have is None:
+                return []
+            return [f"the anchor inventory binds no store identity but the store has events (first {have!r}): a "
+                    "store-only writer may have replaced or cut it before it was bound; it is bound only by the "
+                    "owner's signed LogAnchor.restore"]
         if have != first:
             return [f"the store's first event {have!r} is not the one the anchor inventory recorded {first!r}: a "
                     "different store (wrong store/project identity) or its beginning was removed"]
@@ -391,7 +413,7 @@ class LogAnchor:
         with self._locked():
             st = self._state()
             if st.status == ABSENT:
-                if _first_event(store) is not None:
+                if _first_event(store) is not None and not self._only_own_genesis(store):
                     self._refuse(store, [
                         "the signed event-log anchor file is missing for a store that already has events, and so is "
                         "its witness (deleted, or never adopted; LogAnchor.adopt with the owner's signed "
@@ -400,9 +422,16 @@ class LogAnchor:
                 st = self._state()
             if st.status == INVALID and st.doc is not None and not os.path.lexists(self.witness) \
                     and not self._check_anchor_doc(st.doc) and st.doc.get("generation") == 1 \
-                    and (st.doc.get("init") or {}).get("op") == "bootstrap" and not st.doc.get("checkpoints") \
-                    and st.doc.get("first_event") is None and _first_event(store) is None:
+                    and (st.doc.get("init") or {}).get("op") == "bootstrap" \
+                    and st.doc.get("first_event") is not None and st.doc.get("first_event") == _first_event(store) \
+                    and self._only_own_genesis(store):
                 self._write_witness(st.doc)       # a crash inside the first bootstrap of an empty store
+                st = self._state()
+            if st.status == VALID and (st.doc or {}).get("first_event") is None and _first_event(store) is None:
+                # an inventory from before F-core-01 over a still EMPTY store: bind its genesis now (nothing to lose)
+                first, cps = self._genesis_bound(store)
+                self._commit(generation=st.generation + 1, prev=_digest(st.doc), init=st.doc["init"],
+                             first_event=first, cps=[dict(c) for c in st.checkpoints] + cps)
                 st = self._state()
             if st.status != VALID:
                 self._refuse(store, list(st.problems))
@@ -417,11 +446,44 @@ class LogAnchor:
         with self._locked():
             if self._state().status != ABSENT:
                 raise ValidationError("the log anchor (or its witness) already exists: not a first bootstrap")
-            if _first_event(store) is not None:
+            if _first_event(store) is not None and not self._only_own_genesis(store):
                 raise ValidationError("the store already has events: a first bootstrap is only for an empty store "
                                       "(LogAnchor.adopt with the owner's authorization)")
-            return self._commit(generation=1, prev=None, first_event=None, cps=[],
-                                init={"op": "bootstrap", "by": str(by), "at": utc_timestamp(), "events": 0})
+            first, cps = self._genesis_bound(store)
+            return self._commit(generation=1, prev=None, first_event=first, cps=cps,
+                                init={"op": "bootstrap", "by": str(by), "at": utc_timestamp(), "events": 0,
+                                      "genesis": dict(first)})
+
+    def _genesis_bound(self, store: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """F-core-01: the store's genesis (written now when the store is empty) and the signed checkpoint of its
+        verified head: what generation 1 binds."""
+        if _first_event(store) is None:
+            _write_genesis(store, self.store_id)
+        if not self._only_own_genesis(store):
+            raise Conflict("the store gained other events during its first bootstrap (restart the control plane)")
+        report = store.verify_chain()
+        if not report.ok:
+            raise Unavailable("the store's genesis does not verify")
+        cps = [sign_checkpoint(checkpoint(p, s, h), self.key) for p, (s, h) in sorted(report.heads.items())]
+        return _first_event(store), cps
+
+    def _only_own_genesis(self, store: Any) -> bool:
+        """The store holds exactly one event: this store id's genesis (what a crash inside the bootstrap leaves)."""
+        evs = []
+        for e in store.iter_events():
+            evs.append(e)
+            if len(evs) > 1:
+                return False
+        if len(evs) != 1:
+            return False
+        ev = evs[0]
+        try:
+            after = (ev.payload or {}).get("projection") or {}
+        except Exception:                          # noqa: BLE001 - unreadable (sealed, damaged): not ours
+            return False
+        data = after.get("data") or {}
+        return after.get("entity_type") == f"record:{GENESIS_RECORD}" and data.get("format") == GENESIS_FORMAT \
+            and data.get("store_id") == self.store_id
 
     def anchor(self, store: Any) -> list[dict[str, Any]]:
         """Verify the chain against every held checkpoint of a VALID inventory and the store's identity; on any
@@ -446,8 +508,8 @@ class LogAnchor:
             have = {(c["project_id"], c["seq"]) for c in held}
             new = [sign_checkpoint(checkpoint(p, s, h), self.key) for p, (s, h) in sorted(report.heads.items())
                    if (p, s) not in have]
-            first = st.doc.get("first_event") or _first_event(store)
-            if new or first != st.doc.get("first_event"):
+            first = st.doc.get("first_event")         # F-core-01: never bound here (identity_problems refused)
+            if new:
                 self._commit(generation=st.generation + 1, prev=_digest(st.doc), init=st.doc["init"],
                              first_event=first, cps=held + new)
             elif st.interrupted:
@@ -495,8 +557,9 @@ class LogAnchor:
         every one seen and its record names who decided and the problems it replaces."""
         with self._locked():
             st = self._state()
-            if st.status != INVALID:
-                raise ValidationError(f"the log anchor is {st.status}: restore is only for an invalid inventory")
+            if st.status != INVALID and not (st.status == VALID and self.identity_problems(store, st)):
+                raise ValidationError(f"the log anchor is {st.status}: restore is only for an invalid inventory or "
+                                      "one whose store identity does not match")
             salvage = [dict(c) for c in ((st.doc or {}).get("checkpoints") or [])
                        if isinstance(c, dict) and set(c) == _CP_KEYS and checkpoint_signature_ok(c, self.key)]
             report = store.verify_chain(checkpoints=salvage, checkpoint_key=self.key)
@@ -517,6 +580,29 @@ class LogAnchor:
             return new
 
 
+def _write_genesis(store: Any, store_id: str) -> None:
+    """F-core-01: the first event of an empty anchored store, a versioned record (rebuilt like any other) naming the
+    store id and a random nonce, so no other store (even one bootstrapped with the same key and id) has the same
+    first event. Refused (Conflict) when the store is not empty any more."""
+    from asmh.core.eventlog import EventDraft
+    from asmh.core.store import projection
+    from asmh.core.transitions import CREATED_TYPE
+    seed = hashlib.sha256(f"asmh-store-genesis\x00{store_id}".encode()).digest()
+    pid = new_id("prj", ms=0, rand=seed[:10])
+    rid = new_id("art")
+    etype = f"record:{GENESIS_RECORD}"
+    data = {"format": GENESIS_FORMAT, "store_id": store_id, "nonce": os.urandom(16).hex(), "at": utc_timestamp(),
+            "project_id": pid}
+    after = {"entity_type": etype, "entity_id": rid, "state": "RECORDED", "version": 1, "data": data}
+    with store.transaction() as u:
+        if u.events.last_seq() != 0:
+            raise Conflict("the store is not empty: no genesis")
+        ev = u.events.append(EventDraft(pid, CREATED_TYPE, etype, rid, dict(GENESIS_ACTOR),
+                                        {"projection": after, "note": "store genesis (F-core-01)"}, subject_version=1,
+                                        idempotency_key="store-genesis"))
+        u.projections.put(projection(etype, rid, "RECORDED", 1, data, ev.seq), expected_version=0)
+
+
 def _first_event(store: Any) -> dict[str, Any] | None:
     for e in store.iter_events():
         env = e.envelope if hasattr(e, "envelope") else e
@@ -533,5 +619,6 @@ def store_head(store: Any) -> dict[str, Any]:
     return {"events": n, "seq": last["seq"] if last else 0, "hash": last["hash"] if last else None}
 
 
-__all__ = ["ABSENT", "ANCHOR_FORMAT", "INVALID", "RECOVERY_CAPABILITY", "VALID", "WITNESS_FORMAT", "AnchorState",
+__all__ = ["ABSENT", "ANCHOR_FORMAT", "GENESIS_RECORD", "INVALID", "RECOVERY_CAPABILITY", "VALID", "WITNESS_FORMAT",
+           "AnchorState",
            "LogAnchor", "store_head"]

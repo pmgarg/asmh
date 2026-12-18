@@ -284,7 +284,10 @@ def test_trust_probes_absent_empty_older_copy_forgery(p):
                      expected_version=cur.version)
     p.cp.lifecycle.release_hold(p.prj, actor=SVC, expected_version=p.proj("project", p.prj).version)
     assert waits.held(p.prj, "k")                                                         # not released
-    assert waits.observe(p.prj, "k", "r")["action"] == "ESCALATION_REASKED"               # asked again instead
+    # asked again instead (checkpoint 23 F-core-03: held() itself re-asks; before, only the next observe did)
+    re = waits.record(p.prj, "k")["escalation"]
+    assert re["approval"] != other["escalation"] and p.proj("approval", re["approval"]).state == "REQUESTED"
+    assert waits.observe(p.prj, "k", "r")["action"] == "HELD"
 
 
 # ------------------------------------------------------------------------------------------- deferred effects

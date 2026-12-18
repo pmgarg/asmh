@@ -157,6 +157,22 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/req/service.py::ensure_quality_review": (
         "NON_AUTHORITY", "trigger only (checkpoint 23 B2): a review of the current set whose REVIEW approval is "
         "REQUESTED, GRANTED or DENIED is not opened again; nothing is authorised by it"),
+    "asmh/sched/waits.py::_release": (
+        "AUTHORITY", "checkpoint 23 F-core-03 / Fverify-05: a persistent wait is RELEASED only by its OWN escalation "
+                     "(WaitBounds._own_ask: kind ESCALATION, project, subject = the wait record, target, binds = the "
+                     "escalation digest) GRANTED and the project hold released; EXPIRED / REVOKED / a released DENIED "
+                     "ask is asked again, never a release"),
+    "asmh/sched/waits.py::owner_decision": (
+        "AUTHORITY", "checkpoint 23 Fcold-02: the owner's GRANTED/DENIED decision of the wait's OWN escalation (binds = "
+                     "the escalation digest, via _own_ask) once the hold is released; the parked-effect disposition "
+                     "uses each decision once"),
+    "asmh/sched/waits.py::reask_lapsed": (
+        "NON_AUTHORITY", "checkpoint 23 F-core-03: trigger only: an escalation whose ask is REQUESTED, GRANTED or DENIED "
+                         "is not re-asked by the sweep; nothing is authorised by it"),
+    "asmh/sched/composition.py::_dispose_parked": (
+        "AUTHORITY", "checkpoint 23 Fcold-02: a PARKED outbox row is requeued (GRANTED) or discarded (DENIED) only by "
+                     "WaitBounds.owner_decision (this row's own escalation, binds = its digest, hold released), "
+                     "each decision used once (deterministic disposition record per approval)"),
     "asmh/sched/waits.py::owner_granted": (
         "AUTHORITY", "checkpoint 23 B7: the owner's decision of an escalated persistent wait counts only when the "
                      "approval IS that wait's (kind ESCALATION, project, subject = the wait record, target, binds = the "

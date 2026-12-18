@@ -45,7 +45,8 @@ def test_n01_the_anchor_file_exists_from_the_first_start_even_with_no_events(tmp
     apath = tmp_path / "a" / "log-anchor.json"
     s = SqliteStateStore(tmp_path / "s.db")
     Platform(s, log_anchor=_anchor(apath)).cp.start()
-    assert apath.exists() and _anchor(apath).checkpoints() == []
+    # checkpoint 23 F-core-01: the first start binds the empty store's genesis (its identity): one checkpoint, seq 1
+    assert apath.exists() and [c["seq"] for c in _anchor(apath).checkpoints()] == [1]
     s.close()
 
 

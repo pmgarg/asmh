@@ -51,6 +51,8 @@ _EVIDENCE_AUDIT = (
     "restore_drill", "kms_custody_backup", "project_key_status", "rubric_score", "runtime_manifest", "sandbox", "source_provenance",
     "system_verification", "trace_link", "trial_authorization", "trial_execution", "trial_limits",
     "verification_attempt", "verification_request", "verified_baseline", "verifier_capability_gap")
+# checkpoint 23 F-core-01 / Fcold-02: the store's genesis (its identity) and the owner's parked-effect disposition
+_EVIDENCE_AUDIT += ("store_genesis", "parked_effect_disposition")
 RECORD_CLASSES: Mapping[str, str] = {
     **{n: "SPEC" for n in _SPEC}, **{n: "PROMPT_TRACE" for n in _PROMPT_TRACE},
     **{n: "PROJECT_MEMORY" for n in _PROJECT_MEMORY}, **{n: "TEST_DATA" for n in _TEST_DATA},

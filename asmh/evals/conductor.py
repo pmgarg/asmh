@@ -680,6 +680,11 @@ class Conductor:
             self._turn(rec, "checkpoints", lambda: [" ".join(str(a.get(k)) for k in ("action", "run", "why", "reason")
                                                              if a.get(k)) for a in self.cp.checkpoint_live_runs(pid)])
             bookkeeping += self._seq() - before
+        if callable(getattr(self.cp, "anchor_due", None)):
+            # checkpoint 23 F-core-01: the head is signed into the log anchor at every round (writes no event), so a
+            # store-only writer can cut at most what the current round committed
+            self._turn(rec, "log_anchor", lambda: (lambda n: [f"anchored {n} checkpoints"] if n else [])(
+                self.cp.anchor_due(force=True)))
         moved = max(0, self._seq() - seq0 - bookkeeping)
         now = rec.actions[n0:]
         tokens = self._read_tokens(rec)

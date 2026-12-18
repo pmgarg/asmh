@@ -36,3 +36,28 @@ the K2 machines and the K5 schemas do not change.
 
 ## Decision record
 None yet.
+
+## Checkpoint 23 fix wave (full review F-core-01, F-core-02): implementation-level delta, no K contract change
+Not an owner decision; recorded here because it changes what the v2 inventory binds. The story stays open (no
+ACCEPTED / CANDIDATE_READY mark).
+1. The first bootstrap of an EMPTY store now commits a genesis event into the store first
+   (`record:store_genesis` {format `asmh.store-genesis/v1`, store_id, random nonce, at}, in a deterministic
+   per-store-id pseudo-project stream) and generation 1 binds it: `first_event` = its {seq, hash}, one signed checkpoint
+   of its head, `init.genesis` = the same {seq, hash} (`init.events` stays 0: the store was empty). A crash between the
+   genesis commit and the anchor write is finished by the next start (the store holds only this store id's genesis).
+2. `anchor()` never binds a store identity. An inventory with `first_event: null` over a store with events is refused
+   (read-only); only the owner's `restore` (same LOG_ANCHOR_RECOVERY authorization) binds one. Such an inventory over
+   a still-empty store is upgraded by binding its genesis.
+3. Anchor cadence: at every `ControlPlane.start`, every maintenance heartbeat (`log_anchor` job, was 86400 s), every
+   conductor round and at the trial's orderly end (`ControlPlane.anchor_due`).
+4. `ControlPlane.recovery()` is refused on a plane that composes a log anchor unless called from `start`.
+5. The development trial driver composes `asmh.evals.trial_resume.log_anchor_of(state, reservation)`: key derived
+   from the runner's trial-state key, anchor file in the state directory, witness beside the runner key (outside the
+   state directory), store id `asmh-trial:<reservation>`; no adopt/restore verifier (a cut trial store is not resumed).
+6. Two new record types, classified EVIDENCE_AUDIT for data protection: `store_genesis`,
+   `parked_effect_disposition` (the latter is Fcold-02's owner-decided REQUEUE/DISCARD of a parked outbox row, with a
+   new outbox row state `DISCARDED`).
+Residual (open): commits since the last anchor (at most one conductor round or heartbeat, or a lost process's last
+round) can still be cut by a store-only writer; the store+anchor+witness rollback residual above is unchanged. With
+per-project content encryption composed BEFORE the first start, the genesis event is sealed under its pseudo-project
+(not exercised by any test).

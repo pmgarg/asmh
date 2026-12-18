@@ -782,9 +782,12 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
             with store.read() as u:
                 assert u.projections.get("project", meta["project_id"]) is not None, \
                     "the kept trial store does not hold the identity record's project"
+        # checkpoint 23 F-core-02: the kept store is verified against the trial's signed log anchor (composed from
+        # the runner's state; witness outside the state directory) in ControlPlane.start, on begin and on resume
         p, rec, op, agents = F.trial(store, evidence=evidence, rounds=rounds, work=work / "w", merges=True,
                                      policy_bundle=policy_bundle, dev_qa=True, source_review=port, persistent=True,
                                      resume=carry, conductor_opts=dict(conductor_opts),
+                                     log_anchor=TR.log_anchor_of(state, reservation),
                                      **plane(allowance, trial_budget, gateways))
     except BaseException as exc:         # run 39: a crash inside the trial still reports the spend and the error
         report.update(outcome="CRASHED", exception=f"{type(exc).__name__}: {str(exc)[:1500]}")
