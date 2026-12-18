@@ -551,14 +551,31 @@ class QualificationTestReview:
         their attribution were one write can hold one)."""
         return a is not None and a.state in ("GRANTED", "DENIED") and not (a.data.get("approver") or {}).get("id")
 
-    @classmethod
-    def _awaiting_recovery(cls, gen: Mapping[str, Any] | None, handle: str, a: Any) -> bool:
+    def _awaiting_recovery(self, project_id: str, gen: Mapping[str, Any] | None, handle: str, a: Any) -> bool:
         """An unattributed decision the generation bound to a signed decision BEFORE it was committed (``answered``:
-        decision, test, this approval, this verdict): the person's answer, whose attribution is recovered from that
-        signed decision (:meth:`_apply`), never replaced by a new request."""
-        return cls._unattributed(a) and any(
-            str(e.get("approval")) == a.entity_id and str(e.get("handle")) == handle and e.get("verdict") == a.state
-            for e in (gen or {}).get("answered") or ())
+        decision, test, this approval, this verdict) while that signed decision can still recover it: the person's
+        answer, whose attribution is recovered from that signed decision (:meth:`_apply`), never replaced by a new
+        request. Checkpoint 22 cold review C1-11: only while the generation's decision file still holds that signed
+        decision (the digest of its signed body). Once it is gone (refused, moved aside or replaced by a fresh
+        decision) nothing can recover it: the decision stays unattributed (no reviewer is ever inferred) and the test
+        is asked again through the normal reconciliation (:meth:`_reconcile`, reason recorded)."""
+        if not self._unattributed(a):
+            return False
+        bound = {str(e.get("decision")) for e in (gen or {}).get("answered") or ()
+                 if str(e.get("approval")) == a.entity_id and str(e.get("handle")) == handle
+                 and e.get("verdict") == a.state}
+        return bool(bound) and self._decision_held(project_id, gen) in bound
+
+    def _decision_held(self, project_id: str, gen: Mapping[str, Any] | None) -> str | None:
+        """C1-11: the digest of the signed body the generation's decision file holds now (None: no readable file)."""
+        import json
+        if not gen:
+            return None
+        try:
+            signed = json.loads((self._gen_dir(project_id, gen) / DECISION_FILE).read_bytes().decode("utf-8"))
+            return record_digest(dict(signed["body"]))
+        except (OSError, ValueError, UnicodeDecodeError, KeyError, TypeError, AttributeError):
+            return None
 
     def _still_answers(self, view: Any, project_id: str, handle: str, t: Mapping[str, Any], a: Any,
                        gen: Mapping[str, Any] | None = None) -> bool:
@@ -569,8 +586,10 @@ class QualificationTestReview:
         bound. STALE, EXPIRED or REVOKED, a grant that stopped qualifying (e.g. expired) or none: asked again."""
         if not self._answers(a, handle, t):
             return False
-        if self._awaiting_recovery(gen, handle, a):
-            return True                                     # CP21-01: recovered, never asked again
+        if self._unattributed(a):
+            # CP21-01: recovered from its bound signed decision, never asked again; C1-11: while that decision can
+            # still recover it (otherwise asked again: an unattributed decision never answers the test by itself)
+            return self._awaiting_recovery(project_id, gen, handle, a)
         if a.state == "REQUESTED":
             return not self._expired(a)
         if a.state == "DENIED":
@@ -778,6 +797,9 @@ class QualificationTestReview:
                         if not self._still_answers(view, project_id, h, t, by_id.get(reqs.get(h)), gen)]
             if not need:
                 break
+            # C1-11: a test whose recorded decision is unattributed and unrecoverable is asked again; why is recorded
+            gone = [self._unrecoverable(h, by_id[reqs[h]], gen) for h in need
+                    if reqs.get(h) in by_id and self._unattributed(by_id[reqs[h]])]
             taken = set(reqs.values())
             for h in need:
                 spare = self._spares(approvals, h, tests[h], taken)
@@ -788,12 +810,27 @@ class QualificationTestReview:
                     made.append(rid)
                 reqs[h] = rid
                 taken.add(rid)
-            self._put_generation(project_id, gen, "requests", requests=reqs)
+            extra = {"unattributed": [*(gen.get("unattributed") or ()),
+                                      *(g for g in gone if g not in (gen.get("unattributed") or ()))]} if gone else {}
+            if self._put_generation(project_id, gen, "requests", requests=reqs, **extra):
+                for g in gone:
+                    self.log(f"qualification test review of {project_id}: {g['handle']} asked again: {g['reason']}")
             gen = self.generation(project_id)
             if gen is None or gen["generation"] != n:
                 return made                                 # a newer generation reconciles itself
         self._sweep(project_id, gen)
         return made
+
+    def _unrecoverable(self, handle: str, a: Any, gen: Mapping[str, Any]) -> dict:
+        """C1-11: the record of an unattributed decision that is asked again (it stays as it is: never attributed)."""
+        bound = sorted({str(e.get("decision")) for e in gen.get("answered") or ()
+                        if str(e.get("approval")) == a.entity_id and str(e.get("handle")) == handle})
+        return {"handle": handle, "approval": a.entity_id, "state": a.state,
+                "decision": bound[0] if len(bound) == 1 else (bound or None),
+                "reason": f"{a.entity_id} was decided {a.state} with no reviewer (a pre-correction store) and "
+                          + ("the signed decision bound to it is no longer in the decision file" if bound
+                             else "no signed decision is bound to it")
+                          + ": nothing can attribute it, so the test is asked again (no reviewer is inferred; C1-11)"}
 
     def _sweep(self, project_id: str, gen: Mapping[str, Any]) -> None:
         """A REQUESTED qualification approval with binds no test of the generation holds is superseded: STALE (B's
@@ -884,7 +921,7 @@ class QualificationTestReview:
                 self._give_packet(project_id, gen)
             made = self._reconcile(project_id, gen)
         gen = self.generation(project_id) or gen
-        if any(self._awaiting_recovery(gen, h, a) for h, a in self._recorded(project_id, gen).items()):
+        if any(self._awaiting_recovery(project_id, gen, h, a) for h, a in self._recorded(project_id, gen).items()):
             # CP21-01: a decision committed without its reviewer (pre-correction store) is recovered from the person's
             # signed decision, read and verified as any decision is, even when no request of the project is open
             self.decide({"kind": "TEST_REVIEW", "subject": {"type": QUALIFICATION_SUBJECT}, "project_id": project_id})
@@ -1083,6 +1120,12 @@ class QualificationTestReview:
                     # recovered from the committed transition, for this verified signer only (B refuses any other)
                     self.cp.approvals.recover_attribution(x.entity_id, who, self._binding(gen, mine, h, want, who))
                     x = next(a for a in self._approvals(pid) if a.entity_id == x.entity_id)
+                if self._unattributed(x) and x.entity_id not in mine_h:
+                    # C1-11: decided without its reviewer and bound to another signed decision (or none): this
+                    # decision never recovers nor contradicts it; the test is asked again by the next reconciliation
+                    # and this decision then answers that request (the file stays until it is complete)
+                    left.append(h)
+                    continue
                 if x.state == want and (x.data.get("approver") or {}).get("id") == who["id"]:
                     keep.append((h, x, want))                   # committed earlier (a resumed batch): kept as it is
                 elif x.state in ("GRANTED", "DENIED"):

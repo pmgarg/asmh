@@ -23,6 +23,11 @@ the self-hosted runner has no person inside the process, so this module carries 
   with the qualification test review). A decision file that is not complete JSON is refused only once it has stayed
   unchanged for DECISION_SETTLE_S; a decision is applied once (a decided review is never decided again, whichever
   process asks).
+* Checkpoint 22 cold review C1-10: a review whose verdict record committed but whose approval expired, went STALE or
+  was revoked before the decision was finished is superseded by D (``HumanJudgedReview.reopen_undecidable``: OPEN
+  again, the earlier verdict kept under ``superseded``) and asked afresh. The new packet names the round
+  (``reopened``: how many decisions were superseded), so the earlier signed decision answers another packet and is
+  refused, never applied to the new request; the person signs a fresh decision.
 """
 from __future__ import annotations
 
@@ -55,13 +60,23 @@ def _now() -> str:
 def make_packet(project_id: str, record_id: str, record: Mapping[str, Any], approval_id: str,
                 source_digest: str) -> dict:
     """What the person reviews: one judged review record (its checklist and the snapshot it is bound to) and the
-    sha256 of the exported source archive."""
-    return {"format": PACKET_FORMAT, "project_id": str(project_id), "record_id": str(record_id),
-            "check": record.get("check"), "family": record.get("family"),
-            "commit": record.get("commit"), "tree": record.get("tree"),
-            "snapshot_digest": record["snapshot_digest"], "checklist_digest": record["checklist_digest"],
-            "checklist": [dict(i) for i in record.get("checklist") or ()],
-            "criteria": list(record.get("criteria") or ()), "source_archive_sha256": str(source_digest)}
+    sha256 of the exported source archive. C1-10: a record whose earlier decision was superseded names the round
+    (``reopened``), so a decision signed for an earlier round never verifies against this packet."""
+    packet = {"format": PACKET_FORMAT, "project_id": str(project_id), "record_id": str(record_id),
+              "check": record.get("check"), "family": record.get("family"),
+              "commit": record.get("commit"), "tree": record.get("tree"),
+              "snapshot_digest": record["snapshot_digest"], "checklist_digest": record["checklist_digest"],
+              "checklist": [dict(i) for i in record.get("checklist") or ()],
+              "criteria": list(record.get("criteria") or ()), "source_archive_sha256": str(source_digest)}
+    reopened = _reopened(record)
+    if reopened:
+        packet["reopened"] = reopened
+    return packet
+
+
+def _reopened(record: Mapping[str, Any]) -> int:
+    """How many decisions of the judged review record were superseded (C1-10)."""
+    return len(record.get("superseded") or ())
 
 
 def packet_digest(packet: Mapping[str, Any]) -> str:
@@ -200,8 +215,16 @@ class RunnerSourceReviewer:
             return self.op.decide(a)
         rid, pid = str(subj.get("id")), str(a.get("project_id"))
         rec = self._record(rid)
-        if rec is None or (rec.get("status") == "DECIDED" and not self._unfinished(rec)):
-            return None                     # decided once: never decided again, whichever process asks
+        if rec is None:
+            return None
+        if rec.get("status") == "DECIDED" and not self._unfinished(rec):
+            # C1-10: a verdict whose approval lapsed before it was decided is superseded and asked afresh (D); a
+            # decided review is never decided again, whichever process asks
+            if not self._judged().reopen_undecidable(pid, rid):
+                return None
+            rec = self._record(rid)
+            if rec is None or rec.get("status") == "DECIDED":
+                return None
         d = self.dir / rid
         packet = self._packet(d, pid, rid, rec, str(a.get("id") or ""))
         f = d / DECISION_FILE
@@ -222,9 +245,7 @@ class RunnerSourceReviewer:
         try:
             body = verify_decision(signed, packet, self.trust)
             who = {"kind": "human", "id": str(body["reviewer"]["identity"])}
-            from asmh.verify.api import HumanJudgedReview
-            HumanJudgedReview(self.p.eng, self.p.cp.approvals, human_roles=self.roles).decide(
-                pid, rid, who, body["items"], notes=body.get("notes", ""))
+            self._judged().decide(pid, rid, who, body["items"], notes=body.get("notes", ""))
         except (PolicyDenied, ValidationError, KeyError, TypeError) as exc:
             now = self._record(rid)
             if now is not None and now.get("status") == "DECIDED":
@@ -234,6 +255,10 @@ class RunnerSourceReviewer:
         self.decided.append({"record": rid, "reviewer": who["id"], "items": dict(body["items"])})
         self.log(f"source review {rid}: decided by {who['id']} {dict(body['items'])}")
         return None                         # decided by the person's review itself, not by the conductor
+
+    def _judged(self):
+        from asmh.verify.api import HumanJudgedReview
+        return HumanJudgedReview(self.p.eng, self.p.cp.approvals, human_roles=self.roles)
 
     def _unfinished(self, rec: Mapping[str, Any]) -> bool:
         """Checkpoint 22 CP21-01 (equivalent defect): a review whose verdict record committed but whose approval is
@@ -258,7 +283,8 @@ class RunnerSourceReviewer:
         pf = d / PACKET_FILE
         known = self._packets.get(rid)
         if known is not None and known["snapshot_digest"] == rec["snapshot_digest"] \
-                and known["checklist_digest"] == rec["checklist_digest"]:
+                and known["checklist_digest"] == rec["checklist_digest"] \
+                and known.get("reopened", 0) == _reopened(rec):
             return known
         d.mkdir(parents=True, exist_ok=True)
         tar, tmp = d / SOURCE_FILE, temp_name(d / SOURCE_FILE)
