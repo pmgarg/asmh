@@ -153,7 +153,11 @@ class BackupSchedule:
                  backups_root: str | os.PathLike, drills_root: str | os.PathLike, rpo_target_s: float = DAY_S,
                  rto_target_s: float = 300.0, keep: int = 7, clock: Callable[[], float] = time.time,
                  verify_restored: Callable[[Path, Mapping[str, Any]], list[str]] | None = None,
-                 notes: Mapping[str, Any] | None = None):
+                 notes: Mapping[str, Any] | None = None, kms_custody: Callable[[], str] | None = None):
+        """`kms_custody` (cp22d Fpolicy-05/08): takes the KMS key backup at the separate custodian target right after
+        each data backup and returns its name, recorded with the backup (`kms_custody`); the drill then passes it to
+        `verify_restored` in the manifest (`manifest["kms_custody"]`) so the restored data is decrypted with a KMS
+        restored from the custodian, not with the live KMS. A backup recorded without it FAILs that drill."""
         path = getattr(engine.store, "path", None)
         if not isinstance(engine.store, SqliteStateStore) or not path:
             raise ValidationError("backups need the plane's durable SqliteStateStore")
@@ -166,6 +170,7 @@ class BackupSchedule:
         self.backups_root, self.drills_root = Path(backups_root), Path(drills_root)
         self.rpo_target_s, self.rto_target_s, self.keep = rpo_target_s, rto_target_s, keep
         self.verify_restored, self.notes = verify_restored, dict(notes or {})
+        self.kms_custody = kms_custody
 
     def _put(self, record: str, data: Mapping[str, Any]) -> str:
         rid = new_id("art")
@@ -186,6 +191,8 @@ class BackupSchedule:
         digest = hashlib.sha256((dest / "manifest.json").read_bytes()).hexdigest()
         data = {"project_id": self.project_id, "dir": dest.name, "taken_at": now, "manifest_sha256": digest,
                 "events": manifest["events"], "stores": sorted(manifest["stores"])}
+        if self.kms_custody is not None:
+            data["kms_custody"] = self.kms_custody()          # after the data copy: every backed-up key is in it
         self._put(BACKUP_RECORD, data)
         recorded = sorted(self._records(BACKUP_RECORD), key=lambda r: r["taken_at"])
         for old in recorded[:-self.keep]:                     # retention: the newest `keep` backups stay on disk
@@ -206,11 +213,20 @@ class BackupSchedule:
                 problems.append(f"{newest['dir']}: manifest differs from the recorded backup")
             else:
                 clean = self.drills_root / f"drill-{int(now * 1000)}-{new_id('art')[-6:]}"
+                verify = self.verify_restored
+                if self.kms_custody is not None:
+                    custody_name = newest.get("kms_custody")
+                    if not custody_name:
+                        problems.append(f"{newest['dir']}: no KMS custodian backup was taken with this backup")
+                    inner = self.verify_restored
+
+                    def verify(clean_dir: Path, m: Mapping[str, Any]) -> list[str]:
+                        return list(inner(clean_dir, {**m, "kms_custody": custody_name})) if inner else []
                 try:
                     report = restore_drill(b, clean, live_state=self.stores["state"],
                                            rpo_target_s=self.rpo_target_s, rto_target_s=self.rto_target_s,
                                            clock=lambda: now, parse_ts=event_ts,
-                                           verify_restored=self.verify_restored)
+                                           verify_restored=verify)
                 finally:
                     shutil.rmtree(clean, ignore_errors=True)    # the drill proves the restore; it keeps no copy
                 problems += report["problems"]

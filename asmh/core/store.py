@@ -162,6 +162,10 @@ class StateStore(ABC):
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self.max_outbox_attempts = max_outbox_attempts
         self.read_only_reason: str | None = None
+        # cp22d Fpolicy-05 (NFR-PR-01): the plane's data-class policy, (entity type, record data) -> K5 class, raising
+        # for an unclassified write. Set by the control plane's data protection; every event then carries its class
+        # in its payload (inside the hash chain) and every projection write is checked (refused writes roll back)
+        self.write_classifier: Callable[[str, Mapping[str, Any]], str] | None = None
 
     @property
     def read_only(self) -> bool:
@@ -175,7 +179,19 @@ class StateStore(ABC):
         if self.read_only_reason:
             raise Unavailable(f"state store is read-only: {self.read_only_reason}", reason=self.read_only_reason)
 
+    def _classify(self, entity_type: str, data: Any) -> str | None:
+        fn = self.write_classifier
+        return None if fn is None else fn(entity_type, data if isinstance(data, Mapping) else {})
+
     def _build(self, draft: EventDraft, seq: int, prev: str | None) -> Event:
+        if self.write_classifier is not None:
+            payload = thaw(draft.payload) if draft.payload is not None else {}
+            after = payload.get("projection") if isinstance(payload.get("projection"), Mapping) else None
+            tag = self._classify(after["entity_type"] if after and "entity_type" in after else draft.subject_type,
+                                 (after or {}).get("data") or {})
+            if payload.get("data_class", tag) != tag:
+                raise ValidationError(f"event data_class {payload['data_class']!r} differs from its record's {tag!r}")
+            draft = replace(draft, payload={**payload, "data_class": tag})
         return build_event(draft, seq=seq, prev_hash=prev or genesis_hash(draft.project_id), event_id=self._ids(),
                            ts=utc_timestamp(self._clock()))
 
@@ -293,6 +309,7 @@ class _MemProjections:
         d = self._u._w()
         cur = d.projections.get((p.entity_type, p.entity_id))
         _check_expected(cur, expected_version, p)
+        self._u._s._classify(p.entity_type, p.data)
         self._u._set(d.projections, (p.entity_type, p.entity_id), p)
         return p
 
@@ -564,6 +581,7 @@ class _SqlProjections:
     def put(self, p: Projection, *, expected_version=None) -> Projection:
         self._u._x("SELECT 1", write=True)
         _check_expected(self.get(p.entity_type, p.entity_id), expected_version, p)
+        self._u._s._classify(p.entity_type, p.data)
         self._u._x("INSERT INTO projections(entity_type, entity_id, state, version, data, last_seq) "
                    "VALUES (?,?,?,?,?,?) ON CONFLICT(entity_type, entity_id) DO UPDATE SET state=excluded.state, "
                    "version=excluded.version, data=excluded.data, last_seq=excluded.last_seq",

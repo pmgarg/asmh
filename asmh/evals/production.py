@@ -259,6 +259,14 @@ class QualifiedTrialRunner:
                                                                          "composition (S1.17.3)"])())
         if gaps:
             raise PolicyDenied(f"trial {trial_id}: " + "; ".join(gaps))
+        # cp22d Fpolicy-05 (owner decision 2026-12-18, S1.13.1/S1.13.4): a qualified trial runs only on a plane whose
+        # data protection holds: data classes enforced on every write, backups with a separately held KMS key backup,
+        # and every store, evidence, artifact, temporary, log and backup path on verified encrypted storage. A plane
+        # without the check is refused too (fail closed); nothing starts (no start line, no project, no spend)
+        dp_problems = list(getattr(self.cp, "data_protection_problems", lambda: [
+            "the plane reports no data-protection check (S1.13.1)"])())
+        if dp_problems:
+            raise PolicyDenied(f"trial {trial_id}: data protection: " + "; ".join(dp_problems), issues=dp_problems)
         self._recovered(trial_id)
         with self._trial_lock(trial_id):
             entry = self.register.entries.get(trial_id)
