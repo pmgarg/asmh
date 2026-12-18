@@ -39,6 +39,8 @@ from asmh.core.transitions import GuardContext, ReadView
 CHECKPOINT, LAST_GOOD = "checkpoint", "last_good"
 BUILD_KINDS = ("IMPLEMENTATION", "REPAIR")         # verified on a candidate commit (C13.2): always a tree to tag
 CONTROLLER = {"id": "asmh-checkpoints", "kind": "service"}
+# checkpoint 23 pass 3 note n-3: the only writer of a non-build task's empty settlement (asmh.verify.flow settle)
+SETTLED_BY = "asmh-verification-controller"
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _GIT_ENV = {"GIT_AUTHOR_NAME": "asmh-checkpoints", "GIT_AUTHOR_EMAIL": "checkpoints@asmh.invalid",
             "GIT_COMMITTER_NAME": "asmh-checkpoints", "GIT_COMMITTER_EMAIL": "checkpoints@asmh.invalid",
@@ -318,8 +320,9 @@ class Checkpoints:
         if run is None:
             problems.append("its verified run is gone")
         if not ("candidate" in os_ and os_["candidate"] is None and os_.get("run_id") == run_id
-                and os_.get("expected") == []):
-            problems.append("no empty obligation set of the verified run (C13.2 settlement) is recorded")
+                and os_.get("expected") == [] and os_.get("by") == SETTLED_BY):
+            problems.append("no empty obligation set of the verified run (C13.2 settlement by the verification "
+                            "controller) is recorded")
         if problems:
             raise Conflict(f"task {task_id} has no checkpoint of its verified run {run_id} to tag: "
                            + "; ".join(problems) + " (fail closed)")

@@ -955,6 +955,9 @@ class ControlPlane:
         self.store.write_classifier = classifier            # NFR-PR-01: unclassified writes are refused from here on
         store.sensitive_gate = sensitive_gate
         cipher.sensitive_gate = sensitive_gate              # checkpoint 23 fix wave 2: artifact/evidence/log stores
+        # checkpoint 23 pass 3 (P3-PC-03): a missing record data key reads as a crypto-shred only when the plane's
+        # hash-chained log records the project's (owner-verified) shred, never because the KMS file says so
+        store.shred_status = self._recorded_shred_status
         from asmh.core.api import SqliteStateStore
         if isinstance(self.store, SqliteStateStore):
             self.store.content_cipher = cipher              # cp23 B1: new events and projections sealed per project
@@ -1216,22 +1219,78 @@ class ControlPlane:
         out["status"] = "SHREDDED"
         return out
 
-    def complete_project_shreds(self) -> list[dict[str, Any]]:
+    def complete_project_shreds(self, *, escalate: bool = False) -> list[dict[str, Any]]:
         """Finish every project shred whose SHRED_PENDING intent is the latest recorded status (an interrupted shred:
-        crash, KMS or signer failure). Run by the data_lifecycle job; idempotent."""
-        if self._data_protection is None:
+        crash, KMS or signer failure); idempotent. A direct call raises PolicyDenied for every refused intent.
+
+        `escalate=True` (the data_lifecycle job; checkpoint 23 pass 3 P3-PC-02): a refused intent (a legal hold
+        placed after it, no or an unverifiable owner envelope) is a durable owner item, not a job error retried for
+        ever: ONE ESCALATION of the operations project per intent (WaitBounds key `shred-intent:<intent id>`), and
+        while it is held the job does nothing for that intent. After the owner GRANTs it and releases the hold the
+        intent is tried again (a new refusal is escalated again); a DENY is durable (reopen_wait). The other
+        intents and the retention run are never stopped by it."""
+        dp = self._data_protection
+        if dp is None:
             return []
         out, refused = [], []
         for r in self._key_status_records():
             if r["status"] != "SHRED_PENDING":
                 continue
+            key = f"shred-intent:{r['_id']}"
+            if escalate and self.waits.held(dp.project, key):
+                out.append({"intent": r["_id"], "project": r["subject_project"], "status": "SHRED_PENDING",
+                            "wait": "HELD"})
+                continue
             try:
-                out.append(self._complete_shred(r["subject_project"], r["_id"]))
+                done = self._complete_shred(r["subject_project"], r["_id"])
             except PolicyDenied as e:       # checkpoint 23 fix wave 2: an unverifiable or held intent is not done
-                refused.append(str(e))
+                if not escalate:
+                    refused.append(str(e))
+                    continue
+                b = self.waits.escalate(
+                    dp.project, key,
+                    f"project {r['subject_project']}: the recorded crypto-shred intent {r['_id']} cannot be completed: "
+                    f"{e} (owner: release the legal hold or record a new owner-authorized shred_project, then GRANT "
+                    f"this escalation and release the hold)",
+                    details={"intent": r["_id"], "subject_project": r["subject_project"], "refusal": str(e)[:500]})
+                out.append({"intent": r["_id"], "project": r["subject_project"], "status": "SHRED_PENDING",
+                            "refused": str(e), "wait": b["action"], "escalation": b.get("escalation"),
+                            "wait_record": b["record"]})
+                continue
+            if escalate:
+                dec = self.waits.owner_decision(dp.project, key)
+                if dec is not None:
+                    self.waits.dispose(dp.project, key, approval=dec[1])     # the decided escalation was used
+            out.append(done)
         if refused:
             raise PolicyDenied("; ".join(refused))
         return out
+
+    def run_data_lifecycle(self) -> dict[str, Any]:
+        """The data_lifecycle maintenance job (checkpoint 23 pass 3 P3-PC-02): interrupted project shreds are
+        completed (a refused intent is escalated to the owner, never a job error), and the retention / deletion run
+        (NFR-PR-03) ALWAYS runs for every project, whatever happened to the shreds. An unexpected shred failure (KMS
+        or signer down) is re-raised AFTER the retention run, so the job is recorded FAILED and retried."""
+        dp = self._require_dp()
+        shreds: list[dict[str, Any]] = []
+        failure: BaseException | None = None
+        try:
+            shreds = self.complete_project_shreds(escalate=True)
+        except Exception as e:  # noqa: BLE001 - retention must not depend on it; re-raised below
+            failure = e
+        retention = dp.lifecycle.run()
+        if failure is not None:
+            raise failure
+        return {"shreds": shreds, "retention": retention}
+
+    def _recorded_shred_status(self, project_id: str) -> str | None:
+        """Checkpoint 23 pass 3 (P3-PC-03): the project's latest key status in the plane's hash-chained log
+        (SHRED_PENDING / SHREDDED / REVOKED / ACTIVE...), or None (none recorded, or the records do not verify)."""
+        try:
+            rows = [r for r in self._key_status_records() if r.get("subject_project") == project_id]
+        except AsmhError:
+            return None
+        return rows[-1].get("status") if rows else None
 
     def _sealed_kids(self) -> dict[str, list[str]]:
         """Checkpoint 23 fix Fpolicy-05: project -> the content key ids its sealed events name, in log order (read
@@ -1376,8 +1435,16 @@ class ControlPlane:
                            f"(ControlPlane.complete_project_shreds / the data_lifecycle job finishes it once the "
                            f"owner's authorization it keeps verifies and no legal hold remains)")
         shredded = {r["subject_project"] for r in statuses if r["status"] in ("SHREDDED", "SHRED_PENDING")}
+        # checkpoint 23 pass 3 (P3-PC-03): a project the KMS FILE says is shredded without a shred recorded in the log
+        # (a forged or swapped KMS status: its keys "destroyed" with no owner decision and no proof) is a problem, and
+        # its content keys are still checked below (only the log's record excuses them)
+        for project, st in sorted(dp.kms.project_statuses().items()):
+            if st == "SHREDDED" and project not in shredded:
+                out.append(f"KMS: project {project} is SHREDDED in the KMS file but no crypto-shred of it is recorded "
+                           f"in the log (no owner decision, no deletion proof): a forged or swapped KMS status or a "
+                           f"key loss; recover the KMS from its custodian backup")
         for project, kids in sorted(self._sealed_kids().items()):
-            if project in shredded or dp.kms.project_status(project) == "SHREDDED":
+            if project in shredded:
                 continue
             for kid in kids:
                 if not dp.kms.has_content_key(project, kid):
@@ -2330,8 +2397,8 @@ class ControlPlane:
         if dp is not None and project_id == dp.project:       # cp22 Fpolicy-05: the composed data protection jobs
             # checkpoint 23 fix: an interrupted project shred is completed first (Fpolicy-04), and the data-
             # protection status the sensitive-class gate reads is refreshed (Fpolicy-08)
-            jobs.register("data_lifecycle", 86400.0,
-                          lambda: (self.complete_project_shreds(), dp.lifecycle.run())[1])
+            # checkpoint 23 pass 3 (P3-PC-02): retention always runs; a refused shred intent is an owner escalation
+            jobs.register("data_lifecycle", 86400.0, self.run_data_lifecycle)
             jobs.register("data_protection_check", 3600.0, lambda: len(self.data_protection_problems()))
             jobs.register("kms_backup", 86400.0, dp.kms.backup)
             if dp.backups is not None:

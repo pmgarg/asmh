@@ -42,10 +42,10 @@ anchor+witness pair over a longer store), ALTERED TOGETHER WITH ITS OWN METADATA
 SHRED_PENDING written with a fake decision; a genesis with extra content), ALTERNATE PATH/ROUTE (the data_lifecycle
 job instead of shred_project; adopt instead of restore; artifact/evidence store instead of the protected store; an
 evidence store built directly with the plane's cipher; a stand-in status call).
-Residual (stated, not fixed; CR-DRAFT-CP22-03.md): an actor who rolls back the WHOLE store file (with its meta mark),
-the KMS, the anchor file and the witness together to an older consistent copy is indistinguishable from that state,
-and within 24 h can replay an authorization consumed after it; closing that needs an external, owner/governance-held
-monotonic anchor.
+Residual (stated, not fixed; CR-DRAFT-CP22-03.md, restated at pass 3 in test_cp23_fix3_data.py): an actor who writes
+the store file (tail cut + an older mark row), the anchor file and the witness together can put back an older
+consistent triple and, within 24 h, replay an authorization consumed after it; closing that needs an external,
+owner/governance-held monotonic anchor.
 """
 from __future__ import annotations
 
