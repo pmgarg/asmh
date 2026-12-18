@@ -124,6 +124,10 @@ analysis:
   primary_endpoint: complete_product_success
   report_losses: true                # a result where ASMH is worse is reported as such
   ablation_comparisons: true         # F against each F- arm of the slice, paired over that slice's tasks
+  # FR-EV-13 / LLD C17.3 (checkpoint 22 FEVALS-02): ONE family for the correction: the five comparisons above and
+  # every registered F- ablation of every slice (8 in all); Holm over all their p-values and every interval
+  # Bonferroni-corrected to 1 - 0.05/8, whichever slices one analysis reads (an ablation not analysed counts p = 1)
+  correction_family: [comparisons, ablations]
   # endpoint analysis: PAIRED = registered paired analysis with verdict (primary only); DESCRIPTIVE = per-arm mean
   # and bootstrap interval plus paired differences against F, no verdict; PIPELINE = detection / false-alarm rate
   # of the validation pipeline on the slice's hidden variants, for arms that have one (E, F, F-)

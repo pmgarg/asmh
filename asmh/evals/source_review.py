@@ -33,14 +33,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
 import time
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest
+from asmh.core.api import PolicyDenied, ValidationError, record_digest, tar_tree_id, tree_archive
 from asmh.evals.review_files import DECISION_SETTLE_S, install_file, refuse_aside, temp_name, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, LoadedCredential, ReviewerTrust
 
@@ -81,6 +80,30 @@ def _reopened(record: Mapping[str, Any]) -> int:
 
 def packet_digest(packet: Mapping[str, Any]) -> str:
     return record_digest(dict(packet))
+
+
+def _write_export(tmp: Path, data: bytes) -> None:
+    """The exported archive to its new temporary name (made durable and installed by install_file)."""
+    with open(tmp, "xb") as fh:
+        fh.write(data)
+
+
+def verify_source_archive(packet: Mapping[str, Any], data: bytes) -> list[str]:
+    """Checkpoint 22 FEVALS-01: the paths of the packet's ``source.tar`` (``data``) once it is shown to be the packet's
+    archive (its sha256) AND the exact tree the packet names (the git tree id recomputed from the archive alone:
+    every tracked file, byte for byte, nothing left out or rewritten). Anything else is refused before the person is
+    shown any source."""
+    want = str(packet.get("source_archive_sha256") or "")
+    if hashlib.sha256(data).hexdigest() != want:
+        raise ValidationError("source.tar is not the archive this packet names (sha256 differs); nothing shown")
+    tree = packet.get("tree")
+    if not isinstance(tree, str) or not tree:
+        raise ValidationError("the packet names no tree: its source cannot be checked; nothing shown")
+    got, paths = tar_tree_id(data, tree)
+    if got != tree:
+        raise ValidationError(f"source.tar holds tree {got}, not the packet's tree {tree}: files are missing or "
+                              "changed; nothing shown")
+    return paths
 
 
 def _items_problem(packet: Mapping[str, Any], items: Mapping[str, Any]) -> str | None:
@@ -293,16 +316,18 @@ class RunnerSourceReviewer:
         # (PlaneLock.released), and the live runs' heartbeats, proposals and results are answered meanwhile. The
         # packet binds the record as read before (its snapshot and checklist digests); the decision is applied by
         # HumanJudgedReview, which re-checks the review as it is then
+        # Checkpoint 22 FEVALS-01: the exact tree of the commit (asmh.core.api.tree_archive: ls-tree and the blobs,
+        # each hashed to its id), never `git archive`, which obeys the candidate's own .gitattributes (export-ignore
+        # hides files, export-subst and eol rewrite them); the commit's tree must be the record's tree
         lock = getattr(getattr(self.p, "cp", None), "mutations", None)
         try:
             with lock.released() if lock is not None else nullcontext():
-                out = subprocess.run(["git", "-C", str(self.repo), "archive", "--format=tar", "-o", str(tmp),
-                                      str(rec["commit"])], capture_output=True, timeout=120,
-                                     env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"})
-            if out.returncode != 0:
-                raise ValidationError(f"cannot export commit {rec.get('commit')}: "
-                                      f"{out.stderr.decode(errors='replace')[:200]}")
-            digest = hashlib.sha256(tmp.read_bytes()).hexdigest()
+                data, tree, _paths = tree_archive(self.repo, f"{rec['commit']}^{{commit}}")
+            if rec.get("tree") is not None and tree != rec.get("tree"):
+                raise ValidationError(f"commit {rec.get('commit')} has tree {tree}, not the record's tree "
+                                      f"{rec.get('tree')}: no packet")
+            _write_export(tmp, data)
+            digest = hashlib.sha256(data).hexdigest()
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
@@ -318,4 +343,4 @@ class RunnerSourceReviewer:
 
 __all__ = ["DECISION_FORMAT", "PACKET_FORMAT", "RunnerSourceReviewer", "SIGNER_ROLES", "SourceReviewPort",
            "confirmation_phrase", "decision_body", "make_packet", "packet_digest", "reviewer_principals",
-           "sign_decision", "verify_decision"]
+           "sign_decision", "verify_decision", "verify_source_archive"]

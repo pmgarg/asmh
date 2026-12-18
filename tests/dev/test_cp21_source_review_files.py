@@ -149,16 +149,17 @@ def test_a_crash_mid_write_keeps_the_old_file(w, tmp_path, monkeypatch):
     monkeypatch.setattr(os, "replace", real_replace)
     assert (w.d / PACKET_FILE).read_bytes() == packet_bytes and not w.temporaries()
 
-    real_run = subprocess.run
+    real_write = SR._write_export
 
-    def torn_export(cmd, *a, **k):                          # git archive writes half the archive, then the run dies
-        out = Path(cmd[cmd.index("-o") + 1])
-        out.write_bytes(tar_bytes[: len(tar_bytes) // 2])
+    def torn_export(out, data):                             # the export writes half the archive, then the run dies
+        # (checkpoint 22 FEVALS-01: the archive is the exact tree built in memory, written by SR._write_export)
+        assert data == tar_bytes
+        Path(out).write_bytes(tar_bytes[: len(tar_bytes) // 2])
         raise KeyboardInterrupt("the runner stopped mid-export")
-    monkeypatch.setattr(SR.subprocess, "run", torn_export)
+    monkeypatch.setattr(SR, "_write_export", torn_export)
     with pytest.raises(KeyboardInterrupt):
         w.reviewer().decide(w.ask)
-    monkeypatch.setattr(SR.subprocess, "run", real_run)
+    monkeypatch.setattr(SR, "_write_export", real_write)
     assert (w.d / SOURCE_FILE).read_bytes() == tar_bytes and (w.d / PACKET_FILE).read_bytes() == packet_bytes
     assert not w.temporaries()
 

@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import Conflict, ValidationError
+from asmh.core.api import Conflict, ValidationError, tree_archive
 from asmh.security.api import INTEGRATION_CONTROLLER, ProtectedBranchGuard, SourceProvenanceLog, guarded_update
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -147,20 +147,18 @@ class GitHost:
 
     def export_tree(self, tree: str, dest: Path) -> Path:
         """Write the files of ``tree`` (the exact merge tree) into ``dest`` (new or empty directory) for a check that
-        reads a directory, such as B's dependency merge check. Git's own archive; extraction with the tar ``data``
-        filter (no absolute paths, no links out of ``dest``, no device files)."""
+        reads a directory, such as B's dependency merge check. Checkpoint 22 FEVALS-01: the exact tree
+        (asmh.core.api.tree_archive: ls-tree and hashed blobs), never ``git archive``, which obeys the candidate's
+        own .gitattributes (an export-ignored manifest would be missing here while tree_paths lists it); extraction
+        with the tar ``data`` filter (no absolute paths, no links out of ``dest``, no device files)."""
         import io
         import tarfile
         dest = Path(dest)
         dest.mkdir(parents=True, exist_ok=True)
         if any(dest.iterdir()):
             raise ValidationError(f"export target {dest} is not empty")
-        r = subprocess.run(["git", "-C", str(self.repo), "archive", "--format=tar", _sha(tree, "tree")],
-                           capture_output=True, timeout=120,
-                           env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"})
-        if r.returncode != 0:
-            raise ValidationError(f"git archive failed: {r.stderr[:300]!r}")
-        with tarfile.open(fileobj=io.BytesIO(r.stdout)) as t:
+        data, _tree, _paths = tree_archive(self.repo, _sha(tree, "tree"))
+        with tarfile.open(fileobj=io.BytesIO(data)) as t:
             t.extractall(dest, filter="data")
         return dest
 

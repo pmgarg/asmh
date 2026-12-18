@@ -50,6 +50,8 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         --wait DIR (the runner's review folder, default ~/asmh-source-reviews): start it when the run starts; it waits
         (up to 90 minutes) for the run's first undecided packet, unpacks source.tar into <packet dir>/source for you
         to read, then asks for the verdicts and writes <packet dir>/decision.json
+        Checkpoint 22 FEVALS-01: source.tar must be the packet's archive (sha256) and hash to the packet's git tree
+        (every tracked file, byte for byte) before it is unpacked, listed or signed for; otherwise refused.
   reviewer_cli.py source-review-verify --packet PACKET.json --decision DECISION.json [--register PATH]
         check a signed source review against its packet and the reviewer register (default
         governance/reviewers/register.json): prints the reviewer and verdicts; non-zero exit when it does not verify
@@ -230,6 +232,23 @@ def _ask_verdict(item: str) -> str:
     return input("> ").strip().upper()
 
 
+def _checked_packet(pf: Path) -> tuple[dict, list[str]]:
+    """The packet at `pf` and the paths of its source.tar, once source.tar is checked to be the packet's archive and
+    the exact git tree the packet names (asmh.evals.source_review.verify_source_archive, checkpoint 22 FEVALS-01)."""
+    from asmh.evals.source_review import verify_source_archive
+    packet = json.loads(Path(pf).read_text(encoding="utf-8"))
+    tar = Path(pf).with_name("source.tar")
+    if not tar.is_file():
+        raise ValidationError(f"no source.tar next to {pf}: there is no source to review")
+    return packet, verify_source_archive(packet, tar.read_bytes())
+
+
+def checked_source(pf: Path) -> list[str]:
+    """The tracked paths of the packet's source.tar, checked again just before the person signs (--packet or --wait):
+    a source.tar replaced after it was unpacked or shown is refused."""
+    return _checked_packet(pf)[1]
+
+
 def await_packet(root: Path, *, timeout_s: float = 5400.0, poll_s: float = 5.0, sleep=None, clock=None) -> Path:
     """The first packet under `root` (any depth) without a decision; its source.tar unpacked next to it."""
     import tarfile
@@ -243,11 +262,13 @@ def await_packet(root: Path, *, timeout_s: float = 5400.0, poll_s: float = 5.0, 
         if open_:
             pf = open_[0]
             src = pf.with_name("source")
+            packet, paths = _checked_packet(pf)   # FEVALS-01: the exact tree the packet names, before anything is shown
             if not src.exists():
                 with tarfile.open(pf.with_name("source.tar")) as t:
                     t.extractall(src, filter="data")
-            packet = json.loads(pf.read_text(encoding="utf-8"))
-            sys.stderr.write(f"\nSource review packet {pf}\nCommit {packet.get('commit')}\nSource to read: {src}\n"
+            sys.stderr.write(f"\nSource review packet {pf}\nCommit {packet.get('commit')}\nTree {packet.get('tree')} "
+                             f"(source.tar checked: every tracked file, {len(paths)} paths)\nSource to read: {src}\n"
+                             "Tracked paths:\n" + "".join(f"  {x}\n" for x in paths) +
                              "Checklist:\n" + "".join(f"  - {i['item']}{' (critical)' if i.get('critical') else ''}\n"
                                                     for i in packet.get("checklist") or ()) +
                              "Read the source, then answer each item.\n")
@@ -443,6 +464,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
                 args.out = str(Path(args.packet).with_name("decision.json"))
             elif not (args.packet and args.out):
                 raise ValidationError("give --packet and --out, or --wait DIR")
+            checked_source(Path(args.packet))      # FEVALS-01: the source shown is the packet's exact tree
             signed = source_review(cred, json.loads(Path(args.packet).read_text(encoding="utf-8")),
                                    verdicts=args.verdict, notes=args.notes, confirm=confirm)
             if Path(args.out).exists():
