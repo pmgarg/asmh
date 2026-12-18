@@ -96,6 +96,20 @@ def blocking_open(report: Mapping[str, Any] | None) -> list[str]:
     return [a["id"] for a in report.get("ambiguities") or [] if a["severity"] == "BLOCKING" and a["status"] != "RESOLVED"]
 
 
+def project_blocking_open(view: Any, project_id: str) -> list[str]:
+    """FR-RQ-08 / AT-FR-RQ-08: BLOCKING ambiguities open in the project's RECORDED elicitation reports (controller
+    records `record:elicitation_report`, in submission order; the latest version of each ambiguity id counts, so a
+    later report can resolve it). Spec submit is refused while any is open, whether or not the requirement links the
+    report (a requirement drafted before the report was recorded links none)."""
+    reps = sorted((r for r in view.projections("record:elicitation_report") if r.data.get("project_id") == project_id),
+                  key=lambda r: (r.data.get("submitted_seq", 0), r.entity_id))
+    latest: dict[str, Mapping[str, Any]] = {}
+    for r in reps:
+        for a in (thaw(r.data).get("report") or {}).get("ambiguities") or []:
+            latest[a["id"]] = a
+    return sorted(i for i, a in latest.items() if a.get("severity") == "BLOCKING" and a.get("status") != "RESOLVED")
+
+
 def sourcing_problems(body: Mapping[str, Any], assumptions: Mapping[str, Mapping[str, Any]]) -> list[str]:
     """C06.5: every value must cite a source locator or an assumption record. A draft with neither is rejected, an
     assumption id must exist in the linked report, and a draft stating numbers needs at least one of them."""
@@ -515,7 +529,11 @@ def criteria_linted(ctx: GuardContext):
 
 
 def no_blocking_ambiguity(ctx: GuardContext):
-    return (not _data(ctx).get("blocking_ambiguity"), "blocking ambiguity open")
+    d = _data(ctx)
+    if d.get("blocking_ambiguity"):
+        return (False, "blocking ambiguity open")
+    open_ = project_blocking_open(ctx.view, d.get("project_id") or ctx.command.project_id)
+    return (not open_, f"blocking ambiguity open in the project's elicitation report: {open_}")
 
 
 def parent_approved_current(ctx: GuardContext):
