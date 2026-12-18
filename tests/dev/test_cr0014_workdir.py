@@ -25,7 +25,8 @@ from asmh.adapters.sdk import LaunchRefused
 from asmh.core.api import InMemoryStateStore, new_id, thaw
 from asmh.req.api import proposal_committers
 from asmh.sched.proposals import Committed, ProposalPipeline, planner_committers
-from asmh.security.api import RunRequirements, ScriptedTransport
+from asmh.security.model_routes import ScriptedTransport  # B cp45: a test double declares paid=False
+from asmh.security.api import RunRequirements
 from asmh.verify.api import order_verification_job
 from tests.dev.greenfield import AllowStandIn
 from tests.dev.k1_support import POLICY_BUNDLE

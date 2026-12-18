@@ -13,7 +13,8 @@ from asmh.adapters.pi.model_channel import unix_transport
 from asmh.core.api import InMemoryStateStore, new_id, thaw
 from asmh.req.api import proposal_committers, request_ref_of
 from asmh.sched.proposals import ProposalPipeline, planner_committers
-from asmh.security.api import RunRequirements, ScriptedTransport
+from asmh.security.model_routes import ScriptedTransport  # B cp45: a test double declares paid=False
+from asmh.security.api import RunRequirements
 from tests.dev.greenfield import AllowStandIn
 from tests.dev.k1_support import POLICY_BUNDLE
 from tests.dev.scripted_model import ScriptedModel

@@ -844,3 +844,19 @@ test_pi_composed, test_k1_conformance/wiring/shim, test_trial_runtime 55 passed.
   structural conformance, trial runtime: 386 passed.
 - Limitation: the per-key lock is in-process (one control plane process, as composed); across processes the
   stored-answer replay after a Conflict covers a duplicate that lost the race once the first has committed.
+
+## cp17ab: loop effects off the permission path (A's cold review 4 N4-05) and the loop monitor on the production Pi path (Dec 18)
+
+- A's patch applied verbatim (asmh/adapters/runflow.py, asmh/context/loop.py, tests/dev/test_pi_adapter.py):
+  RunLoopMonitor.observe = verdict() (in-memory, thread-safe) + record() (warning, or checkpoint + T07);
+  LoopCheckedDecider(effects=) returns the decision from the verdict and hands the trajectory write and record() to
+  the port (A passes PlaneLock.defer). Without the port, behaviour is unchanged.
+- A's worker found (pre-existing): no production code passed loop_monitor=, so the Pi path composed no
+  LoopCheckedDecider, had no control-plane loop detection (S1.8.3) and recorded no run trajectory for D's
+  MonitorEnforcer audit. PiTrial.bind now composes RunLoopMonitor(cp.engine, checkpoint=<the trial's run
+  checkpoint port>) by default; loop_monitor=False is the only opt-out. Test: test_scripted_agent real run repeating
+  one shell call: record:loop_warning (count 3), task SUSPENDED via T07, trajectory has every call.
+- B cp45 treats an undeclared transport as paid: the scripted-model transports in C's tests (test_scripted_agent,
+  test_pi_trial, test_pi_composed, test_cr0014_workdir, test_model_provenance) are wrapped in ScriptedTransport.
+- Composed on A's ws-exit-cp21-wip 34c94fd: scripted_agent, model_provenance, pi_adapter, pi_composed, pi_trial,
+  cr0014_workdir, runflow, k1_shim, k1_wiring, trial_runtime, tool_admission: 212 passed.
