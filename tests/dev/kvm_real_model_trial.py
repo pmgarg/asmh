@@ -635,6 +635,11 @@ def _pi_carry(p, agents) -> dict:
 
 
 def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch, pi_image):  # noqa: F811
+    # checkpoint 22 FEVALS-05 (owner 2026-12-18): a first generation AND every continuation (<base>-resume-<N>) of the
+    # paid trial runs only after a fresh passing $0 replay of the current checks of this commit in this dispatch
+    # (tools/replay_checks.py records it; asmh.evals.replay_gate), before the trial is opened or anything is spent
+    from asmh.evals.replay_gate import require_gate_pass
+    require_gate_pass(repo=ROOT)
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])        # this dispatch's budget (a resume's is capped below)
     ledger_run = os.environ["ASMH_LEDGER_RUN"]
     assert 0 < budget <= 10.0, "a development run stays within the owner's USD 10 per-run approval (2026-12-15 14:02 UTC)"

@@ -66,8 +66,21 @@ names the lost witness. The owner's other traceable steps (dry run first, then -
 
   python tools/replay_checks.py [ARCHIVE_ROOT] [--invalidations PATH]
       (defaults: ~/asmh-run-archive, evals/replay/invalidated.json)
+
+Checkpoint 22 FEVALS-05 (owner decision 2026-12-18 10:24 UTC, Option A with safeguards): the gate also FAILS on a
+NEW_CHECK_REFUSES_BOUND_POSITIVE (a check the archived analysis did not have refuses verified, bound PASS evidence:
+run 44's class); STRENGTHENED (the same for unconfirmed legacy evidence) is listed, not blocking. Only an owner
+invalidation signed with an OWNER_APPROVER key of the reviewer register of the PROTECTED governance ref (the copy the
+workflow fetches to the runner's temp directory and names in $ASMH_REVIEWER_REGISTER; never the checkout's), bound to
+the exact case, its evidence, reason and every refusing check (asmh.evals.replay_gate; tools/reviewer_cli.py
+replay-invalidation), releases a blocking case; an unsigned entry of the list releases nothing. Without the register,
+or with no OWNER_APPROVER key on it, nothing is released (fail closed). If the test is valid and the check is wrong,
+fix the check. On PASS the command records a gate pass (MACed with the runner's seal key, bound to this commit, the
+Actions run and the time, beside the seal key); a failing replay removes it. Every paid entry point refuses without a
+fresh one (asmh.evals.replay_gate.require_gate_pass).
 """
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -208,8 +221,52 @@ def _inventory_line(inv: dict) -> str:
             f"{inv.get('retired', 0)} retired")
 
 
+def _trust():
+    """FEVALS-05: the ReviewerTrust the owner's signed invalidations are verified against: the reviewer register of
+    the PROTECTED governance ref ($ASMH_REVIEWER_REGISTER, outside the checkout). None (nothing is released, the block
+    holds) without one."""
+    from asmh.evals import trial_resume as TR
+    from asmh.evals.reviewers import OWNER_APPROVER, ReviewerTrust
+    path = os.environ.get(TR.REVIEWER_REGISTER_ENV)
+    if not path:
+        print("REPLAY: no reviewer register from the protected governance ref ($ASMH_REVIEWER_REGISTER): no owner "
+              "invalidation can release a blocking case (fail closed)")
+        return None
+    try:
+        reg = TR.governance_register(path, checkout=ROOT)
+    except TR.TrialStateError as e:
+        print(f"REPLAY: governance reviewer register refused ({e}); no owner invalidation can release a blocking case "
+              "(fail closed)")
+        return None
+    owners = [e for e in reg.entries if e.get("role") == OWNER_APPROVER and e.get("status") == "ACTIVE"]
+    if not owners:
+        print("REPLAY: the governance reviewer register holds no ACTIVE OWNER_APPROVER key: no owner invalidation can "
+              "release a blocking case (fail closed)")
+    return ReviewerTrust(reg)
+
+
+def _gate_pass(r: dict) -> int:
+    """FEVALS-05: record the passing replay for the paid steps of this dispatch (0), or refuse (1)."""
+    from asmh.evals.replay_gate import ReplayGateError, checkout_commit, record_gate_pass
+    try:
+        rec = record_gate_pass(r, commit=checkout_commit(ROOT))
+    except ReplayGateError as e:
+        print(f"REPLAY: FAIL (gate pass not recorded: {e})")
+        return 1
+    print(f"REPLAY GATE PASS recorded for commit {rec['commit'][:12]} (run {rec['github_run'] or 'local'}); the paid "
+          "steps of this dispatch require it")
+    return 0
+
+
 def main(argv=None) -> int:
-    from asmh.evals.run_archive import INVENTORY_OK, KEY_LOST, VACUOUS, public_summary, replay, write_private_report
+    from asmh.evals.replay_gate import clear_gate_pass
+    clear_gate_pass()                  # FEVALS-05: a pass is recorded again only by a replay that passes now
+    return _main(argv)
+
+
+def _main(argv=None) -> int:
+    from asmh.evals.run_archive import (INVENTORY_OK, KEY_LOST, NEW_CHECK_REFUSES_BOUND_POSITIVE, VACUOUS,
+                                        public_summary, replay, write_private_report)
     args = list(sys.argv[1:] if argv is None else argv)
     if "--record-inventory" in args:
         args.remove("--record-inventory")
@@ -251,6 +308,7 @@ def main(argv=None) -> int:
     if bootstrap:
         args.remove("--first-bootstrap")
     root = Path(args[0]) if args else Path.home() / "asmh-run-archive"
+    trust = _trust()
     if bootstrap:
         refused = _first_bootstrap(root)          # C1-05: the owner's explicit act, then the ordinary replay
         if refused is not None:
@@ -259,7 +317,7 @@ def main(argv=None) -> int:
         # CP21-03: a missing root is a first bootstrap only while nothing says this runner committed archives there
         # (or anywhere else it keeps archives): the same replay, over an empty root, decides it. C1-05: and even then
         # only through the owner's explicit --first-bootstrap (BOOTSTRAP_UNCONFIRMED otherwise)
-        r = replay(root, invalidations=inv)
+        r = replay(root, invalidations=inv, trust=trust)
         if r["inventory"]["bootstrap"]:
             return _bootstrap_unconfirmed(root, r["inventory"])
         if not r["ok"]:
@@ -273,8 +331,8 @@ def main(argv=None) -> int:
         print(f"REPLAY: NO_ARCHIVE: no run archive at {root.name} yet (nothing to replay; inventory "
               f"{r['inventory']['status']})")
         print(f"{VACUOUS} (no archive)")
-        return 0
-    r = replay(root, invalidations=inv)
+        return _gate_pass(r)
+    r = replay(root, invalidations=inv, trust=trust)
     write_private_report(root, r)
     print(json.dumps(public_summary(r), indent=1))
     a = r["authority"]
@@ -307,12 +365,34 @@ def main(argv=None) -> int:
     if r["vacuous"]:
         print(f"{VACUOUS}: no archived case can be a regression, so this gate cannot detect a false refusal "
               "(non-blocking)")
+    cases = [x for run in r["runs"] for x in run["tests"]]
+    for x in r["false_refusals"]:
+        if x["classification"] == NEW_CHECK_REFUSES_BOUND_POSITIVE:
+            print(f"REPLAY: {NEW_CHECK_REFUSES_BOUND_POSITIVE} (blocking): run {x['run']} {x['handle']} "
+                  f"{x['obligation']} refused by {', '.join(x['refused_by']) or '(no check named)'}: fix the check, "
+                  "or, only if the test is defective, the owner signs an invalidation of exactly this case "
+                  "(tools/reviewer_cli.py replay-invalidation)")
+    strengthened = [x for x in cases if x.get("classification") == "STRENGTHENED"]
+    if strengthened:
+        print(f"REPLAY: STRENGTHENED {len(strengthened)} refusal(s) of tests without verified PASS evidence by new "
+              "checks (listed, non-blocking)")
+    refused = sum(len(x.get("invalidations", {}).get("refused") or ()) for x in cases)
+    released = sum(len(x.get("invalidations", {}).get("released") or ()) for x in cases)
+    if refused or released:
+        print(f"REPLAY INVALIDATIONS: {released} owner-signed release(s) applied; {refused} entry(ies) refused "
+              "(unsigned, not the governance register's OWNER_APPROVER, or not bound to the case and its checks: "
+              "they release nothing)")
     if r["ok"]:
+        if _gate_pass(r):
+            return 1
         print("REPLAY: PASS (VACUOUS)" if r["vacuous"] else "REPLAY: PASS")
         return 0
     why = []
-    if r["false_refusals"]:
-        why.append(f"{len(r['false_refusals'])} regression(s)")
+    new = [x for x in r["false_refusals"] if x["classification"] == NEW_CHECK_REFUSES_BOUND_POSITIVE]
+    if len(r["false_refusals"]) > len(new):
+        why.append(f"{len(r['false_refusals']) - len(new)} regression(s)")
+    if new:
+        why.append(f"{len(new)} new check(s) refusing bound positive(s)")
     if r["incomplete"]:
         why.append(f"{len(r['incomplete'])} incomplete archive(s)")
     if r["key"]["status"] == KEY_LOST:

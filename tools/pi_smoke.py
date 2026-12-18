@@ -105,6 +105,14 @@ def main(argv=None) -> int:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
     isolate_bytecode()
+    # checkpoint 22 FEVALS-05 (owner 2026-12-18): no paid run without a fresh passing $0 replay of the current checks
+    # over archived real agent output, of this commit, in this dispatch (tools/replay_checks.py)
+    from asmh.evals.replay_gate import ReplayGateError, require_gate_pass
+    try:
+        require_gate_pass(repo=ROOT)
+    except ReplayGateError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     key_file = Path(a.key_file)
     if not key_file.is_file():
         print("model key file missing: the smoke runs only on the self-hosted runner", file=sys.stderr)

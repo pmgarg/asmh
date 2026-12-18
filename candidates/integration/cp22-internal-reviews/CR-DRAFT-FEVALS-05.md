@@ -1,6 +1,8 @@
 # CR draft FEVALS-05: the replay gate does not block a bound positive refused only by a new check
 
-Status: DRAFT for owner decision (checkpoint 22 full review, area evals, finding FEVALS-05, P3). Behaviour unchanged.
+Status: APPROVED with safeguards (owner decision 2026-12-18 10:24 UTC: Option A with additional safeguards); implemented
+on branch cp22d-rg (see "Implementation"). Owner step outstanding: register an OWNER_APPROVER key on the governance ref
+and apply the workflow patch. Story not marked ACCEPTED or CANDIDATE_READY.
 Author: builder (cp22 fix worker, evals). Date: 2026-12-18.
 
 ## Problem
@@ -69,3 +71,84 @@ Until the owner decides, behaviour is unchanged.
 Choose A, B or C. If A: confirm that `invalidated.json` entries with `defective_test: true` are the only release, and
 that the owner, not a builder, adds them. The same N2-06 caveat applies: the list is read from the dispatched checkout,
 so the release itself should come from the protected ref.
+
+## Decision record (owner 2026-12-18)
+
+Owner decision, verbatim (2026-12-18 10:24 UTC):
+
+> "Approve Option A with additional safeguards. A new check rejecting previously verified, cryptographically bound PASS
+> evidence must block paid execution. Implement NEW_CHECK_REFUSES_BOUND_POSITIVE as a blocking classification.
+> Additionally: Apply the gate to every paid workflow and continuation path. Only allow invalidation through an
+> authenticated owner decision under trusted governance. Bind invalidation to the exact test digest, evidence, reason
+> and relevant check. Do not allow the builder to invalidate tests to bypass failures. If the test is valid and the new
+> check is incorrect, fix the check instead. Preserve the distinction between verified historical evidence and
+> unconfirmed legacy evidence. Prove the gate with zero-cost positive and negative regression tests. No additional
+> model credit shall be spent to discover a failure that could have been detected through replay."
+
+Consequences recorded:
+
+- The open question of Option A ("`invalidated.json` entries with `defective_test: true` are the only release") is
+  answered more strictly: a plain JSON entry releases NOTHING. The only release is an owner-signed record (below).
+- Contract delta (minimal, no K-contract or frozen-baseline change):
+  - `asmh.evals.run_archive.BLOCKING = ("REGRESSION", "NEW_CHECK_REFUSES_BOUND_POSITIVE")`.
+  - Replay case fields added: `verified_positive` (PASS authority before any invalidation), `gate_bound_positive`
+    (verified and not released by an authenticated owner decision: the blocking classes need it), `invalidations`
+    {`released`, `refused` (with the reason)}. `public_summary` also prints `gate_bound_positive`.
+  - `replay(root, *, invalidations, recover_interrupted, trust=None)` and `replay_archive(a, invalidations, trust)`.
+  - New record `asmh-replay-invalidation/2`: `{"body": {format, run, handle, obligation, criterion, test_digest,
+    candidate, attempt, evidence_ids, checks, defective_test, reason, ref, reviewer{identity, role, key_id},
+    decided_at}, "confirmation": {"phrase", "method"}, "signature"}`, an entry of `evals/replay/invalidated.json`
+    (`asmh-replay-invalidations/1` list, unchanged).
+  - New record `asmh-replay-gate-pass/1` (`replay-gate-pass.json` beside the runner's archive seal key):
+    `{format, commit, github_run, at, archives, tests, bound_positives, vacuous, blocking: 0, key_id, mac}`.
+
+## Implementation
+
+- Classification (`asmh/evals/run_archive.py`, `replay_archive`): a refusal by checks that are ALL absent from the
+  archived analysis is `NEW_CHECK_REFUSES_BOUND_POSITIVE` (blocking) when the case is verified PASS evidence
+  (`gate_bound_positive`), and `STRENGTHENED` (listed, non-blocking) for UNCONFIRMED / unbound legacy evidence.
+  REGRESSION is unchanged except that it also uses `gate_bound_positive`.
+- Invalidation (`asmh/evals/replay_gate.py`): a case's block is released only by a record signed with an ACTIVE
+  OWNER_APPROVER key of the reviewer register READ FROM THE PROTECTED GOVERNANCE REF (`$ASMH_REVIEWER_REGISTER`, via
+  `trial_resume.governance_register`, which refuses a path inside the dispatched checkout: the trust path the trial
+  reconciliation and source review already use), after the owner typed the confirmation phrase, bound to the run,
+  handle, obligation, criterion, test digest, candidate, attempt and evidence ids of the case, the reason, a reference
+  and the check names; it releases only when every check refusing now is named. `defective_test: true` gives
+  CORRECT_REJECTION; otherwise the evidence is invalidated (listed, not blocking). Refused (the block holds, the
+  reason is listed): an unsigned entry, another role (a builder or development key), a key not on the governance
+  register (e.g. only in the checkout's register), a revoked key, an HMAC owner key the runner cannot verify, an
+  edited record, a record for another test digest, evidence or check, and any record while no governance register is
+  given. A record for another run or test does not name the case at all. Unsigned entries still keep evidence out of
+  the bound-positive count (CR-0022: never count a vacuous result), so they can only make the gate stricter.
+- The owner signs with `tools/reviewer_cli.py replay-invalidation` (from the private replay report on the runner) and
+  adds the written entry to `evals/replay/invalidated.json`. If the test is valid and the check is wrong, the check is
+  fixed instead; the CLI says so.
+- `tools/replay_checks.py`: fails on the new class (prints each case with run, handle, obligation and check names
+  only), lists STRENGTHENED and the applied/refused invalidations, reads the governance register from
+  `$ASMH_REVIEWER_REGISTER` (says "fail closed" when absent or without an ACTIVE OWNER_APPROVER key), and on PASS
+  records the gate pass (MACed with the runner's seal key, bound to the checkout commit, `GITHUB_RUN_ID` and the time);
+  every run first removes any earlier pass.
+- Paid entry points (each refuses without a fresh passing record of the same commit and Actions run, at most 6 h old,
+  before anything paid is composed or the key is read): `tests/dev/kvm_real_model_trial.py::_drive` (the first
+  generation and every `<base>-resume-<N>` continuation enter here, before `trial_resume.begin/resume`),
+  `tools/pi_smoke.py`, `tools/qualify_slice.py` (no model calls, gated as a paid-runner workflow),
+  `tools/bench_env.py trial` and `tools/pipeline_baseline.py calibrate|run` (`bench_env.require_replay_gate`).
+- Workflows (protected, not edited): patch `/mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp22d/FEVALS-05-workflows.patch`
+  passes `ASMH_REVIEWER_REGISTER` to the replay step of real-model-trial.yml and adds the governance register fetch and
+  the replay step to pi-smoke.yml, qualify-slice.yml and the paid steps of kvm-bench-env.yml. Until it is applied,
+  those workflows' paid steps refuse (fail closed) and real-model-trial cannot release a block with a signed record.
+- Tests: `tests/dev/test_cp22d_replay_gate.py` (zero cost, synthetic keys in a test register only). Changed existing
+  assertions: `tests/dev/test_cp20_replay_authority.py::test_strengthening_and_correct_rejection_stay_distinct_from_regression`,
+  `::test_invalidated_evidence_is_excluded` and `tests/dev/test_run_archive_replay.py::test_replay_classifies_each_refusal_against_its_bound_case`
+  (steps 2 and 3): STRENGTHENED of a bound positive becomes NEW_CHECK_REFUSES_BOUND_POSITIVE; plain entries no longer
+  release; the release is shown with an owner-signed record.
+
+## Owner steps
+
+1. Register an OWNER_APPROVER key (SSH-ED25519, so the runner verifies it from the register alone) in
+   `governance/reviewers/register.json` on `governance/phase1-controls`. Today that register has NO OWNER_APPROVER
+   key: no invalidation can be verified, so every NEW_CHECK_REFUSES_BOUND_POSITIVE and REGRESSION simply blocks (fail
+   closed) until the check is fixed.
+2. Apply the workflow patch (protected files).
+3. The existing plain entries of `evals/replay/invalidated.json` (RM-43, runs 40/41/43) keep excluding their evidence
+   from the bound-positive count but release nothing; re-sign them only if a block of those runs ever needs releasing.
