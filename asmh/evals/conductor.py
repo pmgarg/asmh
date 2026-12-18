@@ -140,7 +140,11 @@ class HumanDecision:
     # for EVERY checklist item {item: {"verdict": PASS|FAIL|UNVERIFIABLE, "evidence": text}}; without them the
     # conductor decides nothing. `use` DEVELOPMENT labels a scripted development stand-in (never qualified evidence).
     verdicts: Mapping[str, Mapping[str, str]] | None = None
-    use: str = "HUMAN"
+    use: str = "DEVELOPMENT"     # informational only: the label is set by the authentication path, never from here
+    # checkpoint 23 fix wave Fruntime-01: the person's requirement review SIGNED with their own registered reviewer key
+    # (tools/reviewer_cli.py requirement-review). C verifies it against the reviewer register; the reviewer is the
+    # signer (never `principal`) and only this path is labelled HUMAN
+    signed: Mapping[str, Any] | None = None
 
 
 class HumanPort(Protocol):
@@ -626,9 +630,12 @@ class Conductor:
         return "STALLED"
 
     def pending_human(self) -> list[dict]:
-        """What only a person can do now: the project's open approvals and each declared human dependency."""
+        """What only a person can do now: the project's open approvals and each declared human dependency. A SPEC
+        approval held back by the requirement review (never put to anyone until the review allows it) is not a
+        person's pending work (checkpoint 23 fix wave Fruntime-02)."""
         out = [{"approval": a["id"], "kind": a.get("kind"), "required_role": a.get("required_role"),
-                "expires_at": a.get("expires_at")} for a in self.open_approvals()]
+                "expires_at": a.get("expires_at")} for a in self.open_approvals()
+               if not self._held_for_requirement_review(a)]
         for name, fn in self.human_dependencies.items():
             out += [{"dependency": name, **dict(d)} for d in (fn(self.project_id) or [])]
         return out
@@ -780,34 +787,36 @@ class Conductor:
             return guards.spec_quality_refusal(ReadView(u), str(subj.get("id"))) is not None
 
     def _decide_requirement_review(self, a: Mapping[str, Any], d: HumanDecision) -> str:
-        """The human's decision of a REQUIREMENT_REVIEW (C06.7; checkpoint 23 B2) through C's
-        record_quality_review: the verdicts and evidence of every checklist item are recorded for the review's exact
-        set digest by the deciding principal (an authenticated human of the trusted directory, independent of the
-        set's authors; agents, services and the evaluation operator are refused there and by B), then the REVIEW
-        approval is granted by that same human only when every verdict is PASS and the human grants, and denied
-        otherwise. No verdicts, or a refused decider: nothing is decided, the approval stays open."""
+        """The human's decision of a REQUIREMENT_REVIEW (C06.7; checkpoint 23 B2 and fix wave Fruntime-01/02):
+
+        * a SIGNED decision (``d.signed``): C verifies it against the reviewer register and records it as HUMAN with
+          the SIGNER as reviewer (``record_signed_quality_review``); ``d.principal`` is ignored;
+        * otherwise the port's verdicts are recorded through C's in-process ``record_quality_review`` for the
+          principal the port names: a DEVELOPMENT stand-in (C refuses HUMAN there).
+
+        Then C settles the REVIEW approval through B by the record's reviewer (``settle_quality_review``): granted only
+        when every verdict is PASS and the human grants, denied otherwise; on DEFECTS the SPEC approval of each
+        defective requirement is denied too (Q03 -> DRAFT -> the CR-0016 rework loop revises it). No verdicts, or a
+        refused decider: nothing is decided, the approval stays open."""
         subj = a.get("subject") or {}
         who = dict(d.principal)
-        if not d.verdicts:
-            return (f"left open {a['id']}: a requirement review needs a verdict and evidence for every item "
-                    f"(decision by {who.get('id')} refused)")
         try:
-            rid, apr = self.cp.requirements.record_quality_review(
-                a["project_id"], reviewer=who, verdicts=d.verdicts, review_id=str(subj.get("id")), use=d.use,
-                notes=d.reason, idempotency_key=f"requirement-review-decide:{subj.get('id')}")
+            if d.signed is not None:
+                rid, apr = self.cp.requirements.record_signed_quality_review(
+                    a["project_id"], d.signed, idempotency_key=f"requirement-review-signed:{subj.get('id')}")
+            elif not d.verdicts:
+                return (f"left open {a['id']}: a requirement review needs a verdict and evidence for every item "
+                        f"(decision by {who.get('id')} refused)")
+            else:
+                rid, apr = self.cp.requirements.record_quality_review(
+                    a["project_id"], reviewer=who, verdicts=d.verdicts, review_id=str(subj.get("id")),
+                    notes=d.reason, idempotency_key=f"requirement-review-decide:{subj.get('id')}")
         except AsmhError as exc:
             return f"left open {a['id']}: requirement review decision by {who.get('id')} refused: {exc}"[:2000]
         if apr != a["id"]:
             return f"left open {a['id']}: requirement review {rid} is asked through {apr}"
-        with self.cp.store.read() as u:
-            rec = u.projections.get("record:requirement_review", rid)
-        passed = rec is not None and rec.data.get("outcome") == "PASS"
-        label = f" (requirement review {rid}, {d.use})"
-        if d.grant and passed:
-            self.cp.approvals.grant(a["id"], who, a["binds_digest"])
-            return f"granted {a['id']} by {who.get('id')}{label}"
-        self.cp.approvals.deny(a["id"], who)
-        return f"denied {a['id']} by {who.get('id')}{label}"
+        return "; ".join(self.cp.requirements.settle_quality_review(rid, a["id"], a["binds_digest"],
+                                                                    grant=bool(d.grant)))
 
     # ------------------------------------------------------------------------------------------------ state
     def pending_retries(self) -> list[str]:

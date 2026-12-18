@@ -64,6 +64,23 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
   reviewer_cli.py test-review-verify --packet PACKET.json --decision DECISION.json [--register PATH]
         check a signed test review against its packet and the reviewer register
 
+  reviewer_cli.py requirement-review --packet PACKET.json --out DECISION.json --credential-file PATH
+        [--verdict "ITEM=VERDICT:EVIDENCE" ...] [--notes TEXT]
+        Checkpoint 23 fix wave Fruntime-01 (C06.7, FR-RQ-13): the person's REQUIREMENT_REVIEW of a project's submitted
+        requirement set (the packet the controller writes to <review dir>/<project>/<review id>/packet.json). Each
+        requirement is shown; give PASS, FAIL or UNVERIFIABLE AND the evidence for every item (each requirement x the
+        eight 29148 characteristics, plus SET:complete and SET:consistent), asked on the terminal when --verdict is not
+        given; type the confirmation phrase; the decision is signed with your own INDEPENDENT_VERIFIER or
+        OWNER_APPROVER key. Write it as decision.json next to the packet: the controller verifies it against the
+        reviewer register and records it as a HUMAN review by you (never a stand-in). FAIL/UNVERIFIABLE send the
+        defective requirements back for revision
+  reviewer_cli.py stakeholder-map --packet MAP-PACKET.json --out FILE --credential-file PATH
+        Fruntime-01: OWNER_APPROVER only. Confirm the project's stakeholder map (every class CONSULTED, SIMULATED or
+        NOT_APPLICABLE, C06.7) shown from the packet (<review dir>/<project>/stakeholder-map-packet.json); write it as
+        stakeholder-map.json there
+  reviewer_cli.py requirement-review-verify --packet PACKET.json --decision DECISION.json [--register PATH]
+        check a signed requirement review against its packet and the reviewer register
+
   reviewer_cli.py reconcile --state DIR --reason TEXT --credential-file PATH [--lost-process-charged-usd USD]
         [--out FILE]
         Checkpoint 21 cold review 2 N2-08: the owner's signed reconciliation of a kept real-model trial on the runner
@@ -349,6 +366,49 @@ def test_review(cred, packet: dict, *, verdicts: list[str], notes: str, confirm,
     return sign_decision(body, cred, confirm)
 
 
+def _ask_requirement_item(item: str, packet: dict) -> dict:
+    if not sys.stdin.isatty():
+        raise PolicyDenied("give --verdict ITEM=VERDICT:EVIDENCE for every item, or run on an interactive terminal")
+    rid = item.split(":", 1)[0]
+    req = next((r for r in packet.get("requirements") or () if r["id"] == rid), None)
+    if req is not None:
+        sys.stderr.write(f"\nRequirement {rid} v{req.get('version')}: {req.get('title')}\n  {req.get('statement')}\n"
+                         f"  Criteria: {json.dumps(req.get('acceptance_criteria'), sort_keys=True)}\n")
+    sys.stderr.write(f"Item {item}\n  (PASS, FAIL or UNVERIFIABLE) ")
+    sys.stderr.flush()
+    verdict = input("> ").strip().upper()
+    sys.stderr.write("  Evidence (what you checked): ")
+    sys.stderr.flush()
+    return {"verdict": verdict, "evidence": input("> ").strip()}
+
+
+def requirement_review(cred, packet: dict, *, verdicts: list[str], notes: str, confirm,
+                       ask=_ask_requirement_item) -> dict:
+    """The person's signed REQUIREMENT_REVIEW of one packet (see asmh.req.signed_review)."""
+    from asmh.req.api import review_decision_body, sign_review_decision
+    given = {}
+    for v in verdicts:
+        item, sep, rest = v.rpartition("=")
+        verdict, sep2, evidence = rest.partition(":")
+        if not sep or not item or not sep2:
+            raise ValidationError(f"--verdict {v!r}: expected ITEM=VERDICT:EVIDENCE")
+        given[item] = {"verdict": verdict.strip().upper(), "evidence": evidence.strip()}
+    extra = sorted(set(given) - set(packet.get("items") or ()))
+    if extra:
+        raise ValidationError(f"verdicts for items not in the review: {extra}")
+    items = {i: given[i] if i in given else ask(i, packet) for i in packet.get("items") or ()}
+    body = review_decision_body(packet, items, identity=cred.identity, role=cred.role, key_id=cred.key_id,
+                                notes=notes)
+    return sign_review_decision(body, cred, confirm)
+
+
+def stakeholder_map(cred, packet: dict, *, confirm) -> dict:
+    """The owner's signed confirmation of a project's stakeholder map (see asmh.req.signed_review)."""
+    from asmh.req.api import sign_stakeholder_map, stakeholder_map_body
+    body = stakeholder_map_body(packet, identity=cred.identity, role=cred.role, key_id=cred.key_id)
+    return sign_stakeholder_map(body, cred, confirm)
+
+
 def reconcile(cred, state: Path, *, reason: str, lost_process_charged_usd: float | None, confirm) -> dict:
     """The owner's signed reconciliation of the trial kept in `state` (see asmh.evals.trial_resume, N2-08). The change
     is the one the refused resume recorded, accepted only when it answers the CURRENT identity record. Cold review 3
@@ -490,6 +550,20 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--out", required=True)
     p.add_argument("--verdict", action="append", default=[])
     p.add_argument("--notes", default="")
+    p = sub.add_parser("requirement-review")
+    p.add_argument("--credential-file")
+    p.add_argument("--packet", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--verdict", action="append", default=[])
+    p.add_argument("--notes", default="")
+    p = sub.add_parser("stakeholder-map")
+    p.add_argument("--credential-file")
+    p.add_argument("--packet", required=True)
+    p.add_argument("--out", required=True)
+    p = sub.add_parser("requirement-review-verify")
+    p.add_argument("--packet", required=True)
+    p.add_argument("--decision", required=True)
+    p.add_argument("--register", default=str(ROOT / "governance/reviewers/register.json"))
     p = sub.add_parser("reconcile")
     p.add_argument("--credential-file")
     p.add_argument("--state", required=True)
@@ -557,6 +631,26 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             _write_new(args.out + ".partial", signed)
             os.rename(args.out + ".partial", args.out)
             print(f"signed test review written to {args.out}")
+        elif args.cmd in ("requirement-review", "stakeholder-map"):
+            cred = load_credential(_cred_path(args))
+            packet = json.loads(Path(args.packet).read_text(encoding="utf-8"))
+            signed = (requirement_review(cred, packet, verdicts=args.verdict, notes=args.notes, confirm=confirm)
+                      if args.cmd == "requirement-review" else stakeholder_map(cred, packet, confirm=confirm))
+            if Path(args.out).exists():
+                raise ValidationError(f"{args.out} exists: nothing written")
+            _write_new(args.out + ".partial", signed)       # the controller reads only the complete file
+            os.rename(args.out + ".partial", args.out)
+            print(f"signed {args.cmd} written to {args.out}")
+        elif args.cmd == "requirement-review-verify":
+            from asmh.req.api import verify_review_decision
+            packet = json.loads(Path(args.packet).read_text(encoding="utf-8"))
+            body = verify_review_decision(json.loads(Path(args.decision).read_text(encoding="utf-8")),
+                                          ReviewerTrust(ReviewerRegister.load(Path(args.register))),
+                                          project_id=packet["project_id"], review_id=packet["review_id"],
+                                          set_digest=packet["set_digest"], binding=packet["binding"],
+                                          items=list(packet["items"]))
+            print(json.dumps({"verified": True, "reviewer": body["reviewer"], "verdicts": body["verdicts"],
+                              "review_id": body["review_id"], "reviewed_at": body["reviewed_at"]}, indent=1))
         elif args.cmd == "replay-invalidation":
             signed = replay_invalidation(load_credential(_cred_path(args)),
                                          json.loads(Path(args.report).read_text(encoding="utf-8")), run=args.run,

@@ -258,15 +258,19 @@ def test_a_conductor_decision_that_is_not_a_complete_independent_pass_blocks_spe
     store = InMemoryStateStore()
     p, rec, op, _ = trial(store, human=lambda op: _Port(op.inner, op.p, mode), rounds=25)
     assert rec.final_state == "REQUIREMENTS", (mode, rec.outcome, rec.final_state)
-    assert all(r.state == "PROPOSED" for r in p.listing("requirement"))
+    if mode not in ("FAIL", "UNVERIFIABLE"):
+        assert all(r.state == "PROPOSED" for r in p.listing("requirement"))
+    # checkpoint 23 fix wave Fruntime-02: a FAIL/UNVERIFIABLE review is no longer a silent dead end; the defective
+    # requirement's SPEC approval is DENIED (Q03, revision), see tests/dev/test_cp23_fix_review.py
     assert specs(p) and not any(s.state == "GRANTED" for s in specs(p))
     first = sorted(review_approvals(p), key=lambda a: a.data["created_at"])[0]
     assert first.state != "GRANTED"
     rv = p.proj("record:requirement_review", first.data["subject"]["id"])
     if mode in ("FAIL", "UNVERIFIABLE"):
         assert rv.data["status"] == "DECIDED" and rv.data["outcome"] == "DEFECTS" and first.state == "DENIED"
-        assert any(f"verifiable {mode}" in x for r in p.listing("requirement")
-                   for x in r.data.get("quality_defects") or ())
+        assert any(s.state == "DENIED" for s in specs(p))           # Fruntime-02: sent back for revision
+        assert any("denied SPEC" in a["action"] and f"verifiable {mode}" in a["action"]
+                   for a in rec.actions if a["actor"] == "human")
     else:
         assert rv.data["status"] == "OPEN"                          # nothing was recorded for it
         assert any(a["action"].startswith(f"left open {first.entity_id}") for a in rec.actions

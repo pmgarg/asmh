@@ -1,0 +1,233 @@
+"""The human channel of the REQUIREMENT_REVIEW and the stakeholder map (C06.7, FR-RQ-13, FR-IN-03; checkpoint 23 fix
+wave Fruntime-01, Fcold-04).
+
+A real person decides the requirement review, and the owner confirms the stakeholder map, the way the source review
+and the qualification test review are decided: a packet is shown to the person (``tools/reviewer_cli.py
+requirement-review`` / ``stakeholder-map``), who types a confirmation phrase, and the decision is signed with their OWN
+owner-registered reviewer key (governance/reviewers/register.json, ``ReviewerTrust``). The controller verifies the
+signature against that register (``RequirementsService.record_signed_quality_review`` /
+``record_signed_stakeholder_map``) and only then:
+
+* the reviewer identity is the SIGNER of the verified signature, never a principal the caller passes;
+* the label ``use: HUMAN`` is set by this authentication path; every in-process caller-asserted path
+  (``record_quality_review`` / ``record_stakeholder_map`` with a principal dict) is labelled ``DEVELOPMENT`` and can
+  never say HUMAN;
+* the signed decision itself is kept in the record (``authentication``), so a qualified reader re-verifies it against
+  the register and the record's own verdicts (:func:`qualified_problems`) instead of trusting the ``use`` field.
+
+This module holds no key and imports nothing from other modules: ``trust`` is any object with B/the evaluation
+service's ``verify(identity, role, key_id, body, signature, what)`` (asmh.evals.reviewers.ReviewerTrust) and
+``credential`` any object with ``identity``, ``role``, ``key_id`` and ``sign(body)``.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Callable, Mapping
+
+from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
+
+PACKET_FORMAT = "asmh-requirement-review-packet/1"
+DECISION_FORMAT = "asmh-requirement-review/1"
+MAP_PACKET_FORMAT = "asmh-stakeholder-map-packet/1"
+MAP_FORMAT = "asmh-stakeholder-map/1"
+INDEPENDENT_VERIFIER, OWNER_APPROVER = "INDEPENDENT_VERIFIER", "OWNER_APPROVER"
+REVIEW_SIGNER_ROLES = (INDEPENDENT_VERIFIER, OWNER_APPROVER)     # the owner's own registered keys (as source review)
+MAP_SIGNER_ROLES = (OWNER_APPROVER,)                              # the owner confirms the stakeholders (C07.2 step 1)
+SIGNED = "SIGNED_REVIEWER_KEY"            # authentication path -> use HUMAN
+STAND_IN = "DEVELOPMENT_STAND_IN"         # in-process caller-asserted principal -> use DEVELOPMENT
+HUMAN, DEVELOPMENT = "HUMAN", "DEVELOPMENT"
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ------------------------------------------------------------------------------------------ requirement review
+def build_packet(review_id: str, review: Mapping[str, Any], requirements: Mapping[str, Mapping[str, Any]],
+                 binding: str) -> dict:
+    """What the reviewer is shown and signs for: the OPEN review of the project's current set (record
+    ``record:requirement_review``), its binding (``review_binding``), its checklist and each member's content."""
+    r = thaw(dict(review))
+    shown = []
+    for e in r.get("set") or ():
+        q = thaw(dict(requirements.get(e["id"]) or {}))
+        shown.append({"id": e["id"], "version": e.get("version"), "title": q.get("title"),
+                      "statement": q.get("statement"), "kind": q.get("kind"), "priority": q.get("priority"),
+                      "acceptance_criteria": q.get("acceptance_criteria") or []})
+    return {"format": PACKET_FORMAT, "project_id": r["project_id"], "review_id": str(review_id),
+            "set_digest": r["set_digest"], "binding": binding, "items": list(r["items"]),
+            "stakeholder_map_digest": r.get("stakeholder_map_digest"), "requirements": shown,
+            "checklist": [{"item": i} for i in r["items"]]}
+
+
+def decision_body(packet: Mapping[str, Any], verdicts: Mapping[str, Mapping[str, str]], *, identity: str, role: str,
+                  key_id: str, notes: str = "", reviewed_at: str | None = None) -> dict:
+    """The unsigned decision: a verdict and evidence for every item of exactly this packet's review."""
+    if packet.get("format") != PACKET_FORMAT:
+        raise ValidationError("not a requirement review packet")
+    if role not in REVIEW_SIGNER_ROLES:
+        raise PolicyDenied(f"a requirement review is signed with an owner key in one of {list(REVIEW_SIGNER_ROLES)}")
+    v = {str(k): {"verdict": str((x or {}).get("verdict", "")), "evidence": str((x or {}).get("evidence", ""))}
+         for k, x in thaw(dict(verdicts)).items()}
+    extra = sorted(set(v) - set(packet["items"]))
+    if extra:
+        raise ValidationError(f"verdicts for items not in the review: {extra}")
+    return {"format": DECISION_FORMAT, "project_id": packet["project_id"], "review_id": packet["review_id"],
+            "set_digest": packet["set_digest"], "binding": packet["binding"], "items": list(packet["items"]),
+            "verdicts": v, "notes": str(notes)[:2000],
+            "reviewer": {"identity": identity, "role": role, "key_id": key_id}, "reviewed_at": reviewed_at or _now()}
+
+
+def confirmation_phrase(body: Mapping[str, Any]) -> str:
+    tag = "REVIEWED REQUIREMENTS " if body.get("format") == DECISION_FORMAT else "CONFIRMED STAKEHOLDERS "
+    return tag + record_digest(dict(body)).split(":", 1)[1][:16]
+
+
+def _sign(body: Mapping[str, Any], credential: Any, confirm: Callable[[str], str], lines: list[str],
+          roles: tuple[str, ...]) -> dict:
+    r = body.get("reviewer") or body.get("confirmed_by") or {}
+    if (r.get("identity"), r.get("role"), r.get("key_id")) != (credential.identity, credential.role,
+                                                                credential.key_id):
+        raise PolicyDenied("the decision names another signer, role or key: not authorised for this credential")
+    if credential.role not in roles:
+        raise PolicyDenied(f"a {credential.role} credential cannot sign this (needs one of {list(roles)})")
+    phrase = confirmation_phrase(body)
+    typed = confirm("\n".join(lines + [f"Signer {credential.identity} ({credential.role}, {credential.key_id})", "",
+                                       f"Type exactly: {phrase}"]) + "\n")
+    if not isinstance(typed, str) or typed.strip() != phrase:
+        raise PolicyDenied("the person did not confirm this exact decision; nothing signed")
+    return {"body": dict(body), "confirmation": {"phrase": phrase, "method": "interactive"},
+            "signature": credential.sign(dict(body))}
+
+
+def sign_decision(body: Mapping[str, Any], credential: Any, confirm: Callable[[str], str]) -> dict:
+    if body.get("format") != DECISION_FORMAT:
+        raise ValidationError("not a requirement review decision")
+    lines = [f"Requirement review {body['review_id']} (project {body['project_id']}, set {body['set_digest']})",
+             "Verdicts:"] + [f"  {x['verdict']:13} {k}: {x['evidence'][:100]}" for k, x in sorted(body["verdicts"].items())]
+    return _sign(body, credential, confirm, lines, REVIEW_SIGNER_ROLES)
+
+
+def _verified(signed: Any, fmt: str, who_key: str, roles: tuple[str, ...], trust: Any, what: str) -> dict:
+    if trust is None or not callable(getattr(trust, "verify", None)):
+        raise PolicyDenied(f"no reviewer register composed: a signed {what} cannot be verified (fail closed)")
+    if not isinstance(signed, Mapping) or not isinstance(signed.get("body"), Mapping):
+        raise ValidationError(f"not a signed {what}")
+    body = thaw(dict(signed["body"]))
+    if body.get("format") != fmt:
+        raise ValidationError(f"not a {what}")
+    if (signed.get("confirmation") or {}).get("phrase") != confirmation_phrase(body):
+        raise PolicyDenied(f"the {what} has no confirmation for its exact content")
+    r = body.get(who_key) or {}
+    if r.get("role") not in roles:
+        raise PolicyDenied(f"a {what} is signed with an owner key in one of {list(roles)}")
+    trust.verify(str(r.get("identity")), str(r["role"]), str(r.get("key_id")), body, signed.get("signature"), what)
+    return body
+
+
+def verify_decision(signed: Any, trust: Any, *, project_id: str, review_id: str, set_digest: str, binding: str,
+                    items: list[str]) -> dict:
+    """The decision's body when it is a valid signature, by an ACTIVE owner-registered key in a signer role, over a
+    decision of exactly this review (project, review id, set digest, binding and checklist). Raises otherwise."""
+    body = _verified(signed, DECISION_FORMAT, "reviewer", REVIEW_SIGNER_ROLES, trust, "requirement review")
+    want = {"project_id": project_id, "review_id": review_id, "set_digest": set_digest, "binding": binding}
+    if any(body.get(k) != v for k, v in want.items()) or sorted(body.get("items") or ()) != sorted(items):
+        raise PolicyDenied("the signed requirement review answers another review, set or checklist (stale or foreign)")
+    return body
+
+
+# ------------------------------------------------------------------------------------------ stakeholder map
+def map_packet(project_id: str, smap: list) -> dict:
+    m = thaw(list(smap))
+    return {"format": MAP_PACKET_FORMAT, "project_id": str(project_id), "map": m,
+            "digest": record_digest({"map": m})}
+
+
+def map_body(packet: Mapping[str, Any], *, identity: str, role: str, key_id: str,
+             confirmed_at: str | None = None) -> dict:
+    if packet.get("format") != MAP_PACKET_FORMAT:
+        raise ValidationError("not a stakeholder map packet")
+    if role not in MAP_SIGNER_ROLES:
+        raise PolicyDenied(f"the stakeholder map is confirmed with the owner's key ({list(MAP_SIGNER_ROLES)})")
+    return {"format": MAP_FORMAT, "project_id": packet["project_id"], "map": thaw(packet["map"]),
+            "confirmed_by": {"identity": identity, "role": role, "key_id": key_id},
+            "confirmed_at": confirmed_at or _now()}
+
+
+def sign_map(body: Mapping[str, Any], credential: Any, confirm: Callable[[str], str]) -> dict:
+    if body.get("format") != MAP_FORMAT:
+        raise ValidationError("not a stakeholder map confirmation")
+    lines = [f"Stakeholder map of project {body['project_id']}"] + [
+        f"  {e.get('class')}: {e.get('status')} {e.get('stakeholder_ids') or ''} {e.get('reason') or ''}"
+        for e in body["map"]]
+    return _sign(body, credential, confirm, lines, MAP_SIGNER_ROLES)
+
+
+def verify_map(signed: Any, trust: Any, *, project_id: str) -> dict:
+    body = _verified(signed, MAP_FORMAT, "confirmed_by", MAP_SIGNER_ROLES, trust, "stakeholder map confirmation")
+    if body.get("project_id") != project_id:
+        raise PolicyDenied("the signed stakeholder map is for another project")
+    return body
+
+
+# ------------------------------------------------------------------------------------------ qualified reading
+def qualified_problems(view: Any, project_id: str, trust: Any) -> list[str]:
+    """Fcold-04: why the project's requirement review evidence is NOT qualified (empty when it is). A qualified path
+    (the qualified trial's completion gate) accepts a stakeholder map and every requirement review that gates a
+    requirement of the project only when it came through the signed path AND its kept signed decision re-verifies now
+    against the register (ACTIVE key) and matches the record (signer = reviewer, same verdicts / same map). The ``use``
+    field alone is never trusted: a record labelled HUMAN without a signature that verifies is a problem, and so is
+    every DEVELOPMENT record."""
+    from asmh.req import review as RV
+    out: list[str] = []
+    m = view.projection(f"record:{RV.MAP_RECORD}", project_id)
+    if m is None:
+        out.append("no stakeholder map recorded (C06.7)")
+    else:
+        md = thaw(m.data)
+        try:
+            if md.get("use") != HUMAN or (md.get("authentication") or {}).get("path") != SIGNED:
+                raise PolicyDenied(f"the stakeholder map is labelled {md.get('use')}: not owner-signed")
+            body = verify_map((md.get("authentication") or {}).get("signed"), trust, project_id=project_id)
+            if thaw(body["map"]) != md.get("map") or (md.get("recorded_by") or {}).get("id") != \
+                    body["confirmed_by"]["identity"]:
+                raise PolicyDenied("the stakeholder map record is not what its owner signed")
+        except (PolicyDenied, ValidationError, KeyError, TypeError) as exc:
+            out.append(f"stakeholder map not qualified: {exc}")
+    seen: set[str] = set()
+    for q in view.projections("requirement"):
+        d = thaw(q.data)
+        if d.get("project_id") != project_id or q.state not in ("PROPOSED", "APPROVED"):
+            continue
+        ptr = d.get("quality_review")
+        if not isinstance(ptr, Mapping) or not ptr.get("review_id"):
+            if q.state == "APPROVED" and not d.get("derived_from"):
+                out.append(f"requirement {q.entity_id} was approved with no requirement review")
+            continue
+        rid = str(ptr["review_id"])
+        if rid in seen:
+            continue
+        seen.add(rid)
+        r = view.projection(f"record:{RV.QUALITY_RECORD}", rid)
+        rec = thaw(r.data) if r is not None else {}
+        try:
+            if rec.get("status") != "DECIDED" or rec.get("use") != HUMAN \
+                    or (rec.get("authentication") or {}).get("path") != SIGNED:
+                raise PolicyDenied(f"labelled {rec.get('use')} ({(rec.get('authentication') or {}).get('path')}): "
+                                   "not decided through the signed reviewer-key path")
+            body = verify_decision((rec.get("authentication") or {}).get("signed"), trust, project_id=project_id,
+                                   review_id=rid, set_digest=rec["set_digest"], binding=RV.review_binding(rec),
+                                   items=list(rec["items"]))
+            got = {i: {"verdict": body["verdicts"][i]["verdict"], "evidence": str(body["verdicts"][i]["evidence"])[:2000]}
+                   for i in rec["items"]}
+            if got != rec.get("verdicts") or (rec.get("reviewer") or {}).get("id") != body["reviewer"]["identity"]:
+                raise PolicyDenied("the record is not what its reviewer signed")
+        except (PolicyDenied, ValidationError, KeyError, TypeError) as exc:
+            out.append(f"requirement review {rid} not qualified: {exc}")
+    return out
+
+
+__all__ = ["DECISION_FORMAT", "DEVELOPMENT", "HUMAN", "MAP_FORMAT", "MAP_PACKET_FORMAT", "MAP_SIGNER_ROLES",
+           "PACKET_FORMAT", "REVIEW_SIGNER_ROLES", "SIGNED", "STAND_IN", "build_packet", "confirmation_phrase",
+           "decision_body", "map_body", "map_packet", "qualified_problems", "sign_decision", "sign_map",
+           "verify_decision", "verify_map"]

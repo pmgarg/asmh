@@ -203,6 +203,14 @@ class ApprovalsPort:
                                     requested_by={"id": requested_by, "kind": "agent_role"}, authors=list(authors),
                                     required_acknowledgements=list(must_acknowledge))
 
+    def grant(self, approval_id, approver, binds_digest):
+        """B's A01 by `approver` (its guards decide: authorised human, separation of duties, binds current)."""
+        return self.service.grant(approval_id, dict(approver), binds_digest)
+
+    def deny(self, approval_id, approver):
+        """B's A02 by `approver` (its guards decide)."""
+        return self.service.deny(approval_id, dict(approver))
+
 
 LOCK_ORDER_ENV = "ASMH_LOCK_ORDER_CHECK"     # "1": the debug lock-order checker is on (the test suite sets it)
 LOCK_ORDER = "plane lock -> state store -> protected store"
@@ -615,6 +623,11 @@ class ControlPlane:
     # verifies the chain against them; the maintenance job anchors the verified heads. None = truncation of an
     # unanchored tail is detectable only by projection divergence, and a qualified trial refuses the plane
     log_anchor: Any = None
+    # checkpoint 23 fix wave Fruntime-01 (C06.7, FR-IN-03): the owner's reviewer register (asmh.evals.reviewers
+    # ReviewerTrust over governance/reviewers/register.json) that authenticates a person's SIGNED requirement review and
+    # stakeholder map (tools/reviewer_cli.py requirement-review / stakeholder-map). Only that path records `use: HUMAN`.
+    # None = no HUMAN requirement review can be recorded (fail closed; in-process stand-ins are DEVELOPMENT)
+    reviewer_trust: Any = None
 
     def __post_init__(self):
         self._started = None                    # Fcore-02: this plane object's C02.7 recovery outcome (start())
@@ -740,21 +753,25 @@ class ControlPlane:
                                                  escalate=self._escalate)   # CR-0022 condition 12: capability gaps
         if self.review_jobs is None and self.review_budget is not None:
             self.review_jobs = ReviewJobService(self.engine, self.clock.iso, dict(self.review_budget))
+        # checkpoint 23 B7: bounded persistent waits; a deferred effect parked after its bounded retries (C02.8) is a
+        # terminal disposition escalated to the owner (alert at park time, and the parked_effects sweep after a crash)
+        self.waits = WaitBounds(self.engine, clock=self.clock.dt)
         self.requirements = RequirementsService(self.engine, approvals=ApprovalsPort(self.approvals, self._project_of),
                                                 jobs=self.review_jobs or _NoReviewJobs(), clock=self.clock.iso,
                                                 operator_allowed=self.operator_allowed,   # CR-0012 amendment 1
                                                 # checkpoint 23 B2: the human REQUIREMENT_REVIEW and stakeholder map
                                                 # are decided only by authenticated humans of the trusted directory
                                                 human_roles=self.directory.human_roles,
+                                                # Fruntime-01: signed decisions verified against the owner's register
+                                                reviewer_trust=self.reviewer_trust,
+                                                # Fcold-03: a lapsed decided review is re-asked, then escalated
+                                                waits=self.waits,
                                                 # C batch 22: a blocking consultation checkpoints its run just
                                                 # before T07 (guard checkpoint_current); without a work tree port
                                                 # nothing is checkpointed and T07 stays refused (fail closed)
                                                 checkpoint=run_checkpointer(self.engine, self.checkpoints.write,
                                                                             workspace_path_of=self.run_work_tree_of)
                                                 if self.run_work_tree_of is not None else None)
-        # checkpoint 23 B7: bounded persistent waits; a deferred effect parked after its bounded retries (C02.8) is a
-        # terminal disposition escalated to the owner (alert at park time, and the parked_effects sweep after a crash)
-        self.waits = WaitBounds(self.engine, clock=self.clock.dt)
         self.dispatcher = OutboxDispatcher(self.store, clock=self.clock.ts, alert=self._outbox_parked)
         self._reconciler: Reconciler | None = None
         self._gates: dict[str, GateService] = {}
