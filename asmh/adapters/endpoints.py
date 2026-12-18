@@ -42,6 +42,10 @@ class Unauthenticated(AsmhError):
     status, title, type_uri = 401, "Unauthenticated", "urn:asmh:problem:unauthenticated"
 
 
+OTHER_TASK_ISSUE = {"pointer": "/task_id", "keyword": "const", "message": "task_id differs from the run's task",
+                    "schema_path": ""}
+
+
 @dataclass(frozen=True)
 class RunView:
     """What B2 needs to know about a run (read from committed state)."""
@@ -143,6 +147,7 @@ class RunEndpoints:
                   else message_issues(op.request, body))
         if issues:
             if endpoint == "result" and self._lease_problem(run, body) is None:
+                self._fail_output(run, endpoint, body, issues)
                 with self._store.transaction() as uow:
                     self._sink.output_invalid(uow, run, endpoint, issues)
             extra = {"failure_class": "OUTPUT_INVALID"} if endpoint == "result" else {}
@@ -185,6 +190,13 @@ class RunEndpoints:
                         endpoints._key_locks.pop((scope, key), None)
         return _Held()
 
+    def _fail_output(self, run: RunView, endpoint: str, body: Mapping[str, Any], issues: list) -> None:
+        """FR-RT-08: a sink that marks the run failed on malformed output (EngineRunSink.fail_output: an engine
+        transition, so outside the endpoint transaction) does it before the rejection is recorded."""
+        fail = getattr(self._sink, "fail_output", None)
+        if callable(fail):
+            fail(run, endpoint, body, issues)
+
     def _once(self, endpoint: str, run: RunView, body: Mapping[str, Any], scope: str) -> Reply:
         digest = record_digest(body)
         with self._store.read() as r:
@@ -193,6 +205,8 @@ class RunEndpoints:
             if prior.request_digest != digest:
                 raise Conflict("idempotency key reused with a different request", reason="IDEMPOTENCY_KEY_REUSED")
             return Reply(int(prior.response["status"]), _thaw(prior.response.get("body")))
+        if endpoint == "result" and body.get("task_id") != run.task_id:
+            self._fail_output(run, endpoint, body, [OTHER_TASK_ISSUE])
 
         try:
             decision = self._decide(run, body) if endpoint == "permission" else None
@@ -264,8 +278,7 @@ class RunEndpoints:
             return Reply(202, dict(ack))
         if endpoint == "result":
             if body["task_id"] != run.task_id:
-                issue = [{"pointer": "/task_id", "keyword": "const", "message": "task_id differs from the run's task",
-                          "schema_path": ""}]
+                issue = [dict(OTHER_TASK_ISSUE)]
                 self._sink.output_invalid(uow, run, endpoint, issue)
                 return Reply(400, ValidationError("run result for another task", issues=issue,
                                                   failure_class="OUTPUT_INVALID").problem())

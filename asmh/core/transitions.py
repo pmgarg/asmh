@@ -528,6 +528,16 @@ class TransitionEngine:
                 need = (cmd.payload or {}).get("need")
                 if isinstance(need, Mapping) and need:
                     data["suspension_need"] = dict(need)
+                con = (cmd.payload or {}).get("consultation")
+                if reason == "CONSULTATION" and isinstance(con, Mapping) and isinstance(con.get("id"), str):
+                    # cp22 F-runtime-04: the blocking consultation is recorded by the suspension itself (one event),
+                    # so no crash after T07 can leave a task suspended for a question nobody can see
+                    cons = dict(data.get("consultations") or {})
+                    if cons.get(con["id"], con) != con:
+                        raise ValidationError(f"T07: consultation {con['id']} is already recorded differently",
+                                              transition_id=tr.id)
+                    cons[con["id"]] = thaw(con)
+                    data["consultations"] = cons
         if any(_split(call)[0] == "escalation.create" for call in tr.effects):
             # Mid-phase review A03: every escalation of an entity gets its own generation, stamped BEFORE the
             # escalation.create effect runs, so the approval it creates binds to this escalation and to no earlier

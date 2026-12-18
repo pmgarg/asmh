@@ -115,6 +115,46 @@ class IdempotencyCache:
                 self._seen.setdefault(scope, (digest, resp))
 
 
+class StoreIdempotencyCache(IdempotencyCache):
+    """K4 idempotency in the state store's idempotency repository (cp22 F-runtime-06; S1.14.1, FR-IN-03), scoped by
+    (principal, operation and path, key): the first answer survives a control-plane restart, so a retried
+    POST /v1/projects after a restart is replayed instead of creating a second project. First answer wins: a
+    concurrent writer of the same scope keeps its answer."""
+
+    SCOPE = "k4"
+
+    def __init__(self, store: Any) -> None:
+        super().__init__()
+        self._store = store
+
+    def _scope(self, scope: tuple[str, str, str]) -> tuple[str, str]:
+        return f"{self.SCOPE}:{scope[0]}:{scope[1]}", scope[2]
+
+    def lookup(self, scope: tuple[str, str, str], digest: str) -> Response | None:
+        s, key = self._scope(scope)
+        with self._store.read() as u:
+            hit = u.idempotency.get(s, key)
+        if hit is None:
+            return None
+        if hit.request_digest != digest:
+            raise Conflict("Idempotency-Key reused with a different request body")
+        r = thaw(hit.response)
+        return Response(int(r["status"]), r.get("body"), dict(r.get("headers") or {}))
+
+    def store(self, scope: tuple[str, str, str], digest: str, resp: Response) -> None:
+        if resp.status >= 500:                      # a fail-closed 503 may be retried once the component is up
+            return
+        s, key = self._scope(scope)
+        body = json.loads(json.dumps(thaw(resp.body), default=str))
+        try:
+            with self._store.transaction() as u:
+                if u.idempotency.get(s, key) is None:
+                    u.idempotency.put(s, key, digest, {"status": resp.status, "body": body,
+                                                       "headers": dict(resp.headers)})
+        except Conflict:                            # another writer stored the first answer: it stays
+            pass
+
+
 def _digest(body: Any) -> str:
     return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
@@ -141,6 +181,8 @@ class ApiApp:
             raise ValueError("the API needs the transition engine")
         self.authorizer, self.verify_token, self.c = authorizer, verify_token, dict(components)
         self.idem = idempotency or IdempotencyCache()
+        self._key_guard = threading.Lock()         # one in-flight delivery per idempotency scope (cp22 F-runtime-06)
+        self._key_locks: dict[tuple[str, str, str], list] = {}
         self._current = threading.local()          # the request being handled on this thread (authorised)
         self.telemetry = telemetry
         self.routes: dict[str, Callable[[Request], Response]] = {}
@@ -205,15 +247,25 @@ class ApiApp:
         scope = (f"{auth.principal.get('kind')}:{auth.principal.get('id')}", operation_key(auth.operation) + path,
                  req.idempotency_key or "")
         digest = _digest(body)
-        hit = self.idem.lookup(scope, digest)
-        if hit is not None:
-            return Response(hit.status, hit.body, {**hit.headers, "Idempotent-Replay": "true"})
+        with self._key_guard:
+            slot = self._key_locks.setdefault(scope, [threading.Lock(), 0])
+            slot[1] += 1
         try:
-            resp = handler(req)
-        except AsmhError as e:
-            resp = Response(e.status, e.problem())
-        self.idem.store(scope, digest, resp)
-        return resp
+            with slot[0]:                       # a concurrent duplicate waits for the first answer and replays it
+                hit = self.idem.lookup(scope, digest)
+                if hit is not None:
+                    return Response(hit.status, hit.body, {**hit.headers, "Idempotent-Replay": "true"})
+                try:
+                    resp = handler(req)
+                except AsmhError as e:
+                    resp = Response(e.status, e.problem())
+                self.idem.store(scope, digest, resp)
+                return resp
+        finally:
+            with self._key_guard:
+                slot[1] -= 1
+                if slot[1] == 0:
+                    self._key_locks.pop(scope, None)
 
     # ------------------------------------------------------------------ helpers
     def _need(self, name: str):
@@ -335,20 +387,19 @@ class ApiApp:
         return Response(200, _view(p))
 
     def h_post_v1_projects_projectid_spec_submit(self, req: Request) -> Response:
+        """Q01 for each named requirement version. The body's `elicitation_report` is an artifactRef: it must be the
+        report each requirement links, and the BLOCKING-ambiguity check reads that RECORDED report (resolved by the
+        service, as for the evaluation operator), never the reference itself (cp22 F-runtime-01)."""
         svc = self._need("requirements")
         out = []
         for ref in req.body["requirement_versions"]:
             p = self._get("requirement", ref["id"], req.project_id)
             if p.data.get("version") != ref.get("version"):
                 raise Conflict(f"requirement {ref['id']} is at version {p.data.get('version')}, not {ref.get('version')}")
-            review = svc.attached_review(ref["id"])          # the review of the CURRENT content (FR-RQ-07)
-            if not review:
-                raise ValidationError(f"requirement {ref['id']} has no automated review report attached to its "
-                                      f"current version")
-            out.append(svc.submit_spec(ref["id"], review=review, elicitation_report=req.body["elicitation_report"],
-                                       version=ref.get("version"),
-                                       idempotency_key=f"api:{req.idempotency_key}:{ref['id']}",
-                                       submitted_by=req.actor))      # Q01 runs as the service; the owner may grant
+            # the review of the CURRENT content (FR-RQ-07); Q01 runs as the service, the owner may grant
+            out.append(svc.submit_attached_spec(ref["id"], actor=req.actor, version=ref.get("version"),
+                                                report_ref=req.body["elicitation_report"],
+                                                idempotency_key=f"api:{req.idempotency_key}:{ref['id']}"))
         return Response(202, {"approval_requests": out})
 
     # ------------------------------------------------------------------ tasks and runs
@@ -457,5 +508,5 @@ class ApiApp:
         return self._run(req, "result")
 
 
-__all__ = ["ApiApp", "IdempotencyCache", "Request", "Response", "TokenVerifier", "Unauthenticated", "human_operations",
+__all__ = ["ApiApp", "IdempotencyCache", "Request", "Response", "StoreIdempotencyCache", "TokenVerifier", "Unauthenticated", "human_operations",
            "operation_key", "phase_refusal"]

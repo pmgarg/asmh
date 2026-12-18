@@ -20,6 +20,7 @@ Every exclusion is returned with its reason so the run can record what the worke
 """
 from __future__ import annotations
 
+import os
 import re
 import threading
 from dataclasses import dataclass, field
@@ -151,11 +152,56 @@ def build_bundle(*, role: str, task_kind: str, model: Mapping[str, str], model_p
 
 
 class BundleStore:
-    """Content-addressed, immutable bundle bytes; `resolve` is the K1 `bundle_resolver`."""
+    """Content-addressed, immutable bundle bytes; `resolve` is the K1 `bundle_resolver`.
 
-    def __init__(self):
+    With `directory` (cp22 F-runtime-05) every bundle is also kept on disk, one file per digest (plus its ref), so a
+    RUN checkpoint that names its bundle by digest can still be restarted from after a control-plane process
+    restart. A file whose bytes no longer match its digest is never served (fail closed)."""
+
+    def __init__(self, directory: Any = None):
         self._lock = threading.Lock()
         self._blobs: dict[str, bytes] = {}
+        self._dir = None
+        if directory is not None:
+            from pathlib import Path
+            self._dir = Path(directory)
+            self._dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(self._dir, 0o700)
+
+    @staticmethod
+    def _name(digest: str) -> str:
+        if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            raise ValidationError(f"not a bundle digest: {digest!r}")
+        return digest.split(":", 1)[1]
+
+    def _write(self, ref: str, digest: str, blob: bytes) -> None:
+        name = self._name(digest)
+        for path, data in ((self._dir / name, blob), (self._dir / f"{name}.ref", ref.encode())):
+            if path.exists() and path.read_bytes() == data:
+                continue
+            tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+
+    def _load(self, digest: str) -> tuple[str, bytes] | None:
+        """(ref, bytes) of a stored bundle file whose bytes match `digest`, else None."""
+        if self._dir is None:
+            return None
+        try:
+            name = self._name(digest)
+        except ValidationError:
+            return None
+        blob_path, ref_path = self._dir / name, self._dir / f"{name}.ref"
+        if not blob_path.is_file() or not ref_path.is_file():
+            return None
+        blob = blob_path.read_bytes()
+        if bytes_digest(blob) != digest:
+            return None
+        return ref_path.read_text(), blob
 
     def put(self, bundle: Bundle) -> str:
         if bytes_digest(bundle.blob) != bundle.digest:
@@ -164,6 +210,8 @@ class BundleStore:
             prior = self._blobs.get(bundle.ref)
             if prior is not None and prior != bundle.blob:
                 raise Conflict("bundle ref already holds different bytes")
+            if self._dir is not None:
+                self._write(bundle.ref, bundle.digest, bundle.blob)
             self._blobs[bundle.ref] = bundle.blob
         return bundle.ref
 
@@ -173,11 +221,28 @@ class BundleStore:
             for ref, blob in self._blobs.items():
                 if bytes_digest(blob) == digest:
                     return ref
-        return None
+            hit = self._load(digest)
+            if hit is None:
+                return None
+            ref, blob = hit
+            if self._blobs.get(ref, blob) != blob:
+                return None
+            self._blobs[ref] = blob
+            return ref
 
     def resolve(self, ref: str) -> bytes:
         with self._lock:
             blob = self._blobs.get(ref)
+            if blob is None and self._dir is not None:
+                digest = ref.split("/", 1)[1] if ref.startswith("bundle/") else None
+                hit = self._load(digest) if digest else None
+                if hit is None:                        # a ref not derived from its digest: look it up by ref file
+                    for rp in sorted(self._dir.glob("*.ref")):
+                        if rp.read_text() == ref:
+                            hit = self._load("sha256:" + rp.name[:-4])
+                            break
+                if hit is not None and hit[0] == ref:
+                    blob = self._blobs[ref] = hit[1]
         if blob is None:
             raise NotFound(f"no context bundle {ref}")
         return blob
