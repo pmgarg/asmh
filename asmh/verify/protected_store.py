@@ -487,17 +487,23 @@ class ProtectedTestStore:
         return dict(self._entry(handle).record)
 
     def criterion_subset(self, principal: Mapping, criterion: str, *, purpose: str) -> dict[str, bytes]:
-        """The test files of ONE criterion, copied for one in-process run (C13.1, ISO-2); the exposure is logged."""
+        """The test files of ONE criterion, copied for one in-process run (C13.1, ISO-2); the exposure is logged.
+        Only tests ``usable_for_pass`` (FR-VR-06, cp22 Fverify-03): a run decides with them, so a test that is STALE,
+        disputed, or critical and not (or no longer) reviewed (PROPOSED: awaiting review, or DENIED) is never run at
+        level 2 or 3, on the merge tree or in system verification. In a development run the CR-0012 operator's
+        rule-based TEST_REVIEW makes a critical test usable here and is recorded AUTOMATED_RULE (``semantic_review``),
+        which qualification and acceptance refuse (CR-0024 C1/C2)."""
         self._gate(principal, "criterion_subset", purpose, criterion, {"controller"})
         return {h: e.body for h, e in sorted(self._tests.items()) if e.record["criterion"] == criterion
-                and e.record["mode"] == "IN_PROCESS" and e.disputed is None}
+                and e.record["mode"] == "IN_PROCESS" and self.usable_for_pass(h)}
 
     def blackbox_subset(self, principal: Mapping, criterion: str, *, purpose: str) -> dict[str, bytes]:
         """The BLACK_BOX test files of ONE criterion, for the controller's test driver only (candidate_blackbox: the
-        candidate never receives them, it is reached over its test interface); the access is logged."""
+        candidate never receives them, it is reached over its test interface); the access is logged. Usable tests only,
+        as ``criterion_subset``."""
         self._gate(principal, "blackbox_subset", purpose, criterion, {"controller"})
         return {h: e.body for h, e in sorted(self._tests.items()) if e.record["criterion"] == criterion
-                and e.record["mode"] == "BLACK_BOX" and e.disputed is None}
+                and e.record["mode"] == "BLACK_BOX" and self.usable_for_pass(h)}       # as criterion_subset (FR-VR-06)
 
     def status(self, handle: str) -> str:
         e = self._entry(handle)

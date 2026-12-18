@@ -300,6 +300,31 @@ def _latest(view: Any, project_id: str) -> dict | None:
     return max(recs, key=lambda d: (d["verified_at"], d["id"]), default=None)
 
 
+def latest_system_request(view: Any, project_id: str) -> str | None:
+    """The project's latest project-subject verification request (P10 ``verification.enqueue(system)``): by enqueue time,
+    then id, as ``system_failure`` orders them. None: the project was never sent to system verification."""
+    reqs = [(str(r.data.get("enqueued_at") or ""), r.entity_id) for r in view.projections(f"record:{REQUEST_RECORD}")
+            if r.data.get("project_id") == project_id and (r.data.get("subject") or {}).get("machine") == "project"]
+    return max(reqs)[1] if reqs else None
+
+
+def not_current_system_record(view: Any, project_id: str, rec: Mapping) -> list[str]:
+    """cp22 Fverify-01 (K2 P12: system evidence of the release scope is PASS and CURRENT): why the system record ``rec``
+    is not the verification of the project's product NOW, as coded outcomes ([] = it is). NOT_CURRENT_REQUEST: the
+    project's latest system request is another one (the project re-entered VERIFICATION and the system worker has not
+    served it yet; the worker serves recorded requests only, so a served record always has one).
+    NOT_CURRENT_CANDIDATE: the integrated candidate (``integrated_baseline``: the latest verified baseline's merge
+    commit, which names its tree) is another commit, or there is none."""
+    out = []
+    latest = latest_system_request(view, project_id)
+    if latest is not None and latest != rec.get("request_id"):
+        out.append("NOT_CURRENT_REQUEST")
+    cand = integrated_candidate(view, project_id)
+    if cand is None or cand != rec.get("candidate"):
+        out.append("NOT_CURRENT_CANDIDATE")
+    return out
+
+
 def system_versions(view: Any, project_id: str, rec: Mapping, store: Any, policy_digest: str | None,
                     environment_digest: str | None = None, product_suite: tuple[str, str] | None = None):
     """CurrentVersions of a system record: the integrated candidate, the requirements, protected suite and policy in force,
@@ -336,6 +361,9 @@ def system_evidence(*, evidence_store_of: Callable[[str], Any], protected_store_
             return []
         crit, _v = in_scope_criteria(view, project_id)
         out = [] if rec["outcome"] == "PASS" else [rec["outcome"]]
+        # cp22 Fverify-01: the record must verify the CURRENT integrated candidate for the CURRENT system request (as
+        # system_failure binds P11), never only its own candidate: a newer baseline or request makes it not current
+        out += not_current_system_record(view, project_id, rec)
         if set(crit) - set(rec["criteria"]):
             out.append("SCOPE_CHANGED")
         cur = system_versions(view, project_id, rec, protected_store_of(project_id), policy_digest_of(project_id),
@@ -367,9 +395,7 @@ def system_failure(view: Any, project_id: str) -> dict | None:
     rec = _latest(view, project_id)
     if rec is None or rec["outcome"] != "FAIL":
         return None
-    reqs = [(str(r.data.get("enqueued_at") or ""), r.entity_id) for r in view.projections(f"record:{REQUEST_RECORD}")
-            if r.data.get("project_id") == project_id and (r.data.get("subject") or {}).get("machine") == "project"]
-    if not reqs or max(reqs)[1] != rec["request_id"]:
+    if latest_system_request(view, project_id) != rec["request_id"]:
         return None
     classes = sorted({str(f["failure_class"]) for f in rec.get("failures") or () if isinstance(f, Mapping)
                       and f.get("failure_class")})
@@ -386,5 +412,5 @@ def system_failed(view: Any, project_id: str) -> bool:
 
 
 __all__ = ["SYSTEM_RECORD", "SystemVerification", "in_scope_criteria", "integrated_baseline", "integrated_candidate",
-           "system_evidence", "system_failed", "system_failure", "system_jobs", "system_scope", "system_versions"]
+           "latest_system_request", "not_current_system_record", "system_evidence", "system_failed", "system_failure", "system_jobs", "system_scope", "system_versions"]
 

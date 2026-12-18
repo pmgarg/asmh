@@ -21,7 +21,7 @@ from asmh.verify.service import (CheckResult, DockerExecutor, Executor, Executor
                                  RegressionSelection, VerificationPlan, VerificationRun, VerifierService,
                                  check_separation, freeze, select_levels, select_regression, snapshot_problems)
 from asmh.verify.integration import (IntegrationVerification, Reason, Reconciliation, integration_current,
-                                     integration_status, reconcile,
+                                     integration_status, j03_undecided, reconcile,
                                      verify_merge_tree)
 from asmh.verify.service import CONTROLLER
 from asmh.verify.recovery import (ACTION_TRANSITION, RECOVERY_GUARDS, RULE_FAILURE_LABELS, AccuracyReport,
@@ -60,7 +60,7 @@ __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set"
            "repair_allowed", "route", "rule_labels",
            "CheckResult", "DockerExecutor", "Executor", "ExecutorUnavailable", "FrozenCandidate", "RegressionSelection",
            "VerificationPlan", "VerificationRun", "VerifierService", "check_separation", "freeze", "select_levels",
-           "select_regression", "snapshot_problems", "IntegrationVerification", "Reason", "Reconciliation", "integration_current", "integration_status", "reconcile",
+           "select_regression", "snapshot_problems", "IntegrationVerification", "Reason", "Reconciliation", "integration_current", "integration_status", "j03_undecided", "reconcile",
            "verify_merge_tree", "CONTROLLER",
            "oracles", "RegisteredManifest", "RequirementsView", "RuntimeManifestRegistry", "obligation_digest", "require_active",
            "runtime_manifest_current", "BROWSER_IMAGE", "ProductSandbox", "ServiceSpec", "compare_sessions", "run_lifecycle", "runtime_verdict",
