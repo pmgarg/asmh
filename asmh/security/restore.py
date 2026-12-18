@@ -9,9 +9,10 @@ backup relative to the live store's newest event at drill time, i.e. the data a 
 and compares both with the targets. A drill whose checks fail is FAIL regardless of timing. The monthly schedule
 is a scheduler job (workstream A); continuous event-log shipping (RPO 0) is the core event log's (not here).
 
-`BackupSchedule` is the production job pair the control plane's maintenance jobs run (CP19-07): `backup()` (default
-daily) takes a full backup of the plane's stores into a new directory and records it (`record:backup`); `drill()`
-(default monthly, `ControlPlane.maintenance(restore=)`) restores the newest recorded backup into a fresh clean
+`BackupSchedule` is the job pair the control plane's maintenance jobs run once the plane's data protection is composed
+(`ControlPlane.compose_data_protection(backups_root=...)`, cp22 Fpolicy-05; CP19-07): `backup()` (daily) takes a full
+backup of the plane's stores into a new directory and records it (`record:backup`); `drill()` (monthly, or the
+`ControlPlane.maintenance(restore=)` override) restores the newest recorded backup into a fresh clean
 directory, records the report (`record:restore_drill`) and raises on FAIL, so the job shows FAILED and is retried.
 No backup at all, or a newest backup older than the RPO target, is a FAIL: a drill never passes on nothing.
 """
@@ -61,13 +62,16 @@ def _newest_event_ts(state: SqliteStateStore) -> str | None:
 
 
 def backup_all(stores: Mapping[str, str | os.PathLike], dest: str | os.PathLike, *,
-               clock: Callable[[], float] = time.time) -> dict[str, Any]:
-    """stores: {"state": <SqliteStateStore path>, "evidence": ..., "data": ...}; "state" is required."""
+               clock: Callable[[], float] = time.time, notes: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """stores: {"state": <SqliteStateStore path>, "evidence": ..., "data": ...}; "state" is required. `notes` are
+    recorded in the manifest (e.g. where the data keys are backed up, cp22 Fpolicy-08)."""
     if "state" not in stores:
         raise ValidationError("the state store (event log) is part of every backup")
     out = Path(dest)
     out.mkdir(parents=True, exist_ok=False)
     manifest = {"taken_at": clock(), "stores": {}}
+    if notes:
+        manifest["notes"] = dict(notes)
     for name, src in sorted(stores.items()):
         target = out / f"{name}.db"
         _copy(Path(src), target)
@@ -82,7 +86,11 @@ def backup_all(stores: Mapping[str, str | os.PathLike], dest: str | os.PathLike,
 
 def restore_drill(backup_dir: str | os.PathLike, clean_dir: str | os.PathLike, *, live_state: str | os.PathLike,
                   rpo_target_s: float, rto_target_s: float, clock: Callable[[], float] = time.time,
-                  parse_ts: Callable[[str], float]) -> dict[str, Any]:
+                  parse_ts: Callable[[str], float],
+                  verify_restored: Callable[[Path, Mapping[str, Any]], list[str]] | None = None) -> dict[str, Any]:
+    """`verify_restored(clean_dir, manifest)` (cp22 Fpolicy-08): store-specific proof that the restored copies are
+    usable beyond their row counts (e.g. a sample of the restored protected records decrypts to its digest); its
+    problems make the drill FAIL."""
     b, clean = Path(backup_dir), Path(clean_dir)
     if clean.exists() and any(clean.iterdir()):
         raise ValidationError("restore target must be a clean (empty) directory")
@@ -106,6 +114,11 @@ def restore_drill(backup_dir: str | os.PathLike, clean_dir: str | os.PathLike, *
         before = u.projections.digest()
     if rebuild(state) != before:
         problems.append("projections rebuilt from the restored log differ from the restored projections")
+    if verify_restored is not None:
+        try:
+            problems += list(verify_restored(clean, manifest))
+        except Exception as e:  # noqa: BLE001 - a check that cannot run proves nothing: FAIL
+            problems.append(f"restored stores could not be verified: {e!r}"[:300])
     rto = time.monotonic() - t0
     live = SqliteStateStore(live_state, verify_on_open=False)
     newest_live, newest_backup = _newest_event_ts(live), manifest.get("newest_event")
@@ -138,7 +151,9 @@ class BackupSchedule:
 
     def __init__(self, engine: Any, project_id: str, *, stores: Mapping[str, str | os.PathLike],
                  backups_root: str | os.PathLike, drills_root: str | os.PathLike, rpo_target_s: float = DAY_S,
-                 rto_target_s: float = 300.0, keep: int = 7, clock: Callable[[], float] = time.time):
+                 rto_target_s: float = 300.0, keep: int = 7, clock: Callable[[], float] = time.time,
+                 verify_restored: Callable[[Path, Mapping[str, Any]], list[str]] | None = None,
+                 notes: Mapping[str, Any] | None = None):
         path = getattr(engine.store, "path", None)
         if not isinstance(engine.store, SqliteStateStore) or not path:
             raise ValidationError("backups need the plane's durable SqliteStateStore")
@@ -150,6 +165,7 @@ class BackupSchedule:
         self.stores = {"state": path, **{k: os.fspath(v) for k, v in stores.items()}}
         self.backups_root, self.drills_root = Path(backups_root), Path(drills_root)
         self.rpo_target_s, self.rto_target_s, self.keep = rpo_target_s, rto_target_s, keep
+        self.verify_restored, self.notes = verify_restored, dict(notes or {})
 
     def _put(self, record: str, data: Mapping[str, Any]) -> str:
         rid = new_id("art")
@@ -166,7 +182,7 @@ class BackupSchedule:
         now = self.clock()
         dest = self.backups_root / f"backup-{int(now * 1000)}-{new_id('art')[-6:]}"
         self.backups_root.mkdir(parents=True, exist_ok=True)
-        manifest = backup_all(self.stores, dest, clock=lambda: now)
+        manifest = backup_all(self.stores, dest, clock=lambda: now, notes=self.notes)
         digest = hashlib.sha256((dest / "manifest.json").read_bytes()).hexdigest()
         data = {"project_id": self.project_id, "dir": dest.name, "taken_at": now, "manifest_sha256": digest,
                 "events": manifest["events"], "stores": sorted(manifest["stores"])}
@@ -193,7 +209,8 @@ class BackupSchedule:
                 try:
                     report = restore_drill(b, clean, live_state=self.stores["state"],
                                            rpo_target_s=self.rpo_target_s, rto_target_s=self.rto_target_s,
-                                           clock=lambda: now, parse_ts=event_ts)
+                                           clock=lambda: now, parse_ts=event_ts,
+                                           verify_restored=self.verify_restored)
                 finally:
                     shutil.rmtree(clean, ignore_errors=True)    # the drill proves the restore; it keeps no copy
                 problems += report["problems"]

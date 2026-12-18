@@ -20,6 +20,7 @@ If the log write fails the decision is not returned (the enforcement point raise
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 import re
 import threading
 import time
@@ -37,7 +38,8 @@ PAYLOAD = {"MODIFY": "modified_action", "ASK": "ask", "DEFER": "defer"}
 NO_BUNDLE = {"version": "none", "digest": "sha256:" + "0" * 64}
 
 
-STAGES = ("invalid_input", "floor", "no_bundle", "pdp_error", "pdp", "history", "modify", "invalid_decision")
+STAGES = ("invalid_input", "floor", "no_bundle", "pdp_error", "pdp", "history", "modify", "invalid_decision",
+          "approval")
 
 
 def enforcement(stage: str) -> dict[str, Any]:
@@ -49,7 +51,8 @@ def enforcement(stage: str) -> dict[str, Any]:
     if stage not in STAGES:
         stage = "unknown"
     floor = {"invalid_input": "not_reached", "floor": "denied", "unknown": "unknown"}.get(stage, "passed")
-    return {"stage": stage, "deny_floor": floor, "pdp": stage in ("pdp", "history", "modify", "invalid_decision")}
+    return {"stage": stage, "deny_floor": floor,
+            "pdp": stage in ("pdp", "history", "modify", "invalid_decision", "approval")}
 
 
 def redact(value: Any) -> Any:
@@ -81,15 +84,28 @@ class PolicyEngine:
         self._decision_validator = k5().validator("policy/decision.schema.json")
         self._lock = threading.Lock()
         self._denied: dict[tuple[str, str, str], int] = {}
-        for ev in store.iter_events():                     # rebuild the no-retry index from the durable log
-            if ev.type == "policy.decided":
-                self._note(ev.payload)
+        self._seq = 0                                      # the last log sequence folded into the index
+        with self._lock, store.read() as u:                # build the no-retry index from the durable log
+            self._catch_up(u)
 
     # ------------------------------------------------------------------ index of prior denials (FR-POL-08)
     def _note(self, payload: Mapping[str, Any]) -> None:
         if payload.get("decision") == "DENY" and payload.get("run_id"):
             k = (payload["run_id"], payload["action_type"], payload["params_digest"])
             self._denied[k] = self._denied.get(k, 0) + 1
+
+    def _catch_up(self, u: Any) -> None:
+        """cp22 Fpolicy-03 (b): fold every policy.decided event the durable log gained since the last fold, whoever
+        wrote it (another engine object or process on the same store), into the index. Caller holds self._lock."""
+        for ev in u.events.since(self._seq):
+            if ev.type == "policy.decided":
+                self._note(ev.payload)
+            self._seq = max(self._seq, ev.seq)
+
+    def refresh(self) -> None:
+        """Bring the no-retry index and the per-run rejection counts up to the durable log."""
+        with self._lock, self.store.read() as u:
+            self._catch_up(u)
 
     def prior_denials(self, run_id: str | None, action_type: str, params_digest: str) -> int:
         return self._denied.get((run_id, action_type, params_digest), 0) if run_id else 0
@@ -101,10 +117,24 @@ class PolicyEngine:
     def decide(self, raw_input: Mapping[str, Any], *, confinement: Confinement | None = None) -> dict[str, Any]:
         """`confinement`: the run's trusted write roots (from control-plane data, never from the input's params)."""
         start = time.perf_counter()
+        self.refresh()                                      # history from the durable log, not this object's memory
         inp, out, stage = self._evaluate(raw_input, confinement)
         latency_ms = round((time.perf_counter() - start) * 1000, 3)
-        self._log(inp, out, latency_ms, confinement, stage)
-        return out
+        return self._log(inp, out, latency_ms, confinement, stage)
+
+    def derived_deny(self, raw_input: Mapping[str, Any], decision: Mapping[str, Any], reason: str) -> dict[str, Any]:
+        """cp22 Fpolicy-03 (a): the DENY an ASK ends in when its approval was DENIED or EXPIRED, logged as its own
+        policy.decided event (same bundle and parameters as the ASK it follows, reasons + `reason`), so that it counts
+        toward the run's rejection limit and blocks a retry of the same parameters like any other DENY. Returns the
+        logged decision."""
+        out = {"decision_id": new_id("pol"), "decision": "DENY",
+               "reasons": list(decision.get("reasons") or []) + [reason], "obligations": [],
+               "params_digest": decision.get("params_digest") or self._params_digest(raw_input),
+               "bundle": dict(decision.get("bundle") or NO_BUNDLE)}
+        if list(self._decision_validator.iter_errors(out)):
+            out = {**out, "reasons": ["fail_closed", "invalid_decision"]}
+        inp = copy.deepcopy(dict(raw_input)) if isinstance(raw_input, Mapping) else {}
+        return self._log(inp, out, 0.0, None, "approval")
 
     def recheck(self, raw_input: Mapping[str, Any], *, confinement: Confinement | None = None) -> dict[str, Any]:
         """The same pipeline WITHOUT its own log write, for guards that re-decide inside a committing transaction
@@ -263,9 +293,22 @@ class PolicyEngine:
         with self._lock:
             try:
                 with self.store.transaction() as uow:
-                    uow.events.append(draft)
+                    # cp22 Fpolicy-03 (b): a DENY of these exact parameters for this run that another writer logged
+                    # after this decision was evaluated still refuses it (decided again in the log's transaction)
+                    self._catch_up(uow)
+                    run_id = payload["run_id"]
+                    if (run_id and out["decision"] != "DENY"
+                            and self.prior_denials(run_id, payload["action_type"], payload["params_digest"]) > 0):
+                        out = {"decision_id": out["decision_id"], "decision": "DENY", "reasons": ["retry_after_deny"],
+                               "obligations": [], "params_digest": out["params_digest"], "bundle": out["bundle"]}
+                        payload = {**payload, "decision": "DENY", "reasons": out["reasons"],
+                                   "enforcement": enforcement("history")}
+                        draft = replace(draft, payload=payload)
+                    ev = uow.events.append(draft)
             except ValidationError:
                 raise
             except Exception as e:  # noqa: BLE001 - log unavailable: the caller must not execute
                 raise Unavailable(f"decision log write failed: {e}") from e
             self._note(payload)
+            self._seq = max(self._seq, ev.seq)
+        return out

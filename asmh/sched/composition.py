@@ -53,6 +53,7 @@ from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mar
 from asmh.adapters.api import (run_checkpointer, IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
                                RunEndpoints, TrajectoryRecorder, register_runtime_effects)
 from asmh.policy.api import EngineBundleHighWater, PolicyBundleRegistry
+from asmh.policy.api import ASK_SUBJECT, policy_scope_binds
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, PolicyEnforcementPoint, compose_binds,
                              dispatch_by_machine, make_effects, run_permission_decider)
 from asmh.req.api import (REQUIREMENT_GUARDS, RESOLUTION_RECORD, RESOLUTION_SUBJECT, RequirementsService,
@@ -72,7 +73,7 @@ from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
 from asmh.sched.predicates import ControlPredicates
 from asmh.sched.project import CONTROL_PLANE, EXCLUSION_RECORD, ProjectLifecycle, system_failure_routed
-from asmh.sched.replanner import Replanner
+from asmh.sched.replanner import TASK_LIVE, Replanner
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER, criterion_requirement
 from asmh.sched.task_effects import TaskRunEffects, task_binds
 from asmh.sched.budget import BudgetControl
@@ -158,6 +159,29 @@ def _first_binds(*providers: Callable) -> Callable:
                 return b
         return None
     return binds
+
+
+POLICY_NODE_ID = "policy_bundle"     # a project's POLICY dependency node (FR-SM-07); its version is the bundle digest
+_APPROVAL_LIVE = (("approval", ("GRANTED", "REQUESTED")), ("waiver", ("REQUESTED", "ACTIVE")))
+
+
+def _policy_dependents(view: Any, digest: str) -> set[str]:
+    """Projects where something depends on a policy bundle other than `digest`: a live approval or waiver binding
+    another bundle digest, or a live task whose POLICY dependency_ref names another version (cp22 Fpolicy-02)."""
+    out: set[str] = set()
+    for machine, live in _APPROVAL_LIVE:
+        for p in view.projections(machine):
+            b = p.data.get("binds")
+            pd = b.get("policy_bundle_digest") if isinstance(b, Mapping) else None
+            if p.state in live and isinstance(pd, str) and pd != digest and isinstance(p.data.get("project_id"), str):
+                out.add(p.data["project_id"])
+    for t in view.projections("task"):
+        refs = t.data.get("dependency_refs") or []
+        if t.state in TASK_LIVE and isinstance(t.data.get("project_id"), str) and any(
+                isinstance(r, Mapping) and r.get("type") == "POLICY" and r.get("version") not in (None, digest)
+                for r in refs):
+            out.add(t.data["project_id"])
+    return out
 
 
 class ApprovalsPort:
@@ -617,6 +641,10 @@ class ControlPlane:
                                   lambda pid: self.protected_store_of(pid) if self.protected_store_of else None),
                               "judged_review": judged_review_binds,     # D: human judged review (CR-0017 part 2)
                               RESOLUTION_SUBJECT: request_resolution_binds,   # C: owner resolution (CR-0021)
+                              # B: policy ASK approvals (PEP run path, dep.add, the dependency view review) bind the
+                              # active signed bundle (cp22 Fpolicy-01: without it no policy ASK could be granted)
+                              **({ASK_SUBJECT: policy_scope_binds(self.policy_engine.registry)}
+                                 if self.policy_engine is not None else {}),
                               **dict(self.binds)}
         self.leases = LeaseManager(None, clock=self.clock.ts, ttl=self.lease_ttl)
         self.lifecycle = ProjectLifecycle()
@@ -718,6 +746,87 @@ class ControlPlane:
         self._dependencies: dict[str, DependencyController] = {}
         self.dispatcher.register("gate.evaluate", "C14.evaluator", self._gate_evaluate)
         self.dispatcher.register("checkpoint.tag_last_good", "C02.checkpoints", self.checkpoints.handle_tag_last_good)
+        self._data_protection: Any = None                  # compose_data_protection (cp22 Fpolicy-05)
+        # cp22 Fpolicy-02 (FR-SM-07/FR-GT-05): every activation of a new signed bundle is announced as a new POLICY
+        # version (Replanner.new_version) to the projects that depend on a bundle, in the fan-out's transaction
+        observe = getattr(getattr(self.policy_engine, "registry", None), "observe", None)
+        if callable(observe):
+            observe(lambda _loaded: self.announce_policy_bundle())
+
+    # ------------------------------------------------------------------- FR-GT-05 version announcements
+    def announce_policy_bundle(self) -> dict[str, dict[str, list[str]]]:
+        """Announce the active policy bundle as a new POLICY dependency version (Replanner.new_version: approvals ->
+        A04, waivers -> W05, tasks with a POLICY dependency_ref -> T20, replanning) to every project where something
+        depends on a policy bundle: a live approval or waiver that binds a policy bundle digest other than the active
+        one, or a task naming a POLICY dependency. Idempotent per (project, bundle digest): one announcement record per
+        version; the activation hook calls it and the `policy_version` maintenance job repeats it (an activation whose
+        announcement did not commit is announced at the next run). Returns project -> moved ids."""
+        active = self.policy_engine.registry.active() if self.policy_engine is not None else None
+        if active is None:
+            return {}
+        digest = active[0].ref()["digest"]
+        with self.store.read() as u:
+            view = ReadView(u)
+            projects = sorted(_policy_dependents(view, digest))
+        out = {}
+        for pid in projects:
+            out[pid] = self.replanner.new_version(
+                self.engine, project_id=pid, node={"type": "POLICY", "id": POLICY_NODE_ID, "version": digest},
+                actor={"id": CONTROL_PLANE, "kind": "service"}, idempotency_key=f"policy-version:{digest}")
+        return out
+
+    def compose_data_protection(self, *, data_root: Any, signer: Any, operations_project: str,
+                                backups_root: Any = None, drills_root: Any = None,
+                                other_stores: Mapping[str, Any] | None = None,
+                                retention_days: Mapping[tuple[str, str], int] | None = None,
+                                kms_backup_window_s: float = 7 * 86400.0) -> Any:
+        """S1.13.1/S1.13.2/S1.13.4 (NFR-PR-01/02/03/07) on this plane (cp22 Fpolicy-05): B's per-project encrypted,
+        data-classed ProtectedStore with its KMS under `data_root` (0700), the LifecycleJob (retention, legal holds,
+        crypto-shredding, signed deletion proofs by `signer` as asmh-lifecycle-manager, recorded on the plane), and,
+        with `backups_root`, the BackupSchedule over the plane's durable state store, the protected data store and
+        `other_stores` (e.g. {"evidence": path}). The KMS is NOT copied into data backups (crypto-shredding reaches
+        every backup); the drill proves the restored data decrypts with the KMS's keys. `maintenance(operations_project)`
+        then runs: data_lifecycle and kms_backup daily, backup daily, restore_drill monthly. Composed once."""
+        from pathlib import Path
+        from types import SimpleNamespace
+        from asmh.security.api import BackupSchedule, Kms, LifecycleJob, ProtectedStore, restored_sample_problems
+        if self._data_protection is not None:
+            raise Conflict("data protection is already composed on this control plane")
+        root = Path(data_root)
+        root.mkdir(parents=True, exist_ok=True)
+        os.chmod(root, 0o700)
+        kms = Kms(root / "kms.sqlite", clock=self.clock.ts, backup_window_s=kms_backup_window_s)
+        store = ProtectedStore(root / "protected.sqlite", kms, clock=self.clock.ts, retention_days=retention_days,
+                               log=lambda e: logging.getLogger("asmh.lifecycle").info("%s", dict(e)))
+        backups = None
+        if backups_root is not None:
+            backups = BackupSchedule(
+                self.engine, operations_project, stores={"data": store.path, **dict(other_stores or {})},
+                backups_root=backups_root, drills_root=drills_root or Path(backups_root).with_name("drills"),
+                clock=self.clock.ts,
+                verify_restored=lambda clean, m: restored_sample_problems(kms, clean / m["stores"]["data"]["file"],
+                                                                         live=store),
+                notes={"kms": "not in data backups: the KMS keeps its own wrapped-key snapshots (Kms.backup, rotated "
+                              f"after {kms_backup_window_s:.0f} s) so a destroyed data key leaves every backup"})
+        self._data_protection = SimpleNamespace(kms=kms, store=store, project=operations_project, backups=backups,
+                                                lifecycle=LifecycleJob(store, signer=signer, engine=self.engine))
+        return self._data_protection
+
+    def restale_approvals(self, project_id: str) -> list[str]:
+        """FR-GT-05 for every subject type (decisions, commits, test bodies, artifacts, evidence, policy bundles): the
+        project's live approvals and waivers whose subject's CURRENT binds digest is no longer the recorded one are
+        offered A04 / W05 (B's guard decides again). The maintenance sweep for versions that change outside a
+        Replanner announcement; use-time checks (approval_current, find_grant) stay the authority meanwhile."""
+        with self.store.read() as u:
+            due = self.approval_guards.stale_candidates(ReadView(u), project_id)
+        moved = []
+        for machine, rid in due:
+            try:
+                self.approvals.mark_stale(rid, machine=machine)
+                moved.append(rid)
+            except AsmhError:
+                pass                                        # decided again by the guard: not stale after all
+        return moved
 
     def _standin_parts(self) -> tuple[Mapping[str, Callable], Mapping[str, Callable]]:
         """Production: none. Only the test-only CheckpointControlPlane (tests/dev/test_integration_flow.py) overrides
@@ -1054,8 +1163,11 @@ class ControlPlane:
             {"inventory": inventory is not None, "suppliers": getattr(inventory, "suppliers", None) is not None})
 
         def build(start_request: Mapping) -> RoutedGateway:
-            g = RoutedGateway(ledger_run, requirements_of(start_request), routes, ledger, dict(transports),
-                              inventory=inventory, risk_class=risk_class, observed_version=observed_version,
+            # cp22 Fpolicy-07: the run's committed terms are a floor under the caller's: the project's risk class
+            # (the stricter one wins) and the task's recorded data classes (added to the run's requirements)
+            req, risk = self._run_model_terms(start_request.get("run_id"), requirements_of(start_request), risk_class)
+            g = RoutedGateway(ledger_run, req, routes, ledger, dict(transports),
+                              inventory=inventory, risk_class=risk, observed_version=observed_version,
                               run_budget=self.budget, run_id=start_request["run_id"], ledger_path=ledger_path,
                               reservation_purpose=reservation_purpose)
             cap = process_budget
@@ -1066,6 +1178,30 @@ class ControlPlane:
                 g.gateway.budget = cap
             return g
         return build
+
+    def _run_model_terms(self, run_id: Any, req: Any, risk_class: str) -> tuple[Any, str]:
+        """(requirements, risk class) for a run's model gateway, never weaker than committed state: the run's
+        project's `risk_class` when stricter than the caller's, and the run's task's `data_classes` added to the
+        requirements' (a route must then allow them). A run not in state keeps the caller's terms (its calls are
+        refused by the run budget, which reserves only for a committed run)."""
+        from dataclasses import replace as _replace
+        from asmh.sched.admission import RISK_ORDER
+        with self.store.read() as u:
+            run = u.projections.get("execution_run", run_id) if isinstance(run_id, str) else None
+            pid = run.data.get("project_id") if run is not None else None
+            project = u.projections.get("project", pid) if isinstance(pid, str) else None
+            task = u.projections.get("task", run.data.get("task_id")) if run is not None else None
+        if run is None:
+            return req, risk_class
+        committed_risk = (project.data.get("risk_class") if project is not None else None)
+        if committed_risk not in RISK_ORDER:
+            raise PolicyDenied(f"run {run_id}: its project has no committed risk class (the model route is refused)")
+        risk = max(risk_class, committed_risk, key=RISK_ORDER.index) if risk_class in RISK_ORDER else committed_risk
+        classes = frozenset(c for c in (task.data.get("data_classes") or ()) if isinstance(c, str)) \
+            if task is not None else frozenset()
+        if classes - frozenset(req.data_classes):
+            req = _replace(req, data_classes=frozenset(req.data_classes) | classes)
+        return req, risk
 
     def model_inventory_problems(self) -> list[str]:
         """Why this plane's model path does not enforce the model inventory (S1.17.3, FR-POL-12) and the supplier
@@ -1485,10 +1621,21 @@ class ControlPlane:
         # T10 once the lease runs out, instead of RUNNING forever (real-model run 9)
         jobs.register("lease_reap", HEARTBEAT, lambda: self.leases.reap(project_id))
         jobs.register("approval_expiry", 60.0, self.approvals.expire_due)
+        jobs.register("approval_restale", 60.0, lambda: self.restale_approvals(project_id))   # cp22 Fpolicy-02
+        if self.policy_engine is not None:
+            jobs.register("policy_version", 60.0, self.announce_policy_bundle)               # cp22 Fpolicy-02
         if self._reconciler is not None:          # S1.16.2: UNKNOWN intents are observed again until decided
             jobs.register("intent_reconcile", 60.0, self._reconciler.reconcile_pending)
         if project_id in self._gates:
             self._gates[project_id].register_jobs(jobs)
+        dp = self._data_protection
+        if dp is not None and project_id == dp.project:       # cp22 Fpolicy-05: the composed data protection jobs
+            jobs.register("data_lifecycle", 86400.0, dp.lifecycle.run)
+            jobs.register("kms_backup", 86400.0, dp.kms.backup)
+            if dp.backups is not None:
+                jobs.register("backup", 86400.0, dp.backups.backup)
+                if restore is None:
+                    restore = dp.backups.drill
         if restore is not None:
             jobs.register("restore_drill", restore_every_s, restore)
         # Fcore-01 (LLD C02.1 nightly chain verification + signed checkpoint, C02.3 weekly consistency check)

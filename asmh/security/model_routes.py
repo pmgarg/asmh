@@ -99,28 +99,37 @@ def choose_route(routes: Iterable[ModelRoute], req: RunRequirements) -> ModelRou
     raise PolicyDenied(f"no model route allows data classes {sorted(req.data_classes)} under the run's terms")
 
 
+_RESERVED_SLOT = "\ue000RESERVEDMAIL\ue001"
+# protocol fields of a Messages request that are never text to redact: block types, roles, ids, tool names, the
+# provider's thinking signature and encrypted/base64 payloads (changing them corrupts the request, not a secret)
+_STRUCTURAL = frozenset({"type", "role", "id", "tool_use_id", "name", "signature", "data", "media_type",
+                         "cache_control"})
+
+
 def redact_text(s: str) -> tuple[str, int]:
-    n = 0
+    """cp22 Fpolicy-06: the shared telemetry redactor's patterns (secret shapes incl. github_pat_ and bearer tokens,
+    secrets registered by the broker/egress proxy, e-mail, payment cards, SSN, IBAN, phone numbers), so the model
+    gateway is never narrower than telemetry. E-mail addresses under reserved never-resolving names stay (cp21)."""
+    from asmh.security.telemetry import DEFAULT as REDACTOR
+    kept: list[str] = []
 
-    def sub(pattern: re.Pattern[str], label: str, text: str) -> str:
-        nonlocal n
-        out, k = pattern.subn(label, text)
-        n += k
-        return out
-    s = sub(_SECRETS, "[REDACTED_SECRET]", s)
-
-    def mail(m: re.Match[str]) -> str:
-        nonlocal n
+    def keep(m: re.Match[str]) -> str:
         if _RESERVED_MAIL.search(m.group(0)):
-            return m.group(0)
-        n += 1
-        return "[REDACTED_EMAIL]"
-    return _EMAIL.sub(mail, s), n
+            kept.append(m.group(0))
+            return _RESERVED_SLOT
+        return m.group(0)
+    protected = _EMAIL.sub(keep, s) if "@" in s else s
+    out, n = REDACTOR.text(protected)
+    for addr in kept:
+        out = out.replace(_RESERVED_SLOT, addr, 1)
+    return out, n
 
 
 def redact_request(body: bytes) -> tuple[bytes, int]:
-    """Redact text in system, message content and tool results; anything unparseable is left for the gateway's own
-    checks to refuse."""
+    """Redact every text value of `system` and `messages` (text blocks, tool results, tool_use inputs at any depth,
+    thinking text; cp22 Fpolicy-06) except protocol fields (_STRUCTURAL). A thinking block whose text had to be
+    redacted no longer matches its signature: the provider refuses that request (fail closed, nothing leaks).
+    Anything unparseable is left for the gateway's own checks to refuse."""
     try:
         req = json.loads(body)
     except ValueError:
@@ -138,7 +147,7 @@ def redact_request(body: bytes) -> tuple[bytes, int]:
         if isinstance(v, list):
             return [walk(x) for x in v]
         if isinstance(v, dict):
-            return {k: (walk(x) if k in ("text", "content", "system", "input", "messages") else x) for k, x in v.items()}
+            return {k: (x if k in _STRUCTURAL else walk(x)) for k, x in v.items()}
         return v
     for key in ("system", "messages"):
         if key in req:

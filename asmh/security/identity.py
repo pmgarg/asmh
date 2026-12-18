@@ -93,6 +93,7 @@ class WorkloadIdentityIssuer:
         lease = self.leases.lease(run_id)
         if lease is None or lease[0] != fencing_token or lease[1] <= now:
             raise PolicyDenied("no valid lease for this run and fencing token: no identity is issued")
+        self._check_binding(run_id, task_id, project_id, PolicyDenied)
         exp = int(min(now + min(ttl_s, MAX_TTL_S), lease[1]))
         claims = {"iss": ISSUER, "sub": SUBJECT, "aud": audience, "run_id": run_id, "task_id": task_id,
                   "project_id": project_id, "fencing_token": fencing_token, "iat": int(now), "nbf": int(now),
@@ -129,7 +130,19 @@ class WorkloadIdentityIssuer:
         lease = self.leases.lease(claims.get("run_id", ""))
         if lease is None or lease[0] != claims.get("fencing_token") or lease[1] <= now:
             raise Conflict("run token no longer matches the run's current lease", run_id=claims.get("run_id"))
+        self._check_binding(claims.get("run_id", ""), claims.get("task_id"), claims.get("project_id"), PolicyDenied)
         return claims
+
+    def _check_binding(self, run_id: str, task_id: Any, project_id: Any, err: type) -> None:
+        """cp22 Fpolicy-09: the task and project claims are the run's COMMITTED task and project, never the caller's
+        word (require_project / ProjectScoped trust the project claim). A lease view that can read the run's record
+        (EngineRunLeases.binding) is asked; one that cannot (a bare test LeaseView) is not."""
+        binding = getattr(self.leases, "binding", None)
+        if not callable(binding):
+            return
+        b = binding(run_id)
+        if b is None or tuple(b) != (task_id, project_id):
+            raise err("the run token's task or project is not the run's committed task and project")
 
     def verify(self, token: str, audience: str = "control_plane_run_api"):
         from asmh.policy.api import RunToken
@@ -156,13 +169,25 @@ class EngineRunLeases:
             run = u.projections.get("execution_run", run_id)
             task_id = None if run is None else run.data.get("task_id")
             task = u.projections.get("task", task_id) if isinstance(task_id, str) else None
-        if task is None or task.data.get("current_run_id", run_id) != run_id:
+        # cp22 Fpolicy-09: a task lends its lease only to the run it names as current (no default to the asked run)
+        if task is None or task.data.get("current_run_id") != run_id:
             return None
         tok, lid, exp = task.data.get("lease_token"), task.data.get("lease_id"), task.data.get("lease_expires")
         if (lid is None or isinstance(tok, bool) or not isinstance(tok, int)
                 or isinstance(exp, bool) or not isinstance(exp, (int, float))):
             return None
         return tok, float(exp)
+
+
+    def binding(self, run_id: str) -> tuple[str, str] | None:
+        """(task id, project id) of the run's committed record, or None (cp22 Fpolicy-09)."""
+        if not is_id(run_id, "run"):
+            return None
+        with self.engine.store.read() as u:
+            run = u.projections.get("execution_run", run_id)
+        if run is None:
+            return None
+        return run.data.get("task_id"), run.data.get("project_id")
 
 
 def api_token_verifier(issuer: WorkloadIdentityIssuer, human: Callable[[str], Any] | None = None,

@@ -31,7 +31,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import PolicyDenied, ValidationError, record_digest, thaw
 from asmh.policy.floor import Confinement
-from asmh.policy.pep import DEFAULT_REJECTION_LIMIT, ApprovalRequired, PolicyEnforcementPoint
+from asmh.policy.pep import DEFAULT_REJECTION_LIMIT, ApprovalRequired, PolicyEnforcementPoint, RejectionLimitReached
 
 ACTION_TYPE = "tool.call"
 
@@ -81,8 +81,17 @@ class RunPermissionDecider:
             self.pep._ask(inp, d, lambda action: None)
         except ApprovalRequired:
             return d
-        except PolicyDenied:
-            return _as(d, "DENY", "ask_approval_denied_or_expired")
+        except PolicyDenied as e:
+            # cp22 Fpolicy-03: the PEP logged this DENY (its own policy.decided event, counted for the run); the
+            # answer is that logged decision, with the rejection limit when the run reached it
+            logged = e.extensions.get("decision") if isinstance(getattr(e, "extensions", None), Mapping) else None
+            out = dict(logged) if isinstance(logged, Mapping) and logged.get("decision") == "DENY" \
+                else _as(d, "DENY", "ask_approval_denied_or_expired")
+            if "ask_approval_denied_or_expired" not in out["reasons"]:
+                out["reasons"] = list(out["reasons"]) + ["ask_approval_denied_or_expired"]
+            if isinstance(e, RejectionLimitReached) or self.engine.run_denials(run.run_id) >= self.pep.rejection_limit:
+                out["reasons"] = list(out["reasons"]) + ["rejection_limit_reached"]
+            return out
         return _as(d, "ALLOW", "ask_approval_granted")
 
 

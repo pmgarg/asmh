@@ -41,11 +41,11 @@ from asmh.security.harness_release import deploy_harness, verify_harness_build  
 
 __all__ += ["deploy_harness", "verify_harness_build"]
 from asmh.security.privacy import (Kms, LifecycleJob, ProtectedStore, probe_tls,  # noqa: F401,E402
-                                   tls13_server_context)
+                                   restored_sample_problems, tls13_server_context)
 from asmh.security.restore import BackupSchedule, DrillFailed, backup_all, restore_drill  # noqa: F401,E402
 
 __all__ += ["Kms", "LifecycleJob", "ProtectedStore", "probe_tls", "tls13_server_context", "backup_all", "restore_drill",
-            "BackupSchedule", "DrillFailed"]
+            "BackupSchedule", "DrillFailed", "restored_sample_problems"]
 from asmh.security.ai_governance import ModelInventory, validate_profile  # noqa: F401,E402
 
 __all__ += ["ModelInventory", "validate_profile"]

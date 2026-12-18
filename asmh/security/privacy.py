@@ -44,9 +44,18 @@ LIFECYCLE = "asmh-lifecycle-manager"
 STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 
 
-def _db(path: str | os.PathLike) -> sqlite3.Connection:
+def _db(path: str | os.PathLike, *, secure_delete: bool = False) -> sqlite3.Connection:
     c = sqlite3.connect(os.fspath(path), isolation_level=None, check_same_thread=False)
-    c.execute("PRAGMA journal_mode=WAL")
+    if secure_delete:
+        # cp22 Fpolicy-04 (a): deleted content is overwritten with zeros in the database file (no destroyed key
+        # left in a free page or cell), and the file is not in WAL mode, so no old page image of a destroyed key
+        # survives in a write-ahead log beside it (see Kms.destroy)
+        c.execute("PRAGMA secure_delete=ON")
+        if c.execute("PRAGMA secure_delete").fetchone()[0] != 1:
+            raise PolicyDenied("this SQLite build cannot overwrite deleted content: crypto-shredding refused")
+        c.execute("PRAGMA journal_mode=DELETE")
+    else:
+        c.execute("PRAGMA journal_mode=WAL")
     return c
 
 
@@ -58,7 +67,9 @@ class Kms:
                  backup_window_s: float = 7 * 86400):
         self.path, self.clock, self.backup_window_s = Path(path), clock, backup_window_s
         new = not self.path.exists()
-        self._c = _db(self.path)
+        if not new:
+            _leave_wal(self.path)                          # a KMS file from before cp22: fold its WAL in first
+        self._c = _db(self.path, secure_delete=True)
         if new:
             os.chmod(self.path, 0o600)
         self._lock = threading.Lock()
@@ -94,8 +105,11 @@ class Kms:
                 raise PolicyDenied("data key does not unwrap with the project key") from e
 
     def destroy(self, record: str) -> bool:
+        """Crypto-shred `record`: its wrapped data key is deleted and its bytes overwritten in the file (secure_delete,
+        no write-ahead log). Idempotent: True when no key for `record` remains afterwards."""
         with self._lock:
-            return self._c.execute("DELETE FROM dek WHERE record=?", (record,)).rowcount == 1
+            self._c.execute("DELETE FROM dek WHERE record=?", (record,))
+            return self._c.execute("SELECT 1 FROM dek WHERE record=?", (record,)).fetchone() is None
 
     def project_keys_distinct(self) -> bool:
         keys = [r[0] for r in self._c.execute("SELECT key FROM kek")]
@@ -141,7 +155,10 @@ class ProtectedStore:
                 retain_until REAL NOT NULL, meta TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS hold (project TEXT NOT NULL, scope TEXT NOT NULL, by TEXT NOT NULL,
                 reason TEXT NOT NULL, PRIMARY KEY (project, scope));
-            CREATE TABLE IF NOT EXISTS proof (id TEXT PRIMARY KEY, project TEXT NOT NULL, envelope TEXT NOT NULL);""")
+            CREATE TABLE IF NOT EXISTS proof (id TEXT PRIMARY KEY, project TEXT NOT NULL, envelope TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS proof_body (id TEXT PRIMARY KEY, body TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, project TEXT NOT NULL, reason TEXT NOT NULL,
+                at REAL NOT NULL, records TEXT NOT NULL);""")
 
     def _days(self, project: str, data_class: str) -> int:
         return int(self.retention.get((project, data_class), DEFAULT_RETENTION_DAYS[data_class]))
@@ -203,48 +220,103 @@ class ProtectedStore:
                                (project, record, f"class:{data_class}")).fetchone() is not None
 
     def delete(self, project_id: str, record_ids: Iterable[str], *, reason: str, signer: Any) -> dict[str, Any]:
+        """Delete (or, for audit-retained classes, crypto-shred) the records and return the signed proof.
+
+        cp22 Fpolicy-04 (b): a durable PENDING deletion intent (proof id, project, reason, record ids) is written
+        BEFORE any key is destroyed or row changed, and removed in the transaction that stores the signed proof. A
+        signer failure or a crash in between leaves the intent, and `complete_pending` (run first by every
+        `retention_job`) finishes it: no record is ever deleted without its proof being produced eventually."""
+        ids = list(dict.fromkeys(record_ids))
+        proof_id = new_id("evd")
+        self._c.execute("INSERT INTO pending VALUES (?,?,?,?,?)",
+                        (proof_id, project_id, reason, self.clock(), json.dumps(ids)))
+        return self._complete(proof_id, project_id, reason, ids, signer)
+
+    def _apply(self, project_id: str, rid: str, reason: str, done: Mapping[str, str]) -> dict[str, Any]:
+        r = self._c.execute("SELECT class, digest, status FROM rec WHERE id=? AND project=?",
+                            (rid, project_id)).fetchone()
+        if r is None:
+            return {"record": rid, "outcome": "NOT_FOUND"}
+        cls, digest, status = r
+        if status != "ACTIVE":
+            if rid in done:                    # this intent already deleted it before an interruption
+                self.kms.destroy(rid)          # idempotent: the key is gone either way
+                return {"record": rid, "digest": digest, "outcome": done[rid]}
+            return {"record": rid, "digest": digest, "outcome": status}
+        if self._held(project_id, rid, cls):
+            self.log({"event": "deletion.conflict", "project_id": project_id, "record": rid,
+                      "reason": "legal hold", "request": reason})
+            return {"record": rid, "digest": digest, "outcome": "RETAINED_LEGAL_HOLD"}
+        if not self.kms.destroy(rid):                                # crypto-shred: no key anywhere live
+            raise PolicyDenied(f"the data key of {rid} could not be destroyed")
+        if cls in AUDIT_RETAINED:
+            self._c.execute("UPDATE rec SET ct=NULL, nonce=NULL, status='SHREDDED' WHERE id=?", (rid,))
+            return {"record": rid, "digest": digest, "outcome": "SHREDDED_DIGEST_RETAINED"}
+        self._c.execute("UPDATE rec SET ct=NULL, nonce=NULL, meta='{}', status='DELETED' WHERE id=?", (rid,))
+        return {"record": rid, "digest": digest, "outcome": "DELETED"}
+
+    def _complete(self, proof_id: str, project_id: str, reason: str, ids: list[str], signer: Any) -> dict[str, Any]:
+        row = self._c.execute("SELECT records FROM pending WHERE id=?", (proof_id,)).fetchone()
+        done: dict[str, str] = {}
+        if row is not None:
+            raw = json.loads(row[0])
+            done = dict(raw.get("done") or {}) if isinstance(raw, dict) else {}
         outcomes = []
-        for rid in record_ids:
-            r = self._c.execute("SELECT class, digest, status FROM rec WHERE id=? AND project=?",
-                                (rid, project_id)).fetchone()
-            if r is None:
-                outcomes.append({"record": rid, "outcome": "NOT_FOUND"})
-                continue
-            cls, digest, status = r
-            if status != "ACTIVE":
-                outcomes.append({"record": rid, "digest": digest, "outcome": status})
-                continue
-            if self._held(project_id, rid, cls):
-                self.log({"event": "deletion.conflict", "project_id": project_id, "record": rid,
-                          "reason": "legal hold", "request": reason})
-                outcomes.append({"record": rid, "digest": digest, "outcome": "RETAINED_LEGAL_HOLD"})
-                continue
-            self.kms.destroy(rid)                                    # crypto-shred: no key anywhere live
-            if cls in AUDIT_RETAINED:
-                self._c.execute("UPDATE rec SET ct=NULL, nonce=NULL, status='SHREDDED' WHERE id=?", (rid,))
-                outcomes.append({"record": rid, "digest": digest, "outcome": "SHREDDED_DIGEST_RETAINED"})
-            else:
-                self._c.execute("UPDATE rec SET ct=NULL, nonce=NULL, meta='{}', status='DELETED' WHERE id=?", (rid,))
-                outcomes.append({"record": rid, "digest": digest, "outcome": "DELETED"})
-        proof = {"proof_id": new_id("evd"), "project_id": project_id, "reason": reason,
+        for rid in ids:
+            o = self._apply(project_id, rid, reason, done)
+            if o["outcome"] in ("DELETED", "SHREDDED_DIGEST_RETAINED") and rid not in done:
+                done[rid] = o["outcome"]
+                self._c.execute("UPDATE pending SET records=? WHERE id=?",
+                                (json.dumps({"ids": ids, "done": done}), proof_id))
+            outcomes.append(o)
+        proof = {"proof_id": proof_id, "project_id": project_id, "reason": reason,
                  "at": self.clock(), "records": outcomes}
         st = {"_type": STATEMENT_TYPE, "predicateType": DELETION_PREDICATE, "predicate": proof,
               "subject": [{"name": o["record"], "digest": {"sha256": o["digest"].split(":", 1)[1]}}
                           for o in outcomes if o.get("digest")] or [{"name": proof["proof_id"],
                                                                      "digest": {"sha256": "0" * 64}}]}
         env = signer.sign(LIFECYCLE, canonical_json(st), IN_TOTO_PAYLOAD_TYPE)
-        self._c.execute("INSERT INTO proof VALUES (?,?,?)", (proof["proof_id"], project_id, json.dumps(env)))
+        self._c.execute("BEGIN IMMEDIATE")
+        try:
+            self._c.execute("INSERT INTO proof VALUES (?,?,?)", (proof["proof_id"], project_id, json.dumps(env)))
+            self._c.execute("INSERT INTO proof_body VALUES (?,?)", (proof["proof_id"], json.dumps(proof)))
+            self._c.execute("DELETE FROM pending WHERE id=?", (proof_id,))
+            self._c.execute("COMMIT")
+        except BaseException:
+            self._c.execute("ROLLBACK")
+            raise
         self.log({"event": "deletion.completed", "project_id": project_id, "proof_id": proof["proof_id"],
                   "records": len(outcomes)})
         return {"proof": proof, "envelope": env}
 
+    def pending_deletions(self) -> list[str]:
+        return [r[0] for r in self._c.execute("SELECT id FROM pending ORDER BY at, id")]
+
+    def complete_pending(self, *, signer: Any) -> list[dict[str, Any]]:
+        """Finish every deletion intent an earlier run left (signer down, crash): destroy what is left and sign the
+        proof. Raises (and keeps the intent) while the signer is unavailable."""
+        out = []
+        for pid, project, reason, records in self._c.execute(
+                "SELECT id, project, reason, records FROM pending ORDER BY at, id").fetchall():
+            raw = json.loads(records)
+            ids = list(raw["ids"]) if isinstance(raw, dict) else list(raw)
+            out.append(self._complete(pid, project, reason, ids, signer))
+        return out
+
+    def proofs(self) -> list[dict[str, Any]]:
+        """Every stored deletion proof with its envelope: [{"proof": ..., "envelope": ...}]."""
+        return [{"proof": json.loads(b), "envelope": json.loads(e)} for b, e in self._c.execute(
+            "SELECT b.body, p.envelope FROM proof_body b JOIN proof p ON p.id = b.id ORDER BY b.id")]
+
     def retention_job(self, *, signer: Any) -> list[dict[str, Any]]:
+        out = self.complete_pending(signer=signer)          # an interrupted deletion gets its proof first
         now = self.clock()
         due: dict[str, list[str]] = {}
         for rid, project in self._c.execute("SELECT id, project FROM rec WHERE status='ACTIVE' AND retain_until<=?",
-                                            (now,)):
+                                            (now,)).fetchall():
             due.setdefault(project, []).append(rid)
-        return [self.delete(p, ids, reason="retention period expired", signer=signer) for p, ids in sorted(due.items())]
+        return out + [self.delete(p, ids, reason="retention period expired", signer=signer)
+                      for p, ids in sorted(due.items())]
 
     def backup(self, dest: str | os.PathLike) -> None:
         """Data backup (ciphertext and metadata only; keys stay in the KMS)."""
@@ -252,6 +324,53 @@ class ProtectedStore:
         with out:
             self._c.backup(out)
         out.close()
+
+
+def restored_sample_problems(kms: "Kms", data_file: str | os.PathLike, *, live: "ProtectedStore | None" = None,
+                             sample: int = 8) -> list[str]:
+    """cp22 Fpolicy-08: decrypt up to `sample` ACTIVE records of a RESTORED protected data file with the KMS's data
+    keys and compare each with its recorded plaintext digest. A record without a key is expected only when the live
+    store deleted or shredded it since the backup; a key missing for a record the live store still holds (a lost or
+    unbacked KMS), or a record that does not decrypt to its digest, is a problem."""
+    c = sqlite3.connect(f"file:{os.fspath(data_file)}?mode=ro", uri=True)
+    try:
+        rows = c.execute("SELECT id, project, class, nonce, ct, digest FROM rec WHERE status='ACTIVE' "
+                         "ORDER BY created DESC LIMIT ?", (int(sample),)).fetchall()
+    finally:
+        c.close()
+    problems: list[str] = []
+    for rid, project, cls, nonce, ct, digest in rows:
+        try:
+            dek = kms.data_key(project, rid)
+        except PolicyDenied as e:
+            problems.append(f"{rid}: {e}")
+            continue
+        if dek is None:
+            try:
+                still = live is None or live.get(rid).status == "ACTIVE"
+            except NotFound:
+                still = True
+            if still:
+                problems.append(f"{rid}: no data key for a record that is not deleted (the KMS cannot decrypt it)")
+            continue                                       # shredded after the backup: unreadable by design
+        try:
+            plain = AESGCM(dek).decrypt(nonce, ct, ProtectedStore._aad(rid, project, cls))
+        except Exception as e:  # noqa: BLE001 - authentication failure: the restored ciphertext is not usable
+            problems.append(f"{rid}: restored ciphertext does not decrypt ({type(e).__name__})")
+            continue
+        if "sha256:" + hashlib.sha256(plain).hexdigest() != digest:
+            problems.append(f"{rid}: restored content differs from its digest")
+    return problems
+
+
+def _leave_wal(path: Path) -> None:
+    """Checkpoint and leave WAL mode on an existing file (its -wal file holds old page images)."""
+    c = sqlite3.connect(os.fspath(path), isolation_level=None)
+    try:
+        c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        c.execute("PRAGMA journal_mode=DELETE")
+    finally:
+        c.close()
 
 
 # ---- in transit (NFR-PR-04) --------------------------------------------------------------------------------
@@ -272,7 +391,13 @@ class LifecycleJob:
 
     def run(self) -> dict[str, Any]:
         outs = self.store.retention_job(signer=self.signer)
-        for out in outs:
+        recorded = {o["proof"]["proof_id"] for o in outs}
+        # cp22 Fpolicy-04 (b): a proof the store kept whose plane record did not commit (the process stopped between
+        # the two) is recorded now
+        with self.engine.store.read() as u:
+            missing = [o for o in self.store.proofs() if o["proof"]["proof_id"] not in recorded and u.projections.get(
+                f"record:{DELETION_RECORD}", o["proof"]["proof_id"].replace("evd_", "art_", 1)) is None]
+        for out in outs + missing:
             proof = out["proof"]
             self.engine.put_record(DELETION_RECORD, proof["proof_id"].replace("evd_", "art_", 1),
                                    {"proof_id": proof["proof_id"], "project_id": proof["project_id"],
@@ -283,7 +408,7 @@ class LifecycleJob:
                                    project_id=proof["project_id"], actor=dict(LIFECYCLE_ACTOR),
                                    idempotency_key=proof["proof_id"])
         rotated = self.store.kms.rotate_backups()
-        return {"proofs": [o["proof"]["proof_id"] for o in outs], "kms_backups_rotated": rotated}
+        return {"proofs": [o["proof"]["proof_id"] for o in outs + missing], "kms_backups_rotated": rotated}
 
 
 def tls13_server_context(certfile: str, keyfile: str) -> ssl.SSLContext:

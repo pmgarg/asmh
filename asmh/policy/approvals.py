@@ -254,12 +254,32 @@ def find_grant(view: ReadView, project_id: str, action: str, target: str, params
     return None
 
 
-def scope_outcome(view: ReadView, project_id: str, action: str, target: str, params_digest: str | None
-                  ) -> tuple[str, str] | None:
-    """The newest record for exactly this scope that is still pending or that refused it: (id, state)."""
+def superseded_requests(view: ReadView, project_id: str, action: str, target: str, params_digest: str | None,
+                        current_binds_digest: str) -> list[str]:
+    """REQUESTED records for exactly this scope that bind another digest than `current_binds_digest` (e.g. the
+    policy bundle they were asked under is no longer the active one): no grant can ever be accepted for them (A01
+    binds_digest_current), so they are stale (FR-GT-05), never "waiting" (cp22 Fpolicy-02)."""
+    return [p.entity_id for p in view.projections("approval")
+            if p.state == "REQUESTED" and p.data.get("project_id") == project_id
+            and (p.data.get("scope") or {}).get("action") == action
+            and (p.data.get("scope") or {}).get("target") == target
+            and (p.data.get("scope") or {}).get("params_digest") == params_digest
+            and p.data.get("binds_digest") != current_binds_digest]
+
+
+def scope_outcome(view: ReadView, project_id: str, action: str, target: str, params_digest: str | None,
+                  current_binds_digest: str | None = None) -> tuple[str, str] | None:
+    """The newest record for exactly this scope that is still pending or that refused it: (id, state).
+    With `current_binds_digest` (cp22 Fpolicy-02), a REQUESTED or EXPIRED record that binds another digest (asked
+    under a superseded policy bundle) is not an outcome for the current binding: it never answers "waiting" or
+    "expired" for it, so a routine bundle update does not turn a pending ASK into a permanent DENY. A DENIED record
+    stays a refusal whatever it binds (a human said no to exactly these parameters)."""
     best: tuple[tuple[str, int], str, str] | None = None
     for p in view.projections("approval"):
         d, s = p.data, p.data.get("scope") or {}
+        if (current_binds_digest is not None and p.state in ("REQUESTED", "EXPIRED")
+                and d.get("binds_digest") != current_binds_digest):
+            continue
         if (d.get("project_id") == project_id and s.get("action") == action and s.get("target") == target
                 and s.get("params_digest") == params_digest and p.state in ("REQUESTED", "DENIED", "EXPIRED")):
             key = (d.get("created_at", ""), p.last_seq)
@@ -331,6 +351,27 @@ class ApprovalGuards:
             return None
         binds = provider(view, subject[1])
         return None if binds is None else binds_digest(binds)
+
+    def stale_candidates(self, view: ReadView, project_id: str) -> list[tuple[str, str]]:
+        """(machine, id) of the project's live approvals (GRANTED, REQUESTED) and waivers (REQUESTED, ACTIVE) whose
+        subject's current binds digest is not the recorded one (or can no longer be bound): the records A04 / W05's
+        guard `dependency_new_version` would move to STALE (FR-GT-05; cp22 Fpolicy-02). Subjects with no provider here
+        are left alone (the guard's "unknown subject")."""
+        out: list[tuple[str, str]] = []
+        for machine, live in (("approval", ("GRANTED", "REQUESTED")), ("waiver", ("REQUESTED", "ACTIVE"))):
+            for p in view.projections(machine):
+                d = p.data
+                subject = _subject(d)
+                if p.state not in live or d.get("project_id") != project_id or subject is None \
+                        or subject[0] not in self.subject_binds:
+                    continue
+                try:
+                    current = self.current_digest(view, subject)
+                except Exception:  # noqa: BLE001 - a failing provider: the guard and the use-time checks decide
+                    continue
+                if current != d.get("binds_digest"):
+                    out.append((machine, p.entity_id))
+        return out
 
     # -------------------------------------------------------------------------- CR-0012 evaluation operator
     def operator_allowed(self, ctx: GuardContext) -> tuple[bool, str]:
@@ -939,6 +980,18 @@ class ApprovalService:
             return find_grant(ReadView(u), project_id, action, target, params_digest, current_binds_digest,
                               self.clock())
 
-    def scope_outcome(self, project_id: str, action: str, target: str, params_digest: str | None):
+    def scope_outcome(self, project_id: str, action: str, target: str, params_digest: str | None,
+                      current_binds_digest: str | None = None):
+        """With `current_binds_digest` (cp22 Fpolicy-02): REQUESTED records of the scope that bind another digest are
+        first offered A04 (STALE; the guard decides) and records of another binding are no outcome for this one."""
+        if current_binds_digest is not None:
+            with self.engine.store.read() as u:
+                stale = superseded_requests(ReadView(u), project_id, action, target, params_digest,
+                                            current_binds_digest)
+            for rid in stale:
+                try:
+                    self.mark_stale(rid)
+                except AsmhError:     # the guard refused (no binds provider for the subject): still skipped below
+                    pass
         with self.engine.store.read() as u:
-            return scope_outcome(ReadView(u), project_id, action, target, params_digest)
+            return scope_outcome(ReadView(u), project_id, action, target, params_digest, current_binds_digest)
