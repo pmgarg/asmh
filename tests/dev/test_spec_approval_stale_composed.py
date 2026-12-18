@@ -26,8 +26,19 @@ def test_superseding_a_requirement_marks_its_spec_approval_stale_in_the_same_tra
     assert p.state("requirement", rid) == "SUPERSEDED"
     assert p.proj("approval", old.entity_id).state == "STALE"
     # approvals whose binding still holds stay GRANTED (the discovery approval, the design reviews)
-    others = [a for a in p.listing("approval") if a.data.get("kind") != "SPEC"]
+    # checkpoint 23 B2 (C06.7): the human REQUIREMENT_REVIEW approvals bind a requirement SET; every set reviewed here
+    # holds the superseded version, so their binding no longer holds and B marks them STALE in the same transaction
+    # (each checked below); every other approval keeps its GRANTED state
+    def set_review(a):
+        return thaw(a.data).get("subject", {}).get("type") == "requirement_review"
+    others = [a for a in p.listing("approval") if a.data.get("kind") != "SPEC" and not set_review(a)]
     assert others and all(a.state == "GRANTED" for a in others), [(a.data.get("kind"), a.state) for a in others]
+    reviews = [a for a in p.listing("approval") if set_review(a)]
+    assert reviews, "the SPEC approvals were granted without a requirement review"
+    for a in reviews:
+        bound = p.proj("record:requirement_review", thaw(a.data)["subject"]["id"]).data["set"]
+        assert {"id": rid, "version": 1} in [{"id": e["id"], "version": e["version"]} for e in bound], bound
+        assert a.state == "STALE", (a.entity_id, a.state)
     # v2's SPEC approval binds a coverage report taken over the spec as it is after Q04 (C: a pending successor
     # replaces its predecessor in the judged set), so the supersession leaves it current: approved once, not twice
     assert p.proj("approval", fresh.entity_id).state == "GRANTED"
@@ -35,3 +46,8 @@ def test_superseding_a_requirement_marks_its_spec_approval_stale_in_the_same_tra
         stale = [e for e in u.events.since(0) if e.envelope["subject"]["id"] == old.entity_id
                  and e.envelope.get("transition_id") == "A04"]
     assert len(stale) == 1 and stale[0].envelope.get("causation_id") in set(res.event_ids)
+    with store.read() as u:
+        review_stale = [e for e in u.events.since(0) if e.envelope.get("transition_id") == "A04"
+                        and e.envelope["subject"]["id"] in {a.entity_id for a in reviews}]
+    assert len(review_stale) == len(reviews)
+    assert all(e.envelope.get("causation_id") in set(res.event_ids) for e in review_stale)
