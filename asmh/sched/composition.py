@@ -2367,9 +2367,15 @@ class ControlPlane:
         parked and alerted: never dropped)."""
         if project_id in self._gates:
             raise ValidationError(f"project {project_id} already has its gate service")
-        svc = GateService(self.engine, catalogue or core_catalogue(), project_id, inputs=inputs,
+        base = catalogue or core_catalogue()
+        # checkpoint 24 (FR-VR-28, S1.17.4 open integration item): the SECURITY gate of a project whose active profile
+        # needs a threat model carries the obligations derived from its current reviewed model, read per evaluation
+        catalogue_of = None if catalogue is not None else (
+            lambda view: threat_model.security_catalogue(base, view, project_id, profiles=self._profiles(view, project_id)))
+        svc = GateService(self.engine, base, project_id, inputs=inputs,
                           evidence=StoreEvidence(evidence_store, evidence_status),
-                          current_binds=current_binds or self.approval_guards.current_digest, clock=self.clock.dt)
+                          current_binds=current_binds or self.approval_guards.current_digest, clock=self.clock.dt,
+                          catalogue_of=catalogue_of)
         svc.connect_revocations(evidence_store)          # B's on_revocation -> gates resting on it go STALE (A04)
         self._gates[project_id] = svc
         return svc

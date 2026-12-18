@@ -482,3 +482,128 @@ def test_at_fr_vr_39_session_records_the_product_sandbox_and_coding_agents_are_r
     refused = {(e.principal, e.kind) for e in s.store.access_log() if not e.allowed}
     assert {("agent_role:builder", k) for k in ("session", "evidence", "protected_journey")} <= refused
     assert s.store.verify_log() == []
+
+
+# ================================================================== AT-FR-POL-12 (S1.17.3) on the composed plane
+def test_at_fr_pol_12_the_planes_model_gateway_refuses_uninventoried_models_and_requalifies_on_model_change(tmp_path):
+    """Proves AT-FR-POL-12 on the composed control plane (durable SQLite store, a committed build run): the model
+    gateway the plane builds for the run (C's model_gateway_for port, B's RoutedGateway with the ModelInventory and its
+    supplier register) refuses an uninventoried model and an inventoried but unqualified one before anything reaches
+    the provider; a qualified model is forwarded; when the provider serves a different model version the next call is
+    refused and the entry needs requalification, which only a human can grant, after which calls are forwarded again.
+    Proves AT-FR-POL-13 (unqualified supplier refused) on the same composed path: a model of an unqualified supplier is
+    refused at the call and cannot even be qualified until a human qualifies the supplier."""
+    import json
+    from asmh.policy.risk import SupplierRegister
+    from asmh.security.ai_governance import ModelInventory
+    from asmh.security.api import RunRequirements, ScriptedTransport
+    from tests.dev import test_integration_flow as IF
+    from tests.dev.test_ai_governance import PROFILE
+    from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, ROUTE
+    from tests.dev.test_risk_supplier_baseline import qrec
+
+    ws = IF._workspace(tmp_path)
+    p = IF.Platform(SqliteStateStore(tmp_path / "state.db"), workspace_of=lambda run: ws)
+    _, impl = IF.to_implementation(p, budget={"tokens": 60000, "cost_usd": 1.0, "wall_seconds": 86400})
+    p.tick()
+    IF.run_task(p, impl)
+    run = p.proj("task", impl).data["current_run_id"]
+    owner = {"id": "olivia", "kind": "human"}
+    PROVIDER = ROUTE.gateway.upstream_host                          # the route's provider host (scripted, no spend)
+    at = "2026-12-12T00:00:00.000Z"
+    suppliers = SupplierRegister(p.eng, project_id=p.prj)
+    inv = ModelInventory(p.eng, PROFILE, project_id=p.prj, suppliers=suppliers)
+    inv.inventory(provider=PROVIDER, model_id="claude-haiku-5-5", limitations=["no images in phase 1"],
+                  risk_classes=["LOW", "MEDIUM"], owner=owner, actor=owner)
+    served = {"version": "2026-10-01"}
+    forwarded = []
+
+    def upstream(path, headers, body):
+        forwarded.append(json.loads(body))
+        return 200, "application/json", json.dumps({"usage": {"input_tokens": 20, "output_tokens": 10}}).encode()
+    gateway_for = p.cp.model_gateway_for(ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
+                                         transports={"public": ScriptedTransport(upstream)},
+                                         requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"})),
+                                         inventory=inv, observed_version=lambda model: served["version"])
+    assert p.cp.model_inventory_problems() == []                 # every composed gateway enforces inventory + suppliers
+    gw = gateway_for({"run_id": run})
+
+    def call(model):
+        body = json.dumps({"model": model, "max_tokens": 16, "messages": [{"role": "user", "content": "hi"}]}).encode()
+        st, _c, out = gw.handle("/v1/messages", {"content-type": "application/json"}, body)
+        assert st in (200, 429), out
+        return st if st == 200 else (st, json.loads(out))
+    with pytest.raises(PolicyDenied, match="supplier .* is not qualified"):
+        call("claude-haiku-5-5")                                 # FR-POL-13: the provider is an unqualified supplier
+    with pytest.raises(PolicyDenied, match="not qualified"):
+        inv.qualify(provider=PROVIDER, model_id="claude-haiku-5-5", model_version="2026-10-01",
+                    evidence=["conformance-probe:sha256:" + "a" * 64], actor=owner, at=at)
+    suppliers.qualify(kind="MODEL", identity=PROVIDER, record=qrec(PROVIDER), actor=owner, at=at)
+    with pytest.raises(PolicyDenied, match="NOT_QUALIFIED"):
+        call("claude-haiku-5-5")                                 # inventoried, the model itself not yet qualified
+    assert forwarded == []
+    inv.qualify(provider=PROVIDER, model_id="claude-haiku-5-5", model_version="2026-10-01",
+                evidence=["conformance-probe:sha256:" + "a" * 64], actor=owner, at=at)
+    assert call("claude-haiku-5-5") == 200 and len(forwarded) == 1
+    with pytest.raises(PolicyDenied, match="not in the AI model inventory"):
+        call("claude-opus-5-5")                                  # uninventoried
+    served["version"] = "2026-12-01"                             # the provider changed the model behind the name
+    with pytest.raises(PolicyDenied, match="requalification"):
+        call("claude-haiku-5-5")
+    assert inv.entry(PROVIDER, "claude-haiku-5-5")["qualification"]["status"] == "REQUALIFICATION_REQUIRED"
+    with pytest.raises(PolicyDenied):
+        inv.qualify(provider=PROVIDER, model_id="claude-haiku-5-5", model_version="2026-12-01",
+                    evidence=["probe-2"], actor={"id": "asmh-router", "kind": "service"}, at=at)
+    inv.qualify(provider=PROVIDER, model_id="claude-haiku-5-5", model_version="2026-12-01",
+                evidence=["probe-2"], actor=owner, at=at)
+    assert call("claude-haiku-5-5") == 200 and len(forwarded) == 2
+
+
+# ================================================================== AT-FR-VR-28 (S1.17.4) on the composed plane
+@pytest.mark.parametrize("kind", ["sqlite"])
+def test_at_fr_vr_28_derived_security_obligations_are_items_of_the_composed_security_gate(kind, tmp_path):
+    """Proves AT-FR-VR-28 clause 2 on the composed control plane: the SECURITY gate that ControlPlane.gates() builds for
+    a Web/SaaS project carries every obligation derived from the current reviewed threat model as a mandatory,
+    non-waivable item (so core SECURITY evidence alone never passes it); while the project has no current reviewed
+    model the gate carries a mandatory item no evidence can satisfy (fail closed); a project without the profile keeps
+    the core catalogue. (Clause 1, SPEC refused without a model: tests/dev/test_threat_model_composed.py.)"""
+    from asmh.gates.api import ApplicabilityContext, GateInputs
+    from asmh.thread.api import CurrentVersions
+    from asmh.verify import threat_model as TM
+    from tests.dev import test_integration_flow as IF
+    from tests.dev.test_threat_model import ALICE, ROLES as TROLES, SEC, WEB, model
+
+    current = CurrentVersions(source_commit="c" * 40, artifact_digests=frozenset({"sha256:" + "a" * 64}), suites={},
+                              environment_digest=IF.ENV, policy_bundle_digest=IF.POL)
+    inp = GateInputs("PRE_STAGING_CHECKS", ApplicabilityContext("MEDIUM", {"CODE"}), current,
+                     required_artifacts=("sha256:" + "a" * 64,))
+
+    class NoEvidence:                   # B's store with nothing in it: the items themselves are what is checked
+        def snapshot(self, gate, items, inputs, project_id):
+            return (), []
+
+        def on_revocation(self, fn):
+            pass
+    p = IF.Platform(SqliteStateStore(tmp_path / "web.db"), profiles_of=lambda pid: WEB)
+    IF.to_requirements(p)
+    svc = p.cp.gates(p.prj, inputs=lambda sid: inp, evidence_store=NoEvidence())
+    svc.evidence = NoEvidence()
+    ids = lambda ev: {o.item for o in ev.items}                   # noqa: E731
+    core = {i.id for i in svc.catalogue.items_of("SECURITY")}
+    ev = svc.evaluate("rel_x", "SECURITY")
+    assert ev.state != "PASS" and ids(ev) - core, ids(ev)          # no reviewed model: a fail-closed item is present
+    with p.eng.store.read() as u:
+        digest = TM.requirements_digest(ReadView(u), p.prj)
+    reg = TM.ThreatModelRegistry(p.prj, p.clock.iso, human_roles=lambda i: TROLES.get(i, set()), engine=p.eng)
+    tm = model(project_id=p.prj, requirements_digest=digest)
+    reg.review(reg.submit(tm, ALICE).id, SEC)
+    derived = {o.id for o in TM.derive_security_obligations(tm)}
+    ev = svc.evaluate("rel_x", "SECURITY")
+    assert ids(ev) == core | derived and ev.state != "PASS"
+    assert {i.id for i in TM.with_threat_model_items(svc.catalogue, tm).items_of("SECURITY")
+            if i.mandatory and not i.waivable} >= derived
+    q = IF.Platform(SqliteStateStore(tmp_path / "plain.db"))      # no Web/SaaS profile: core catalogue only
+    IF.to_requirements(q)
+    qs = q.cp.gates(q.prj, inputs=lambda sid: inp, evidence_store=NoEvidence())
+    qs.evidence = NoEvidence()
+    assert ids(qs.evaluate("rel_y", "SECURITY")) == core

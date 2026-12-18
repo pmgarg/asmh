@@ -117,6 +117,18 @@ class GateService:
     current_binds: Callable[[Any, tuple[str, str]], str | None]   # (ReadView, subject) -> current binds digest
     clock: Callable[[], datetime]
     trusted_verifiers: frozenset[str] = field(default_factory=lambda: DEFAULT_TRUSTED_VERIFIERS)
+    # checkpoint 24 (FR-VR-28, S1.17.4): the catalogue in force for one evaluation, read from committed state (e.g. the
+    # SECURITY items derived from the project's current reviewed threat model); None: the fixed ``catalogue``
+    catalogue_of: Callable[[ReadView], GateCatalogue] | None = None
+
+    def _catalogue(self) -> GateCatalogue:
+        if self.catalogue_of is None:
+            return self.catalogue
+        with self.engine.store.read() as u:
+            cat = self.catalogue_of(ReadView(u))
+        if not isinstance(cat, GateCatalogue):
+            raise ValidationError("the catalogue provider must return a GateCatalogue (fail closed)")
+        return cat
 
     # ------------------------------------------------------------------ trusted reads
     def waivers(self, subject_id: str, gate: str) -> list[WaiverView]:
@@ -136,17 +148,18 @@ class GateService:
     def _snapshot(self, subject_id: str, gate: str) -> tuple[GateEvaluation, list[tuple[str, str]]]:
         """One consistent snapshot: inputs read once, evidence read once; returns the evaluation and the binds of the
         very records it used."""
-        if gate not in self.catalogue.gates:
+        cat = self._catalogue()
+        if gate not in cat.gates:
             raise ValidationError(f"unknown gate {gate}")
         inp = self.inputs(subject_id)
         if not isinstance(inp, GateInputs):
             raise ValidationError("the gate inputs provider must return GateInputs (fail closed)")
-        items = [i.id for i in self.catalogue.items_of(gate)]
+        items = [i.id for i in cat.items_of(gate)]
         evidence, nodes = self.evidence.snapshot(gate, items, inp, self.project_id)
         recs = GateRecords(gate, inp.release_state, inp.context, evidence=evidence,
                            blocked_inputs=inp.blocked_inputs, stale_bindings=inp.stale_bindings,
                            waivers=self.waivers(subject_id, gate), trusted_verifiers=self.trusted_verifiers)
-        ev = evaluate_gate(self.catalogue, recs, self.clock())
+        ev = evaluate_gate(cat, recs, self.clock())
         binds = sorted({(str(n["type"]), str(n["id"])) for n in [*map(dict, inp.binds), *nodes]})
         return ev, binds
 
