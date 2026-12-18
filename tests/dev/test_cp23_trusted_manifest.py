@@ -384,14 +384,30 @@ def test_gate_refuses_to_start_unless_isolated_without_site():
 
 
 def test_launcher_refuses_an_alternate_runner_script(tmp_path):
+    # CP23 F-EVALS-02 (setup only): the launcher first checks the interpreter against the reviewed pin
+    # (governance/interpreter-pin.txt, a protected file this branch cannot add), so it runs from a committed copy of
+    # this checkout that pins this interpreter
+    from tests.dev.test_cp23_interpreter_pin import _git, copy_tracked, pin_entry, pin_text
+    co = tmp_path / "co"
+    co.mkdir()
+    copy_tracked(co)
+    (co / "governance" / "interpreter-pin.txt").write_text(pin_text(pin_entry(sys.executable, "this")))
+    _git(co, "init", "-q")
+    _git(co, "add", "-A", "-f", ".")
+    _git(co, "commit", "-qm", "pinned copy")
     other = tmp_path / "runner.py"
     other.write_text("print('ran')\n")
-    r = _run(["-I", "-S", "tools/trusted_run.py", str(other)])
+    r = _run(["-I", "-S", str(co / "tools" / "trusted_run.py"), str(other)])
     assert r.returncode == 1 and "not a tracked file of the checkout" in r.stderr and "ran" not in r.stdout, r.stderr
 
 
 # ------------------------------------------------------------------------------------------------ gate -> paid -> resume
 def _identity(env) -> dict:
+    pin = env.repo / "governance" / "interpreter-pin.txt"
+    if not pin.exists():        # CP23 F-EVALS-02 (setup only): the reviewed pin of this interpreter
+        from tests.dev.test_cp23_interpreter_pin import pin_entry, pin_text
+        pin.parent.mkdir(exist_ok=True)
+        pin.write_text(pin_text(pin_entry(sys.executable, "this")))
     it = EI.interpreter_identity(env.repo, sys_path=[], modules={}, environ={}, cwd=env.repo, _tracked=set(),
                                  environment_site_dirs=[env.site])
     return {"harness": {"commit": "a" * 40, "tree": "b" * 40, "dirty": False,

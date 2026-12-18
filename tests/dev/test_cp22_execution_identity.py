@@ -64,6 +64,10 @@ def _copy_tracked(dst: Path) -> None:
             os.symlink(os.readlink(src), d)
         else:
             shutil.copy2(src, d)
+    # CP23 F-EVALS-02 (setup only): the reviewed interpreter pin (governance/interpreter-pin.txt, protected: the
+    # owner's file at the trusted ref) of this interpreter, committed as the runner's checkout carries it
+    from tests.dev.test_cp23_interpreter_pin import pin_entry, pin_text
+    (dst / "governance" / "interpreter-pin.txt").write_text(pin_text(pin_entry(sys.executable, "this")))
     _git(dst, "init", "-q")
     _git(dst, "add", "-A", "-f", ".")
     _git(dst, "commit", "-qm", "cp22 fixture checkout")
@@ -419,7 +423,7 @@ def _synthetic(**over) -> TR.Environment:
     interp = {"format": INTERPRETER_FORMAT, "implementation": "cpython-312", "version": "3.12.8", "magic": "cb0d0d0a",
               "executable": "/usr/bin/python3.12", "executable_sha256": "sha256:" + "6" * 64, "prefix": "/v",
               "environment_sha256": "sha256:" + "8" * 64, "base_prefix": "/usr", "stdlib_sha256": "sha256:" + "9" * 64,
-              "unexpected": []}
+              "unexpected": [], "pin": {"label": "system-3.12.8", "manifest_sha256": "9" * 64}}  # CP23 F-EVALS-02
     base = {"harness": harness, "model_id": "claude-haiku-5-5",
             "runtime": {"pi_image": {"name": "p", "id": "sha256:" + "1" * 64}, "interpreter": interp},
             "config": {"rounds": 1}}

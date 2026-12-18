@@ -66,7 +66,9 @@ EXECUTION = {"format": "asmh-execution-identity/1", "unexpected": []}
 INTERPRETER = {"format": "asmh-interpreter-identity/1", "implementation": "cpython-312", "version": "3.12.8",
                "magic": "cb0d0d0a", "executable": "/usr/bin/python3.12", "executable_sha256": "sha256:" + "6" * 64,
                "prefix": "/runner/.venv", "environment_sha256": "sha256:" + "7" * 64, "base_prefix": "/usr",
-               "stdlib_sha256": "sha256:" + "8" * 64, "unexpected": []}
+               "stdlib_sha256": "sha256:" + "8" * 64, "unexpected": [],
+               # CP23 F-EVALS-02: a trustworthy identity carries the reviewed interpreter pin's verdict
+               "pin": {"label": "system-3.12.8", "manifest_sha256": "9" * 64}}
 
 
 def harness(commit: str = "a" * 40, tree: str = "b" * 40, dirty: bool = False) -> dict:
