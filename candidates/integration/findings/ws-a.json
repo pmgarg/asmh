@@ -150,7 +150,7 @@
     "D"
    ],
    "root_cause": "CLI-only criteria returned PRODUCT_JOURNEY and the tier-1 disk shortcut returned BLACK_BOX_TEST before the per-effect checks; restart needs were searched in part of the contract only (P2-4); substring matching over-refused ('clearly', 'moves on') and restart needs written only in the covered criterion were never seen, because production callers did not pass the criteria texts (N2-13).",
-   "builder_status": "CORRECTED",
+   "builder_status": "IN_PROGRESS",
    "correction": "D: every verification route goes through route_needs and is checked against every effect, trigger, assertion, event, restart and observation need; relative paths outside the working directory are not working-directory effects (D a2ad57f); restart needs anywhere in the contract, and a journey never verifies an erase/truncate/overwrite/wipe/clear effect (D dca5d0a); whole-word matching and restart needs read from the covered criteria's text (D 3941b65). A: every production caller of capability routing (design stage and P07 design_coverage_complete, the controller's gap escalation, protected_test.submit in the composition, the trial's design report) passes the project's APPROVED, non-stale criteria texts; capability_gaps has no default for them (67aa94e).",
    "code": [
     "asmh/verify/capabilities.py",
@@ -195,7 +195,8 @@
     "Not exercised by a real-model run or on KVM.",
     "D's own entry for its part (capabilities.py) is not in ws-d.json yet (D maintains that file); D's commits are named above.",
     "The corrections made after internal cold review 3 (N3-01..N3-07, N2-13) have not been re-read by any reviewer; exact-candidate CI of the checkpoint 21 commit is not recorded here (not pushed when this entry was written).",
-    "Checkpoint 22 (2026-12-18, builder, not a closure): CORRECTED_CANDIDATE via CP21-02. See CP21-02. Residual: text rules remain heuristic; new latency/event rules may escalate designs accepted before; an unresolvable trigger ref escalates as a capability gap, not design rework."
+    "Checkpoint 22 (2026-12-18, builder, not a closure): CORRECTED_CANDIDATE via CP21-02. See CP21-02. Residual: text rules remain heuristic; new latency/event rules may escalate designs accepted before; an unresolvable trigger ref escalates as a capability gap, not design rework.",
+    "Checkpoint 23 (2026-12-18, builder, not a closure): IN_PROGRESS via CP22-05 (reviewer: OPEN). See CP22-05; typed-needs K5 CR draft not decided."
    ],
    "equivalent_search": "candidates/integration/cp21-equivalent-defect-search.md (early-return branches skipping checks; duplicated rules)"
   },
@@ -207,7 +208,7 @@
     "D"
    ],
    "root_cause": "the reviewer kept CP19-03 open as the remaining capability-routing paths; CP20-03 names them: early returns before per-effect checks and production callers that did not pass the criteria texts",
-   "builder_status": "CORRECTED",
+   "builder_status": "IN_PROGRESS",
    "correction": "carried by CP20-03: A's part is 67aa94e (every production caller passes the APPROVED criteria texts); D's part (per-effect routing a2ad57f, dca5d0a, 3941b65) is in D's commits and D's CP19-03 entry.",
    "code": [
     "asmh/sched/design_stage.py",
@@ -227,7 +228,8 @@
    ],
    "limitations": [
     "see CP20-03",
-    "Checkpoint 22 (2026-12-18, builder, not a closure): CORRECTED_CANDIDATE via CP21-02. Every named interface, the trigger kind and ref, tier and criterion text must be covered by the route (asmh/verify/capabilities.py coverage_problem); tests/dev/test_cp22_route_all_needs.py. Residual: text needs are heuristic (negated phrases fail closed)."
+    "Checkpoint 22 (2026-12-18, builder, not a closure): CORRECTED_CANDIDATE via CP21-02. Every named interface, the trigger kind and ref, tier and criterion text must be covered by the route (asmh/verify/capabilities.py coverage_problem); tests/dev/test_cp22_route_all_needs.py. Residual: text needs are heuristic (negated phrases fail closed).",
+    "Checkpoint 23 (2026-12-18, builder, not a closure): IN_PROGRESS via CP22-05 (reviewer: OPEN). Route acceptance needs a complete, current criterion mapping and refuses unresolved timing, overlap and needs in inputs/payload/assertions at every gate; proof of absence needs the typed-needs K5 CR (draft, not decided)."
    ],
    "equivalent_search": "candidates/integration/cp21-equivalent-defect-search.md"
   }

@@ -45,3 +45,33 @@ def test_a_note_naming_an_owner_prerequisite_does_not_make_a_story_owner_blocked
     note = {"status": "IN_PROGRESS", "note": "needs the owner's held-out suite"}
     assert T.classify(note)[0] == "INCOMPLETE"
     assert T.classify({**note, "blocked_on": "OWNER"})[0] == "BLOCKED_ON_OWNER"
+
+
+def test_a_builder_hold_only_lowers_a_story_and_never_raises_or_accepts_it():
+    """Checkpoint 23 (checkpoint 22 re-review: S1.17.7 misrepresented readiness; the ledger is protected): a builder hold
+    adds an open integration item and, with reopen, classifies the story INCOMPLETE; it never raises a class, never
+    removes a ledger item and never turns a story ACCEPTED."""
+    ready = {"status": "CANDIDATE_READY", "evidence_scope": "INTEGRATED",
+             "integrated_tests": ["tests/dev/test_integration_flow.py::t"],
+             "integration_pending": [{"item": "ledger item"}]}
+    held = T.apply_holds(ready, [{"item": "owner conditions open", "source": "review", "since": "d"}])
+    assert T.readiness(held) == "OPEN_INTEGRATION" and T.classify(held)[0] == "CANDIDATE_READY"
+    assert [x["item"] for x in held["integration_pending"]][0] == "ledger item"       # ledger item kept
+    reopened = T.apply_holds(ready, [{"item": "x", "reopen": True}])
+    assert T.classify(reopened)[0] == "INCOMPLETE" and reopened["ledger_status_before_hold"] == "CANDIDATE_READY"
+    assert T.apply_holds({"status": "IN_PROGRESS"}, [{"item": "x", "reopen": True}])["status"] == "IN_PROGRESS"
+    assert T.apply_holds({"status": "ACCEPTED"}, [{"item": "x", "reopen": True}])["status"] == "ACCEPTED"   # not ours
+    assert T.apply_holds(ready, []) is ready                                          # no hold: the ledger as is
+
+
+def test_the_checkpoint_23_holds_reopen_the_requirement_review_and_data_protection_stories():
+    """S1.17.7 (FR-RQ-13, owner conditions), S1.13.1 and S1.13.4 (per-project protection, owner decision 1) are not
+    shown complete; S1.10.2 keeps its decision 4 item open; every hold names a phase 1 story."""
+    reg = T.build()
+    rows = {x["story"]: x for x in reg["rows"]}
+    assert not reg["bad_holds"]
+    for s in ("S1.17.7", "S1.13.1", "S1.13.4"):
+        assert rows[s]["class"] == "INCOMPLETE" and rows[s]["evidence_readiness"] == "OPEN_INTEGRATION", s
+        assert rows[s]["builder_holds"] or rows[s]["ledger_status"] != "CANDIDATE_READY", s   # hold or owner's ledger
+    assert rows["S1.10.2"]["evidence_readiness"] == "OPEN_INTEGRATION"
+    assert "ACCEPTED" not in reg["classes"]
