@@ -26,7 +26,9 @@ Release: the owner GRANTS this wait's OWN ESCALATION approval and the project ho
 Only then does a later round start a new generation of the wait (count from zero). The hold flag is shared by every
 wait of the project, so it never releases a wait by itself (checkpoint 23 Fverify-05): an ask that lapsed undecided
 (EXPIRED, REVOKED, absent or not this wait's) is asked again (a new approval, same record; the project held again)
-whatever the hold, and a DENIED ask whose hold was released is asked again too (a denial never drives the subject).
+whatever the hold. A DENIED ask whose hold was released is a DURABLE disposition (checkpoint 23 pass 2 P3-RV-07): the
+subject stays held and nobody is asked again by itself; the owner re-opens it (``reopen``, ControlPlane.reopen_wait),
+and ``denied()`` lists it as the owner's pending item (a denial never drives the subject, and never re-asks either).
 ``held()`` performs that re-ask itself (checkpoint 23 F-core-03: the merge and task-verification paths only call
 ``held()``), and ``reask_lapsed()`` (the ``persistent_waits`` maintenance job) re-asks every escalated wait whose ask
 lapsed, so the hold never becomes silent even when no controller looks at the subject any more.
@@ -118,6 +120,8 @@ class WaitBounds:
             state = self._release(view, p.data, prj, rid)
         if state == "RELEASED":
             return False
+        if state == "DENIED":
+            return True             # P3-RV-07: the owner's DENY is durable: held, never asked again by itself
         if state == "REASK" and prj is not None:
             self._step(project_id, key, "escalation asked again (the previous ask lapsed undecided)", None, force=False,
                        reask_only=True)
@@ -200,10 +204,12 @@ class WaitBounds:
     @classmethod
     def _release(cls, view: Any, data: Mapping, prj: Any, record_id: str | None = None) -> str:
         """RELEASED: this wait's OWN ask was GRANTED (by a human owner: A01) and the project is not on hold. HELD: the
-        ask is open, or decided while the project is still held. REASK: no valid ask of this wait (absent or not its
-        own), an ask that lapsed undecided (EXPIRED, REVOKED, ...) whatever the shared hold (Fverify-05: the hold may
-        have been lifted for another wait), or a DENIED ask whose hold was released (a denial never drives the
-        subject): asked again and held again."""
+        ask is open, or decided while the project is still held. DENIED (checkpoint 23 pass 2 P3-RV-07): this wait's
+        own ask was DENIED by the owner and the hold released: a DURABLE disposition: the subject stays held (the
+        caller does nothing for it) and nothing asks the owner again by itself; only the owner re-opens it
+        (:meth:`reopen`). Before, a released DENY was asked again at once, so the owner could never say no. REASK: no
+        valid ask of this wait (absent or not its own) or an ask that lapsed undecided (EXPIRED, REVOKED, ...) whatever
+        the shared hold (Fverify-05: the hold may have been lifted for another wait): asked again and held again."""
         apr = cls._own_ask(view, data, record_id)
         on_hold = prj is None or bool(prj.data.get("on_hold"))
         if apr is None:
@@ -212,13 +218,85 @@ class WaitBounds:
             return "RELEASED"
         if apr.state == "REQUESTED" or (apr.state in ("GRANTED", "DENIED") and on_hold):
             return "HELD"
+        if apr.state == "DENIED":
+            return "DENIED"
         return "REASK"
 
+    def denied(self, project_id: str) -> list[dict]:
+        """P3-RV-07: the project's waits the owner DENIED (durable disposition, hold released): each a person's pending
+        item (only the owner re-opens it), never a silent stop. [{key, record, escalation, reason}]."""
+        out = []
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            prj = view.projection("project", project_id)
+            for p in view.projections(f"record:{WAIT_RECORD}"):
+                d = p.data
+                if d.get("project_id") != project_id or d.get("status") != "ESCALATED":
+                    continue
+                if self._release(view, d, prj, p.entity_id) == "DENIED":
+                    esc = thaw(d.get("escalation")) or {}
+                    out.append({"key": d.get("key"), "record": p.entity_id, "escalation": esc.get("approval"),
+                                "reason": esc.get("reason")})
+        return sorted(out, key=lambda x: str(x["key"]))
+
+    def reopen(self, project_id: str, key: str, *, by: Mapping[str, str]) -> dict:
+        """The owner re-opens a wait whose escalation they DENIED (P3-RV-07): a new generation that counts from zero
+        (the subject's controller may act again; at the bound it is escalated again). The caller authenticates ``by``
+        as the project's owner (ControlPlane.reopen_wait: the K4 hold authority); a wait that is not DENIED is refused
+        (an open ask is decided, a lapsed one is re-asked, a granted one is released by the owner's hold release)."""
+        rid = wait_record_id(project_id, key)
+        for _ in range(8):
+            with self.engine.store.read() as u:
+                view = ReadView(u)
+                p = view.projection(f"record:{WAIT_RECORD}", rid)
+                prj = view.projection("project", project_id)
+                state = (self._release(view, p.data, prj, rid)
+                         if p is not None and p.data.get("status") == "ESCALATED" else None)
+            if state != "DENIED":
+                raise Conflict(f"wait {key} of project {project_id} is not an owner-denied escalation ({state})")
+            cur = thaw(p.data)
+            data = {**cur, "status": "WAITING", "generation": int(cur.get("generation", 0)) + 1, "attempts": 0,
+                    "first_seen": None, "reopened": {"by": dict(by), "at": _iso(self.clock()),
+                                                     "denied": (cur.get("escalation") or {}).get("approval")}}
+            try:
+                self.engine.put_record(WAIT_RECORD, rid, data, project_id=project_id, actor=self.actor,
+                                       idempotency_key=f"wait-reopen:{p.version + 1}", expected_version=p.version)
+                return {"action": "REOPENED", "record": rid, "key": key, "generation": data["generation"]}
+            except Conflict:
+                continue
+        raise Conflict(f"wait {key} of project {project_id}: too much contention; next round")
+
+    def dispose(self, project_id: str, key: str, *, approval: str) -> None:
+        """The controller of the subject USED the owner's decision ``approval`` of this wait (e.g. a parked effect
+        discarded on DENY): the wait is DISPOSED (terminal for this generation), so a used DENY is no longer listed as
+        the owner's pending item. Only this wait's own decided ask can be named; anything else is ignored."""
+        rid = wait_record_id(project_id, key)
+        for _ in range(4):
+            with self.engine.store.read() as u:
+                view = ReadView(u)
+                p = view.projection(f"record:{WAIT_RECORD}", rid)
+                if p is None or p.data.get("status") != "ESCALATED":
+                    return
+                apr = self._own_ask(view, p.data, rid)
+            if apr is None or apr.entity_id != approval or apr.state not in ("GRANTED", "DENIED"):
+                return
+            data = {**thaw(p.data), "status": "DISPOSED",
+                    "disposed": {"approval": approval, "decision": apr.state, "at": _iso(self.clock())}}
+            try:
+                self.engine.put_record(WAIT_RECORD, rid, data, project_id=project_id, actor=self.actor,
+                                       idempotency_key=f"wait-dispose:{p.version + 1}", expected_version=p.version)
+                return
+            except Conflict:
+                continue
+
     # ------------------------------------------------------------------------------------------------ writing
-    def observe(self, project_id: str, key: str, reason: str, *, details: Mapping[str, Any] | None = None) -> dict:
+    def observe(self, project_id: str, key: str, reason: str, *, details: Mapping[str, Any] | None = None,
+                count: bool = True) -> dict:
         """One more round of the wait ``key``: counted, escalated at the bound. Returns {action: WAIT_COUNTED |
-        WAIT_ESCALATED | HELD, record, attempts, ...}."""
-        return self._step(project_id, key, reason, details, force=False)
+        WAIT_ESCALATED | HELD | DENIED, record, attempts, ...}. ``count=False`` (a wait observed by a periodic job,
+        P2-RV-01): only the plane-clock bound applies and nothing is written between its start and the bound (action
+        WAITING), so the observation itself is never mistaken for progress."""
+        return self._step(project_id, key, reason, details, force=False, count=count)
 
     def escalate(self, project_id: str, key: str, reason: str, *, details: Mapping[str, Any] | None = None) -> dict:
         """Escalate ``key`` now (a terminal result); a second call while held is HELD (escalated once)."""
@@ -242,7 +320,7 @@ class WaitBounds:
                 continue
 
     def _step(self, project_id: str, key: str, reason: str, details: Mapping[str, Any] | None, force: bool,
-              reask_only: bool = False) -> dict:
+              reask_only: bool = False, count: bool = True) -> dict:
         if not isinstance(key, str) or not key or not str(reason or "").strip():
             raise ValueError("a wait needs a key and a reason")
         rid = wait_record_id(project_id, key)
@@ -257,6 +335,10 @@ class WaitBounds:
             if prj is None:
                 raise NotFound(f"project {project_id}")
             version = p.version if p is not None else 0
+            if state == "DENIED":                # P3-RV-07: durable; nothing written, nobody asked again
+                esc = cur["escalation"]
+                return {"action": "DENIED", "record": rid, "key": key, "escalation": esc.get("approval"),
+                        "reason": esc.get("reason")}
             if state == "HELD" or (reask_only and state != "REASK"):
                 if state == "RELEASED" or state is None:
                     return {"action": "RELEASED" if state else "NOT_ESCALATED", "record": rid, "key": key}
@@ -274,7 +356,10 @@ class WaitBounds:
                 attempts = (int(cur.get("attempts", 0)) if counting else 0) + 1
                 first = cur.get("first_seen") if counting and cur.get("first_seen") else _iso(now)
                 elapsed = (now - _parse(first)).total_seconds()
-                hit = force or attempts >= self.max_rounds or elapsed >= self.max_wait_s
+                hit = force or (count and attempts >= self.max_rounds) or elapsed >= self.max_wait_s
+                if not count and counting and not hit:
+                    return {"action": "WAITING", "record": rid, "key": key, "attempts": int(cur.get("attempts", 0)),
+                            "first_seen": first}
                 data = {"project_id": project_id, "key": key, "generation": generation,
                         "status": "ESCALATED" if hit else "WAITING", "attempts": attempts, "first_seen": first,
                         "last_seen": _iso(now), "last_reason": str(reason)[:500],

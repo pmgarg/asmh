@@ -384,13 +384,16 @@ def test_a_lapsed_ask_after_an_unrelated_release_is_never_a_release(p):  # noqa:
     assert w.observe(p.prj, "merge:B", "x")["action"] == "HELD"
 
 
-def test_a_denied_escalation_with_the_hold_released_is_asked_again_not_released(p):  # noqa: F811
+def test_a_denied_escalation_with_the_hold_released_stays_held_and_is_not_released(p):  # noqa: F811
+    """Checkpoint 23 pass 2 P3-RV-07 changed the disposition: a released DENY is durable (held, never released, and no
+    longer asked again by itself: the owner's no stands; only the owner re-opens it, tests/dev/test_cp23_fix2_review)."""
     w = _wb(p, max_rounds=1)
     b = w.observe(p.prj, "merge:B", "WAIT-class refusal B")
     p.approvals.deny(b["escalation"], OWNER)
     p.cp.lifecycle.release_hold(p.prj, actor=SVC, expected_version=p.proj("project", p.prj).version)
     assert w.released_decision(p.prj, "merge:B") is None and not w.owner_granted(p.prj, "merge:B")
-    assert w.held(p.prj, "merge:B") and _held(p) and _requested(p) == 1
+    assert w.held(p.prj, "merge:B") and not _held(p) and _requested(p) == 0
+    assert [d["key"] for d in w.denied(p.prj)] == ["merge:B"]
 
 
 def test_concurrent_held_calls_and_the_sweep_reask_exactly_once(tmp_path):

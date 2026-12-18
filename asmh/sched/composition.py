@@ -638,6 +638,11 @@ class ControlPlane:
     # stakeholder map (tools/reviewer_cli.py requirement-review / stakeholder-map). Only that path records `use: HUMAN`.
     # None = no HUMAN requirement review can be recorded (fail closed; in-process stand-ins are DEVELOPMENT)
     reviewer_trust: Any = None
+    # checkpoint 23 pass 2 P2-RV-01: the review directory of the person's signed requirement review and stakeholder map
+    # on a K4 deployment (asmh.evals.requirement_review.SignedRequirementReview): its packets are written and its signed
+    # files ingested by the `signed_requirement_review` maintenance job. None = no file channel on this plane (a
+    # runner composes the same step as a conductor worker)
+    requirement_review_dir: Any = None
 
     def __post_init__(self):
         self._started = None                    # Fcore-02: this plane object's C02.7 recovery outcome (start())
@@ -760,13 +765,14 @@ class ControlPlane:
         self.run_checkpoint: Callable[[str], Any] | None = None
         self.budget = BudgetControl(self.engine, checkpoint=self._checkpoint_run, serial=self.mutations)
         self.triggers = TriggerRouter(self.engine)        # condition-triggered K2 transitions (advance after each step)
-        self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt,   # reviews, ADRs, checks
-                                                 escalate=self._escalate)   # CR-0022 condition 12: capability gaps
-        if self.review_jobs is None and self.review_budget is not None:
-            self.review_jobs = ReviewJobService(self.engine, self.clock.iso, dict(self.review_budget))
         # checkpoint 23 B7: bounded persistent waits; a deferred effect parked after its bounded retries (C02.8) is a
         # terminal disposition escalated to the owner (alert at park time, and the parked_effects sweep after a crash)
         self.waits = WaitBounds(self.engine, clock=self.clock.dt)
+        self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt,   # reviews, ADRs, checks
+                                                 escalate=self._escalate,   # CR-0022 condition 12: capability gaps
+                                                 waits=self.waits)   # Fruntime-02: a spent/unrevised stage -> owner
+        if self.review_jobs is None and self.review_budget is not None:
+            self.review_jobs = ReviewJobService(self.engine, self.clock.iso, dict(self.review_budget))
         self.requirements = RequirementsService(self.engine, approvals=ApprovalsPort(self.approvals, self._project_of),
                                                 jobs=self.review_jobs or _NoReviewJobs(), clock=self.clock.iso,
                                                 operator_allowed=self.operator_allowed,   # CR-0012 amendment 1
@@ -2300,6 +2306,13 @@ class ControlPlane:
         # checkpoint 23 B2 (C06.7): a submitted requirement set has its human REQUIREMENT_REVIEW open (a crash between
         # Q01 and the request, a changed stakeholder map or clarification, a request that expired before a decision)
         jobs.register("requirement_review", HEARTBEAT, lambda: self.requirements.ensure_quality_review(project_id))
+        if self.requirement_review_dir is not None:
+            # P2-RV-01: the person's signed requirement review / stakeholder map ingested as a maintenance job (the map
+            # packet proposed from the discovery report, the review packet for the open ask, the signed files checked)
+            from asmh.evals.api import SignedRequirementReview
+            rr = SignedRequirementReview(self, self.requirement_review_dir,
+                                         log=logging.getLogger("asmh.requirement_review").warning)
+            jobs.register("signed_requirement_review", HEARTBEAT, lambda: rr.step(project_id))
         if self._reconciler is not None:          # S1.16.2: UNKNOWN intents are observed again until decided
             jobs.register("intent_reconcile", 60.0, self._reconciler.reconcile_pending)
         if project_id in self._gates:
@@ -2719,7 +2732,8 @@ class ControlPlane:
                            details: Mapping[str, Any]) -> dict | None:
         """Hold + owner ESCALATION for a system result K2 has no transition for (once per record; see WaitBounds).
         After the owner GRANTS the escalation and releases the hold, the system verification runs again (a new request
-        for the record, per release); a DENIED or lapsed ask with the hold released is escalated again."""
+        for the record, per release); a lapsed ask is escalated again; a DENIED one stays held (durable, P3-RV-07)
+        until the owner re-opens it (reopen_wait)."""
         if self.waits.owner_granted(project_id, key):
             cur = self.waits.record(project_id, key) or {}
             gen = int(cur.get("generation", 0))
@@ -2781,8 +2795,11 @@ class ControlPlane:
         state, approval, decided_by = dec
         rid = parked_disposition_id(approval)
         with self.store.read() as u:
-            if u.projections.get(f"record:{PARKED_DISPOSITION}", rid) is not None:
-                return None                         # this decision was used already: escalate the new parking
+            used = u.projections.get(f"record:{PARKED_DISPOSITION}", rid) is not None
+        if used:
+            if state == "DENIED":                   # P3-RV-07: a used DENY is not the owner's pending item (heal)
+                self.waits.dispose(project_id, key, approval=approval)
+            return None                             # this decision was used already: escalate the new parking
         # the decision is this wait's own (WaitBounds._own_ask: subject, target, binds = the escalation digest)
         disposition = "REQUEUE" if state == "GRANTED" else "DISCARD"
         now = self.clock.ts()
@@ -2798,8 +2815,20 @@ class ControlPlane:
                                                                        now=now, note=note))
         except Conflict:
             return {"action": "PARKED_DISPOSITION_RACED", "event": item.event_id, "effect": item.effect}
+        if state == "DENIED":
+            self.waits.dispose(project_id, key, approval=approval)   # used: no longer the owner's pending item
         return {"action": "PARKED_" + data["disposition"], "event": item.event_id, "effect": item.effect,
                 "approval": approval, "decision": state}
+
+    def reopen_wait(self, project_id: str, key: str, *, actor: Mapping[str, str]) -> dict:
+        """Checkpoint 23 pass 2 P3-RV-07: the human owner re-opens a wait whose escalation they DENIED (a DENY is a
+        durable disposition: nothing re-asks it by itself). Only an authenticated human with the owner role of the
+        trusted directory; the wait then counts from zero again (WaitBounds.reopen)."""
+        aid = (actor or {}).get("id")
+        if (actor or {}).get("kind") != "human" or not self.directory.is_human(aid) \
+                or "owner" not in set(self.directory.human_roles(aid)):
+            raise PolicyDenied("only a human owner re-opens an escalation they denied (P3-RV-07)")
+        return self.waits.reopen(project_id, key, by={"id": aid, "kind": "human"})
 
     def exclude_from_increment(self, project_id: str, task_id: str, *, reason: str, actor: Mapping[str, str]) -> str:
         """Cold review N2-16: a human owner's explicit exclusion of a SUCCEEDED build task's verified candidate from the

@@ -784,6 +784,11 @@ def capability_gaps(compilation: Mapping[str, Any] | None, *, criteria_texts: Ma
             if route is None and why and not verify_api.design_defect(why)]
 
 
+def stage_wait_key(kind: str) -> str:
+    """WaitBounds key of a stage kind's rework escalation (Fruntime-02)."""
+    return f"stage-rework:{kind}"
+
+
 def capability_gap_id(project_id: str, design_digest: str) -> str:
     """A stable art_ id for the capability-gap record of one design record digest."""
     return rework_id(project_id, CAPABILITY_GAP_RECORD, design_digest)
@@ -849,8 +854,12 @@ def spec_denial(view, project_id: str) -> tuple[str, dict] | None:
     there is no such requirement. The digest covers the requirement ids and the denied approvals, so a new denial is a
     new digest and a revised requirement drops out."""
     from asmh.req.api import requirement_binds
+    # Fruntime-02 (pass 2): a member returned with its set by a DEFECTS requirement review, with no defect of its own,
+    # has nothing to revise: it is resubmitted with the revised set (never a rework of its own)
     drafts = {p.entity_id for p in view.projections("requirement")
-              if p.data.get("project_id") == project_id and p.state == "DRAFT" and not p.data.get("derived_from")}
+              if p.data.get("project_id") == project_id and p.state == "DRAFT" and not p.data.get("derived_from")
+              and not (p.data.get("returned_with_set") and not p.data.get("quality_defects")
+                       and (p.data.get("quality_review") or {}).get("review_id") == p.data.get("returned_with_set"))}
     if not drafts:
         return None
     denied: dict[str, list[str]] = {}
@@ -906,11 +915,32 @@ class DesignStageController:
     It decides nothing a guard decides: P05 and P07 still evaluate their own predicates."""
 
     def __init__(self, engine, approvals, clock: Callable[[], datetime], *, requested_by: Mapping[str, str] = None,
-                 escalate: Callable[[str, Mapping[str, Any]], Any] | None = None):
+                 escalate: Callable[[str, Mapping[str, Any]], Any] | None = None, waits: Any = None):
         """`escalate(project_id, payload)`: the control plane's owner ESCALATION port (CR-0022 condition 12). Without it
-        a capability gap is still recorded and P07 still refuses (fail closed); only the owner request is missing."""
+        a capability gap is still recorded and P07 still refuses (fail closed); only the owner request is missing.
+        `waits` (checkpoint 23 pass 2 Fruntime-02): the plane's WaitBounds. A stage whose rework is spent, or whose
+        rework task ended WITHOUT revising the denied deliverable (the same denial of the same content), is escalated
+        to the owner through it (project held, one ESCALATION ask); the owner's GRANT (hold released) allows another
+        bounded round of rework, a DENY is durable (only the owner re-opens it). Without it the stage is only recorded
+        ESCALATED (as before: nothing asks the owner)."""
         self.engine, self.approvals, self.clock, self.escalate = engine, approvals, clock, escalate
+        self.waits = waits
         self.requested_by = dict(requested_by or DESIGN_CONTROLLER)
+
+    def _generation(self, project_id: str, kind: str) -> tuple[int, bool]:
+        """(rework generation of the stage kind, held): the generation counts the owner's releases of the stage's
+        escalation (WaitBounds), so the MAX_REWORK bound applies per owner decision; held = escalated and not
+        released (or DENIED): nothing is done for the stage."""
+        if self.waits is None:
+            return 0, False
+        key = stage_wait_key(kind)
+        w = self.waits.record(project_id, key) or {}
+        gen = int(w.get("generation", 0))
+        if w.get("status") == "ESCALATED":
+            if self.waits.owner_granted(project_id, key):
+                return gen + 1, False
+            return gen, self.waits.held(project_id, key)
+        return gen, False
 
     def step(self, project_id: str) -> list[str]:
         from asmh.core.api import ReadView
@@ -970,15 +1000,27 @@ class DesignStageController:
             elif pstate == "REQUIREMENTS" and (den := spec_denial(view, project_id)) is not None:
                 # the SPEC approval of an unrevised DRAFT was DENIED (Q03): the elicitation agent revises it
                 cands.append(("ELICITATION", project_id, den[0], pj.version, None, den[1], "SPEC_DENIED"))
-            rework = []
+            rework, unrevised = [], []
             for kind, rid, dig, ver, apr, findings, cause in cands:
-                if self._live_task(view, project_id, kind) or self._reworked(view, project_id, kind, rid, dig):
+                if self._live_task(view, project_id, kind):
+                    continue
+                gen, held = self._generation(project_id, kind)
+                if held:
+                    continue                 # escalated to the owner: nothing for this stage until released
+                if self._reworked(view, project_id, kind, rid, dig, gen):
+                    # Fruntime-02: this exact denial of this exact content already had its rework, the rework's OWN
+                    # task has ended (or the stage is spent) and the deliverable is unchanged: the revision did not
+                    # revise it. Bounded: the owner is asked (never a silent dead end; before, the trial ended STALLED
+                    # with nothing pending)
+                    if self._rework_ended(view, project_id, kind, rid, dig, gen):
+                        unrevised.append((kind, rid, dig, cause))
                     continue
                 if apr is not None:
                     decided = self._decision_checks(view, apr)
                     if decided:
                         findings = {**findings, "decision_checks": decided}
-                rework.append((kind, rid, dig, ver, apr, findings, cause, self._attempts(view, project_id, kind)))
+                rework.append((kind, rid, dig, ver, apr, findings, cause, self._attempts(view, project_id, kind, gen),
+                               gen))
             gap = None
             if design is not None and pstate == "DESIGN":
                 # CR-0022 condition 12: obligations of the current design no verifier route can observe are a
@@ -1005,13 +1047,23 @@ class DesignStageController:
         for adr_id in adrs:
             accept_adr(self.engine, adr_id, now=now, idempotency_key=f"accept:{adr_id}")
             done.append(f"adr accepted {adr_id}")
-        for kind, rid, dig, ver, apr, findings, cause, n in rework:
+        for kind, rid, dig, ver, apr, findings, cause, n, gen in rework:
             try:
-                done.append(self._rework(project_id, kind, rid, dig, ver, apr, findings, n, cause))
+                done.append(self._rework(project_id, kind, rid, dig, ver, apr, findings, n, cause, gen))
             except Conflict:
                 # another controller took this attempt slot first (a duplicate event or a concurrent step): the
                 # next step re-reads committed state, so no second task and no lost escalation
                 continue
+        for kind, rid, dig, cause in unrevised:
+            if self.waits is not None:
+                b = self.waits.escalate(project_id, stage_wait_key(kind),
+                                        f"stage {kind}: the rework of {rid} ({cause}) ended or is spent and the denied "
+                                        f"deliverable is unchanged (digest {str(dig)[-16:]}): the owner decides "
+                                        f"(GRANT + release: another bounded rework round; DENY: it stays held)",
+                                        details={"kind": kind, "record": rid, "digest": dig, "cause": cause})
+                if b["action"] in ("WAIT_ESCALATED", "ESCALATION_REASKED"):
+                    done.append(f"stage {kind} escalated to the owner: unrevised after rework ({cause})")
+        done += self._gap_dispositions(project_id)
         if gap is not None:
             done.append(self._capability_gap(project_id, *gap))
         if checks_due:
@@ -1060,16 +1112,34 @@ class DesignStageController:
                 if p.data.get("project_id") == project_id and p.data.get("kind") == kind]
 
     @classmethod
-    def _attempts(cls, view, project_id: str, kind: str) -> int:
-        """Rework records of the stage kind so far: durable (committed records), so restarts, new deliverable
-        versions and runtime retries of a rework task never reset the bound."""
-        return len(cls._stage_reworks(view, project_id, kind))
+    def _attempts(cls, view, project_id: str, kind: str, generation: int = 0) -> int:
+        """Rework records of the stage kind so far in this owner generation: durable (committed records), so restarts,
+        new deliverable versions and runtime retries of a rework task never reset the bound; only the owner's release
+        of the stage's escalation starts a new generation."""
+        return sum(1 for p in cls._stage_reworks(view, project_id, kind)
+                   if int(p.data.get("generation", 0)) == generation)
 
     @classmethod
-    def _reworked(cls, view, project_id: str, kind: str, rid: str, dig: str) -> bool:
-        """This exact (deliverable, digest) already has a rework record (task or escalation)."""
+    def _reworked(cls, view, project_id: str, kind: str, rid: str, dig: str, generation: int = 0) -> bool:
+        """This exact (deliverable, digest) already has a rework record (task or escalation) in this generation."""
         return any(p.data.get("record") == rid and p.data.get("digest") == dig
+                   and int(p.data.get("generation", 0)) == generation
                    for p in cls._stage_reworks(view, project_id, kind))
+
+    @classmethod
+    def _rework_ended(cls, view, project_id: str, kind: str, rid: str, dig: str, generation: int = 0) -> bool:
+        """The rework of exactly (deliverable, digest) in this generation is over: its record is the stage's
+        escalation (spent), or the rework task it opened (the task of the kind whose reason names this record and
+        digest) has ended. A rework task still pending or running is not over."""
+        recs = [p for p in cls._stage_reworks(view, project_id, kind) if p.data.get("record") == rid
+                and p.data.get("digest") == dig and int(p.data.get("generation", 0)) == generation]
+        if any(p.data.get("status") == "ESCALATED" for p in recs):
+            return True
+        mine = [t for t in view.projections("task") if t.data.get("project_id") == project_id
+                and t.data.get("kind") == kind
+                and any(isinstance(r, Mapping) and r.get("record") == rid and r.get("digest") == dig
+                        for r in (thaw(t.data).get("reason") or ()))]
+        return bool(mine) and all(t.state in ("SUCCEEDED", "CANCELLED", "INVALIDATED", "FAILED") for t in mine)
 
     @staticmethod
     def _decision_checks(view, approval_id: str) -> dict:
@@ -1085,7 +1155,7 @@ class DesignStageController:
         return {k: v for k, v in (d.get("checks") or {}).items() if v}
 
     def _rework(self, project_id: str, kind: str, rid: str, dig: str, version: int, approval: str | None,
-                findings: Mapping, n: int, cause: str = "REVIEW_DENIED") -> str:
+                findings: Mapping, n: int, cause: str = "REVIEW_DENIED", generation: int = 0) -> str:
         from asmh.sched.project import open_planning_task
         escalate = n >= MAX_REWORK
         reason = ([{"type": "REVIEW_DENIED", "id": approval, "record": rid, "digest": dig, "version": version,
@@ -1094,7 +1164,7 @@ class DesignStageController:
                   [{"type": cause, "record": rid, "digest": dig, "version": version, "findings": dict(findings)}])
         body = {"project_id": project_id, "kind": kind, "record": rid, "digest": dig, "version": version,
                 "approval": approval, "cause": cause, "findings": dict(findings), "attempt": n + 1,
-                "status": "ESCALATED" if escalate else "REWORK_TASK"}
+                "status": "ESCALATED" if escalate else "REWORK_TASK", "generation": int(generation)}
 
         def then(ctx) -> None:
             if not escalate:
@@ -1103,9 +1173,16 @@ class DesignStageController:
         body_task: list = []
         # one record per (project, stage kind, attempt slot), created with expected_version 0: two steps acting on the
         # same or different denials at once collide on the slot, so the bound can never be exceeded
-        self.engine.put_record(REWORK_RECORD, rework_id(project_id, kind, f"attempt-{n + 1}"), body,
+        slot = f"attempt-{n + 1}" if not generation else f"g{generation}-attempt-{n + 1}"
+        self.engine.put_record(REWORK_RECORD, rework_id(project_id, kind, slot), body,
                                project_id=project_id, actor=self.requested_by,
-                               idempotency_key=f"rework:{project_id}:{kind}:{n + 1}", expected_version=0, then=then)
+                               idempotency_key=f"rework:{project_id}:{kind}:{slot}", expected_version=0, then=then)
+        if escalate and self.waits is not None:
+            # Fruntime-02: a spent stage is the owner's decision now (hold + ESCALATION ask), never only a record
+            self.waits.escalate(project_id, stage_wait_key(kind),
+                                f"stage {kind}: {n} rework tasks spent without an accepted deliverable ({cause} of "
+                                f"{rid}); the owner decides (GRANT + release: another bounded round; DENY: held)",
+                                details={"kind": kind, "record": rid, "digest": dig, "cause": cause})
         why = {"SPEC_REVIEW_FAILED": f"failed specification review of {rid}",
                "SPEC_DENIED": f"denied SPEC approval of {', '.join(sorted(findings))}"}.get(cause, f"denied approval of {rid}")
         return (f"stage {kind} escalated: {why} after {n} rework tasks" if escalate
@@ -1120,9 +1197,84 @@ class DesignStageController:
         except Conflict:
             return f"verifier capability gap already recorded {gid}"
         if self.escalate is not None:
-            self.escalate(project_id, {"reason": "VERIFIER_CAPABILITY_GAP", "record": body["record"],
-                                       "digest": body["digest"], "gaps": list(body["gaps"])})
+            apr = self.escalate(project_id, {"reason": "VERIFIER_CAPABILITY_GAP", "record": body["record"],
+                                             "digest": body["digest"], "gaps": list(body["gaps"])})
+            if isinstance(apr, str) and apr:
+                # P2-RV-04: the owner's decision of this ask is consumed (_gap_dispositions); keep which ask it is
+                with self.engine.store.read() as u:
+                    p = u.projections.get(f"record:{CAPABILITY_GAP_RECORD}", gid)
+                try:
+                    self.engine.put_record(CAPABILITY_GAP_RECORD, gid, {**thaw(p.data), "approval": apr},
+                                           project_id=project_id, actor=self.requested_by,
+                                           idempotency_key=f"capgap-ask:{gid}", expected_version=p.version)
+                except Conflict:
+                    pass
         return f"verifier capability gap escalated {body['record']}: {len(body['gaps'])} obligation(s) unroutable"
+
+    def _gap_dispositions(self, project_id: str) -> list[str]:
+        """Checkpoint 23 pass 2 P2-RV-04: the owner's decision of a VERIFIER_CAPABILITY_GAP escalation has a
+        disposition (before, nothing read it and P07 refused again, so the run STALLED at DESIGN):
+
+        * DENIED: the owner refuses to carry the gap: ONE ELICITATION revision task (reason
+          VERIFIER_CAPABILITY_GAP_DENIED, the unroutable obligations and the requirements they come from) asks the
+          requirements agent to bring the requirements behind the gap back to what phase 1 verifies, through the
+          existing change path (consultation to the owner, then clarification; P06 replans);
+        * GRANTED: the owner takes the change on themselves (withdraw or defer the requirement through the same
+          change path): recorded OWNER_CHANGE and listed as the owner's pending work (human_needs) while the design
+          is unchanged. P07 is not relaxed: phase 1 still never passes a design with an unroutable obligation
+          (CR-0022 condition 12)."""
+        from asmh.core.api import ReadView
+        from asmh.sched.project import open_planning_task
+        out = []
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            gaps = [(p.entity_id, p.version, thaw(p.data)) for p in view.projections(f"record:{CAPABILITY_GAP_RECORD}")
+                    if p.data.get("project_id") == project_id and p.data.get("approval")
+                    and not p.data.get("disposition")]
+            states = {gid: (view.projection("approval", d["approval"]).state
+                            if view.projection("approval", d["approval"]) is not None else None)
+                      for gid, _, d in gaps}
+        for gid, ver, d in gaps:
+            st = states.get(gid)
+            if st not in ("GRANTED", "DENIED"):
+                continue
+            disp = "REVISION_TASK" if st == "DENIED" else "OWNER_CHANGE"
+            reason = [{"type": "VERIFIER_CAPABILITY_GAP_DENIED", "record": gid, "digest": d.get("digest"),
+                       "findings": {"gaps": list(d.get("gaps") or ()),
+                                    "why": "phase 1 has no verifier route for these obligations (non-functional "
+                                           "targets such as latency, throughput, availability or load are not "
+                                           "verified in phase 1); the owner DENIED carrying the gap"}}]
+            made: list = []
+
+            def then(ctx, reason=reason, made=made, disp=disp) -> None:
+                if disp == "REVISION_TASK":
+                    made.append(open_planning_task(ctx, project_id, "ELICITATION", reason=reason))
+            try:
+                self.engine.put_record(CAPABILITY_GAP_RECORD, gid, {**d, "disposition": disp, "decision": st,
+                                                                    "disposed_at": self.clock().isoformat()},
+                                       project_id=project_id, actor=self.requested_by,
+                                       idempotency_key=f"capgap-disposition:{gid}", expected_version=ver, then=then)
+            except Conflict:
+                continue
+            out.append(f"verifier capability gap {gid}: owner {st}: "
+                       + (f"revision task {made[0]}" if made else "the owner changes the requirement"))
+        return out
+
+    def human_needs(self, project_id: str) -> list[dict]:
+        """P2-RV-04: the owner's pending work on a capability gap they GRANTED (they withdraw or defer the requirement
+        behind it through the requirement change path) while the design it was found in is still current."""
+        from asmh.core.api import ReadView
+        with self.engine.store.read() as u:
+            view = ReadView(u)
+            design = current_design_record(view, project_id)
+            cur = design_record_digest(design.data) if design is not None else None
+            return [{"kind": "VERIFIER_CAPABILITY_GAP_OWNER_CHANGE", "record": p.entity_id,
+                     "gaps": list(p.data.get("gaps") or ())[:6],
+                     "action": "withdraw or defer the requirement(s) behind the unroutable obligations through the "
+                               "requirement change path (phase 1 cannot verify non-functional targets; P07 refuses)"}
+                    for p in view.projections(f"record:{CAPABILITY_GAP_RECORD}")
+                    if p.data.get("project_id") == project_id and p.data.get("disposition") == "OWNER_CHANGE"
+                    and p.data.get("digest") == cur]
 
     @staticmethod
     def _author(u, rec) -> str | None:

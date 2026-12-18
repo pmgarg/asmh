@@ -154,14 +154,28 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "NON_AUTHORITY", "dedupe only (checkpoint 23 B2): a REVIEW approval of this requirement review already "
         "REQUESTED, GRANTED or DENIED is returned instead of asking again; SPEC approval is decided by "
         "records.spec_quality_problem, which re-checks the grant, its approver and its binds"),
+    "asmh/req/service.py::reopen_quality_review": (
+        "NON_AUTHORITY", "checkpoint 23 pass 2 P2-RV-03: refuses to re-open while an ask is REQUESTED, GRANTED or "
+        "DENIED; it only asks again (a new ask that only a new decision answers); nothing is authorised by it"),
+    "asmh/req/service.py::review_needs": (
+        "NON_AUTHORITY", "checkpoint 23 pass 2 P2-RV-01: reporting only (a person's pending work): a review with a "
+        "REQUESTED, GRANTED or DENIED ask is not reported revoked; nothing is authorised by it"),
+    "asmh/sched/design_stage.py::_gap_dispositions": (
+        "AUTHORITY", "checkpoint 23 pass 2 P2-RV-04: the owner's GRANTED / DENIED decision of the capability gap's "
+        "OWN escalation ask (its id kept on the gap record) picks the disposition, used once per gap record "
+        "(optimistic concurrency); P07 is not relaxed by it"),
+    "asmh/sched/waits.py::dispose": (
+        "NON_AUTHORITY", "checkpoint 23 pass 2 P3-RV-07: bookkeeping only: marks a wait whose OWN decided ask "
+        "(GRANTED/DENIED, via _own_ask) its controller already used; nothing is authorised by it"),
     "asmh/req/service.py::ensure_quality_review": (
         "NON_AUTHORITY", "trigger only (checkpoint 23 B2): a review of the current set whose REVIEW approval is "
         "REQUESTED, GRANTED or DENIED is not opened again; nothing is authorised by it"),
     "asmh/sched/waits.py::_release": (
         "AUTHORITY", "checkpoint 23 F-core-03 / Fverify-05: a persistent wait is RELEASED only by its OWN escalation "
                      "(WaitBounds._own_ask: kind ESCALATION, project, subject = the wait record, target, binds = the "
-                     "escalation digest) GRANTED and the project hold released; EXPIRED / REVOKED / a released DENIED "
-                     "ask is asked again, never a release"),
+                     "escalation digest) GRANTED and the project hold released; EXPIRED / REVOKED is asked again, a "
+                     "released DENIED ask is a durable disposition (held, never re-asked by itself: pass 2 P3-RV-07; "
+                     "only the human owner re-opens it through ControlPlane.reopen_wait), never a release"),
     "asmh/sched/waits.py::owner_decision": (
         "AUTHORITY", "checkpoint 23 Fcold-02: the owner's GRANTED/DENIED decision of the wait's OWN escalation (binds = "
                      "the escalation digest, via _own_ask) once the hold is released; the parked-effect disposition "

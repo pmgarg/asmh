@@ -21,7 +21,8 @@ from asmh.req.records import (CONSTRAINT_EVALUATORS, CONSTRAINT_REFUSAL, constra
                               spec_grant_problems, spec_submit_problems, unvalidated_assumptions)
 from asmh.req.review import (CHARACTERISTICS_29148, STAKEHOLDER_CLASSES, apply_quality_review, check_set,
                              quality_items, review_rounds, stakeholder_map_digest, stakeholder_map_problems,
-                             MAP_RECORD, QUALITY_RECORD, QUALITY_SUBJECT, simulated_stakeholders)
+                             MAP_RECORD, QUALITY_RECORD, QUALITY_SUBJECT, simulated_stakeholders,
+                             proposed_stakeholder_map, REVIEW_DECIDER_ROLE)
 from asmh.req.coverage import (carrier_refs, approved_findings as approved_request_coverage_findings,
                                 approved_report as approved_request_coverage_report, REQUEST_COVERAGE, RESOLUTION_RECORD, RESOLUTION_SUBJECT, accepted_request_text,
                                 coverage_findings, coverage_report, enabled as request_coverage_enabled,
@@ -35,7 +36,7 @@ def compose_resolution_reader(current) -> None:
     resolution_id) -> (ok, why) as the reader of owner resolutions; until then C's own reading is used."""
     import asmh.req.coverage as _c
     _c.RESOLUTION_CURRENT = current
-from asmh.req.service import ApprovalPort, JobPort, RequirementsService, ReviewEscalated, MAX_REVIEW_REASKS
+from asmh.req.service import ApprovalPort, JobPort, RequirementsService, ReviewEscalated, ReviewRevoked, MAX_REVIEW_REASKS
 from asmh.req.signed_review import (qualified_problems as qualified_review_problems, build_packet as review_packet,
                                     decision_body as review_decision_body, sign_decision as sign_review_decision,
                                     verify_decision as verify_review_decision, map_packet as stakeholder_map_packet,
@@ -44,7 +45,7 @@ from asmh.req.signed_review import (qualified_problems as qualified_review_probl
 from asmh.req.proposals import (SUBMITTED_STATES, added_findings, draft_review_problems, is_brownfield,
                                 proposal_committers, review_sets, revisable_draft)
 
-__all__ = ["ReviewEscalated", "MAX_REVIEW_REASKS", "qualified_review_problems", "review_packet",
+__all__ = ["ReviewEscalated", "ReviewRevoked", "proposed_stakeholder_map", "REVIEW_DECIDER_ROLE", "MAX_REVIEW_REASKS", "qualified_review_problems", "review_packet",
            "review_decision_body", "sign_review_decision", "verify_review_decision", "stakeholder_map_packet",
            "stakeholder_map_body", "sign_stakeholder_map", "verify_stakeholder_map", "current_review_set", "requirement_review_binds", "spec_quality_problem", "MAP_RECORD", "QUALITY_RECORD", "QUALITY_SUBJECT", "simulated_stakeholders", "carrier_refs", "REFUSED_RECORD", "REFUSED_CONSTRAINT_SOURCE_ID", "criterion_facets", "refused_constraint_escalations", "refused_constraint_findings", "refused_constraints", "rewrites_of", "constraint_semantic_findings", "CONSTRAINT_EVALUATORS", "CONSTRAINT_REFUSAL", "constraint_refusal", "approved_request_coverage_findings", "approved_request_coverage_report", "REQUEST_COVERAGE", "RESOLUTION_RECORD", "RESOLUTION_SUBJECT", "compose_resolution_reader", "coverage_report", "request_coverage_report", "request_coverage_stale", "request_parts", "request_resolution_binds", "accepted_request_text", "request_coverage_enabled", "coverage_findings", "request_coverage_findings", "request_statements", "statement_values", "statements_text", "SUBMITTED_STATES", "added_findings", "review_sets", "draft_review_problems", "revisable_draft", "accepted_request_problem", "request_ref_for", "request_ref_of", "answer_consultation", "consultation_record", "discovery_problems", "discovery_submission",
            "criterion_ids", "lint_criteria", "lint_criterion", "REQUIREMENT_GUARDS", "adds_behaviour",
