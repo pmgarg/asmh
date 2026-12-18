@@ -337,6 +337,11 @@ class ApprovalGuards:
     operator_rule_current: Callable[[Mapping[str, Any]], "tuple[bool, str]"] | None = None
     # CR-0012 E01 port (asmh.evals.api rule_digest): the digest of the frozen operator rule in force. None: refused.
     operator_rule_digest: Callable[[], str] | None = None
+    # cp22 F-runtime-02 (owner decision 2026-12-18; C06.7, FR-RQ-13) port, C's spec_quality_problem(view,
+    # requirement_id, approver) -> reason or None: SPEC approval of a PROPOSED requirement (A01 of its SPEC approval,
+    # Q02 through approval_current(SPEC)) needs a current, complete, all-PASS human REQUIREMENT_REVIEW. None: every
+    # such SPEC approval is refused (fail closed).
+    spec_quality: Callable[[ReadView, str, "str | None"], "str | None"] | None = None
 
     def __post_init__(self):
         if self.waivers_enabled:
@@ -447,6 +452,20 @@ class ApprovalGuards:
             return False, f"{refused}: the rule checks are missing or not all passed"
         return True, ""
 
+    def spec_quality_refusal(self, view: ReadView, requirement_id: str, approver: Any = None) -> str | None:
+        """cp22 F-runtime-02: why the independent requirement-quality review blocks SPEC approval of this PROPOSED
+        requirement (None: it does not). Requirements in any other state are not re-gated (an APPROVED version keeps
+        its approval; a DRAFT one is refused by the SPEC approval's own guards)."""
+        p = view.projection("requirement", requirement_id)
+        if p is None or p.state != "PROPOSED":
+            return None
+        if self.spec_quality is None:
+            return "no requirement-quality review check composed (fail closed; C06.7)"
+        try:
+            return self.spec_quality(view, requirement_id, approver if isinstance(approver, str) else None)
+        except AsmhError as e:
+            return f"requirement-quality review check failed: {e}"
+
     # -------------------------------------------------------------------------- decisions on a record
     def owner_resolution_refusal(self, ctx: GuardContext) -> str | None:
         """CR-0021: why this decider may not decide a request-part resolution (None: the record is no such
@@ -515,9 +534,14 @@ class ApprovalGuards:
             stored_ok = data.get("binds_digest") == binds_digest(data.get("binds", {}))
         except (ValidationError, KeyError, TypeError):
             return False, "binds are malformed"
-        current = self.current_digest(ctx.view, _subject(data))
+        subject = _subject(data)
+        current = self.current_digest(ctx.view, subject)
         if current is None:
             return False, "subject unknown or has no binds provider (fail closed)"
+        if data.get("kind") == "SPEC" and subject is not None and subject[0] == "requirement":
+            why = self.spec_quality_refusal(ctx.view, subject[1], (ctx.command.guard_inputs or {}).get("approver"))
+            if why:
+                return False, why
         return _r(stored_ok and want == data["binds_digest"] == current, "approval binds a superseded digest")
 
     def items_waivable(self, ctx: GuardContext):
@@ -554,6 +578,10 @@ class ApprovalGuards:
         current = self.current_digest(ctx.view, subject)
         if kind not in APPROVER_ROLES or current is None:
             return False, f"no current {kind} approval (unknown kind or subject has no binds provider)"
+        if kind == "SPEC" and ctx.machine == "requirement":
+            why = self.spec_quality_refusal(ctx.view, ctx.entity.entity_id)
+            if why:
+                return False, why
         now = self.clock()
         revoked_hit = []
         for p in ctx.view.projections("approval"):

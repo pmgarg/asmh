@@ -293,6 +293,96 @@ def requirement_binds(view: Any, requirement_id: str) -> dict[str, Any] | None:
     return {"requirement_versions": [{"id": d["id"], "version": d["version"]}], "artifact_digests": digests}
 
 
+# ----------------------------------------------------------------------------------------- human REQUIREMENT_REVIEW gate
+# cp22 F-runtime-02 (owner decision 2026-12-18): readers over controller records only (C06.7, FR-RQ-13).
+
+def current_review_set(view: Any, project_id: str) -> tuple[list[dict[str, Any]], str | None, str]:
+    """(set entries, stakeholder map digest or None, set digest) of the project's requirement set as it is now."""
+    from asmh.req import review as RV
+    members = [(p.state, p.data) for p in view.projections("requirement")
+               if p.data.get("project_id") == project_id and RV.in_review_set(p.state, p.data)]
+    entries = RV.set_entries(members, spec_binding)
+    m = view.projection(f"record:{RV.MAP_RECORD}", project_id)
+    map_digest = thaw(m.data).get("digest") if m is not None else None
+    return entries, map_digest, RV.set_digest(entries, map_digest)
+
+
+def requirement_review_binds(view: Any, review_id: str) -> dict[str, Any] | None:
+    """Binds provider for subject type `requirement_review` (the REVIEW approval of a human verdict record): the
+    record and the set digest it was made for. None once the project's requirement set or stakeholder map changed, so
+    the REVIEW approval cannot be granted and goes STALE (FR-GT-05)."""
+    from asmh.req import review as RV
+    p = view.projection(f"record:{RV.QUALITY_RECORD}", review_id)
+    if p is None:
+        return None
+    rec = thaw(p.data)
+    if current_review_set(view, rec.get("project_id", ""))[2] != rec.get("set_digest"):
+        return None
+    return {"artifact_digests": [RV.review_binding(rec)]}
+
+
+def spec_quality_problem(view: Any, requirement_id: str, approver: str | None = None) -> str | None:
+    """Why SPEC approval of this requirement is blocked by the independent requirement-quality review (C06.7,
+    FR-RQ-13; cp22 F-runtime-02), or None. Needed: the review the requirement names (`quality_review`) is the
+    recorded one, made for the project's CURRENT requirement set and stakeholder map, covering this requirement at its
+    current content, with a verdict on every item and every verdict PASS, decided by a human who is no author of the
+    set and no simulated stakeholder, whose REVIEW approval of exactly that record is GRANTED by that same human. A
+    simulated stakeholder never grants the SPEC approval either (`approver`)."""
+    from asmh.req import review as RV
+    p = view.projection("requirement", requirement_id)
+    if p is None:
+        return f"no requirement {requirement_id}"
+    d = thaw(p.data)
+    pid = d.get("project_id", "")
+    m = view.projection(f"record:{RV.MAP_RECORD}", pid)
+    smap = thaw(m.data).get("map") if m is not None else None
+    if approver is not None and approver in RV.simulated_stakeholders(smap):
+        return f"{approver} is a simulated stakeholder: a simulated persona never approves anything (C06.7)"
+    ptr = d.get("quality_review")
+    if not isinstance(ptr, Mapping) or not isinstance(ptr.get("review_id"), str):
+        return f"no independent requirement-quality review (REQUIREMENT_REVIEW) of {requirement_id} (C06.7)"
+    r = view.projection(f"record:{RV.QUALITY_RECORD}", ptr["review_id"])
+    if r is None or record_digest(thaw(r.data)) != ptr.get("digest"):
+        return f"the requirement-quality review {ptr['review_id']} named by {requirement_id} is not the recorded one"
+    rec = thaw(r.data)
+    if rec.get("project_id") != pid or rec.get("assurance_type") != "REQUIREMENT_REVIEW":
+        return "the requirement-quality review is not a REQUIREMENT_REVIEW of this project"
+    if rec.get("status") != "DECIDED":
+        return "the requirement-quality review is not decided by its reviewer (an open review is never a pass)"
+    if smap is None:
+        return "no stakeholder map recorded at discovery (C06.7)"
+    if current_review_set(view, pid)[2] != rec.get("set_digest"):
+        return "the requirement set or the stakeholder map changed since the requirement-quality review: it is stale"
+    mine = [e for e in rec.get("set") or () if e.get("id") == requirement_id]
+    if len(mine) != 1 or mine[0].get("spec_binding") != spec_binding(d):
+        return f"the requirement-quality review does not cover {requirement_id} at its current content"
+    items = list(rec.get("items") or ())
+    ids = [e["id"] for e in rec.get("set") or ()]
+    if not items or sorted(items) != sorted(RV.quality_items(ids)):
+        return "the requirement-quality review does not list every 29148 item of the set"
+    bad = RV.verdict_problems(items, rec.get("verdicts") or {})
+    if bad:
+        return f"the requirement-quality review is incomplete: {bad[:3]}"
+    defects = RV.verdict_defects(items, rec.get("verdicts") or {})
+    if defects:
+        return f"requirement-quality defects block SPEC approval: {dict(list(defects.items())[:3])}"
+    reviewer = rec.get("reviewer") or {}
+    authors = {a for e in rec.get("set") or () for a in e.get("authors") or ()}
+    if reviewer.get("kind") != "human" or not reviewer.get("id") or reviewer["id"] in authors \
+            or reviewer["id"] in RV.simulated_stakeholders(smap):
+        return "the requirement-quality reviewer is not a human independent of the authors"
+    want = RV.review_binding(rec)
+    for a in view.projections("approval"):
+        ad = a.data
+        subj = ad.get("subject") or {}
+        if (a.state == "GRANTED" and ad.get("kind") == "REVIEW" and ad.get("project_id") == pid
+                and subj.get("type") == RV.QUALITY_SUBJECT and subj.get("id") == ptr["review_id"]
+                and want in list((ad.get("binds") or {}).get("artifact_digests") or ())
+                and (ad.get("approver") or {}).get("id") == reviewer["id"]):
+            return None
+    return "the requirement-quality review is not GRANTED (REVIEW approval) by its reviewer for the current binding"
+
+
 def review_binding_problem(data: Mapping[str, Any]) -> str | None:
     """Why the requirement's attached automated review is not the review of its exact current version, or None."""
     d = thaw(data)

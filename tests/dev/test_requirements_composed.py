@@ -17,6 +17,7 @@ import pytest
 from asmh.core.api import Command, InMemoryStateStore, PolicyDenied, PreconditionFailed, SqliteStateStore, thaw
 from tests.dev import test_integration_flow as F
 from tests.dev.test_integration_flow import (OWNER, REVIEW, SVC, Platform, approved_requirement, crit, fire_project,
+                                             quality_review,
                                              to_requirements)
 
 
@@ -67,6 +68,9 @@ def test_behaviour_adding_child_is_approved_only_through_bs_spec_approval(store)
         p.approvals.grant(apr, {"id": "pat", "kind": "human", "role": "product_owner"}, rec["binds_digest"])
     with pytest.raises(PreconditionFailed):
         p.fire("requirement", child, "Q02")                                     # not granted yet
+    with pytest.raises(PreconditionFailed):                                    # cp22 F-runtime-02: the set changed
+        p.grant(apr, OWNER)                                                    # (a new child): no current review
+    quality_review(p)                                                          # human REQUIREMENT_REVIEW of the set
     p.grant(apr, OWNER)
     p.fire("requirement", child, "Q02")
     assert p.state("requirement", child) == "APPROVED"

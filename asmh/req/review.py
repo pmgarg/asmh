@@ -14,9 +14,10 @@
 """
 from __future__ import annotations
 
+import hashlib
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.core.api import ValidationError, record_digest, thaw
+from asmh.core.api import ValidationError, new_id, record_digest, thaw
 from asmh.req.linter import VAGUE, lint_criteria
 
 CHARACTERISTICS_29148 = ("necessary", "unambiguous", "complete", "singular", "feasible", "verifiable", "correct",
@@ -170,10 +171,108 @@ def stakeholder_map_problems(smap: Sequence[Mapping[str, Any]], report: Mapping[
     for c, e in by_class.items():
         if e.get("status") == "CONSULTED":
             real = set(e.get("stakeholder_ids") or []) - simulated
-            if not real & answered:
+            if report is None:
+                # recorded at discovery (cp22 F-runtime-02), before any elicitation round: a CONSULTED class names at
+                # least one real stakeholder; the elicitation answers are checked when a report is given
+                if not real:
+                    errs.append(f"{c}: CONSULTED but names no real stakeholder")
+            elif not real & answered:
                 errs.append(f"{c}: CONSULTED but no real stakeholder of the class answered in the elicitation rounds")
     return errs
 
 
+def simulated_stakeholders(smap: Sequence[Mapping[str, Any]] | None) -> set[str]:
+    """Ids the stakeholder map marks SIMULATED: a simulated persona never approves anything (C06.7)."""
+    return {s for e in smap or () if isinstance(e, Mapping) and e.get("status") == "SIMULATED"
+            for s in e.get("stakeholder_ids") or () if isinstance(s, str)}
+
+
 def stakeholder_map_digest(smap: Sequence[Mapping[str, Any]]) -> str:
     return record_digest({"stakeholder_map": [thaw(e) for e in smap]})
+
+
+# ----------------------------------------------------------------------------------------- human REQUIREMENT_REVIEW
+# cp22 F-runtime-02 (owner decision 2026-12-18, Option B interim): the independent 29148 review is decided by a HUMAN
+# through the existing approval machinery. The verdict record (`record:requirement_review`) is bound to the exact
+# requirement-set digest; a REVIEW approval of subject ("requirement_review", id) is requested for it and granted by
+# the same human. SPEC approval (A01 of a SPEC approval, Q02) needs a current, complete, all-PASS review.
+
+QUALITY_RECORD = "requirement_review"          # record:requirement_review (the verdict record)
+QUALITY_SUBJECT = "requirement_review"         # approval subject type of its REVIEW approval
+MAP_RECORD = "stakeholder_map"                 # record:stakeholder_map, keyed by project id
+VERDICTS = ("PASS", "FAIL", "UNVERIFIABLE")
+# who may decide the human REQUIREMENT_REVIEW: an authenticated human with a REVIEW approver role (K4 REVIEW: owner,
+# reviewer), checked against the trusted directory (checkpoint 23 B2)
+REVIEWER_ROLES = frozenset({"owner", "reviewer"})
+SET_STATES = ("DRAFT", "PROPOSED", "APPROVED")
+
+
+def in_review_set(state: str, data: Mapping[str, Any]) -> bool:
+    """A member of the project's requirement set: a current version (DRAFT, PROPOSED or APPROVED) that goes through
+    SPEC approval (a derived child settled within its parent's scope by Q06 is not)."""
+    return state in SET_STATES and not (data.get("derived_from") and not data.get("needs_spec_approval"))
+
+
+def requirement_authors(data: Mapping[str, Any]) -> list[str]:
+    """Every principal that wrote the requirement's content: the drafting task, the design task of a derived child
+    and every task whose clarification is recorded."""
+    d = thaw(data)
+    out = {(d.get("created_by") or {}).get("id"), (d.get("derived_from") or {}).get("design_task")}
+    out |= {c.get("by_task") for c in d.get("clarifications") or () if isinstance(c, Mapping)}
+    return sorted(a for a in out if isinstance(a, str) and a)
+
+
+def set_entries(members: Iterable[tuple[str, Mapping[str, Any]]], binding: Callable[[Mapping[str, Any]], str]
+                ) -> list[dict[str, Any]]:
+    """The reviewed set: (id, version, spec_binding, authors) of each member, sorted by id."""
+    return [{"id": d["id"], "version": d["version"], "spec_binding": binding(d), "authors": requirement_authors(d)}
+            for _, d in sorted(((s, thaw(d)) for s, d in members), key=lambda x: x[1]["id"])]
+
+
+def set_digest(entries: Sequence[Mapping[str, Any]], map_digest: str | None) -> str:
+    return record_digest({"requirements": [thaw(e) for e in entries], "stakeholder_map": map_digest})
+
+
+def verdict_of(v: Any) -> Any:
+    """The verdict of one item entry {verdict, evidence} (cp23: item-level evidence is part of every verdict)."""
+    return v.get("verdict") if isinstance(v, Mapping) else None
+
+
+def verdict_problems(items: Sequence[str], verdicts: Mapping[str, Any]) -> list[str]:
+    """Missing or unknown verdicts (a missing item is never a pass), verdicts without evidence, and items the reviewer
+    did not expect. Each item's entry is {"verdict": PASS|FAIL|UNVERIFIABLE, "evidence": what the reviewer checked};
+    a bare verdict without evidence is refused (checkpoint 23 B2: item-level PASS/FAIL/evidence)."""
+    errs = [f"no verdict for {i}" for i in items if i not in verdicts]
+    errs += [f"{i}: verdict {verdict_of(verdicts[i])!r} not in {VERDICTS}" for i in items
+             if i in verdicts and verdict_of(verdicts[i]) not in VERDICTS]
+    errs += [f"{i}: no evidence for the verdict" for i in items if i in verdicts
+             and verdict_of(verdicts[i]) in VERDICTS
+             and not (isinstance(verdicts[i].get("evidence"), str) and verdicts[i]["evidence"].strip())]
+    errs += [f"{i}: not an item of this set" for i in verdicts if i not in items]
+    return errs
+
+
+def verdict_defects(items: Sequence[str], verdicts: Mapping[str, Any]) -> dict[str, list[str]]:
+    """FAIL and UNVERIFIABLE (and anything missing or unknown) per requirement id ("SET" for the set level)."""
+    out: dict[str, list[str]] = {}
+    for item in items:
+        v = verdict_of(verdicts.get(item))
+        if v != "PASS":
+            owner, _, ch = item.partition(":")
+            out.setdefault(owner, []).append(f"{ch} {v if v in VERDICTS else 'MISSING'}")
+    return out
+
+
+def review_id(project_id: str, digest: str) -> str:
+    """The id of the REQUIREMENT_REVIEW of one project's set at one set digest: deterministic, so the review is opened
+    once per set (a retried trigger or a second process finds it)."""
+    h = hashlib.sha256(f"requirement-review\0{project_id}\0{digest}".encode()).digest()
+    return new_id("art", ms=int.from_bytes(h[10:16], "big"), rand=h[:10])
+
+
+def review_binding(record: Mapping[str, Any]) -> str:
+    """What the REVIEW approval of a requirement review binds: the review, its project, the exact set digest and the
+    complete checklist (items). Stable from opening to decision; any change of the set makes a new review."""
+    r = thaw(record)
+    return record_digest({"review": "REQUIREMENT_REVIEW", "project_id": r.get("project_id"),
+                          "set_digest": r.get("set_digest"), "items": list(r.get("items") or ())})

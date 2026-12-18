@@ -105,7 +105,8 @@ class World:
     other owners' predicates are permissive stand-ins (they are tested by their owners)."""
 
     def __init__(self, store, *, waivers_enabled=False, policy_engine=None, registry=None, directory=None,
-                 operator_rule_current=None, operator_rule_digest=None):
+                 operator_rule_current=None, operator_rule_digest=None,
+                 spec_quality=lambda view, requirement_id, approver: None):
         self.store, self.clock = store, Clock()
         self.binds = {"requirement": {}, "release": {}, "task": {}, "side_effect_intent": {}, "artifact": {}}   # subject type -> id -> current binds
         providers = {t: (lambda tbl: (lambda view, sid: tbl.get(sid)))(tbl) for t, tbl in self.binds.items()}
@@ -123,6 +124,10 @@ class World:
                                 operator_rule_digest=operator_rule_digest,
                                 clock=self.clock, waiver_authority=authority,
                                 revoked_evidence=lambda: self.revoked, policy_engine=policy_engine,
+                                # C's requirement-quality gate (cp22 F-runtime-02) is another owner's predicate: a
+                                # permissive stand-in here like the others; its fail-closed default is tested in
+                                # test_cp22d_requirement_review.py
+                                spec_quality=spec_quality,
                                 decision_context=lambda ctx: {k: v for k, v in action_input("tool.call", "x", {}).items()
                                                               if k != "action"})
         guards = {p: (lambda ctx: True) for p in ALL_PREDICATES}

@@ -57,7 +57,8 @@ from asmh.policy.api import ASK_SUBJECT, policy_scope_binds
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, PolicyEnforcementPoint, compose_binds,
                              dispatch_by_machine, make_effects, run_permission_decider)
 from asmh.req.api import (REQUIREMENT_GUARDS, RESOLUTION_RECORD, RESOLUTION_SUBJECT, RequirementsService,
-                           compose_resolution_reader, request_resolution_binds, requirement_binds)
+                           compose_resolution_reader, request_resolution_binds, requirement_binds,
+                           QUALITY_RECORD, QUALITY_SUBJECT, requirement_review_binds, spec_quality_problem)
 from asmh.req.api import proposal_committers as req_committers
 from asmh.sched.integration.controller import (BASELINE_RECORD, INTEGRATION_CONTROLLER, BaselineSources,
                                                IntegrationController, latest_verified_baseline)
@@ -191,11 +192,13 @@ class ApprovalsPort:
     def __init__(self, service: ApprovalService, project_of: Callable[[Mapping], str]):
         self.service, self.project_of = service, project_of
 
-    def request(self, kind, subject, *, binds_digest, requested_by, must_acknowledge=()):
+    def request(self, kind, subject, *, binds_digest, requested_by, must_acknowledge=(), authors=()):
+        # `authors` (checkpoint 23 B2): the authors of what the approval decides (the requirement set of a
+        # REQUIREMENT_REVIEW), so B's separation of duties refuses them as approvers in the committing transaction
         return self.service.request(project_id=self.project_of(subject), kind=kind,
                                     scope={"action": f"approve.{kind}", "target": f"{subject['type']}/{subject['id']}"},
                                     binds={"artifact_digests": [binds_digest]}, subject=(subject["type"], subject["id"]),
-                                    requested_by={"id": requested_by, "kind": "agent_role"},
+                                    requested_by={"id": requested_by, "kind": "agent_role"}, authors=list(authors),
                                     required_acknowledgements=list(must_acknowledge))
 
 
@@ -642,6 +645,8 @@ class ControlPlane:
                                   lambda pid: self.protected_store_of(pid) if self.protected_store_of else None),
                               "judged_review": judged_review_binds,     # D: human judged review (CR-0017 part 2)
                               RESOLUTION_SUBJECT: request_resolution_binds,   # C: owner resolution (CR-0021)
+                              # C: the human REQUIREMENT_REVIEW verdict record (cp22 F-runtime-02, C06.7)
+                              QUALITY_SUBJECT: requirement_review_binds,
                               # B: policy ASK approvals (PEP run path, dep.add, the dependency view review) bind the
                               # active signed bundle (cp22 Fpolicy-01: without it no policy ASK could be granted)
                               **({ASK_SUBJECT: policy_scope_binds(self.policy_engine.registry)}
@@ -662,7 +667,8 @@ class ControlPlane:
                                               operator_rule_digest=self._operator_rule_digest,
                                               merge_binding_current=self._merge_binding_current,
                                               policy_engine=self.policy_engine,
-                                              decision_context=self._intent_decision_context)
+                                              decision_context=self._intent_decision_context,
+                                              spec_quality=spec_quality_problem)
         # CR-0021: a request part's exclusion, ambiguity or conflict counts as resolved only through B's owner-only
         # reader (a GRANTED owner ASK decided by a human owner, bound to the current resolution record)
         compose_resolution_reader(self.approval_guards.owner_resolution_current)
@@ -734,6 +740,9 @@ class ControlPlane:
         self.requirements = RequirementsService(self.engine, approvals=ApprovalsPort(self.approvals, self._project_of),
                                                 jobs=self.review_jobs or _NoReviewJobs(), clock=self.clock.iso,
                                                 operator_allowed=self.operator_allowed,   # CR-0012 amendment 1
+                                                # checkpoint 23 B2: the human REQUIREMENT_REVIEW and stakeholder map
+                                                # are decided only by authenticated humans of the trusted directory
+                                                human_roles=self.directory.human_roles,
                                                 # C batch 22: a blocking consultation checkpoints its run just
                                                 # before T07 (guard checkpoint_current); without a work tree port
                                                 # nothing is checkpointed and T07 stays refused (fail closed)
@@ -1080,7 +1089,8 @@ class ControlPlane:
 
     def _project_of(self, subject: Mapping) -> str:
         with self.store.read() as u:
-            kind = f"record:{RESOLUTION_RECORD}" if subject["type"] == RESOLUTION_SUBJECT else subject["type"]
+            kind = (f"record:{RESOLUTION_RECORD}" if subject["type"] == RESOLUTION_SUBJECT
+                    else f"record:{QUALITY_RECORD}" if subject["type"] == QUALITY_SUBJECT else subject["type"])
             p = u.projections.get(kind, subject["id"])
         pid = None if p is None else p.data.get("project_id")
         if not isinstance(pid, str):
@@ -1730,6 +1740,9 @@ class ControlPlane:
         # cp22 F-runtime-04: a consultation whose T07 committed but whose ASK was never requested (a crash between
         # them) gets its ASK, so the SUSPENDED task can be resumed by the owner's answer
         jobs.register("consultation_ask", HEARTBEAT, lambda: self.requirements.ensure_consultation_asks(project_id))
+        # checkpoint 23 B2 (C06.7): a submitted requirement set has its human REQUIREMENT_REVIEW open (a crash between
+        # Q01 and the request, a changed stakeholder map or clarification, a request that expired before a decision)
+        jobs.register("requirement_review", HEARTBEAT, lambda: self.requirements.ensure_quality_review(project_id))
         if self._reconciler is not None:          # S1.16.2: UNKNOWN intents are observed again until decided
             jobs.register("intent_reconcile", 60.0, self._reconciler.reconcile_pending)
         if project_id in self._gates:

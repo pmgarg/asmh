@@ -382,6 +382,35 @@ def to_requirements(p, evaluation=None):
     return p.task_of("ELICITATION")
 
 
+def stakeholder_map():
+    """A minimal C06.7 stakeholder map: the owner is the consulted end user; every other class is not applicable."""
+    from asmh.req.review import STAKEHOLDER_CLASSES
+    return [{"class": c, "concerns": ["approve and track expenses"], "status": "CONSULTED", "stakeholder_ids": ["olivia"]}
+            if c == "end_user" else {"class": c, "concerns": [], "status": "NOT_APPLICABLE",
+                                     "reason": "single-team expense tool: no such stakeholder", "stakeholder_ids": []}
+            for c in STAKEHOLDER_CLASSES]
+
+
+def quality_review(p, reviewer=OWNER):
+    """cp22 F-runtime-02 (C06.7, FR-RQ-13): the human REQUIREMENT_REVIEW of the project's CURRENT requirement set,
+    every 29148 item PASS, granted by the reviewer; SPEC approval needs it. The stakeholder map is recorded first when
+    the project has none (at discovery: DISCOVERY or REQUIREMENTS)."""
+    from asmh.core.api import ReadView
+    from asmh.req.api import current_review_set, quality_items
+    with p.store.read() as u:
+        has_map = u.projections.get("record:stakeholder_map", p.prj) is not None
+    if not has_map:
+        p.req.record_stakeholder_map(p.prj, stakeholder_map(), recorded_by=OWNER, idempotency_key=f"map-{p.prj}")
+    with p.store.read() as u:
+        entries, _, digest = current_review_set(ReadView(u), p.prj)
+    _, apr = p.req.record_quality_review(p.prj, reviewer=reviewer,
+                                         verdicts={i: {"verdict": "PASS", "evidence": f"checked {i}"}
+                                                   for i in quality_items([e["id"] for e in entries])},
+                                         idempotency_key=f"qr-{digest}")
+    p.grant(apr, reviewer)
+    return apr
+
+
 def approved_requirement(p, elic, criterion=None):
     task = {**thaw(elic.data), "id": elic.entity_id}
     rid = p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
@@ -390,6 +419,7 @@ def approved_requirement(p, elic, criterion=None):
                              "assumption_ids": []}, idempotency_key="d1")
     assert p.req.submit_spec(rid, review=p.req.current_review(rid), elicitation_report=None, idempotency_key="s1") == "PROPOSED"
     apr = p.proj("requirement", rid).data["pending_spec_approval"]              # created by B's in-txn effect
+    quality_review(p)                                                           # C06.7 human REQUIREMENT_REVIEW
     return rid, apr
 
 
@@ -405,6 +435,7 @@ def approved_new_version(p, rid, statement="A manager can approve or reject a pe
     with pytest.raises(PreconditionFailed):
         p.fire("requirement", rid, "Q04", OWNER)                                # successor not APPROVED yet
     assert p.req.submit_spec(new, review=p.req.current_review(new), elicitation_report=None, idempotency_key=f"s-{new}") == "PROPOSED"
+    quality_review(p)                                                           # C06.7 human REQUIREMENT_REVIEW
     p.grant(p.proj("requirement", new).data["pending_spec_approval"], OWNER)
     p.fire("requirement", new, "Q02")
     return new
@@ -1628,7 +1659,8 @@ def test_agent_design_records_reach_implementation_only_through_an_independent_r
     assert adv() == []
     assert p.cp.design_stage.step(p.prj) == [f"review requested {rec.entity_id}"]
     assert p.cp.design_stage.step(p.prj) == []                              # one request per digest
-    (review,) = [a for a in p.listing("approval") if a.data["kind"] == "REVIEW"]
+    # the design-stage reviews (subject artifact); the set's human REQUIREMENT_REVIEW (C06.7) is a REVIEW too
+    (review,) = [a for a in p.listing("approval") if a.data["kind"] == "REVIEW" and a.data["subject"]["type"] == "artifact"]
     assert thaw(review.data["authors"]) == [agent["id"]]
     p.grant(review.entity_id, REVIEWER)
     assert adv() == ["P05"]
@@ -1671,7 +1703,8 @@ def test_a_denied_design_review_is_not_requested_again_for_the_same_digest(store
     (rw,) = p.cp.design_stage.step(p.prj)                                    # CR-0016: one rework task, no re-review
     assert rw.startswith("rework DESIGN task tsk_"), rw
     assert p.cp.design_stage.step(p.prj) == []                              # the rework task is live
-    assert len([a for a in p.listing("approval") if a.data["kind"] == "REVIEW"]) == 1
+    assert len([a for a in p.listing("approval") if a.data["kind"] == "REVIEW"
+                and a.data["subject"]["type"] == "artifact"]) == 1    # design reviews (not the C06.7 review)
     (task,) = [t for t in p.tasks() if t.data["kind"] == "DESIGN"]
     (why,) = thaw(task.data["reason"])
     assert why["type"] == "REVIEW_DENIED" and why["id"] == dr.entity_id and why["record"] == did
@@ -3162,6 +3195,37 @@ class TrialSourceReviewer:
         return None                      # decided (granted or denied) by the review itself, not by the conductor
 
 
+class TrialRequirementReviewer:
+    """DEVELOPMENT stand-in for the human REQUIREMENT_REVIEW (C06.7, FR-RQ-13; checkpoint 23 B2) of a SCRIPTED trial.
+    The REVIEW approval of a `requirement_review` is decided by the synthetic owner "olivia" (DIRECTORY: a human with
+    the owner role, no author of the set) with a PASS verdict AND evidence for every checklist item, through the
+    conductor's HumanDecision (C's record_quality_review, then B's grant by the same human), labelled `use`
+    DEVELOPMENT in the review record: development evidence, never qualified. The evaluation operator never decides it
+    (it leaves it open). Never composed for a real-model run: there an unattended run waits on a real person
+    (AWAITING_HUMAN). Every other approval and attribute: the wrapped port."""
+
+    REVIEWER = OWNER
+
+    def __init__(self, p, inner):
+        self.p, self.inner = p, inner
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def decide(self, a):
+        from asmh.evals.conductor import HumanDecision
+        subj = a.get("subject") or {}
+        if a.get("kind") != "REVIEW" or subj.get("type") != "requirement_review":
+            return self.inner.decide(a)
+        with self.p.store.read() as u:
+            rec = u.projections.get("record:requirement_review", subj.get("id"))
+        items = list(rec.data.get("items") or ()) if rec is not None else []
+        return HumanDecision(grant=True, principal=dict(self.REVIEWER), use="DEVELOPMENT",
+                             reason="scripted DEVELOPMENT requirement review (C06.7)",
+                             verdicts={i: {"verdict": "PASS", "evidence": f"scripted development review of {i}"}
+                                       for i in items})
+
+
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
@@ -3444,6 +3508,11 @@ def _new_trial_project(p, proto, runtime):
                                       "slice": "SLICE-1",
                                       **({"registration": p.registration} if p.registration else {})}})
     fire_project(p.eng, p.prj, "P01", actor=TRIAL_RUNNER, key="p01")
+    if getattr(runtime, "real_model", None) is None:
+        # checkpoint 23 B2 (C06.7): the stakeholder map is confirmed at discovery by the owner; in a SCRIPTED trial by
+        # the DEVELOPMENT owner stand-in (labelled DEVELOPMENT, never qualified evidence)
+        p.req.record_stakeholder_map(p.prj, stakeholder_map(), recorded_by=OWNER, use="DEVELOPMENT",
+                                     idempotency_key=f"map-{p.prj}")
 
 
 def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evidence, script, rounds, human, merges,
@@ -3469,6 +3538,10 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
     op = EvaluationOperator(store, rule, test_facts=p.cp.protected_test_facts,
                             qa_manifests={"SLICE-1": (template, pre)}, operator_allowed=p.cp.operator_allowed,
                             record=p.cp.engine.put_record)
+    if getattr(runtime, "real_model", None) is None:
+        # checkpoint 23 B2: the human REQUIREMENT_REVIEW of a SCRIPTED trial is decided by the DEVELOPMENT stand-in
+        # (labelled, never qualified evidence); a real-model run waits for a real person (the operator never decides it)
+        op = TrialRequirementReviewer(p, op)
     build_job = plane = None
     install = None
     if dependencies is not None:            # B's dependency controller, composed before any agent run (section 9)
