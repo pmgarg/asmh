@@ -23,6 +23,10 @@ def _runner_reservation_registry(request, monkeypatch, tmp_path_factory):
         return
     monkeypatch.setenv("ASMH_RESERVATION_REGISTRY",
                        str(tmp_path_factory.mktemp("reservation-registry") / "consumed-reservations.json"))
+    # checkpoint 22 CP21-05: in one process a reservation lives in one registry file; each test has its own registry,
+    # so each test starts with this process's binding table empty (restored after the test)
+    from asmh.security import reservation_registry
+    monkeypatch.setattr(reservation_registry, "_BOUND", {})
 
 
 @pytest.fixture(autouse=True)

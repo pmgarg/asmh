@@ -955,7 +955,13 @@ class ControlPlane:
         process, total = its allowance, the dispatch budget on a first generation), shared by every gateway the
         caller composes in that process, through every builder; its total may not exceed any route's budget (the
         amount the gateway checks against the reservation). Without it, the gateways of a PAID route share one Budget
-        per route, of that route's budget; an injected (scripted) transport keeps a per-run budget."""
+        per route, of that route's budget; an injected (scripted) transport keeps a per-run budget.
+
+        Checkpoint 22 CP21-05: these Budgets are a generation's own (stricter) cap, not the reservation's authority. The
+        aggregate limit is enforced below this builder, in B's RoutedGateway: every paid call of every gateway, builder,
+        fallback composition, arm session or tool on the reservation holds its maximum in the reservation's ONE account
+        in the runner registry before it is forwarded (asmh.security.reservation_registry), so a second builder, a
+        fresh `process_budget` or the per-route fallback below never adds allowance."""
         routes = tuple(routes)
         if process_budget is not None:
             if not isinstance(process_budget, Budget):

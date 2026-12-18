@@ -25,6 +25,12 @@ run with the run's data classes, taken from the task's context bundle:
 * **Runtime single use.** Before the first paid call of a process the gateway claims the reservation in the
   runner-local consumed-reservation registry (asmh.security.reservation_registry): an id claimed by one process is
   refused to every other process, crash or not, for every purpose (cold review 2 N2-10).
+* **One aggregate account (checkpoint 22 CP21-05).** Every paid call is bound to the reservation's ONE account in that
+  registry, limited to what the rules authorise for the reservation as a whole (`reservation_rules.allowance`): the
+  call's maximum (request bytes + overhead at the cache-write rate, max_tokens at the output rate) is held there
+  before it is forwarded, after this gateway's own Budget, and settled with the measured cost. Gateway instances,
+  routes, clients, compositions and threads cannot each spend the reservation: no caller has to share a Budget object
+  for the cap to hold. A call never settled stays at its maximum.
 """
 from __future__ import annotations
 
@@ -39,7 +45,7 @@ from typing import Any, Iterable, Mapping
 from asmh.core.api import PolicyDenied, ValidationError
 from asmh.security.gateway import GatewayConfig, ModelGateway, PinnedHTTPS, Transport
 from asmh.security import reservation_registry
-from asmh.security.reservation_rules import Purpose, evaluate
+from asmh.security.reservation_rules import Purpose, allowance, evaluate
 
 DATA_CLASSES = ("SOURCE_CODE", "SPEC", "PROMPT_TRACE", "PROJECT_MEMORY", "TEST_DATA", "SECRET", "CUSTOMER_DATA",
                 "EVIDENCE_AUDIT")
@@ -243,10 +249,16 @@ class RoutedGateway:
                                                                           "message": str(e)}}).encode()
         return ModelGateway.serve(_Served(), host, port)      # type: ignore[arg-type]  # uses .cfg and .handle only
 
-    def _reservation_current(self) -> None:
+    def _reservation_current(self) -> reservation_registry.Authority:
         """Before EVERY paid call: the ledger file the composition named, as it is now (never only the mapping the
         caller passed), still holds this run's exact reservation of the composed purpose, open, admitting the route
-        budget (`reservation_cover`). A reservation closed or changed mid-run stops the next call."""
+        budget (`reservation_cover`). A reservation closed or changed mid-run stops the next call.
+
+        Checkpoint 22 CP21-05: the reservation is then claimed for this process and the call is bound to the
+        reservation's ONE aggregate account in the runner registry (reservation_registry.Authority), whose limit is
+        what the same rules authorise for the reservation as a whole (reservation_rules.allowance on the same ledger
+        read). Every gateway instance, route, client, composition and thread of the process spends from that one
+        account, so no constructor creates allowance: a call's maximum is held there before it is forwarded."""
         if self.ledger_path is None or not str(self.ledger_path):
             raise PolicyDenied("[LEDGER] a paid route needs the authoritative ledger path composed by the caller "
                                "(ledger_path); there is no default (fail closed)")
@@ -260,13 +272,16 @@ class RoutedGateway:
             raise PolicyDenied(f"[LEDGER] the model-spend ledger {path} cannot be read: {type(e).__name__} "
                                f"(fail closed)") from e
         reservation_cover(current, self.run, self.route.gateway.budget_usd, self.reservation_purpose)
+        v, limit = allowance(current, self.run, self.reservation_purpose)
+        if not v.ok:                         # unreachable after reservation_cover; kept fail closed
+            raise PolicyDenied(f"[{v.code}] {v.reason}")
+        # N2-10: runtime single use. The reservation is claimed for this process before its first paid call;
+        # another process (a second dispatch, a retry after a crash) on the same id is refused here
+        reservation_registry.claim(self.run, self.reservation_purpose.name)
+        return reservation_registry.Authority(self.run, self.reservation_purpose.name, limit)
 
     def handle(self, path: str, headers: Mapping[str, str], body: bytes) -> tuple[int, str, bytes]:
-        if self.paid():
-            self._reservation_current()
-            # N2-10: runtime single use. The reservation is claimed for this process before its first paid call;
-            # another process (a second dispatch, a retry after a crash) on the same id is refused here
-            reservation_registry.claim(self.run, self.reservation_purpose.name)
+        authority = self._reservation_current() if self.paid() else None
         if self.inventory is not None:
             from asmh.security.ai_governance import request_model
             model = request_model(body)
@@ -278,17 +293,18 @@ class RoutedGateway:
         clean, n = redact_request(body)
         self.redactions += n
         if self.run_budget is None:
-            return self.gateway.handle(path, headers, clean)
-        return self._budgeted(path, headers, clean)
+            return self.gateway.handle(path, headers, clean, authority=authority)
+        return self._budgeted(path, headers, clean, authority)
 
-    def _budgeted(self, path: str, headers: Mapping[str, str], body: bytes) -> tuple[int, str, bytes]:
+    def _budgeted(self, path: str, headers: Mapping[str, str], body: bytes,
+                  authority: reservation_registry.Authority | None) -> tuple[int, str, bytes]:
         from asmh.core.api import BudgetExhausted
         from asmh.security.gateway import OVERHEAD_TOKENS, check_request, worst_case_usd
         cfg = self.route.gateway
         try:
             model, max_tokens = check_request(cfg, path, body)
         except (PolicyDenied, ValidationError):
-            return self.gateway.handle(path, headers, body)        # refused by the gateway itself: nothing to reserve
+            return self.gateway.handle(path, headers, body, authority=authority)   # refused by the gateway itself
         maximum = {"tokens": len(body) + OVERHEAD_TOKENS + max_tokens,
                    "cost_usd": worst_case_usd(body, max_tokens, cfg.prices[model]),
                    "wall_seconds": self.max_wall_seconds}
@@ -301,7 +317,7 @@ class RoutedGateway:
                                                                   "message": str(e)}}).encode()
         n_before, t0 = len(self.gateway.records), time.monotonic()
         try:
-            out = self.gateway.handle(path, headers, body)
+            out = self.gateway.handle(path, headers, body, authority=authority)
         except BaseException:
             self.run_budget.ledger.settle(rid, maximum)            # outcome unknown: book the whole maximum
             raise
