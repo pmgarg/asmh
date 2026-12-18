@@ -205,6 +205,20 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "decided (cold review 2 N2-03: and to record, per test, which request a signed decision answered, so it never "
         "answers a later request of that test); it decides REQUESTED approvals through ApprovalService.grant/deny "
         "(binds digest and approver checked there); B's qualifying_test_review decides what qualifies"),
+    "asmh/evals/test_review_packet.py::_unattributed": (
+        "NON_AUTHORITY", "CP21-01/C1-11: detects a decided (GRANTED or DENIED) qualification approval WITHOUT its "
+        "reviewer; such a decision never answers a test by itself (the test is asked again, or the attribution is "
+        "recovered by B's recover_attribution from the committed transition for the verified signer only); it only "
+        "withholds, it authorises nothing (qualification is B's qualifying_test_review)"),
+    "asmh/evals/test_review_packet.py::_binding": (
+        "NON_AUTHORITY", "CP21-01: maps the wanted state (GRANTED/DENIED) of a verified signed decision to its verdict "
+        "text in the decision item handed to B's recover_attribution, which re-checks the committed transition, its "
+        "actor and the binding; reads no approval and authorises nothing"),
+    "asmh/verify/judged_review.py::reopen_undecidable": (
+        "NON_AUTHORITY", "checkpoint 22 C1-10: a DECIDED judged-review record whose approval cannot carry the decision "
+        "(EXPIRED/STALE/REVOKED, missing, or GRANTED/DENIED without or by another reviewer) is reopened and the earlier "
+        "verdict superseded; it only invalidates (nothing is granted or denied; a decision counts only through "
+        "_decided, which compares the approval's binding)"),
     "asmh/verify/test_jobs.py::bind_reviews": (
         "NON_AUTHORITY", "finds GRANTED TEST_REVIEW approvals of the project's critical protected tests and hands each to "
         "ProtectedTestStore.record_review, which re-checks the approver and the binding itself (D 3a4349e)"),

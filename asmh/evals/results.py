@@ -1142,6 +1142,8 @@ def trial_state(cp: Any, project_id: str, *, authorization: Mapping[str, Any] | 
                         for r in u.projections.list("record:budget_reservation")
                         if r.data.get("project_id") == project_id and r.data.get("state") == "SETTLED"
                         and r.data.get("recovered"))
+        open_reservations = sorted(r.entity_id for r in u.projections.list("record:budget_reservation")
+                                   if r.data.get("project_id") == project_id and r.data.get("state") == "RESERVED")
         bases = [thaw(b.data) for b in u.projections.list("record:verified_baseline")
                  if b.data.get("project_id") == project_id]
         lim = u.projections.get(f"record:{LIMITS_RECORD}", project_id)
@@ -1184,7 +1186,10 @@ def trial_state(cp: Any, project_id: str, *, authorization: Mapping[str, Any] | 
             "verification_history": {"digest": history["digest"], "attempts": history["attempts"]},
             # owner point 8 (CR-0016 rev 2): how the project's active runtime manifest is QA-attested (D's reader)
             "qa_manifest": _manifest_attestation(cp, project_id),
-            "model_usd": spent, "recovered_usd": round(recovered, 6), "provider_usd": round(spent - recovered, 6)}
+            "model_usd": spent, "recovered_usd": round(recovered, 6), "provider_usd": round(spent - recovered, 6),
+            # Fcore-02: reservations still RESERVED (a call in flight, or one a crash left open that start-up recovery
+            # has not settled yet): their spend is in neither figure, so no execution is signed while any is open
+            "open_reservations": open_reservations}
 
 
 def _manifest_attestation(cp: Any, project_id: str) -> dict | None:
