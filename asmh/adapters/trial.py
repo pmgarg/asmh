@@ -37,15 +37,16 @@ from asmh.adapters.conformance import PROBE_MAX_AGE, ProbeLedger, run_suite
 from asmh.adapters.sdk import rfc3339
 from asmh.adapters.container.sandbox import ContainerSandboxBackend
 from asmh.adapters.container.stores import PRIMARY_STORE, expected_workspace
-from asmh.adapters.runflow import record_context_strategy, record_model_provenance, record_run_context, run_checkpointer
+from asmh.adapters.runflow import (chain_started, record_context_strategy, record_model_provenance, record_run_context,
+                                   routing_gate, run_checkpointer)
 from asmh.adapters.workspaces import container_confinement_of, k1_workspace_of, run_profile
 from asmh.adapters.pi.adapter import IMAGE, PiAdapter
 from asmh.adapters.proposal_tool import kinds_for
 from asmh.adapters.runflow import RequestBuilder, RunLauncher, RuntimeCatalogue, RuntimeGuards
 from asmh.adapters.tools import TOOLS
-from asmh.context.api import BundleStore, TaskContext
+from asmh.context.api import BundleStore, RunLoopMonitor, TaskContext
 from asmh.core.api import thaw
-from asmh.core.interfaces import Conflict, PolicyDenied, new_id, record_digest
+from asmh.core.interfaces import Conflict, PolicyDenied, ValidationError, new_id, record_digest
 
 AUDIENCE = "control_plane_run_api"
 TRIAL_PRINCIPAL = {"principal": {"id": "asmh-trial-runtime", "kind": "service"}}
@@ -224,7 +225,8 @@ class PiTrial:
                 "runtime_guards": RuntimeGuards(self.catalogue).guards()}
 
     def bind(self, cp: Any, *, model_gateway_for: Callable[[Mapping[str, Any]], Any], run_identity: Any,
-             policy: Any = None, policy_bundle: Callable[[str], Any], model: Callable[[Mapping[str, Any]], tuple],
+             policy: Any = None, policy_bundle: Callable[[str], Any],
+             model: Callable[[Mapping[str, Any]], tuple] | None = None,
              profile_document: Mapping[str, Any], gateway_allows: Callable[[str], bool],
              state_dirs: Sequence[str], pipeline: Any = None, telemetry: Any = None, loop_monitor: Any = None,
              credentials: Callable[[Mapping[str, Any]], str] | None = None,
@@ -238,8 +240,29 @@ class PiTrial:
              profiles: Any = None,
              verification_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
              test_environment: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
-             launch_configuration: bool = False, candidate_disk: bool = False) -> "PiTrial":
+             launch_configuration: bool = False, candidate_disk: bool = False,
+             routing: Mapping[str, Any] | None = None) -> "PiTrial":
+        """`routing` (S1.6.5, FR-MR-01/03): {"table", "data_classes_of", "accepted", "reports", "verify_report"}
+        and optional "served(provider, model_id)". The run path's `model` port is then asmh.router.api.RoutedModels
+        over the table (checked against `profiles` and the gateway's served models), and every start passes
+        runflow.routing_gate first: an unreported routing change refuses the start, and each run's route decision is
+        recorded. `model=` and `routing=` are exclusive; one is required."""
         from asmh.security.api import sandbox_plan
+        route_started = None
+        if (model is None) == (routing is None):
+            raise ValidationError("PiTrial.bind takes exactly one of model= (a fixed model port) and routing= "
+                                  "(the routing table, S1.6.5)")
+        if routing is None and self.evaluation:
+            raise PolicyDenied("an evaluation trial routes every model call through the routing table (S1.6.5, "
+                               "FR-MR-01/03): bind routing=, never a fixed model=")
+        if routing is not None:
+            from asmh.router.api import RoutedModels
+            routed = RoutedModels(routing["table"], data_classes_of=routing["data_classes_of"], profiles=profiles,
+                                  served=routing.get("served"))
+            model = routed
+            route_started = routing_gate(cp.engine, routed, accepted=routing.get("accepted"),
+                                         reports=routing["reports"], verify_report=routing["verify_report"])
+        self.routed = model if routing is not None else None
         self.cp, self.run_identity, self.gateway_for = cp, run_identity, model_gateway_for
         # C6: what answers each run's model calls is recorded from the composed gateway before the run starts
         self.adapter.on_model_provenance = lambda rid, prov: record_model_provenance(cp.engine, rid, prov)
@@ -255,8 +278,15 @@ class PiTrial:
             self.adapter.on_model_calls = usage
         if policy is None:                    # B's real decider, its floor confined by this runtime's write roots
             policy = cp.run_permissions(confinement_of=self.confinement_of)
+        # S1.8.3 on the production path (A's cold review 4 worker: no production code passed loop_monitor=, so no
+        # run's permission path had the control plane's loop detection and no trajectory was recorded for D's
+        # MonitorEnforcer audit). Composed by default; its T07 checkpoint is this trial's run checkpoint port (bound
+        # below). `loop_monitor=False` is the only way to leave it out (a test that measures the bare decider).
+        if loop_monitor is None:
+            loop_monitor = RunLoopMonitor(cp.engine, checkpoint=lambda run_id: self.checkpoint(run_id))
+        self.loop_monitor = loop_monitor or None
         self.b2 = cp.run_endpoints(policy=policy, policy_bundle=policy_bundle, run_identity=run_identity,
-                                   telemetry=telemetry, pipeline=pipeline, loop_monitor=loop_monitor)
+                                   telemetry=telemetry, pipeline=pipeline, loop_monitor=self.loop_monitor)
         self.adapter.endpoints = self.b2
         # only kinds the bound pipeline commits are offered (run, prompt and context); no pipeline commits nothing
         committers = getattr(pipeline, "committers", None)
@@ -306,7 +336,8 @@ class PiTrial:
                                  middleware=self._middleware_ref, credentials=credentials or (lambda r: "trial-runtime"),
                                  policy_bundle=lambda r: policy_bundle(r.get("id", "")), model=model,
                                  workspace=self._workspace, clock=self.clock,
-                                 checkpoint_context=self.bundles.find, started=record_run_context(cp.engine))
+                                 checkpoint_context=self.bundles.find,
+                                 started=chain_started(route_started, record_run_context(cp.engine)))
         self.request_builder = builder
         # batch 22: a control-plane suspension (consultation T07) first checkpoints the run (checkpoint_current)
         self.checkpoint = run_checkpointer(cp.engine, cp.checkpoints.write, workspace_path_of=self.run_workspace_path,
@@ -325,7 +356,7 @@ class PiTrial:
                                        request_builder=builder, **path_extra)
         # C1: start/resume refuse an unqualified runtime at the manager (set here until A's runtime_path takes it)
         self.manager.qualification_of = lambda adapter: self._qualification_of_decl(adapter.declare())
-        self.launcher = RunLauncher(cp.engine, self.catalogue)
+        self.launcher = RunLauncher(cp.engine, self.catalogue, routed=self.routed)
         launch = self.launcher.launch
 
         def qualified_launch(run_id: str, *a: Any, **kw: Any) -> Any:      # C1: every R01 of this trial

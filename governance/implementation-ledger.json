@@ -2930,12 +2930,16 @@
      "exercised": "tests/dev/test_integration_flow.py::test_requirement_supersession_invalidates_the_build_in_one_transaction"
     },
     "B: approval/waiver dependency_new_version branch exercised with real binds through the fan-out (checkpoint flow)",
-    "D: gate STALE mark as a replanner mark (gates are record:gate_status)"
+    {
+     "item": "D: gate STALE mark as a replanner mark (gates are record:gate_status)",
+     "exercised": "tests/dev/test_gates_stale_composed.py::test_a_superseded_requirement_turns_its_gates_stale_in_the_same_transaction"
+    }
    ],
    "note": "Engine gained EffectContext.transition (nested K2 transition in the same transaction) and put_record(then=) for the four non-machine dependency types.",
    "integrated_tests": [],
    "limitations": [
-    "CP18-08 review: the approval/waiver dependency_new_version branch with real binds and D's gate STALE mark are composed (ControlPlane replanner marks) but have no composed test yet."
+    "CP18-08 review: the approval/waiver dependency_new_version branch with real binds and D's gate STALE mark are composed (ControlPlane replanner marks) but have no composed test yet.",
+    "CP19-07 reconciliation (A): on the composed plane the fan-out offers A04/W05 to every live approval and waiver of the project (asmh/sched/replanner.py _fan_out), but no composed test yet shows an approval whose binds include the changed requirement turning STALE: the approvals a trial holds (DISCOVERY, SPEC of the old version, artifact REVIEWs, project ESCALATION) keep binds the supersession does not change, so they stay GRANTED/REQUESTED (checked 2026-12-17). Open item for B: name the approval kind whose binds carry a requirement version, and the composed test."
    ]
   },
   "S1.2.6": {
@@ -3116,7 +3120,8 @@
     "FR-TG-08"
    ],
    "code_refs": [
-    "asmh/sched/convergence.py"
+    "asmh/sched/convergence.py",
+    "asmh/sched/composition.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_project_capabilities.py::test_define_never_sets_a_status_and_t12_derives_it_from_current_evidence_in_the_same_transaction",
@@ -3132,16 +3137,27 @@
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
    },
    "integration_pending": [
-    "B: criterion_results(view, project_id, criteria) over the signed evidence store (CURRENT PASS/FAIL per criterion) at the composition root",
+    {
+     "item": "B: criterion_results(view, project_id, criteria) over the signed evidence store (CURRENT PASS/FAIL per criterion) at the composition root",
+     "exercised": "tests/dev/test_integration_flow.py::test_a_regressed_capability_is_planned_before_new_growth"
+    },
     {
      "item": "B: escalation path (ApprovalService.request ESCALATION on the project) and on_evidence calls from evidence append/revoke",
      "exercised": "tests/dev/test_integration_flow.py::test_non_converging_project_is_held_with_an_escalation"
     },
-    "Planner (C/A): define() from the admitted capability list; close_cycle() per planning cycle"
+    {
+     "item": "Planner (C/A): define() from the admitted capability list; close_cycle() per planning cycle",
+     "exercised": "tests/dev/test_cp19_convergence_cycles.py::test_each_planning_cycle_closes_the_last_and_a_non_converging_project_is_held"
+    }
    ],
-   "integrated_tests": [],
+   "integrated_tests": [
+    "tests/dev/test_cp19_convergence_cycles.py::test_an_open_cycle_without_cycle_facts_is_refused_never_skipped",
+    "tests/dev/test_cp19_convergence_cycles.py::test_each_planning_cycle_closes_the_last_and_a_non_converging_project_is_held",
+    "tests/dev/test_integration_flow.py::test_a_regressed_capability_is_planned_before_new_growth"
+   ],
    "limitations": [
-    "CP18-08 review: that composed test stubs criterion_results; the store-backed criterion_results and the planner's close_cycle per cycle have no composed test yet."
+    "CP18-08 review: that composed test stubs criterion_results; the store-backed criterion_results and the planner's close_cycle per cycle have no composed test yet.",
+    "CP19-07 reconciliation (A) found MISSING INTEGRATION: no production path called close_cycle, so FR-TG-08 convergence was never evaluated per planning cycle. Fixed: plan_cycle closes the open cycle with ControlPlane._cycle_facts (open defects, spend since the last closed cycle) and refuses without them."
    ]
   },
   "S1.3.1": {
@@ -3169,7 +3185,10 @@
     "tests/dev/test_checkpoints.py::test_a_run_checkpoint_needs_the_current_lease_and_token"
    ],
    "code_refs": [
-    "asmh/core/checkpoints.py"
+    "asmh/core/checkpoints.py",
+    "asmh/sched/composition.py",
+    "asmh/sched/task_effects.py",
+    "asmh/evals/conductor.py"
    ],
    "candidate": {
     "branch": "phase1/ws-a-core",
@@ -3183,12 +3202,27 @@
      "item": "A: compose Checkpoints.guards() (checkpoint_current) and the checkpoint.tag_last_good outbox handler in ControlPlane",
      "exercised": "tests/dev/test_integration_flow.py::test_composed_recovery_expires_a_crashed_lease_and_restarts_from_the_checkpoint"
     },
-    "C/B: the runtime path writes a RUN checkpoint at each task transition and every N tool calls (default 20) with the sandbox workspace mount; D: the verification controller writes VERIFICATION checkpoints (completed levels, evidence ids)",
-    "FR-VR-09 regression path: restore last-good and block dependants when a regression is detected (replanner / D's diagnosis)"
+    {
+     "item": "C/B: the runtime path writes a RUN checkpoint at each task transition and every N tool calls (default 20) with the sandbox workspace mount; D: the verification controller writes VERIFICATION checkpoints (completed levels, evidence ids)",
+     "exercised": "tests/dev/test_cp19_live_run_checkpoints.py::test_a_running_run_is_checkpointed_on_entry_on_change_and_at_the_interval"
+    },
+    {
+     "item": "FR-VR-09 regression path: restore last-good and block dependants when a regression is detected (replanner / D's diagnosis)",
+     "exercised": "tests/dev/test_checkpoints.py::test_a_regression_repair_restarts_from_the_last_good_checkpoint"
+    },
+    {
+     "item": "D: the verification controller writes VERIFICATION checkpoints (completed levels, evidence ids) during a level run, so a T07-suspended VERIFYING task resumes without re-running finished levels (LLD C02.4); no producer on the production path yet",
+     "exercised": "tests/dev/test_cp19_verification_checkpoints.py::test_a_verifying_task_gets_a_current_checkpoint_and_t07_is_no_longer_refused_for_it",
+     "how": "D cp72 8a57eb0: asmh.verify.api.checkpoint_verifying via VerificationController.checkpoint after every worker turn; verification_plane composes cp.checkpoints.write (test_verification_plane asserts the wiring)"
+    }
    ],
-   "integrated_tests": [],
+   "integrated_tests": [
+    "tests/dev/test_cp19_live_run_checkpoints.py::test_a_refused_checkpoint_is_reported_and_nothing_is_written",
+    "tests/dev/test_cp19_live_run_checkpoints.py::test_a_running_run_is_checkpointed_on_entry_on_change_and_at_the_interval"
+   ],
    "limitations": [
-    "CP18-08 review: RUN checkpoints every N tool calls and D's VERIFICATION checkpoints are not implemented on the runtime and verification paths; FR-VR-09 last-good restore is not wired."
+    "CP18-08 review: RUN checkpoints every N tool calls and D's VERIFICATION checkpoints are not implemented on the runtime and verification paths; FR-VR-09 last-good restore is not wired.",
+    "CP19-07 reconciliation (A) found MISSING INTEGRATION, fixed: RUN checkpoints were written only before a suspension (now ControlPlane.checkpoint_live_runs each conductor round: on entry to RUNNING, on task change, every checkpoint_every_s of plane time, default 300 s; the LLD's 'every N tool calls' is TBC and a time interval is the configurable interval of FR-CP-04), and a REGRESSION repair started fresh (now RESTART from record:last_good). The FR-VR-09 restart is tested on the engine (World), not yet in a composed trial."
    ]
   },
   "S1.3.2": {
@@ -3234,17 +3268,26 @@
      "item": "A: compose RecoveryManager in ControlPlane (leases, dispatcher with every owner's handlers, relaunch = C's RunLauncher.launch_all per project) and run the kill -9 drill against the composed control plane with every owner's real guards",
      "exercised": "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
     },
-    "C: RunLauncher.launch_all is the relaunch port for REQUESTED runs (K2 R14 has no REQUESTED source, so a run that crashed before R01 is only expirable after the launcher negotiates it)",
+    {
+     "item": "C: RunLauncher.launch_all is the relaunch port for REQUESTED runs (K2 R14 has no REQUESTED source, so a run that crashed before R01 is only expirable after the launcher negotiates it)",
+     "exercised": "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
+    },
     {
      "item": "B (C19.broker per K2 effects): outbox handler for credentials.revoke, composed by ControlPlane.credentials(broker); every EXPIRED run in the drill has record:credential_revocation",
      "exercised": "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
     },
-    "B (C19.sandbox_manager per K2 effects): outbox handlers for sandbox.create, sandbox.destroy (B's SandboxManager needs C's SandboxBackend; pinned unowned in the drill)",
+    {
+     "item": "B (C19.sandbox_manager per K2 effects): outbox handlers for sandbox.create, sandbox.destroy (B's SandboxManager needs C's SandboxBackend; pinned unowned in the drill)",
+     "exercised": "tests/dev/test_integration_flow.py::test_sandbox_lifecycle_is_owned_by_b_manager_through_the_outbox"
+    },
     {
      "item": "D (C13.controller): outbox handler for verification.enqueue, registered by ControlPlane.verification()",
      "exercised": "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
     },
-    "C: EngineRuns.fencing_token returns an ended run's token, so runtime.* rows of runs that expired in flight are retried instead of STALE_DROPped (counted in the drill)",
+    {
+     "item": "C: EngineRuns.fencing_token returns an ended run's token, so runtime.* rows of runs that expired in flight are retried instead of STALE_DROPped (counted in the drill)",
+     "exercised": "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
+    },
     {
      "item": "B: broker revocations survive a control-plane restart (RunCredentials.restore re-applies record:credential_revocation, ws-b-policy 57a0b3a); the drill checks a fresh broker refuses every revoked run",
      "exercised": "tests/dev/test_composed_crash_drill.py::test_composed_kill_9_drill_recovers_without_divergence"
@@ -3252,7 +3295,8 @@
    ],
    "integrated_tests": [],
    "limitations": [
-    "CP18-08 review: C's launch_all relaunch of a run that crashed while REQUESTED is composed (ControlPlane) but the kill -9 drill does not target that window."
+    "CP18-08 review: C's launch_all relaunch of a run that crashed while REQUESTED is composed (ControlPlane) but the kill -9 drill does not target that window.",
+    "CP19-07 reconciliation (A): every pending item was already composed (STALE note): relaunch = C's RunLauncher.relaunch_requested in the composed kill -9 drill, B's SandboxManager owns sandbox.create/destroy through the outbox, C's EngineRuns.fencing_token returns None for an ended run so its queued effects are STALE_DROPped (counted in the drill)."
    ]
   },
   "S1.3.3": {
@@ -3622,10 +3666,10 @@
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-b-cp41",
+    "branch": "phase1/ws-b-cp42",
     "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
-    "commit": "3d564e6378843ef3f7fd46ea414b20a92f3bdbd5",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49963904408"
+    "commit": "4d14cbdd602284a5763b4404c165b5edcc2235bb",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49985718535"
    },
    "requirements": [
     "FR-POL-05",
@@ -4047,14 +4091,16 @@
     "tests/dev/test_gateway_run_budget.py",
     "governance/handoffs/phase1-ws-b-batch-09.md",
     "tests/dev/test_benchmark_env.py",
-    "governance/handoffs/phase1-ws-b-review-18.md"
+    "governance/handoffs/phase1-ws-b-review-18.md",
+    "governance/handoffs/phase1-ws-b-review-19.md"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-b-cp40",
-    "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
-    "commit": "52d0aaec037bbd9ed985fec360a602e41efea54b",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49853082867"
+    "branch": "phase1/ws-b-cp43",
+    "handoff": "governance/handoffs/phase1-ws-b-review-19.md",
+    "commit": "5e876dd8931f01926d01a552f9e03e7b13e4081a",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50092546168",
+    "extra_runs": []
    },
    "requirements": [
     "NFR-SE-05",
@@ -4065,12 +4111,17 @@
     "tests/dev/test_model_routes.py::test_at_nfr_se_05_route_per_data_class_and_private_route",
     "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models",
     "tests/dev/test_model_routes.py::test_secrets_and_emails_are_redacted_before_forwarding",
-    "tests/dev/test_model_routes.py::test_aggregate_budget_must_cover_the_run",
+    "tests/dev/test_model_routes.py::test_aggregate_budget_must_cover_the_run_by_the_one_rule",
     "tests/dev/test_model_routes.py::test_inner_budget_still_refuses_beyond_the_run_cap",
     "tests/dev/test_gateway_run_budget.py::test_forwarded_call_reserves_then_settles_with_provider_figures",
     "tests/dev/test_gateway_run_budget.py::test_gateway_refusal_releases_and_spends_nothing",
     "tests/dev/test_gateway_run_budget.py::test_exhausted_run_budget_suspends_the_task_and_forwards_nothing",
-    "tests/dev/test_gateway_run_budget.py::test_a_run_budget_needs_its_run_id"
+    "tests/dev/test_gateway_run_budget.py::test_a_run_budget_needs_its_run_id",
+    "tests/dev/test_model_routes.py::test_a_paid_route_forwards_only_under_its_exact_open_real_model_reservation",
+    "tests/dev/test_model_routes.py::test_unknown_closed_duplicated_and_mismatched_reservations_refuse_before_forwarding",
+    "tests/dev/test_model_routes.py::test_an_unreadable_ledger_file_refuses_a_paid_call",
+    "tests/dev/test_model_routes.py::test_a_resume_continues_its_closed_base_without_resetting_the_budget",
+    "tests/dev/test_model_routes.py::test_reserved_harness_addresses_pass_and_a_redacted_body_is_not_inflated"
    ],
    "code_refs": [
     "asmh/security/model_routes.py",
@@ -4114,10 +4165,17 @@
    "evidence_scope": "COMPONENT",
    "integration_pending": [
     {
-     "item": "the runtime tool registry (asmh/security/tools.py) is not composed: the plane enforces tools only through the bundle's generated tools.registered data"
+     "item": "registered names: the plane's run_permissions DENIES unregistered tools on a run's B2 permission endpoint",
+     "exercised": "tests/dev/test_tool_registry_composed.py::test_the_plane_allows_only_registered_tools_and_logs_every_decision"
+    },
+    {
+     "item": "no runtime admits its tool definitions by digest at load (ToolRegistry.admit); C's adapter is the loader"
     }
    ],
-   "limitations": "Integration (CP18-08): Tool enforcement in composed runs comes from the bundle data generated from the registry (tools.rego); the registry object itself is used only by the generator and its tests."
+   "limitations": "Integration (CP18-08): Tool enforcement in composed runs comes from the bundle data generated from the registry (tools.rego); the registry object itself is used only by the generator and its tests.",
+   "integrated_tests": [
+    "tests/dev/test_tool_registry_composed.py::test_the_plane_allows_only_registered_tools_and_logs_every_decision"
+   ]
   },
   "S1.5.6": {
    "status": "CANDIDATE_READY",
@@ -4126,17 +4184,18 @@
     "governance/handoffs/phase1-ws-b-batch-07.md",
     "https://github.com/pmgarg/asmh/actions/runs/48968116586",
     "governance/handoffs/phase1-ws-b-review-14.md",
-    "governance/handoffs/phase1-ws-b-review-15.md"
+    "governance/handoffs/phase1-ws-b-review-15.md",
+    "governance/handoffs/phase1-ws-b-review-19.md"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-17.md",
-    "commit": "6dd17785ad049d6d1a65463936309c196a107dc5",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49378487355",
+    "branch": "phase1/ws-b-cp43",
+    "handoff": "governance/handoffs/phase1-ws-b-review-19.md",
+    "commit": "5e876dd8931f01926d01a552f9e03e7b13e4081a",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50092546168",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49378487343",
-     "https://github.com/pmgarg/asmh/actions/runs/49444243324"
+     "https://github.com/pmgarg/asmh/actions/runs/50086037471",
+     "https://github.com/pmgarg/asmh/actions/runs/50092546550"
     ]
    },
    "requirements": [
@@ -4173,7 +4232,8 @@
    "evidence_scope": "COMPONENT",
    "integration_pending": [
     {
-     "item": "CP18 section 10 item 9.3: the deployed signer (signer_deploy serve) is not yet the composed plane's evidence signer; D's EvidencePublisher accepts the evidence_path_from_client producer (ws-d-cp25), the composed KVM dependency scenario will run it"
+     "item": "CP18 section 10 item 9.3: the deployed signer (signer_deploy serve) is not yet the composed plane's evidence signer; D's EvidencePublisher accepts the evidence_path_from_client producer (ws-d-cp25), the composed KVM dependency scenario will run it",
+     "exercised": "tests/dev/kvm_dep_mediation.py (run 50086037471): signer_deploy serve with an mTLS client for the trial project is the trial's evidence path (evidence_path_from_client); 14 EVIDENCE rows verified by an independent EvidenceVerifier over the live key register, signer asmh-verification-controller, key_project = the trial project"
     }
    ]
   },
@@ -4560,8 +4620,10 @@
     "FR-MR-03"
    ],
    "code_refs": [
-    "asmh/router/routing.py",
-    "asmh/router/profiles.py"
+    "asmh/adapters/runflow.py",
+    "asmh/adapters/trial.py",
+    "asmh/router/profiles.py",
+    "asmh/router/routing.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_router.py::test_route_returns_the_pinned_model_and_run_fields",
@@ -4569,7 +4631,12 @@
     "tests/dev/test_router.py::test_unpinned_or_incomplete_tables_are_invalid",
     "tests/dev/test_router.py::test_judge_prefers_a_different_family_from_the_builder_and_records_it",
     "tests/dev/test_router.py::test_routing_change_without_an_eval_report_is_rejected",
-    "tests/dev/test_router.py::test_routing_change_with_a_valid_covering_report_is_allowed_and_gaps_are_named"
+    "tests/dev/test_router.py::test_routing_change_with_a_valid_covering_report_is_allowed_and_gaps_are_named",
+    "tests/dev/test_model_routing.py::test_an_unreported_routing_change_refuses_the_start_and_calls_no_model",
+    "tests/dev/test_model_routing.py::test_without_an_accepted_table_the_first_table_itself_needs_a_report",
+    "tests/dev/test_model_routing.py::test_the_project_record_gates_later_changes_not_the_deployment_table",
+    "tests/dev/test_model_routing.py::test_the_table_must_pin_the_store_s_profiles_by_digest_and_model",
+    "tests/dev/test_model_routing.py::test_a_table_naming_a_model_the_gateway_does_not_serve_is_refused_at_composition"
    ],
    "evidence_scope": "COMPONENT",
    "evidence_levels": {
@@ -4585,13 +4652,25 @@
     },
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    },
-   "integrated_tests": [],
+   "integrated_tests": [
+    "tests/dev/test_model_routing.py::test_a_routing_change_with_a_covering_report_is_recorded_with_its_previous_table",
+    "tests/dev/test_model_routing.py::test_a_run_starts_on_the_routed_model_and_its_route_is_recorded_before_it_runs",
+    "tests/dev/test_scripted_agent.py::test_a_routed_run_starts_on_the_table_s_pinned_model_and_profile_on_the_composed_path",
+    "tests/dev/test_trial_runtime.py::test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_ins"
+   ],
    "integration_pending": [
     {
-     "item": "the composed plane routes model calls through B's RoutedGateway with routes given to cp.model_gateway_for; C's routing table (asmh.router.routing: pinned versions, eval-report reference, change check) is not consulted on that path"
+     "item": "the composed plane routes model calls through B's RoutedGateway with routes given to cp.model_gateway_for; C's routing table (asmh.router.routing: pinned versions, eval-report reference, change check) is not consulted on that path",
+     "exercised": "tests/dev/test_scripted_agent.py::test_a_routed_run_starts_on_the_table_s_pinned_model_and_profile_on_the_composed_path",
+     "how": "CP19-07 (C, Dec 17): PiTrial.bind(routing=) makes asmh.router.api.RoutedModels the run path's model port (RequestBuilder, TaskContext, RunLauncher), checked at composition against the C05.2 profile store and the gateway's served models; RunLauncher writes model + model_profile on the ExecutionRun before R01; runflow.routing_gate refuses a start on an unreported routing change (check_routing_change against record:model_routing <project>, else the deployed accepted table) and records record:run_route <run>. The gateway's routes are B's data-class routes; the table chooses the model within them."
+    },
+    {
+     "item": "A's real-model and production trial helpers (tests/dev/test_integration_flow.py PiRuntime.bind, tests/dev/kvm_real_model_trial.py) still bind model=<fixed model, profile>; they must bind routing={table, data_classes_of, accepted, reports, verify_report, served} for the production trial path to consult the table",
+     "exercised": "tests/dev/test_trial_runtime.py::test_trial_on_the_real_runtime_reaches_a_verified_increment_with_no_stand_ins",
+     "how": "CP19-07 (A, Dec 17): tests/dev/test_integration_flow.py PiRuntime.bind passes routing=trial_routing(...) (one K5 pin per task kind, the gateway's served models), never model=; kvm_real_model_trial.py runs through the same trial(). The Pi trial asserts every run started on a recorded record:run_route of one recorded record:model_routing table"
     }
    ],
-   "limitations": "Component evidence only. The production route is pinned by the composition (B's gateway), not by C's routing table, so 'a routing change without an eval report is rejected' holds for the table but no production routing change goes through it yet. Wiring the table into the gateway's routes needs A (composition) and B (gateway)."
+   "limitations": "The routing table is the run path's model port in C's composed tests and in A's trial helpers (PiRuntime.bind routing=, so kvm_real_model_trial too). Real-model runs before A's checkpoint 20 helpers bound a fixed model and did not consult it. A refused start leaves the run STARTING with the outbox start effect failing (the existing refusal path for any start-build error); no model call is made. FR-MR-02 escalation (alternatives after repeated failures) is phase 5 and not wired."
   },
   "S1.6.6": {
    "status": "CANDIDATE_READY",
@@ -4713,8 +4792,10 @@
     "FR-MR-04"
    ],
    "code_refs": [
+    "asmh/adapters/conformance.py",
+    "asmh/adapters/trial.py",
     "asmh/router/profiles.py",
-    "asmh/adapters/conformance.py"
+    "asmh/sched/composition.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_router.py::test_profile_change_is_a_model_change",
@@ -4742,14 +4823,19 @@
     "legend": "component < engine (persisted K2) < runtime (real process/container) / evidence (signed, stored) < composed (ControlPlane A+B+C+D)"
    },
    "integrated_tests": [
-    "tests/dev/test_runflow.py::test_selection_excludes_rejected_runtimes_and_unserved_profiles"
+    "tests/dev/test_runflow.py::test_selection_excludes_rejected_runtimes_and_unserved_profiles",
+    "tests/dev/test_runtime_path_profiles.py::test_runtime_path_hands_the_profile_store_to_the_adapter_manager",
+    "tests/dev/test_scripted_agent.py::test_a_routed_run_starts_on_the_table_s_pinned_model_and_profile_on_the_composed_path",
+    "tests/dev/test_scripted_agent.py::test_a_task_needing_a_feature_the_pinned_profile_lacks_is_refused_at_negotiation"
    ],
    "integration_pending": [
     {
-     "item": "ControlPlane.runtime_path builds AdapterManager without profiles=, so K1 negotiation on the production path has no model profile: every required model feature counts as missing (fail closed). Matching features are never accepted until A passes the model-profile store"
+     "item": "ControlPlane.runtime_path builds AdapterManager without profiles=, so K1 negotiation on the production path has no model profile: every required model feature counts as missing (fail closed). Matching features are never accepted until A passes the model-profile store",
+     "exercised": "tests/dev/test_scripted_agent.py::test_a_task_needing_a_feature_the_pinned_profile_lacks_is_refused_at_negotiation",
+     "how": "Stale note (CP19-07 reconciliation, C, Dec 17): A's ControlPlane.runtime_path(profiles=) (ws-a 3c3caa9, on main) and C's PiTrial.bind(profiles=) (cp16g b9109ba) compose the C05.2 store; A's trial helper binds ModelProfiles (test_integration_flow PiRuntime.bind). On the composed path a task needing IMAGES routed to a TEXT-only pinned profile is REJECTED at K1 negotiation with no runtime started; a matching profile runs to COMPLETED."
     }
    ],
-   "limitations": "Profile-aware negotiation (profile_gaps) is shown at component and contract level (test_router, test_k1_conformance). On the composed path the catalogue refuses an unserved profile, but feature matching is fail-closed only because no profile store is composed. Phase 1 tasks require no model features, so runs are not blocked. C now provides the C05.2 store (asmh.router.api.ModelProfiles: K5-validated, digest-pinned profiles by artifact ref; callable as AdapterManager profiles=); A composes it."
+   "limitations": "Profile-aware negotiation is on the composed path (A's runtime_path(profiles=), C's PiTrial.bind(profiles=)). Phase 1 tasks declare no model features, so real runs exercised only the LONG_CONTEXT/limits path (run 20 profile limits). The no-provider-branching check is a CI grep/AST test (test_router), as AT-FR-MR-04 states."
   },
   "S1.7.1": {
    "status": "IMPLEMENTED",
@@ -5304,7 +5390,10 @@
       "tests": [
        "tests/dev/test_verify_flow.py"
       ]
-     }
+     },
+     "exercised": [
+      "tests/dev/test_verify_flow.py::test_review_job_project_from_the_subject_or_refused"
+     ]
     },
     {
      "with": "A",
@@ -5319,7 +5408,10 @@
        "tests/dev/test_verify_flow.py"
       ]
      },
-     "exercised_note": "controller stop + composed run_cancelled + T19 run by tests/dev/test_verify_composed.py::test_s1_9_1_composed_stop_lets_t19_cancel_and_refuses_later_results; A's own cancel path must still call stop before T19"
+     "exercised_note": "controller stop + composed run_cancelled + T19 run by tests/dev/test_verify_composed.py::test_s1_9_1_composed_stop_lets_t19_cancel_and_refuses_later_results; A's own cancel path must still call stop before T19",
+     "exercised": [
+      "tests/dev/test_cancellation.py::test_verifying_task_waits_for_the_verification_stop"
+     ]
     },
     {
      "with": "A",
@@ -5335,17 +5427,33 @@
       "tests": [
        "tests/dev/test_verify_composed.py"
       ]
-     }
+     },
+     "exercised": [
+      "tests/dev/test_verify_composed.py::test_verification_enqueue_is_owned_by_the_controller_and_queues_the_run_once"
+     ]
     },
     {
      "with": "A",
      "item": "S1.16.1: compose asmh.verify.api.task_verification_guards(evidence_store_of=, current_versions_of=, evidence_status=) into ControlPlane._verification_guards (no_unresolved_gap T12, candidate_current T22) and drop the no_unresolved_gap stand-in",
-     "exercise": "checkpoint flow T12/T22 before phase 1 exit"
+     "exercise": "checkpoint flow T12/T22 before phase 1 exit",
+     "exercised": [
+      "tests/dev/test_verify_guards.py::test_no_unresolved_gap_reads_the_controllers_obligation_set_and_current_signed_evidence"
+     ]
     },
     {
      "with": "A+B",
      "item": "compose SystemVerification(engine, verifier, publisher, clock).work(pid, system_job=system_jobs(...)) as a conductor worker; system_evidence(...) into system_evidence_current (P12), system_failed into system_verification_failed (P11); P10 needs B's verifies trace links (trace_report_complete)",
-     "exercise": "checkpoint trial: project reaches VERIFICATION and P12's system_evidence_current holds"
+     "exercise": "checkpoint trial: project reaches VERIFICATION and P12's system_evidence_current holds",
+     "wired": {
+      "branch": "phase1/ws-d-batch-88",
+      "code": [
+       "asmh/sched/integration/plane.py:verification_plane"
+      ],
+      "tests": [
+       "tests/dev/test_verification_plane.py::test_the_plane_composes_every_component_on_the_real_control_plane"
+      ],
+      "note": "CP19-07: SystemVerification, system_jobs and system_evidence composed by production code (before: only in tests/dev/test_integration_flow.py); A calls verification_plane from the production runner"
+     }
     },
     {
      "with": "A+B",
@@ -5360,7 +5468,10 @@
       "tests": [
        "tests/dev/test_verify_product_deps.py"
       ]
-     }
+     },
+     "exercised": [
+      "tests/dev/test_dependency_build_merge_composed.py::test_an_admitted_dependency_is_built_verified_and_merged_on_the_exact_tree"
+     ]
     }
    ],
    "evidence_scope": "COMPONENT",
@@ -5443,22 +5554,34 @@
     {
      "with": "A",
      "item": "S1.16.1 P07 protected_suite_ready: ControlPlane port protected_store_of(project_id) composing D's ProtectedTestStore; guard reads obligation_readiness(CONTROLLER, purpose='P07', obligation_ids=<tier-2 test obligations of the current design compilation>) and requires all True",
-     "exercise": "checkpoint flow P07 before phase 1 exit"
+     "exercise": "checkpoint flow P07 before phase 1 exit",
+     "exercised": [
+      "tests/dev/test_design_stage.py::test_protected_suite_needs_a_usable_test_for_every_tier_2_obligation"
+     ]
     },
     {
      "with": "A",
      "item": "C02.9: compose asmh.verify.api.proposal_committers(...) into ControlPlane.proposal_pipeline() (ports: protected_store_of, obligation_of from the current design compilation, approved_criteria_of, critical_of, test_body_of from the run's output, request_test_review via B approvals, integration_of; scorer_of + judge_job_of for rubric_score.submit)",
-     "exercise": "phase 1 exit runs (QA run submits protected tests, builder requests a merge)"
+     "exercise": "phase 1 exit runs (QA run submits protected tests, builder requests a merge)",
+     "exercised": [
+      "tests/dev/test_run39_launched_test_review.py::test_a_launched_test_is_requested_granted_and_bound_end_to_end"
+     ]
     },
     {
      "with": "A",
      "item": "compose review_request_port(cp.approvals, protected_store_of) as proposal_committers(request_test_review=...), subject_binds['protected_test'] = protected_test_binds(protected_store_of), ProtectedTestJobs(..., approvals=cp.approvals).bind_reviews(pid) per conductor round; register asmh/verify/test_jobs.py::bind_reviews in GRANTED_USES (STR-08)",
-     "exercise": "phase 1 exit runs (critical requirement test reviewed by a human reviewer)"
+     "exercise": "phase 1 exit runs (critical requirement test reviewed by a human reviewer)",
+     "exercised": [
+      "tests/dev/test_run39_launched_test_review.py::test_a_launched_test_is_requested_granted_and_bound_end_to_end"
+     ]
     },
     {
      "with": "A",
      "item": "compose ControlPlane.protected_store_of from asmh.verify.api.persistent_protected_store(root, project_id, clock, human_roles=, operator_allowed=, sandbox_roots=<every sandbox/workspace root>, seal_key=<controller secret, optional>) under a controller-only state root; whole-loop restart drill (stop the composed trial at several rounds, recompose on the same files, resume to DONE)",
-     "exercise": "A restart drill (checkpoint 12 review RC3/A4)"
+     "exercise": "A restart drill (checkpoint 12 review RC3/A4)",
+     "exercised": [
+      "tests/dev/test_production_runner.py::test_the_runner_cannot_be_composed_without_the_deployments_protected_root_inventory"
+     ]
     }
    ]
   },
@@ -5577,7 +5700,9 @@
    "status": "IN_PROGRESS",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-04.md",
-    "tests/dev/test_verify_recovery.py"
+    "tests/dev/test_verify_recovery.py",
+    "tests/dev/test_s195_recovery_qualification.py",
+    "tests/dev/test_cp19_run_failure_diagnosis.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -5585,7 +5710,9 @@
     "FR-VR-08"
    ],
    "code_refs": [
-    "asmh/verify/recovery.py"
+    "asmh/verify/recovery.py",
+    "asmh/verify/recovery_qualification.py",
+    "asmh/verify/run_failures.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_verify_recovery.py::test_failure_injection_routes_per_lld_table",
@@ -5594,7 +5721,13 @@
     "tests/dev/test_verify_recovery.py::test_book_equals_reference_record_diagnosis",
     "tests/dev/test_verify_recovery.py::test_guards_equal_reference_predicates",
     "tests/dev/test_verify_recovery.py::test_accuracy_with_threshold",
-    "tests/dev/test_verify_recovery.py::test_k5_failure_classes_of_c03_5_replan_rows_route_to_t16_without_a_diagnosis"
+    "tests/dev/test_verify_recovery.py::test_k5_failure_classes_of_c03_5_replan_rows_route_to_t16_without_a_diagnosis",
+    "tests/dev/test_s195_recovery_qualification.py::test_cases_are_every_recorded_diagnosis_from_the_event_log_and_classify_reproduces_production",
+    "tests/dev/test_s195_recovery_qualification.py::test_the_packet_is_blind_and_only_a_human_labels_with_a_known_class",
+    "tests/dev/test_s195_recovery_qualification.py::test_the_report_is_descriptive_without_an_owner_threshold_and_never_qualifies_synthetic_cases",
+    "tests/dev/test_s195_recovery_qualification.py::test_a_tampered_or_empty_corpus_is_refused",
+    "tests/dev/test_cp19_run_failure_diagnosis.py::test_a_failed_run_without_a_diagnosis_was_stuck_and_is_retried_once_diagnosed",
+    "tests/dev/test_cp19_run_failure_diagnosis.py::test_an_unlabelled_failure_retries_once_and_the_second_escalates_never_loops"
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-04",
@@ -5602,7 +5735,7 @@
     "commit": "b0400acc054b0b94c5fe98de55ad9bf80d7e1a35",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48959760904"
    },
-   "note": "AT-FR-VR-08 accuracy threshold not set in phase 0: owner decision needed (handoff batch 4)",
+   "note": "AT-FR-VR-08 accuracy threshold not set in phase 0: OWNER DECISION needed (threshold value, recorded as {threshold, approved_by, decision_ref}). Qualification preparation done (batch 91): cases collected from the controller's event log (every recorded diagnosis), blind human labelling packet, human-only labelled corpus asmh-failure-corpus/1, accuracy report re-classified with the production rule, bound to corpus digest + classifier version; DESCRIPTIVE_ONLY without the owner threshold, never qualifying with synthetic cases. Failed agent runs are diagnosed too (batch 89, CP19-01). Remaining: a human labels real recorded failures; owner sets the threshold.",
    "integration_pending": [
     {
      "with": "A",
@@ -5619,7 +5752,8 @@
    "status": "IN_PROGRESS",
    "evidence": [
     "governance/handoffs/phase1-ws-d-batch-10.md",
-    "tests/dev/test_verify_mutation.py"
+    "tests/dev/test_verify_mutation.py",
+    "tests/dev/test_cp19_s196_levels.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -5628,7 +5762,11 @@
    "code_refs": [
     "asmh/verify/mutation.py",
     "asmh/verify/service.py",
-    "asmh/verify/policy.py"
+    "asmh/verify/policy.py",
+    "asmh/verify/failure_route.py",
+    "asmh/verify/build_jobs.py",
+    "asmh/verify/judged_review.py",
+    "asmh/sched/integration/plane.py"
    ],
    "acceptance_tests": [
     "tests/dev/test_verify_mutation.py::test_strong_suite_passes_level_3_and_level_4_routes_to_human_review",
@@ -5637,13 +5775,41 @@
     "tests/dev/test_verify_mutation.py::test_suite_failing_on_the_original_is_unverifiable_not_a_kill_count",
     "tests/dev/test_verify_mutation.py::test_every_operator_is_generated_and_each_mutant_changes_one_site",
     "tests/dev/test_verify_mutation.py::test_outcome_rules_fail_closed",
-    "tests/dev/test_verify_service.py::test_level_3_runs_one_criterion_per_fresh_environment_and_aggregates"
+    "tests/dev/test_verify_service.py::test_level_3_runs_one_criterion_per_fresh_environment_and_aggregates",
+    "tests/dev/test_cp19_level1_own_tests.py::test_every_level_1_check_that_does_not_pass_is_a_gap_and_only_fail_or_error_routes_to_repair",
+    "tests/dev/test_cp19_level1_own_tests.py::test_passing_protected_tests_with_a_failing_own_test_never_reach_t12_and_go_to_repair"
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-17",
     "handoff": "governance/handoffs/phase1-ws-d-batch-17.md"
    },
-   "note": "level 3 (mutation testing of the tier 2 suite, threshold enforced) implemented; level 4 semantic judge needs the calibrated_judge capability (phase 4) and rubric scoring S1.9.8 (CR-0007 owner decision): routes to HUMAN_REVIEW, run stays UNVERIFIABLE (handoff batch 10)"
+   "note": "checkpoint 19 (batch 89): every selected level 3/4/5 result that is not PASS is an unresolved run gap, so T12 refuses it (before, level 3/4 results named no obligation and T12 ignored them); level 3 mutation-tests the black-box protected tests too; level 4 falls back to a human semantic review (HumanJudgedReview, capability calibrated_judge is phase 4) with a durable wait (AWAITING_HUMAN_REVIEW). Builder status only. Batch 91: level 1 too: a failing rebuild or own regression-selected test is a run gap and the failure route repairs it (T13 with a defect report naming the own test), never T12 PASS.",
+   "integration_pending": [
+    {
+     "with": "A",
+     "item": "compose verification_plane (semantic_review) in the production runner and apply batch-89-a-owned-tests.patch",
+     "exercise": "tests/dev/test_cp19_s196_levels.py on the composed plane before phase 1 exit",
+     "wired": {
+      "branch": "phase1/ws-d-batch-89",
+      "code": [
+       "asmh/verify/service.py:VerifierService._level4",
+       "asmh/verify/service.py:level_gaps",
+       "asmh/verify/failure_route.py:awaiting_semantic_review",
+       "asmh/verify/build_jobs.py:awaited_reviews_open"
+      ],
+      "tests": [
+       "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12",
+       "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_with_a_weak_suite_is_refused_at_t12_on_level_3_never_passed_silently"
+      ]
+     },
+     "exercised": [
+      "tests/dev/test_production_runner.py::test_the_trial_verifies_and_merges_on_the_production_plane_composed_for_its_own_project",
+      "tests/dev/test_production_runner.py::test_a_trial_without_its_own_complete_verification_plane_launches_nothing",
+      "tests/dev/test_cp19_s196_levels.py::test_a_high_risk_task_waits_for_the_human_review_then_its_verdict_decides_t12"
+     ],
+     "how": "CP19-07 (A/EXIT, Dec 17): QualifiedTrialRunner(verification_plane_of=) composes verification_plane for the trial project it creates; the plane's verification/system/integration workers are the only verification path (caller stand-ins refused); batch-91 cumulative A patch applied"
+    }
+   ]
   },
   "S1.9.7": {
    "status": "IMPLEMENTED",
@@ -5794,7 +5960,8 @@
     "governance/handoffs/phase1-ws-d-batch-30.md",
     "governance/handoffs/phase1-ws-d-batch-35.md",
     "governance/handoffs/phase1-ws-d-batch-43.md",
-    "tests/dev/test_typed_record_project.py"
+    "tests/dev/test_typed_record_project.py",
+    "tests/dev/test_s1179_webapp_verifier_suite.py"
    ],
    "independent_review": null,
    "requirements": [
@@ -5822,13 +5989,16 @@
     "tests/dev/test_verifier_validation.py::test_verifier_is_valid_on_the_development_suite",
     "tests/dev/test_typed_record_project.py::test_a_project_scoped_key_signs_only_records_of_its_project",
     "tests/dev/test_typed_record_project.py::test_the_bound_project_must_agree_with_the_records_project",
-    "tests/dev/test_typed_record_project.py::test_a_record_without_a_project_never_passes_a_project_scoped_key"
+    "tests/dev/test_typed_record_project.py::test_a_record_without_a_project_never_passes_a_project_scoped_key",
+    "tests/dev/test_s1179_webapp_verifier_suite.py::test_check_gives_the_digest_and_shape_the_owner_approves_and_no_held_out_content",
+    "tests/dev/test_s1179_webapp_verifier_suite.py::test_a_suite_that_cannot_measure_a_mandatory_level_or_false_alarms_is_refused_before_it_runs",
+    "tests/dev/test_s1179_webapp_verifier_suite.py::test_the_real_verifier_detects_every_seeded_web_app_defect_with_no_false_alarm"
    ],
    "candidate": {
     "branch": "phase1/ws-d-batch-35",
     "handoff": "governance/handoffs/phase1-ws-d-batch-35.md"
    },
-   "note": "batch 35 (review N07): qualification is K3 signed typed-record evidence verified with B's trust material; isolation class enforced (MICROVM required by default); per-run executor identity resolvable from evidence environment_digest; held-out run + microVM executor open; stays IN_PROGRESS",
+   "note": "batch 35 (review N07): qualification is K3 signed typed-record evidence verified with B's trust material; isolation class enforced (MICROVM required by default); per-run executor identity resolvable from evidence environment_digest; held-out run + microVM executor open; stays IN_PROGRESS; batch 91: suites may be web apps (plan service_command/service_port, BLACK_BOX protected tests run as production level 2); `check` / suite_problems / approval_packet check a suite without running it and give the owner the digest and shape to approve (counts only); public dev web-app suite: real verifier detects 4/4 seeded defects (L1 1, L2 3), no false alarms. Owner-held: authoring the held-out suite, approving its digest, running it under MICROVM.",
    "integration_pending": [
     {
      "with": "owner+independent verifier",
@@ -6316,7 +6486,9 @@
    ],
    "evidence_scope": "COMPONENT",
    "integrated_tests": [
-    "tests/dev/test_integration_flow.py::test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_composed_plane"
+    "tests/dev/test_integration_flow.py::test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_composed_plane",
+    "tests/dev/test_project_memory_composed.py::test_a_builder_run_writes_memory_only_through_the_pipeline_and_poisoned_entries_are_rejected",
+    "tests/dev/test_project_memory_composed.py::test_reads_serve_only_the_run_identitys_own_project"
    ],
    "integration_pending": [
     {
@@ -6356,10 +6528,13 @@
    "evidence_scope": "COMPONENT",
    "integration_pending": [
     {
-     "item": "ProtectedStore (wrapped DEKs, AES-GCM) is not composed as the plane's store for protected data classes"
+     "item": "LifecycleJob runs retention on the plane's MaintenanceJobs in the composed test; the production runner composes no ProtectedStore/Kms and writes no phase 1 data class there yet (A decides which data, e.g. prompt-trace bodies from C's collector)"
     }
    ],
-   "limitations": "Integration (CP18-08): Component tests only (tests/dev/test_privacy.py); no composed store uses envelope encryption."
+   "limitations": "Integration (CP18-08): Component tests only (tests/dev/test_privacy.py); no composed store uses envelope encryption.",
+   "integrated_tests": [
+    "tests/dev/test_data_lifecycle_composed.py::test_expired_records_are_shredded_by_the_planes_job_with_a_signed_proof_and_holds_win"
+   ]
   },
   "S1.13.2": {
    "status": "CANDIDATE_READY",
@@ -6387,10 +6562,13 @@
    "evidence_scope": "COMPONENT",
    "integration_pending": [
     {
-     "item": "legal holds and signed deletion proofs are not composed (no plane operation calls them); TLS 1.3 probe not run against the composed API server"
+     "item": "legal holds and signed deletion proofs run through LifecycleJob on the plane's MaintenanceJobs in the composed test; same production composition as S1.13.1 (A); TLS 1.3 probe not run against the composed API server"
     }
    ],
-   "limitations": "Integration (CP18-08): Component tests only."
+   "limitations": "Integration (CP18-08): Component tests only.",
+   "integrated_tests": [
+    "tests/dev/test_data_lifecycle_composed.py::test_expired_records_are_shredded_by_the_planes_job_with_a_signed_proof_and_holds_win"
+   ]
   },
   "S1.13.3": {
    "status": "CANDIDATE_READY",
@@ -6460,10 +6638,14 @@
    "evidence_scope": "COMPONENT",
    "integration_pending": [
     {
-     "item": "restore_drill is not registered as a composed maintenance job (A's MaintenanceJobs, 30 days)"
+     "item": "BackupSchedule (backup daily, drill monthly) runs on the plane's MaintenanceJobs in the composed test; the production runner does not yet pass ControlPlane.maintenance(restore=BackupSchedule(...).drill) nor register its backup job (A)"
     }
    ],
-   "limitations": "Integration (CP18-08): backup_all/restore_drill are component-tested on real SQLite stores; no composed schedule runs them."
+   "limitations": "Integration (CP18-08): backup_all/restore_drill are component-tested on real SQLite stores; no composed schedule runs them.",
+   "integrated_tests": [
+    "tests/dev/test_restore_drill_composed.py::test_the_planes_jobs_back_up_and_the_monthly_drill_restores_into_a_clean_directory",
+    "tests/dev/test_restore_drill_composed.py::test_a_drill_with_no_backup_a_corrupt_one_or_a_stale_one_fails_and_is_recorded"
+   ]
   },
   "S1.13.5": {
    "status": "CANDIDATE_READY",
@@ -6473,16 +6655,18 @@
     "governance/handoffs/phase1-ws-b-review-13.md",
     "governance/handoffs/phase1-ws-b-review-14.md",
     "governance/handoffs/phase1-ws-b-review-15.md",
-    "governance/handoffs/phase1-ws-b-review-18.md"
+    "governance/handoffs/phase1-ws-b-review-18.md",
+    "governance/handoffs/phase1-ws-b-review-19.md"
    ],
    "independent_review": null,
    "candidate": {
-    "branch": "phase1/ws-b-policy",
-    "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
-    "commit": "f09a7f530bcc0665a43a83825d7c2b5cec6cd834",
-    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49444243332",
+    "branch": "phase1/ws-b-cp43",
+    "handoff": "governance/handoffs/phase1-ws-b-review-19.md",
+    "commit": "5e876dd8931f01926d01a552f9e03e7b13e4081a",
+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50092546168",
     "extra_runs": [
-     "https://github.com/pmgarg/asmh/actions/runs/49444243324"
+     "https://github.com/pmgarg/asmh/actions/runs/50086037471",
+     "https://github.com/pmgarg/asmh/actions/runs/50092546550"
     ]
    },
    "requirements": [
@@ -6537,7 +6721,10 @@
     "tests/dev/test_dep_proposals.py::test_another_runs_members_are_not_part_of_this_runs_lock",
     "tests/dev/test_dep_proposals.py::test_an_ask_closure_is_rejected_with_the_pending_security_review",
     "tests/dev/test_dep_proposals.py::test_without_a_controller_or_from_another_source_the_proposal_fails_closed",
-    "tests/dev/test_dep_proposals.py::test_run_subject_is_the_pipelines_subject_shape"
+    "tests/dev/test_dep_proposals.py::test_run_subject_is_the_pipelines_subject_shape",
+    "tests/dev/test_dep_sources.py::test_the_merge_boundary_recheck_runs_inside_a_committing_transaction_and_writes_nothing",
+    "tests/dev/test_dep_sources.py::test_the_merge_boundary_recheck_needs_a_granted_ask_and_never_requests_one",
+    "tests/dev/kvm_dep_mediation.py::test_an_agent_dependency_is_mediated_end_to_end_with_the_deployed_signer"
    ],
    "code_refs": [
     "asmh/security/admission.py",
@@ -6553,17 +6740,25 @@
    "evidence_scope": "COMPONENT",
    "integration_pending": [
     {
-     "item": "CP18 section 10: dependency.add committer composed in ControlPlane.proposal_pipeline (ws-exit-realmodel 6fe0988) but no composed test sends an agent dependency.add proposal through the pipeline yet"
+     "item": "CP18 section 10: dependency.add committer composed in ControlPlane.proposal_pipeline (ws-exit-realmodel 6fe0988) but no composed test sends an agent dependency.add proposal through the pipeline yet",
+     "exercised": "tests/dev/test_dependency_proposal_composed.py::test_a_builder_runs_dependency_proposals_are_admitted_through_the_composed_pipeline_and_install"
     },
     {
-     "item": "CP18 section 10: composed KVM dependency-mediation scenario (agent proposal in a microVM, registry facts from pypi.org, admission, hash-bound install, dependency-bearing build, verification, merge-tree admission, sandbox refusal, deployed signer) not yet run (A, B, D)"
+     "item": "CP18 section 10: composed KVM dependency-mediation scenario (agent proposal in a microVM, registry facts from pypi.org, admission, hash-bound install, dependency-bearing build, verification, merge-tree admission, sandbox refusal, deployed signer) not yet run (A, B, D)",
+     "exercised": "tests/dev/kvm_dep_mediation.py::test_an_agent_dependency_is_mediated_end_to_end_with_the_deployed_signer (kvm-dep-mediation run 50086037471 on 3fa0e5a6, an ancestor of cp43 with the same scenario and dependency code: KVM_DEP_MEDIATION_OK, all agent runs and verification MICROVM; registry is a local approved test registry behind the guarded fetcher, not pypi.org)"
     },
     {
      "item": "composed admission -> install -> verify -> merge on the exact tree with the real plane controller (replaces the stand-in in test_merge_dependency_admission.py)",
      "exercised": "tests/dev/test_dependency_build_merge_composed.py::test_an_admitted_dependency_is_built_verified_and_merged_on_the_exact_tree"
     }
    ],
-   "limitations": "Integration (CP18-08): Composed (D, ws-d-cp25/ws-exit-realmodel): tests/dev/test_dependency_build_merge_composed.py runs the real plane controller from admission to merge, revocation and unmediated manifests. Missing: the agent's own proposal through the pipeline, and the KVM run with real pypi.org and the deployed signer."
+   "limitations": "Integration (CP18-08): Composed (D, ws-d-cp25/ws-exit-realmodel): tests/dev/test_dependency_build_merge_composed.py runs the real plane controller from admission to merge, revocation and unmediated manifests. Missing: the agent's own proposal through the pipeline, and the KVM run with real pypi.org and the deployed signer. Section 9 KVM scenario green (run 50086037471); its registry is a local approved test registry (real HTTP, production guarded fetcher), pypi.org itself is covered by tools/dep_registry_probe.py.",
+   "integrated_tests": [
+    "tests/dev/test_dependency_proposal_composed.py::test_a_builder_runs_dependency_proposals_are_admitted_through_the_composed_pipeline_and_install",
+    "tests/dev/test_dependency_proposal_composed.py::test_a_proposed_hash_that_is_not_the_registrys_commits_no_admission",
+    "tests/dev/test_dependency_proposal_composed.py::test_an_ask_closure_opens_one_security_review_and_admits_nothing",
+    "tests/dev/test_dependency_proposal_composed.py::test_another_source_a_stale_token_or_a_project_without_a_controller_commits_nothing"
+   ]
   },
   "S1.14.1": {
    "status": "CANDIDATE_READY",
@@ -7436,12 +7631,18 @@
     {
      "with": "A+C",
      "item": "compose IntegrationController(..., baseline=BaselineSources(config_digest, capability_register_digest, build_artifacts)); C's increment start reads latest_verified_baseline(engine, pid) and checks evidence against verified_commit and the checkout tree against tree",
-     "exercise": "checkpoint flow before phase 1 exit"
+     "exercise": "checkpoint flow before phase 1 exit",
+     "exercised": [
+      "tests/dev/test_merge_path_integrated.py::test_the_exact_merge_tree_is_verified_merged_under_i01_and_reconciled_on_current_signed_evidence"
+     ]
     },
     {
      "with": "A+C",
      "item": "CR-0010: compose IntegrationController.record_intake_baseline(approval_id, approvals=cp.approvals, approval_problems=<B currency check of a GRANTED approval>) after P02; C's start_increment accepts evidence [] only for sequence 0 with basis OWNER_ACCEPTED_INTAKE and checks approval_current(DISCOVERY)",
-     "exercise": "checkpoint 9 integrated test"
+     "exercise": "checkpoint 9 integrated test",
+     "exercised": [
+      "tests/dev/test_intake_baseline.py::test_greenfield_baseline_0_is_the_empty_initial_commit_bound_by_the_owners_discovery_approval"
+     ]
     },
     {
      "with": "A",
@@ -7451,7 +7652,11 @@
     {
      "with": "A+B",
      "item": "compose merge_checks(engine, evidence_store_of, evidence_status, current_versions_of=verification_versions, policy_allows, policy_version, product_validation_of=ProductValidationService.merge_check, host_of) into IntegrationController per project; B's ApprovalGuards(merge_binding_current=controller.intent_authorization_guard()); run IntegrationWorker(controller_of, verifier, job_of=build_jobs, clock).work(pid) each scheduler round",
-     "exercise": "checkpoint 12 trial: builder merge.request -> worker AUTHORISED -> SideEffectExecutor CONFIRMED -> worker MERGED + verified baseline"
+     "exercise": "checkpoint 12 trial: builder merge.request -> worker AUTHORISED -> SideEffectExecutor CONFIRMED -> worker MERGED + verified baseline",
+     "exercised": [
+      "tests/dev/test_merge_path_integrated.py::test_the_exact_merge_tree_is_verified_merged_under_i01_and_reconciled_on_current_signed_evidence",
+      "tests/dev/test_verification_plane.py::test_the_plane_composes_every_component_on_the_real_control_plane"
+     ]
     },
     {
      "with": "A+B",
@@ -7466,7 +7671,10 @@
       "tests": [
        "tests/dev/test_merge_dependency_admission.py"
       ]
-     }
+     },
+     "exercised": [
+      "tests/dev/test_dependency_build_merge_composed.py::test_an_admitted_dependency_is_built_verified_and_merged_on_the_exact_tree"
+     ]
     }
    ],
    "evidence_scope": "COMPONENT",
@@ -8296,12 +8504,30 @@
     {
      "with": "A",
      "item": "compose ProductValidation(engine, clock, services_of, human_roles=B role store) per control plane: merge_checks(product_validation_of=pv.merge_check), IntegrationWorker(product=pv); QA registers the runtime manifest through pv.registry(pid) (attest_obligations by a human with the qa role, register(manifest, pv.requirements(pid), produced_by=QA))",
-     "exercise": "checkpoint 12 trial: merge of the API-only trial product waits for the manifest, then a PASS MERGE_CANDIDATE session is bound into the MERGE"
+     "exercise": "checkpoint 12 trial: merge of the API-only trial product waits for the manifest, then a PASS MERGE_CANDIDATE session is bound into the MERGE",
+     "wired": {
+      "branch": "phase1/ws-d-batch-88",
+      "code": [
+       "asmh/sched/integration/plane.py:verification_plane"
+      ],
+      "tests": [
+       "tests/dev/test_verification_plane.py::test_the_plane_composes_every_component_on_the_real_control_plane"
+      ]
+     }
     },
     {
      "with": "A",
      "item": "CR-0017 part 2: compose ProductValidation(judge=HumanJudgedReview(engine, approvals, human_roles)) and subject_binds['judged_review'] = judged_review_binds; the deciding human needs B's reviewer role (REVIEW approval) and is never asmh-eval-operator",
-     "exercise": "composed run: a specification prohibition's JUDGED code review stays UNVERIFIABLE until a human reviewer decides it through B's approval path, then the session counts the verdict"
+     "exercise": "composed run: a specification prohibition's JUDGED code review stays UNVERIFIABLE until a human reviewer decides it through B's approval path, then the session counts the verdict",
+     "wired": {
+      "branch": "phase1/ws-d-batch-88",
+      "code": [
+       "asmh/sched/integration/plane.py:verification_plane"
+      ],
+      "tests": [
+       "tests/dev/test_verification_plane.py::test_the_plane_composes_every_component_on_the_real_control_plane"
+      ]
+     }
     },
     {
      "with": "A",

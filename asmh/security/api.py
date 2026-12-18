@@ -40,10 +40,12 @@ __all__ += ["INTEGRATION_CONTROLLER", "ProtectedBranchGuard", "SourceProvenanceL
 from asmh.security.harness_release import deploy_harness, verify_harness_build  # noqa: F401,E402
 
 __all__ += ["deploy_harness", "verify_harness_build"]
-from asmh.security.privacy import Kms, ProtectedStore, probe_tls, tls13_server_context  # noqa: F401,E402
-from asmh.security.restore import backup_all, restore_drill  # noqa: F401,E402
+from asmh.security.privacy import (Kms, LifecycleJob, ProtectedStore, probe_tls,  # noqa: F401,E402
+                                   tls13_server_context)
+from asmh.security.restore import BackupSchedule, DrillFailed, backup_all, restore_drill  # noqa: F401,E402
 
-__all__ += ["Kms", "ProtectedStore", "probe_tls", "tls13_server_context", "backup_all", "restore_drill"]
+__all__ += ["Kms", "LifecycleJob", "ProtectedStore", "probe_tls", "tls13_server_context", "backup_all", "restore_drill",
+            "BackupSchedule", "DrillFailed"]
 from asmh.security.ai_governance import ModelInventory, validate_profile  # noqa: F401,E402
 
 __all__ += ["ModelInventory", "validate_profile"]
@@ -53,12 +55,25 @@ from asmh.security.signer_server import (SignerKms, SignerServer, load_key, prov
 __all__ += ["SignerKms", "SignerServer", "load_key", "provision_keys", "sign_via_socket"]
 from asmh.security.gateway import (Budget, GatewayConfig, ModelGateway, PinnedHTTPS, Price,  # noqa: F401,E402
                                    Transport, UsageRecord)
-from asmh.security.model_routes import (ModelRoute, RoutedGateway, RunRequirements, aggregate_cover,  # noqa: F401,E402
-                                        choose_route, load_ledger, redact_request)
+from asmh.security.model_routes import (ModelRoute, RoutedGateway, RunRequirements,  # noqa: F401,E402
+                                        ScriptedTransport, choose_route, load_ledger, redact_request,
+                                        reservation_cover, transport_paid)
 
 __all__ += ["Budget", "GatewayConfig", "ModelGateway", "PinnedHTTPS", "Price", "Transport", "UsageRecord",
-            "ModelRoute", "RoutedGateway", "RunRequirements", "aggregate_cover", "choose_route", "load_ledger",
-            "redact_request"]
+            "ModelRoute", "RoutedGateway", "RunRequirements", "ScriptedTransport", "choose_route", "load_ledger",
+            "redact_request", "reservation_cover", "transport_paid"]
+# cold review 2 N2-10: the runner-local consumed-reservation registry (runtime single use, every purpose)
+from asmh.security.reservation_registry import claim as claim_reservation  # noqa: F401,E402
+
+__all__ += ["claim_reservation"]
+# cold review cp21 P1-2: the one implementation of the reservation rules (tool and gateway), purposes per composition
+from asmh.security.reservation_rules import (BENCHMARK as RESERVATION_BENCHMARK,  # noqa: F401,E402
+                                             SMOKE as RESERVATION_SMOKE, TRIAL as RESERVATION_TRIAL,
+                                             Purpose as ReservationPurpose, continuation_of as reservation_continuation_of,
+                                             evaluate as evaluate_reservation)
+
+__all__ += ["RESERVATION_BENCHMARK", "RESERVATION_SMOKE", "RESERVATION_TRIAL", "ReservationPurpose",
+            "reservation_continuation_of", "evaluate_reservation"]
 from asmh.security.run_effects import (RunCredentials, SandboxBackend, SandboxManager,  # noqa: F401,E402
                                        broker_effects, sandbox_effects, sandbox_plan)
 
@@ -95,3 +110,15 @@ from asmh.security.observed_controls import activated_bundles, observed_controls
 __all__ += ["OBSERVABLE_CONTROLS", "activated_bundles", "observed_controls"]
 from asmh.security.dep_proposals import dependency_committers, run_subject  # noqa: F401,E402
 __all__ += ["dependency_committers", "run_subject"]
+
+# S1.5.5 (NFR-SE-04): the digest-pinned tool registry, for the runtime adapter that loads tools (C's admit_tools)
+from asmh.security.tools import ToolRegistry, tool_list_digest  # noqa: F401,E402
+
+__all__ += ["ToolRegistry", "tool_list_digest"]
+from asmh.security.arm_sessions import (ArmSession, ArmSessionPolicy, ArmSessions,  # noqa: F401,E402
+                                        arm_session_permissions, arm_session_problems)
+
+__all__ += ["ArmSession", "ArmSessionPolicy", "ArmSessions", "arm_session_permissions", "arm_session_problems"]
+from asmh.security.secrets import SECRET_LOCATIONS, secret_locations  # noqa: F401,E402
+
+__all__ += ["SECRET_LOCATIONS", "secret_locations"]

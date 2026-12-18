@@ -63,10 +63,10 @@ def admit(s, rec, obligation, body=b"def test_x():\n    assert True\n", critical
 
 # ------------------------------------------------------------------ route and admission
 def test_side_effect_obligations_route_to_the_black_box_test_with_a_disk_view():
-    assert obligation_route(ob(), comp()) == (BLACK_BOX_TEST, None)
-    assert "disk expectation" in route_problem_for_test({"mode": "BLACK_BOX"}, ob(), comp())
-    assert route_problem_for_test({"mode": "BLACK_BOX", "disk": NONE_NEW}, ob(), comp()) is None
-    assert route_problem_for_test({"mode": "BLACK_BOX"}, ob(side=()), comp()) is None
+    assert obligation_route(ob(), comp(), criteria_texts={}) == (BLACK_BOX_TEST, None)
+    assert "disk expectation" in route_problem_for_test({"mode": "BLACK_BOX"}, ob(), comp(), criteria_texts={})
+    assert route_problem_for_test({"mode": "BLACK_BOX", "disk": NONE_NEW}, ob(), comp(), criteria_texts={}) is None
+    assert route_problem_for_test({"mode": "BLACK_BOX"}, ob(side=()), comp(), criteria_texts={}) is None
 
 
 def test_a_side_effect_test_without_a_disk_expectation_is_refused_at_submit():
@@ -278,7 +278,7 @@ ADD_TEST = (b"import json, os, urllib.request\n\n\n"
             b"        assert json.load(r)['sum'] == %d\n")
 
 
-def _run(tmp_path, mode, disk=NONE_NEW, expect_sum=3, side=("no file is written",)):
+def _run(tmp_path, mode, disk=NONE_NEW, expect_sum=3, side=("no file is written to the working directory",)):
     s = store()
     body = ADD_TEST % expect_sum
     admit(s, rec_with(disk, body=body), ob(side=side), body=body)

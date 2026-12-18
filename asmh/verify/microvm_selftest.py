@@ -106,6 +106,31 @@ BLACKBOX = ("import os\nimport urllib.request\n\n\ndef test_served():\n"
             "    assert b'def add' in body\n")
 
 
+# B's section 9 scenario: a candidate that imports an admitted package in its build step and in its service. The admitted
+# install is placed by the controller (product_deps.InstalledDependencies.place) and the commands are the controller's
+# (product_deps.with_dependencies), exactly as VerifierService runs them; the products use python -I.
+DEP_PKG = {"demo_dep/__init__.py": "VALUE = 'admitted-41'\n"}
+DEP_BUILD = "import demo_dep\nassert demo_dep.VALUE == 'admitted-41'\nprint('built with', demo_dep.VALUE)\n"
+DEP_SERVER = ("import http.server\nimport demo_dep\n\n\nclass H(http.server.BaseHTTPRequestHandler):\n"
+              "    def do_GET(self):\n        b = demo_dep.VALUE.encode()\n        self.send_response(200)\n"
+              "        self.send_header('Content-Length', str(len(b)))\n        self.end_headers()\n"
+              "        self.wfile.write(b)\n\n    def log_message(self, *a):\n        pass\n\n\n"
+              "http.server.HTTPServer(('127.0.0.1', 8000), H).serve_forever()\n")
+DEP_BLACKBOX = ("import os\nimport urllib.request\n\n\ndef test_dependency_served():\n"
+                "    assert urllib.request.urlopen(os.environ['ASMH_TARGET'] + '/', timeout=10).read() == "
+                "b'admitted-41'\n")
+
+
+def _with_deps(work: Path):
+    """(workspace with the admitted install placed, InstalledDependencies) for the dependency cells."""
+    from asmh.verify.product_deps import InstalledDependencies
+    inst = _tree(work / "deps-install" / "0", DEP_PKG).parent
+    deps = InstalledDependencies(inst, ("dad_selftest",), ({"admission_id": "dad_selftest"},))
+    ws = _tree(work / "deps-ws", {"build.py": DEP_BUILD, "server.py": DEP_SERVER})
+    deps.place(ws)
+    return ws, deps
+
+
 def _tree(root: Path, files: dict[str, str]) -> Path:
     for rel, text in files.items():
         p = root / rel
@@ -161,6 +186,16 @@ def run(ex: FirecrackerExecutor, work: Path) -> dict:
          lambda r: (r.junit is None and r.exit_code != 0, None))
     cell("timeout", lambda: ex.build(good, ["sleep", "600"], 10),
          lambda r: (r.timed_out, None))
+    from asmh.verify.product_deps import with_dependencies
+    dws, deps = _with_deps(work)
+    dbb = _tree(work / "deps-bb", {"test_dep.py": DEP_BLACKBOX})
+    cell("deps_build", lambda: ex.build(dws, with_dependencies(["python", "-I", "build.py"], deps), 120),
+         lambda r: (r.exit_code == 0 and not r.timed_out, None))
+    cell("deps_build_needs_the_install", lambda: ex.build(dws, ["python", "-I", "build.py"], 120),
+         lambda r: (r.exit_code not in (0, None), None))
+    cell("deps_blackbox_service", lambda: ex.blackbox(dws, with_dependencies(["python", "-I", "/ws/server.py"], deps),
+                                                      8000, dbb, ["/protected/test_dep.py"], 120),
+         lambda r: (_outcomes(r.junit) == {"test_dependency_served": "PASS"}, _outcomes(r.junit)))
     return cells
 
 

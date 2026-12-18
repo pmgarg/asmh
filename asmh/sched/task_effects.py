@@ -67,6 +67,22 @@ def _checkpoint_seq(run) -> int:
     return seq if isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0 else 0
 
 
+def _last_good_after_regression(view, task) -> tuple[str, int] | None:
+    """(run id, checkpoint seq) of the task's last-good checkpoint when its current diagnosis is a REGRESSION and
+    one is tagged; None otherwise (no regression, or the task never verified: its own last checkpoint applies)."""
+    from asmh.core.api import LAST_GOOD, checkpoint_id
+    diag = (thaw(task.data).get("current_diagnosis") or {}).get("result") or {}
+    if diag.get("recovery_class") != "REGRESSION":
+        return None
+    p = view.projection(f"record:{LAST_GOOD}", checkpoint_id(task.entity_id, 0))
+    if p is None or p.data.get("task_id") != task.entity_id:
+        return None
+    run_id, seq = p.data.get("run_id"), p.data.get("seq")
+    if not isinstance(run_id, str) or not isinstance(seq, int) or isinstance(seq, bool) or seq <= 0:
+        raise Conflict(f"task {task.entity_id}: its last-good record names no run checkpoint (fail closed)")
+    return run_id, seq
+
+
 def resumable(run_data) -> bool:
     d = thaw(run_data)
     return d.get("resume") == "session" and isinstance(d.get("adapter_resume_token"), str) \
@@ -153,8 +169,15 @@ class TaskRunEffects:
         # from its last checkpoint with restart_of set. REJECTED (refused in negotiation: nothing ran), CANCELLED
         # and COMPLETED (a repair attempt after verification) leave nothing to restart from: a fresh START.
         restart_of = cur.entity_id if cur is not None and cur.state in RESTART_FROM else None
+        seq = _checkpoint_seq(cur) if restart_of else None
+        good = _last_good_after_regression(ctx.view, task)
+        if good is not None:
+            # FR-VR-09 (LLD C03.5 REGRESSION: restore last-good, block dependants, repair): the repair run restarts
+            # from the task's last checkpoint whose evidence was all PASS (record:last_good, tagged at T12), never
+            # from the regressed work. Its dependants stay unleasable until it succeeds again.
+            restart_of, seq = good
         run_id = self._new_run(ctx, task, token=token, mode="RESTART" if restart_of else "START",
-                               restart_of=restart_of, checkpoint_seq=_checkpoint_seq(cur) if restart_of else None)
+                               restart_of=restart_of, checkpoint_seq=seq)
         ctx.patch(current_run_id=run_id)
 
     def create_restart(self, ctx: EffectContext) -> None:

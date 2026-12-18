@@ -9,6 +9,7 @@ conformance tests. Only the predicates and effects no owner implements yet are s
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from datetime import datetime, timezone
 
 import pytest
@@ -17,7 +18,7 @@ from asmh.adapters.api import AdapterManager
 from asmh.adapters.conformance import ProbeLedger, ProbeRecord
 from asmh.adapters.endpoints import RunEndpoints
 from asmh.adapters.api import (EngineRunDirectory, EngineRunSink, LoopCheckedDecider, RequestBuilder, RunLauncher,
-                               RESULT_RECORD, RuntimeCatalogue, RuntimeGuards, TrajectoryRecorder, record_run_context,
+                               RESULT_RECORD, RuntimeCatalogue, RuntimeGuards, TrajectoryRecorder, record_run_context, chain_started,
                                run_checkpointer, run_context_of, run_result_of)
 from asmh.context.api import RunLoopMonitor
 from asmh.adapters.wiring import EngineRuns, register_runtime_effects
@@ -33,6 +34,29 @@ PROFILE = "art_01JF0000000000000000000000"
 CAPS = ["egress_control", "secret_isolation", "fs_confinement", "subprocess_containment", "cancel", "resume",
         "tool_policy_hook", "telemetry"]
 MODEL = {"provider": "anthropic", "model_id": "claude-haiku-5-5", "model_version": "2026-10-01"}
+PROFILE_DIGEST = "sha256:" + "a" * 64
+
+
+def task_kinds() -> list[str]:
+    common = json.loads((Path(__file__).resolve().parents[2] / "asmh/schemas/k5/common.schema.json").read_text())
+    return list(common["$defs"]["taskKind"]["enum"])
+
+
+def pinned_routing(model=MODEL, profile=PROFILE, digest=PROFILE_DIGEST, *, profiles=None, served=None,
+                   data_classes=("SOURCE_CODE",)) -> dict:
+    """The routing port (S1.6.5, FR-MR-01) a dev plane binds instead of a fixed model: one pinned entry per K5 task
+    kind, accepted as deployed (routing_gate records it; any later change needs an evaluation report, FR-MR-03).
+    With `profiles` (the C05.2 store) the pin is the store's digest for `profile`."""
+    if profiles is not None:
+        digest = profiles.digest(profile)
+    pin = {**{k: model[k] for k in ("provider", "model_id", "model_version")},
+           "model_profile": {"ref": profile, "digest": digest}, "params": {}}
+    table = {"entries": {k: dict(pin) for k in task_kinds()},
+             "data_class_providers": {c: [model["provider"]] for c in ("SOURCE_CODE", "SPEC", "PROJECT_MEMORY",
+                                                                       "TEST_DATA")},
+             "eval_report_ref": "sha256:" + "0" * 64}
+    return {"table": table, "data_classes_of": lambda task: list(data_classes), "accepted": table,
+            "reports": lambda ref: None, "verify_report": lambda r: False, "served": served}
 
 
 def _rec(decl, cap, passed=True):
@@ -61,12 +85,24 @@ class BuilderDeliverableOnly:
                 "errors": [{"message": "no proposal pipeline is composed (C02.9): rejected, fail closed"}]}
 
 
+def composed_routing(r: dict):
+    """RunPlatform `routing` port from a routing dict: (RoutedModels, routing_gate) on the platform's engine."""
+    from asmh.adapters.api import routing_gate
+    from asmh.router.api import RoutedModels
+
+    def build(p):
+        routed = RoutedModels(r["table"], data_classes_of=r["data_classes_of"], served=r.get("served"))
+        return routed, routing_gate(p.eng, routed, accepted=r.get("accepted"), reports=r["reports"],
+                                    verify_report=r["verify_report"])
+    return build
+
+
 class RunPlatform(Platform):
     """The integration Platform with C's runtime guards in place of the stand-ins and the runtime path composed."""
 
     def __init__(self, store, clock, workspace=None, *, probes_for=None, adapter=None, tools=None, middleware=None,
                  context=None, telemetry=None, sandbox=None, evidence=None, workspace_port=None, pipeline=None,
-                 policy=None):
+                 policy=None, routing=None):
         self.store, self.clock, self.jobs = store, clock, Jobs()
         self.evidence = evidence
         cp_kw = ({} if evidence is None else
@@ -92,17 +128,22 @@ class RunPlatform(Platform):
         self._ws_port = (workspace_port(self) if workspace_port is not None
                          else lambda t: {"ref": "wt/1", "mode": "rw"})
         self.sandbox = sandbox(self) if sandbox is not None else Sandbox(self.adapter)
+        # S1.6.5: `routing(self)` -> (model port, started hook) composes the routing table in place of the fixed model
+        # every plane routes through the table; the default is the pinned dev table (pinned_routing)
+        if routing is None:
+            routing = composed_routing(pinned_routing())
+        model_port, route_started = routing(self)
         builder = RequestBuilder(store, context=context or (lambda r, t: {"ref": "bundle/1", "digest": BUNDLE_DIGEST}),
                                  tools=tools, middleware=middleware,
                                  credentials=lambda r: "cred-handle-1", policy_bundle=lambda r: POLICY_BUNDLE,
-                                 model=lambda t: (MODEL, PROFILE),
+                                 model=model_port,
                                  workspace=self._ws_port, clock=self.clock_dt,
-                                 started=record_run_context(self.eng))
+                                 started=chain_started(route_started, record_run_context(self.eng)))
         self.manager = AdapterManager(adapters=self.catalogue.adapters,
                                       runs=EngineRuns(store=store, engine=self.eng, request_builder=builder),
                                       sandbox=self.sandbox, probes=self.probes)
         register_runtime_effects(self.cp.dispatcher, self.manager, store)
-        self.launcher = RunLauncher(self.eng, self.catalogue)
+        self.launcher = RunLauncher(self.eng, self.catalogue, routed=model_port)
         self.tokens: dict[str, str] = {}
         self.trajectory = TrajectoryRecorder(self.eng)
         self.sink = EngineRunSink(self.eng, pipeline=pipeline(self) if pipeline is not None else BuilderDeliverableOnly(),
@@ -333,7 +374,7 @@ def test_loop_warns_durably_on_the_third_call_and_suspends_the_task_through_t07_
     assert lease_of(t.data).lease_id is None                                   # authority released (lease.release)
     with plat.store.read() as u:
         ev = [thaw(e.envelope) for e in u.events.since(0, project_id=plat.prj) if e.subject_id == impl
-              and e.type == "task.transitioned" and "T07" in json.dumps(thaw(e.envelope))]
+              and e.type == "task.transitioned" and thaw(e.envelope)["payload"]["command"]["transition_id"] == "T07"]
     assert len(ev) == 1 and "asmh-loop-monitor" in json.dumps(ev[0])           # one durable T07, by the monitor
     assert "LOOP_DETECTED" in json.dumps(ev[0])                                # with the reason in the event
     assert any(a.data.get("kind") == "ESCALATION" for a in plat.listing("approval"))
@@ -396,7 +437,7 @@ def test_model_channel_reserves_on_the_control_planes_budget_before_any_call(pla
     the task through T07 (run R05 coupled). The adapter has no other model path (tests/dev/test_pi_adapter.py)."""
     from asmh.adapters.pi.channel import _UnixConn
     from asmh.adapters.pi.model_channel import serve_model_channel
-    from asmh.security.model_routes import RoutedGateway, RunRequirements
+    from asmh.security.model_routes import RoutedGateway, RunRequirements, ScriptedTransport
     from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, ROUTE
 
     impl, run, tok = started(plat)
@@ -406,7 +447,7 @@ def test_model_channel_reserves_on_the_control_planes_budget_before_any_call(pla
         calls.append(body)
         return 200, "application/json", json.dumps({"usage": {"input_tokens": 10, "output_tokens": 5}}).encode()
     gw = RoutedGateway(LEDGER_RUN, RunRequirements(frozenset({"SOURCE_CODE"})), (ROUTE,), LEDGER,
-                       {"public": upstream}, run_budget=plat.cp.budget, run_id=run)
+                       {"public": ScriptedTransport(upstream)}, run_budget=plat.cp.budget, run_id=run)
     srv = serve_model_channel(tmp_path / "model.sock", gw.handle)
 
     def call(n):

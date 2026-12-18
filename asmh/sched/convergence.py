@@ -98,9 +98,14 @@ class ProjectCapabilities:
     def __init__(self, engine: Any, *, criterion_results: CriterionResults | None = None,
                  hold: Callable[[str, str], Any] | None = None,
                  escalate: Callable[[str, Mapping[str, Any]], Any] | None = None,
-                 clock: Callable[[], datetime] | None = None):
+                 clock: Callable[[], datetime] | None = None,
+                 cycle_facts: Callable[[str], Mapping[str, Any]] | None = None):
         self.engine, self.criterion_results = engine, criterion_results
         self.hold, self.escalate = hold, escalate
+        # FR-TG-08 (CP19-07, S1.2.10): the control plane evaluates convergence each planning cycle. `cycle_facts(pid)`
+        # -> {"open_defects": int, "spent_usd": float (the project's cumulative spend)} from committed state; a new
+        # planning cycle closes the previous one with them first (none composed: refused, fail closed)
+        self.cycle_facts = cycle_facts
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
     def effects(self) -> dict[str, Callable[[EffectContext], None]]:
@@ -220,6 +225,8 @@ class ProjectCapabilities:
         if cur is None or not cur.get("capabilities"):
             raise Conflict(f"project {project_id} has no capability register: SR-24 needs it before the first "
                            f"planning cycle")
+        if self._close_open_cycle(project_id, cur, idempotency_key):
+            cur = self.register(project_id)
         caps = cur["capabilities"]
         id_of = {c["id"]: c["id"] for c in caps} | {c["name"]: c["id"] for c in caps}
         cands = check_candidates(thaw(candidates), set(id_of))
@@ -238,6 +245,24 @@ class ProjectCapabilities:
                 "mix": mix_of(derived_class(by_obj[o], status) for o in sel)}
         self._put(project_id, {**cur, "planning": planning, "_plan": plan}, actor, idempotency_key)
         return sel
+
+    def _close_open_cycle(self, project_id: str, cur: Mapping[str, Any], idempotency_key: str) -> bool:
+        """FR-TG-08: a planning cycle that was planned and not yet closed is closed before the next one is planned,
+        with its own selection as objectives, the open defects now and the spend since the last closed cycle (the
+        convergence evaluation, hold and escalation run there)."""
+        plan = cur.get("_plan") or {}
+        if plan.get("cycle") != len(cur.get("cycles") or []) + 1:
+            return False                                   # nothing planned, or that cycle is already closed
+        if self.cycle_facts is None:
+            raise Unavailable(f"project {project_id}: planning cycle {plan['cycle']} is open and no cycle facts are "
+                              "composed to close it (FR-TG-08, fail closed)")
+        facts = dict(self.cycle_facts(project_id) or {})
+        before = sum(float(c.get("spend_usd", 0.0)) for c in cur.get("cycles") or [])
+        self.close_cycle(project_id, objectives=list(plan.get("selected") or [])[:3],
+                         open_defects=int(facts.get("open_defects", 0)),
+                         spend_usd=max(0.0, float(facts.get("spent_usd", 0.0)) - before),
+                         idempotency_key=f"{idempotency_key}:close-cycle-{plan['cycle']}")
+        return True
 
     # ------------------------------------------------------------------------------------------------ cycles
     def close_cycle(self, project_id: str, *, objectives: list[str], open_defects: int, spend_usd: float,

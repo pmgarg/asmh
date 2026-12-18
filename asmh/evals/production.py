@@ -44,9 +44,32 @@ from asmh.evals.results import (EXECUTION_FORMAT, HEAD_FORMAT, OUTCOMES_DONE, RE
 
 # Conductor outcomes that are infrastructure failures of the trial runner, not of the arm under test
 INFRASTRUCTURE_OUTCOMES = frozenset({"INFRASTRUCTURE_FAILURE"})
+# Checkpoint 19 review CP19-06: a trial waiting for a person is not over. The runner returns WAITING and leaves it
+# open in the register (no execution signed, no finish); the next run() of the same trial resumes it from committed
+# state (its limits and waits continued) once the person has answered, until its committed wall limit ends it.
+# BUDGET_EXHAUSTED stays final for a registered trial: its budget is the preregistered cap, no person can raise it.
+WAITING_OUTCOMES = frozenset({"AWAITING_HUMAN"})
 # CP18-04: the signed execution record, committed in the trial project (by the trial runner, once) BEFORE the register
 # finish line, so a crash between the two is recovered with the same record, never a second signing
 EXECUTION_RECORD = "trial_execution"
+
+# Checkpoint 21 (stated limitation): what a QUALIFIED comparison-arm (A-E) trial still lacks on this runner. The arms'
+# mechanisms run on asmh.evals.arm_runner over the shared run controls, with B's arm-session identity composed on the
+# plane (SharedControls.from_plane; every tool call through ArmSessionPolicy, sessions closed, arm_session_problems
+# checked); the microVM session isolation (asmh.evals.arm_runner.MICROVM_SESSION_GAP) and this path are missing.
+ARM_TRIAL_PATH_GAP = (
+    "QualifiedTrialRunner has no comparison-arm path: for an A-E trial run() would have to (1) compose "
+    "SharedControls.from_plane on this plane with the deployment's run-token key set (this runner is given none: the "
+    "K2 issuer is composed into the evaluation runtime by PiTrial.bind(run_identity=cp.run_identity(keys, kid))), the "
+    "session gateways with the model inventory gate, and the protected-root and secret-location inventories; (2) run "
+    "ArmRunner.run in the trial project create_project made after TrialRegister.start; (3) build the trial's "
+    "execution body from the FINISHED arm_trial record and its arm sessions (an arm trial recorded "
+    "INFRASTRUCTURE_FAILURE, a harness error, as an infrastructure failure with no grading; results.trial_state and "
+    "execution_body "
+    "read the project's K2 execution runs, their run isolation and model provenance records, which arm sessions do "
+    "not have); (4) have the EVALUATION_SERVICE signer sign it only when ArmRunner.result_problems(project) is empty "
+    "(B's arm_session_problems included); (5) TrialRegister.finish with it. None of this exists yet, so comparison-arm "
+    "trials are refused before their start line")
 
 _RUNNING: set = set()                 # (register identity, trial id) run in this process (CP18-04 concurrent starts)
 _RUNNING_LOCK = threading.Lock()
@@ -102,6 +125,9 @@ def observed_execution(*, runtime: Any, config_digest: str, candidate_of: Callab
     return of
 
 
+PLANE_WORKERS = frozenset({"verification", "system", "integration"})
+
+
 class QualifiedTrialRunner:
     """Runs the registered trials of one preregistered batch on one composed control plane (`cp`) and evaluation
     runtime, along the path in the module docstring.
@@ -119,7 +145,10 @@ class QualifiedTrialRunner:
     and `human_minutes_of(project_id)` the measured per-trial costs; `protected_roots_of()` the deployment's
     protected-root inventory (asmh.evals.protected_roots.load of the evaluator deployment's own file, CP18-05). It is
     required: its digest must be the one the slice qualification's store probe covered (checked before the start
-    line and at every protected boundary), and every agent run's exposure is checked against all of its roots."""
+    line and at every protected boundary), and every agent run's exposure is checked against all of its roots.
+    `verification_plane_of(project_id) -> VerificationPlane` composes D's production verification and integration plane
+    (asmh.sched.integration.plane.verification_plane) for the trial's own project, which exists only once run() has
+    created it; its workers (verification, system, integration) are the trial's only verification path (CP19-07)."""
 
     def __init__(self, *, cp: Any, runtime: Any, register: Any, review: Any, qualifications: Mapping[str, Any],
                  preregistration: Any, protocol_of: Callable[[], Mapping[str, Any]], trust_of: Callable[[], Any],
@@ -131,12 +160,31 @@ class QualifiedTrialRunner:
                  sign: Callable[[str, Mapping[str, Any]], Mapping[str, Any]], service: str,
                  costs_of: Callable[[str], Mapping[str, float]], human_minutes_of: Callable[[str], Mapping[str, float]],
                  human: Any, protected_roots_of: Callable[[], Mapping[str, Any]],
-                 clock: Callable[[], datetime] | None = None, **conductor_kw: Any):
+                 test_review: Any = None, verification_plane_of: Callable[[str], Any] | None = None, clock: Callable[[], datetime] | None = None, **conductor_kw: Any):
         if not getattr(runtime, "evaluation", False) or not getattr(runtime, "require_qualification", False):
             raise PolicyDenied("a registered trial runs only on an evaluation runtime that requires its composed "
                                "qualification (CP15-01, C1)")
         if not callable(protected_roots_of):
             raise PolicyDenied("a registered trial runs only with the deployment's protected-root inventory (CP18-05)")
+        # checkpoint 19 review CP19-05: a registered trial qualifies only through the human TEST_REVIEW qualification
+        # path (asmh.evals.test_review_packet.QualificationTestReview): its worker requests the person's review of the
+        # verified candidate's protected tests, its port decides them from the person's signed file, and its gate is a
+        # completion fact, so the trial waits (WAITING, CP19-06) and is never DONE on development reviews
+        if test_review is None or not all(callable(getattr(test_review, n, None))
+                                          for n in ("step", "decide", "problems", "bind_product_qualification")):
+            raise PolicyDenied("a registered trial runs only with the human test-review qualification path composed "
+                               "(CP19-05)")
+        self.test_review = test_review
+        # CP19-07 (S1.9.1/S1.17.1/S1.18.1/S1.18.4): verification, system verification and merge run on D's production
+        # plane composed for this trial's project, never on caller-supplied stand-ins
+        if not callable(verification_plane_of):
+            raise PolicyDenied("a registered trial runs only with the production verification plane composed for its "
+                               "project (verification_plane_of, CP19-07)")
+        shadow = sorted(PLANE_WORKERS & set(dict(conductor_kw.get("workers") or {})))
+        if shadow:
+            raise PolicyDenied(f"workers {shadow} belong to the trial's verification plane; a caller may not supply "
+                               f"them (CP19-07)")
+        self.verification_plane_of = verification_plane_of
         self.cp, self.runtime, self.register = cp, runtime, register
         self.review, self.qualifications, self.pre = review, dict(qualifications), preregistration
         self.protocol_of, self.trust_of = protocol_of, trust_of
@@ -176,7 +224,9 @@ class QualifiedTrialRunner:
                                   mechanism_of=mechanism)
 
     def run(self, trial_id: str) -> dict[str, Any]:
-        """Run one registered trial to its signed execution record (returned) and finish it in the register.
+        """Run one registered trial to its signed execution record (returned) and finish it in the register. A trial
+        that ends this call waiting for a person (WAITING_OUTCOMES) returns {"status": "WAITING", ...} instead and stays
+        open: nothing is signed or finished, and a later run() (in this or a new process) continues it (CP19-06).
 
         CP18-04: the same call RESUMES a trial interrupted at any boundary, from durable state only, keeping its
         identity, authorization, budget, project and history: a started trial is re-authorised with its start line's
@@ -187,11 +237,22 @@ class QualifiedTrialRunner:
         runner at a time per trial (a concurrent start or resume is refused)."""
         e = self.pre.entry(trial_id) or {}
         if arm_kind(self.protocol_of(), str(e.get("arm"))) != ASMH:
-            # CP18-03 (limitation, stated): this runner composes the ASMH mechanism (F and its ablations) only. The
-            # comparison arms' mechanisms (A-E) are not composed for qualified execution yet, so their trials are
-            # refused here rather than run on the wrong mechanism.
-            raise PolicyDenied(f"trial {trial_id}: arm {e.get('arm')} is a comparison arm; its mechanism is not "
-                               f"composed on the production runner (CP18-03)")
+            # CP18-03 / checkpoint 21 (limitation, stated): the comparison arms' mechanisms (A-E) run on
+            # asmh.evals.arm_runner over the shared run controls (owner decision 2026-12-17, CR option 1), each
+            # session on B's arm-session identity; a qualified, signed comparison-arm execution still needs a microVM
+            # session isolation and this runner's arm path (ARM_TRIAL_PATH_GAP): their trials are refused here rather
+            # than signed on declared or partly observed controls.
+            from asmh.evals.arm_runner import MICROVM_SESSION_GAP
+            raise PolicyDenied(f"trial {trial_id}: arm {e.get('arm')} is a comparison arm; its mechanism runs on the "
+                               f"shared run controls (asmh.evals.arm_runner) but is not composed for qualified "
+                               f"execution on the production runner (CP18-03)",
+                               issues=[MICROVM_SESSION_GAP, ARM_TRIAL_PATH_GAP])
+        # CP19-07 (S1.17.3/S1.17.5): a qualified trial's model calls go only through gateways that enforce the model
+        # inventory and the supplier register; otherwise nothing starts (no start line, no project, no spend)
+        gaps = list(getattr(self.cp, "model_inventory_problems", lambda: ["the plane reports no model inventory "
+                                                                         "composition (S1.17.3)"])())
+        if gaps:
+            raise PolicyDenied(f"trial {trial_id}: " + "; ".join(gaps))
         with self._trial_lock(trial_id):
             entry = self.register.entries.get(trial_id)
             if entry is not None and entry.outcome is not None:          # boundary 6: finished (seal is separate)
@@ -205,14 +266,47 @@ class QualifiedTrialRunner:
             record = self._saved_execution(a, registration, pid)          # boundaries 4/5: never signed twice
             if record is None:
                 execution_of = self._observed(a, lambda: project_budget_usd(self.cp, pid))
-                conductor = Conductor(self.cp, pid, human=self.human, launcher=self.runtime,
+                kw = dict(self.conductor_kw)
+                self.test_review.inner = self.human                       # every other approval: the runner's human
+                workers = {**dict(kw.pop("workers", None) or {}), **self._plane_workers(pid),
+                           "qualification test review": self.test_review.step}
+                conductor = Conductor(self.cp, pid, human=self.test_review, launcher=self.runtime,
                                       protected_sources=self.protected_sources(pid), authorization=a,
                                       protocol_of=self.protocol_of, trust_of=self.trust_of, execution_of=execution_of,
-                                      **self.conductor_kw)
+                                      workers=workers, qualification=self.test_review.problems, **kw)
                 rec = conductor.run()                                     # boundaries 2/3: continues its limits
+                if rec.outcome in WAITING_OUTCOMES:                       # CP19-06: open, resumable, not finished
+                    return {"status": "WAITING", "trial_id": trial_id, "project_id": pid,
+                            "registration": registration, "outcome": str(rec.outcome),
+                            "pending_human": [dict(x) for x in (rec.pending_human or [])], "rounds": int(rec.rounds)}
                 record = self._finish(a, self.pre.entry(trial_id), registration, pid, rec, execution_of())
             self.register.finish(trial_id, execution=record)
             return record
+
+    def _plane_workers(self, pid: str) -> dict[str, Callable[[str], Any]]:
+        """The conductor workers of D's verification plane composed for the trial project ``pid`` (CP19-07). The plane
+        must be this project's and must compose merges: a trial's product is complete only once merged and validated.
+        Its product qualification (CP20-02) is bound into the qualification test review here, for
+        this project only (cold review P2-10)."""
+        plane = self.verification_plane_of(pid)
+        if plane is None or getattr(plane, "project_id", None) != pid:
+            raise PolicyDenied(f"the verification plane composed for trial project {pid} is not that project's "
+                               f"(CP19-07)")
+        workers = dict(plane.workers())
+        missing = sorted(PLANE_WORKERS - set(workers))
+        if missing:
+            raise PolicyDenied(f"the verification plane of {pid} lacks workers {missing}: a registered trial needs "
+                               f"verification, system verification and merges composed (CP19-07)")
+        # checkpoint 20 review CP20-02: the qualification review is of the complete product, as D's
+        # product_qualification composed on this plane's own ports reads it (never a caller-supplied stand-in)
+        pq = getattr(plane, "product_qualification", None)
+        if not callable(pq):
+            raise PolicyDenied(f"the verification plane of {pid} composes no product qualification: the qualification "
+                               f"test review has no complete product to review (CP20-02)")
+        # cold review P2-10: bound for THIS project only (one review serves every trial project of the runner; a
+        # shared attribute would let the plane composed last answer for every project)
+        self.test_review.bind_product_qualification(pid, pq)
+        return {k: workers[k] for k in sorted(PLANE_WORKERS)}
 
     @contextmanager
     def _trial_lock(self, trial_id: str):
@@ -386,5 +480,5 @@ class QualifiedTrialRunner:
         return head
 
 
-__all__ = ["INFRASTRUCTURE_OUTCOMES", "QualifiedTrialRunner", "harness_candidate", "observed_execution",
+__all__ = ["ARM_TRIAL_PATH_GAP", "INFRASTRUCTURE_OUTCOMES", "WAITING_OUTCOMES", "PLANE_WORKERS", "QualifiedTrialRunner", "harness_candidate", "observed_execution",
            "project_budget_usd", "REQUIRED_ISOLATION", "OUTCOMES_DONE"]

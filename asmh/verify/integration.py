@@ -18,7 +18,7 @@ from typing import Callable, Iterable, Mapping
 from asmh.core.api import record_digest
 from asmh.schemas import k5
 from asmh.verify.obligations import derive_obligations
-from asmh.verify.service import CONTROLLER, VerificationPlan, VerifierService
+from asmh.verify.service import CONTROLLER, VerificationPlan, VerifierService, without_level4
 
 
 @dataclass(frozen=True)
@@ -66,15 +66,15 @@ def merge_tree_passes(run, expected: Iterable[Mapping] | None) -> bool:
     """J03 on the prospective merge (run 30). With the task's ``expected`` obligation set: the rule T12 applies to the
     candidate (SR-10: every mandatory expected obligation observed PASS on this tree, through the channel it requires),
     and in addition nothing in the run FAILed (clean rebuild, the merged tree's own full suite, any protected test or
-    mutation run) and no claimed criterion is unsupported. A result that only routes to HUMAN_REVIEW or is NOT_RUN outside
-    the obligations (level 4 before phase 4) does not fail the merge, exactly as it does not fail T12. Without
+    mutation run) and no gap is unresolved (unsupported claims; a selected level 3 or 5 not PASS, checkpoint 19). Level 4
+    is decided by the human semantic review of the task's own candidate at T12, so it is not asked again here. Without
     ``expected`` the whole run must PASS (the strict rule)."""
     if expected is None:
         return run.outcome == "PASS"
     exp = [dict(e) for e in expected]
     if not exp:
         return False                                          # INV-14: a build candidate's set is never empty
-    if any(r.outcome in ("FAIL", "ERROR") for r in run.results) or run.gaps:
+    if any(r.outcome in ("FAIL", "ERROR") for r in run.results) or without_level4(run.gaps):
         return False
     if not any(r.level == 1 and r.check == "build" and r.outcome == "PASS" for r in run.results):
         return False
@@ -83,22 +83,48 @@ def merge_tree_passes(run, expected: Iterable[Mapping] | None) -> bool:
     return d.complete and d.mandatory_pass
 
 
-def integration_current(iv: IntegrationVerification | None, host, *, candidate: str) -> tuple[bool, str]:
+class Reason(str):
+    """A refusal reason: its text (what people and records read) and a stable ``code`` that decisions read (cold review
+    4 N4-03: the merge decision classified its reasons by wording, so a rewording could silently turn a refusal into a
+    wait). Compares and serialises as its text."""
+
+    code: str
+
+    def __new__(cls, code: str, text: str) -> "Reason":
+        r = super().__new__(cls, text)
+        r.code = code
+        return r
+
+    def __reduce__(self):
+        return (Reason, (self.code, str(self)))
+
+
+def integration_status(iv: IntegrationVerification | None, host, *, candidate: str) -> tuple[bool, Reason]:
+    """``integration_current`` with a coded reason: J03_MISSING, J03_OTHER_CANDIDATE, J03_STALE (target moved),
+    J03_FAILED (the merge tree's verification is FAIL, CONFLICT or ERROR: inherent to the candidate), J03_NOT_PASS (any
+    other outcome), J03_TREE_DIFFERS; J03_CURRENT when current."""
     if iv is None:
-        return False, "J03: no integration verification of the exact merge tree (current target revision + candidate)"
+        return False, Reason("J03_MISSING", "J03: no integration verification of the exact merge tree (current target "
+                                            "revision + candidate)")
     r = iv.record
     head = host.head(r["target_branch"])
     if r["candidate"] != candidate:
-        return False, "J03: integration verification is for another candidate"
+        return False, Reason("J03_OTHER_CANDIDATE", "J03: integration verification is for another candidate")
     if r["target_revision"] != head:
-        return False, f"J03: target branch moved ({r['target_revision'][:12]} -> {str(head)[:12]}); the integration " \
-                      "evidence is stale, re-integrate"
+        return False, Reason("J03_STALE", f"J03: target branch moved ({r['target_revision'][:12]} -> "
+                                          f"{str(head)[:12]}); the integration evidence is stale, re-integrate")
     if r["outcome"] != "PASS":
-        return False, f"J03: integration verification of the merge tree is {r['outcome']}"
+        code = "J03_FAILED" if r["outcome"] in ("FAIL", "CONFLICT", "ERROR") else "J03_NOT_PASS"
+        return False, Reason(code, f"J03: integration verification of the merge tree is {r['outcome']}")
     now = host.merge_tree(head, candidate).tree
     if now is None or now != r["tree"]:
-        return False, "J03: Git's merge tree differs from the tested tree"
-    return True, "current"
+        return False, Reason("J03_TREE_DIFFERS", "J03: Git's merge tree differs from the tested tree")
+    return True, Reason("J03_CURRENT", "current")
+
+
+def integration_current(iv: IntegrationVerification | None, host, *, candidate: str) -> tuple[bool, str]:
+    ok, why = integration_status(iv, host, candidate=candidate)
+    return ok, why
 
 
 @dataclass(frozen=True)

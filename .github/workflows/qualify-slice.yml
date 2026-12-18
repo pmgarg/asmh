@@ -5,7 +5,11 @@
 # run's artifact. The report states no verdict: the evaluation service derives it with the item's predicate
 # (tools/reviewer_cli.py qualification-evidence --run-id --artifact-id). Manual dispatch only; never on pull_request.
 # The evaluator's variant store stays on the runner ($HOME/.asmh-evaluator/<slice>/variants, mode 0700): only digests
-# leave it. No model calls, no secrets.
+# leave it. No model calls, no secrets. Cold review 3 N3-04 (CP21 equivalent-defect search): the reviewer register the
+# owner's signed preregistration is verified against is read from the PROTECTED governance ref
+# (governance/phase1-controls), fetched to the runner's temp directory and passed as ASMH_REVIEWER_REGISTER, as
+# real-model-trial.yml does; tools/qualify_slice.py refuses to run without it and never reads the dispatched
+# checkout's register.
 name: qualify-slice
 on:
   workflow_dispatch:
@@ -24,10 +28,19 @@ env:
 jobs:
   qualify:
     if: github.repository == 'pmgarg/asmh'
-    runs-on: [self-hosted, linux, kvm]
+    # state is per runner (trial-state key, seal key, consumed-reservation registry): only the runner labelled
+    # asmh-paid runs paid or stateful work, so a reservation is never used once on each runner
+    runs-on: [self-hosted, linux, kvm, asmh-paid]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Reviewer register from the protected governance ref (verifies the preregistration; never the checkout's copy)
+        env:
+          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
+        run: |
+          git fetch --no-tags --depth=1 origin +refs/heads/governance/phase1-controls:refs/remotes/origin/governance/phase1-controls
+          git show origin/governance/phase1-controls:governance/reviewers/register.json > "$ASMH_REVIEWER_REGISTER"
+          test -s "$ASMH_REVIEWER_REGISTER"
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - run: uv sync --frozen
       - name: Pinned Firecracker and guest kernel (SHA-256 checked)
@@ -41,12 +54,14 @@ jobs:
           SLICE: ${{ inputs.slice }}
           ITEM: ${{ inputs.item }}
           PREREG: ${{ inputs.preregistration }}
+          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
         run: |
           args=(--slice "$SLICE" --item "$ITEM" --artefacts "$HOME/.cache/asmh-bench"
                 --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$RUNNER_TEMP/qualification"
                 --variants-dir "$HOME/.asmh-evaluator/$SLICE/variants" --builder-root "$RUNNER_TEMP"
                 --protected-roots "$HOME/.asmh-evaluator/$SLICE/protected-roots.json"
-                --builder-root "$GITHUB_WORKSPACE" --preregistration "$PREREG" --image asmh-pi-runtime:dev)
+                --builder-root "$GITHUB_WORKSPACE" --preregistration "$PREREG" --image asmh-pi-runtime:dev
+                --register "$ASMH_REVIEWER_REGISTER")
           uv run --frozen python tools/qualify_slice.py "${args[@]}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

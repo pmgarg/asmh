@@ -345,7 +345,7 @@ def test_level_3_runs_one_criterion_per_fresh_environment_and_aggregates(tmp_pat
     r = SV.VerifierService(ex, store_with(STRONG), tmp_path / "work").verify(
         repo=repo, commit=sha, plan=plan(risk_class="HIGH"), builder=BUILDER, candidate_run="run_a", verifying_run="run_v")
     l3 = [x for x in r.results if x.level == 3]
-    assert len(l3) == 1 and l3[0].check == "mutation" and "2 criteria run separately" in l3[0].detail
+    assert len(l3) == 1 and l3[0].check == "mutation" and "2 in-process criteria and 0 black-box tests run separately" in l3[0].detail
     prot_runs = [x for x in ex.runs if x[1] != "None"]
     level3 = [x for x in prot_runs if "prot-l3-" in x[1]]
     assert level3 and len({w for w, _p, _f in level3}) == len(level3)          # a fresh workspace per run

@@ -9,6 +9,7 @@ clock exceeds its cap (WALL_CLOCK_CAP). The detector is deterministic code; no m
 from __future__ import annotations
 
 import hashlib
+import threading
 import time
 from collections import Counter, deque
 from dataclasses import dataclass
@@ -113,11 +114,25 @@ class RunLoopMonitor:
         self.engine, self._window, self._checkpoint = engine, window, checkpoint
         self._ids = ids or (lambda: new_id("evt"))
         self._detectors: dict[str, LoopDetector] = {}
+        self._lock = threading.Lock()
 
     def observe(self, *, run_id: str, task_id: str, project_id: str, tool: str,
                 params: Mapping[str, Any]) -> LoopVerdict:
-        d = self._detectors.setdefault(run_id, LoopDetector(window=self._window))
-        v = d.observe_tool_call(tool, params)
+        """`verdict` then `record` (the verdict's durable effects) in the calling thread."""
+        v = self.verdict(run_id=run_id, tool=tool, params=params)
+        self.record(v, run_id=run_id, task_id=task_id, project_id=project_id, tool=tool)
+        return v
+
+    def verdict(self, *, run_id: str, tool: str, params: Mapping[str, Any]) -> LoopVerdict:
+        """The loop verdict of one call from the run's in-memory detector only (no store access: the K1 250 ms
+        permission decision is taken from it; cold review 4 N4-05). Detector updates are atomic across threads."""
+        with self._lock:
+            d = self._detectors.setdefault(run_id, LoopDetector(window=self._window))
+            return d.observe_tool_call(tool, params)
+
+    def record(self, v: LoopVerdict, *, run_id: str, task_id: str, project_id: str, tool: str) -> None:
+        """The durable effects of a verdict: the WARN record, or the checkpoint and T07 of a LOOP_DETECTED suspension
+        (several transactions: the composition runs this serialized with the control plane's other mutations)."""
         if v.action == "WARN":
             self.engine.put_record(WARNING_RECORD, self._ids(),
                                    {"run_id": run_id, "task_id": task_id, "tool": tool, "fingerprint": v.fingerprint,
@@ -126,7 +141,6 @@ class RunLoopMonitor:
                                    idempotency_key=f"loop-warn:{run_id}:{v.fingerprint}")
         elif v.action == "SUSPEND" and v.reason == "LOOP_DETECTED":
             self._suspend(run_id, task_id, project_id, v)
-        return v
 
     def _suspend(self, run_id: str, task_id: str, project_id: str, v: LoopVerdict) -> None:
         from asmh.core.api import Command     # control-plane only: the runtime image imports this module without it

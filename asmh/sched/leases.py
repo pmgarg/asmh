@@ -182,7 +182,12 @@ class LeaseManager:
             if run is None or "R14" not in self.engine.k2.machine("execution_run").transitions or \
                     run.state not in self.engine.k2.transition("R14").from_states:
                 continue
+            # LLD C03.3: at the infra limit the expiry is not restarted (T08 refuses) but fails the task terminally:
+            # T10 (trigger infra.limit) reads the failure class from the command, so the reaper reports INFRA_LIMIT.
+            # Real-model run 46: without it R14 was refused at the limit and the run stayed RUNNING for good
+            over = lease.expiries >= self.expiry_limit
             self.engine.transition(Command("execution_run", run.entity_id, "R14", run.version, REAPER,
-                                           f"expire:{t.entity_id}:{lease.token}", t.data.get("project_id")))
+                                           f"expire:{t.entity_id}:{lease.token}", t.data.get("project_id"),
+                                           guard_inputs={"failure_class": "INFRA_LIMIT"} if over else None))
             expired.append(t.entity_id)
         return expired

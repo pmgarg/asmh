@@ -20,7 +20,8 @@ from asmh.verify.protected_store import EVAL_OPERATOR, AccessRecord, ProtectedTe
 from asmh.verify.service import (CheckResult, DockerExecutor, Executor, ExecutorUnavailable, FrozenCandidate,
                                  RegressionSelection, VerificationPlan, VerificationRun, VerifierService,
                                  check_separation, freeze, select_levels, select_regression, snapshot_problems)
-from asmh.verify.integration import (IntegrationVerification, Reconciliation, integration_current, reconcile,
+from asmh.verify.integration import (IntegrationVerification, Reason, Reconciliation, integration_current,
+                                     integration_status, reconcile,
                                      verify_merge_tree)
 from asmh.verify.service import CONTROLLER
 from asmh.verify.recovery import (ACTION_TRANSITION, RECOVERY_GUARDS, RULE_FAILURE_LABELS, AccuracyReport,
@@ -59,7 +60,7 @@ __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set"
            "repair_allowed", "route", "rule_labels",
            "CheckResult", "DockerExecutor", "Executor", "ExecutorUnavailable", "FrozenCandidate", "RegressionSelection",
            "VerificationPlan", "VerificationRun", "VerifierService", "check_separation", "freeze", "select_levels",
-           "select_regression", "snapshot_problems", "IntegrationVerification", "Reconciliation", "integration_current", "reconcile",
+           "select_regression", "snapshot_problems", "IntegrationVerification", "Reason", "Reconciliation", "integration_current", "integration_status", "reconcile",
            "verify_merge_tree", "CONTROLLER",
            "oracles", "RegisteredManifest", "RequirementsView", "RuntimeManifestRegistry", "obligation_digest", "require_active",
            "runtime_manifest_current", "BROWSER_IMAGE", "ProductSandbox", "ServiceSpec", "compare_sessions", "run_lifecycle", "runtime_verdict",
@@ -116,13 +117,15 @@ from asmh.verify.build_jobs import build_jobs, verification_versions  # noqa: E4
 
 __all__ += ["build_jobs", "verification_versions"]
 # system-level verification (K2 P10 effect, P11/P12 readers; batch 27)
-from asmh.verify.system import SystemVerification, system_evidence, system_failed, system_jobs, system_scope  # noqa: E402
+from asmh.verify.system import (SystemVerification, system_evidence, system_failed, system_failure,  # noqa: E402
+                                system_jobs, system_scope)
 
-__all__ += ["SystemVerification", "system_evidence", "system_failed", "system_jobs", "system_scope"]
+__all__ += ["SystemVerification", "system_evidence", "system_failed", "system_failure", "system_jobs", "system_scope"]
 # product validation inside the build loop (durable sessions, merge-tree session; batch 27)
-from asmh.verify.product_loop import PRODUCT_SUITE_ID, RUNTIME_INTERFACE_KINDS, ProductValidation, requirements_view  # noqa: E402
+from asmh.verify.product_loop import (PRODUCT_SUITE_ID, RUNTIME_INTERFACE_KINDS, ProductValidation,  # noqa: E402
+                                     criteria_texts, requirements_view)
 
-__all__ += ["PRODUCT_SUITE_ID", "RUNTIME_INTERFACE_KINDS", "ProductValidation", "requirements_view"]
+__all__ += ["PRODUCT_SUITE_ID", "RUNTIME_INTERFACE_KINDS", "ProductValidation", "requirements_view", "criteria_texts"]
 # for the integration worker (asmh.sched.integration.worker; batch 27)
 from asmh.verify.enforcement import MONITOR as MONITOR_AUDIT  # noqa: E402
 from asmh.verify.test_jobs import _compilation as design_compilation  # noqa: E402
@@ -200,19 +203,35 @@ __all__ += ["UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_
             "obligation_route", "register", "route_problem_for_test", "unroutable"]
 
 # CR-0022: controller view of the candidate's disk (protected-test `disk` expectation)
-from asmh.verify.disk import (SCOPES as DISK_SCOPES, STARTS as DISK_STARTS, disk_expectation,  # noqa: E402
+from asmh.verify.disk import (SCOPES as DISK_SCOPES, SIDE_EFFECT_CLASSES, STARTS as DISK_STARTS,  # noqa: E402
+                              disk_expectation, side_effect_class, side_effect_problems,
                               disk_expectation_digest, disk_expectation_problems, side_effects)
 
-__all__ += ["DISK_SCOPES", "DISK_STARTS", "disk_expectation", "disk_expectation_digest", "disk_expectation_problems",
+__all__ += ["DISK_SCOPES", "DISK_STARTS", "SIDE_EFFECT_CLASSES", "side_effect_class", "side_effect_problems",
+            "disk_expectation", "disk_expectation_digest", "disk_expectation_problems",
             "side_effects"]
 
 # CR-0024: deterministic analysis of a protected test for the automated (development-run) TEST_REVIEW
-from asmh.verify.test_analysis import (ANALYSIS_VERSION, NULL_CANDIDATES, analyse as analyse_test,  # noqa: E402
-                                       null_candidate_runs)
+from asmh.verify.test_analysis import (ANALYSIS_VERSION, NULL_CANDIDATES, NULL_MODULES,  # noqa: E402
+                                       VACUITY_STATUSES, analyse as analyse_test, null_candidate_runs,
+                                       vacuity_verdict)
 
-__all__ += ["ANALYSIS_VERSION", "NULL_CANDIDATES", "analyse_test", "null_candidate_runs"]
+__all__ += ["ANALYSIS_VERSION", "NULL_CANDIDATES", "NULL_MODULES", "VACUITY_STATUSES", "analyse_test",
+            "null_candidate_runs", "vacuity_verdict"]
 
 # A's capability inventory: oracles refused at runtime-manifest registration in phase 1
 from asmh.verify.manifest import UNCALIBRATED_ORACLES  # noqa: E402
 
 __all__ += ["UNCALIBRATED_ORACLES"]
+
+# A's CP19-01 recovery drill: a FAILED agent run gets a diagnosis so T14/T15 can decide (never a stall)
+from asmh.verify.run_failures import diagnose_run_failure, diagnose_run_failures  # noqa: E402,F401
+
+__all__ += ["diagnose_run_failure", "diagnose_run_failures"]
+from asmh.verify.verification_checkpoints import checkpoint_verifying, verification_checkpoint  # noqa: E402,F401
+__all__ += ["checkpoint_verifying", "verification_checkpoint"]
+
+from asmh.verify.product_qualification import FORMAT as PRODUCT_QUALIFICATION_FORMAT, product_qualification  # noqa: E402
+__all__ += ["PRODUCT_QUALIFICATION_FORMAT", "product_qualification"]
+from asmh.verify.attempts import attempt_tests, evidence_tests  # noqa: E402
+__all__ += ["attempt_tests", "evidence_tests"]

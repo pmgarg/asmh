@@ -214,11 +214,17 @@ class IsolationRecorder:
         self.engine = engine
 
     def _project(self, run_id: str) -> str:
+        """The run's project: a K2 execution_run, or an OPEN comparison-arm session (asmh.security.arm_sessions),
+        whose microVM is recorded exactly like a K2 run's. Neither: no microVM (fail closed)."""
         with self.engine.store.read() as u:
             run = u.projections.get("execution_run", run_id)
-        if run is None:
-            raise PolicyDenied(f"no execution_run {run_id}: no microVM without a run record (fail closed)")
-        return str(run.data.get("project_id"))
+            arm = None if run is not None else u.projections.get("record:arm_session", run_id)
+        if run is not None:
+            return str(run.data.get("project_id"))
+        if arm is not None and arm.data.get("status") == "OPEN":
+            return str(arm.data.get("project_id"))
+        raise PolicyDenied(f"no execution_run or open arm session {run_id}: no microVM without a run record "
+                           "(fail closed)")
 
     def current(self, run_id: str) -> tuple[dict[str, Any] | None, int]:
         with self.engine.store.read() as u:

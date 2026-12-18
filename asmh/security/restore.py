@@ -8,6 +8,12 @@ It measures RTO (wall time from start of restore to verified) and RPO (age of th
 backup relative to the live store's newest event at drill time, i.e. the data a restore from this backup would lose)
 and compares both with the targets. A drill whose checks fail is FAIL regardless of timing. The monthly schedule
 is a scheduler job (workstream A); continuous event-log shipping (RPO 0) is the core event log's (not here).
+
+`BackupSchedule` is the production job pair the control plane's maintenance jobs run (CP19-07): `backup()` (default
+daily) takes a full backup of the plane's stores into a new directory and records it (`record:backup`); `drill()`
+(default monthly, `ControlPlane.maintenance(restore=)`) restores the newest recorded backup into a fresh clean
+directory, records the report (`record:restore_drill`) and raises on FAIL, so the job shows FAILED and is retried.
+No backup at all, or a newest backup older than the RPO target, is a FAIL: a drill never passes on nothing.
 """
 from __future__ import annotations
 
@@ -17,10 +23,16 @@ import os
 import shutil
 import sqlite3
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import SqliteStateStore, ValidationError, rebuild
+from asmh.core.api import SqliteStateStore, ValidationError, new_id, rebuild, thaw
+
+BACKUP_RECORD = "backup"
+DRILL_RECORD = "restore_drill"
+ACTOR = {"id": "asmh-backup", "kind": "service"}
+DAY_S = 86400.0
 
 
 def _copy(src: Path, dest: Path) -> None:
@@ -108,3 +120,93 @@ def restore_drill(backup_dir: str | os.PathLike, clean_dir: str | os.PathLike, *
     return {"verdict": verdict, "problems": problems, "rto_s": round(rto, 3), "rto_target_s": rto_target_s,
             "rpo_s": rpo, "rpo_target_s": rpo_target_s, "events_restored": chain.events,
             "events_after_backup": lost_events, "drill_at": clock(), "backup_taken_at": manifest["taken_at"]}
+
+
+def event_ts(s: str) -> float:
+    """The state store's event timestamp (RFC 3339 UTC with milliseconds) in epoch seconds."""
+    return datetime.strptime(s, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc).timestamp()
+
+
+class DrillFailed(RuntimeError):
+    """A restore drill that did not PASS (the job is recorded FAILED and retried)."""
+
+
+class BackupSchedule:
+    """The plane's backup and restore-drill jobs (NFR-PR-07). `engine` is the plane's TransitionEngine over the live
+    SqliteStateStore; `stores` names the other stores' files (evidence, data); every backup and drill report is a
+    record of `project_id` (the operations project the maintenance jobs run under)."""
+
+    def __init__(self, engine: Any, project_id: str, *, stores: Mapping[str, str | os.PathLike],
+                 backups_root: str | os.PathLike, drills_root: str | os.PathLike, rpo_target_s: float = DAY_S,
+                 rto_target_s: float = 300.0, keep: int = 7, clock: Callable[[], float] = time.time):
+        path = getattr(engine.store, "path", None)
+        if not isinstance(engine.store, SqliteStateStore) or not path:
+            raise ValidationError("backups need the plane's durable SqliteStateStore")
+        if "state" in stores:
+            raise ValidationError("the state store is the engine's own; name only the other stores")
+        if keep < 1:
+            raise ValidationError("keep at least one backup")
+        self.engine, self.project_id, self.clock = engine, project_id, clock
+        self.stores = {"state": path, **{k: os.fspath(v) for k, v in stores.items()}}
+        self.backups_root, self.drills_root = Path(backups_root), Path(drills_root)
+        self.rpo_target_s, self.rto_target_s, self.keep = rpo_target_s, rto_target_s, keep
+
+    def _put(self, record: str, data: Mapping[str, Any]) -> str:
+        rid = new_id("art")
+        self.engine.put_record(record, rid, dict(data), project_id=self.project_id, actor=dict(ACTOR),
+                               idempotency_key=rid)
+        return rid
+
+    def _records(self, record: str) -> list[dict[str, Any]]:
+        with self.engine.store.read() as u:
+            return [thaw(p.data) for p in u.projections.list(f"record:{record}")
+                    if p.data.get("project_id") == self.project_id]
+
+    def backup(self) -> dict[str, Any]:
+        now = self.clock()
+        dest = self.backups_root / f"backup-{int(now * 1000)}-{new_id('art')[-6:]}"
+        self.backups_root.mkdir(parents=True, exist_ok=True)
+        manifest = backup_all(self.stores, dest, clock=lambda: now)
+        digest = hashlib.sha256((dest / "manifest.json").read_bytes()).hexdigest()
+        data = {"project_id": self.project_id, "dir": dest.name, "taken_at": now, "manifest_sha256": digest,
+                "events": manifest["events"], "stores": sorted(manifest["stores"])}
+        self._put(BACKUP_RECORD, data)
+        recorded = sorted(self._records(BACKUP_RECORD), key=lambda r: r["taken_at"])
+        for old in recorded[:-self.keep]:                     # retention: the newest `keep` backups stay on disk
+            shutil.rmtree(self.backups_root / old["dir"], ignore_errors=True)
+        return data
+
+    def drill(self) -> dict[str, Any]:
+        now = self.clock()
+        live = [r for r in self._records(BACKUP_RECORD) if (self.backups_root / r["dir"]).is_dir()]
+        problems: list[str] = []
+        report: dict[str, Any] = {}
+        if not live:
+            problems.append("no recorded backup on disk to restore")
+        else:
+            newest = max(live, key=lambda r: r["taken_at"])
+            b = self.backups_root / newest["dir"]
+            if hashlib.sha256((b / "manifest.json").read_bytes()).hexdigest() != newest["manifest_sha256"]:
+                problems.append(f"{newest['dir']}: manifest differs from the recorded backup")
+            else:
+                clean = self.drills_root / f"drill-{int(now * 1000)}-{new_id('art')[-6:]}"
+                try:
+                    report = restore_drill(b, clean, live_state=self.stores["state"],
+                                           rpo_target_s=self.rpo_target_s, rto_target_s=self.rto_target_s,
+                                           clock=lambda: now, parse_ts=event_ts)
+                finally:
+                    shutil.rmtree(clean, ignore_errors=True)    # the drill proves the restore; it keeps no copy
+                problems += report["problems"]
+                report["backup"] = newest["dir"]
+                age = now - newest["taken_at"]
+                report["backup_age_s"] = age
+                if age > self.rpo_target_s:
+                    problems.append(f"newest backup is {age:.0f} s old (RPO target {self.rpo_target_s:.0f} s)")
+        verdict = "PASS" if not problems and report.get("verdict") == "PASS" else "FAIL"
+        data = {"project_id": self.project_id, **report, "verdict": verdict, "problems": problems, "drill_at": now}
+        if data.get("rpo_s") == float("inf"):
+            data["rpo_s"] = None                                # no event in the backup: unmeasurable, never PASS
+        self._put(DRILL_RECORD, data)
+        if verdict != "PASS":
+            raise DrillFailed(f"restore drill FAIL: {problems or [report.get('verdict')]}")
+        return data

@@ -102,3 +102,56 @@ def test_the_operator_decides_a_draft_again_when_its_attached_review_changes(sto
     later = _Reviews(p.cp.requirements, {"completeness": "PASS", "n": 2})
     assert op.submit_specs(p.prj, later) == [f"submitted SPEC of {rid}"]   # a new review: decided again
     assert p.state("requirement", rid) == "PROPOSED"
+
+
+def test_the_operator_never_decides_a_draft_on_a_state_older_than_its_attached_review(store, monkeypatch):
+    """Checkpoint 20 (CP19-01 Pi drill): submitting one draft re-attaches the set review to the others, so a draft read
+    at the start of a round can be stale by the time its turn comes. The operator once checked that stale copy (an old
+    FAIL review) and logged LEFT_OPEN under the key of the NEW attached review, so the draft was never decided again
+    and the trial stalled in ELICITATION. The draft is now re-read for its turn, and a draft that changes while its
+    review is read is decided next round, on one state."""
+    from asmh.core.api import thaw
+    from asmh.evals.api import protocol_digest
+    from asmh.evals.operator import EvaluationOperator, RuleCheck
+    from tests.dev.test_integration_flow import (OPERATOR_DIRECTORY, Platform, _eval_protocol, crit,
+                                                 to_requirements)
+    proto, review = _eval_protocol(None)
+    rc = RuleCheck(proto, review)
+    p = Platform(store, directory=OPERATOR_DIRECTORY, operator_rule_current=rc)
+    elic = to_requirements(p, evaluation={"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F"})
+    task = {**thaw(elic.data), "id": elic.entity_id}
+    rid = p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
+                             "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
+                             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
+                             "assumption_ids": []}, idempotency_key="d1")
+    p.req.attach_review(p.prj)
+    op = EvaluationOperator(store, rc, operator_allowed=p.cp.operator_allowed, record=p.eng.put_record)
+
+    def current():
+        with store.read() as u:
+            return thaw(u.projections.get("requirement", rid).data)
+    real_checks = EvaluationOperator._spec_checks
+    monkeypatch.setattr(EvaluationOperator, "_spec_checks", staticmethod(
+        lambda d: {"requirement_review_all_pass": "stale copy"} if d != current() else real_checks(d)))
+
+    class Reattaching(_Reviews):
+        """The set review is re-attached to the draft while the operator reads it (another draft was submitted)."""
+        calls = 0
+
+        def attached_review(self, req_id):
+            Reattaching.calls += 1
+            if Reattaching.calls == 1:                          # a second draft joins: the set review changes
+                p.req.draft(task, {"title": "Reject expense", "statement": "A manager can reject a pending expense.",
+                                   "kind": "FUNCTIONAL", "priority": "MANDATORY", "acceptance_criteria": [crit()],
+                                   "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}],
+                                   "assumption_ids": []}, idempotency_key="d2")
+                p.req.attach_review(p.prj)
+            return self.real.attached_review(req_id)
+    port = Reattaching(p.cp.requirements, None)
+    stale = current()
+    out = op.submit_specs(p.prj, port)
+    assert current() != stale                                   # the draft changed while its review was read
+    assert not [x for x in out if rid in x], out                # ... so it was not decided on either state
+    assert p.state("requirement", rid) == "DRAFT"
+    assert f"submitted SPEC of {rid}" in op.submit_specs(p.prj, port)   # next round: decided on the current state
+    assert p.state("requirement", rid) == "PROPOSED"

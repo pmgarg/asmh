@@ -13,8 +13,12 @@
 # output, the obligation's operation, every explicit criterion value, a negative case for a refusal/error/limit
 # criterion, the route) and the test not to PASS a null candidate (unless it declares a disk expectation). The
 # operator's review is AUTOMATED_RULE, never a human semantic review: it never satisfies qualification or acceptance.
+# Version 6: checkpoint 19 review CP19-02 (2026-12-17): `vacuity_verified` replaces `not_vacuous_on_null_candidates`.
+# The test's vacuity must be VERIFIED for exactly the reviewed body by the controller's null-candidate runs (D's
+# vacuity_verdict): nothing recorded, a stale or other-body result, UNAVAILABLE and VACUOUS all refuse, and a disk
+# expectation no longer exempts a VACUOUS result. Version 5 let unperformed checks pass; that is withdrawn.
 id: ASMH-EVAL-OPERATOR-RULE
-version: 5
+version: 6
 cr: CR-0012
 principal: {id: asmh-eval-operator, kind: service}
 scope: evaluation projects only (project data `evaluation` set by asmh-trial-runner at creation, owner-approved protocol digest carrying this rule's digest)
@@ -36,7 +40,7 @@ decides:
     subjects: [protected_test]
     grant_when: [test_admitted, test_binds_exact_body_and_current_requirement, obligation_tier2_of_reviewed_current_design,
                  criterion_within_obligation, authored_without_candidate,
-                 test_analysis_passes, not_vacuous_on_null_candidates]       # version 5, CR-0024 C3-C5
+                 test_analysis_passes, vacuity_verified]       # version 5 CR-0024 C3-C5; version 6 CP19-02
     semantic_review: AUTOMATED_RULE      # CR-0024 C1/C2: recorded in the decision; never qualifying
 acts:                      # non-approval human acts (amendment 1)
   - act: REQUEST_ACCEPT

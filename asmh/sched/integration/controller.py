@@ -27,7 +27,7 @@ from asmh.core.api import AsmhError, Conflict, PolicyDenied, ValidationError, ne
 from asmh.schemas import k5
 from asmh.security.api import INTEGRATION_CONTROLLER as SOURCE_CONTROLLER
 from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
-from asmh.verify.api import IntegrationVerification, Reconciliation, integration_current, reconcile
+from asmh.verify.api import IntegrationVerification, Reason, Reconciliation, integration_status, reconcile
 
 # One identity for the controller everywhere: the actor of its records and intents is the identity B's protected
 # branch guard accepts as the writer of source provenance.
@@ -124,6 +124,57 @@ class MergeRequest:
 BASELINE_RECORD = "verified_baseline"
 OPEN_INTENT_STATES = frozenset({"INTENDED", "EXECUTING", "UNKNOWN", "MISMATCH"})   # not CONFIRMED/RECONCILED/ABORTED
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"           # git's empty tree (sha1)
+
+
+# Cold review N3-07 / N4-03: which merge_decision reasons are inherent to the candidate (the task must go back to
+# planning: a new candidate is needed) and which wait for something outside it (a human review, the target or an intent
+# to settle, the re-integration the worker redoes, evidence or policy currency). Decided by each reason's CODE
+# (asmh.verify.api Reason), never by its wording; a reason without a code, or with a code not named here, is a WAIT
+# (fail closed: nothing merges, nothing is rebuilt; the worker reports it every round). A WAIT on a reason that never
+# clears (for example "policy denies MERGE to this branch") stays a wait the worker reports every round; the trial
+# classifies such a project STALLED and the owner decides (cold review 4 notes).
+PLAN, WAIT = "PLAN", "WAIT"
+REASON_KINDS: Mapping[str, str] = {
+    "TASK_NOT_SUCCEEDED": WAIT,
+    "CANDIDATE_NOT_CURRENT": WAIT,          # superseded requests are closed before (supersession); never planning
+    "OBLIGATIONS_FAIL": PLAN,
+    "OBLIGATIONS_INCOMPLETE": WAIT,
+    "TARGET_MISSING": WAIT,
+    "TARGET_MOVED": WAIT,
+    "TRAJECTORY_OPEN": WAIT,
+    "POLICY_DENIES": WAIT,
+    "J03_FAILED": PLAN,
+    "J03_MISSING": WAIT, "J03_OTHER_CANDIDATE": WAIT, "J03_STALE": WAIT, "J03_NOT_PASS": WAIT,
+    "J03_TREE_DIFFERS": WAIT,
+    "UNDECLARED_DEPENDENCIES": PLAN,
+    "DEPENDENCIES_NOT_ADMITTED": PLAN,
+    "DEPENDENCY_CHECK_ERROR": WAIT,
+    "NO_DEPENDENCY_CONTROLLER": WAIT,
+    "CONSTRAINT_GRAPH_FAIL": PLAN,
+    "CONSTRAINT_GRAPH_NOT_PASS": WAIT,
+    "PV_SESSION_FAILED": PLAN,
+    "PV_NOT_PASS": WAIT, "PV_NO_SESSION": WAIT, "PV_NO_MANIFEST": WAIT, "PV_MANIFEST_NOT_CURRENT": WAIT,
+    "PV_NO_TREE": WAIT,
+    "EVIDENCE_NOT_PASS": PLAN,
+    "NO_EVIDENCE": WAIT,
+    "INTENTS_UNRECONCILED": WAIT,
+}
+# a task in one of these states will never be verified again: its open merge requests are superseded
+TASK_ENDED_UNMERGED = frozenset({"CANCELLED", "INVALIDATED", "FAILED_TERMINAL"})
+
+
+class MergeNotReady(PolicyDenied):
+    """Not authorised YET (N3-07): every reason is a WAIT; the merge request stays AWAITING_VERIFICATION."""
+
+
+class MergeSuperseded(PolicyDenied):
+    """N4-03: the request is no longer for its task's current candidate (a newer candidate replaced it, or the task
+    ended unmerged): it is closed SUPERSEDED. Nothing goes back to planning and no integration return is counted."""
+
+
+def refusal_kind(reason: str) -> str:
+    """PLAN (inherent to the candidate: back to planning) or WAIT, by the reason's code (REASON_KINDS)."""
+    return REASON_KINDS.get(getattr(reason, "code", None) or "", WAIT)
 
 
 @dataclass(frozen=True)
@@ -273,16 +324,17 @@ class IntegrationController:
         """Dependency declarations (asmh.deps.json, package manifests) anywhere in the exact merge tree."""
         return [p for p in self.host.tree_paths(tree) if is_dependency_manifest(p)]
 
-    def _dependency_problems(self, c: MergeChecks, task_id: str, tree: str) -> list:
-        """The composed dependency check on a fresh export of the exact merge tree; any failure is a problem."""
+    def _dependency_problems(self, c: MergeChecks, task_id: str, tree: str) -> tuple[list, bool]:
+        """The composed dependency check on a fresh export of the exact merge tree: (problems, whether the check itself
+        failed to run); any failure is a problem (a failed check waits, it says nothing about the candidate)."""
         import shutil
         import tempfile
         d = Path(tempfile.mkdtemp(prefix="asmh-merge-tree-"))
         try:
             self.host.export_tree(tree, d / "tree")
-            return list(c.dependencies(task_id, d / "tree"))
+            return list(c.dependencies(task_id, d / "tree")), False
         except (AsmhError, OSError) as e:
-            return [f"the dependency check of the merge tree failed ({type(e).__name__}: {e}) (fail closed)"]
+            return [f"the dependency check of the merge tree failed ({type(e).__name__}: {e}) (fail closed)"], True
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
@@ -293,54 +345,69 @@ class IntegrationController:
         c, E = self.checks, []
         t = c.task(mr.task) or {}
         if t.get("state") != "SUCCEEDED":
-            E.append(f"candidate task {mr.task} is {t.get('state')}, not SUCCEEDED after independent verification")
+            E.append(Reason("TASK_NOT_SUCCEEDED", f"candidate task {mr.task} is {t.get('state')}, not SUCCEEDED after "
+                                                  "independent verification"))
         if mr.requested_commit != t.get("candidate"):
-            E.append("requested commit is not the frozen, verified candidate")
+            E.append(Reason("CANDIDATE_NOT_CURRENT", "requested commit is not the frozen, verified candidate"))
         ob = c.obligations(mr.task)
         if getattr(ob, "outcome", None) != "PASS":
-            E.append(f"verification evidence incomplete or failing for the candidate: {list(getattr(ob, 'reasons', []))}")
+            # inherent only when current evidence of a mandatory obligation is not PASS; missing or no-longer-current
+            # evidence (revoked, stale) waits for re-verification
+            E.append(Reason("OBLIGATIONS_FAIL" if getattr(ob, "failing", ()) else "OBLIGATIONS_INCOMPLETE",
+                            f"verification evidence incomplete or failing for the candidate: "
+                            f"{list(getattr(ob, 'reasons', []))}"))
         head = self.host.head(mr.target_branch)
         if head is None:
-            E.append(f"target branch {mr.target_branch!r} does not exist on the repository host")
-        if head != mr.target_revision_at_request:
-            E.append(f"target branch moved ({mr.target_revision_at_request[:12]} -> {str(head)[:12]}); re-integrate "
-                     "and re-verify against the current revision")
+            E.append(Reason("TARGET_MISSING", f"target branch {mr.target_branch!r} does not exist on the repository host"))
+        # A's cp21 composed multi-task test: a target that moved since the request is fine once the integration
+        # verification (J03) was redone on the CURRENT head (integration_current below checks its revision and Git's
+        # merge tree); the binding names that head and reconcile checks it is the merge's first parent
+        iv_rev = mr.integration.record.get("target_revision") if mr.integration is not None else None
+        if head != mr.target_revision_at_request and iv_rev != head:
+            E.append(Reason("TARGET_MOVED", f"target branch moved ({mr.target_revision_at_request[:12]} -> "
+                                            f"{str(head)[:12]}); re-integrate and re-verify against the current revision"))
         open_v = c.trajectory_open(mr.task)
         if open_v:
-            E.append(f"MANDATORY trajectory constraint failed and is not reviewed: {open_v} (SR-26)")
+            E.append(Reason("TRAJECTORY_OPEN", f"MANDATORY trajectory constraint failed and is not reviewed: {open_v} "
+                                               "(SR-26)"))
         if not c.policy_allows("MERGE", mr.target_branch):
-            E.append("policy denies MERGE to this branch")
-        ok, why = integration_current(mr.integration, self.host, candidate=mr.requested_commit)
+            E.append(Reason("POLICY_DENIES", "policy denies MERGE to this branch"))
+        ok, why = integration_status(mr.integration, self.host, candidate=mr.requested_commit)
         if not ok:
             E.append(why)
         tree = mr.integration.record["tree"] if ok else None
         und = c.undeclared_dependencies(mr.task)
         if und:
-            E.append(f"C19.5/P17: the candidate imports packages never admitted as product dependencies: {und}")
+            E.append(Reason("UNDECLARED_DEPENDENCIES", f"C19.5/P17: the candidate imports packages never admitted as "
+                                                       f"product dependencies: {und}"))
         if tree and c.dependencies is not None:
-            dep = self._dependency_problems(c, mr.task, tree)
+            dep, errored = self._dependency_problems(c, mr.task, tree)
             if dep:
-                E.append(f"C19.5/FR-RL-01: dependencies of the merge tree are not admitted: {dep}")
+                E.append(Reason("DEPENDENCY_CHECK_ERROR" if errored else "DEPENDENCIES_NOT_ADMITTED",
+                                f"C19.5/FR-RL-01: dependencies of the merge tree are not admitted: {dep}"))
         elif tree:
-            E += [f"C19.5/FR-RL-01: {p} declares dependencies but no dependency controller is composed (fail closed)"
+            E += [Reason("NO_DEPENDENCY_CONTROLLER", f"C19.5/FR-RL-01: {p} declares dependencies but no dependency "
+                                                     "controller is composed (fail closed)")
                   for p in self._declarations(tree)]
         cg = c.constraint_graph(mr.task, tree) if tree else None
         if cg is not None and cg != "PASS":
-            E.append(f"P13/FR-RQ-09: constraint graph over the merge tree is {cg}")
+            E.append(Reason("CONSTRAINT_GRAPH_FAIL" if cg == "FAIL" else "CONSTRAINT_GRAPH_NOT_PASS",
+                            f"P13/FR-RQ-09: constraint graph over the merge tree is {cg}"))
         pv_ok, pv_why, pv_ref = c.product_validation(mr.task, tree) if tree else (False, "no tested tree", None)
         if tree and not pv_ok:
-            E.append(f"FR-VR-37/K04: {pv_why}")
+            E.append(Reason(getattr(pv_why, "code", None) or "PV_NOT_PASS", f"FR-VR-37/K04: {pv_why}"))
         ev = sorted((e for e in c.evidence(mr.task) if e.get("current") and e.get("candidate") == t.get("candidate")),
                     key=lambda e: e["id"])
         bad = sorted(e.get("obligation_id", e["id"]) for e in ev if e.get("outcome") != "PASS")
         if bad:
-            E.append(f"C13.2/G22: current evidence of the candidate is not PASS: {bad}")
+            E.append(Reason("EVIDENCE_NOT_PASS", f"C13.2/G22: current evidence of the candidate is not PASS: {bad}"))
         if not ev:
-            E.append("no current evidence for the candidate")
+            E.append(Reason("NO_EVIDENCE", "no current evidence for the candidate"))
         unrec = self.unreconciled_intents(mr.target_branch, mr_id)
         if unrec != 0:
-            E.append(f"{unrec if unrec > 0 else 'an unknown number of'} side-effect intents on {mr.target_branch} are "
-                     "not reconciled (merge policy: reconcile first)")
+            E.append(Reason("INTENTS_UNRECONCILED", f"{unrec if unrec > 0 else 'an unknown number of'} side-effect "
+                                                    f"intents on {mr.target_branch} are not reconciled (merge policy: "
+                                                    "reconcile first)"))
         ctx = {"task": mr.task, "commit": mr.requested_commit, "evidence": [e["id"] for e in ev],
                "evidence_digest": record_digest([thaw(e) for e in ev]), "target_branch": mr.target_branch,
                "target_revision": head, "policy_version": c.policy_version(), "tree": tree,
@@ -361,14 +428,48 @@ class IntegrationController:
         return sum(1 for p in rows if p.state in OPEN_INTENT_STATES and p.data.get("project_id") == self.project_id
                    and p.data.get("target") == target and p.data.get("origin") != mine)
 
+    def superseded(self, mr_id: str) -> str | None:
+        """N4-03: why the request is no longer for its task's current candidate, or None. Superseded when the task now
+        holds another candidate (a rebuild produced a newer commit: only a request of the CURRENT candidate can go to
+        planning) or the task ended without merging (CANCELLED, INVALIDATED, FAILED_TERMINAL). A task with no
+        candidate recorded yet is not decided here (the request waits)."""
+        mr = self._get(mr_id)
+        if mr is None:
+            return None
+        t = self.checks.task(mr.task) or {}
+        if t.get("state") in TASK_ENDED_UNMERGED:
+            return f"task {mr.task} is {t.get('state')}: it will not be verified again"
+        cand = t.get("candidate")
+        if cand and cand != mr.requested_commit:
+            return (f"task {mr.task}'s current candidate is {str(cand)[:12]}, not the requested commit "
+                    f"{str(mr.requested_commit)[:12]}")
+        return None
+
+    def supersede(self, mr_id: str, why: str) -> None:
+        """Close an AWAITING_VERIFICATION request as SUPERSEDED (see ``superseded``); recorded with the reason."""
+        mr = self._get(mr_id)
+        if mr is None or mr.status != "AWAITING_VERIFICATION":
+            return
+        mr.status, mr.refusal = "SUPERSEDED", [why]
+        self._put(mr, "superseded")
+
     def authorise(self, mr_id: str) -> str:
-        """The trusted controller's authorisation; returns the MERGE intent id."""
+        """The trusted controller's authorisation; returns the MERGE intent id. Refused for good (REFUSED,
+        PolicyDenied) only when a reason is inherent to the candidate (refusal_kind PLAN); otherwise MergeNotReady (a PolicyDenied)
+        with the reasons and the request stays AWAITING_VERIFICATION (N3-07)."""
         mr = self._get(mr_id)
         if mr is None:
             raise ValidationError(f"unknown merge request {mr_id}")
         if mr.status == "AUTHORISED":
             raise Conflict(f"merge request {mr_id} is already authorised ({mr.intent})")
+        why = self.superseded(mr_id)
+        if why:
+            self.supersede(mr_id, why)
+            raise MergeSuperseded("merge request superseded", issues=[why])
         E, bind = self.merge_decision(mr_id)
+        if E and all(refusal_kind(e) == WAIT for e in E):
+            # N3-07: nothing inherent to the candidate: the request stays open and the worker waits
+            raise MergeNotReady("merge not authorised yet", issues=E)
         if E:
             mr.status, mr.refusal = "REFUSED", E
             self._put(mr, "refused")

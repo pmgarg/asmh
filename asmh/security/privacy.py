@@ -255,6 +255,37 @@ class ProtectedStore:
 
 
 # ---- in transit (NFR-PR-04) --------------------------------------------------------------------------------
+DELETION_RECORD = "deletion_proof"
+LIFECYCLE_ACTOR = {"id": LIFECYCLE, "kind": "service"}
+
+
+class LifecycleJob:
+    """The control plane's data-lifecycle maintenance job (CP19-07, S1.13.1/S1.13.2): `run()` deletes every record
+    whose retention period has expired (legal holds reconciled: held records are retained and the conflict logged),
+    rotates the KMS key backups out of their window (so a destroyed data key leaves every backup in time), and records
+    each signed deletion proof on the plane (`record:deletion_proof` of the data's project: proof id, reason, outcome
+    per record and the DSSE envelope's digest; the envelope itself stays in the store's proof table). Register it on
+    the plane's MaintenanceJobs (daily)."""
+
+    def __init__(self, store: "ProtectedStore", *, signer: Any, engine: Any):
+        self.store, self.signer, self.engine = store, signer, engine
+
+    def run(self) -> dict[str, Any]:
+        outs = self.store.retention_job(signer=self.signer)
+        for out in outs:
+            proof = out["proof"]
+            self.engine.put_record(DELETION_RECORD, proof["proof_id"].replace("evd_", "art_", 1),
+                                   {"proof_id": proof["proof_id"], "project_id": proof["project_id"],
+                                    "reason": proof["reason"], "at": proof["at"],
+                                    "outcomes": [{k: r[k] for k in ("record", "outcome") if k in r}
+                                                 for r in proof["records"]],
+                                    "envelope_sha256": hashlib.sha256(canonical_json(out["envelope"])).hexdigest()},
+                                   project_id=proof["project_id"], actor=dict(LIFECYCLE_ACTOR),
+                                   idempotency_key=proof["proof_id"])
+        rotated = self.store.kms.rotate_backups()
+        return {"proofs": [o["proof"]["proof_id"] for o in outs], "kms_backups_rotated": rotated}
+
+
 def tls13_server_context(certfile: str, keyfile: str) -> ssl.SSLContext:
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3

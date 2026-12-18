@@ -141,6 +141,93 @@
     "Restart drills run in-process (SQLite reopen); no crash of the KVM runner host itself was injected."
    ],
    "equivalent_search": "CP18-04 extends the same drill to the production runner"
+  },
+  {
+   "id": "CP20-03",
+   "title": "complete capability routing (A part: production callers; D part named)",
+   "owners": [
+    "A",
+    "D"
+   ],
+   "root_cause": "CLI-only criteria returned PRODUCT_JOURNEY and the tier-1 disk shortcut returned BLACK_BOX_TEST before the per-effect checks; restart needs were searched in part of the contract only (P2-4); substring matching over-refused ('clearly', 'moves on') and restart needs written only in the covered criterion were never seen, because production callers did not pass the criteria texts (N2-13).",
+   "builder_status": "CORRECTED",
+   "correction": "D: every verification route goes through route_needs and is checked against every effect, trigger, assertion, event, restart and observation need; relative paths outside the working directory are not working-directory effects (D a2ad57f); restart needs anywhere in the contract, and a journey never verifies an erase/truncate/overwrite/wipe/clear effect (D dca5d0a); whole-word matching and restart needs read from the covered criteria's text (D 3941b65). A: every production caller of capability routing (design stage and P07 design_coverage_complete, the controller's gap escalation, protected_test.submit in the composition, the trial's design report) passes the project's APPROVED, non-stale criteria texts; capability_gaps has no default for them (67aa94e).",
+   "code": [
+    "asmh/verify/capabilities.py",
+    "asmh/sched/design_stage.py",
+    "asmh/sched/composition.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp20_capability_routes_complete.py::test_every_route_checks_every_need",
+    "tests/dev/test_cp20_capability_routes_complete.py::test_relative_paths_outside_the_working_directory_are_not_working_directory_effects",
+    "tests/dev/test_cp21_cold_review_d.py::test_a_restart_need_anywhere_in_the_contract_is_found",
+    "tests/dev/test_cp21_cold_review_d.py::test_a_journey_never_verifies_erase_truncate_overwrite_or_wipe",
+    "tests/dev/test_cp21_cold_review_2_d.py::test_removals_rewrites_and_absence_claims_stay_refused_for_a_journey",
+    "tests/dev/test_cp21_cold_review_2_d.py::test_restart_needs_are_whole_words",
+    "tests/dev/test_cp21_cold_review_2_d.py::test_a_restart_written_only_in_the_covered_criterion_is_found",
+    "tests/dev/test_cp21_criteria_texts_routing.py::test_design_stage_refuses_a_restart_criterion_on_a_route_that_cannot_restart",
+    "tests/dev/test_cp21_criteria_texts_routing.py::test_no_production_caller_of_capability_routing_omits_criteria_texts",
+    "tests/dev/test_cp21_criteria_texts_routing.py::test_capability_gaps_requires_criteria_texts"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp20_capability_routes_complete.py::test_supported_shapes_still_route",
+    "tests/dev/test_cp21_cold_review_2_d.py::test_innocuous_wording_keeps_the_journey_route",
+    "tests/dev/test_cp21_criteria_texts_routing.py::test_the_same_design_without_the_restart_text_has_no_capability_gap"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp21_criteria_texts_routing.py::test_composed_trial_a_restart_criterion_is_refused_at_design_and_at_submit",
+     "note": "composed scripted trial: design stage and protected_test.submit refuse a restart criterion on a route that cannot restart"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp21_criteria_texts_routing.py::test_composed_trial_the_same_design_without_the_restart_text_passes_design_and_submit"
+    },
+    {
+     "kind": "DOCUMENT",
+     "ref": "candidates/integration/cp21-internal-review-register.md",
+     "note": "checkpoint 21 internal cold reviews 1-3: every P1/P2/N2/N3 item with its correction, tests and remaining limitation (internal, closes nothing)"
+    }
+   ],
+   "limitations": [
+    "Routing reads effect, restart and observation needs from contract and criteria TEXT (whole-word rules); structured effect/restart declarations would need a K5 contract CR, which has not been raised.",
+    "Not exercised by a real-model run or on KVM.",
+    "D's own entry for its part (capabilities.py) is not in ws-d.json yet (D maintains that file); D's commits are named above.",
+    "The corrections made after internal cold review 3 (N3-01..N3-07, N2-13) have not been re-read by any reviewer; exact-candidate CI of the checkpoint 21 commit is not recorded here (not pushed when this entry was written)."
+   ],
+   "equivalent_search": "candidates/integration/cp21-equivalent-defect-search.md (early-return branches skipping checks; duplicated rules)"
+  },
+  {
+   "id": "CP19-03",
+   "title": "remaining capability-routing paths (A part, carried with CP20-03)",
+   "owners": [
+    "A",
+    "D"
+   ],
+   "root_cause": "the reviewer kept CP19-03 open as the remaining capability-routing paths; CP20-03 names them: early returns before per-effect checks and production callers that did not pass the criteria texts",
+   "builder_status": "CORRECTED",
+   "correction": "carried by CP20-03: A's part is 67aa94e (every production caller passes the APPROVED criteria texts); D's part (per-effect routing a2ad57f, dca5d0a, 3941b65) is in D's commits and D's CP19-03 entry.",
+   "code": [
+    "asmh/sched/design_stage.py",
+    "asmh/sched/composition.py"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp21_criteria_texts_routing.py::test_design_stage_refuses_a_restart_criterion_on_a_route_that_cannot_restart",
+    "tests/dev/test_cp21_criteria_texts_routing.py::test_no_production_caller_of_capability_routing_omits_criteria_texts",
+    "tests/dev/test_cp21_criteria_texts_routing.py::test_capability_gaps_requires_criteria_texts"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp21_criteria_texts_routing.py::test_composed_trial_a_restart_criterion_is_refused_at_design_and_at_submit",
+     "note": "composed scripted trial: design stage and protected_test.submit refuse a restart criterion on a route that cannot restart"
+    }
+   ],
+   "limitations": [
+    "see CP20-03"
+   ],
+   "equivalent_search": "candidates/integration/cp21-equivalent-defect-search.md"
   }
  ]
 }

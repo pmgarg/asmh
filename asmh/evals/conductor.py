@@ -43,11 +43,13 @@ evidence (exit_report.py)."""
 from __future__ import annotations
 
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Mapping, Protocol
 
 from asmh.context.api import PROTECTED_DECLARATION, declare_protected_inputs_from_records
+from asmh.sched.api import SANDBOX_WORKER
 from asmh.core.api import (TRIAL_RUNNER, AsmhError, Command, Conflict, PolicyDenied, ReadView, budget_account,
                            evaluation_of, record_digest, thaw)
 
@@ -169,7 +171,8 @@ class Conductor:
                  protected_sources: Mapping[str, Any] | None = None,
                  authorization: Any = None, authority: Callable[[], list[str]] | None = None,
                  protocol_of: Callable[[], Mapping[str, Any]] | None = None, trust_of: Callable[[], Any] | None = None,
-                 execution_of: Callable[[], Mapping[str, Any]] | None = None, idle_limit_s: float | None = None):
+                 execution_of: Callable[[], Mapping[str, Any]] | None = None, idle_limit_s: float | None = None,
+                 durable_limits: bool = False, qualification: Callable[[str], list[str]] | None = None):
         if jobs is None and callable(getattr(cp, "maintenance", None)):
             jobs = cp.maintenance(project_id)
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
@@ -188,6 +191,14 @@ class Conductor:
         # trial ends NO_PROGRESS with its blockers. Committed events alone (budget reservations, refused proposals,
         # telemetry) are not milestones: an agent looping on refusals produces them without progress.
         self.idle_limit_s = idle_limit_s
+        # checkpoint 19 review CP19-01: a development trial that may wait for a person across processes keeps its
+        # limits and counts in committed state too (record:trial_limits), so a restart after AWAITING_HUMAN continues
+        # them, never resets them. A registered trial always does (M08).
+        self.durable_limits = bool(durable_limits)
+        # checkpoint 19 review CP19-05: the qualification gate of a trial that qualifies (a registered trial, or a
+        # development drill of that path): fn(project_id) -> problems. While any remains the trial is not DONE (an
+        # extra completion fact); its open human TEST_REVIEW requests make the conductor wait for the person.
+        self.qualification = qualification
         # A4/E09: the trial's wall limit is anchored on committed state (the project's first event), measured on the
         # plane's clock, so a crash and restart never extends a trial's deadline
         self.clock = clock if clock is not None else getattr(getattr(cp, "clock", None), "dt", None)
@@ -426,8 +437,9 @@ class Conductor:
         result can qualify) keeps its limits and cumulative progress in committed state: `record:trial_limits`, keyed
         by the project, written by the first conductor (limits, started_at = the project's first event) and updated
         after every round and every human wait. A later conductor (after a restart) continues those counts; one with
-        other limits is refused. None for any other project (process-local limits, DESCRIPTIVE at best)."""
-        if not hasattr(self.cp, "engine") or not self._registered():
+        other limits is refused. `durable_limits` (CP19-01) does the same for a development trial that may wait for a
+        person across processes. None for any other project (process-local limits, DESCRIPTIVE at best)."""
+        if not hasattr(self.cp, "engine") or not (self.durable_limits or self._registered()):
             return None
         cur = self._limits_record()
         if cur is None:
@@ -554,12 +566,19 @@ class Conductor:
         self._turn(rec, "dispatcher", lambda: _dispatched(self.cp.dispatcher.drain()))
         self._turn(rec, "triggers", lambda: [f"{m} {e} {t}" for m, e, t in self.cp.triggers.advance(pid)])
         self._turn(rec, "design_stage", lambda: self.cp.design_stage.step(pid))
+        if callable(getattr(self.cp, "diagnose_run_failures", None)):
+            # CP19-01: a failed agent run is diagnosed before the scheduler's tick, so its retry (T14) or escalation
+            # (T15) can fire; without it the task stayed FAILED_RETRYABLE for good and the trial stalled
+            self._turn(rec, "run failures", lambda: [f"{a.get('action')} {a.get('task')}"
+                                                     for a in self.cp.diagnose_run_failures(pid)])
         self._turn(rec, "scheduler", lambda: [f"{t} {tid}" for t, ids in self.cp.scheduler(pid).tick().items()
                                               for tid in ids])
         if self.launcher is not None:
             self._turn(rec, "launcher", lambda: [f"R01 {r}" for r in self.launcher.launch_all(pid)])
         for name, fn in self.workers.items():
-            self._turn(rec, name, lambda fn=fn: fn(pid))
+            # a worker that runs sandboxes (asmh.sched.composition.sandbox_worker) takes its turn without the
+            # plane's mutation lock, so the live runs' channels are not held for the length of a sandbox run
+            self._turn(rec, name, lambda fn=fn: fn(pid), serialized=not getattr(fn, SANDBOX_WORKER, False))
         self._turn(rec, "human", self._answer_approvals)
         bookkeeping = 0
         if self.jobs is not None:
@@ -572,6 +591,14 @@ class Conductor:
             # a job run writes its own claim and finish records (MaintenanceJobs): not progress by themselves, only
             # what the job changed (a reaped lease, an expired approval) is
             bookkeeping = 2 * sum(1 for v in ran.values() if v == "RAN" or str(v).startswith("FAILED"))
+        if callable(getattr(self.cp, "checkpoint_live_runs", None)):
+            # FR-CP-04: live runs are checkpointed during RUNNING. Bookkeeping, not progress: a stuck run checkpointed
+            # every interval must still be classified as stuck. A refusal carries its reason (real-model run 46 logged
+            # "CHECKPOINT_REFUSED <run> interval" 200 times without saying the run's lease had expired)
+            before = self._seq()
+            self._turn(rec, "checkpoints", lambda: [" ".join(str(a.get(k)) for k in ("action", "run", "why", "reason")
+                                                             if a.get(k)) for a in self.cp.checkpoint_live_runs(pid)])
+            bookkeeping += self._seq() - before
         moved = max(0, self._seq() - seq0 - bookkeeping)
         now = rec.actions[n0:]
         tokens = self._read_tokens(rec)
@@ -579,7 +606,10 @@ class Conductor:
         rec.progress += [{"round": rec.rounds, "source": k, "token": tokens[k]} for k in changed]
         self._tokens = tokens
         rec.human_decisions += sum(1 for a in now if a["actor"] == "human" and a["action"].startswith(("granted", "denied")))
-        return moved + len(changed) + sum(1 for a in now if a["actor"] in ("dispatcher", "launcher", "human"))
+        # an approval left open is not progress (a port re-asked every round would otherwise never let the trial
+        # wait); a decision a port made itself is progress through its committed events
+        return moved + len(changed) + sum(1 for a in now if a["actor"] in ("dispatcher", "launcher")
+                                          or (a["actor"] == "human" and not a["action"].startswith("left open")))
 
     def _read_tokens(self, rec: TrialRecord) -> dict[str, Any]:
         out = {}
@@ -591,7 +621,17 @@ class Conductor:
                 out[name] = self._tokens.get(name)
         return out
 
-    def _turn(self, rec: TrialRecord, actor: str, fn: Callable[[], list[str]]) -> None:
+    def _turn(self, rec: TrialRecord, actor: str, fn: Callable[[], list[str]], *, serialized: bool = True) -> None:
+        """One actor's turn. CP19-01 (pi-runtime drill): a turn runs under the plane's ONE mutation lock
+        (`cp.mutations`, asmh.sched.composition.PlaneLock) that the run channels' request threads take for every
+        state-changing request, so what an actor read and what it then does in later transactions are never
+        interleaved by a proposal, a result or a lease renewal of a live run (the operator's SPEC submit failed "stale
+        entity version" when an elicitation run's requirement draft landed between its decision and its act)."""
+        lock = getattr(self.cp, "mutations", None) if serialized else None
+        with lock if lock is not None else nullcontext():
+            self._turn_body(rec, actor, fn)
+
+    def _turn_body(self, rec: TrialRecord, actor: str, fn: Callable[[], list[str]]) -> None:
         try:
             done = fn() or []
         except AsmhError as exc:         # an actor refused: recorded, the loop goes on (the guard said no)
@@ -616,6 +656,11 @@ class Conductor:
             self._answered.add(key)
             d = self.human.decide(a)
             if d is None:
+                if getattr(self.human, "reask_open", False):
+                    # checkpoint 19 review CP19-01/05: a port that reads the person's signed decision from a file
+                    # (source review, qualification test review) is asked again every round, so a decision signed
+                    # while the trial runs is taken without a restart
+                    self._answered.discard(key)
                 out.append(f"left open {a['id']}")
                 continue
             if d.grant:
@@ -671,8 +716,12 @@ class Conductor:
         return not any(self.completion().values())
 
     def completion(self) -> dict[str, str]:
-        """The phase 1 completion facts of this project (completion_facts)."""
-        return completion_facts(self.cp, self.project_id)
+        """The phase 1 completion facts of this project (completion_facts), plus, with a qualification gate composed
+        (CP19-05), protected_tests_qualified: every current critical protected test has a qualifying HUMAN review."""
+        facts = completion_facts(self.cp, self.project_id)
+        if self.qualification is not None:
+            facts["protected_tests_qualified"] = "; ".join(self.qualification(self.project_id) or ())[:2000]
+        return facts
 
     def blockers(self) -> list[dict]:
         """Why the project does not move: the failed guards of each condition transition from its current state

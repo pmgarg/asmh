@@ -45,7 +45,7 @@ from typing import Any, Callable, Mapping
 from asmh.arch.api import current_design_record
 from asmh.core.api import AsmhError, PolicyDenied, ReadView, Unavailable, new_id, thaw
 from asmh.sched.integration.controller import (DEPENDENCY_MANIFESTS, DEPS_FILE, INTEGRATION_CONTROLLER,
-                                               IntegrationController, MergeChecks, is_dependency_manifest)
+                                               IntegrationController, MergeNotReady, MergeSuperseded, MergeChecks, is_dependency_manifest)
 from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
 from asmh.verify.api import MONITOR_AUDIT as MONITOR
 from asmh.verify.api import (RUNTIME_INTERFACE_KINDS, ProductValidation, resolved_observations, verification_outcome,
@@ -175,7 +175,12 @@ def merge_checks(engine: Any, *, evidence_store_of: Callable[[str], Any], eviden
             changed = host.changed_paths(host.head(target_branch), cand)
         except AsmhError as e:
             return [f"the candidate's changes cannot be read ({type(e).__name__}): fail closed"]
-        return sorted(p for p in changed if is_dependency_manifest(p))
+        # B's section 9: the ROOT asmh.deps.json is the one sanctioned declaration of admitted dependencies; when a
+        # dependency controller is composed for the project it checks that file on the exact merge tree (dependencies
+        # below), so it is not "undeclared". Every other manifest, and any nested asmh.deps.json, is still flagged;
+        # without a controller the root declaration is flagged too (nothing could verify it: fail closed)
+        checked = dependency_check_of is not None and dependency_check_of(d.get("project_id")) is not None
+        return sorted(p for p in changed if is_dependency_manifest(p) and not (checked and p == DEPS_FILE))
 
     def requirements(task_id: str) -> list[dict]:
         d = data(task_id) or {}
@@ -260,6 +265,11 @@ class IntegrationWorker:
         return out
 
     def _integrate(self, ctl: IntegrationController, project_id: str, mr_id: str, mr) -> dict:
+        # cold review 4 N4-03: a request that is no longer for its task's current candidate is closed SUPERSEDED (no
+        # T20, no integration return); only a refusal of the CURRENT candidate goes back to planning
+        sup = self._superseded(ctl, mr_id)
+        if sup is not None:
+            return sup
         t = ctl.checks.task(mr.task) or {}
         if t.get("state") != "SUCCEEDED":
             return {"action": "WAITING", "reason": f"task {mr.task} is {t.get('state')}, not SUCCEEDED"}
@@ -270,6 +280,9 @@ class IntegrationWorker:
             try:
                 ctl.bring_candidate(mr_id, src)
             except PolicyDenied as e:
+                sup = self._superseded(ctl, mr_id, refused=True)
+                if sup is not None:
+                    return sup
                 return self._refused(ctl, project_id, mr_id, mr,
                                      list((e.extensions or {}).get("issues") or [str(e)]))
         cur = mr.integration
@@ -306,11 +319,41 @@ class IntegrationWorker:
             note = {k: v for k, v in (("cli_evidence", ids), ("cli_evidence_missing", why)) if v}
         else:
             note = {}
+        # a side-effect intent on the target that is not reconciled yet is a wait, not a reason to refuse this request
+        # for good (authorise still refuses while it is open; the reconciler settles it)
+        open_n = ctl.unreconciled_intents(mr.target_branch, mr_id)
+        if open_n > 0:
+            return {"action": "WAITING", "reason": f"{open_n} side-effect intents on {mr.target_branch} are not "
+                                                   "reconciled yet (merge policy: reconcile first)", **note}
         try:
             iid = ctl.authorise(mr_id)
+        except MergeNotReady as e:
+            return {"action": "WAITING", "reason": "; ".join((e.extensions or {}).get("issues") or [str(e)]), **note}
+        except MergeSuperseded as e:
+            return {"action": "SUPERSEDED", "reasons": list((e.extensions or {}).get("issues") or [str(e)]), **note}
         except PolicyDenied as e:
-            return {"action": "REFUSED", "reasons": list((e.extensions or {}).get("issues") or [str(e)]), **note}
+            # A's cp21 review: an authorisation refusal is final for this request (REFUSED: a reason inherent to the
+            # candidate, N3-07), so the SUCCEEDED task goes back to planning with the reasons, like a refused candidate fetch (bounded, then the owner decides)
+            return {**self._refused(ctl, project_id, mr_id, mr,
+                                    list((e.extensions or {}).get("issues") or [str(e)])), **note}
         return {"action": "AUTHORISED", "intent": iid, **note}
+
+    @staticmethod
+    def _superseded(ctl: IntegrationController, mr_id: str, *, refused: bool = False) -> dict | None:
+        """N4-03: close the request SUPERSEDED when it is no longer for its task's current candidate (see
+        IntegrationController.superseded). ``refused``: bring_candidate already marked it REFUSED; it is re-marked
+        SUPERSEDED with both reasons so the planner never reads it as a refusal of the task's candidate."""
+        why = ctl.superseded(mr_id)
+        if why is None:
+            return None
+        if refused:
+            mr = ctl._get(mr_id)
+            if mr is not None and mr.status == "REFUSED":
+                mr.status, mr.refusal = "SUPERSEDED", [why, *mr.refusal]
+                ctl._put(mr, "superseded")
+        else:
+            ctl.supersede(mr_id, why)
+        return {"action": "SUPERSEDED", "reasons": [why]}
 
     def _refused(self, ctl: IntegrationController, project_id: str, mr_id: str, mr, reasons: list) -> dict:
         """Run 29: a merge request whose candidate commit could not be brought into the host after its task SUCCEEDED

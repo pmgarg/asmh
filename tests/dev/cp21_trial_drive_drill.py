@@ -1,0 +1,131 @@
+"""Checkpoint 21 cold review P1-3 / P2-2 / P2-3 drill: ONE generation of a persistent development trial driven through
+the real-model trial's own driver (tests/dev/kvm_real_model_trial.py drive_trial) with the scripted model double and
+the in-process verification executor instead of Pi, the provider and Firecracker. Run as separate processes by
+tests/dev/test_cp20_trial_identity.py (never collected alone: the file name does not start with test_). No model spend.
+
+Environment (set by the parent test):
+- ASMH_DRILL_STATE: the trial's state directory (only the synthetic keys and the lock are made there before the
+  trial begins); the reviewer register, the review folder and the run archive live next to it, outside it.
+- ASMH_DRILL_LEDGER_RUN: the dispatched reservation (`<base>` or `<base>-resume-<N>`).
+- ASMH_DRILL_BUDGET_USD: the dispatch budget.
+- ASMH_DRILL_SPEND_USD: a stand-in settled provider spend this generation reports (a gateway record; the scripted
+  double itself costs nothing), so the cumulative accounting is exercised.
+- ASMH_DRILL_FAIL_BEFORE_MODEL=1: the source review folder is unavailable after the record is RUNNING and before any
+  model call (P2-3: the generation must end as an orderly STOPPED with no spend).
+- ASMH_DRILL_KILL_AFTER_COMMITS=k: the process dies (os._exit, no finally, no atexit: as SIGKILL) after its k-th
+  commit of events on the plane's clock; the plane clock moves 90 s before each, as a real run's waits move it (P2-2).
+The result (`result-<ledger run>.json`, next to the state) holds the report's identity, spend and reconciliation."""
+import json
+import os
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+
+from asmh.core.api import SqliteStateStore
+from asmh.evals import trial_resume as TR
+from asmh.evals.reviewers import ReviewerRegister, ReviewerTrust
+from asmh.evals.source_review import SourceReviewPort
+from tests.dev import kvm_real_model_trial as K
+from tests.dev import test_integration_flow as F
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's fixtures; keys kept in the state)
+
+STATE = Path(os.environ.get("ASMH_DRILL_STATE", "/nonexistent"))
+LEDGER_RUN = os.environ.get("ASMH_DRILL_LEDGER_RUN", "")
+BUDGET = float(os.environ.get("ASMH_DRILL_BUDGET_USD") or 5.0)
+SPEND = float(os.environ.get("ASMH_DRILL_SPEND_USD") or 0.0)
+FAIL_BEFORE_MODEL = os.environ.get("ASMH_DRILL_FAIL_BEFORE_MODEL") == "1"
+KILL_AFTER = int(os.environ.get("ASMH_DRILL_KILL_AFTER_COMMITS") or 0)
+KILLED = 86
+ROUNDS = 200
+WAIT = {"human_wait_s": 0.0, "durable_limits": True}
+
+
+def environment(variant: str) -> TR.Environment:
+    """A fixed environment (the environment checks are tested on their own): the drill's harness, scripted agents."""
+    return TR.Environment(harness={"commit": "d" * 40, "tree": "e" * 40, "dirty": False}, model_id="scripted-double",
+                          runtime={"agents": "scripted", "verification": "in-process"},
+                          config={"request_variant": variant, "rounds": ROUNDS, "conductor_opts": WAIT})
+
+
+def source_review(report: dict):
+    review_dir = Path(report["source_review_dir"]) if report.get("source_review_dir") else \
+        STATE.parent / "reviews" / "run-1"
+    report["source_review"] = {"dir": str(review_dir)}
+    if FAIL_BEFORE_MODEL:
+        raise OSError("drill: the source review folder is unavailable (a failure before any model call)")
+    return SourceReviewPort(review_dir, ReviewerTrust(ReviewerRegister.load(STATE.parent / "reviewers.json")),
+                            log=lambda line: None)
+
+
+def plane(allowance: float, trial_budget: float, gateways: list) -> dict:
+    """The scripted double behind no gateway; with ASMH_DRILL_SPEND_USD a stand-in gateway reports one settled call."""
+    if SPEND:
+        call = SimpleNamespace(at=time.time(), charged_usd=SPEND, status="SETTLED", input_tokens=0,
+                               cache_read_input_tokens=0, cache_creation_input_tokens=0, output_tokens=0)
+        gateways.append(SimpleNamespace(records=[call], budget=SimpleNamespace(reserved=0.0)))
+    return {}
+
+
+def carry_of(p, agents):
+    """The scripted double's memory is what a scripted trial carries (the real-model trial carries none)."""
+    if agents is None:
+        return None
+    return {k: v for k, v in F.carried(p, agents).items() if k != "protected"}
+
+
+def _die_after_commits(monkeypatch, k: int) -> None:
+    """The process dies after its k-th commit that appended events on the plane's clock; before each such
+    transaction the plane clock moves 90 s (time passes while the lost process works)."""
+    real = SqliteStateStore.transaction
+    seen = {"seq": None, "commits": 0}
+
+    def last_seq(store) -> int:
+        with store.read() as u:
+            return u.events.last_seq()
+
+    @contextmanager
+    def transaction(self):
+        clock = getattr(self._clock, "__self__", None)
+        if not isinstance(clock, F.Clock):       # not (yet) stamped on the plane's clock
+            with real(self) as u:
+                yield u
+        else:
+            if seen["seq"] is None:
+                seen["seq"] = last_seq(self)
+            clock.advance(seconds=90)
+            with real(self) as u:
+                yield u
+            seq = last_seq(self)
+            if seq > seen["seq"]:
+                seen["seq"] = seq
+                seen["commits"] += 1
+                if seen["commits"] >= k:
+                    os._exit(KILLED)               # no finally, no finalize: the record stays RUNNING
+    monkeypatch.setattr(SqliteStateStore, "transaction", transaction)
+
+
+def test_generation(producer, verifier, policy_trust, signed_base, monkeypatch, tmp_path):  # noqa: F811
+    if KILL_AFTER:
+        _die_after_commits(monkeypatch, KILL_AFTER)
+    report_path = STATE.parent / f"report-{LEDGER_RUN}.json"
+    err = None
+    try:
+        report = K.drive_trial(ledger_run=LEDGER_RUN, budget=BUDGET, state=STATE, report_path=report_path,
+                               producer=producer, verifier=verifier, policy_bundle=(policy_trust, signed_base),
+                               monkeypatch=monkeypatch, environment=environment, plane=plane, carry_of=carry_of,
+                               source_review=source_review, rounds=ROUNDS, conductor_opts=WAIT)
+    except Exception as exc:
+        if not FAIL_BEFORE_MODEL:
+            raise
+        err = f"{type(exc).__name__}: {exc}"
+        report = json.loads(report_path.read_text())
+    if FAIL_BEFORE_MODEL:
+        assert err is not None, "the drill's failure before any model call did not happen"
+    keep = ("outcome", "errors", "exception", "trial_status", "resumable", "charged_usd", "charged_upper_usd",
+            "charged_usd_cumulative", "generation", "reservation_id", "continuation", "resumed_from",
+            "carry_reconciled", "budget_usd", "trial_budget_usd", "budget_account_usd", "model_calls",
+            "plane_report_error", "store_spend")
+    out = {"report": {k: report.get(k) for k in keep}, "error": err,
+           "source_review": report.get("source_review"), "record": TR.read_record(STATE)}
+    (STATE.parent / f"result-{LEDGER_RUN}.json").write_text(json.dumps(out, default=str))

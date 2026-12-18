@@ -439,3 +439,61 @@ def test_approved_coverage_fails_closed_without_an_accepted_request_and_is_silen
     assert f.startswith("UNRESOLVED: the project has no accepted request")
     monkeypatch.setattr(cov, "REQUEST_COVERAGE", False)
     assert cov.approved_findings(view, "prj_X") == [] and cov.approved_report(view, "prj_X") is None
+
+
+def test_a_pending_successor_replaces_its_predecessor_in_the_judged_set_so_its_report_survives_q04():
+    """B's FR-GT-05 composed test: v2's coverage report was made while v1 was still APPROVED, so Q04 (v1 ->
+    SUPERSEDED) changed the set and v2's own SPEC approval went STALE. The judged set leaves out a version a live
+    successor supersedes; the approved-set view keeps v1 until v2 itself is APPROVED."""
+    from asmh.req.api import approved_request_coverage_findings
+
+    def world(v1_state, v2_state):
+        view, pid = _spec_world({r["id"]: "APPROVED" for r in reqs()})
+        a = next(x for x in view.by_type["requirement"] if x.entity_id == "req_A")
+        a.state = v1_state
+        v2 = proj("req_A2", v2_state, {**a.data, "version": 2, "supersedes": "req_A"})
+        view.by_type["requirement"].append(v2)
+        return view, pid
+
+    def readings(view, pid):
+        return sorted((cov.requirement_reading(r) for r in cov.project_requirements(view, pid)), key=lambda x: x["id"])
+    before_q04, pid = world("APPROVED", "APPROVED")
+    after_q04, _ = world("SUPERSEDED", "APPROVED")
+    assert readings(before_q04, pid) == readings(after_q04, pid)                 # Q04 leaves the judged set as it was
+    assert [r["id"] for r in cov.project_requirements(before_q04, pid)].count("req_A") == 0
+    pending, _ = world("APPROVED", "DRAFT")                                      # v2 only drafted
+    assert "req_A" not in [r["id"] for r in cov.project_requirements(pending, pid)]
+    assert approved_request_coverage_findings(pending, pid) == []                # the approved v1 still carries S1/S2
+    gone, _ = world("APPROVED", "WITHDRAWN")                                     # a withdrawn successor replaces nothing
+    assert "req_A" in [r["id"] for r in cov.project_requirements(gone, pid)]
+
+
+def test_a_requirement_item_shows_only_the_request_parts_its_own_carriers_cite():
+    """cp21 scale preflight (A): the full coverage report is on every requirement and lists every request part, so a
+    12 KB request made each requirement item ~50 KB and the item cap cut its statement. The item keeps the report's
+    verdict and findings but only the parts THIS requirement's criteria, prohibitions or target cite (a criterion
+    with an id is cited by that id, not the requirement id: A's first patch matched neither)."""
+    from asmh.context.task_context import requirement_view
+    rs = reqs()
+    for r in rs:
+        r["acceptance_criteria"] = [{**c, "id": f"{r['id']}.AC{n}"} for n, c in enumerate(r["acceptance_criteria"], 1)]
+    rep = coverage_report(RUN37, rs)
+    assert rep["verdict"] == "PASS"
+    shown = {}
+    for r in rs:
+        v = requirement_view({**r, "project_id": "prj_x", "review": {"verdict": "PASS", "coverage": rep}})
+        c = v["review"]["coverage"]
+        assert "project_id" not in v and "parts" not in c and "requirements" not in c
+        assert c["verdict"] == "PASS" and c["request_digest"] == rep["request_digest"]
+        assert c["parts_total"] == len(rep["parts"]) and c["parts_cited"]
+        assert v["acceptance_criteria"] == r["acceptance_criteria"]                      # the requirement is whole
+        shown[r["id"]] = {x["id"] for x in c["parts_cited"]}
+        mine = set(cov.carrier_refs(r))
+        assert all(mine & set(x["citing"]) for x in c["parts_cited"])
+    # every part is shown on some requirement, and no requirement shows the whole report
+    assert set().union(*shown.values()) == {x["id"] for x in rep["parts"]}
+    assert all(len(s) < len(rep["parts"]) for s in shown.values())
+    assert set(cov.carrier_refs(rs[3])) >= {"req_D.AC1", "req_D.PR1", "req_D.PR2", "req_D.PR3"}
+    # data with no coverage report is shown as it is (frozen input thawed)
+    assert requirement_view({"id": "req_Z", "statement": "s", "review": {"verdict": "PASS"}}) == \
+        {"id": "req_Z", "statement": "s", "review": {"verdict": "PASS"}}

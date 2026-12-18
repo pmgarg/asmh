@@ -235,10 +235,15 @@ def test_install_and_merge_re_enforce_dep_add_for_the_recorded_requester(env, tm
     seen = []
     real = ctl._policy
     monkeypatch.setattr(ctl, "_policy", lambda subj, entry: (seen.append(dict(subj)), real(subj, entry))[1])
+    merged = []
+    real_current = ctl._policy_current
+    monkeypatch.setattr(ctl, "_policy_current",
+                        lambda subj, entry: (merged.append(dict(subj)), real_current(subj, entry))[1])
     caller = {"principal": "asmh-verification-controller", "kind": "service", "role": "verification_controller"}
     ctl.install(aid, tmp_path / "b", subject=caller)
     assert ctl.merge_check(_tree(tmp_path / "tree", ctl, aid), subject=caller) == []
     assert seen and all(s == dict(AGENT) for s in seen)
+    assert merged and all(s == dict(AGENT) for s in merged)
     with w.engine.store.read() as u:
         assert dict(u.projections.get("record:dependency_admission", aid).data["requester"]) == dict(AGENT)
     import dataclasses
@@ -246,6 +251,57 @@ def test_install_and_merge_re_enforce_dep_add_for_the_recorded_requester(env, tm
     bare = ctl.admissions.record(other)                       # an admission recorded without its requester
     with pytest.raises(InstallRefused, match="records no requester"):
         ctl.current(bare, subject=caller)
+
+
+def _policy_events(w) -> int:
+    return sum(1 for e in w.engine.store.iter_events() if e.type == "policy.decided")
+
+
+def test_the_merge_boundary_recheck_runs_inside_a_committing_transaction_and_writes_nothing(env, tmp_path):
+    """Section 9 (KVM scenario): the integration controller's I01 guard runs the merge check inside its committing
+    transaction. Before this fix the re-enforcement of dep.add wrote a decision log there, the store refused the
+    nested transaction and every merge with dependencies was refused (fail closed, but never mergeable). The merge
+    boundary now re-decides with the engine's recheck: the same pipeline, no write."""
+    ctl, reg, w, _ = env
+    publish(reg)
+    aid = ctl.request(LOCK, root="asmhdemo", subject=AGENT).admission_id
+    tree = _tree(tmp_path / "tree", ctl, aid)
+    before, events = _policy_events(w), sum(1 for _ in w.engine.store.iter_events())
+    with w.engine.store.transaction():
+        assert ctl.merge_check(tree, subject=AGENT) == []
+    assert sum(1 for _ in w.engine.store.iter_events()) == events          # the check wrote nothing
+    ctl.install(aid, tmp_path / "b", subject=AGENT)                 # the install still logs its re-enforcement
+    assert _policy_events(w) == before + 1
+    # the same recheck still refuses inside the transaction: a revoked admission, and a policy DENY
+    ctl.revoke(aid, reason="supplier compromise reported", by=SEC_HUMAN)
+    with w.engine.store.transaction():
+        assert any("revoked" in p for p in ctl.merge_check(tree, subject=AGENT))
+
+
+def test_the_merge_boundary_recheck_needs_a_granted_ask_and_never_requests_one(env, tmp_path):
+    """A dep.add that the active policy now ASKs passes the merge boundary only with an approval GRANTED for the exact
+    scope and binds; without one the merge is refused and no approval is requested from inside the check."""
+    from tests.dev.test_dep_controller import SEC
+    ctl, reg, w, risk = env
+    publish(reg)
+    aid = ctl.request(LOCK, root="asmhdemo", subject=AGENT).admission_id
+    tree = _tree(tmp_path / "tree", ctl, aid)
+    risk["class"] = "HIGH"                                          # the active policy now ASKs for dep.add
+    events = sum(1 for _ in w.engine.store.iter_events())
+    with w.engine.store.transaction():
+        problems = ctl.merge_check(tree, subject=AGENT)
+    assert any("needs an approval that is not granted" in p for p in problems)
+    assert sum(1 for _ in w.engine.store.iter_events()) == events      # no approval request, no decision log
+    with pytest.raises(InstallRefused) as e:                        # the logged path requests the review
+        ctl.install(aid, tmp_path / "t", subject=AGENT)
+    rid = str(e.value).split("approval ")[1].split(" ")[0]
+    rec = w.svc.record(rid)
+    w.svc.grant(rid, SEC, rec["binds_digest"])
+    with w.engine.store.transaction():
+        assert ctl.merge_check(tree, subject=AGENT) == []
+    w.svc.revoke(rid, SEC)
+    with w.engine.store.transaction():
+        assert any("not granted" in p for p in ctl.merge_check(tree, subject=AGENT))
 
 
 # ------------------------------------------------------------------------------------------------ merge boundary

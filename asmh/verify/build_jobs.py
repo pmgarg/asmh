@@ -132,6 +132,21 @@ def task_expected(view: Any, compilation: Mapping, task_id: str, task: Mapping) 
     return kept or full
 
 
+def awaited_reviews_open(view: Any, task: Mapping) -> list[str]:
+    """The approvals of the level 4 human semantic reviews the task's current run was set aside for that are still
+    REQUESTED (failure_route._await_review); [] when none (decided, lapsed, or another run)."""
+    sets = [x for x in task.get("superseded_obligation_sets") or [] if isinstance(x, Mapping)]
+    last = sets[-1] if sets else {}
+    if not last.get("awaiting_review") or last.get("run_id") != task.get("current_run_id"):
+        return []
+    out = []
+    for w in last["awaiting_review"]:
+        a = view.projection("approval", str(w.get("approval"))) if isinstance(w, Mapping) else None
+        if a is not None and a.state == "REQUESTED":
+            out.append(a.entity_id)
+    return sorted(out)
+
+
 def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Callable[[str], Mapping | None],
                protected_store_of: Callable[[str], Any],
                run_result_of: Callable[[Any, Mapping, str], Mapping | None] = default_run_result
@@ -152,6 +167,11 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             expected = task_expected(view, comp, tid, d) if comp is not None else None
             approved = {p.entity_id: int(p.data.get("version", 1)) for p in view.projections("requirement")
                         if p.data.get("project_id") == d["project_id"] and p.state == "APPROVED" and not p.data.get("stale")}
+            open_reviews = awaited_reviews_open(view, d)
+        if open_reviews:
+            # checkpoint 19 (S1.9.6): this run's level 4 waits for a human semantic review; verifying again before it
+            # is decided would only ask the same question
+            raise Unavailable(f"level 4 awaits the human semantic review (approvals {open_reviews})")
         if not isinstance(result, Mapping) or not result.get("commit") or comp is None:
             return None
         pid = d["project_id"]
@@ -201,7 +221,8 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
             service_command=tuple(product.get("service_command") or ()), service_port=int(product.get("service_port", 8080)),
             configuration=tuple(dict(c) for c in comp.get("configuration") or ()),      # CR-0020 declared settings
             service_port_setting=product.get("port_setting"),                        # run 38 (trusted product config)
-            obligation_criteria=tuple((o, tuple(cs)) for o, cs in sorted(ob_crit.items())))
+            obligation_criteria=tuple((o, tuple(cs)) for o, cs in sorted(ob_crit.items())),
+            project_id=pid)                                                         # level 4 review binding
         return {"candidate": result["commit"], "repo": repo, "plan": plan,
                 "builder": {"id": d.get("role") or "builder", "kind": "agent_role"},
                 "candidate_run": run_id, "verifying_run": new_id("run"),
@@ -212,4 +233,4 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
     return job
 
 
-__all__ = ["SUITE_ID", "build_jobs", "downstream_criteria", "task_expected", "claims_of", "default_run_result", "verification_versions"]
+__all__ = ["SUITE_ID", "awaited_reviews_open", "build_jobs", "downstream_criteria", "task_expected", "claims_of", "default_run_result", "verification_versions"]

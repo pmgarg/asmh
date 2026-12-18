@@ -111,3 +111,27 @@ obligation a SUCCEEDED build task verified (`tests/dev/test_run_archive_replay.p
 Limitations: run 44's state was in memory, so the gate covers runs from 45 on; it replays the static analysis, not the
 null-candidate vacuity run (not composed in real-model trials, reported NOT_RUN); other stage checks are not replayed
 yet (they have not produced a false refusal on archived output).
+
+## Checkpoint 20 addendum: decisions taken on a state older than the key they are logged under
+
+Class: a component decides an act from one read of the state but records the act (its idempotency or "already
+decided" key) from a later read. When another writer changes the subject in between, the decision is made on stale
+facts and the key says the current facts were decided, so the subject is never decided again. The CP19-01 drill on
+C's real Pi runtime hit it in the evaluation operator: submitting one draft re-attaches the set review to the other
+drafts, the operator checked a draft from the round's start snapshot (an old FAIL review) but keyed its LEFT_OPEN on
+the new PASS review, and the trial stalled in ELICITATION. The scripted-agent drill did not show it (different
+ordering), which is why both variants now run.
+
+Search (every component that decides once per key over state another writer can change in the same round):
+
+| Component | Reads decision facts from | Key from | Result |
+|---|---|---|---|
+| operator `submit_specs` | round snapshot | live attached review | defect, fixed: draft re-read for its turn, deferred if it changes while its review is read |
+| operator `decide` (SPEC, REVIEW, DISCOVERY, TEST_REVIEW grants) | the approval's binds at decision time | the same binds digest (record:operator_decision) | consistent; B refuses a grant whose record does not bind its binds (CP12-E01) |
+| operator `register_manifests` | manifest + requirements read in one view | the same view's digests | consistent |
+| source and test review ports (CP19-01/05) | packet derived again from committed state | the packet digest | consistent; a changed packet is asked again |
+| conductor `checkpoint_live_runs` | one read per run | task version from the same read | consistent; a refused write is reported |
+| D `checkpoint_verifying`, verification controller | one read per task | task version | consistent (D cp72) |
+
+Negative test: `tests/dev/test_run41_approved_coverage.py::test_the_operator_never_decides_a_draft_on_a_state_older_than_its_attached_review`
+fails on the old operator (LEFT_OPEN on the stale copy) and passes on the fix.

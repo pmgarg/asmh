@@ -32,10 +32,11 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import (AsmhError, Command, Conflict, NotFound, PolicyDenied, PreconditionFailed, Unavailable,
                            ValidationError, new_id, record_digest, thaw)
-from asmh.verify.attempts import executor_of, finish_attempt, recover_attempts, start_attempt
+from asmh.verify.attempts import attempt_tests, executor_of, finish_attempt, recover_attempts, start_attempt
 from asmh.verify.environments import record_environment
 from asmh.verify.jobs import CONTROLLER, order_verification_job
 from asmh.verify.obligations import BUILD_TASK_KINDS
+from asmh.verify.service import LEVEL4_PENDING, own_test_failures
 
 MAX_VERIFY_ERRORS = 2     # controller refusals of one run's verification job before T10 (run 31)
 
@@ -167,6 +168,11 @@ class VerificationController:
     clock: Callable[[], str]
     stop_wait_s: float = 900.0    # how long stop() waits for a running job to end (a step ends at its time limit)
     defects: Any = None           # DefectReportDesk (the only builder-facing report path); default: one on this engine
+    # S1.3.1 / FR-CP-04 (CP19-07): A's Checkpoints.write. After each worker turn every VERIFYING task of the project whose
+    # VERIFICATION checkpoint is missing or behind the task gets one (asmh.verify.verification_checkpoints). None: none
+    # is written and T07 from VERIFYING stays refused (fail closed)
+    checkpoint: Any = None
+    checkpoint_report: list = field(default_factory=list, init=False, repr=False)
     _jobs: dict = field(default_factory=dict, init=False, repr=False)
     _live: set = field(default_factory=set, init=False, repr=False)
     _lock: Any = field(default_factory=threading.Lock, init=False, repr=False)
@@ -261,7 +267,15 @@ class VerificationController:
                    "failures": [{"obligation_id": r.obligation_id, "criterion": r.criterion, "level": r.level,
                                  "outcome": r.outcome, "failure_class": r.failure_class,
                                  **({"facts": dict(r.facts)} if r.facts else {})}
-                                for r in run.results if r.obligation_id and r.outcome != "PASS"]}
+                                for r in run.results if r.obligation_id and r.outcome != "PASS"],
+                   # checkpoint 19 (S1.9.6): level 4 human semantic reviews this run waits for ({review, approval});
+                   # the failure route waits for them instead of ending the task, build_jobs re-serves once decided
+                   "awaiting_review": [dict(r.facts) for r in run.results
+                                       if r.level == 4 and r.failure_class == LEVEL4_PENDING and r.facts],
+                   # level 1 checks the candidate failed (rebuild, its own tests): repaired like a failing obligation
+                   "own_test_failures": own_test_failures(run.results),
+                   # the levels this run completed (a VERIFICATION checkpoint records them: FR-CP-04, S1.3.1)
+                   "levels": sorted(int(x) for x in run.levels)}
             p = self._task(task_id)
             why = self._late(p, run_id) or ("verification stopped by the controller" if job.stop.is_set() else None)
             if why:
@@ -271,7 +285,7 @@ class VerificationController:
             raise
         record_environment(self.engine, pid, dict(run.executor))     # N03/N04: resolvable isolation
         finish_attempt(self.engine, pid, aid, "EXECUTED", clock=self.clock, executor=dict(run.executor),
-                       evidence_ids=ids, outcome=run.outcome)
+                       evidence_ids=ids, outcome=run.outcome, tests=attempt_tests(run))
         job_rec = dict(thaw(p.data.get("verification_job")) or {})
         if job_rec.get("run_id") == run_id and job_rec.get("by") == CONTROLLER["id"]:
             # what this run verified against (B's current_versions_of reads it back: verification_versions)
@@ -455,6 +469,9 @@ class VerificationController:
             except AsmhError as e:
                 res = {"task": tid, "action": "ERROR", "reason": f"{type(e).__name__}: {e}"}
             out.append(res)
+        if self.checkpoint is not None:
+            from asmh.verify.verification_checkpoints import checkpoint_verifying
+            self.checkpoint_report = checkpoint_verifying(self.engine, self.checkpoint, project_id)
         return out
 
     def _verification_error(self, task_id: str, error: Exception) -> dict:

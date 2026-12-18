@@ -468,11 +468,17 @@ class ApprovalGuards:
         return _r(not ok, "no authorised human deny and every item is waivable")
 
     def dependency_new_version(self, ctx: GuardContext):
-        """A04/W05: something the record binds changed (the subject's current binds digest differs)."""
+        """A04/W05: something the record binds changed (the subject's current binds digest differs). FR-GT-05: a
+        subject whose binds provider can no longer bind it (e.g. a requirement version SUPERSEDED or WITHDRAWN, or its
+        review no longer matches) is a change too: the approval goes STALE. Only a subject type with no provider here
+        is unknown (not this guard's to decide)."""
         data = thaw(ctx.entity.data)
-        current = self.current_digest(ctx.view, _subject(data))
-        if current is None:
+        subject = _subject(data)
+        if subject is None or subject[0] not in self.subject_binds:
             return False, "unknown subject"
+        current = self.current_digest(ctx.view, subject)
+        if current is None:
+            return True, "the subject can no longer be bound (superseded, withdrawn or no longer reviewable)"
         return _r(current != data.get("binds_digest"), "binding still current")
 
     # -------------------------------------------------------------------------- uses of a grant

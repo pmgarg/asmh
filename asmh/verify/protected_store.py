@@ -26,11 +26,13 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import secrets
+import subprocess
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 
 from asmh.core.api import (Conflict, NotFound, PolicyDenied, ValidationError, bytes_digest, canonical_json,
-                           record_digest)
+                           record_digest, thaw)
 from asmh.schemas import k5
 from asmh.verify import disk as DISK
 from asmh.verify import launch as LAUNCH
@@ -60,6 +62,64 @@ def sr15_problems(test: Mapping, obligation: Mapping | None, approved_criteria: 
     if approved_criteria is not None and test.get("criterion") not in set(approved_criteria):
         e.append("SR-15: criterion not in an APPROVED requirement version")
     return e
+
+
+def vacuity_binding(record: Mapping, body: bytes) -> str:
+    """What a vacuity run is of (cold review 4 N4-07): the stored test record as a whole (mode, launch settings, disk
+    expectation, obligation) and its body. A result recorded for a test whose binding changed is refused."""
+    return record_digest({"record": thaw(record), "body": bytes_digest(body)})
+
+
+def _executor_ref(executor) -> dict:
+    """Which executor ran the null candidates: its own identity (image id, isolation) where it has one; an executor that
+    cannot report it is recorded as such (the null runs themselves then report UNAVAILABLE)."""
+    from asmh.verify.service import ExecutorUnavailable
+    ident = getattr(executor, "identity", None)
+    ref: dict = {"class": f"{type(executor).__module__}.{type(executor).__qualname__}"}
+    if callable(ident):
+        try:
+            ref["identity"] = thaw(ident())
+        except (ExecutorUnavailable, OSError, subprocess.SubprocessError) as e:
+            ref["identity_unavailable"] = type(e).__name__
+    return ref
+
+
+class VacuityRun:
+    """One null-candidate vacuity run of a stored test (ProtectedTestStore.vacuity_job): ``run`` executes it through the
+    controller's executor with no store call open; the store records it (``record_vacuity``). Only the controller holds
+    it; it exposes results only. N4-07: the job carries the binding of the test it was made for
+    (``vacuity_binding``: record and body) and the store's single-use ticket; ``run`` keeps the port, the launch
+    settings and the executor that ran it with the result, and ``result`` is read-only. ``record_vacuity`` refuses a
+    job the store did not issue, a job used twice, and a test whose record or body changed since the job; the store
+    writes the result's binding itself."""
+
+    __slots__ = ("handle", "_record", "_body", "_binding", "_ticket", "_ran")
+
+    def __init__(self, handle: str, record: Mapping, body: bytes, ticket: str) -> None:
+        self.handle, self._record, self._body, self._ticket, self._ran = handle, record, body, ticket, None
+        self._binding = vacuity_binding(record, body)
+
+    @property
+    def binding(self) -> str:
+        return self._binding
+
+    @property
+    def result(self) -> dict | None:
+        return None if self._ran is None else copy.deepcopy(self._ran["result"])
+
+    def run(self, executor, *, port: int = 8080, timeout_s: int = 60, launch_env: Mapping[str, str] | None = None,
+            pythonpath: Iterable[str] = (".",)) -> dict:
+        from asmh.verify.test_analysis import null_candidate_runs
+        res = dict(null_candidate_runs(executor, self._record, self._body, port=port, timeout_s=timeout_s,
+                                       launch_env=launch_env, pythonpath=pythonpath),
+                   body_digest=bytes_digest(self._body))
+        self._ran = {"result": res, "ran_with": {"port": int(port), "launch_env": dict(launch_env or {}),
+                                                 "pythonpath": list(pythonpath), "timeout_s": int(timeout_s),
+                                                 "executor": _executor_ref(executor)}}
+        return copy.deepcopy(res)
+
+    def __repr__(self) -> str:
+        return f"VacuityRun({self.handle!r}, ran={self._ran is not None})"
 
 
 @dataclass
@@ -126,6 +186,9 @@ class ProtectedTestStore:
     _log: list[AccessRecord] = field(default_factory=list)
     _req_versions: dict[str, int] = field(default_factory=dict)   # requirement id -> version in force (requirement_changed)
     _refs: dict[str, str] = field(default_factory=dict)          # K5 reference (art_<ULID>) -> handle (proposal acks)
+    # N4-07: issued vacuity jobs, ticket -> (handle, binding); single use, in memory only (a restart drops them: the job
+    # is refused and runs again)
+    _vacuity_tickets: dict[str, tuple[str, str]] = field(default_factory=dict, repr=False, compare=False)
     # CR-0012 amendment 2 (owner, 2026-12-13): the evaluation operator may decide TEST_REVIEW as reviewer ONLY in an
     # evaluation project whose protocol binds the current rule. Default: never (production unchanged, fail closed).
     operator_allowed: Callable[[str], bool] = lambda _project_id: False
@@ -263,7 +326,7 @@ class ProtectedTestStore:
         return e.notes.get("semantic_review") if e.reviewed_by is not None else None
 
     def analyse_test(self, principal: Mapping, handle: str, *, obligation: Mapping, compilation: Mapping | None,
-                     values: Iterable[str] | None = None, polarity: str | None = None,
+                     criteria_texts: Mapping, values: Iterable[str] | None = None, polarity: str | None = None,
                      purpose: str = "TEST_REVIEW analysis (CR-0024)") -> dict:
         """CR-0024 deterministic checks of the stored test (asmh/verify/test_analysis.py), recorded with it and returned
         as results only (no body). Controller only; logged."""
@@ -272,23 +335,64 @@ class ProtectedTestStore:
         e = self._entry(handle)
         if obligation.get("id") != e.record.get("obligation_id"):
             raise ValidationError(f"obligation {obligation.get('id')} is not the test's ({e.record.get('obligation_id')})")
-        a = dict(analyse(e.record, e.body, obligation, compilation, values=values, polarity=polarity),
+        a = dict(analyse(e.record, e.body, obligation, compilation, criteria_texts=criteria_texts, values=values,
+                         polarity=polarity),
                  body_digest=bytes_digest(e.body))
         e.notes["analysis"] = a
         return copy.deepcopy(a)
 
-    def vacuity_check(self, principal: Mapping, handle: str, executor, *, port: int, timeout_s: int = 60,
-                      launch_env: Mapping[str, str] | None = None,
+    def vacuity_check(self, principal: Mapping, handle: str, executor, *, port: int = 8080, timeout_s: int = 60,
+                      launch_env: Mapping[str, str] | None = None, pythonpath: Iterable[str] = (".",),
                       purpose: str = "TEST_REVIEW vacuity run (CR-0024)") -> dict:
-        """CR-0024 condition 4: run the stored BLACK_BOX test against the controller's null candidates through the
-        controller's executor (test_analysis.null_candidate_runs); recorded with the test, results only. Controller."""
+        """CR-0024 condition 4 / CP19-02: run the stored test against the controller's null candidates through the
+        controller's executor (test_analysis.null_candidate_runs: BLACK_BOX null servers with the test's launch settings
+        and disk expectation applied, IN_PROCESS null modules); recorded with the test, results only. Controller.
+        test_analysis.vacuity_verdict decides whether the recorded result verifies vacuity."""
         from asmh.verify.test_analysis import null_candidate_runs
         self._gate(principal, "vacuity_check", purpose, handle, {"controller"})
         e = self._entry(handle)
         v = dict(null_candidate_runs(executor, e.record, e.body, port=port, timeout_s=timeout_s,
-                                     launch_env=launch_env), body_digest=bytes_digest(e.body))
+                                     launch_env=launch_env, pythonpath=pythonpath), body_digest=bytes_digest(e.body))
         e.notes["vacuity"] = v
         return copy.deepcopy(v)
+
+    def vacuity_job(self, principal: Mapping, handle: str,
+                    purpose: str = "TEST_REVIEW vacuity run (CR-0024)") -> "VacuityRun":
+        """``vacuity_check`` in three steps, so the store is not held while the null candidates run in sandboxes
+        (CP19-01 pi-runtime drill: a run's protected_test.submit waited on the store for the whole vacuity run of
+        another test and its delivery timed out). This step is the access (controller only, logged as
+        ``vacuity_check``): it returns the run of the stored test as it is now; ``VacuityRun.run(executor, ...)``
+        then runs it OUTSIDE any store call, and ``record_vacuity`` records the result with the test, refused unless
+        the test still has the body that ran. Results only, as ``vacuity_check``."""
+        self._gate(principal, "vacuity_check", purpose, handle, {"controller"})
+        e = self._entry(handle)
+        job = VacuityRun(handle, copy.deepcopy(e.record), bytes(e.body), secrets.token_hex(16))
+        self._vacuity_tickets[job._ticket] = (handle, job.binding)
+        return job
+
+    def record_vacuity(self, principal: Mapping, run: "VacuityRun",
+                       purpose: str = "TEST_REVIEW vacuity result (CR-0024)") -> dict:
+        """Record the result of a ``vacuity_job`` run (see there). Controller only; logged."""
+        self._gate(principal, "record_vacuity", purpose, getattr(run, "handle", "?"), {"controller"})
+        if not isinstance(run, VacuityRun) or run._ran is None:
+            raise ValidationError("record_vacuity takes a VacuityRun that has run")
+        issued = self._vacuity_tickets.pop(run._ticket, None)
+        if issued != (run.handle, run.binding):
+            raise Conflict(f"protected test {run.handle}: this vacuity job was not issued by this store or was already "
+                           "recorded (not recorded)")
+        e = self._entry(run.handle)
+        if vacuity_binding(e.record, e.body) != run.binding:
+            raise Conflict(f"protected test {run.handle}: the test's record or body changed since the vacuity job; the "
+                           "result is of another test (not recorded, run it again)")
+        result = run._ran["result"]
+        if result.get("body_digest") != bytes_digest(e.body):
+            raise Conflict(f"protected test {run.handle}: the vacuity result is of another body (not recorded)")
+        ran_with = copy.deepcopy(run._ran["ran_with"])
+        bound = dict(copy.deepcopy(result), binding={"test": run.binding, **ran_with,
+                                                     "executor_digest": record_digest(ran_with["executor"]),
+                                                     "result_digest": record_digest(result)})
+        e.notes["vacuity"] = bound
+        return copy.deepcopy(bound)
 
     def current_requirement_version(self, requirement_id: str, default: int) -> int:
         return self._req_versions.get(requirement_id, default)
@@ -449,6 +553,8 @@ class ProtectedTestStore:
         r = e.record["requirement"]
         cur = {"id": r["id"], "version": self.current_requirement_version(r["id"], r["version"])}
         return {"handle": handle, "obligation_id": e.record.get("obligation_id"), "criterion": e.record.get("criterion"),
+                # A's operator rule v6 passes it to vacuity_verdict (IN_PROCESS may be INAPPLICABLE, BLACK_BOX never)
+                "mode": e.record["mode"],
                 "requirement": cur, "body_digest": bytes_digest(e.body), "critical": e.critical,
                 "status": "STALE" if e.stale else e.record["status"], "reviewed": e.reviewed_by is not None,
                 # CR-0020/CR-0022: the review binds the test's launch configuration and disk expectation too (same as
@@ -488,12 +594,18 @@ class ProtectedTestStore:
                 "requirement_versions": [{"id": r["id"], "version": self.current_requirement_version(r["id"], r["version"])}]}
 
     def record_qualification_evidence(self, principal: Mapping, handle: str, evidence_ids: Iterable[str], *,
-                                      candidate: str, purpose: str = "TEST_REVIEW qualification packet (CR-0024 C8)"
+                                      candidate: str, evidence_problems: Callable[[list[str], str], list[str]],
+                                      purpose: str = "TEST_REVIEW qualification packet (CR-0024 C8)"
                                       ) -> list[str]:
-        """CR-0024 condition 8: the candidate evidence a later HUMAN qualification review of this critical test binds
-        (the review packet's signed evidence ids, with the candidate they are for). Sorted, de-duplicated ids; refused
-        when empty. Recorded with the test (replacing an earlier set: the packet in force is the latest); controller
-        only, logged, persisted with the test's notes."""
+        """CR-0024 condition 8 / CP19-05: the candidate evidence a later HUMAN qualification review of this critical
+        test binds (the review packet's signed evidence ids, with the candidate they are for). Sorted, de-duplicated
+        ids; refused when empty. Refused too unless (CP19-02) the test's vacuity is verified now
+        (test_analysis.vacuity_verdict) and ``evidence_problems(ids, candidate)`` - the caller's check against B's
+        evidence store that every id is a current, unrevoked, verified record of THIS test's obligation for THIS
+        candidate - returns no problem: a packet is never built on unverified vacuity or foreign evidence. Recorded
+        with the test (replacing an earlier set: the packet in force is the latest, and the binds change with it);
+        controller only, logged, persisted with the test's notes."""
+        from asmh.verify.test_analysis import vacuity_verdict
         self._gate(principal, "record_qualification_evidence", purpose, handle, {"controller"})
         e = self._entry(handle)
         if not e.critical:
@@ -505,13 +617,29 @@ class ProtectedTestStore:
             raise ValidationError("a qualification review needs at least one candidate evidence id")
         if not isinstance(candidate, str) or not candidate.strip():
             raise ValidationError("the candidate the evidence is for is required")
-        e.notes["qualification"] = {"evidence_ids": ids, "candidate": candidate, "body_digest": bytes_digest(e.body)}
+        ok, why = vacuity_verdict(e.record, e.notes.get("vacuity"), e.body)
+        if not ok:
+            raise PolicyDenied(f"no qualification packet for a test whose vacuity is not verified (CP19-02): {why}")
+        if not callable(evidence_problems):
+            raise PolicyDenied("no evidence check wired: the packet's evidence cannot be verified (fail closed)")
+        bad = list(evidence_problems(list(ids), candidate) or [])
+        if bad:
+            raise PolicyDenied("the packet's evidence is not current evidence of this test for this candidate: "
+                               + "; ".join(map(str, bad))[:600])
+        e.notes["qualification"] = {"evidence_ids": ids, "candidate": candidate, "body_digest": bytes_digest(e.body),
+                                    "obligation_id": e.record.get("obligation_id")}
         return list(ids)
 
     def qualification_evidence(self, handle: str) -> list[str] | None:
         """CR-0024 C8: the evidence ids recorded for this test's qualification review, or None (nothing recorded)."""
         q = self._entry(handle).notes.get("qualification")
         return list(q["evidence_ids"]) if q else None
+
+    def vacuity_verified(self, handle: str) -> tuple[bool, str]:
+        """CP19-02: test_analysis.vacuity_verdict over this test's recorded vacuity result (NOT_RUN when none)."""
+        from asmh.verify.test_analysis import vacuity_verdict
+        e = self._entry(handle)
+        return vacuity_verdict(e.record, e.notes.get("vacuity"), e.body)
 
     def awaiting_review(self, principal: Mapping, *, purpose: str) -> list[dict]:
         """Critical tests that lack only their human TEST_REVIEW, with what a review must bind now (no bodies): handle,

@@ -28,6 +28,7 @@ from typing import Callable, Iterable, Mapping
 from asmh.core.api import PolicyDenied, ValidationError, canonical_json, new_id, refusal, thaw
 from asmh.schemas import k5
 from asmh.verify import journeys as J
+from asmh.verify.integration import Reason
 from asmh.verify import oracles as OR
 from asmh.verify.manifest import RequirementsView, RuntimeManifestRegistry, require_active
 from asmh.verify.product_runtime import BROWSER_IMAGE, ProductSandbox, ServiceSpec, compare_sessions, sandbox_isolated
@@ -90,6 +91,7 @@ class ProductValidationService:
     browser_image: str | None = BROWSER_IMAGE   # S1.18.3: pages are captured in a real browser; None only for API-only products
     judge: Callable | None = None
     runner: Callable | None = None          # (snapshot, manifest, packaged) -> (obs, verdict, separation, artifact, log); default: sandbox
+    dependencies: Callable | None = None    # B's DependencyController.install: the product's admitted dependencies (section 9)
     sessions: list[Session] = field(default_factory=list)
     tickets: dict[str, Ticket] = field(default_factory=dict)
     _seq: int = 0
@@ -149,6 +151,8 @@ class ProductValidationService:
         if self.runner is not None:
             return self.runner(snapshot, manifest, packaged)
         kw = {"image": self.image} if self.image else {}
+        if self.dependencies is not None:
+            kw["dependencies"] = self.dependencies
         with ProductSandbox(snapshot, manifest, self.services, packaged=packaged, browser_image=self.browser_image, **kw) as sb:
             judge = self.judge.bind(self.project_id, snapshot) if hasattr(self.judge, "bind") else self.judge
             obs = J.validate(manifest, sb.act, judge)
@@ -350,13 +354,17 @@ class ProductValidationService:
         """The integration controller's ``product_validation`` merge check (RV12-APV-d): once a manifest exists, a CURRENT PASS
         MERGE_CANDIDATE session of the exact merge tree with no OPEN mandatory ticket on it; returns (ok, reason, session ref)."""
         def check(task_id: str, tree: str) -> tuple:
+            # N4-03: coded reasons (PV_SESSION_FAILED is inherent to the candidate; the others wait)
             if self.registry.latest_active() is None:
-                return False, "no runtime manifest (K04: a runnable increment cannot merge without one)", None
+                return False, Reason("PV_NO_MANIFEST", "no runtime manifest (K04: a runnable increment cannot merge "
+                                                       "without one)"), None
             s = self.current(tree, "MERGE_CANDIDATE", req, environment)
             if s is None:
-                return False, f"no CURRENT MERGE_CANDIDATE product validation of tree {tree}", None
+                return False, Reason("PV_NO_SESSION", f"no CURRENT MERGE_CANDIDATE product validation of tree {tree}"), None
             if s.verdict != "PASS" or self.open_mandatory_defects(tree):
-                return False, f"merge-tree session {s.id} is {s.verdict}; open defects {self.open_mandatory_defects(tree)}", None
+                return False, Reason("PV_SESSION_FAILED" if s.verdict == "FAIL" else "PV_NOT_PASS",
+                                     f"merge-tree session {s.id} is {s.verdict}; open defects "
+                                     f"{self.open_mandatory_defects(tree)}"), None
             return True, "", {"session": s.id, "evidence_digest": s.record["evidence_digest"]}
         return check
 

@@ -46,6 +46,8 @@ Fields (conditions 7, 8):
 """
 from __future__ import annotations
 
+import re
+
 import fnmatch
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Mapping
@@ -81,6 +83,69 @@ def side_effects(obligation: Mapping | None) -> list[str]:
     e = c.get("expected") if isinstance(c, Mapping) else None
     v = e.get("side_effects") if isinstance(e, Mapping) else None
     return [str(x) for x in v] if isinstance(v, (list, tuple)) else []
+
+
+# Checkpoint 19 CP19-03: what kind of effect a declared side effect is. Only WORKING_DIRECTORY effects are observed by
+# the controller's final-state view of the candidate's working directory (CR-0022 condition 2); every other class needs
+# a verification route phase 1 does not have and escalates as a verifier capability gap. Unclassifiable text is a gap
+# too (fail closed): the design must say where the effect happens.
+SIDE_EFFECT_CLASSES = ("WORKING_DIRECTORY", "DATABASE", "NETWORK", "TRANSIENT", "BROAD_PERSISTENCE", "PROCESS_STATE",
+                       "UNCLASSIFIED")
+_SE_WORDS = {
+    "DATABASE": ("database", "sqlite", "sql", "postgres", "mysql", "mongo", "redis", " table", " row", " rows",
+                 "transaction", " db ", " db.", "datastore", "data store", "schema migration", ".db", ".sqlite"),
+    "NETWORK": ("network", "http request", "outbound", "external service", "external api", "webhook", "email", "e-mail",
+                "socket", "upload", "notif", "sends ", "send a", "posts to", "calls the", "remote", "message queue",
+                " bus", "publish"),
+    "TRANSIENT": ("temporar", "transient", "tmp", "temp file", "temp dir", "intermediate", "during the", "while ",
+                  "then delet", "then remov", "cleaned up", "scratch"),
+    "PROCESS_STATE": ("in memory", "in-memory", "environment variable", "log line", "stdout", "stderr", "logs ",
+                      "exit code", "signal"),
+    "BROAD_PERSISTENCE": ("anywhere", "any location", "outside the working", "home directory", "~/", "/tmp", "/var",
+                          "/etc", "system-wide", "the filesystem", "the file system", "on disk", "any disk",
+                          "persistent storage", "no data is persisted", "nothing is persisted", "nothing is stored",
+                          "persist", "stored", "storage", "cache"),
+}
+_WD_WORDS = ("working directory", "working dir", "work dir", "workdir", "cwd", "current directory",
+             "current working directory", "its directory", "the product directory")
+_REL_PATH = re.compile(r"(?<![/~\w])(?:[\w*<>{}.-]+/)+[\w*<>{}.-]+|(?<![/~\w])[\w*<>{}-]+\.(?:json|csv|txt|log|yaml|yml|"
+                       r"xml|md|ini|toml|cfg|out|dat)\b")
+
+
+_ESCAPES = re.compile(r"(?:^|[\s'\"(/=:])\.\.(?:/|\\|[\s'\")]|$)")
+_OUTSIDE_WORDS = ("parent directory", "parent folder", "sibling directory", "above the working", "outside its directory",
+                  "outside the product directory")
+
+
+def side_effect_class(text: str) -> str:
+    """The class of one declared side effect (``SIDE_EFFECT_CLASSES``). WORKING_DIRECTORY needs the effect to name the
+    working directory or a relative file path, and no word of another class (a "data.db" in the working directory is a
+    DATABASE effect: a final file listing does not observe its rows)."""
+    t = " " + " ".join(str(text).lower().split()) + " "
+    for cls in ("DATABASE", "NETWORK", "TRANSIENT", "PROCESS_STATE"):
+        if any(w in t for w in _SE_WORDS[cls]):
+            return cls
+    wd = any(w in t for w in _WD_WORDS) or bool(_REL_PATH.search(t))
+    absolute = bool(re.search(r"(?:^|\s)(?:/|~)[\w.]", t))
+    if _ESCAPES.search(t) or any(w in t for w in _OUTSIDE_WORDS):      # CP20-03: a relative path that leaves the dir
+        return "BROAD_PERSISTENCE"
+    if wd and not absolute and not any(w in t for w in ("anywhere", "outside the working", "system-wide")):
+        return "WORKING_DIRECTORY"
+    if any(w in t for w in _SE_WORDS["BROAD_PERSISTENCE"]) or absolute:
+        return "BROAD_PERSISTENCE"
+    return "UNCLASSIFIED"
+
+
+def side_effect_problems(obligation: Mapping | None) -> list[str]:
+    """Why the controller's working-directory view cannot verify each declared side effect (empty: every one is a
+    WORKING_DIRECTORY effect). One entry per unsupported effect, naming its class: the capability gap to escalate."""
+    out = []
+    for e in side_effects(obligation):
+        c = side_effect_class(e)
+        if c != "WORKING_DIRECTORY":
+            out.append(f"side effect {e[:120]!r} is a {c} effect; phase 1 observes only files in the candidate's working "
+                       "directory (final state, CR-0022), so it needs a verification route phase 1 does not have")
+    return out
 
 
 def disk_expectation(rec: Mapping) -> dict | None:

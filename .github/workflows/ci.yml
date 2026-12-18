@@ -100,6 +100,11 @@ jobs:
           git status --porcelain
           git diff --exit-code
           test -z "$(git status --porcelain)"
+      - name: Unprivileged user namespaces for the comparison arms' development sandbox (unshare -rnm --pid)
+        # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor; the arms' NamespaceIsolation fails
+        # closed without them (commands refused), so the arms tests need them on the CI host. Host setting only:
+        # no product control changes, and paid routes still require qualified microVM isolation.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 && unshare -rnm --fork --pid --mount-proc --kill-child true
       - name: Pinned policy tools (OPA, cosign; SHA-256 checked) for workstream B tests
         run: if [ -f tools/fetch_policy_tools.py ]; then uv run --frozen python tools/fetch_policy_tools.py; fi
       - name: Build the offline runner image (the isolated grader; review 05 IR18)

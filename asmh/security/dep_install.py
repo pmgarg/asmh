@@ -440,6 +440,10 @@ def install_admitted(admission_id: str, *, admissions: EngineDependencyAdmission
         if r.returncode != 0:
             shutil.rmtree(target, ignore_errors=True)
             raise InstallRefused("hash-pinned install failed: " + r.stderr.decode("utf-8", "replace")[-600:])
+    links = sorted(str(p.relative_to(target)) for p in target.rglob("*") if p.is_symlink())
+    if links:                     # the tree is copied into sandboxes and microVM drives: it must be self-contained
+        shutil.rmtree(target, ignore_errors=True)
+        raise InstallRefused(f"installed tree contains symlinks (not self-contained): {links[:5]}")
     got = {}
     for di in target.glob("*.dist-info"):
         meta = Parser().parsestr((di / "METADATA").read_text(encoding="utf-8", errors="replace"))

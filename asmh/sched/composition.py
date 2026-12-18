@@ -30,16 +30,23 @@ Rules
 """
 from __future__ import annotations
 
+import logging
+import os
+import subprocess
+import threading
+
+from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from asmh.api.api import build_api
 from asmh.arch.api import CapabilityRegister, design_binds
 from asmh.context.api import IncrementStart, VerifiedBaseline, start_increment
-from asmh.core.api import (budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
+from asmh.core.api import (Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
-                           evaluation_of, k2, record_digest, thaw)
+                           evaluation_of, k2, new_id, record_digest, thaw)
 
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark
 from asmh.adapters.api import (run_checkpointer, IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
@@ -56,29 +63,30 @@ from asmh.sched.integration.githost import MergeAdapter, SourceTrack
 from asmh.sched.leases import HEARTBEAT, LeaseManager
 from asmh.sched.maintenance import MaintenanceJobs
 from asmh.sched.convergence import ProjectCapabilities
-from asmh.sched.design_stage import (DesignStageController, DesignStagePredicates, approved_criteria, artifact_binds,
-                                    compilation_of)
+from asmh.sched.design_stage import (DesignStageController, DesignStagePredicates, approved_criteria,
+                                    approved_criterion_texts, artifact_binds, compilation_of)
 from asmh.arch.api import current_design_record
 from asmh.sched.proposals import ProposalPipeline, design_committers, planner_committers
 from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
 from asmh.sched.predicates import ControlPredicates
-from asmh.sched.project import CONTROL_PLANE, ProjectLifecycle
+from asmh.sched.project import CONTROL_PLANE, EXCLUSION_RECORD, ProjectLifecycle, system_failure_routed
 from asmh.sched.replanner import Replanner
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER, criterion_requirement
 from asmh.sched.task_effects import TaskRunEffects, task_binds
 from asmh.sched.budget import BudgetControl
+from asmh.sched.turns import SANDBOX_WORKER, sandbox_worker, vacuity_run
 from asmh.sched.recovery import RecoveryManager
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.security.api import (DependencyController, EngineRunLeases, IsolationRecorder, RoutedGateway, RunCredentials,
-                               SandboxManager, WorkloadIdentityIssuer, api_token_verifier, broker_effects,
+                               Budget, SandboxManager, WorkloadIdentityIssuer, api_token_verifier, broker_effects,
                                dependency_committers, sandbox_effects)
 from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, evidence_node_versions, evidence_status,
                              thread_effects, trace_guards,
                              trace_impact)
 from asmh.verify.api import ASSURANCE, CONTROLLER as PROTECTED_CONTROLLER
 from asmh.verify.api import proposal_committers as verify_committers
-from asmh.verify.api import judged_review_binds, persistent_protected_store, requirements_view
+from asmh.verify.api import judged_review_binds, persistent_protected_store, requirements_view, system_failure
 from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds
 from asmh.thread.api import proposal_committers as thread_committers
 from asmh.verify.api import (task_verification_guards, DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
@@ -166,6 +174,337 @@ class ApprovalsPort:
                                     required_acknowledgements=list(must_acknowledge))
 
 
+LOCK_ORDER_ENV = "ASMH_LOCK_ORDER_CHECK"     # "1": the debug lock-order checker is on (the test suite sets it)
+LOCK_ORDER = "plane lock -> state store -> protected store"
+
+
+class LockOrderViolation(RuntimeError):
+    """A thread took a lock out of the plane's lock order (LOCK_ORDER); raised by the debug checker only."""
+
+
+class PlaneLock:
+    """The plane's ONE process-wide mutation lock (CP19-01 pi-runtime drill, checkpoint 21).
+
+    Two kinds of thread change the control plane's committed state in one process: the conductor (scheduler loop) on
+    the main thread, and the run channels' request threads (a Pi run's control socket: heartbeat lease renewal,
+    proposals through the proposal pipeline, results; its model socket: budget reservations). The engine's
+    optimistic versions keep each single transaction consistent, but an actor that decides from what it read and then
+    acts in later transactions was interleaved by the other kind of thread: the evaluation operator read a DRAFT
+    requirement, recorded its PENDING submit and then submitted it, while an elicitation run's requirement.draft
+    proposal (request thread) re-attached the set review to every draft in between, so the submit failed "stale entity
+    version" and the requirement was never submitted (trial STALLED at round ~15). Re-entrant (an actor's own nested
+    calls).
+
+    What runs under it (cold review 4: the coverage stated exactly, not "every mutation"): every state-changing run
+    request (SerializedRunEndpoints: heartbeat, proposals, result), every gateway budget reservation (BudgetControl),
+    every conductor actor turn except the sandbox workers', and the state changes of a permission request (its
+    trajectory record, loop warning and loop suspension), which the permission path hands to `defer` and never runs
+    in its 250 ms decision (N4-05). What does NOT: (a) the sandbox workers' turns (`sandbox_worker`: candidate,
+    system and integration verification), whose decide-then-act state changes (for example a refusal's record, T20
+    and put_record) run unserialized against the request threads, each a guarded transition on state it reads again
+    (optimistic versions; nothing serialized them before checkpoint 21 either); (b) a permission request's own policy
+    decision (B's logged K6 decision and, for an ASK, its approval request: single transactions); (c) telemetry
+    (events: appends its own records); (d) the blocking effects run in `released()` (below), with their per-run
+    records (a microVM run's isolation, model provenance and context strategy, written by the runtime while it boots).
+
+    A sandbox run (a container: candidate verification, the null-candidate vacuity run, a microVM boot or teardown) or
+    another blocking effect (the source review's export) is never done under it: the workers that run sandboxes take
+    no turn lock, and an A-owned step that must run one inside a turn does it in `released()` (asmh.sched.turns
+    vacuity_run; Unlocked for the runtime adapters and sandbox backends), which gives the lock up only where it is
+    held exactly once by this thread and no INNER lock is (a store lock taken after this one: the state store's, a
+    protected store's), so the runs' channels keep answering while it runs.
+
+    Lock order (cold review 4 N4-06): plane lock -> state store -> protected store. A thread may take a later lock
+    while it holds an earlier one, never an earlier one while it holds a later one (unless it already holds the
+    earlier one too): re-taking this lock while a store's is held, or reading the state store inside a protected store
+    call, would deadlock against a thread that took them in order. The protected store's own operator check therefore
+    reads no state (OperatorDecision decides it before the call). With `check_order` (LOCK_ORDER_ENV=1, set for the
+    test suite) every acquisition out of order raises LockOrderViolation and is kept in `violations`."""
+
+    def __init__(self, *, check_order: bool = False) -> None:
+        self._lock = threading.RLock()
+        self._owner: int | None = None
+        self._depth = 0
+        self._inner: list[Callable[[], bool]] = []
+        self.check_order = check_order
+        self.violations: list[str] = []
+        # N4-05: state changes handed over by a thread that must not wait for this lock (the permission path), applied
+        # in order under it: by whichever thread next takes it outermost, or by a short-lived applier thread
+        self._deferred: deque[Callable[[], Any]] = deque()
+        self._applier: threading.Thread | None = None
+        self._applier_guard = threading.Lock()
+        self.deferred_errors: list[str] = []
+
+    def inner(self, held: Callable[[], bool]) -> None:
+        """Register an inner lock by its "held by the calling thread" check (see `released`)."""
+        self._inner.append(held)
+
+    def violation(self, what: str) -> None:
+        """Report a lock-order violation (debug checker): kept, then raised."""
+        msg = f"lock order violated ({LOCK_ORDER}): {what}"
+        self.violations.append(msg)
+        raise LockOrderViolation(msg)
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if self.check_order and not self.held() and any(held() for held in self._inner):
+            self.violation("the plane lock was taken while this thread holds a store lock")
+        ok = self._lock.acquire(blocking, timeout)
+        if ok:
+            self._owner = threading.get_ident()
+            self._depth += 1
+            if self._depth == 1 and self._deferred:
+                self._apply_deferred()
+        return ok
+
+    def release(self) -> None:
+        if self._owner != threading.get_ident():
+            raise RuntimeError("PlaneLock released by a thread that does not hold it")
+        self._depth -= 1
+        if not self._depth:
+            self._owner = None
+        self._lock.release()
+
+    def __enter__(self) -> "PlaneLock":
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.release()
+
+    def held(self) -> bool:
+        """True when the calling thread holds the lock."""
+        return self._owner == threading.get_ident()
+
+    @contextmanager
+    def released(self) -> Iterator[bool]:
+        """Run the block without the lock when this thread holds it exactly once (yields True), else unchanged
+        (yields False: not held, held by an enclosing critical section that may not be split, or an inner lock is
+        held by this thread)."""
+        if not self.held() or self._depth != 1 or any(held() for held in self._inner):
+            yield False
+            return
+        self.release()
+        try:
+            yield True
+        finally:
+            self.acquire()
+
+    # ------------------------------------------------------------------------------- deferred state changes (N4-05)
+    def defer(self, effect: Callable[[], Any]) -> None:
+        """Hand a state change to the serialized path without waiting for the lock: it runs under this lock, after
+        every change handed over before it, before the next outermost holder's own work (so a run's result, taken
+        under the lock, sees every tool call decided before it), at the latest by an applier thread started here. A
+        failing change is logged and kept in `deferred_errors`; the others still run."""
+        with self._applier_guard:
+            self._deferred.append(effect)
+            if self._applier is None:
+                self._applier = threading.Thread(target=self._applier_run, name="asmh-plane-deferred", daemon=True)
+                self._applier.start()
+
+    def _applier_run(self) -> None:
+        while True:
+            with self:                       # the outermost acquisition applies the queue
+                pass
+            with self._applier_guard:
+                if not self._deferred:
+                    self._applier = None
+                    return
+
+    def _apply_deferred(self) -> None:
+        while True:
+            try:
+                effect = self._deferred.popleft()
+            except IndexError:
+                return
+            try:
+                effect()
+            except Exception as exc:         # noqa: BLE001 - one failed change never drops the others
+                self.deferred_errors.append(f"{type(exc).__name__}: {exc}")
+                logging.getLogger(__name__).warning("deferred plane state change failed: %s: %s",
+                                                    type(exc).__name__, exc)
+
+
+class OrderCheckedLock:
+    """The state store's lock under the debug lock-order checker (PlaneLock.check_order): taking it (not already held
+    by this thread) inside a protected store call of this thread is a violation (order: state store before protected
+    store). Otherwise the wrapped re-entrant lock, unchanged."""
+
+    __slots__ = ("_lock", "_later_held", "_plane")
+
+    def __init__(self, lock: Any, later_held: Callable[[], bool], plane: PlaneLock) -> None:
+        self._lock, self._later_held, self._plane = lock, later_held, plane
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if not owned_by_caller(self._lock) and self._later_held():
+            self._plane.violation("the state store was read or written inside a protected store call")
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        self._lock.release()
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *exc: Any) -> None:
+        self.release()
+
+    def _is_owned(self) -> bool:
+        return owned_by_caller(self._lock)
+
+
+class Unlocked:
+    """A runtime object whose BLOCKING effects run outside the plane lock (cold review 4 N4-02).
+
+    The conductor's dispatcher and launcher turns run the K2 runtime effects under the plane lock (PlaneLock): the
+    runtime adapter's start (a microVM boot: on a cache miss a rootfs build of up to 20 minutes), resume and cancel
+    (stop grace waits), and the sandbox backend's create and destroy. Every live run's heartbeat, proposal and result,
+    and every gateway reservation, waited on that lock meanwhile; the shim gives up after 3 x 5 s and two failed
+    heartbeats stop the run. Choice (not the whole dispatcher turn unserialized): only the effect itself is run in
+    `PlaneLock.released()`. What decides it (the fencing token re-read, the request built from committed state) and
+    what records it (the token-checked runtime.* transition, the sandbox record under its idempotency key) still run
+    under the lock, as every other outbox handler does; the effect is idempotent per run and token (the adapter's
+    run_id:fencing_token idempotency key, the sandbox record's create/destroy keys) and a lease that moved meanwhile
+    makes its record stale (refused), so nothing it does can be applied twice or to another lease. Where this thread
+    does not hold the lock exactly once (a test, a nested critical section, a store lock of its own),
+    `released()` changes nothing. Every other attribute passes through unchanged."""
+
+    __slots__ = ("_target", "_lock", "_effects")
+
+    def __init__(self, target: Any, lock: "PlaneLock", effects: Iterable[str]) -> None:
+        object.__setattr__(self, "_target", target)
+        object.__setattr__(self, "_lock", lock)
+        object.__setattr__(self, "_effects", frozenset(effects))
+
+    def __getattr__(self, name: str) -> Any:
+        value = getattr(self._target, name)
+        if name not in self._effects or not callable(value):
+            return value
+        lock = self._lock
+
+        def unlocked(*a: Any, **kw: Any) -> Any:
+            with lock.released():
+                return value(*a, **kw)
+        unlocked.__name__, unlocked.__doc__ = name, getattr(value, "__doc__", None)
+        return unlocked
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._target, name, value)
+
+    def __repr__(self) -> str:
+        return f"Unlocked({self._target!r})"
+
+
+# the runtime adapter's (K1 start/resume/cancel) and the sandbox backend's (create/destroy) blocking effects
+ADAPTER_EFFECTS = ("start", "resume", "cancel")
+SANDBOX_BACKEND_EFFECTS = ("create", "destroy")
+
+
+def owned_by_caller(lock: Any) -> bool:
+    """True when ``lock`` (a threading.RLock, or None) is held by the calling thread."""
+    owned = getattr(lock, "_is_owned", None)
+    return bool(owned()) if callable(owned) else False
+
+
+class SerializedRunEndpoints(RunEndpoints):
+    """C's B2 run endpoints with every state-changing request (heartbeat: lease renewal; proposals: the proposal
+    pipeline; result: R12/R13 and T06) under the plane's mutation lock (PlaneLock). A permission request is not: its K1
+    250 ms decision must not wait for a conductor turn, so it is decided without the lock and its state changes (the
+    trajectory record, the loop warning and suspension) are handed to PlaneLock.defer, applied under the lock before
+    the next holder's work (cold review 4 N4-05; its policy decision log is B's single transaction); telemetry
+    (events) is not either: it only appends its own records. Two deliveries of one request (the runtime retries with the SAME idempotency key when
+    its first delivery is slow) are handled one after the other, so the second replays the first's reply."""
+
+    UNSERIALIZED = frozenset({"permission", "events"})
+
+    def __init__(self, *, mutations: PlaneLock, **kw: Any) -> None:
+        super().__init__(**kw)
+        self.mutations = mutations
+
+    def handle(self, endpoint: str, run_id: str, *, token: str | None, idempotency_key: str | None, body: Any):
+        if endpoint in self.UNSERIALIZED:
+            return super().handle(endpoint, run_id, token=token, idempotency_key=idempotency_key, body=body)
+        with self.mutations:
+            return super().handle(endpoint, run_id, token=token, idempotency_key=idempotency_key, body=body)
+
+
+class OperatorDecision:
+    """D's protected store's `operator_allowed` port, decided BEFORE the store call (cold review 4 N4-06).
+
+    D's store asks `operator_allowed(project)` inside a call (its access check for the evaluation operator principal,
+    and record_review for a TEST_REVIEW the operator decided), i.e. with the protected store's lock held; the
+    composition's answer reads the state store (the project's evaluation data and the operator rule), which inverted
+    the lock order (LOCK_ORDER: state store before protected store) and would deadlock against a thread holding the
+    state store and waiting for the protected one. Now SerializedStore calls `decide()` before its outermost call
+    takes the store's lock, and the port answers from that decision only (no state access inside the call). The
+    answer is the composition's own (`ControlPlane.operator_allowed`: False at once, with no read, on every production
+    composition, which has no operator rule port). Per thread; cleared after the call; never decided: False (fail
+    closed)."""
+
+    def __init__(self, project_id: str, allowed: Callable[[str], bool]) -> None:
+        self.project_id, self._allowed, self._local = project_id, allowed, threading.local()
+
+    def decide(self) -> None:
+        self._local.allowed = self._allowed(self.project_id) is True
+
+    def clear(self) -> None:
+        self._local.allowed = False
+
+    def __call__(self, project_id: str) -> bool:
+        return project_id == self.project_id and getattr(self._local, "allowed", False) is True
+
+
+class SerializedStore:
+    """One process-wide store object behind one re-entrant lock: every method call on it runs alone.
+
+    D's persistent protected test store keeps its whole state in memory and writes it through, one SQLite transaction
+    per public call, with a seal over the state and a count of the access-log rows it wrote. It is not safe for
+    concurrent calls in one process, and the plane shares ONE instance per project across threads: the conductor's
+    workers call it on the main thread while a Pi run's control channel calls it from its request threads (a
+    protected_test.submit proposal: admit, reference, review_facts). Unserialized, one thread's flush counted the other
+    thread's log entry as written (Conflict "N on disk, N+1 expected"), the reload that followed emptied the state
+    under the other call, and a seal written over a state other than the rows beside it made the file refused for good
+    ("state seal mismatch"). Attributes that are not methods pass through unchanged (reads and writes).
+
+    With `operator` (OperatorDecision), the operator check is decided before the outermost call takes the lock
+    (N4-06: no state-store access from inside a protected store call)."""
+
+    __slots__ = ("_store", "_lock", "_operator")
+
+    def __init__(self, store: Any, *, operator: OperatorDecision | None = None) -> None:
+        object.__setattr__(self, "_store", store)
+        object.__setattr__(self, "_lock", threading.RLock())
+        object.__setattr__(self, "_operator", operator)
+
+    def __getattr__(self, name: str) -> Any:
+        value = getattr(self._store, name)
+        if not callable(value) or getattr(value, "__self__", None) is not self._store:
+            return value
+        lock, operator = self._lock, self._operator
+
+        def serialized(*a: Any, **kw: Any) -> Any:
+            outer = operator is not None and not owned_by_caller(lock)
+            if outer:                        # state store first (LOCK_ORDER), never inside the call
+                operator.decide()
+            try:
+                with lock:
+                    return value(*a, **kw)
+            finally:
+                if outer:
+                    operator.clear()
+        serialized.__name__, serialized.__doc__ = name, value.__doc__
+        return serialized
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._store, name, value)
+
+    def __repr__(self) -> str:
+        return f"SerializedStore({self._store!r})"
+
+    def held_by_caller(self) -> bool:
+        """True while the calling thread is inside a call on this store (PlaneLock.inner)."""
+        return owned_by_caller(self._lock)
+
+
 def _mount_plan_check(assurance_type: str, mounts: Any, network: str, identity: str | None) -> None:
     """D's FR-VR-22 mount-plan check (asmh.verify.api.check_mount_plan: Mount records in, problems returned) in the
     shape B's plan_vm calls ((store, mode) pairs; a problem raises). Fail closed."""
@@ -205,6 +544,9 @@ class ControlPlane:
     # C batch 22: run id -> the run's host Git work tree, for the RUN checkpoint a blocking consultation takes just
     # before T07 (None for a run without one, e.g. a store-profile run). Absent = no checkpoint port: T07 stays refused
     run_work_tree_of: Callable[[str], Any] | None = None
+    # FR-CP-04 (CP19-07, S1.3.1): a RUNNING run is checkpointed when its task changed since its last checkpoint (the
+    # first one once the task is RUNNING) and at least every `checkpoint_every_s` seconds of plane time while it runs
+    checkpoint_every_s: float = 300.0
     review_budget: Mapping[str, Any] | None = None                 # D's review jobs; None = not composed
     runtime_guards: Mapping[str, Callable] = field(default_factory=dict)   # C RuntimeGuards(catalogue).guards()
     runtime_for: Callable[[Mapping], Any] | None = None            # C catalogue.select(task).runtime
@@ -216,9 +558,11 @@ class ControlPlane:
     retirement_evidence: Callable[[Any, str, set], Any] | None = None   # P18: retirement steps with signed PASS
     protected_store_of: Callable[[str], Any] | None = None          # project -> D's ProtectedTestStore (P07, SR-15)
     # CR-0024 C4: the verification controller's executor for D's null-candidate vacuity run of a protected test before a
-    # development TEST_REVIEW (None: not run; the result is then absent and the report says so)
-    vacuity_executor: Any = None
-    vacuity_port: int = 8080
+    # development TEST_REVIEW, PER PROJECT (cold review N2-15: one shared executor and port, set by whichever plane was
+    # composed first and last, answered for every project of a multi-project plane). project id -> (executor, port_of)
+    # registered by that project's verification plane (`register_vacuity`); a project with none is not run, so its
+    # vacuity stays NOT_RUN and the operator's rule v6 refuses the TEST_REVIEW (fail closed)
+    vacuity_ports: dict = field(default_factory=dict)
     # D's persistent tier-2 store (review A4/RC3): with `protected_root` and no explicit protected_store_of, every
     # project's store is persistent_protected_store(root, ...) (SQLite, sealed, controller-only location; refused when
     # the root is inside or contains any of `sandbox_roots`, the roots every run sandbox and workspace lives under)
@@ -232,10 +576,23 @@ class ControlPlane:
     # B's PolicyEngine over the active signed bundle: I01 policy_allow_current re-decides every intent's K6 action
     # (None = every intent is refused at I01, fail closed)
     policy_engine: Any = None
+    # cold review 4 N4-06: the debug lock-order checker (PlaneLock.check_order; the test suite turns it on)
+    lock_order_check: bool = field(default_factory=lambda: os.environ.get(LOCK_ORDER_ENV) == "1")
 
     def __post_init__(self):
+        # CP19-01 pi-runtime drill: the ONE process-wide lock every control-plane mutation of a channel request
+        # thread and every conductor turn runs under (PlaneLock)
+        self.mutations = PlaneLock(check_order=self.lock_order_check)
+        # its inner locks, in LOCK_ORDER: the state store's (a store.read()/transaction() open on this thread) and every
+        # persistent protected store's (a call on it open on this thread)
+        self.mutations.inner(lambda: owned_by_caller(getattr(self.store, "_lock", None)))
+        self.mutations.inner(self._protected_held)
+        if self.lock_order_check and callable(getattr(getattr(self.store, "_lock", None), "_is_owned", None)):
+            # the state store's lock taken inside a protected store call is an inversion (N4-06)
+            self.store._lock = OrderCheckedLock(self.store._lock, self._protected_held, self.mutations)
         if self.protected_store_of is None and self.protected_root is not None:
             self._persistent_stores: dict[str, Any] = {}
+            self._persistent_lock = threading.Lock()         # two threads never load the same file twice
             self.protected_store_of = self._persistent_store
         self.subject_binds = {"project": project_binds, "artifact": _first_binds(design_binds, artifact_binds),
                               "task": task_binds,
@@ -257,7 +614,8 @@ class ControlPlane:
         self.replanner = Replanner(impact=self.trace_impact or trace_impact, marks=(stale_mark,))   # D: gates STALE
         self.capabilities = ProjectCapabilities(None, criterion_results=self.criterion_results
                                                 or self._store_criterion_results,
-                                                hold=self._hold, escalate=self._escalate, clock=self.clock.dt)
+                                                hold=self._hold, escalate=self._escalate, clock=self.clock.dt,
+                                                cycle_facts=self._cycle_facts)
         self.approval_guards = ApprovalGuards(self.directory, self.subject_binds, clock=self.clock.dt,
                                               waiver_authority=self.waiver_authority,
                                               revoked_evidence=self.revoked_evidence,
@@ -285,7 +643,8 @@ class ControlPlane:
                                          brownfield_verified=self.brownfield_verified,
                                          system_evidence=self.system_evidence,
                                          runtime_manifest=self.runtime_manifest or runtime_manifest_of_records,
-                                         retirement_evidence=self.retirement_evidence).predicates()),
+                                         retirement_evidence=self.retirement_evidence,
+                                         system_failure=system_failure).predicates()),
                  ("A", intent_guards(clock=self.clock.ts, approval_ok=self._approval_ok, directory=self.directory)),
                  ("A", DesignStagePredicates(clock=self.clock.dt,
                                              protected_readiness=self._protected_readiness).predicates()),
@@ -327,7 +686,7 @@ class ControlPlane:
         # gateway/tool broker: reserve_or_suspend, settle, release. A budget suspension takes the run's checkpoint
         # through the plane's one run-checkpoint port, the same one the consultation suspension uses (run 9)
         self.run_checkpoint: Callable[[str], Any] | None = None
-        self.budget = BudgetControl(self.engine, checkpoint=self._checkpoint_run)
+        self.budget = BudgetControl(self.engine, checkpoint=self._checkpoint_run, serial=self.mutations)
         self.triggers = TriggerRouter(self.engine)        # condition-triggered K2 transitions (advance after each step)
         self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt,   # reviews, ADRs, checks
                                                  escalate=self._escalate)   # CR-0022 condition 12: capability gaps
@@ -410,7 +769,28 @@ class ControlPlane:
         resolver); EVIDENCE nodes resolve through B's evidence_node_versions over the project's signed store and the
         versions in force for the project (one current_of for all three, B 10f)."""
         store = self.evidence_store_of(project_id) if self.evidence_store_of else None
-        evidence = evidence_node_versions(store, self._project_versions(view, project_id))
+        revoked = store.revoked_ids() if store is not None else set()
+        project = evidence_node_versions(store, self._project_versions(view, project_id), revoked)
+        # cold review P2-10 (composed multi-task product): the versions in force for evidence about a criterion are
+        # those of the build task that verifies that criterion now (the latest SUCCEEDED IMPLEMENTATION/REPAIR task
+        # naming it), as the capability register reads them (_store_criterion_results, SR-17). With the project's
+        # LATEST build task's versions only, the evidence of every earlier task of a multi-task increment named
+        # another candidate, was never CURRENT, and P10's trace report stayed INCOMPLETE for good.
+        builds = self._verified_builds(view, project_id) if self.current_versions_of is not None else {}
+        by_criterion: dict[str, Callable[[str, str], str | None]] = {}
+
+        def evidence(t: str, i: str) -> str | None:
+            try:
+                crit = ((store.get(i).get("subject") or {}).get("requirement") or {}).get("criterion_id") \
+                    if store is not None else None
+            except Exception:  # noqa: BLE001 - unknown, other project or tampered: resolved (fail closed) below
+                crit = None
+            if crit not in builds:
+                return project(t, i)
+            if crit not in by_criterion:
+                by_criterion[crit] = evidence_node_versions(
+                    store, self.current_versions_of(project_id, builds[crit][1]), revoked)
+            return by_criterion[crit](t, i)
 
         def extra(t: str, i: str):
             if t == "EVIDENCE":
@@ -507,6 +887,24 @@ class ControlPlane:
         return pid
 
     # ------------------------------------------------------------------------------------------- convergence (A)
+    _DEFECT_CLOSED = frozenset({"SUCCEEDED", "CANCELLED", "SUPERSEDED", "FAILED"})
+
+    def _cycle_facts(self, project_id: str) -> dict[str, Any]:
+        """FR-TG-08 cycle facts from committed state: the project's cumulative spend (its budget account) and its
+        open defects (tasks of the project with a delivered defect report that have not ended)."""
+        from asmh.verify.api import DELIVERY_RECORD
+        with self.store.read() as u:
+            view = ReadView(u)
+            acc = budget_account(view, "project", project_id) or {}
+            spent = float((acc.get("spent") or {}).get("cost_usd", 0.0))
+            tasks = {d.data.get("task_id") for d in u.projections.list(f"record:{DELIVERY_RECORD}")}
+            open_defects = 0
+            for t in tasks:
+                p = u.projections.get("task", t) if isinstance(t, str) else None
+                if p is not None and p.data.get("project_id") == project_id and p.state not in self._DEFECT_CLOSED:
+                    open_defects += 1
+        return {"open_defects": open_defects, "spent_usd": spent}
+
     def _hold(self, project_id: str, reason: str) -> None:
         with self.store.read() as u:
             p = u.projections.get("project", project_id)
@@ -539,19 +937,67 @@ class ControlPlane:
     # ------------------------------------------------------------------------------------------- model path (B+C)
     def model_gateway_for(self, *, ledger_run: str, ledger: Mapping[str, Any], routes, transports: Mapping[str, Any],
                           requirements_of: Callable[[Mapping], Any], inventory: Any = None, risk_class: str = "LOW",
-                          observed_version: Callable | None = None) -> Callable[[Mapping], Any]:
+                          observed_version: Callable | None = None, ledger_path: Any = None,
+                          reservation_purpose: Any = None, process_budget: Any = None) -> Callable[[Mapping], Any]:
         """C's PiAdapter(model_gateway_for=...) port (S1.6.2): every run's model.sock serves B's RoutedGateway whose
         run budget is THIS control plane's BudgetControl, so each call reserves its maximum against the run's
         per-run/per-project budget before it is forwarded (refusal = 429 and T07 suspension, FR-CP-07/08), and the
         route covers the owner's aggregate spend ledger (`ledger_run`, USD 75 cap). There is no unbudgeted path:
-        the run id comes from the adapter's start request, never from the caller."""
+        the run id comes from the adapter's start request, never from the caller. A paid route (no injected
+        transport) also needs `ledger_path`, the authoritative ledger file (the governance ref's copy the workflow
+        fetched, ASMH_MODEL_LEDGER), and `reservation_purpose` (asmh.security.api RESERVATION_TRIAL / _SMOKE /
+        _BENCHMARK): the gateway re-checks the run's exact reservation of that purpose in that file before every paid
+        call and refuses without them (cold review cp21 P1-1/P1-2).
+
+        Cold review 2 N2-02: ONE cumulative spend cap for every gateway this builder makes. B's ModelGateway holds a
+        Budget of the route budget; a fresh one per agent run would let each run of a generation spend the whole
+        allowance again. `process_budget` (B's asmh.security.api.Budget): the generation's own cap (one per trial
+        process, total = its allowance, the dispatch budget on a first generation), shared by every gateway the
+        caller composes in that process, through every builder; its total may not exceed any route's budget (the
+        amount the gateway checks against the reservation). Without it, the gateways of a PAID route share one Budget
+        per route, of that route's budget; an injected (scripted) transport keeps a per-run budget."""
         routes = tuple(routes)
+        if process_budget is not None:
+            if not isinstance(process_budget, Budget):
+                raise ValidationError("process_budget must be the generation's gateway Budget (asmh.security.api)")
+            over = [r.name for r in routes if process_budget.total > r.gateway.budget_usd + 1e-9]
+            if over:
+                raise ValidationError(f"process budget USD {process_budget.total} exceeds the route budget of "
+                                      f"{over}: the reservation covers only the route budget (N2-02)")
+        shared: dict[str, Budget] = {}
+        shared_lock = threading.Lock()
+        # CP19-07 (S1.17.3/S1.17.5): what each composed gateway enforces, read by model_inventory_problems()
+        self.__dict__.setdefault("_model_gateways", []).append(
+            {"inventory": inventory is not None, "suppliers": getattr(inventory, "suppliers", None) is not None})
 
         def build(start_request: Mapping) -> RoutedGateway:
-            return RoutedGateway(ledger_run, requirements_of(start_request), routes, ledger, dict(transports),
-                                 inventory=inventory, risk_class=risk_class, observed_version=observed_version,
-                                 run_budget=self.budget, run_id=start_request["run_id"])
+            g = RoutedGateway(ledger_run, requirements_of(start_request), routes, ledger, dict(transports),
+                              inventory=inventory, risk_class=risk_class, observed_version=observed_version,
+                              run_budget=self.budget, run_id=start_request["run_id"], ledger_path=ledger_path,
+                              reservation_purpose=reservation_purpose)
+            cap = process_budget
+            if cap is None and g.paid():
+                with shared_lock:
+                    cap = shared.setdefault(g.route.name, Budget(g.route.gateway.budget_usd))
+            if cap is not None:          # N2-02: every call of every run reserves and settles on the one cap
+                g.gateway.budget = cap
+            return g
         return build
+
+    def model_inventory_problems(self) -> list[str]:
+        """Why this plane's model path does not enforce the model inventory (S1.17.3, FR-POL-12) and the supplier
+        register (S1.17.5): no gateway composed, or one composed without ModelInventory or without its supplier
+        register. Empty = every composed gateway refuses an uninventoried, unqualified or unapproved-supplier model.
+        A qualified trial runs only when this is empty (asmh.evals.production); development trials may run without."""
+        gws = list(self.__dict__.get("_model_gateways") or [])
+        if not gws:
+            return ["no model gateway is composed on this plane (S1.17.3)"]
+        out = []
+        if not all(g["inventory"] for g in gws):
+            out.append("a model gateway is composed without the model inventory gate (S1.17.3, FR-POL-12)")
+        if not all(g["suppliers"] for g in gws if g["inventory"]):
+            out.append("a model inventory is composed without the supplier register (S1.17.5)")
+        return out
 
     # ------------------------------------------------------------------------------------------- per project
     def scheduler(self, project_id: str, *, rng: Any = None) -> Scheduler:
@@ -584,7 +1030,9 @@ class ControlPlane:
                 rt.recorder = IsolationRecorder(self.engine)
             elif getattr(rec, "engine", None) is not self.engine:
                 raise PolicyDenied("the microVM runtime records its isolation in another control plane (CP15-01)")
-        manager = SandboxManager(self.engine, backend, state_dirs=tuple(state_dirs), mount_plan_check=mount_plan_check,
+        # cold review 4 N4-02: the backend's create/destroy (a microVM's boot or teardown) run outside the plane lock
+        manager = SandboxManager(self.engine, Unlocked(backend, self.mutations, SANDBOX_BACKEND_EFFECTS),
+                                 state_dirs=tuple(state_dirs), mount_plan_check=mount_plan_check,
                                  workspace_of=workspace_of, candidate_roots=tuple(candidate_roots))
         for effect, (owner, handler) in sandbox_effects(manager).items():
             self.dispatcher.register(effect, owner, handler)
@@ -910,6 +1358,9 @@ class ControlPlane:
         `profiles` is the model-profile store (LLD C05.2, C's asmh.router.api.ModelProfiles): profile ref -> the
         pinned K5 profile, so negotiation checks the routed model's normalised features (S1.6.8, FR-MR-04). Without
         it, or for an unknown ref, every required model feature counts as missing (fail closed)."""
+        # cold review 4 N4-02: the adapters' start/resume/cancel (microVM boot, stop grace waits) run outside the plane
+        # lock; the manager's token check before and its token-checked record after stay under it (Unlocked)
+        adapters = {k: Unlocked(a, self.mutations, ADAPTER_EFFECTS) for k, a in dict(adapters).items()}
         manager = AdapterManager(adapters=adapters, runs=EngineRuns(store=self.store, engine=self.engine,
                                                                     request_builder=request_builder),
                                  sandbox=sandbox, probes=probes, qualification_of=qualification_of,
@@ -995,7 +1446,7 @@ class ControlPlane:
                  "configuration_of": self._configuration,
                  # D's capability register at protected_test.submit (runs 40, 41, 43: a BLACK_BOX test was admitted for
                  # an obligation whose declared side effects no controller-observed test can see, and reported PASS)
-                 "compilation_of": self._compilation,
+                 "compilation_of": self._compilation, "criteria_texts_of": self._criteria_texts,
                  **({"request_test_review": review_request_port(self.approvals, self.protected_store_of)}
                     if self.protected_store_of else {}),
                  **dict(verify_ports or {})}
@@ -1029,6 +1480,12 @@ class ControlPlane:
 
         return ProposalPipeline(self.store, committers=committers, decide=decide, clock=self.clock.dt,
                                 profiles_of=self.profiles_of, budget_of=budget_of)
+
+    def _criteria_texts(self, project_id: str) -> dict[str, dict[str, Any]]:
+        """given/when/then of every criterion of the project's APPROVED, non-stale requirements (committed records), for
+        D's capability routing (cold review N2-13)."""
+        with self.store.read() as u:
+            return approved_criterion_texts(ReadView(u), project_id)
 
     def _obligation(self, project_id: str, obligation_id: str) -> Mapping[str, Any] | None:
         """A test obligation of the project's CURRENT, valid design compilation (None: unknown, refused by D)."""
@@ -1077,14 +1534,75 @@ class ControlPlane:
         `project_id` is the project under which the control plane keeps its own records."""
         return PolicyBundleRegistry(trust, high_water=EngineBundleHighWater(self.engine, project_id=project_id))
 
+    def _protected_held(self) -> bool:
+        """True while the calling thread is inside a call on one of this plane's persistent protected stores."""
+        return any(s.held_by_caller() for s in list(getattr(self, "_persistent_stores", {}).values()))
+
     def _persistent_store(self, project_id: str) -> Any:
-        """One loaded store per project and process (D's store refuses a second writer on the same file)."""
-        if project_id not in self._persistent_stores:
-            self._persistent_stores[project_id] = persistent_protected_store(
-                self.protected_root, project_id, self.clock.iso, human_roles=self.directory.human_roles,
-                operator_allowed=self.operator_allowed, sandbox_roots=self.sandbox_roots,
-                seal_key=self.protected_seal_key)
-        return self._persistent_stores[project_id]
+        """One loaded store per project and process (D's store refuses a second writer on the same file), shared by
+        every thread of the process (the conductor's workers, a Pi run's control channel, the API) and so serialized:
+        one call at a time (SerializedStore)."""
+        with self._persistent_lock:
+            if project_id not in self._persistent_stores:
+                # N4-06: the operator check is decided before each call, never inside it (OperatorDecision)
+                operator = OperatorDecision(project_id, self.operator_allowed)
+                self._persistent_stores[project_id] = SerializedStore(persistent_protected_store(
+                    self.protected_root, project_id, self.clock.iso, human_roles=self.directory.human_roles,
+                    operator_allowed=operator, sandbox_roots=self.sandbox_roots,
+                    seal_key=self.protected_seal_key), operator=operator)
+            return self._persistent_stores[project_id]
+
+    def checkpoint_live_runs(self, project_id: str) -> list[dict]:
+        """FR-CP-04 (LLD C02.4; CP19-07 S1.3.1): RUN checkpoints during RUNNING, through the plane's run-checkpoint
+        port (C's run_checkpointer over the run's host work tree, or a bundle-only checkpoint of a read-only run). A
+        run of a RUNNING task is checkpointed when it has none yet (the task's change to RUNNING), when the task
+        changed after its latest checkpoint, or when `checkpoint_every_s` of plane time passed since it. A refused
+        checkpoint (lease gone, stale token, no work tree) is reported, never retried in a loop within one call.
+        No checkpoint port composed: [] (nothing to snapshot with; T07 still refuses a suspension without one)."""
+        if self.run_checkpoint is None and getattr(self.requirements, "checkpoint", None) is None:
+            return []
+        now = self.clock.ts()
+        due: list[tuple[str, str]] = []
+        with self.store.read() as u:
+            latest: dict[str, dict] = {}
+            for p in u.projections.list("record:checkpoint"):
+                d = p.data
+                if d.get("scope") == "RUN" and d.get("project_id") == project_id:
+                    k = d.get("key")
+                    if k not in latest or d.get("seq", 0) > latest[k].get("seq", 0):
+                        latest[k] = thaw(d)
+            for t in u.projections.list("task"):
+                if t.state != "RUNNING" or t.data.get("project_id") != project_id:
+                    continue
+                rid = t.data.get("current_run_id")
+                run = u.projections.get("execution_run", rid) if isinstance(rid, str) else None
+                if run is None or run.state != "RUNNING":
+                    continue
+                last = latest.get(rid)
+                if last is None:
+                    due.append((rid, "first"))
+                elif last.get("task_version") != t.version:
+                    due.append((rid, "task_changed"))
+                elif not isinstance(last.get("written_at"), (int, float)) or \
+                        now - float(last["written_at"]) >= self.checkpoint_every_s:
+                    due.append((rid, "interval"))
+        out = []
+        for rid, why in due:
+            try:
+                rec = self._checkpoint_run(rid)
+                out.append({"action": "CHECKPOINT", "run": rid, "why": why, "seq": (rec or {}).get("seq")})
+            except (AsmhError, OSError, subprocess.SubprocessError) as exc:     # a git failure is reported too
+                out.append({"action": "CHECKPOINT_REFUSED", "run": rid, "why": why,
+                            "reason": f"{type(exc).__name__}: {exc}"})
+        return out
+
+    def diagnose_run_failures(self, project_id: str) -> list[dict]:
+        """CP19-01 drill (D cp68): the verification controller diagnoses every FAILED_RETRYABLE task whose AGENT RUN
+        failed (R13 -> T09) and has no diagnosis of that failure yet, from the run's accepted K1 result (C's
+        run_result_of), so T14 can retry it (or the second UNKNOWN escalates by T15) instead of stalling for good."""
+        from asmh.adapters.api import run_result_of
+        from asmh.verify.api import diagnose_run_failures
+        return diagnose_run_failures(self.engine, project_id, clock=self.clock.iso, run_result_of=run_result_of)
 
     def progress_sources(self, project_id: str) -> dict[str, Callable[[str], Any]]:
         """Durable progress outside the event log (checkpoint 12 review E08), as tokens of committed state for the
@@ -1153,12 +1671,99 @@ class ControlPlane:
         fac = criterion_facets(crit) if crit is not None else None
         pol = next((x for x in ("REFUSAL", "ERROR", "LIMIT") if x in ((fac or {}).get("polarity") or ())), None)
         store.analyse_test(PROTECTED_CONTROLLER, handle, obligation=ob, compilation=comp,
+                           criteria_texts=self._criteria_texts(project_id),
                            # the values the test must OBSERVE (the Then's); the Given/When values are setup a
                            # black-box test may not be able to name (e.g. a file the installer wrote)
                            values=None if fac is None else list(fac.get("then_values") or ()), polarity=pol)
-        if self.vacuity_executor is not None:
-            store.vacuity_check(PROTECTED_CONTROLLER, handle, self.vacuity_executor, port=self.vacuity_port)
+        vac = self.vacuity_of(project_id)                  # N2-15: this project's own executor and test port
+        if vac is not None:
+            self._vacuity_run(store, handle, *vac)
         return True
+
+    def _vacuity_run(self, store: Any, handle: str, executor: Any, port: int) -> None:
+        """D's null-candidate vacuity run of one stored test. CP19-01 (pi-runtime drill): the null candidates run in
+        sandboxes for seconds each; done inside one store call (vacuity_check), the plane's protected store and, inside
+        a conductor turn, the plane's mutation lock were held all that time, so a test author's protected_test.submit
+        (request thread) waited past its K1 delivery timeout, was delivered again, ran twice and its run ended without
+        a result (the trial waited to WALL_LIMIT on a run left RUNNING). Now the plane's ONE vacuity helper runs it
+        (asmh.sched.turns.vacuity_run, also used by the qualification packet build, cold review 4 N4-01): the store is
+        called before (the access) and after (the record) and the sandboxes run with neither held
+        (PlaneLock.released: only where this thread holds the plane lock once, i.e. no store call or other critical
+        section of its own is open)."""
+        vacuity_run(store, PROTECTED_CONTROLLER, handle, executor, port=port, released=self.mutations.released)
+
+    def register_vacuity(self, project_id: str, executor: Any, port_of: Callable[[], int]) -> None:
+        """Cold review N2-15: the null-candidate vacuity port of ONE project (its verification plane's isolated executor
+        and ``port_of()`` -> the product's test interface port, read at use, so a product configured later counts).
+        A second registration of the project with another executor is refused: one plane composes a project."""
+        if not isinstance(project_id, str) or not project_id or executor is None or not callable(port_of):
+            raise ValidationError("register_vacuity: a project id, an executor and a port reader are required")
+        prior = self.vacuity_ports.get(project_id)
+        if prior is not None and prior[0] is not executor:
+            raise Conflict(f"project {project_id} already has a vacuity executor (one verification plane per project)")
+        self.vacuity_ports[project_id] = (executor, port_of)
+
+    def route_system_failure(self, project_id: str) -> dict | None:
+        """CP20-02 residual: the source of K2 P11 (verification.failed). C03 drives the project lifecycle; the event comes
+        from the project's system verification (D's SystemVerification calls this after each round, composed by the
+        verification plane). When the project is in VERIFICATION and its latest system verification FAILED for the
+        current system request with a repairable C13.10 diagnosis (D's ``system_failure``), P11 is fired as the control
+        plane with that record and class as trigger facts; the guard re-reads both, and P11's PLANNING task cites the
+        record, so each failure sends the project back at most once (idempotency key per record too). A FAIL that is
+        not repairable is reported and fires nothing (K2 has no transition for it). None: nothing to route."""
+        with self.store.read() as u:
+            view = ReadView(u)
+            prj = view.projection("project", project_id)
+            f = system_failure(view, project_id) if prj is not None and prj.state == "VERIFICATION" else None
+            if f is None or system_failure_routed(view, project_id, f["record"]):
+                return None
+        if not f.get("failure_class"):
+            return {"action": "SYSTEM_FAILURE_NOT_REPAIRABLE", "record": f["record"],
+                    "failure_classes": list(f["failure_classes"]),
+                    "reason": f"diagnosis {f['diagnosis'].get('recovery_class')} / "
+                              f"{f['diagnosis'].get('recovery_action')}: no repairable class, P11 not fired"}
+        cmd = Command("project", project_id, "P11", prj.version, {"id": CONTROL_PLANE, "kind": "service"},
+                      f"system-failed:{f['record']}", project_id,
+                      guard_inputs={"system_outcome": "FAIL", "failure_class": f["failure_class"],
+                                    "system_record": f["record"]})
+        try:
+            self.engine.transition(cmd)
+        except AsmhError as e:
+            return {"action": "P11_REFUSED", "record": f["record"], "reason": f"{type(e).__name__}: {e}"}
+        return {"action": "P11", "record": f["record"], "failure_class": f["failure_class"]}
+
+    def exclude_from_increment(self, project_id: str, task_id: str, *, reason: str, actor: Mapping[str, str]) -> str:
+        """Cold review N2-16: a human owner's explicit exclusion of a SUCCEEDED build task's verified candidate from the
+        project's increment (its merge was refused for good, or the owner drops the work). Only this record lets P10's
+        increment_tasks_succeeded pass a SUCCEEDED build task that has no MERGED request of its candidate."""
+        aid = (actor or {}).get("id")
+        if (actor or {}).get("kind") != "human" or not self.directory.is_human(aid) \
+                or "owner" not in set(self.directory.human_roles(aid)):
+            raise PolicyDenied("only a human owner may exclude a build task's work from the increment (N2-16)")
+        if not str(reason or "").strip():
+            raise PolicyDenied("an increment exclusion needs a reason")
+        with self.store.read() as u:
+            t = u.projections.get("task", task_id)
+        if t is None or t.data.get("project_id") != project_id:
+            raise NotFound(f"task {task_id} of project {project_id}")
+        cand = (thaw(t.data.get("verification_job")) or {}).get("candidate")
+        if t.state != "SUCCEEDED" or t.data.get("kind") not in ("IMPLEMENTATION", "REPAIR") or not cand:
+            raise ValidationError(f"task {task_id} is not a SUCCEEDED build task with a verified candidate")
+        rid = new_id("art")
+        self.engine.put_record(EXCLUSION_RECORD, rid, {"project_id": project_id, "task": task_id, "candidate": cand,
+                                                       "reason": str(reason), "by": {"id": aid, "kind": "human"},
+                                                       "at": self.clock.iso()},
+                               project_id=project_id, actor=dict(actor), idempotency_key=f"exclude:{task_id}:{cand}")
+        return rid
+
+    def vacuity_of(self, project_id: str) -> tuple[Any, int] | None:
+        """(executor, port) of the project's null-candidate vacuity runs, or None when no plane registered the project
+        (the caller then runs nothing: fail closed). Never another project's (N2-15)."""
+        entry = self.vacuity_ports.get(project_id)
+        if entry is None:
+            return None
+        executor, port_of = entry
+        return executor, int(port_of())
 
     def _criterion(self, project_id: str, criterion_id: str) -> Mapping[str, Any] | None:
         """given/when/then of one criterion of the project's APPROVED requirements (committed records)."""
@@ -1194,7 +1799,10 @@ class ControlPlane:
         trajectory = TrajectoryRecorder(self.engine)
         sink = EngineRunSink(self.engine, pipeline=pipeline, telemetry=telemetry, monitor=self.monitor,
                              trajectory=trajectory, renew=self.leases.renew)
-        decider = policy if loop_monitor is None else LoopCheckedDecider(policy, loop_monitor, trajectory=trajectory)
+        # cold review 4 N4-05: the permission decision stays lock-free (K1 250 ms); its state changes (trajectory record,
+        # loop warning, loop suspension with its checkpoint) go to the plane's serialized path (PlaneLock.defer)
+        decider = policy if loop_monitor is None else LoopCheckedDecider(policy, loop_monitor, trajectory=trajectory,
+                                                                         effects=self.mutations.defer)
 
         def authenticate(bearer: str) -> str | None:
             try:
@@ -1206,7 +1814,9 @@ class ControlPlane:
                 return None
         runs = EngineRunDirectory(self.store, authenticate=authenticate, policy_bundle=policy_bundle,
                                   clock=self.clock.dt)
-        return RunEndpoints(store=self.store, sink=sink, policy=decider, clock=self.clock.dt, runs=runs)
+        # CP19-01: every state-changing request runs under the plane's mutation lock (SerializedRunEndpoints)
+        return SerializedRunEndpoints(mutations=self.mutations, store=self.store, sink=sink, policy=decider,
+                                      clock=self.clock.dt, runs=runs)
 
     def run_identity(self, keys: Mapping[str, bytes], active_kid: str) -> WorkloadIdentityIssuer:
         """B's lease-bound run-token issuer over this plane's task leases (S1.5.3)."""
@@ -1226,5 +1836,8 @@ class ControlPlane:
                          extra=extra)
 
 
-__all__ = ["ApprovalsPort", "Clock", "ControlPlane", "IN_TXN", "MAX_ATTEMPTS", "PREDICATES", "project_binds",
+__all__ = ["ADAPTER_EFFECTS", "ApprovalsPort", "Clock", "ControlPlane", "IN_TXN", "LOCK_ORDER", "LOCK_ORDER_ENV",
+           "LockOrderViolation", "MAX_ATTEMPTS", "OperatorDecision", "OrderCheckedLock", "PlaneLock", "PREDICATES",
+           "SANDBOX_BACKEND_EFFECTS", "Unlocked",
+           "SANDBOX_WORKER", "SerializedRunEndpoints", "SerializedStore", "project_binds", "sandbox_worker",
            "task_binds"]

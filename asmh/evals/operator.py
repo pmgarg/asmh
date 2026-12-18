@@ -150,23 +150,25 @@ class EvaluationOperator:
         a = thaw(approval)
         kind, pid = a.get("kind"), a.get("project_id")
         with self.store.read() as u:
+            why = self._not_mine(a, u.projections.get("project", pid))
+        if why:
+            return self._leave(a, why)
+        facts = None
+        if kind == "TEST_REVIEW" and (a.get("subject") or {}).get("type") == "protected_test" \
+                and self.test_facts is not None:
+            # checkpoint 21 (CP19-01 pi-runtime drill): D's facts of the test are read BEFORE the state store is
+            # opened. Reading them may run the controller's null-candidate vacuity run (sandboxes, seconds each);
+            # inside the store's read every other thread of the plane (the live runs' channels: lease renewals,
+            # proposals, results, budget reservations) waited for the whole run, their deliveries timed out and were
+            # sent again, and a run ended without its result
+            facts = self.test_facts(pid, str(a["subject"].get("id")), a)
+        with self.store.read() as u:
             project = u.projections.get("project", pid)
-            ok, why = self.rule_check(None if project is None else project.data)
-            if not ok:
+            why = self._not_mine(a, project)
+            if why:
                 return self._leave(a, why)
-            if a.get("record_type", "APPROVAL") != "APPROVAL" or self.pairs.get(kind) != a.get("required_role"):
-                return self._leave(a, f"{kind}/{a.get('required_role')} is not an operator decision (CR-0012 item 3)")
-            if kind == "REVIEW" and (a.get("subject") or {}).get("type") != "artifact":
-                # CR-0012 item 3: the operator reviews only research plans and design records. Any other REVIEW (a
-                # CR-0017 judged source review of a prohibition, ...) is a person's: left open, never denied, because
-                # the operator may not decide it either way (B's approver_authorised refuses its grant AND its deny)
-                return self._leave(a, f"a REVIEW of {(a.get('subject') or {}).get('type')} is a human reviewer's, "
-                                      "not an operator decision (CR-0012 item 3)")
-            if OPERATOR["id"] == (a.get("created_by") or {}).get("id") or OPERATOR["id"] in (a.get("authors") or []):
-                return self._leave(a, "the operator is the requester or an author (separation of duties)")
-            if self.record is None:
-                return self._leave(a, "no durable decision record composed (fail closed, E01)")
-            checks = getattr(self, f"_{kind.lower()}")(u, a, thaw(project.data))
+            checks = (self._test_review(u, a, thaw(project.data), facts=facts) if kind == "TEST_REVIEW"
+                      else getattr(self, f"_{kind.lower()}")(u, a, thaw(project.data)))
             ev = evaluation_of(project.data) or {}
             prior = u.projections.get(f"record:{DECISION_RECORD}", a["id"])
         failed = {k: v for k, v in checks.items() if v}
@@ -182,6 +184,26 @@ class EvaluationOperator:
         self.log.append(d)
         return HumanDecision(grant=not failed, principal=dict(OPERATOR), reason=d.reason, acknowledged_assumptions=acks)
 
+    def _not_mine(self, a: Mapping[str, Any], project: Any) -> str:
+        """Why the operator leaves this approval open without deciding it ("" when it decides it)."""
+        kind = a.get("kind")
+        ok, why = self.rule_check(None if project is None else project.data)
+        if not ok:
+            return why
+        if a.get("record_type", "APPROVAL") != "APPROVAL" or self.pairs.get(kind) != a.get("required_role"):
+            return f"{kind}/{a.get('required_role')} is not an operator decision (CR-0012 item 3)"
+        if kind == "REVIEW" and (a.get("subject") or {}).get("type") != "artifact":
+            # CR-0012 item 3: the operator reviews only research plans and design records. Any other REVIEW (a
+            # CR-0017 judged source review of a prohibition, ...) is a person's: left open, never denied, because
+            # the operator may not decide it either way (B's approver_authorised refuses its grant AND its deny)
+            return (f"a REVIEW of {(a.get('subject') or {}).get('type')} is a human reviewer's, "
+                    "not an operator decision (CR-0012 item 3)")
+        if OPERATOR["id"] == (a.get("created_by") or {}).get("id") or OPERATOR["id"] in (a.get("authors") or []):
+            return "the operator is the requester or an author (separation of duties)"
+        if self.record is None:
+            return "no durable decision record composed (fail closed, E01)"
+        return ""
+
     def _write(self, record_id: str, project_id: str, d: "OperatorDecision", extra: Mapping[str, Any], *, key: str,
                prior: Any = None) -> None:
         """The durable decision record (E01, E03): written before the decision takes effect, so an approval guard
@@ -193,6 +215,11 @@ class EvaluationOperator:
         version = 0 if prior is None else prior.version
         self.record(DECISION_RECORD, record_id, data, project_id=project_id, actor=dict(OPERATOR),
                     idempotency_key=f"operator-decision:{key}:{version}", expected_version=version)
+
+    def _current_draft(self, requirement_id: str) -> Any:
+        with self.store.read() as u:
+            cur = u.projections.get("requirement", requirement_id)
+        return cur if cur is not None and cur.state == "DRAFT" and not cur.data.get("derived_from") else None
 
     def submit_specs(self, project_id: str, requirements: Any) -> list[str]:
         """CR-0012 amendment 1, act SPEC_SUBMIT: on an evaluation project under the rule, submit (Q01) each DRAFT
@@ -209,10 +236,20 @@ class EvaluationOperator:
                  and p.state == "DRAFT" and not p.data.get("derived_from")), key=lambda p: p.entity_id)
         out = []
         for p in drafts:
-            d = thaw(p.data)
+            # checkpoint 20 (CP19-01 Pi drill): the checks and the decision key are read from ONE state of the draft.
+            # Submitting an earlier draft re-attaches the set review to the others, so the snapshot above can be stale
+            # by now: deciding on it once logged a LEFT_OPEN on an old FAIL review under the key of the new PASS one,
+            # and the draft was never decided again. Re-read it; if it changes while its review is read, wait a round.
+            p = self._current_draft(p.entity_id)
+            if p is None:
+                continue
             attached = requirements.attached_review(p.entity_id)
             if attached is None:
                 continue                                 # no review on the current version yet: wait, decide nothing
+            again = self._current_draft(p.entity_id)
+            if again is None or again.version != p.version:
+                continue                                 # changed while its review was read: decide next round
+            d = thaw(p.data)
             # run 41 (49893759862): the set review is re-attached to unchanged drafts once the draft set changes, so a
             # draft left open on an early FAIL review is decided again on every new attached review (key = content
             # binding AND review), never only when its own content changes
@@ -225,16 +262,17 @@ class EvaluationOperator:
                                               if OPERATOR["id"] in ((by.get("id") if isinstance(by, Mapping) else by),
                                                                     *(d.get("authors") or ())) else "")}
             failed = {k: v for k, v in checks.items() if v}
-            self._acted.add(key)
             d = OperatorDecision(p.entity_id, "SPEC_SUBMIT", "LEFT_OPEN" if failed else "SUBMIT", checks,
                                  self.digest, "; ".join(f"{k}: {v}" for k, v in failed.items()))
             if self.record is None:
+                self._acted.add(key)
                 out.append(f"left {p.entity_id} for a human: no durable decision record composed (fail closed)")
                 continue
             extra = {"requirement_version": d_version(p), "review_binding_digest": key[1], "review_digest": key[2]}
             act = f"{key[0]}:{key[1]}:{key[2].split(':', 1)[-1][:16]}"
             if failed:
                 self._write_act(p.entity_id, project_id, d, extra, key=act)
+                self._acted.add(key)
                 self.log.append(d)
                 out.append(f"left {p.entity_id} for a human: {sorted(failed)}")
                 continue
@@ -242,6 +280,10 @@ class EvaluationOperator:
             requirements.submit_attached_spec(p.entity_id, actor=dict(OPERATOR),
                                               idempotency_key=f"operator-spec:{p.entity_id}:{key[1]}")
             self._write_act(p.entity_id, project_id, d, extra, key=act)
+            # checkpoint 21 (CP19-01 pi-runtime drill): the act counts as done only once it took effect and its final
+            # record is written. Marked before, an act that raised (the submit refused) stayed PENDING for good: the
+            # draft was never decided again in this process, against N06 ("the act runs again ... then finalises it")
+            self._acted.add(key)
             self.log.append(d)
             out.append(f"submitted SPEC of {p.entity_id}")
         return out
@@ -417,14 +459,13 @@ class EvaluationOperator:
                 "every_criterion_given_when_then": ("no acceptance criteria" if not crits else
                                                     f"criteria without given/when/then: {bad}" if bad else "")}
 
-    def _test_review(self, u, a, project: Mapping[str, Any]) -> dict[str, str]:
-        """Amendment 2: a protected test of a critical requirement, as D's store admitted it."""
+    def _test_review(self, u, a, project: Mapping[str, Any], *, facts: Mapping[str, Any] | None = None
+                     ) -> dict[str, str]:
+        """Amendment 2: a protected test of a critical requirement, as D's store admitted it. `facts`: D's facts of
+        the approval's subject test, read by `decide` before the state store was opened (they may run sandboxes)."""
         from asmh.arch.api import manual_design_reviewed
         from asmh.core.api import ReadView
-        subj, pid = a.get("subject") or {}, project.get("project_id")
-        facts = None
-        if subj.get("type") == "protected_test" and self.test_facts is not None:
-            facts = self.test_facts(pid, str(subj.get("id")), a)
+        pid = project.get("project_id")
         if not facts:
             return {"test_admitted": "no admitted protected test of this project for the approval's subject"}
         view = ReadView(u)
@@ -446,7 +487,9 @@ class EvaluationOperator:
             # version 5, CR-0024 C3-C5: the controller's deterministic results for exactly this body (D only returns
             # results recorded for the current body digest); missing results never pass
             "test_analysis_passes": _analysis_problem(facts.get("analysis")),
-            "not_vacuous_on_null_candidates": _vacuity_problem(facts)}
+            # version 6, CP19-02: vacuity verified for this body (NOT_RUN / UNAVAILABLE / VACUOUS refuse; no disk
+            # exemption)
+            "vacuity_verified": _vacuity_problem(facts)}
 
     def _review(self, u, a, project: Mapping[str, Any]) -> dict[str, str]:
         subj = a.get("subject") or {}
@@ -490,16 +533,15 @@ def _analysis_problem(analysis: Any) -> str:
 
 
 def _vacuity_problem(facts: Mapping[str, Any]) -> str:
-    """CR-0024 C4: a test that PASSES the controller's null candidates passes regardless of the candidate's behaviour.
-    A test with a disk expectation (CR-0022) may legitimately pass a null candidate (it writes nothing), so its
-    VACUOUS result is a review-packet flag only. Not run or UNAVAILABLE: not a refusal here, and the trial report
-    lists the test as not checked for vacuity."""
-    v = facts.get("vacuity")
-    if not isinstance(v, Mapping) or v.get("status") != "VACUOUS":
-        return ""
-    if facts.get("disk") or facts.get("disk_expectation_digest"):
-        return ""
-    return str(v.get("detail") or f"the test passes against null candidates {v.get('passed_on')}")
+    """Rule version 6 (checkpoint 19 review CP19-02): the test's vacuity must be VERIFIED for exactly this body by the
+    controller's null-candidate runs (D's vacuity_verdict, the one rule the qualification packet uses too). Nothing
+    recorded, a result for another body or an older analysis (NOT_RUN), UNAVAILABLE and VACUOUS all refuse; a disk
+    expectation exempts nothing (a candidate that writes nothing must still fail the test). INAPPLICABLE passes only
+    for an IN_PROCESS test that imports no candidate module; a test whose mode the facts do not state is judged as
+    BLACK_BOX (fail closed)."""
+    from asmh.verify.api import vacuity_verdict
+    ok, why = vacuity_verdict({"mode": facts.get("mode") or "BLACK_BOX"}, facts.get("vacuity"))
+    return "" if ok else (why or "the test's vacuity is not verified")
 
 
 def _spec_submit_effects(u: Any, project_id: str) -> list[dict]:

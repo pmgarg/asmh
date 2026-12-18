@@ -239,3 +239,54 @@ def test_the_lease_is_rechecked_in_the_writing_transaction(store, repo):
     assert len(calls) == 2
     with store.read() as u:
         assert not list(u.projections.list("record:checkpoint"))
+
+
+# ------------------------------------------------------------------------------------------------ FR-VR-09 (CP19-07)
+def _regressed(w, cps, repo, recovery_class):
+    """A task verified once (last-good = its run's checkpoint 2), then reopened and repaired; the repair run
+    completed and its verification diagnosed `recovery_class`, so the task is READY for the next attempt."""
+    t = w.task("RUNNING", "RUNNING", lease_token=1)
+    good = w.get("task", t).data["current_run_id"]
+    (repo / "feature.py").write_text("ok = True\n")
+    cps.write(run_id=good, context_bundle_digest=CTX)
+    (repo / "feature.py").write_text("ok = 'verified'\n")
+    cps.write(run_id=good, context_bundle_digest=CTX)
+    w.put("execution_run", good, "COMPLETED", {})
+    w.put("task", t, "SUCCEEDED", {})
+    cps.tag_last_good(t)
+    bad = "run_" + "9" * 26
+    w.put("execution_run", bad, "COMPLETED", {"task_id": t, "fencing_token": 2})
+    w.put("task", t, "READY", {"current_run_id": bad,
+                               "current_diagnosis": {"result": {"recovery_class": recovery_class,
+                                                                "recovery_action": "REPAIR"}}})
+    return t, good
+
+
+def test_a_regression_repair_restarts_from_the_last_good_checkpoint(store, repo):  # noqa: F811
+    """FR-VR-09 / AT-FR-VR-09 (LLD C03.5 REGRESSION: restore last-good, block dependants, repair): the next run of a
+    task whose current diagnosis is REGRESSION RESTARTs from the task's last-good checkpoint, never from the
+    regressed repair run (before this, a repair after a COMPLETED run was always a fresh START on the regressed tree)."""
+    w, cps = world(store, repo)
+    t, good = _regressed(w, cps, repo, "REGRESSION")
+    w.fire("task", t, "T03")
+    new = w.get("execution_run", w.get("task", t).data["current_run_id"])
+    assert (new.data["mode"], new.data["restart_of"], new.data["checkpoint_seq"]) == ("RESTART", good, 2)
+
+
+def test_a_local_defect_repair_is_not_restored_to_last_good(store, repo):  # noqa: F811
+    w, cps = world(store, repo)
+    t, good = _regressed(w, cps, repo, "LOCAL_DEFECT")
+    w.fire("task", t, "T03")
+    new = w.get("execution_run", w.get("task", t).data["current_run_id"])
+    assert new.data["mode"] == "START" and "restart_of" not in new.data
+
+
+def test_a_regression_with_a_broken_last_good_record_is_refused(store, repo):  # noqa: F811
+    from asmh.core.checkpoints import LAST_GOOD, checkpoint_id
+    w, cps = world(store, repo)
+    t, good = _regressed(w, cps, repo, "REGRESSION")
+    rec = w.get(f"record:{LAST_GOOD}", checkpoint_id(t, 0))
+    w.put(f"record:{LAST_GOOD}", checkpoint_id(t, 0), rec.state, {"seq": 0})
+    with pytest.raises(Exception, match="last-good"):
+        w.fire("task", t, "T03")
+    assert w.get("task", t).state == "READY"

@@ -29,6 +29,7 @@ import json
 import os
 import sqlite3
 import stat
+import threading
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -54,7 +55,7 @@ CREATE TABLE IF NOT EXISTS access_log (seq INTEGER PRIMARY KEY, principal TEXT N
 # calls that change nothing and log nothing: no transaction needed
 _PURE = frozenset({"status", "usable_for_pass", "suite_digest", "access_log", "verify_log", "handle_of",
                    "current_requirement_version", "review_binding_problems", "semantic_review",
-                   "qualification_evidence"})
+                   "qualification_evidence", "vacuity_verified"})
 
 
 def store_path(root: str | os.PathLike, project_id: str) -> Path:
@@ -82,6 +83,11 @@ class PersistentProtectedTestStore(ProtectedTestStore):
     seal_key: bytes | None = None
     _persisted_log: int = 0
     _depth: int = field(default=0, repr=False)        # nested public calls flush once, at the outermost
+    # A's cp21 drill: one object shared across threads (a worker and a proposal committer) must not interleave public
+    # calls, or a reader sees half-applied state and _depth/flush race. Every public call, pure ones included, holds
+    # this re-entrant lock for its whole length (flush included). Long work (vacuity sandboxes) runs outside the store
+    # (vacuity_job / record_vacuity), so the lock is never held across a sandbox run.
+    _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
     # ------------------------------------------------------------------ the seal
     def _state(self) -> dict:
@@ -192,18 +198,29 @@ def _transactional(name: str):
     plain = getattr(ProtectedTestStore, name)
 
     def call(self, *a, **kw):
-        self._depth += 1
-        try:
-            out = plain(self, *a, **kw)
-        except BaseException:
+        with self._lock:
+            self._depth += 1
+            try:
+                out = plain(self, *a, **kw)
+            except BaseException:
+                self._depth -= 1
+                if not self._depth:
+                    self._flush_or_reload()      # a denied access is logged durably too
+                raise
             self._depth -= 1
             if not self._depth:
-                self._flush_or_reload()      # a denied access is logged durably too
-            raise
-        self._depth -= 1
-        if not self._depth:
-            self._flush_or_reload()
-        return out
+                self._flush_or_reload()
+            return out
+    call.__name__, call.__doc__ = name, plain.__doc__
+    return call
+
+
+def _locked(name: str):
+    plain = getattr(ProtectedTestStore, name)
+
+    def call(self, *a, **kw):
+        with self._lock:
+            return plain(self, *a, **kw)
     call.__name__, call.__doc__ = name, plain.__doc__
     return call
 
@@ -218,8 +235,8 @@ def _flush_or_reload(self) -> None:
 
 PersistentProtectedTestStore._flush_or_reload = _flush_or_reload
 for _n, _v in list(vars(ProtectedTestStore).items()):
-    if callable(_v) and not _n.startswith("_") and _n not in _PURE:
-        setattr(PersistentProtectedTestStore, _n, _transactional(_n))
+    if callable(_v) and not _n.startswith("_") and not isinstance(_v, (staticmethod, classmethod, type)):
+        setattr(PersistentProtectedTestStore, _n, _locked(_n) if _n in _PURE else _transactional(_n))
 
 
 def persistent_protected_store(root: str | os.PathLike, project_id: str, clock: Callable[[], str], *,

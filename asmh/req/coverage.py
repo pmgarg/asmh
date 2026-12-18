@@ -464,11 +464,18 @@ def accepted_request_text(view: Any, project_id: str) -> str | None:
     return got[1] if got else None
 
 
-def project_requirements(view: Any, project_id: str) -> list[dict[str, Any]]:
-    return [{**thaw(p.data), "id": p.entity_id}
-            for p in sorted(view.projections("requirement"), key=lambda p: p.entity_id)
+def project_requirements(view: Any, project_id: str, *,
+                         replaced_by: tuple[str, ...] = ("DRAFT", "PROPOSED", "APPROVED")) -> list[dict[str, Any]]:
+    """The project's non-derived DRAFT/PROPOSED/APPROVED requirements the request is judged against. A version that a
+    newer live version supersedes is left out: the set is what the spec will be once that version replaces it, so a
+    report made while v2 is pending still describes the project after Q04 supersedes v1 (B's FR-GT-05 composed test:
+    v2's SPEC approval otherwise went STALE at its own Q04). `replaced_by`: the states of a successor that replace
+    its predecessor (the approved-set view passes ("APPROVED",): a pending v2 does not remove an approved v1)."""
+    live = [p for p in sorted(view.projections("requirement"), key=lambda p: p.entity_id)
             if p.data.get("project_id") == project_id and not p.data.get("derived_from")
             and p.state in ("DRAFT", "PROPOSED", "APPROVED")]
+    replaced = {p.data.get("supersedes") for p in live if p.data.get("supersedes") and p.state in replaced_by}
+    return [{**thaw(p.data), "id": p.entity_id} for p in live if p.entity_id not in replaced]
 
 
 def project_reports(view: Any, project_id: str) -> list[dict[str, Any]]:
@@ -595,7 +602,7 @@ def approved_report(view: Any, project_id: str) -> dict | None:
                                                              "request coverage of the approved specification cannot be "
                                                              "shown"}], "parts": [], "verdict": "FAIL"}
     rid, text = got
-    everyone = project_requirements(view, project_id)
+    everyone = project_requirements(view, project_id, replaced_by=("APPROVED",))
     approved_ids = {p.entity_id for p in view.projections("requirement") if p.state == "APPROVED"}
     approved = [r for r in everyone if r["id"] in approved_ids]
     asm, ent = report_entries(project_reports(view, project_id))
@@ -679,3 +686,9 @@ __all__ = ["approved_findings", "approved_report", "DECISIONS", "FINDING_KINDS",
            "report_entries", "report_stale", "request_digest", "request_parts", "request_statements",
            "RESOLUTION_CURRENT", "request_resolution_binds", "requirement_reading", "resolution_binds_digest", "resolution_id", "resolution_record", "resolutions_of",
            "statement_digest", "statement_values", "statements_text"]
+
+
+def carrier_refs(req: Mapping[str, Any]) -> list[str]:
+    """The refs a coverage report's `citing` lists for this requirement (its criteria, prohibitions and target): what
+    a context item uses to show only the request parts this requirement carries (cp21 scale preflight)."""
+    return sorted({c["ref"] for c in _carriers(req)})

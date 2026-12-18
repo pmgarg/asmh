@@ -174,7 +174,7 @@ class Checkpoints:
             budget = self.budget_of(view, run_id) if (self.budget_of and run_id) else None
         seq = 1 if prev is None else prev["seq"] + 1
         rec: dict[str, Any] = {"scope": scope, "key": key, "run_id": run_id, "task_id": task.entity_id, "seq": seq,
-                               "project_id": task.data.get("project_id"),
+                               "project_id": task.data.get("project_id"), "written_at": float(self._clock()),
                                "context_bundle_digest": context_bundle_digest,
                                "budget_snapshot": thaw(budget) if budget is not None else None}
         if scope == "RUN" and bundle_only:

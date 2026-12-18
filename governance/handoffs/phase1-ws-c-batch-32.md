@@ -721,3 +721,142 @@ record:verified_baseline), so the planner knows whether the rule applies. A enfo
   polarity [ERROR|REFUSAL|LIMIT|NEGATED]} (the CR-0021 extractor; polarity from the Then).
 - Tests: tests/dev/test_cr0024_constraint_rewrite.py (11). Composed on realmodel + C: 146 passed (cr0024, proposals,
   req_proposals, stage_obligations).
+
+## cp17q: checkpoint 19 CP19-07 (S1.6.5, S1.6.8) and the context-strategy arm identity (Dec 17)
+
+Reconciliation against SRS FR-MR-01/03/04, LLD C05.1/C05.2, K1 s3, K5 execution-run, RTM:
+
+| Story | Register note | Class | Result |
+|---|---|---|---|
+| S1.6.5 | routing table not consulted on the composed path | actual missing mandatory integration (FR-MR-01/03 are phase 1 Must) | closed in C's lane; A's trial helpers must bind `routing=` |
+| S1.6.8 | runtime_path builds AdapterManager without profiles= | stale note (A 3c3caa9 + C cp16g compose the store) | composed negative + positive tests added |
+
+S1.6.5 production call path (C):
+- `asmh.router.api.RoutedModels(table, data_classes_of=, profiles=, served=)`: the run path's `model` port. At composition every pinned profile must be in the C05.2 store with the same digest and model, and every routed model must be served by the composed gateway, else ValidationError.
+- `PiTrial.bind(routing={table, data_classes_of, accepted, reports, verify_report, served})`: exclusive with `model=`. It feeds RequestBuilder, TaskContext and RunLauncher.
+- `RunLauncher(routed=)`: writes K5 `model` and `model_profile {artifact_id, digest}` on the ExecutionRun before R01 (LLD C05.1, AT-FR-MR-01).
+- `asmh.adapters.api.routing_gate` (RequestBuilder `started`, chained before record_run_context): a table that differs from record:model_routing <project> (or, for a project's first run, from the deployed `accepted` table) must pass `check_routing_change` (report reference, digest verified, COMPLETE, >= 5 repeated runs, each newly pinned model evaluated), else the start is refused with no model call. The start request and the run's R01 route must equal the decision. Then record:model_routing (with `previous`) and record:run_route <run> are written.
+
+Tests: tests/dev/test_model_routing.py (13, memory + sqlite), test_scripted_agent.py routed run COMPLETED on the real Pi image with model on the ExecutionRun and a TEXT-only profile REJECTED at K1 negotiation for an IMAGES task (no runtime started). Related suites: 148 passed on a composed worktree (realmodel + C); the Pi suites passed 238 before the scripted-agent addition.
+
+Context strategy (for A's F-minus-context-strategy arm): `PiTrial(context_config=...)`. Keys: `context.strategy` = "compact" (default, Pi auto-compaction on) | "continue" (auto-compaction off) | {default, per_model, per_task_kind}; "reset" is refused (CONTEXT_STRATEGY_UNSUPPORTED). `context.compaction_thresholds` and `context.output_cap_tokens` are recorded but Pi 0.73 does not apply the thresholds. The adapter digest does not cover context_config, so the new `asmh.adapters.api.context_config_identity(config, task_kinds=, model_ids=)` gives the arm's identity {config, digest, strategies per model/kind}; each run's record:run_context_strategy digest must match its entry.
+
+Limitations: A's trial helpers still bind a fixed `model=`; until they bind `routing=`, real runs do not consult the table. A refused start leaves the run STARTING (the existing start-build refusal path).
+
+## cp17r: scripted agent carries a propose's ack between turns (A's ask for B's section 9 scenario, Dec 17)
+
+- asmh/adapters/scripted_agent.py: after a propose action its tool result is {{ack}}; when it is (or holds) a JSON object, {{ack:<field>}} gives a field, nested fields dotted ({{ack:committed.id}}), non-strings as compact JSON. The latest propose wins; same expansion as {{shell}}.
+- The ack the runtime returns is the pipeline's {proposal_id, status, committed {entity, id, version}} (or REJECTED with errors).
+- Tests: test_scripted_agent unit (preamble line, nested, latest wins, non-JSON) and a real Pi run that writes {{ack:status}}/{{ack:committed.id}} into its workspace and reads them back (ACCEPTED, the committer's id).
+- Based on cp17q, without the local S1.5.5 commit (waits on B's ToolRegistry export).
+
+## cp17s: a SUPERSEDED or WITHDRAWN requirement binds no approval (B's FR-GT-05 ask, Dec 17)
+
+- asmh/req/records.py requirement_binds returns None when the requirement is SUPERSEDED or WITHDRAWN (NOT_CURRENT). With B's A04 re-check, v1's SPEC approval goes STALE after Q04, although v1's own content never changes (a new version is a new entity).
+- Test: test_requirements::test_a_superseded_version_binds_no_approval_so_its_spec_approval_goes_stale (v1 still binds while v2 is a DRAFT; after v2 approval + Q04 it binds None; v2 binds version 2).
+- Consumers checked: test_requirements, test_req_proposals, test_request_coverage, test_threat_model, test_integration_flow, test_cr0024: 399 passed on realmodel + C (13 skips are runner-image tests, unrelated).
+
+## cp17t: a pending successor replaces its predecessor in the coverage set (B's FR-GT-05 follow-up, Dec 17)
+
+- Defect (B's composed test): v2's request-coverage report was taken while v1 was still APPROVED, so Q04 (v1 -> SUPERSEDED) changed the judged set and v2's own SPEC approval went STALE at the same Q04. The owner would have to approve every new version twice.
+- asmh/req/coverage.py project_requirements leaves out a version that a live (DRAFT/PROPOSED/APPROVED) successor supersedes, so the judged set is the spec as it will be after Q04. approved_report passes replaced_by=("APPROVED",), so a merely drafted v2 does not remove an approved v1 from the approved-set gate (P03/P04/P07). A WITHDRAWN successor replaces nothing.
+- Test: test_request_coverage::test_a_pending_successor_replaces_its_predecessor_in_the_judged_set_so_its_report_survives_q04. Requirement and integration suites: 476 passed on realmodel + C.
+
+## cp17v: every plane routes model calls through the routing table (checkpoint 20, A's zero-cost check, Dec 17)
+
+Search on phase1/ws-exit-integration 29f0e14 for planes binding a fixed model: A's helpers already bind routing=. C's still did: tests/dev/test_runflow.RunPlatform (and so test_pi_composed.PiPlatform and tools/pi_smoke.py, a real-model path), test_scripted_agent._trial, test_cr0014_workdir, test_pi_trial.
+- RunPlatform always composes RoutedModels + routing_gate (default tests/dev/test_runflow.pinned_routing: one pin per K5 task kind, accepted as deployed); its RunLauncher always writes the routed model on the ExecutionRun. The scripted-agent, CR-0014 and Pi-trial planes bind routing=pinned_routing(served=<gateway prices>).
+- PiTrial(evaluation=True).bind refuses model= (PolicyDenied): an evaluation trial cannot bypass the table.
+- The only fixed model port left is a RequestBuilder unit test (test_runtime_boundary, restart checkpoint), not a plane.
+- Tests on 29f0e14 + this change: 176 + 234 passed (runtime, Pi, scripted, crash drill, production runner, recovery, greenfield, context strategy, trial results).
+
+## cp17w: run 46 root cause (A) and the two follow-ups (Dec 17)
+
+- First commit: A's patch cp21-run46-pi-runtime-stdin applied byte-identical. Pi's first prompt and the completion feedback go to Pi on stdin; argv carries only flags (Linux refuses one argument >= 128 KiB, E2BIG; run 46's RESEARCH bundle was ~142 KB). A Pi that cannot start ends the run FAILED class ENVIRONMENT with the reason.
+- Follow-up 1 (equivalent defect: any other crash also died silently until lease expiry): Runtime.run wraps the whole run; any exception in the runtime submits FAILED class INFRASTRUCTURE "runtime crashed: <type>: <msg> at <file:line>" (key <run>:result:crash), kills Pi, stops heartbeats; exit 2 if not deliverable.
+- Follow-up 2: task_context._json thaws committed data before json.dumps and renders compact JSON. Before, default=str turned every FrozenDict record into Python `FrozenDict({...})` text: bigger prompts, and not the JSON shape the agent must send back.
+- Tests: test_pi_adapter (prompt never in argv at 200 KB; crash -> FAILED INFRASTRUCTURE; undeliverable -> 2), test_task_context (item bodies parse as JSON, no FrozenDict text in any bundle the contents() helper builds; 3 text assertions updated to compact JSON). Suites on ws-exit-integration 29f0e14 + this: 158 (Pi, context, scripted, greenfield, CR-0014, context strategy, coverage) and 345 (integration flow, trial runtime, stage obligations, CR-0020, CR-0024, rework) passed.
+
+## cp17x: A's cp21 scale preflight (silent cut-offs at scale)
+
+A's $0 scale preflight (real Pi container, scripted model, 32 approved requirements x 3 criteria, 12 KB request)
+found silent cut-offs in C code. Fixed by root cause, with A's patches as the base:
+
+- Context (asmh/context/task_context.py). Root cause: one 12,000-character per-item cap sized for a small record,
+  applied to every item, while every capped item (committed records, finding lists, id lists) grows with the project.
+  Equivalent-defect search: every `_cap` site is such an item (request, request statements, discovery and
+  elicitation reports, requirements, design records, research plan, defects, every rework item, id references,
+  integration refusals, project parameters, capability register, test-authoring rule). So there is now ONE cap,
+  `LARGE_ITEM_CHARS` = 200,000 (inside the gateway's 2 MB request limit), not A's two caps with the small one still
+  cutting most of these. `max_large_item_chars` / `max_large_chars` (A's names) set the same cap.
+- Requirement items show only the request parts their own carriers cite (`requirement_view`). A's patch matched
+  `str(criterion)` and the requirement id, but the coverage report cites a criterion by its id
+  (`acceptance_criteria[].id`), a prohibition by its id and a target as `<id>.target`, so most cited parts were
+  dropped. Now `asmh.req.api.carrier_refs` (the report's own `_carriers`) decides.
+- Defect item lists every failing criterion id first (A).
+- Adapters (A's patch, unchanged): Pi's context window is capped at the gateway's `max_request_bytes // 5` (both
+  inputs recorded in the run config); the model channel closes the connection after a 413 (no hidden 414); a run whose
+  last observed model call failed ends FAILED (413/403 POLICY, 429 BUDGET_EXHAUSTED, 5xx INFRASTRUCTURE, else
+  UNKNOWN), never COMPLETED "(no output)". Its runtime test lives in tests/dev/test_pi_adapter.py (A's
+  test_run46_rootcause.py is A's file), plus a test that a later answered call clears an earlier refusal.
+- tests/dev/test_runflow.py: the loop-monitor test counted T07 events by substring "T07" in the whole envelope, which
+  a random ULID can contain (flaky, 1 in ~8); it now reads payload.command.transition_id.
+
+Limitations: the 5 bytes/token bound is an estimate (heavily escaped JSON can run higher; the request is then
+refused loudly by the gateway and the run ends FAILED POLICY, no longer silently). With the context strategy
+"continue" (F-minus) Pi never compacts, so a long run ends FAILED POLICY at the gateway limit, by design. There is no
+whole-bundle size check against the gateway limit in TaskContext.
+
+Tests (composed on ws-exit-integration c13ece8 + cp17w): test_task_context, test_request_coverage,
+test_model_channel_keepalive, test_pi_adapter, test_scripted_agent, test_runflow, test_requirements 290 passed;
+test_pi_composed, test_k1_conformance/wiring/shim, test_trial_runtime 55 passed.
+## cp17y: S1.5.5 tools admitted by registry digest at launch (B's CP19-07 ask, Dec 17)
+
+- asmh/adapters/tools.py: REGISTERED_DEFINITIONS (C's copy of the five registered definitions its Pi tools are exposed as; equal to builtin-tools.yaml, test-pinned), REGISTERED_AS (view/write/edit/search/shell -> read_file/write_file/edit_file/search/shell), definition_digest, admit_tools(registry, offered).
+- PiAdapter(tool_registry=) / _admit_tools: first step of _prepare_run; any PolicyDenied (missing, not ACTIVE, digest mismatch, no registered definition) is LaunchRefused TOOL_NOT_ADMITTED before any container or model call. Default registry = asmh.security.api.ToolRegistry.packaged(); when B's api does not export it, every launch is refused (fail closed). Admissions are kept per run (adapter.tool_admissions).
+- Tests: tests/dev/test_tool_admission.py (11), test_scripted_agent (admissions on the completed run; mismatched shell pin never starts).
+- B's export is pushed (phase1/ws-b-cp43 5e876dd). propose/proposal_schema stay unregistered by B's decision (registering them changes the bundle digest); they are the harness's own tools and are not admitted against the registry.
+
+## cp17z: the model tap records a call before Pi sees its last byte (A's strict scale preflight, Dec 17)
+
+- asmh/adapters/pi/channel.py `_pipe`: the tap observes each chunk BEFORE it is passed on (A's patch wf6, applied as
+  is). Before, Pi could read a refused call's last byte, exit 0 and be judged by failed_last_call() before the tap
+  recorded that call: an intermittent silent COMPLETED (1 in 4 under load). Equivalent-defect search: `_pipe` is the
+  only place the in-sandbox channel forwards and taps; the host model_channel does not tap.
+- Test: test_model_channel_keepalive slow-observer test (fails without the fix). Composed on integration c13ece8 +
+  B cp43 + C cp17y: keepalive, pi_adapter, pi_composed, tool_admission 64 passed.
+
+## cp17aa: a duplicate delivery replays the first ack; only a lost lease stops the run (A's real-Pi drill, Dec 18)
+
+- Root cause: the shim re-sends a delivery with the same idempotency key after its 5 s timeout. The endpoint's
+  engine write (`prepare`, EngineRunSink) runs before the endpoint's own transaction, so the re-send reached it while
+  the first delivery was still being applied; its refusal ("already admitted") became Conflict -> HTTP 409, and the
+  shim read every 409 as a lost lease (exit 3, no result).
+- asmh/adapters/endpoints.py: deliveries of one (run, endpoint, idempotency key) are applied one at a time; a
+  duplicate waits and replays the stored answer. A Conflict from an effect whose key was stored meanwhile replays the
+  stored answer; any other effect Conflict carries reason STATE_CONFLICT.
+- asmh/adapters/sdk.py LEASE_REASONS + lease_lost(status, problem); shim.py stops only on a 409 naming a lease reason
+  (or none, fail safe for an older control plane). Other 409s (IDEMPOTENCY_KEY_REUSED, STATE_CONFLICT) fail that
+  delivery only (DeliveryFailed; the Pi propose tool reports NOT_DELIVERED and the agent may resend).
+- Tests (test_k1_shim): three concurrent deliveries of one key all get the first ack and the effect runs once (fails
+  without the per-key lock: [409, 409, 202]); 409 reasons; an effect conflict is STATE_CONFLICT and the first key
+  still replays. Composed on A's ws-exit-cp21-wip 0dbc4a1: K1, CR-0013/0020 endpoint, runflow, Pi, scripted agent,
+  structural conformance, trial runtime: 386 passed.
+- Limitation: the per-key lock is in-process (one control plane process, as composed); across processes the
+  stored-answer replay after a Conflict covers a duplicate that lost the race once the first has committed.
+
+## cp17ab: loop effects off the permission path (A's cold review 4 N4-05) and the loop monitor on the production Pi path (Dec 18)
+
+- A's patch applied verbatim (asmh/adapters/runflow.py, asmh/context/loop.py, tests/dev/test_pi_adapter.py):
+  RunLoopMonitor.observe = verdict() (in-memory, thread-safe) + record() (warning, or checkpoint + T07);
+  LoopCheckedDecider(effects=) returns the decision from the verdict and hands the trajectory write and record() to
+  the port (A passes PlaneLock.defer). Without the port, behaviour is unchanged.
+- A's worker found (pre-existing): no production code passed loop_monitor=, so the Pi path composed no
+  LoopCheckedDecider, had no control-plane loop detection (S1.8.3) and recorded no run trajectory for D's
+  MonitorEnforcer audit. PiTrial.bind now composes RunLoopMonitor(cp.engine, checkpoint=<the trial's run
+  checkpoint port>) by default; loop_monitor=False is the only opt-out. Test: test_scripted_agent real run repeating
+  one shell call: record:loop_warning (count 3), task SUSPENDED via T07, trajectory has every call.
+- B cp45 treats an undeclared transport as paid: the scripted-model transports in C's tests (test_scripted_agent,
+  test_pi_trial, test_pi_composed, test_cr0014_workdir, test_model_provenance) are wrapped in ScriptedTransport.
+- Composed on A's ws-exit-cp21-wip 34c94fd: scripted_agent, model_provenance, pi_adapter, pi_composed, pi_trial,
+  cr0014_workdir, runflow, k1_shim, k1_wiring, trial_runtime, tool_admission: 212 passed.

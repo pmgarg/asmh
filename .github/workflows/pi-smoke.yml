@@ -1,8 +1,10 @@
 # Workstream C (S1.6.2): one real-model smoke run of the composed Pi path on the owner's self-hosted runner.
 # Manual dispatch ONLY (never push or pull_request, so fork code never reaches the owner's machine). The model key
 # stays on the runner (~/.config/asmh/anthropic-api-key, read by tools/pi_smoke.py, never printed or passed as an
-# argument). Spend: the dispatch names an OPEN reservation in governance/budget/model-spend.json; the aggregate
-# cap is checked first and tools/pi_smoke.py refuses a budget above the reservation (cap 1 USD per smoke run).
+# argument). Spend: the dispatch names an OPEN reservation in governance/budget/model-spend.json as on the protected
+# governance/phase1-controls ref (fetched to the runner, ASMH_MODEL_LEDGER; cold review cp21 P1-1); the gate binds the
+# run to it (tools/model_budget.py check --reservation --purpose smoke: workstream C, purpose naming pi-smoke.yml,
+# open, single use, at most USD 1, cap counted once) and B's gateway re-checks it in that file before every call.
 name: pi-smoke
 on:
   workflow_dispatch:
@@ -24,10 +26,19 @@ env:
 jobs:
   pi-smoke:
     if: github.repository == 'pmgarg/asmh'
-    runs-on: [self-hosted, linux, kvm]
+    # state is per runner (trial-state key, seal key, consumed-reservation registry): only the runner labelled
+    # asmh-paid runs paid or stateful work, so a reservation is never used once on each runner
+    runs-on: [self-hosted, linux, kvm, asmh-paid]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Authoritative model-spend ledger from the protected governance ref (never the dispatched checkout's copy)
+        env:
+          ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
+        run: |
+          git fetch --no-tags --depth=1 origin +refs/heads/governance/phase1-controls:refs/remotes/origin/governance/phase1-controls
+          git show origin/governance/phase1-controls:governance/budget/model-spend.json > "$ASMH_MODEL_LEDGER"
+          test -s "$ASMH_MODEL_LEDGER"
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - run: uv sync --frozen
       - name: Smoke tool present on this commit
@@ -35,11 +46,14 @@ jobs:
       - name: Aggregate model budget (owner cap across all workstreams and runners; review 2026-12-12 item 7)
         env:
           BUDGET: ${{ inputs.budget_usd }}
-        run: python3 -I tools/model_budget.py check --usd "$BUDGET"
+          LEDGER_RUN: ${{ inputs.ledger_run }}
+          ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
+        run: python3 -I tools/model_budget.py check --reservation "$LEDGER_RUN" --usd "$BUDGET" --purpose smoke --ledger "$ASMH_MODEL_LEDGER"
       - name: Pi runtime image (pinned Node and Pi lockfile, hash-checked)
         run: bash tools/build_pi_image.sh
       - name: One real-model Pi run through B's gateway (spends at most the budget)
         env:
           BUDGET: ${{ inputs.budget_usd }}
           LEDGER_RUN: ${{ inputs.ledger_run }}
-        run: uv run --frozen python tools/pi_smoke.py --budget-usd "$BUDGET" --ledger-run "$LEDGER_RUN"
+          ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
+        run: uv run --frozen python tools/pi_smoke.py --budget-usd "$BUDGET" --ledger-run "$LEDGER_RUN" --ledger-file "$ASMH_MODEL_LEDGER"

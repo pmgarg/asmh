@@ -249,3 +249,22 @@ def test_agent_dependency_installs_outside_admission_are_denied(cmd):
 ])
 def test_workspace_code_without_dependencies_and_non_install_commands_pass(cmd):
     assert floor(cmd) is None, cmd
+
+
+def test_an_installed_tree_with_a_symlink_is_refused(world, tmp_path, monkeypatch):
+    """The tree is copied into sandboxes and microVM drives: a symlink (host-pointing or not) would dangle or leak,
+    so an install that produces one is refused and removed (section 9, D's microVM install path)."""
+    import shutil as sh
+    import asmh.security.dep_install as di
+    wh, target = tmp_path / "wh", tmp_path / "t"
+    _, h = wheel(wh, "asmhdemo", "1.0.0", "X = 'demo'\n")
+    aid = world[2].record(admit(world, [("asmhdemo", "1.0.0", h)])[0])
+    real = di._installer()
+    monkeypatch.setattr(di, "_installer", lambda: [sh.which("sh"), "-c", f'"$@" && ln -s /etc/passwd {target}/evil',
+                                                   "installer", *real])
+    with pytest.raises(InstallRefused, match="symlinks"):
+        install_admitted(aid, admissions=world[2], wheelhouse=wh, target=target)
+    assert not target.exists()
+    monkeypatch.undo()
+    install_admitted(aid, admissions=world[2], wheelhouse=wh, target=target)
+    assert not [p for p in target.rglob("*") if p.is_symlink()]

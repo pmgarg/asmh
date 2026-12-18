@@ -5,7 +5,7 @@ The shim is the runtime's only route to the control plane, and only through the 
 * stamps every message with the shim header `run_id, lease_id, fencing_token, idempotency_key` and validates it
   against its K5 schema before sending, so it never sends a message the control plane must reject for shape;
 * retries a request with the SAME idempotency key (at-least-once delivery, exactly-once effect on the server);
-* sends a heartbeat every 30 s; on REVOKED, a 409, or two failed heartbeats in a row it stops the runtime and then
+* sends a heartbeat every 30 s; on REVOKED, a 409 naming a lease reason (sdk.LEASE_REASONS), or two failed heartbeats in a row it stops the runtime and then
   refuses every further request (K1 s5, A-LLD-01); a paused worker that wakes up therefore cannot act;
 * asks for tool permission with a 250 ms deadline and treats anything but a schema-valid ALLOW or MODIFY for the
   same params digest as DENY (fail closed, K1 s2);
@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from asmh.core.interfaces import ValidationError, bytes_digest, new_id, record_digest
-from asmh.adapters.sdk import (HEARTBEAT_INTERVAL_S, OP_BY_ENDPOINT, PERMISSION_TIMEOUT_S, message_issues, proposal_message_issues,
+from asmh.adapters.sdk import (HEARTBEAT_INTERVAL_S, OP_BY_ENDPOINT, lease_lost, PERMISSION_TIMEOUT_S, message_issues, proposal_message_issues,
                                rfc3339,
                                utcnow, validate_message)
 
@@ -128,9 +128,11 @@ class Shim:
                 last = (None, str(e))
                 time.sleep(min(0.05 * (2 ** attempt), 1.0))
                 continue
-            if status == 409:
+            if lease_lost(status, resp):
                 self._stop("STALE_OR_REVOKED_LEASE")
                 raise RunRevoked("control plane rejected the lease (409)")
+            if status == 409:          # this delivery only (a reused key, a state conflict): the run goes on
+                raise DeliveryFailed(endpoint, status, resp)
             if status >= 500:
                 last = (status, resp)
                 time.sleep(min(0.05 * (2 ** attempt), 1.0))
@@ -301,7 +303,7 @@ class Shim:
         body = {**self._header(f"{self.cfg.run_id}:out:{bytes_digest(data)}"), "name": name,
                 "content_b64": base64.b64encode(data).decode()}
         status, resp = self._send("outputs", body["idempotency_key"], body, self.cfg.request_timeout_s)
-        if status == 409:
+        if lease_lost(status, resp):
             self._stop("STALE_OR_REVOKED_LEASE")
             raise RunRevoked("control plane rejected the lease (409)")
         if status != 200 or not isinstance(resp, Mapping) or resp.get("digest") != bytes_digest(data):

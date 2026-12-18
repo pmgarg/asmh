@@ -306,6 +306,32 @@ class DependencyController:
             return None, e.extensions.get("approval_id")
         return box[-1], None
 
+    def _policy_current(self, subject, root_entry) -> str | None:
+        """The merge-boundary form of `_policy`: `dep.add` decided again under the active bundle with the engine's
+        `recheck` (the same pipeline, no decision-log write), because the merge boundary runs inside the I01 guard's
+        committing transaction, where the store refuses a nested one; the MERGE transition records the outcome (its
+        event, or `request.rejected` with these reasons). It authorises nothing and writes nothing: ALLOW passes; a
+        MODIFY only if the modified action is this exact `dep.add`; an ASK only with an approval already GRANTED for
+        this exact scope and binds (it never requests one); DENY and DEFER refuse. Returns the refusal, or None."""
+        params = {"name": root_entry["name"], "version": root_entry["version"], "hash": root_entry["sha256"],
+                  "registry": "pypi"}
+        inp = self.policy_input(subject, "dep.add", root_entry["name"], params)
+        d = self.pep.engine.recheck(inp)
+        a = inp["action"]
+        if d["decision"] == "ALLOW":
+            return None
+        if d["decision"] == "MODIFY":
+            m = d.get("modified_action") or {}
+            if m.get("type") == a["type"] and m.get("target") == a["target"] and m.get("params") == a["params"]:
+                return None
+            return "dep.add is modified by the active policy: the admitted action is no longer the authorised one"
+        if d["decision"] == "ASK":
+            from asmh.policy.api import ask_binds, binds_digest
+            gid = self.approvals.find_grant(inp["project"]["id"], a["type"], a["target"], a["params_digest"],
+                                            binds_digest(ask_binds(d)))
+            return None if gid else "dep.add needs an approval that is not granted"
+        return f"dep.add is {d['decision']} under the active policy: {list(d.get('reasons') or [])[:5]}"
+
     def _admission_approval(self, view_digest: str, decision: Mapping[str, Any], subject) -> tuple[str | None, str]:
         """(granted id or None, pending/new request id)."""
         binds = {"policy_bundle_digest": decision["bundle"]["digest"]}
@@ -371,13 +397,15 @@ class DependencyController:
         self.registry.fetcher.trail.clear()
         return out[-200:]
 
-    def current(self, admission_id: str, *, subject: Mapping[str, Any]) -> Any:
+    def current(self, admission_id: str, *, subject: Mapping[str, Any], logged: bool = True) -> Any:
         """Re-establish the current authority of a committed admission, as at install and at the merge boundary:
         the record (written by the admission service, not rewritten, not revoked, approvals still granted and
         unexpired), the registry facts re-fetched now from the approved endpoints and re-decided (same artifacts, no
         new DENY, an ALLOW closure still ALLOW, an ASK closure still the reviewed view), and `dep.add` re-enforced under
         the active bundle for the requester recorded at admission (`subject` is the caller, used for nothing that
-        grants authority). Returns the ClosureAdmission; raises InstallRefused otherwise."""
+        grants authority). `logged=False` is the merge boundary's form (`_policy_current`: no write, so it can run
+        inside the I01 guard's transaction); install always re-enforces through the PEP. Returns the
+        ClosureAdmission; raises InstallRefused otherwise."""
         ca = self.admissions.load(admission_id)
         with self.engine.store.read() as u:
             view = thaw(u.projections.get("record:dependency_admission", admission_id).data.get("view") or {})
@@ -396,7 +424,13 @@ class DependencyController:
         root_entry = next(r for r in resolved if r["name"] == _norm(root))
         # dep.add is re-enforced for the subject recorded at admission (the requester), not for the caller: the
         # caller (D's verifier or integration controller) only asks whether that authority still holds
-        decision, pending = self._policy(self.admissions.requester(admission_id), root_entry)
+        requester = self.admissions.requester(admission_id)
+        if not logged:
+            refusal = self._policy_current(requester, root_entry)
+            if refusal is not None:
+                raise InstallRefused(f"dep.add is not currently authorised: {refusal}")
+            return ca
+        decision, pending = self._policy(requester, root_entry)
         if decision is None:
             raise InstallRefused(f"dep.add is not currently authorised (approval {pending} pending)")
         return ca
@@ -498,7 +532,7 @@ def merge_dependency_problems(tree: Path, ctl: "DependencyController", *, subjec
     covered: set[tuple[str, str, str]] = set()
     for aid in ids:
         try:
-            ca = ctl.current(aid, subject=subject)
+            ca = ctl.current(aid, subject=subject, logged=False)
         except (PolicyDenied, ValidationError) as e:
             problems.append(f"admission {aid} is not current: {e}"[:400])
             continue

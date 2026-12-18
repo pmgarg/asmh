@@ -5,18 +5,29 @@
 # only reachable peer is the model gateway (MICROVM_GATEWAY_ONLY). The tap and firewall come from the root-owned
 # helper tools/host/asmh-bench-net (the runner user's only sudo right). No secrets are used: the gateway's
 # credential is a random canary and it has no upstream. Neither verdict is S0.3.7 PASS on its own.
+# Paid steps (manual dispatch only: `trial_budget_usd` OR `baseline_budget_usd`, one paid step per dispatch) spend only
+# under ONE open BENCHMARK reservation (`ledger_run`) of governance/budget/model-spend.json AS ON THE PROTECTED
+# governance/phase1-controls REF (cold review 2 N2-05): the ledger is fetched from that ref to the runner's temp
+# directory (ASMH_MODEL_LEDGER); the gate binds the dispatch to the reservation (tools/model_budget.py check
+# --reservation --purpose benchmark --ledger: workstream A/EXIT, purpose naming benchmark or kvm-bench-env.yml, open,
+# at most USD 10, cap counted once); the paid tool re-checks it for its whole budget and B's RoutedGateway before every
+# call, and claims it in the runner's consumed-reservation registry (single use per process).
 name: kvm-bench-env
 on:
   push:
     branches: ["phase0/s0.3.7", "phase0/s0.3.7-*"]
   workflow_dispatch:
     inputs:
+      ledger_run:
+        description: "OPEN benchmark reservation in governance/budget/model-spend.json (its run field) for the ONE paid step of this dispatch"
+        required: false
+        default: ""
       trial_budget_usd:
-        description: "Run ONE real agent trial through the gateway with this spend cap in USD (empty = no trial)"
+        description: "Run ONE real agent trial through the gateway with this spend cap in USD, <= 10 and <= the reservation (empty = no trial)"
         required: false
         default: ""
       baseline_budget_usd:
-        description: "CR-0006 pipeline baseline: TOTAL spend cap in USD over all four configurations (empty = none)"
+        description: "CR-0006 pipeline baseline: TOTAL spend cap in USD over all four configurations, <= 10 and <= the reservation (empty = none)"
         required: false
         default: ""
       baseline_args:
@@ -53,10 +64,20 @@ env:
 jobs:
   microvm-boot:
     if: github.repository == 'pmgarg/asmh'
-    runs-on: [self-hosted, linux, kvm]
+    # state is per runner (trial-state key, seal key, consumed-reservation registry): only the runner labelled
+    # asmh-paid runs paid or stateful work, so a reservation is never used once on each runner
+    runs-on: [self-hosted, linux, kvm, asmh-paid]
     timeout-minutes: 1440      # a full CR-0006 baseline boots hundreds of microVMs (hours)
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Authoritative model-spend ledger from the protected governance ref (never the dispatched checkout's copy)
+        if: github.event_name == 'workflow_dispatch' && (inputs.trial_budget_usd != '' || inputs.baseline_budget_usd != '')
+        env:
+          ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
+        run: |
+          git fetch --no-tags --depth=1 origin +refs/heads/governance/phase1-controls:refs/remotes/origin/governance/phase1-controls
+          git show origin/governance/phase1-controls:governance/budget/model-spend.json > "$ASMH_MODEL_LEDGER"
+          test -s "$ASMH_MODEL_LEDGER"
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - run: uv sync --frozen
       - name: Host prerequisites
@@ -86,16 +107,22 @@ jobs:
       - name: Console log (gateway)
         if: always()
         run: tail -n 40 "$RUNNER_TEMP/boot-net/console.log" || true
-      - name: Aggregate model budget (owner cap across all workstreams and runners; review 2026-12-12 item 7)
+      - name: Aggregate model budget bound to the dispatch's benchmark reservation (owner cap across all workstreams and runners)
         if: github.event_name == 'workflow_dispatch' && (inputs.trial_budget_usd != '' || inputs.baseline_budget_usd != '')
         env:
           TRIAL: ${{ inputs.trial_budget_usd }}
           BASELINE: ${{ inputs.baseline_budget_usd }}
-        run: python3 -I tools/model_budget.py check --usd "$(python3 -c 'import sys; print(sum(float(x) for x in sys.argv[1:] if x))' "$TRIAL" "$BASELINE")"
+          LEDGER_RUN: ${{ inputs.ledger_run }}
+          ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
+        run: |
+          if [ -n "$TRIAL" ] && [ -n "$BASELINE" ]; then echo "refused: one paid step per dispatch (a reservation is claimed by one process)"; exit 2; fi
+          python3 -I tools/model_budget.py check --reservation "$LEDGER_RUN" --usd "${TRIAL:-$BASELINE}" --purpose benchmark --ledger "$ASMH_MODEL_LEDGER"
       - name: One real agent trial through the gateway (manual dispatch with a budget only; spends money)
         if: github.event_name == 'workflow_dispatch' && inputs.trial_budget_usd != ''
         env:
           BUDGET: ${{ inputs.trial_budget_usd }}
+          ASMH_LEDGER_RUN: ${{ inputs.ledger_run }}
+          ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
         run: |
           uv run --frozen python tools/bench_env.py trial --artefacts "$HOME/.cache/asmh-bench" \
             --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$RUNNER_TEMP/trial" --net-slot 1 --budget-usd "$BUDGET"
@@ -145,6 +172,8 @@ jobs:
           ARGS: ${{ inputs.baseline_args }}
           MODE: ${{ inputs.baseline_mode }}
           PAR: ${{ inputs.parallel }}
+          ASMH_LEDGER_RUN: ${{ inputs.ledger_run }}
+          ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
         timeout-minutes: 1380
         run: |
           case "$MODE" in calibrate|run) ;; *) echo "baseline_mode must be calibrate or run"; exit 2;; esac

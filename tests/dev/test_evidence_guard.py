@@ -95,3 +95,27 @@ def test_guard_registry_entry(store):
 
 def test_producer_is_only_the_controller(signer):  # noqa: F811
     assert EvidenceProducer(signer).identity == CTRL
+
+
+def test_signed_envelopes_are_served_verified_for_replay(store, signer, verifier, tmp_path):  # noqa: F811
+    """A's replay re-verifies signatures itself: envelope() and revocation_envelopes() return the stored signed
+    envelopes, each verified before it is served; a tampered row is refused, not served."""
+    env = store.envelope(E1)
+    assert verifier.verify_evidence(env).record["id"] == E1
+    env["payload"] = "x"                                                    # a copy: the store is unchanged
+    assert verifier.verify_evidence(store.envelope(E1)).record["id"] == E1
+    with pytest.raises(Exception, match="not found"):
+        store.envelope(E3)
+    assert store.revocation_envelopes() == []
+    store.append_revocation(sign_revocation(signer, CTRL, E1, "VERIFIER_DEFECT", {"id": CTRL, "kind": "service"}))
+    (rev,) = store.revocation_envelopes()
+    assert verifier.verify_revocation(rev).record["evidence_id"] == E1
+    raw = sqlite3.connect(tmp_path / "ev.sqlite")
+    (e2,) = raw.execute("SELECT envelope FROM evidence WHERE evidence_id = ?", (E2,)).fetchone()
+    bad = json.loads(e2)
+    bad["signatures"][0]["sig"] = bad["signatures"][0]["sig"][::-1]
+    raw.execute("INSERT INTO evidence (record_id, kind, evidence_id, subject_key, outcome, signer, payload_digest, "
+                "envelope) VALUES (?,?,?,?,?,?,?,?)", (E3, "EVIDENCE", E3, "k", "PASS", CTRL, "d", json.dumps(bad)))
+    raw.close()
+    with pytest.raises(Exception):  # noqa: B017 - the verifier's own refusal type
+        store.envelope(E3)
