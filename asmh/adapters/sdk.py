@@ -33,6 +33,20 @@ from asmh.schemas import k5
 # /v1/runs/{runId}/... paths of openapi.yaml differ (FR-RT-14, CHK-03 for the implementation).
 
 
+# the 409 reasons that mean the run's lease is gone (K1 s5): the shim stops the runtime only on these
+LEASE_REASONS = frozenset({"STALE_FENCING_TOKEN", "LEASE_REVOKED", "LEASE_EXPIRED"})
+
+
+def lease_lost(status: int | None, problem: Any) -> bool:
+    """A B2 answer that means the lease is gone: a 409 naming a lease reason, or a 409 naming none (an older or
+    foreign control plane: fail safe, the run stops). A 409 naming another reason (IDEMPOTENCY_KEY_REUSED,
+    STATE_CONFLICT) refuses that one delivery only."""
+    if status != 409:
+        return False
+    reason = problem.get("reason") if isinstance(problem, Mapping) else None
+    return not isinstance(reason, str) or reason in LEASE_REASONS
+
+
 @dataclass(frozen=True)
 class K1Op:
     op: str
