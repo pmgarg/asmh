@@ -225,6 +225,14 @@ def entity_problems(data: Mapping[str, Any], state: str, *, raise_: bool = False
     return issues
 
 
+def content_problems(data: Mapping[str, Any]) -> list[str]:
+    """FR-RQ-02 / AT-FR-RQ-02: what the requirement content lacks to be submitted for (or bound by) a SPEC approval:
+    the K5 requirement entity checked as content, whatever its state (a priority MANDATORY/PREFERRED/OPTIONAL, at
+    least one acceptance criterion, title, statement, kind, version). The state-only rule (an APPROVED requirement
+    names its approver) is not content and is left to the state machine."""
+    return entity_problems(data, "DRAFT")
+
+
 # ----------------------------------------------------------------------------------------- SPEC binding and sign-off
 
 def spec_binding(data: Mapping[str, Any]) -> str:
@@ -275,8 +283,8 @@ def requirement_binds(view: Any, requirement_id: str) -> dict[str, Any] | None:
     if p is None or p.state in NOT_CURRENT:
         return None
     d = thaw(p.data)
-    if review_binding_problem(d):
-        return None
+    if review_binding_problem(d) or content_problems(d):
+        return None                     # FR-RQ-02: no priority or no criteria binds nothing, on every Q01 path
     digests = [spec_binding(d), record_digest(d["review"])]
     if not d.get("derived_from"):
         # CR-0021 section 10: the request coverage report is bound by its own digest; a report that no longer
@@ -424,6 +432,9 @@ def spec_submit_problems(data: Mapping[str, Any], state: str, review: Mapping[st
     errs = []
     if state != "DRAFT":
         errs.append(f"requirement is {state}, not DRAFT")
+    content = content_problems(d)
+    if content:
+        errs.append(f"requirement content is not a valid K5 requirement (FR-RQ-02): {content[:3]}")
     if not d.get("criteria") or d.get("lint_errors"):
         errs.append(f"criteria missing or lint errors: {d.get('lint_errors')}")
     if not review:
