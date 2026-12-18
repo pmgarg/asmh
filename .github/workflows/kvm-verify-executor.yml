@@ -14,8 +14,8 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: kvm-runner
+concurrency:                                # $0 checks: one per workflow and ref, so both KVM runners are used
+  group: kvm-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 env:
   UV_FROZEN: "1"
