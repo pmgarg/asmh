@@ -346,8 +346,8 @@ class _FakeFirecrackerVsock:
                     c.close()
                     continue
                 if self.ports[port] is None:
+                    self.done.set()                 # before the answer: the controller returns on reading it
                     c.sendall(b"OK 1073741824\n")
-                    self.done.set()
                     c.close()
                     continue
                 try:

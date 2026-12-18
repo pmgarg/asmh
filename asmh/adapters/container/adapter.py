@@ -183,7 +183,16 @@ class ContainerAdapter(AdapterBase):
         return self.rt.running(self.rt.name_for(run_id))
 
     def destroy(self, run_id: str, *, reason: str) -> None:
-        self.rt.remove(self.rt.name_for(run_id))
+        # FR-RT-06 (checkpoint 24 round 3): a runtime with its own destroy (B's MicrovmRuntime) returns only when the
+        # sandbox is gone (its VMM reaped, the run's isolation record ended) and raises otherwise, so the caller (the
+        # cancellation controller's timeout guard, the adapter manager's forced cancel) never records it destroyed
+        # early; the reason says whether the run missed its cancel deadline (killed at once). The container CLI
+        # removes with `rm -f`.
+        destroy = getattr(self.rt, "destroy", None)
+        if callable(destroy):
+            destroy(self.rt.name_for(run_id), reason=reason)
+        else:
+            self.rt.remove(self.rt.name_for(run_id))
         for store in STORE_MOUNT:
             d = self._stores / store / run_id
             if d.is_dir() and not d.is_symlink():
@@ -200,13 +209,20 @@ class ContainerAdapter(AdapterBase):
 
     # ------------------------------------------------------------------ NFR-SE-03 (checkpoint 24 round 2)
     def secret_scan(self, run_id: str, secrets: Sequence[str | bytes]) -> dict[str, Any]:
-        """Host-side scan of the run's LIVE sandbox (filesystem as the sandbox sees it, environment, memory of every
-        process) for secret material (asmh.security.api.scan_container). Only for the container runtime: a microVM's
-        memory is its guest's, scanned on the KVM runner."""
+        """Host-side scan of the run's LIVE sandbox for secret material: a container's filesystem as the sandbox sees
+        it, environment and memory of every process (asmh.security.api.scan_container); a microVM's drive images,
+        VMM and guest environment and the VMM's memory, which holds the guest's (B's MicrovmRuntime.secret_scan,
+        checkpoint 24 round 3). A runtime with neither is refused."""
+        return self._scan(self.rt.name_for(run_id), secrets)
+
+    def _scan(self, name: str, secrets: Sequence[str | bytes]) -> dict[str, Any]:
+        scan = getattr(self.rt, "secret_scan", None)
+        if callable(scan):
+            return scan(name, secrets)
         if self.isolation != "container":
-            raise LaunchRefused("secret_scan scans container sandboxes; a microVM is scanned on the KVM runner")
+            raise LaunchRefused(f"no host-side secret scan for a {self.isolation} sandbox (fail closed)")
         from asmh.security.api import scan_container
-        return scan_container(self.rt.name_for(run_id), secrets)
+        return scan_container(name, secrets)
 
     def live_scan(self, workspace: Path, secrets: Sequence[str | bytes], *, seconds: int = 60) -> dict[str, Any]:
         """The conformance probe's live half: a fresh sandbox of this runtime (the run flags, idle), scanned from the
@@ -222,8 +238,7 @@ class ContainerAdapter(AdapterBase):
             t0 = time.monotonic()
             while not self.rt.running(name) and time.monotonic() - t0 < 30:
                 time.sleep(0.2)
-            from asmh.security.api import scan_container
-            return scan_container(name, secrets)
+            return self._scan(name, secrets)
         finally:
             self.rt.remove(name)
 

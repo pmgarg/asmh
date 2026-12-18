@@ -46,7 +46,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from asmh.core.api import Conflict, PolicyDenied, ValidationError, record_digest, thaw
+from asmh.core.api import Conflict, PolicyDenied, Unavailable, ValidationError, record_digest, thaw
 
 KIND = "microvm"
 ISOLATION_CLASS = "MICROVM"
@@ -64,6 +64,11 @@ INIT_SRC = Path(__file__).resolve().parent / "guest" / "agent_init.py"
 BOOT_ARGS = f"console=ttyS0 reboot=k panic=1 pci=off ro quiet init={INIT_PATH}"
 DEFAULT_VM = {"vcpu": 2, "mem_mib": 2048}
 REMOVE_GRACE_S = 20.0           # remove(): how long a running guest may take to finish its own exit
+# FR-RT-06 (checkpoint 24 round 3): the destroys of a run that missed its cancel deadline (the cancellation
+# controller's K2 R11 timeout guard, the adapter manager's K1 s7 forced cancel). The run already had its K1 cancel
+# deadline plus grace: its VMM is killed at once, with no further grace for a guest exit.
+FORCED_DESTROY_REASONS = frozenset({"cancel.timeout", "cancel deadline missed", "invalid cancel-result"})
+DESTROY_WAIT_S = 120.0          # destroy(): how long the VMM may take to be reaped and the run's record to end
 MAX_UNIX_PATH = 107                    # sun_path is 108 bytes including the terminating NUL
 _RUN_NAME = re.compile(r"^asmh-run_([0-9a-z]{26})$")
 
@@ -359,6 +364,13 @@ class _Vm:
     done: threading.Event = field(default_factory=threading.Event)
     removed: threading.Event = field(default_factory=threading.Event)
     keep_console: Path | None = None  # where a failed VM's console is kept for diagnosis
+    # what the VM was booted with, for the host-side secret scan (NFR-SE-03): the rootfs, every drive image, the
+    # guest's configured environment, the host directories mounted, and the guest memory size
+    rootfs: Path | None = None
+    drives: list[dict[str, Any]] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    hosts: list[str] = field(default_factory=list)
+    mem_mib: int = 0
     _cleaned: threading.Lock = field(default_factory=threading.Lock)
 
     def cleanup(self) -> None:
@@ -381,9 +393,10 @@ class MicrovmRuntime:
 
     def __init__(self, artefacts: Path | str, runs_root: Path | str, *, recorder: IsolationRecorder | None = None,
                  host: str | None = None, vm: Mapping[str, int] | None = None,
-                 docker: Sequence[str] = ("docker",), remove_grace_s: float = REMOVE_GRACE_S):
+                 docker: Sequence[str] = ("docker",), remove_grace_s: float = REMOVE_GRACE_S,
+                 destroy_wait_s: float = DESTROY_WAIT_S):
         self.artefacts, self.root = Path(artefacts), Path(runs_root)
-        self.remove_grace_s = float(remove_grace_s)
+        self.remove_grace_s, self.destroy_wait_s = float(remove_grace_s), float(destroy_wait_s)
         worst = len(os.fsencode(str(self.root.resolve()))) + len(f"/{name_for('run_' + '0' * 26)}-xxxxxxxx/v.sock_65535")
         if worst > MAX_UNIX_PATH:
             raise ValidationError(f"runs_root {self.root} is too long: the VM's vsock socket paths would be {worst} "
@@ -530,6 +543,74 @@ class MicrovmRuntime:
         if vm.done.is_set():
             vm.cleanup()
 
+    def destroy(self, name: str, *, reason: str, wait_s: float | None = None) -> dict[str, Any]:
+        """The sandbox port's destroy (FR-RT-06; K1 s7 / K2 R11 timeout guard): the VM is gone when this returns.
+
+        A forced destroy (`FORCED_DESTROY_REASONS`: a run that missed its cancel deadline) kills the VMM at once; any
+        other destroy gives a running guest the bounded `remove_grace_s` to finish its own exit first (as `remove`).
+        Then it waits until the VMM process has exited and been reaped, and the harvest has ended the run's isolation
+        record (FAILED for a killed VM, never left BOOTING). Only then is the VM forgotten and its directory deleted.
+        If the VMM is still there after `wait_s`, `Unavailable` is raised and the VM stays known, so the caller's next
+        attempt kills it again (the cancellation controller retries on its next tick and records R11 only after a
+        destroy that returned). An unknown name (never started, or already destroyed) is a no-op. `wait_s` defaults to
+        the runtime's `destroy_wait_s`."""
+        wait_s = self.destroy_wait_s if wait_s is None else float(wait_s)
+        with self._lock:
+            vm = self._vms.get(name)
+        if vm is None:
+            return {"name": name, "known": False}
+        vm.removed.set()
+        proc = vm.proc
+        killed = False
+        if proc is not None and proc.poll() is None:
+            if reason in FORCED_DESTROY_REASONS or not vm.done.wait(timeout=max(0.0, self.remove_grace_s)):
+                proc.kill()
+                killed = True
+        if not vm.done.wait(timeout=max(0.0, wait_s)) or (proc is not None and proc.returncode is None):
+            raise Unavailable(f"microVM {name} not destroyed: its VMM (pid {getattr(proc, 'pid', None)}) is still "
+                              f"running or its run was not harvested after {wait_s:.0f} s ({reason})")
+        with self._lock:
+            if self._vms.get(name) is vm:
+                del self._vms[name]
+        vm.cleanup()
+        return {"name": name, "known": True, "reason": reason, "killed": killed,
+                "vmm_pid": None if proc is None else proc.pid,
+                "vmm_exit": None if proc is None else proc.returncode, "state": vm.state, "error": vm.error}
+
+    def vmm_pid(self, name: str) -> int | None:
+        """The host pid of the VM's Firecracker process while it runs (None: no such VM, or it has ended)."""
+        with self._lock:
+            vm = self._vms.get(name)
+        if vm is None or vm.proc is None or vm.proc.poll() is not None:
+            return None
+        return vm.proc.pid
+
+    def secret_scan(self, name: str, secrets: Iterable[str | bytes]) -> dict[str, Any]:
+        """NFR-SE-03 on a microVM sandbox: the host-side scan of the RUNNING VM (asmh.security.sandbox_scan
+        scan_microvm): the memory of its Firecracker process, which holds the guest's whole memory, the VMM's
+        environment and the guest's configured environment, every drive image it booted (rootfs, spec, status, each
+        mount's drive) and the host directories mounted into it. A VM that is not running cannot be scanned (error,
+        never a pass)."""
+        from asmh.security.sandbox_scan import scan_microvm
+        with self._lock:
+            vm = self._vms.get(name)
+        if vm is None or vm.proc is None or vm.done.is_set() or vm.proc.poll() is not None:
+            raise Unavailable(f"no running microVM {name} to scan")
+        # the VMM maps the guest memory as it creates the VM: a scan before that would see only the VMM's own heap
+        # (scan_microvm then fails it as unreadable); wait a bounded time for the mapping
+        t0 = time.monotonic()
+        while not _guest_mapped(vm.proc.pid, vm.mem_mib << 20) and vm.proc.poll() is None \
+                and time.monotonic() - t0 < GUEST_MAP_WAIT_S:
+            time.sleep(0.1)
+        images = ([("rootfs", vm.rootfs)] if vm.rootfs is not None else []) + [
+            (x["drive_id"], Path(x["image"])) for x in vm.drives]
+        out = scan_microvm(vm.proc.pid, secrets, drives=images, config_env=vm.env, mounts=vm.hosts,
+                           guest_mem_bytes=vm.mem_mib << 20)
+        if vm.proc.poll() is not None:              # the VM ended during the scan: its memory was not all read
+            out["unreadable"].append(f"memory:the VMM of {name} exited during the scan")
+            out["ok"] = False
+        return {"vm": name, **out}
+
     def start_detached(self, name: str, image: str, argv: Sequence[str], flags: Sequence[str]) -> tuple[bool, str]:
         with self._lock:
             if name in self._vms:
@@ -635,7 +716,10 @@ class MicrovmRuntime:
         if problems:
             raise PolicyDenied(f"agent VM config refused: {problems}")
         (d / "vm.json").write_text(json.dumps(cfg, indent=1))
-        vm = _Vm(name, run_id, d, keep_console=self.root / f"{name}.console.log")
+        vm = _Vm(name, run_id, d, keep_console=self.root / f"{name}.console.log", rootfs=rootfs,
+                 drives=[{"drive_id": "status", "image": str(d / "status.ext4")}]
+                 + [{"drive_id": x["drive_id"], "image": x["image"]} for x in drives],
+                 env=dict(env), hosts=[m["host"] for m in spec.mounts if m["kind"] in ("dir", "file")], mem_mib=mem)
         for s in sockets:
             vm.relays.append(_relay(f"{d / 'v.sock'}_{s['port']}", s["host"]))
         rec = {"status": "BOOTING", "isolation_class": ISOLATION_CLASS, "executor": EXECUTOR,
@@ -729,6 +813,24 @@ class MicrovmRuntime:
                 last = e
                 time.sleep(0.2 * (attempt + 1))
         raise last  # type: ignore[misc]
+
+
+GUEST_MAP_WAIT_S = 30.0
+
+
+def _guest_mapped(pid: int, size: int) -> bool:
+    """The process has a readable mapping of at least `size` bytes (the guest memory of a running VMM)."""
+    try:
+        maps = Path(f"/proc/{pid}/maps").read_text().splitlines()
+    except OSError:
+        return False
+    for line in maps:
+        parts = line.split()
+        if len(parts) >= 2 and "r" in parts[1]:
+            lo, hi = (int(x, 16) for x in parts[0].split("-"))
+            if hi - lo >= size:
+                return True
+    return False
 
 
 def _relay(listen_path: str, target: str) -> socket.socket:

@@ -3,27 +3,27 @@
   "rows": {
     "FR-RT-06": {
       "blocked_on": "KVM",
-      "reason": "cancel within the timeout, the conformance cancel deadline and the timeout path (sandbox destroyed, lease revoked) are proven on the container runtime (test_at_recovery_cancel.py); destroying a microVM on the timeout path needs the KVM runner"
+      "reason": "cancel within the timeout, the conformance cancel deadline and the timeout path (sandbox destroyed, lease revoked) are proven on the container runtime (test_at_recovery_cancel.py); the microVM timeout path is built (MicrovmRuntime.destroy: forced kill, VMM reaped and isolation record ended before R11; host-side tests in test_cp24_microvm_cancel_scan.py) and waits for its KVM run (kvm-eval-trial, kvm-role-sandbox; cells per AT in candidates/integration/cp24-kvm-cells.md)"
     },
     "FR-POL-07": {
       "blocked_on": "KVM",
-      "reason": "needs the kvm-role-sandbox workflow run on the candidate"
+      "reason": "needs the kvm-role-sandbox workflow run on the candidate (cells per AT in candidates/integration/cp24-kvm-cells.md)"
     },
     "FR-RT-10": {
       "blocked_on": "KVM",
-      "reason": "needs the kvm-role-sandbox workflow run on the candidate"
+      "reason": "needs the kvm-role-sandbox workflow run on the candidate (cells per AT in candidates/integration/cp24-kvm-cells.md)"
     },
     "NFR-SE-01": {
       "blocked_on": "KVM",
-      "reason": "needs the kvm-role-sandbox workflow run on the candidate"
+      "reason": "needs the kvm-role-sandbox workflow run on the candidate (cells per AT in candidates/integration/cp24-kvm-cells.md); the clause 'on every release of the harness' has no release gate in phase 1 (owner/CR decision)"
     },
     "FR-RL-05": {
       "blocked_on": "KVM",
-      "reason": "needs the kvm-role-sandbox workflow run on the candidate"
+      "reason": "needs the kvm-role-sandbox workflow run on the candidate (cells per AT in candidates/integration/cp24-kvm-cells.md)"
     },
     "NFR-SE-03": {
       "blocked_on": "KVM",
-      "reason": "host-side filesystem, environment and memory-dump scans of live container sandboxes are composed into the conformance probe and proven (test_at_secrets.py); a microVM sandbox (the guest memory of its VMM process) is not scanned yet: to be built and proven on the KVM runner"
+      "reason": "host-side filesystem, environment and memory-dump scans of live container sandboxes are composed into the conformance probe and proven (test_at_secrets.py); the microVM scan (scan_microvm: the VMM's memory with the guest's, environments, drive images, mounts) is built and composed into the adapter's secret_scan and live_scan (host-side tests in test_cp24_microvm_cancel_scan.py) and waits for its KVM run (kvm-eval-trial, kvm-role-sandbox; cells per AT in candidates/integration/cp24-kvm-cells.md)"
     },
     "FR-RT-12": {
       "blocked_on": "CR",
