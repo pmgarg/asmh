@@ -396,10 +396,12 @@ def file_sha256(path: str | os.PathLike) -> str:
     return "sha256:" + h.hexdigest()
 
 
-def tree_digest(root: str | os.PathLike, *, skip: Iterable[str | os.PathLike] = ()) -> str:
+def tree_digest(root: str | os.PathLike, *, skip: Iterable[str | os.PathLike] = (), follow_links: bool = False) -> str:
     """SHA-256 over every file of `root` (relative path, kind, executable bit, content or link target), bytecode
     caches excluded (bytecode is verified against its source when it is loaded, and never read after
-    isolate_bytecode). `skip`: directories left out (each bound separately)."""
+    isolate_bytecode). `skip`: directories left out (each bound separately). `follow_links`: a link to a regular
+    file is bound by its target's content too (the standard library: Debian/Ubuntu link `sitecustomize.py` to
+    /etc, which runs at every start-up)."""
     root = Path(root)
     skipped = {Path(s).resolve() for s in skip}
     h = hashlib.sha256()
@@ -413,7 +415,10 @@ def tree_digest(root: str | os.PathLike, *, skip: Iterable[str | os.PathLike] = 
             rel = p.relative_to(root).as_posix().encode("utf-8", "surrogateescape")
             st = os.lstat(p)
             if stat.S_ISLNK(st.st_mode):
-                h.update(b"L " + rel + b"\0" + os.fsencode(os.readlink(p)) + b"\n")
+                target = b""
+                if follow_links and os.path.isfile(p):
+                    target = b" " + file_sha256(Path(os.path.realpath(p))).encode()
+                h.update(b"L " + rel + b"\0" + os.fsencode(os.readlink(p)) + target + b"\n")
             elif stat.S_ISREG(st.st_mode):
                 h.update(b"F " + rel + (b" x" if st.st_mode & 0o111 else b" -") + b"\0"
                          + file_sha256(p).encode() + b"\n")
@@ -426,6 +431,14 @@ def _real(p: str) -> Path:
 
 def _inside(p: Path, root: Path) -> bool:
     return p == root or root in p.parents
+
+
+def _stdlib_link(f: str, stdlib: list[Path]) -> bool:
+    """A module file that is a symbolic link placed in the standard library directory itself (Debian/Ubuntu's
+    `sitecustomize.py` -> /etc/python3.X/): the link and its target's content are bound by stdlib_sha256
+    (tree_digest follow_links), so the module is the installation's, not an unexpected input."""
+    lexical = _real(os.path.dirname(os.path.abspath(f))) / os.path.basename(f)
+    return os.path.islink(lexical) and os.path.isfile(lexical) and any(lexical.parent == s for s in stdlib)
 
 
 def _base_paths() -> dict:
@@ -658,7 +671,7 @@ def interpreter_identity(repo: str | os.PathLike, *, sys_path: Iterable[str] | N
             if rel not in tracked:
                 unexpected.append(f"module {name}: loaded from {rel}, not a tracked file of the checkout")
                 continue
-        elif not (_inside(p, prefix) or any(_inside(p, s) for s in stdlib)):
+        elif not (_inside(p, prefix) or any(_inside(p, s) for s in stdlib) or _stdlib_link(f, stdlib)):
             unexpected.append(f"module {name}: loaded from {p}, outside the checkout, the environment and the "
                               "standard library")
             continue
@@ -684,7 +697,8 @@ def interpreter_identity(repo: str | os.PathLike, *, sys_path: Iterable[str] | N
             "sha256:" + hashlib.sha256("\n".join(tree_digest(s) for s in site).encode()).hexdigest(),
             "base_prefix": str(base),
             "stdlib_sha256": "sha256:" + hashlib.sha256("\n".join(
-                tree_digest(s, skip=[*site, _real(_base_paths()["purelib"]), _real(_base_paths()["platlib"])])
+                tree_digest(s, skip=[*site, _real(_base_paths()["purelib"]), _real(_base_paths()["platlib"])],
+                            follow_links=True)
                 for s in stdlib).encode()).hexdigest(),
             "unexpected": _limited(sorted(set(unexpected)))}
 

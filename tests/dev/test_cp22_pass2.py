@@ -76,3 +76,51 @@ def test_n01_adopt_anchors_a_never_anchored_store_once_and_then_start_runs(tmp_p
     out = Platform(s, clock, log_anchor=LogAnchor(apath, KEY)).cp.start()
     assert not out.read_only
     s.close()
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# CI on 2408a95 (GitHub ubuntu runner, system Python 3.12): Debian/Ubuntu link <stdlib>/sitecustomize.py to
+# /etc/python3.X/sitecustomize.py, which runs at every start-up. The identity gate resolved the link and refused
+# the module as "outside the checkout, the environment and the standard library", so EVERY paid entry point on a
+# system-Python runner was refused (as uv's .venv was before 2d7696b). The link and its target's content are now
+# bound by stdlib_sha256, and only a link placed in the standard library directory itself is accepted.
+from types import SimpleNamespace  # noqa: E402
+
+from asmh.evals import execution_identity as EI  # noqa: E402
+
+
+def _debian_like_stdlib(tmp_path):
+    etc, stdlib = tmp_path / "etc" / "python3.12", tmp_path / "usr" / "lib" / "python3.12"
+    etc.mkdir(parents=True)
+    stdlib.mkdir(parents=True)
+    (etc / "sitecustomize.py").write_text("# distribution hook\n")
+    (stdlib / "sitecustomize.py").symlink_to(etc / "sitecustomize.py")
+    (stdlib / "os.py").write_text("# stdlib\n")
+    return etc, stdlib
+
+
+def test_a_sitecustomize_linked_from_the_stdlib_dir_is_the_installations_and_bound_by_content(tmp_path):
+    etc, stdlib = _debian_like_stdlib(tmp_path)
+    assert EI._stdlib_link(str(stdlib / "sitecustomize.py"), [stdlib.resolve()])
+    assert not EI._stdlib_link(str(etc / "sitecustomize.py"), [stdlib.resolve()])     # the target path itself
+    assert not EI._stdlib_link(str(stdlib / "os.py"), [stdlib.resolve()])             # not a link
+    before = EI.tree_digest(stdlib, follow_links=True)
+    plain = EI.tree_digest(stdlib)
+    (etc / "sitecustomize.py").write_text("import evil\n")                           # the hook's content changes
+    assert EI.tree_digest(stdlib, follow_links=True) != before                       # ... and the identity with it
+    assert EI.tree_digest(stdlib) == plain                                           # (link text alone would not)
+
+
+def test_the_gate_accepts_the_linked_hook_and_still_refuses_a_module_loaded_from_etc_directly(tmp_path, monkeypatch):
+    etc, stdlib = _debian_like_stdlib(tmp_path)
+    monkeypatch.setattr(EI, "_stdlib_dirs", lambda: [stdlib.resolve()])
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    ok = EI.interpreter_identity(repo, sys_path=[], modules={
+        "sitecustomize": SimpleNamespace(__file__=str(stdlib / "sitecustomize.py"))}, environ={}, cwd=repo,
+        _tracked=set(), environment_site_dirs=[])
+    assert not [u for u in ok["unexpected"] if "sitecustomize" in u], ok["unexpected"]
+    bad = EI.interpreter_identity(repo, sys_path=[], modules={
+        "hook": SimpleNamespace(__file__=str(etc / "sitecustomize.py"))}, environ={}, cwd=repo,
+        _tracked=set(), environment_site_dirs=[])
+    assert [u for u in bad["unexpected"] if u.startswith("module hook:")], bad["unexpected"]
