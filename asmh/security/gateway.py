@@ -123,6 +123,11 @@ class Budget:
                                    f"(remaining {self.total - self.spent - self.reserved:.6f})")
             self.reserved += amount
 
+    def release(self, reserved: float) -> None:
+        """Give back a reservation whose call was never forwarded (refused after `reserve`)."""
+        with self._lock:
+            self.reserved -= reserved
+
     def settle(self, reserved: float, actual: float) -> float:
         """Charge the reported actual cost (even above the reservation: the overrun is recorded, never hidden);
         an unknown cost (NaN) keeps the whole reservation."""
@@ -254,6 +259,12 @@ def parse_usage(content_type: str, body: bytes) -> dict | None:
         return None
 
 
+class Authority(Protocol):
+    """A reservation's aggregate spend account (asmh.security.reservation_registry.Authority)."""
+    def reserve(self, amount_usd: float) -> str: ...
+    def settle(self, ticket: str, charged_usd: float) -> None: ...
+
+
 class Transport(Protocol):
     def __call__(self, path: str, headers: dict[str, str], body: bytes) -> tuple[int, str, bytes]: ...
 
@@ -293,6 +304,7 @@ class ModelGateway:
         self.budget = Budget(cfg.budget_usd)
         self.transport = transport or PinnedHTTPS(cfg.upstream_host, cfg.upstream_port, self.policy)
         self.records: list[UsageRecord] = []
+        self.unsettled = 0                # calls whose aggregate settlement could not be recorded (held at maximum)
         self._lock = threading.Lock()
 
     def _log(self, rec: UsageRecord) -> None:
@@ -302,7 +314,19 @@ class ModelGateway:
                 with open(self.cfg.usage_log, "a", encoding="utf-8") as f:
                     f.write(json.dumps(asdict(rec), sort_keys=True) + "\n")
 
-    def handle(self, path: str, headers: Mapping[str, str], body: bytes) -> tuple[int, str, bytes]:
+    def handle(self, path: str, headers: Mapping[str, str], body: bytes, *,
+               authority: "Authority | None" = None) -> tuple[int, str, bytes]:
+        """Forward one request. `authority` (checkpoint 22 CP21-05): the reservation's ONE aggregate account
+        (asmh.security.reservation_registry.Authority, bound by B's RoutedGateway on a paid route): the call's maximum
+        is held in it, after this gateway's own Budget, before anything is forwarded (refusal: 429, nothing
+        forwarded), and settled there with the same charge as here. The provider's own upstream (PinnedHTTPS) is
+        never reached without one: a bare ModelGateway has no reservation."""
+        if authority is None and isinstance(self.transport, PinnedHTTPS):
+            why = ("[AUTHORITY] the provider upstream is reached only through a reservation's aggregate account "
+                   "(B's RoutedGateway on a paid route); a bare model gateway has none")
+            self._log(UsageRecord(time.time(), path, "", 403, 0.0, 0.0, refused=why))
+            return 403, "application/json", json.dumps({"error": {"type": "gateway_refused",
+                                                                  "message": why}}).encode()
         try:
             model, max_tokens = check_request(self.cfg, path, body)
         except (PolicyDenied, ValidationError) as e:
@@ -317,6 +341,18 @@ class ModelGateway:
             self._log(UsageRecord(time.time(), path, model, 429, 0.0, 0.0, refused=str(e)))
             return 429, "application/json", json.dumps({"error": {"type": "budget_exhausted",
                                                                   "message": str(e)}}).encode()
+        ticket = None
+        if authority is not None:
+            try:
+                ticket = authority.reserve(reserve)
+            except PolicyDenied as e:
+                self.budget.release(reserve)
+                self._log(UsageRecord(time.time(), path, model, 429, 0.0, 0.0, refused=str(e)))
+                return 429, "application/json", json.dumps({"error": {"type": "budget_exhausted",
+                                                                      "message": str(e)}}).encode()
+            except BaseException:
+                self.budget.release(reserve)
+                raise
         fwd = {k: v for k, v in ((k.lower(), v) for k, v in headers.items()) if k in FORWARD_HEADERS}
         fwd.setdefault("content-type", "application/json")
         fwd.setdefault("anthropic-version", "2023-06-01")
@@ -325,6 +361,7 @@ class ModelGateway:
             status, ctype, rbody = self.transport(path, fwd, body)
         except Exception as e:                       # noqa: BLE001 - outcome unknown: keep the full reservation
             charged = self.budget.settle(reserve, float("nan"))
+            self._settle_authority(authority, ticket, charged)
             self._log(UsageRecord(time.time(), path, model, 502, reserve, charged, refused=f"upstream: {type(e).__name__}"))
             return 502, "application/json", json.dumps({"error": {"type": "gateway_upstream_error",
                                                                   "message": type(e).__name__}}).encode()
@@ -333,9 +370,21 @@ class ModelGateway:
             charged = self.budget.settle(reserve, actual_usd(usage, price, unsplit_write_factor=write_factor(body)))
         else:
             charged = self.budget.settle(reserve, float("nan"))
+        self._settle_authority(authority, ticket, charged)
         self._log(UsageRecord(time.time(), path, model, status, reserve, charged, usage_reported=usage is not None,
                               over_reservation=charged > reserve + 1e-12, **(usage or {})))
         return status, ctype, rbody
+
+    def _settle_authority(self, authority: "Authority | None", ticket: str | None, charged: float) -> None:
+        """Settle the aggregate account with this gateway's charge. A settlement that cannot be recorded (registry
+        unwritable) leaves the call held at its maximum there (never released, never counted twice); the provider's
+        answer is still returned, since the call happened."""
+        if authority is None or ticket is None:
+            return
+        try:
+            authority.settle(ticket, charged)
+        except PolicyDenied:
+            self.unsettled += 1
 
     def serve(self, host: str, port: int) -> ThreadingHTTPServer:
         gw = self

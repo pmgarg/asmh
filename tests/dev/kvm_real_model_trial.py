@@ -106,7 +106,7 @@ def _watch_inflight(gw) -> None:
         return
     inner = gw.handle
 
-    def handle(path, headers, body):
+    def handle(path, headers, body, **kw):      # kw: B's aggregate reservation account (checkpoint 22 CP21-05)
         key = object()
         try:
             mt = json.loads(body).get("max_tokens")
@@ -114,7 +114,7 @@ def _watch_inflight(gw) -> None:
             mt = None
         INFLIGHT[id(key)] = {"started": time.time(), "max_tokens": mt, "path": str(path)}
         try:
-            return inner(path, headers, body)
+            return inner(path, headers, body, **kw)
         finally:
             INFLIGHT.pop(id(key), None)
     gw.handle = handle
