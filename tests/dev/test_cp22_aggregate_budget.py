@@ -75,8 +75,10 @@ class Provider:
             assert self.gate.wait(30)
         if self.fail:
             raise ConnectionResetError("provider connection dropped")
-        return 200, "application/json", json.dumps({"usage": {"input_tokens": self.inp,
-                                                              "output_tokens": self.out}}).encode()
+        # checkpoint 23 CP22-01: a protocol-complete Messages answer (it settles measured)
+        return 200, "application/json", json.dumps({"type": "message", "stop_reason": "end_turn", "usage": {
+            "input_tokens": self.inp, "output_tokens": self.out, "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0}}).encode()
 
 
 def route(budget=0.05, name="anthropic", host="api.anthropic.com", prices=None, classes=SRC) -> ModelRoute:
@@ -402,7 +404,9 @@ def provider(path, headers, body):
         f.write("call\n")
     if then == "crash":
         os.kill(os.getpid(), signal.SIGKILL)
-    return 200, "application/json", json.dumps({"usage": {"input_tokens": 3, "output_tokens": 6000}}).encode()
+    return 200, "application/json", json.dumps({"type": "message", "stop_reason": "end_turn", "usage": {
+        "input_tokens": 3, "output_tokens": 6000, "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0}}).encode()
 
 route = ModelRoute("anthropic", GatewayConfig("api.anthropic.com", {"claude-haiku-5-5": Price(1.0, 5.0)}, 0.05,
                                               lambda: "k"), frozenset({"SOURCE_CODE"}), "US", True, 30)

@@ -161,8 +161,11 @@ class Upstream:
             raise ConnectionError("down")
         if self.body is not None:
             return self.status, self.ctype, self.body
-        return self.status, self.ctype, json.dumps({"usage": self.usage or {"input_tokens": 100,
-                                                                            "output_tokens": 50}}).encode()
+        # checkpoint 23 CP22-01: a protocol-complete Messages answer (type, stop_reason, all four usage counts)
+        usage = self.usage or {"input_tokens": 100, "output_tokens": 50, "cache_creation_input_tokens": 0,
+                               "cache_read_input_tokens": 0}
+        return self.status, self.ctype, json.dumps({"type": "message", "stop_reason": "end_turn",
+                                                    "usage": usage}).encode()
 
 
 def gw(budget=1.0, **kw):
@@ -237,12 +240,16 @@ def test_overrun_is_recorded_not_hidden():
 
 
 def test_sse_usage_parsed():
+    # checkpoint 23 CP22-01: a complete stream (all four counts, a final stop_reason, message_stop); the partial
+    # stream this test used to parse now books the maximum (tests/dev/test_cp23_usage_completeness.py)
     sse = ("event: message_start\ndata: " + json.dumps({"type": "message_start", "message": {"usage": {
-        "input_tokens": 20, "output_tokens": 1, "cache_read_input_tokens": 5}}}) + "\n\n"
-           "event: message_delta\ndata: " + json.dumps({"type": "message_delta", "usage": {"output_tokens": 42}})
-           + "\n\n").encode()
+        "input_tokens": 20, "output_tokens": 1, "cache_read_input_tokens": 5, "cache_creation_input_tokens": 0}}})
+           + "\n\n"
+           "event: message_delta\ndata: " + json.dumps({"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                                                       "usage": {"output_tokens": 42}})
+           + "\n\nevent: message_stop\ndata: " + json.dumps({"type": "message_stop"}) + "\n\n").encode()
     assert parse_usage("text/event-stream", sse) == {"input_tokens": 20, "output_tokens": 42,
-                                                     "cache_read_input_tokens": 5}
+                                                     "cache_read_input_tokens": 5, "cache_creation_input_tokens": 0}
 
 
 def test_budget_rejects_bad_totals():
@@ -404,11 +411,15 @@ def test_one_hour_cache_writes_are_inside_the_bound_and_billed_at_their_rate():
 
 
 def test_cache_write_split_parsed_from_json_and_sse():
-    u = {"input_tokens": 5, "output_tokens": 7, "cache_creation_input_tokens": 30,
+    # checkpoint 23 CP22-01: complete answers (cache_read_input_tokens present, stop_reason, message_stop)
+    u = {"input_tokens": 5, "output_tokens": 7, "cache_creation_input_tokens": 30, "cache_read_input_tokens": 0,
          "cache_creation": {"ephemeral_5m_input_tokens": 10, "ephemeral_1h_input_tokens": 20}}
-    want = {"input_tokens": 5, "output_tokens": 7, "cache_creation_input_tokens": 30,
+    want = {"input_tokens": 5, "output_tokens": 7, "cache_creation_input_tokens": 30, "cache_read_input_tokens": 0,
             "ephemeral_5m_input_tokens": 10, "ephemeral_1h_input_tokens": 20}
-    assert parse_usage("application/json", json.dumps({"usage": u}).encode()) == want
+    assert parse_usage("application/json", json.dumps({"type": "message", "stop_reason": "end_turn",
+                                                       "usage": u}).encode()) == want
     sse = ("event: message_start\ndata: " + json.dumps({"type": "message_start", "message": {"usage": u}})
-           + "\n\n").encode()
+           + "\n\nevent: message_delta\ndata: " + json.dumps({"type": "message_delta", "usage": {"output_tokens": 7},
+                                                               "delta": {"stop_reason": "end_turn"}})
+           + "\n\nevent: message_stop\ndata: " + json.dumps({"type": "message_stop"}) + "\n\n").encode()
     assert parse_usage("text/event-stream", sse) == want

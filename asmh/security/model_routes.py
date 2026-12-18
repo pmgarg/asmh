@@ -33,7 +33,9 @@ run with the run's data classes, taken from the task's context bundle:
   call's maximum (request bytes + overhead at the cache-write rate, max_tokens at the output rate) is held there
   before it is forwarded, after this gateway's own Budget, and settled with the measured cost. Gateway instances,
   routes, clients, compositions and threads cannot each spend the reservation: no caller has to share a Budget object
-  for the cap to hold. A call never settled stays at its maximum.
+  for the cap to hold. A call never settled stays at its maximum. Checkpoint 23 CP22-01: a call settles below its
+  maximum only on protocol-complete, valid provider usage (asmh.security.gateway.assess_usage); incomplete, cut,
+  invalid, contradictory, error or unsupported answers book the maximum, here and in the run budget.
 """
 from __future__ import annotations
 
@@ -332,18 +334,22 @@ class RoutedGateway:
         except BudgetExhausted as e:
             return 429, "application/json", json.dumps({"error": {"type": "budget_exhausted",
                                                                   "message": str(e)}}).encode()
-        n_before, t0 = len(self.gateway.records), time.monotonic()
+        t0, own = time.monotonic(), []
         try:
-            out = self.gateway.handle(path, headers, body, authority=authority)
+            # checkpoint 23 CP22-01: this call's OWN record (`sink`), never the gateway's latest record, which a
+            # concurrent call on the same gateway may have appended
+            out = self.gateway.handle(path, headers, body, authority=authority, sink=own)
         except BaseException:
             self.run_budget.ledger.settle(rid, maximum)            # outcome unknown: book the whole maximum
             raise
-        recs = self.gateway.records[n_before:]
-        rec = recs[-1] if recs else None
-        if rec is None or rec.status in (403, 429) and rec.charged_usd == 0:
-            self.run_budget.ledger.release(rid)                    # never forwarded
+        rec = own[-1] if own else None
+        if rec is None:
+            self.run_budget.ledger.settle(rid, maximum)            # no record of this call: book the whole maximum
             return out
-        if rec.usage_reported:
+        if rec.status in (403, 429) and rec.charged_usd == 0 and rec.reserved_usd == 0:
+            self.run_budget.ledger.release(rid)                    # refused by the gateway: never forwarded
+            return out
+        if rec.usage_reported:                                     # COMPLETE usage only (assess_usage)
             tokens = rec.input_tokens + rec.output_tokens + rec.cache_creation_input_tokens + \
                 rec.cache_read_input_tokens
         else:
