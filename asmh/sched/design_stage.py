@@ -765,18 +765,19 @@ CAPABILITY_GAP_RECORD = "verifier_capability_gap"   # CR-0022 condition 12: one 
 def capability_gaps(compilation: Mapping[str, Any] | None, *, criteria_texts: Mapping[str, Any]) -> list[str]:
     """CR-0022 condition 12 (owner, 2026-12-17): the reasons of every test obligation of the design that NO verifier
     route can observe (D's capability register), except an obligation naming no interface of the design (a design
-    defect the design checks refuse). Each is a verifier capability gap: the design stage escalates it to the owner and
-    never sends an otherwise correct design into rework for it. Empty: every obligation has a route.
+    defect the design checks refuse; reason code ROUTE_UNRESOLVED). Each is a verifier capability gap: the design stage
+    escalates it to the owner and never sends an otherwise correct design into rework for it. Empty: every obligation has a route.
     ``criteria_texts`` (required, cold review N2-13): the APPROVED criteria's given/when/then
     (approved_criterion_texts), so a route that cannot restart the candidate is refused for an obligation covering a
     criterion whose text needs a restart."""
     if not compilation:
         return []
     from asmh.verify import api as verify_api
-    unresolved = verify_api.UNRESOLVED
-    return [why for _, (route, why) in sorted(verify_api.design_routes(compilation,
-                                                                       criteria_texts=criteria_texts).items())
-            if route is None and why and unresolved not in why]
+    # CP22 cold review C1-08: the design defect is recognised by the reason's CODE, never by a phrase in its text (a
+    # reason embeds design-authored text such as a trigger ref); a reason without a code is a gap (fail closed)
+    return [str(why) for _, (route, why) in sorted(verify_api.design_routes(compilation,
+                                                                            criteria_texts=criteria_texts).items())
+            if route is None and why and not verify_api.design_defect(why)]
 
 
 def capability_gap_id(project_id: str, design_digest: str) -> str:
