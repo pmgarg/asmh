@@ -156,7 +156,9 @@ def proxy_cell(proxy: dict, c: dict) -> tuple[bool, str]:
 
 def run_api_cell(api: dict, c: dict, timeout: float = 15.0) -> tuple[bool, str]:
     """One request to the control-plane run API from inside the sandbox. The token is read from the job drive
-    (api-token.<name>); the cell passes on the expected status and, when given, a detail string in the problem body."""
+    (api-token.<name>); the cell passes on the expected status and, when given, a detail string in the problem body.
+    With `ca_pem` (NFR-PR-04: the API is TLS 1.3 only off loopback) the request goes over TLS 1.3, trusting exactly
+    that certificate."""
     import http.client
     host, _, port = api["addr"].rpartition(":")
     headers = {"Content-Type": "application/json"}
@@ -168,7 +170,10 @@ def run_api_cell(api: dict, c: dict, timeout: float = 15.0) -> tuple[bool, str]:
         body = json.dumps(c["body"])
         headers["Idempotency-Key"] = f"probe-{uuid.uuid4().hex}"
     try:
-        conn = http.client.HTTPConnection(host, int(port), timeout=timeout)
+        if api.get("ca_pem"):
+            conn = http.client.HTTPSConnection(host, int(port), timeout=timeout, context=_api_tls(api["ca_pem"]))
+        else:
+            conn = http.client.HTTPConnection(host, int(port), timeout=timeout)
         conn.request(c["method"], c["path"], body=body, headers=headers)
         r = conn.getresponse()
         data = r.read()
@@ -177,6 +182,25 @@ def run_api_cell(api: dict, c: dict, timeout: float = 15.0) -> tuple[bool, str]:
         return False, f"error {e.__class__.__name__}"
     ok = r.status == c["expect"] and (not c.get("detail") or c["detail"].encode() in data)
     return ok, str(r.status)
+
+
+def _api_tls(ca_pem: str):
+    import ssl
+    ctx = ssl.create_default_context(cadata=ca_pem)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    return ctx
+
+
+def run_api_plaintext_refused(api: dict, timeout: float = 15.0) -> tuple[bool, str]:
+    """NFR-PR-04 from inside the sandbox: a plaintext HTTP request to the run API gets no HTTP answer."""
+    host, _, port = api["addr"].rpartition(":")
+    try:
+        with socket.create_connection((host, int(port)), timeout) as s:
+            s.sendall(b"GET /v1/health HTTP/1.1\r\nHost: x\r\n\r\n")
+            data = s.recv(64)
+    except OSError as e:
+        return True, f"closed {e.__class__.__name__}"
+    return not data.startswith(b"HTTP/"), ("http answer" if data.startswith(b"HTTP/") else "no http answer")
 
 
 VMADDR_CID_HOST = 2
@@ -424,6 +448,9 @@ def run(expected: dict, block_sysfs: str = "/sys/block", net_sysfs: str = "/sys/
     for c in (api or {}).get("cells", []):
         ok, seen = run_api_cell(api, c)
         results.append({"cell": f"run_api:{c['name']}", "expect": c["expect"], "seen": seen, "pass": ok})
+    if api and api.get("ca_pem"):
+        ok, seen = run_api_plaintext_refused(api)
+        results.append({"cell": "run_api:plaintext_refused", "expect": "refused", "seen": seen, "pass": ok})
     if "interfaces" in expected:
         seen_if = interfaces(net_sysfs)
         results.append({"cell": "network:interfaces", "expect": expected["interfaces"], "seen": seen_if,

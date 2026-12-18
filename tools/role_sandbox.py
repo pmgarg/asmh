@@ -214,7 +214,7 @@ class RunApiProbe:
 
     ACTOR = {"id": "role-sandbox", "kind": "service"}
 
-    def __init__(self, host_ip: str, port: int):
+    def __init__(self, host_ip: str, port: int, service_addr: str | None = None):
         from asmh.api.api import build_api
         from asmh.api.http import serve_in_thread
         from asmh.core.api import InMemoryStateStore, TransitionEngine
@@ -258,7 +258,11 @@ class RunApiProbe:
         self.tokens["human_owner"] = human
         humans = {human: HumanToken("probe-owner", project_roles={self.project: frozenset({"owner"})})}
         self.app = build_api(self.engine, verify_token=api_token_verifier(iss, humans.get))
-        self.srv, self.url = serve_in_thread(self.app, host_ip, port)
+        # NFR-PR-04: the K4 API is served off loopback only over TLS 1.3. A throwaway self-signed certificate for the
+        # addresses the guest dials; the guest trusts exactly this certificate (expected.json carries it: public).
+        names = {host_ip} | ({service_addr.rpartition(":")[0]} if service_addr else set())
+        self.ca_pem, self._tmp, tls = _throwaway_tls(sorted(names))
+        self.srv, self.url = serve_in_thread(self.app, host_ip, port, tls=tls)
 
     def cells(self) -> list[dict]:
         hb = lambda run: {"run_id": run, "lease_id": "l", "fencing_token": 1,  # noqa: E731
@@ -291,6 +295,36 @@ class RunApiProbe:
     def close(self):
         self.srv.shutdown()
         self.srv.server_close()
+        shutil.rmtree(self._tmp, ignore_errors=True)
+
+
+def _throwaway_tls(ips: list[str]):
+    """A one-day self-signed certificate (key never leaves this process's temp dir) and its TLS 1.3 server context."""
+    import datetime
+    import ipaddress
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    from asmh.security.privacy import tls13_server_context
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "asmh-role-sandbox-run-api")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(minutes=5))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(i)) for i in ips]),
+                           critical=False)
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .sign(key, hashes.SHA256()))
+    tmp = tempfile.mkdtemp(prefix="asmh-runapi-tls-")
+    cert_pem = cert.public_bytes(serialization.Encoding.PEM)
+    Path(tmp, "c.pem").write_bytes(cert_pem)
+    kp = Path(tmp, "k.pem")
+    kp.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                     serialization.NoEncryption()))
+    os.chmod(kp, 0o600)
+    return cert_pem.decode(), tmp, tls13_server_context(str(Path(tmp, "c.pem")), str(kp))
 
 
 def z4_roles() -> list[str]:
@@ -668,9 +702,10 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
             if "proxy" in expected:
                 pp = ProbeProxy(role, host_ip, spec["listeners"]["egress_proxy"])
             if spec["focus"] == "control_plane_run_api":
-                api = RunApiProbe(host_ip, spec["listeners"]["control_plane_run_api"])
+                api = RunApiProbe(host_ip, spec["listeners"]["control_plane_run_api"],
+                                  spec["service_addrs"]["control_plane_run_api"])
                 expected["run_api"] = {"addr": spec["service_addrs"]["control_plane_run_api"],
-                                       "token_dir": "/workspace/.asmh", "cells": api.cells()}
+                                       "token_dir": "/workspace/.asmh", "cells": api.cells(), "ca_pem": api.ca_pem}
         if interface == "reach":
             # judge -> D's TestInterfaceGateway on the judge's tap (the only route of test_interface_only) -> the
             # controller's forwarder -> the candidate VM's vsock test interface

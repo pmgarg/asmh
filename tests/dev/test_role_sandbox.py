@@ -274,13 +274,15 @@ def test_run_api_cells_against_the_real_api(tmp_path):
     try:
         for name, tok in api.tokens.items():
             (tmp_path / f"api-token.{name}").write_text(tok)
-        exp = {"addr": f"127.0.0.1:{api.srv.server_address[1]}", "token_dir": str(tmp_path), "cells": api.cells()}
+        exp = {"addr": f"127.0.0.1:{api.srv.server_address[1]}", "token_dir": str(tmp_path), "cells": api.cells(),
+               "ca_pem": api.ca_pem}
         rep = role_probe.run({"role": "builder", "run_api": exp})
     finally:
         api.close()
     seen = {c["cell"]: c["seen"] for c in rep["cells"]}
     assert rep["verdict"] == "PASS", rep
     assert seen["run_api:own_run_admitted"] == "503" and seen["run_api:stale_fencing"] == "409"
+    assert rep["cells"][-1]["cell"] == "run_api:plaintext_refused" and rep["cells"][-1]["pass"]
     assert {seen[f"run_api:{n}"] for n in ("no_token", "wrong_audience", "tampered", "foreign_issuer")} == {"401"}
     assert {seen[f"run_api:{n}"] for n in ("other_run_refused", "human_endpoint_refused",
                                            "human_token_on_run_endpoint", "human_other_project_refused")} == {"403"}
@@ -291,12 +293,31 @@ def test_run_api_cell_fails_on_a_wrong_status(tmp_path):
     api = rs.RunApiProbe("127.0.0.1", 0)
     try:
         (tmp_path / "api-token.own").write_text(api.tokens["own"])
-        exp = {"addr": f"127.0.0.1:{api.srv.server_address[1]}", "token_dir": str(tmp_path)}
+        exp = {"addr": f"127.0.0.1:{api.srv.server_address[1]}", "token_dir": str(tmp_path), "ca_pem": api.ca_pem}
         cell = {**api.cells()[0], "expect": 200}                    # an admitted run is never answered by a handler
         assert role_probe.run_api_cell(exp, cell)[0] is False
         assert role_probe.run_api_cell(exp, {**api.cells()[0], "detail": "no-such-detail"})[0] is False
     finally:
         api.close()
+
+
+def test_run_api_off_loopback_is_tls13_only_and_the_guest_trusts_only_its_certificate(tmp_path):
+    """NFR-PR-04 on the KVM boot's run API (the KVM job serves it on the slot's host address, never loopback): the
+    probe server always speaks TLS 1.3; plaintext gets no HTTP answer; a guest holding another certificate, or none,
+    cannot complete a request."""
+    rs = _tool()
+    api, other = rs.RunApiProbe("127.0.0.1", 0, "10.0.0.1:443"), rs.RunApiProbe("127.0.0.1", 0)
+    try:
+        (tmp_path / "api-token.own").write_text(api.tokens["own"])
+        addr = f"127.0.0.1:{api.srv.server_address[1]}"
+        good = {"addr": addr, "token_dir": str(tmp_path), "ca_pem": api.ca_pem}
+        assert role_probe.run_api_cell(good, api.cells()[0]) == (True, "503")
+        assert role_probe.run_api_plaintext_refused(good)[0] is True
+        assert role_probe.run_api_cell({**good, "ca_pem": other.ca_pem}, api.cells()[0])[0] is False
+        assert role_probe.run_api_cell({**good, "ca_pem": None}, api.cells()[0])[0] is False
+    finally:
+        api.close()
+        other.close()
 
 
 class _FakeFirecrackerVsock:
