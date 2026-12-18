@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pytest
 
-from asmh.core.api import ValidationError, thaw
+from asmh.core.api import PolicyDenied, ValidationError, thaw
 from asmh.verify.failure_route import _requirement_ref
 from asmh.verify.flow import MAX_VERIFY_ERRORS
 from tests.dev import test_integration_flow as IF
@@ -81,8 +81,11 @@ def test_a_criterion_of_a_requirement_that_is_not_approved_is_never_run(b):
     rid2 = other_requirement(b, approve=False)                       # an ELICITATION draft (run 31)
     other = shared_obligation(b, rid2)
     (req,) = b.vc.pending(b.p.prj)
-    job = b.jobs()(req)
-    assert other not in job["plan"].criteria and rid2 not in job["requirement_versions"]
+    # CP23 (CP22-05): before checkpoint 23 the job dropped the draft's criterion and verified the rest of the
+    # obligation. The obligation maps a criterion that is not a current APPROVED one, so it has no verification route:
+    # the job is refused (the controller's bounded refusal route), and the draft's criterion is still never run
+    with pytest.raises(PolicyDenied, match=f"CP22-05.*{other}"):
+        b.jobs()(req)
 
 
 @needs_grader
