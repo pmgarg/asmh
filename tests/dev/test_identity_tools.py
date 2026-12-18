@@ -170,6 +170,7 @@ def test_packaged_registry_matches_its_generator_and_the_policy_bundle():
 
 
 def test_at_nfr_se_04_unregistered_or_changed_tools_denied():
+    """Proves AT-NFR-SE-04 (registry): unregistered, digest-mismatched, wrong-kind and revoked tools are refused at admission."""
     reg = ToolRegistry.packaged()
     e = reg.entries["read_file"]
     assert reg.admit("read_file", e.digest) is e
@@ -237,6 +238,7 @@ def test_mcp_entry_must_pin_its_tool_list():
 
 
 def test_at_nfr_se_08_signer_identities_and_isolation_check(identity_keys):
+    """Proves AT-NFR-SE-08: validate_contracts CHK-12 passes on the packaged trust zones (and catches a Z4 route to the signer); a signature request from a run identity is refused and the refusal is logged with its requester."""
     sys.path.insert(0, str(ROOT / "design/baseline/tools"))
     import validate_contracts as V
     M = V.load_model(str(ROOT / "design/baseline"))

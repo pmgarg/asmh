@@ -107,11 +107,17 @@ class TaskRunEffects:
     `profile_for(task_data) -> execution profile id | None` (optional; the composition root passes D's C13.14
     assurance table for VERIFICATION_JOB tasks): the run records its Z4 execution profile, which B's sandbox manager
     plans the sandbox from (role `verifier` has no profile of its own: a TEST_AUTHORING job runs as `test_author`).
-    None leaves the run without one (B then falls back to the task role)."""
+    None leaves the run without one (B then falls back to the task role).
+
+    `policy_bundle_of() -> {version, digest} | None` (optional; the composition root passes the version and digest of
+    the signed bundle its policy engine has in force, ControlPlane.policy_bundle_in_force): FR-POL-04, every new run
+    records the bundle in force when it is created (K5 execution_run.policy_bundle), in the lease transaction. Given
+    and returning no bundle (no verified bundle active), the lease transaction fails closed: no run without a bundle."""
 
     def __init__(self, runtime_for: Callable[[dict], Mapping[str, str] | None] | None = None,
-                 profile_for: Callable[[dict], str | None] | None = None):
-        self.runtime_for, self.profile_for = runtime_for, profile_for
+                 profile_for: Callable[[dict], str | None] | None = None,
+                 policy_bundle_of: Callable[[], Mapping[str, str] | None] | None = None):
+        self.runtime_for, self.profile_for, self.policy_bundle_of = runtime_for, profile_for, policy_bundle_of
 
     def effects(self) -> dict[str, Callable[[EffectContext], None]]:
         return {"run.create_or_resume": self.create_or_resume, "run.create_restart": self.create_restart,
@@ -154,6 +160,12 @@ class TaskRunEffects:
             if not isinstance(rt, dict) or not isinstance(rt.get("name"), str) or not rt["name"]:
                 raise Conflict(f"no runtime negotiates locally for task {task.entity_id} (fail closed)")
             data["runtime"] = rt
+        if self.policy_bundle_of is not None:
+            b = thaw(self.policy_bundle_of())
+            if not isinstance(b, dict) or not isinstance(b.get("version"), str) or not b["version"] \
+                    or not isinstance(b.get("digest"), str) or not b["digest"].startswith("sha256:"):
+                raise Conflict(f"no verified policy bundle in force: no run for task {task.entity_id} (fail closed)")
+            data["policy_bundle"] = {"version": b["version"], "digest": b["digest"]}
         ctx.put_entity("execution_run", run_id, "REQUESTED", data, 0)
         return run_id
 

@@ -119,6 +119,7 @@ def test_tampering_after_signing_refused(reg, tmp_path, signed_base, mutate):
 
 
 def test_at_fr_pol_09_failing_embedded_test_refuses(reg, policy_keys, tmp_path):
+    """Proves AT-FR-POL-09 (first clause, embedded rego tests): a signed bundle whose embedded test fails is refused at load."""
     b = copy_base(tmp_path / "b")
     p = b / "policy" / "deploy.rego"                     # a policy change the embedded tests catch
     p.write_text(p.read_text().replace('"decision": "DENY", "reason": "deploy_disabled_r31_until_phase_4"',
@@ -129,6 +130,7 @@ def test_at_fr_pol_09_failing_embedded_test_refuses(reg, policy_keys, tmp_path):
 
 
 def test_at_fr_pol_09_failing_decision_example_refuses(reg, policy_keys, tmp_path):
+    """Proves AT-FR-POL-09 (first clause, embedded decision examples): a signed bundle whose embedded example fails is refused at load."""
     b = copy_base(tmp_path / "b")
     ex = json.loads((b / "examples" / "decisions.json").read_text())
     ex[0]["expect"]["decision"] = "DENY"
