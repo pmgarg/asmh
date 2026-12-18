@@ -550,6 +550,11 @@ def test_a_pre_fix_unattributed_decision_is_recovered_from_its_signed_binding_no
     assert port._put_generation(PRJ, gen, "answered", answered=answered, spent_decisions={mine: 1})
     _legacy_decision(qw, reqs["t1"])
     gen = port.generation(PRJ)
+    # the person's signed decision is still in the generation's decision file (checkpoint 22 C1-11: recovery is
+    # possible only while it is; tests/dev/test_cp22_cold_review_archive_approvals.py covers it gone)
+    held = port._gen_dir(PRJ, gen) / DECISION_FILE
+    held.parent.mkdir(parents=True, exist_ok=True)
+    held.write_text(json.dumps({"body": body}))
     with qw.store.read() as u:
         from asmh.core.api import ReadView
         assert port._still_answers(ReadView(u), PRJ, "t1", gen["tests"]["t1"], qw.get(reqs["t1"]), gen)

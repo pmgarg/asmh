@@ -485,19 +485,23 @@ def _legacy_dir(root: Path, name: str) -> Path:
 
 
 def test_a_first_bootstrap_is_permitted_and_reported_vacuous(run, seal_key, capsys):
+    """Checkpoint 22 cold review C1-05: permitted only as the owner's explicit act (--first-bootstrap); without it
+    nothing anywhere is BOOTSTRAP_UNCONFIRMED and blocks (a wiped runner looks the same)."""
     root = run.tmp / "archive"
-    rc, out = _main(capsys, root)                                   # nothing anywhere: a first bootstrap
-    assert rc == 0 and "NO_ARCHIVE" in out and "inventory BOOTSTRAP" in out and RA.VACUOUS in out
+    rc, out = _main(capsys, root)                                   # nothing anywhere: never inferred
+    assert rc == 1 and "BOOTSTRAP_UNCONFIRMED" in out and not seal_key.exists()
     _legacy_dir(root, "45")
     _legacy_dir(root, "46")
     r = replay(root)
-    assert r["ok"] and r["inventory"]["status"] == "BOOTSTRAP" and r["inventory"]["bootstrap"] and r["vacuous"]
+    assert not r["ok"] and r["inventory"]["status"] == "BOOTSTRAP" and r["inventory"]["bootstrap"] and r["vacuous"]
     rc, out = _main(capsys, root)
-    assert rc == 0 and "BOOTSTRAP" in out and "REPLAY: PASS (VACUOUS)" in out and not seal_key.exists()
+    assert rc == 1 and "BOOTSTRAP_UNCONFIRMED" in out and RA.VACUOUS in out and not seal_key.exists()
+    rc, out = _main(capsys, "--first-bootstrap", root)               # the owner's explicit first bootstrap
+    assert rc == 0 and "FIRST_BOOTSTRAP" in out and "REPLAY: PASS (VACUOUS)" in out and seal_key.exists()
     run.ev.append_evidence(_evidence(run.producer))
-    _archive(run, "first")                                          # the first archive: key, genesis, commit
+    _archive(run, "first")                                          # the first archive: commit under that genesis
     g = _inv()["entries"][0]
-    assert g["op"] == "genesis" and "first bootstrap" in g["reason"]
+    assert g["op"] == "genesis" and "first bootstrap" in g["reason"] and g["by"] == "owner"
     assert set(RA.legacy_manifest(root)["archives"]) == {"run-45", "run-46"}
     st = RA.inventory_state(root)
     assert set(st["committed"]) == {"first"}                        # legacy runs are never committed

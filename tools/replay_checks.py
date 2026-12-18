@@ -43,8 +43,20 @@ append-only inventory of every committed format 4 archive (run, root, digest) be
 tree: MACed with the seal key, hash-chained with a monotonic sequence, written atomically, and mirrored by a MACed head
 copy in the archive root (a rolled-back inventory is behind it). A committed archive that is missing (or its whole
 root), renamed, replaced by an older copy, or a sealed archive the inventory does not name, a lost / altered / rolled
-back inventory, or a key without its inventory FAILS; only a runner with no key, no inventory and no sealed history is
-a first bootstrap (still reported VACUOUS). The owner's traceable steps (dry run first, then --yes):
+back inventory, or a key without its inventory FAILS. Checkpoint 22 cold review C1-05: a runner with no key, no
+inventory, no archive authority witness and no sealed history is BOOTSTRAP_UNCONFIRMED and FAILS too (a runner whose
+config directory and archive root were lost looks the same): a first bootstrap is never inferred from absence. The
+owner confirms a genuinely new runner explicitly (the real-model workflow's first_bootstrap dispatch input):
+
+  python tools/replay_checks.py --first-bootstrap [ARCHIVE_ROOT]
+      (only while BOOTSTRAP_UNCONFIRMED: creates the seal key, the inventory genesis by the owner, its witness
+       outside the config directory, and the legacy manifest of unsealed runs already there; then replays, VACUOUS;
+       refused, writing nothing, on a runner with any prior or lost authority)
+
+The witness of the inventory head kept outside the config directory and the archive root survives a loss of both:
+such a runner is KEY_LOST (refused as a bootstrap); the owner restores the key and inventory, or, only if they are
+lost for good, recreates the empty root and runs the lost-key retirement (--retire-key, then --yes), whose rekey entry
+names the lost witness. The owner's other traceable steps (dry run first, then --yes):
 
   python tools/replay_checks.py --record-inventory [--yes] [ARCHIVE_ROOT]
       (a runner that held a key before the inventory, or whose inventory is lost for good: records the archives
@@ -165,6 +177,30 @@ def _retire_archive(root: Path, run: str, yes: bool, reason: str) -> int:
     return 0
 
 
+def _first_bootstrap(root: Path) -> int | None:
+    """C1-05: the owner's explicit first bootstrap; None when recorded (the replay follows), 2 when refused."""
+    from asmh.evals.run_archive import InventoryError, SealKeyError, first_bootstrap
+    try:
+        r = first_bootstrap(root)
+    except (InventoryError, SealKeyError) as e:
+        print(f"REPLAY: FIRST_BOOTSTRAP REFUSED: {e}")
+        return 2
+    print(f"REPLAY: FIRST_BOOTSTRAP recorded by the owner's explicit step (--first-bootstrap): inventory genesis entry "
+          f"{r['head']['seq']} head {str(r['head']['hash'])[:23]}; {len(r['legacy'])} unsealed pre-seal archive(s) "
+          "recorded as legacy (UNCONFIRMED, never PASS)")
+    return None
+
+
+def _bootstrap_unconfirmed(root: Path, inv: dict) -> int:
+    print(f"REPLAY: {BOOTSTRAP_UNCONFIRMED_LINE} (blocking): " + "; ".join(inv["problems"]))
+    print(f"REPLAY: FAIL (archive inventory {BOOTSTRAP_UNCONFIRMED_LINE}: a first bootstrap is never inferred from "
+          f"absence; nothing was written at {root.name})")
+    return 1
+
+
+BOOTSTRAP_UNCONFIRMED_LINE = "BOOTSTRAP_UNCONFIRMED"
+
+
 def _inventory_line(inv: dict) -> str:
     head = inv.get("head") or {}
     return (f"REPLAY INVENTORY: {inv.get('status')} entry {head.get('seq', '-')} head "
@@ -211,11 +247,21 @@ def main(argv=None) -> int:
         i = args.index("--invalidations")
         inv = Path(args[i + 1])
         del args[i:i + 2]
+    bootstrap = "--first-bootstrap" in args
+    if bootstrap:
+        args.remove("--first-bootstrap")
     root = Path(args[0]) if args else Path.home() / "asmh-run-archive"
+    if bootstrap:
+        refused = _first_bootstrap(root)          # C1-05: the owner's explicit act, then the ordinary replay
+        if refused is not None:
+            return refused
     if not root.is_dir():
         # CP21-03: a missing root is a first bootstrap only while nothing says this runner committed archives there
-        # (or anywhere else it keeps archives): the same replay, over an empty root, decides it
+        # (or anywhere else it keeps archives): the same replay, over an empty root, decides it. C1-05: and even then
+        # only through the owner's explicit --first-bootstrap (BOOTSTRAP_UNCONFIRMED otherwise)
         r = replay(root, invalidations=inv)
+        if r["inventory"]["bootstrap"]:
+            return _bootstrap_unconfirmed(root, r["inventory"])
         if not r["ok"]:
             st = r["inventory"]
             print(f"REPLAY: ROOT_LOST: no run archive at {root.name}, but the archive inventory is {st['status']}"
@@ -241,9 +287,10 @@ def main(argv=None) -> int:
     if r["restored"]:
         print(f"REPLAY: RESTORED {len(r['restored'])} archive(s) an interrupted replace had moved aside")
     print(_inventory_line(r["inventory"]))
-    if r["inventory"]["bootstrap"]:
-        print("REPLAY INVENTORY: BOOTSTRAP: no seal key, no archive inventory and no sealed history on this runner "
-              "(a first bootstrap: no prior authority to lose)")
+    if r["inventory"]["bootstrap"]:                # C1-05: never ok without the owner's explicit first bootstrap
+        if r["vacuous"]:
+            print(f"{VACUOUS} (no archive authority on this runner)")
+        return _bootstrap_unconfirmed(root, r["inventory"])
     for x in r["inventory"]["resolved"]:
         print(f"REPLAY: RECOVERED interrupted write of {x['archive']}: {x['resolution']} (inventory entry {x['seq']})")
     if r["inventory"]["status"] not in INVENTORY_OK:

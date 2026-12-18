@@ -395,6 +395,8 @@ def _pre_seal_runner(run, tmp_path, name="old", fmt="asmh-run-archive/3"):
     forget(d)
     (d.parent / RA.INVENTORY_HEAD).unlink()
     os.environ[RA.SEAL_KEY_ENV] = str(tmp_path / "runner2" / "asmh" / "run-archive-seal.key")
+    # checkpoint 22 C1-05: that runner has its own state directory too (the scratch key's witness is not its own)
+    os.environ[RA.WITNESS_ENV] = str(tmp_path / "runner2-state" / "asmh" / RA.WITNESS)
     return d
 
 
@@ -404,7 +406,9 @@ def test_a_pre_seal_archive_is_recorded_by_the_runners_first_key_and_replayed_un
     old = _pre_seal_runner(run, tmp_path)
     (root / RA.LEGACY_MANIFEST).unlink()                            # the scratch key's (this runner had none)
     r = replay(root)                                                # no key held: as before the seal
-    assert r["ok"] and r["archives"] == 1 and _case(old)["evidence_authority"] == "UNCONFIRMED"
+    # checkpoint 22 C1-05: no key, no inventory, no witness is BOOTSTRAP_UNCONFIRMED (never ok by itself)
+    assert not r["ok"] and r["inventory"]["bootstrap"] and not r["incomplete"] and not r["false_refusals"]
+    assert r["archives"] == 1 and _case(old)["evidence_authority"] == "UNCONFIRMED"
     new = _archive(run, "new", evidence_store=None)                 # the first sealed archive creates the key ...
     m = RA.legacy_manifest(root)                                    # ... and records the pre-seal archive, sealed
     assert m["status"] == "VALID" and set(m["archives"]) == {"run-old"}
@@ -619,7 +623,10 @@ def test_a_fresh_runner_without_a_key_or_sealed_history_replays_as_before(run, t
     old = _pre_seal_runner(run, tmp_path)
     (root / RA.LEGACY_MANIFEST).unlink()                            # the scratch key's (this runner had none)
     r = replay(root)
-    assert r["ok"] and r["key"]["status"] == "NONE" and r["archives"] == 1
+    # checkpoint 22 C1-05: replayed as before (UNCONFIRMED), but the gate is BOOTSTRAP_UNCONFIRMED until the owner's
+    # explicit first bootstrap (tests/dev/test_cp22_cold_review_archive_approvals.py)
+    assert not r["ok"] and r["inventory"]["bootstrap"] and r["key"]["status"] == "NONE" and r["archives"] == 1
+    assert not r["incomplete"] and not r["false_refusals"]
     assert _case(old)["evidence_authority"] == "UNCONFIRMED"
     _archive(run, "new", evidence_store=None)                       # the first sealed archive creates the key
     assert Path(os.environ[RA.SEAL_KEY_ENV]).is_file() and replay(root)["key"]["status"] == "HELD"
@@ -636,6 +643,8 @@ def test_the_owner_retires_a_former_runner_key_for_the_archives_listed_only(run,
     # inventory.py). Written by the former key's runner, then brought into this runner's archive root.
     former = tmp_path / "former-runner" / "asmh" / "run-archive-seal.key"
     os.environ[RA.SEAL_KEY_ENV] = str(former)
+    witness = os.environ[RA.WITNESS_ENV]                             # checkpoint 22 C1-05: its own state directory
+    os.environ[RA.WITNESS_ENV] = str(tmp_path / "former-runner-state" / "asmh" / RA.WITNESS)
     run.ev.append_evidence(_evidence(run.producer))
     src = write_archive(tmp_path / "former-root", "old-key", _Engine(_rows()), PRJ,
                         _Protected({H: (_test_record(), BODY)}), CONTROLLER, evidence_store=run.ev)
@@ -643,6 +652,7 @@ def test_the_owner_retires_a_former_runner_key_for_the_archives_listed_only(run,
     r = replay(tmp_path / "former-root")
     assert not r["ok"] and [x["handle"] for x in r["false_refusals"]] == [H]   # the former runner's REGRESSION
     os.environ[RA.SEAL_KEY_ENV] = str(key_path)
+    os.environ[RA.WITNESS_ENV] = witness
     tampered = _archive(run, "mine", evidence_store=None)           # this runner's own (sealed, no positive)
     d = root / "run-old-key"
     shutil.copytree(src, d)
