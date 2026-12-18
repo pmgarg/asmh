@@ -62,6 +62,28 @@ def sr15_problems(test: Mapping, obligation: Mapping | None, approved_criteria: 
     return e
 
 
+class VacuityRun:
+    """One null-candidate vacuity run of a stored test (ProtectedTestStore.vacuity_job): ``run`` executes it through the
+    controller's executor with no store call open; the store records ``result`` (``record_vacuity``). Only the
+    controller holds it; it exposes results only."""
+
+    __slots__ = ("handle", "_record", "_body", "result")
+
+    def __init__(self, handle: str, record: Mapping, body: bytes) -> None:
+        self.handle, self._record, self._body, self.result = handle, record, body, None
+
+    def run(self, executor, *, port: int = 8080, timeout_s: int = 60, launch_env: Mapping[str, str] | None = None,
+            pythonpath: Iterable[str] = (".",)) -> dict:
+        from asmh.verify.test_analysis import null_candidate_runs
+        self.result = dict(null_candidate_runs(executor, self._record, self._body, port=port, timeout_s=timeout_s,
+                                               launch_env=launch_env, pythonpath=pythonpath),
+                           body_digest=bytes_digest(self._body))
+        return copy.deepcopy(self.result)
+
+    def __repr__(self) -> str:
+        return f"VacuityRun({self.handle!r}, ran={self.result is not None})"
+
+
 @dataclass
 class _Entry:
     record: dict
@@ -291,6 +313,30 @@ class ProtectedTestStore:
                                      launch_env=launch_env, pythonpath=pythonpath), body_digest=bytes_digest(e.body))
         e.notes["vacuity"] = v
         return copy.deepcopy(v)
+
+    def vacuity_job(self, principal: Mapping, handle: str,
+                    purpose: str = "TEST_REVIEW vacuity run (CR-0024)") -> "VacuityRun":
+        """``vacuity_check`` in three steps, so the store is not held while the null candidates run in sandboxes
+        (CP19-01 pi-runtime drill: a run's protected_test.submit waited on the store for the whole vacuity run of
+        another test and its delivery timed out). This step is the access (controller only, logged as
+        ``vacuity_check``): it returns the run of the stored test as it is now; ``VacuityRun.run(executor, ...)``
+        then runs it OUTSIDE any store call, and ``record_vacuity`` records the result with the test, refused unless
+        the test still has the body that ran. Results only, as ``vacuity_check``."""
+        self._gate(principal, "vacuity_check", purpose, handle, {"controller"})
+        e = self._entry(handle)
+        return VacuityRun(handle, copy.deepcopy(e.record), bytes(e.body))
+
+    def record_vacuity(self, principal: Mapping, run: "VacuityRun",
+                       purpose: str = "TEST_REVIEW vacuity result (CR-0024)") -> dict:
+        """Record the result of a ``vacuity_job`` run (see there). Controller only; logged."""
+        self._gate(principal, "record_vacuity", purpose, getattr(run, "handle", "?"), {"controller"})
+        if not isinstance(run, VacuityRun) or run.result is None:
+            raise ValidationError("record_vacuity takes a VacuityRun that has run")
+        e = self._entry(run.handle)
+        if bytes_digest(e.body) != run.result.get("body_digest"):
+            raise Conflict(f"protected test {run.handle}: the vacuity result is of another body (not recorded)")
+        e.notes["vacuity"] = copy.deepcopy(run.result)
+        return copy.deepcopy(run.result)
 
     def current_requirement_version(self, requirement_id: str, default: int) -> int:
         return self._req_versions.get(requirement_id, default)
