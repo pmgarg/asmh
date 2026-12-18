@@ -115,3 +115,56 @@ class ProjectMemory:
                 continue
             out.append({k: d[k] for k in ("entry_id", "entry_kind", "text", "data_class", "origin_run", "at")})
         return sorted(out, key=lambda d: d["at"])
+
+
+# ------------------------------------------------------------------------------------------------ retrieval (C20)
+MEMORY_WINDOW_SHARE = 0.10          # LLD C12.1: durable project memory gets at most 10% of the model's context window
+CHARS_PER_TOKEN = 4
+
+
+def context_entries(view: Any, project_id: str, *, query: str = "", max_chars: int) -> tuple[list[dict], list[str]]:
+    """The retrieval side of FR-KN-01 for the context builder (LLD C20: agents read project memory only through it).
+
+    `view` is a read unit of the plane's state store (``projections``). Returns (entries to serve, withheld entry ids
+    with the reason). Served are only ACCEPTED entries recorded for exactly `project_id`; every entry is checked again
+    at read, never taken on the word of its record (memory is untrusted input, P23 §VI): it must be the control
+    plane's record shape, its origin run must be a committed run of `project_id` that proposed it, and it must pass
+    the same screen as at proposal time (an entry put by any other writer with poisoned text is withheld). Ranking is
+    lexical (query words found in the entry, then newest first) within `max_chars` in total."""
+    words = {w for w in re.findall(r"\w{3,}", (query or "").lower())}
+    with_reasons: list[str] = []
+    candidates: list[tuple[int, str, dict]] = []
+    for p in view.projections.list(f"record:{RECORD}"):
+        d = thaw(p.data)
+        if d.get("project_id") != project_id or d.get("status") != "ACCEPTED":
+            continue
+        why = _read_problem(view, project_id, p.entity_id, d)
+        if why:
+            with_reasons.append(f"{p.entity_id}: {why}")
+            continue
+        score = sum(1 for w in words if w in d["text"].lower())
+        candidates.append((score, d["at"], {k: d[k] for k in ("entry_id", "entry_kind", "text", "data_class",
+                                                               "origin_run", "at")}))
+    candidates.sort(key=lambda c: (c[0], c[1]), reverse=True)
+    out, used = [], 0
+    for _score, _at, e in candidates:
+        if used + len(e["text"]) > max_chars:
+            continue
+        out.append(e)
+        used += len(e["text"])
+    return out, with_reasons
+
+
+def _read_problem(view: Any, project_id: str, entity_id: str, d: Mapping[str, Any]) -> str | None:
+    text, origin = d.get("text"), d.get("origin_run")
+    if not isinstance(text, str) or not text or d.get("entry_id") != entity_id or not isinstance(d.get("at"), str):
+        return "not a control-plane memory record"
+    if d.get("entry_kind") not in ("DECISION", "CONVENTION", "LESSON") or not isinstance(d.get("data_class"), str):
+        return "not a control-plane memory record"
+    if not isinstance(origin, str) or d.get("proposed_by") != origin:
+        return "provenance: not proposed by its origin run"
+    run = view.projections.get("execution_run", origin)
+    if run is None or run.data.get("project_id") != project_id:
+        return "provenance: the origin run is not a committed run of this project"
+    reason = screen(project_id, {"text": text, "data_class": d["data_class"]})
+    return f"screen at read: {reason}" if reason else None

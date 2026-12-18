@@ -10,14 +10,14 @@ from asmh.thread.evidence import (CONTROLLER, EVIDENCE_PREDICATE, LIFECYCLE, REV
                                   EvidenceVerifier, VerifiedRecord, evidence_statement, evidence_status,
                                   revocation_record, satisfies_gate, sign_revocation, stale_reasons)
 from asmh.thread.stores import ArtifactStore, EvidenceStore, subject_key  # noqa: F401
-from asmh.thread.memory import ProjectMemory  # noqa: F401
+from asmh.thread.memory import ProjectMemory, context_entries, MEMORY_WINDOW_SHARE, CHARS_PER_TOKEN  # noqa: F401
 from asmh.thread.trace import Node, TraceGraph, edge_rules, triple_allowed  # noqa: F401
 
 __all__ = ["CONTROLLER", "EVIDENCE_PREDICATE", "LIFECYCLE", "REVOCATION_PREDICATE", "REVOCATION_REASONS",
            "CurrentVersions", "EvidenceProducer", "EvidenceRejected", "EvidenceVerifier", "VerifiedRecord",
            "evidence_statement", "evidence_status", "revocation_record", "satisfies_gate", "sign_revocation",
            "stale_reasons", "ArtifactStore", "EvidenceStore", "subject_key", "Node", "TraceGraph", "edge_rules",
-           "triple_allowed", "ProjectMemory"]
+           "triple_allowed", "ProjectMemory", "context_entries", "MEMORY_WINDOW_SHARE", "CHARS_PER_TOKEN"]
 from asmh.thread.guards import evidence_current_signed, evidence_guards  # noqa: F401,E402
 
 __all__ += ["evidence_current_signed", "evidence_guards"]
