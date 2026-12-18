@@ -397,11 +397,15 @@ def test_the_owner_signs_one_blocking_case_from_the_private_report_with_the_cli(
     creq = tmp_path / "checkpoint-request.json"
     creq.write_text(o[o.index("{"):])
     cp = tmp_path / "checkpoint.json"
-    assert reviewer_cli.main(["archive-checkpoint", "--request", str(creq), "--generation", "1", "--reason",
-                              "after the adoption", "--ref", "cp23-fix2", "--credential-file",
-                              str(tmp_path / "keys/the-owner.cred"), "--out", str(cp)], confirm=phrase) == 0
     cps = tmp_path / "runner-temp" / "archive-chain-checkpoints.json"
     cps.parent.mkdir(parents=True, exist_ok=True)
+    # cp23 pass 3 P3-ER-01: the CLI checks the extension itself against the owner's governance list and register
+    cps.write_text(json.dumps({"format": RG.CHECKPOINTS_FORMAT, "checkpoints": []}))
+    assert reviewer_cli.main(["archive-checkpoint", "--request", str(creq), "--generation", "1", "--reason",
+                              "after the adoption", "--ref", "cp23-fix2", "--credential-file",
+                              str(tmp_path / "keys/the-owner.cred"), "--checkpoints", str(cps), "--register",
+                              str(tmp_path / "runner-temp" / "reviewer-register.json"), "--out", str(cp)],
+                             confirm=phrase) == 0
     cps.write_text(json.dumps({"format": RG.CHECKPOINTS_FORMAT, "checkpoints": [json.loads(cp.read_text())]}))
     monkeypatch.setenv(RG.CHECKPOINTS_ENV, str(cps))
     capsys.readouterr()

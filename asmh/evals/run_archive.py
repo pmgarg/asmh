@@ -1242,8 +1242,11 @@ def checkpoint_request(root: Path, *, checkpoints: Any = None, trust: Any = None
     """cp23 fix wave 2 (F-EVALS-01): what the owner signs as an archive chain checkpoint (``replay_checks.py
     --checkpoint-request`` prints it): this runner (:func:`runner_binding`), the archive root (digest and name), the
     seal key id, the hash of the chain's genesis entry and its head (position and hash), read from the VALID inventory;
-    ``extends``: whether the chain extends the latest verified earlier checkpoint (``checkpoints``, the governance
-    copy) for the owner to see before signing. InventoryError while the inventory is not VALID for ``root``."""
+    ``chain``: the inventory entries from genesis to the head (cp23 pass 3 P3-ER-01: the owner's CLI recomputes the
+    hash chain and checks itself that it extends every earlier checkpoint of the owner's governance list); ``extends``:
+    this runner's own dry-run diagnosis against the governance copy (``checkpoints``), for the workflow log only: it
+    is runner-written, so the owner's CLI never reads or shows it. InventoryError while the inventory is not VALID
+    for ``root``."""
     from asmh.evals import replay_gate as RG
     root = Path(root)
     key, why = _seal_key(create=False)
@@ -1260,6 +1263,7 @@ def checkpoint_request(root: Path, *, checkpoints: Any = None, trust: Any = None
     return {"kind": RG.CHECKPOINT_REQUEST_KIND, "binding": json.loads(_canonical({
         "runner": runner_binding(), "root": rid, "root_name": root.name, "key_id": _key_id(key),
         "genesis": _entry_hash(entries[0]), "head": dict(st["head"])})),
+        "chain": json.loads(_canonical(list(entries))),
         "extends": {"ok": bool(extends["generation"]) and not [p for p in extends["problems"]
                                                                  if "MISMATCH" in p or "REFUSED" in p],
                     "generation": extends["generation"], "head": extends["head"], "tail": extends["tail"],

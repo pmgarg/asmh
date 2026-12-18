@@ -181,12 +181,18 @@ refuses unless it is ok. The status is ok only when all of these hold:
    never applies.
 2. Every checkpoint of this runner and root verifies against the governance register: the role, the phrase and the
    signature. A forged or altered one in the list fails closed.
-3. The anchor is the latest generation, and it is unique. An older checkpoint is never used while a newer exists.
+3. The anchor is the latest generation. Every generation of this runner and root is unique. An older checkpoint is
+   never used as the anchor while a newer exists.
 4. The anchor is inside its signed window now.
 5. The current VALID chain has the signed key id and genesis hash, and holds the signed head hash at the signed
    position. The hash chain makes that the whole signed prefix: nothing before the head was cut, rolled back or
    rebuilt.
 6. The chain grew at most `max_tail` entries past the head.
+7. (cp23 pass 3, P3-ER-01) The current chain extends EVERY checkpoint of this runner and root since the owner's latest
+   signed re-root, or all of them when there is none. For each one: the same key id and genesis, and its signed head
+   hash at its signed position. Before this, only the latest checkpoint was compared. So a rebuilt chain that the
+   owner was induced to sign as a new generation replaced the whole history. A re-root is an explicit
+   `"reroot": true` inside the owner-signed body (`reviewer_cli.py archive-checkpoint --reroot`).
 
 The gate pass record carries the checkpoint `{id, generation, head, tail}`, and `require_gate_pass` refuses a record
 without one.
@@ -209,8 +215,16 @@ without one.
    Both are the F-EVALS-05 account-separation class: the owner's runner set-up (its own OS user or host) remains the
    control and is not verifiable in code.
 3. **The owner signs what the runner prints.** The owner must sign only a head that a passing replay of a dispatched
-   job printed and that extends the previous checkpoint. The CLI shows the runner's `extends` claim, but that claim
-   is runner-computed.
+   job printed. CLOSED for the extension (cp23 pass 3, P3-ER-01):
+   - The request now carries the chain, from genesis to head.
+   - `reviewer_cli.py archive-checkpoint` requires the owner's own `--checkpoints` list and `--register`. It
+     recomputes the hash chain, which must be the binding's own genesis and head, and checks the extension itself
+     (`replay_gate.checkpoint_extension`).
+   - It refuses any head that does not extend, and any generation other than the next one. It never reads or shows
+     the request's runner-written `extends`.
+   - The gate repeats the check (rule 7) as defence in depth.
+
+   Still open: whether the head is a head that a PASSING replay printed is the owner's reading of the job log.
 4. **`retired-keys.json`** (MAC-only FOREIGN_KEY to UNCONFIRMED) is unchanged. Its archives are, however, now inside
    the anchored chain prefix: retire and rekey entries before the head cannot be removed or re-written.
 
@@ -230,6 +244,13 @@ There is no K-contract or schema change. The new public names are:
   - `LEGACY_UNROUTABLE` (P2-EVALS-03)
 - The gate-pass record field `checkpoint`.
 - CLI: `replay_checks.py --checkpoint-request` and `reviewer_cli.py archive-checkpoint`.
+- cp23 pass 3 (P3-ER-01) adds:
+  - the optional signed body field `reroot` (only `true`; absent otherwise, so the format stays
+    `asmh-archive-chain-checkpoint/1`);
+  - the request field `chain`;
+  - `replay_gate.checkpoint_extension`, `checkpoint_epoch` and `request_chain_problems`;
+  - `reviewer_cli.py archive-checkpoint --checkpoints --register [--reroot]` (the first two are required);
+  - `replay_checks.py --checkpoint-request --out FILE`.
 - Governance file (new, on `governance/phase1-controls`): `governance/archive-chain-checkpoints.json`.
 
 ## Governance / workflow side (protected; in `cp23-all-workflows-v2.patch`)
@@ -248,3 +269,15 @@ Owner steps:
 1. Apply the patch.
 2. Commit `governance/archive-chain-checkpoints.json` to `governance/phase1-controls`.
 3. Dispatch a replay, run `--checkpoint-request` on the runner, sign the request, and add the record to the list.
+
+cp23 pass 3 (Info 2, Info 4): `cp23/cp23-workflows-B-flag.patch` applies to `f9c4059`, and it is NOT committed on the
+branch. It makes these changes:
+
+- It adds `-B` to every `python -I` / `python3 -I` start in the workflows. `-I` implies `-E`, so the job-wide
+  `PYTHONDONTWRITEBYTECODE` was ignored, and a missing stdlib `.pyc` could be written into the pinned interpreter.
+- After each paid replay gate step, it adds a step that runs only when that gate failed. The step writes and prints
+  `replay_checks.py --checkpoint-request --out` and uploads it for the owner when the gate's own diagnosis names
+  `NO_CHECKPOINT`, `CHECKPOINT_STALE` or `CHECKPOINT_EXPIRED`.
+- It adds the static test `tests/dev/test_cp23_workflows_fix3.py`.
+
+The owner steps are listed in `candidates/integration/cp23-functional-sdlc-trial-plan.md` section 4, item 3.

@@ -101,11 +101,13 @@ runner's own OS account (it can roll the chain back, cut entries and re-MAC it, 
 also needs the OWNER-SIGNED ARCHIVE CHAIN CHECKPOINT of this runner and root from the protected governance ref
 (governance/archive-chain-checkpoints.json on governance/phase1-controls, fetched by the workflow to the runner's temp
 directory and named by $ASMH_ARCHIVE_CHECKPOINTS): the latest generation, inside its window, with the current chain
-extending its signed head by at most its max_tail entries. Without one the gate FAILS (fail closed):
+extending its signed head by at most its max_tail entries, and (cp23 pass 3 P3-ER-01) extending EVERY earlier
+checkpoint of this runner and root since the owner's last signed re-root. Without one the gate FAILS (fail closed):
 
-  python tools/replay_checks.py --checkpoint-request [ARCHIVE_ROOT]
-      (prints the chain head REQUEST; the owner signs it with `tools/reviewer_cli.py archive-checkpoint --request FILE
-       --generation N [--max-tail K]` and adds the record to the governance ref's list)
+  python tools/replay_checks.py --checkpoint-request [--out FILE] [ARCHIVE_ROOT]
+      (prints the chain head REQUEST, with the chain; the owner signs it with `tools/reviewer_cli.py archive-checkpoint
+       --request FILE --generation N [--max-tail K] --checkpoints LIST --register REGISTER`, which checks the extension
+       itself, and adds the record to the governance ref's list; --out also writes the request alone to a NEW file)
 """
 import json
 import os
@@ -371,8 +373,9 @@ def _checkpoint_line(inv: dict) -> None:
         print("REPLAY CHECKPOINT: NOT anchored: " + "; ".join(cp.get("problems") or ()))
 
 
-def _checkpoint_request(root: Path) -> int:
-    """cp23 fix wave 2: print the archive chain checkpoint REQUEST for the owner to sign (dry run; writes nothing)."""
+def _checkpoint_request(root: Path, out: str | None = None) -> int:
+    """cp23 fix wave 2: print the archive chain checkpoint REQUEST for the owner to sign (dry run; writes nothing but
+    ``out``: cp23 pass 3 Info 4, the request JSON alone, for the workflow to hand to the owner; a new file only)."""
     from asmh.evals.run_archive import InventoryError, checkpoint_request
     try:
         req = checkpoint_request(root, checkpoints=_checkpoints(), trust=_trust())
@@ -380,9 +383,19 @@ def _checkpoint_request(root: Path) -> int:
         print(f"REFUSED: no checkpoint request: {e}")
         return 1
     print("CHECKPOINT REQUEST (the owner signs it with `tools/reviewer_cli.py archive-checkpoint --request FILE "
-          "--generation N`, only after a passing replay of this chain, and adds the signed record to "
-          "governance/archive-chain-checkpoints.json on governance/phase1-controls):")
+          "--generation N --checkpoints GOVERNANCE-LIST --register GOVERNANCE-REGISTER`, only after a passing replay "
+          "of this chain, and adds the signed record to governance/archive-chain-checkpoints.json on "
+          "governance/phase1-controls; the CLI checks the extension itself and ignores this request's \"extends\"):")
     print(json.dumps(req, indent=1, sort_keys=True))
+    if out:
+        try:
+            fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        except OSError as e:
+            print(f"REFUSED: the checkpoint request file {out} was not written ({type(e).__name__}: a new file only)")
+            return 1
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(req, indent=1, sort_keys=True) + "\n")
+        print(f"checkpoint request written to {out}")
     return 0
 
 
@@ -478,7 +491,15 @@ def _main(argv=None) -> int:
         return _record_legacy(Path(args[0]) if args else Path.home() / "asmh-run-archive", yes)
     if "--checkpoint-request" in args:
         args.remove("--checkpoint-request")
-        return _checkpoint_request(Path(args[0]) if args else Path.home() / "asmh-run-archive")
+        out = None
+        if "--out" in args:
+            j = args.index("--out")
+            if j + 1 >= len(args) or not args[j + 1]:
+                print("REFUSED: --out needs a file")
+                return 2
+            out = args[j + 1]
+            del args[j:j + 2]
+        return _checkpoint_request(Path(args[0]) if args else Path.home() / "asmh-run-archive", out)
     if "--retire-key" in args:
         args.remove("--retire-key")
         yes = "--yes" in args

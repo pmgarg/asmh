@@ -162,8 +162,9 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "REQUESTED, GRANTED or DENIED ask is not reported revoked; nothing is authorised by it"),
     "asmh/sched/design_stage.py::_gap_dispositions": (
         "AUTHORITY", "checkpoint 23 pass 2 P2-RV-04: the owner's GRANTED / DENIED decision of the capability gap's "
-        "OWN escalation ask (its id kept on the gap record) picks the disposition, used once per gap record "
-        "(optimistic concurrency); P07 is not relaxed by it"),
+        "OWN escalation ask (its id kept on the gap record; with WaitBounds, the ask-only wait's own ask via "
+        "WaitBounds.owner_decision, checkpoint 23 pass 3 P3-ER-02) picks the disposition, used once per gap record "
+        "(optimistic concurrency); a lapsed ask is only asked again; P07 is not relaxed by it"),
     "asmh/sched/waits.py::dispose": (
         "NON_AUTHORITY", "checkpoint 23 pass 2 P3-RV-07: bookkeeping only: marks a wait whose OWN decided ask "
         "(GRANTED/DENIED, via _own_ask) its controller already used; nothing is authorised by it"),

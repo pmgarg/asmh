@@ -100,14 +100,20 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         once. The runner verifies it against the governance ref's reviewer register
 
   reviewer_cli.py archive-checkpoint --request REQUEST.json --generation N [--max-tail K] --reason TEXT --ref REF
+        --checkpoints GOVERNANCE-CHECKPOINTS.json --register GOVERNANCE-REGISTER.json [--reroot]
         --credential-file PATH --out FILE
         Checkpoint 23 fix wave 2 (F-EVALS-01): OWNER_APPROVER only. Sign the archive chain head REQUEST that
         `tools/replay_checks.py --checkpoint-request` printed on the runner (runner, archive root, seal key id, genesis
-        and head hash; N one more than your previous checkpoint of this runner and root; K entries the chain may grow
-        before you sign again, default 0; valid 7 days at most; random nonce). Sign only a head a passing replay of a
-        dispatched job printed and that extends your previous checkpoint. Add the record to the "checkpoints" list of
-        governance/archive-chain-checkpoints.json on governance/phase1-controls: the paid gate fails closed without
-        a current one
+        and head hash, and the chain itself; N one more than your previous checkpoint of this runner and root; K
+        entries the chain may grow before you sign again, default 0; valid 7 days at most; random nonce). Sign only a
+        head a passing replay of a dispatched job printed. Checkpoint 23 pass 3 (P3-ER-01): the CLI checks the
+        extension ITSELF, from YOUR copy of governance/archive-chain-checkpoints.json and reviewer-register.json on
+        governance/phase1-controls (--checkpoints, --register) and the request's hash chain, and never reads the
+        request's runner-written "extends": it refuses a head that does not extend every checkpoint of this runner and
+        root since your last re-root, and a generation that is not the next one. --reroot (only when it does not
+        extend) signs an explicit re-root for a key retirement or migration YOU made: a runner-side rebuild looks the
+        same. Add the record to the "checkpoints" list of governance/archive-chain-checkpoints.json on
+        governance/phase1-controls: the paid gate fails closed without a current one
 
   reviewer_cli.py replay-invalidation --report REPLAY-REPORT.json --run RUN --handle HANDLE --reason TEXT --ref REF
         [--defective-test] --credential-file PATH --out FILE
@@ -488,19 +494,56 @@ def archive_op(cred, request: dict, *, reason: str, ref: str, confirm) -> dict:
 
 
 def archive_checkpoint(cred, request: dict, *, generation: int, max_tail: int, reason: str, ref: str,
-                       confirm) -> dict:
+                       confirm, checkpoints: list | None = None, trust=None, reroot: bool = False) -> dict:
     """cp23 fix wave 2 (F-EVALS-01): the owner's signed checkpoint of the runner's archive chain head, exactly as
-    ``replay_checks.py --checkpoint-request`` printed it (asmh.evals.replay_gate). OWNER_APPROVER only."""
+    ``replay_checks.py --checkpoint-request`` printed it (asmh.evals.replay_gate). OWNER_APPROVER only.
+    cp23 pass 3 (P3-ER-01): ``checkpoints`` (the owner's governance checkpoint list) and ``trust`` (the governance
+    register) are required: the CLI computes the extension itself (replay_gate.checkpoint_extension over the request's
+    hash chain) and NEVER reads the request's runner-written ``extends``; it refuses a head that does not extend every
+    verified checkpoint of this runner and root since the last re-root (unless ``reroot``, the owner's explicit
+    re-root, which it refuses when the head does extend or there is nothing to re-root), and any generation but the
+    next one."""
     from asmh.evals import replay_gate as RG
     if cred.role not in RG.CHECKPOINT_SIGNER_ROLES:
         raise PolicyDenied(f"{cred.identity} holds {cred.role}: an archive chain checkpoint is signed with the owner's "
                            f"{'/'.join(RG.CHECKPOINT_SIGNER_ROLES)} key only")
+    ext = RG.checkpoint_extension(request, checkpoints, trust=trust)
+    refuse = list(ext["chain_problems"])
+    if not refuse and ext["next_generation"] is None:
+        refuse = list(ext["problems"])
+    if not refuse and generation != ext["next_generation"]:
+        refuse.append(f"generation {generation} is not the next one of this runner and root in your governance list "
+                      f"({ext['next_generation']})")
+    if not refuse and reroot:
+        if ext["first"]:
+            refuse.append("--reroot: there is no earlier checkpoint of this runner and root to re-root")
+        elif ext["ok"]:
+            refuse.append("--reroot: the head extends your earlier checkpoints; no re-root is needed (sign without it)")
+        elif any("CHECKPOINT_REFUSED" in p for p in ext["problems"]):
+            refuse += ext["problems"]
+    elif not refuse and not ext["ok"]:
+        refuse += ext["problems"] + ["sign only a head that extends your earlier checkpoints, or (only for a key "
+                                     "retirement or migration you made yourself) an explicit --reroot"]
+    if refuse:
+        raise ValidationError("archive chain checkpoint refused, nothing signed: " + "; ".join(refuse))
     try:
         body = RG.checkpoint_body(request, generation=generation, max_tail=max_tail, reason=reason, ref=ref,
-                                  identity=cred.identity, role=cred.role, key_id=cred.key_id)
-        return RG.sign_checkpoint(body, cred, confirm, extends=(request or {}).get("extends"))
+                                  identity=cred.identity, role=cred.role, key_id=cred.key_id, reroot=bool(reroot))
+        return RG.sign_checkpoint(body, cred, confirm, extends=ext)
     except ValueError as e:
         raise ValidationError(str(e)) from None
+
+
+def _governance_checkpoint_list(path: str) -> list:
+    """The owner's own copy of governance/archive-chain-checkpoints.json (a missing or malformed file is refused)."""
+    from asmh.evals import replay_gate as RG
+    try:
+        m = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValidationError(f"--checkpoints {path}: unreadable ({type(e).__name__})") from None
+    if not isinstance(m, dict) or m.get("format") != RG.CHECKPOINTS_FORMAT or not isinstance(m.get("checkpoints"), list):
+        raise ValidationError(f"--checkpoints {path}: not a {RG.CHECKPOINTS_FORMAT} document")
+    return list(m["checkpoints"])
 
 
 def main(argv=None, confirm=_tty_confirm) -> int:
@@ -607,10 +650,11 @@ def main(argv=None, confirm=_tty_confirm) -> int:
         p.add_argument(a, required=True)
     p = sub.add_parser("archive-checkpoint")
     p.add_argument("--credential-file")
-    for a in ("--request", "--reason", "--ref", "--out"):
+    for a in ("--request", "--reason", "--ref", "--out", "--checkpoints", "--register"):
         p.add_argument(a, required=True)
     p.add_argument("--generation", type=int, required=True)
     p.add_argument("--max-tail", type=int, default=0)
+    p.add_argument("--reroot", action="store_true")
     args = ap.parse_args(argv)
     from asmh.evals.trial_resume import TrialStateError
     try:
@@ -701,7 +745,10 @@ def main(argv=None, confirm=_tty_confirm) -> int:
         elif args.cmd == "archive-checkpoint":
             req = json.loads(Path(args.request).read_text(encoding="utf-8"))
             signed = archive_checkpoint(load_credential(_cred_path(args)), req, generation=args.generation,
-                                        max_tail=args.max_tail, reason=args.reason, ref=args.ref, confirm=confirm)
+                                        max_tail=args.max_tail, reason=args.reason, ref=args.ref, confirm=confirm,
+                                        checkpoints=_governance_checkpoint_list(args.checkpoints),
+                                        trust=ReviewerTrust(ReviewerRegister.load(Path(args.register))),
+                                        reroot=args.reroot)
             _write_new(args.out, signed)
             print(f"signed archive chain checkpoint written to {args.out}: add it to the \"checkpoints\" list of "
                   "governance/archive-chain-checkpoints.json on governance/phase1-controls")

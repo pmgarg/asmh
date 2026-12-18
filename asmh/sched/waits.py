@@ -29,7 +29,9 @@ wait of the project, so it never releases a wait by itself (checkpoint 23 Fverif
 whatever the hold. A DENIED ask whose hold was released is a DURABLE disposition (checkpoint 23 pass 2 P3-RV-07): the
 subject stays held and nobody is asked again by itself; the owner re-opens it (``reopen``, ControlPlane.reopen_wait),
 and ``denied()`` lists it as the owner's pending item (a denial never drives the subject, and never re-asks either).
-``held()`` performs that re-ask itself (checkpoint 23 F-core-03: the merge and task-verification paths only call
+An ASK-ONLY wait (``escalate(..., hold=False)``; checkpoint 23 pass 3 P3-ER-02, the verifier capability gap, which never
+held its project) is the same ask, re-ask and DENIED listing without the project hold: its decision counts as soon as
+the owner made it. ``held()`` performs that re-ask itself (checkpoint 23 F-core-03: the merge and task-verification paths only call
 ``held()``), and ``reask_lapsed()`` (the ``persistent_waits`` maintenance job) re-asks every escalated wait whose ask
 lapsed, so the hold never becomes silent even when no controller looks at the subject any more.
 
@@ -174,7 +176,8 @@ class WaitBounds:
             view = ReadView(u)
             p = view.projection(f"record:{WAIT_RECORD}", rid)
             prj = view.projection("project", project_id)
-            if p is None or p.data.get("status") != "ESCALATED" or prj is None or prj.data.get("on_hold"):
+            if p is None or p.data.get("status") != "ESCALATED" or prj is None or \
+                    (self._holds(p.data) and prj.data.get("on_hold")):
                 return None
             apr = self._own_ask(view, p.data, rid)          # this wait's own ask (binds = the escalation digest)
             if apr is None or apr.state not in ("GRANTED", "DENIED"):
@@ -211,7 +214,7 @@ class WaitBounds:
         valid ask of this wait (absent or not its own) or an ask that lapsed undecided (EXPIRED, REVOKED, ...) whatever
         the shared hold (Fverify-05: the hold may have been lifted for another wait): asked again and held again."""
         apr = cls._own_ask(view, data, record_id)
-        on_hold = prj is None or bool(prj.data.get("on_hold"))
+        on_hold = prj is None or (cls._holds(data) and bool(prj.data.get("on_hold")))
         if apr is None:
             return "REASK"
         if apr.state == "GRANTED" and not on_hold:      # only the owner's A01 on THIS wait's binds digest releases
@@ -221,6 +224,13 @@ class WaitBounds:
         if apr.state == "DENIED":
             return "DENIED"
         return "REASK"
+
+    @staticmethod
+    def _holds(data: Mapping) -> bool:
+        """The wait holds its project (every wait but an ask-only one: ``escalate(..., hold=False)``, checkpoint 23
+        pass 3 P3-ER-02). An ask-only wait's decision counts without a hold release (it never set one), whatever
+        another wait's shared hold."""
+        return (thaw(data.get("escalation")) or {}).get("hold", True) is not False
 
     def denied(self, project_id: str) -> list[dict]:
         """P3-RV-07: the project's waits the owner DENIED (durable disposition, hold released): each a person's pending
@@ -298,9 +308,13 @@ class WaitBounds:
         WAITING), so the observation itself is never mistaken for progress."""
         return self._step(project_id, key, reason, details, force=False, count=count)
 
-    def escalate(self, project_id: str, key: str, reason: str, *, details: Mapping[str, Any] | None = None) -> dict:
-        """Escalate ``key`` now (a terminal result); a second call while held is HELD (escalated once)."""
-        return self._step(project_id, key, reason, details, force=True)
+    def escalate(self, project_id: str, key: str, reason: str, *, details: Mapping[str, Any] | None = None,
+                 hold: bool = True) -> dict:
+        """Escalate ``key`` now (a terminal result); a second call while held is HELD (escalated once).
+        ``hold=False`` (checkpoint 23 pass 3 P3-ER-02: a verifier capability gap, which never held its project): an
+        ASK-ONLY wait: the same owner ESCALATION bound to the escalation digest, asked again when it lapses, listed
+        when DENIED, but the project is not put on hold, and the owner's decision counts without a hold release."""
+        return self._step(project_id, key, reason, details, force=True, hold=hold)
 
     def clear(self, project_id: str, key: str) -> None:
         """The subject moved on: a counting wait starts from zero. An ESCALATED wait is never cleared here (only the
@@ -320,7 +334,7 @@ class WaitBounds:
                 continue
 
     def _step(self, project_id: str, key: str, reason: str, details: Mapping[str, Any] | None, force: bool,
-              reask_only: bool = False, count: bool = True) -> dict:
+              reask_only: bool = False, count: bool = True, hold: bool = True) -> dict:
         if not isinstance(key, str) or not key or not str(reason or "").strip():
             raise ValueError("a wait needs a key and a reason")
         rid = wait_record_id(project_id, key)
@@ -372,6 +386,8 @@ class WaitBounds:
                     esc = {"reason": why[:1000], "key": key, "generation": generation, "attempts": attempts,
                            "first_seen": first, "at": _iso(now), "details": thaw(dict(details or {})),
                            "terminal": bool(force)}
+                    if not hold:
+                        esc["hold"] = False
                     esc["digest"] = record_digest(esc)
                     data["escalation"] = {**esc, "approval": new_id("apr"), "asks": 1}
                     action = "WAIT_ESCALATED"
@@ -390,7 +406,7 @@ class WaitBounds:
 
     def _hold_and_ask(self, ctx: Any, project_id: str, rid: str, data: Mapping, now: datetime) -> None:
         prj = ctx.view.projection("project", project_id)
-        if prj is not None and not prj.data.get("on_hold"):
+        if prj is not None and not prj.data.get("on_hold") and self._holds(data):
             ctx.put_entity("project", project_id, prj.state,
                            {**thaw(prj.data), "on_hold": True, "hold_reason": f"{WAIT_HOLD}: {data['key']}"},
                            prj.version)

@@ -317,8 +317,12 @@ def test_checkpoint_request_and_reviewer_cli_archive_checkpoint(run, owner, tmp_
         seen.append(summary)
         return summary.rsplit("Type exactly: ", 1)[1].strip()
     out_f = tmp_path / "signed.json"
+    # cp23 pass 3 P3-ER-01: the CLI reads the owner's own governance checkpoint list and register (here: none yet)
+    owner.checkpoints.parent.mkdir(parents=True, exist_ok=True)
+    owner.checkpoints.write_text(json.dumps({"format": RG.CHECKPOINTS_FORMAT, "checkpoints": []}))
     assert cli.main(["archive-checkpoint", "--credential-file", str(tmp_path / "c"), "--request", str(rf),
                      "--generation", "1", "--reason", "after replay run 1", "--ref", "cp23-fix2",
+                     "--checkpoints", str(owner.checkpoints), "--register", str(owner.reg),
                      "--out", str(out_f)], confirm=confirm) == 0
     assert "does NOT extend a verified earlier checkpoint" in seen[0]
     signed = json.loads(out_f.read_text())
@@ -331,8 +335,9 @@ def test_checkpoint_request_and_reviewer_cli_archive_checkpoint(run, owner, tmp_
     assert "REPLAY CHECKPOINT: the archive chain extends the owner's signed head (generation 1" in out
     assert "REPLAY: PASS" in out
     # a wrong typed phrase signs nothing
-    with pytest.raises(Exception):
-        cli.archive_checkpoint(owner.cred, req, generation=2, max_tail=0, reason="r", ref="x", confirm=lambda s: "no")
+    with pytest.raises(Exception, match="did not confirm this exact checkpoint"):
+        cli.archive_checkpoint(owner.cred, req, generation=2, max_tail=0, reason="r", ref="x", confirm=lambda s: "no",
+                               checkpoints=[signed], trust=owner.trust)
 
 
 # ------------------------------------------------------------------- 4. P2-EVALS-03: requirement rows without kind

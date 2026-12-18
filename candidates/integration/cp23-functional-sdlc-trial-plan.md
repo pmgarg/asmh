@@ -75,6 +75,29 @@ paid run and not readiness.
 3. Archive chain checkpoint: on the paid runner `tools/replay_checks.py --checkpoint-request <root>`, the owner signs it
    with `tools/reviewer_cli.py archive-checkpoint --generation N --reason ... --ref ...` (`max_tail` 0) and adds it to
    `governance/archive-chain-checkpoints.json` on the governance ref. Without it the replay gate fails closed.
+   Owner step, exactly (checkpoint 23 pass 3, Info 4 and P3-ER-01):
+   1. The FIRST dispatch on a new runner (the `first_bootstrap` input with the owner-signed authorization) always ends
+      at the replay gate with `NO_CHECKPOINT` (rc 1): the bootstrap wrote the genesis, and no checkpoint of it exists
+      yet. The same happens later when the chain grew past the last signed head (`CHECKPOINT_STALE`; with `max_tail`
+      0 that is after every paid run) or the checkpoint expired (`CHECKPOINT_EXPIRED`, 7 days at most). With the
+      workflow patch `cp23/cp23-workflows-B-flag.patch` applied, the next step of that job ("Archive chain checkpoint
+      request for the owner") runs `replay_checks.py --checkpoint-request --out ...` on the paid runner, prints the
+      request in the log and uploads it as the artifact `archive-chain-checkpoint-request-<run>-<attempt>[-trial|
+      -baseline]`. (Without the patch: run that command on the runner by hand.)
+   2. On your own machine, from a checkout of `governance/phase1-controls`:
+      `tools/reviewer_cli.py archive-checkpoint --request REQUEST.json --generation N --reason "<why>" --ref "<run>"
+      --checkpoints governance/archive-chain-checkpoints.json --register governance/reviewer-register.json
+      --credential-file <your OWNER_APPROVER credential> --out signed.json` (N: the next generation of this runner and
+      root; the CLI refuses any other). The CLI checks ITSELF, from your governance list and the hash chain in the
+      request, that the head extends EVERY earlier checkpoint of this runner and root since your last re-root, and
+      refuses otherwise; it never shows or trusts the request's runner-written `extends`. Read the summary and type
+      the phrase only for a head a replay of a dispatched job printed.
+   3. If the CLI refuses with `CHECKPOINT_MISMATCH`, do NOT sign: the runner's chain was rebuilt, cut or rolled back.
+      Investigate. `--reroot` exists only for a key retirement or archive migration you made yourself; the summary
+      shows RE-ROOT and the gate then stops requiring the older checkpoints. A runner-side rebuild looks the same.
+   4. Append `signed.json` to the `checkpoints` list of `governance/archive-chain-checkpoints.json` on
+      `governance/phase1-controls` (protected), then dispatch again. The gate passes only when the chain extends
+      every checkpoint since your last re-root and the newest one by at most its `max_tail`.
 4. Replay gate: the workflow's replay step passes over every archive root of the runner's inventory with the
    governance-ref checkpoints (CP22-04, FEVALS-05: any NEW_CHECK_REFUSES_BOUND_POSITIVE blocks; only an owner-signed
    exact-case invalidation releases it); a gate pass bound to the commit, run and time is recorded.

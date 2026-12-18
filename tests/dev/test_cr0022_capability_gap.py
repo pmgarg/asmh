@@ -41,8 +41,13 @@ def in_design(w: World):
 
 
 def controller(w: World, escalations: list | None):
-    esc = None if escalations is None else (lambda pid, payload: escalations.append((pid, payload)) or new_id("apr"))
-    return DS.DesignStageController(w.engine, Approvals(), lambda: NOW, escalate=esc)
+    def esc(pid, payload):
+        # the port commits the owner's REQUESTED ESCALATION, as the plane's approvals.request does (checkpoint 23 pass 3
+        # P3-ER-02: an ask that is absent or lapsed is asked again, so a fake id that names nothing is not an open ask)
+        escalations.append((pid, payload))
+        return w.grant("ESCALATION", payload["record"], "sha256:" + "e" * 64, state="REQUESTED")
+    return DS.DesignStageController(w.engine, Approvals(), lambda: NOW,
+                                    escalate=None if escalations is None else esc)
 
 
 def tasks(w: World) -> list:

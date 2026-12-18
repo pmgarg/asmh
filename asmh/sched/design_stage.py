@@ -789,6 +789,15 @@ def stage_wait_key(kind: str) -> str:
     return f"stage-rework:{kind}"
 
 
+MAX_GAP_ASKS = 3        # TBC (owner-tunable): asks of one capability gap through the bare escalation port (no WaitBounds)
+GAP_LAPSED = ("EXPIRED", "REVOKED", "STALE", "SUPERSEDED", "CANCELLED")
+
+
+def capability_gap_wait_key(gid: str) -> str:
+    """WaitBounds key of a capability gap's owner escalation (checkpoint 23 pass 3 P3-ER-02)."""
+    return f"capability-gap:{gid}"
+
+
 def capability_gap_id(project_id: str, design_digest: str) -> str:
     """A stable art_ id for the capability-gap record of one design record digest."""
     return rework_id(project_id, CAPABILITY_GAP_RECORD, design_digest)
@@ -1190,26 +1199,49 @@ class DesignStageController:
 
     def _capability_gap(self, project_id: str, gid: str, body: Mapping[str, Any]) -> str:
         """Record the gap (one per design digest, created with expected_version 0), then ask the owner. A concurrent
-        step that recorded it first wins; the escalation request is idempotent on its payload."""
+        step that recorded it first wins. Checkpoint 23 pass 3 P3-ER-02: with the plane's WaitBounds the ask IS a
+        bounded ASK-ONLY wait (key :func:`capability_gap_wait_key`, ``hold=False``: the project is not held, as
+        before): one ESCALATION bound to the wait's escalation digest (never the project's changing binds), asked
+        again when it lapses (``held``/``reask_lapsed``), the owner's decision consumed once (the wait DISPOSED). Without WaitBounds, the bare escalation port (asked
+        again on a lapse up to MAX_GAP_ASKS, then UNDECIDED and listed: _gap_dispositions)."""
         try:
             self.engine.put_record(CAPABILITY_GAP_RECORD, gid, dict(body), project_id=project_id,
                                    actor=self.requested_by, idempotency_key=f"capgap:{gid}", expected_version=0)
         except Conflict:
             return f"verifier capability gap already recorded {gid}"
-        if self.escalate is not None:
-            apr = self.escalate(project_id, {"reason": "VERIFIER_CAPABILITY_GAP", "record": body["record"],
-                                             "digest": body["digest"], "gaps": list(body["gaps"])})
-            if isinstance(apr, str) and apr:
-                # P2-RV-04: the owner's decision of this ask is consumed (_gap_dispositions); keep which ask it is
-                with self.engine.store.read() as u:
-                    p = u.projections.get(f"record:{CAPABILITY_GAP_RECORD}", gid)
-                try:
-                    self.engine.put_record(CAPABILITY_GAP_RECORD, gid, {**thaw(p.data), "approval": apr},
-                                           project_id=project_id, actor=self.requested_by,
-                                           idempotency_key=f"capgap-ask:{gid}", expected_version=p.version)
-                except Conflict:
-                    pass
+        apr, extra = None, {}
+        if self.waits is not None:
+            key = capability_gap_wait_key(gid)
+            r = self.waits.escalate(project_id, key,
+                                    f"VERIFIER_CAPABILITY_GAP: design record {body['record']} has "
+                                    f"{len(body['gaps'])} obligation(s) no phase-1 verifier route can observe; the "
+                                    "owner decides (DENY: a requirements revision task; GRANT: the owner withdraws or "
+                                    "defers the requirement)",
+                                    details={"reason": "VERIFIER_CAPABILITY_GAP", "record": body["record"],
+                                             "digest": body["digest"], "gaps": list(body["gaps"])[:20]},
+                                    hold=False)     # ask-only, as before: a gap never held the project
+            apr, extra = r.get("escalation"), {"wait": key}
+        elif self.escalate is not None:
+            apr, extra = self.escalate(project_id, {"reason": "VERIFIER_CAPABILITY_GAP", "record": body["record"],
+                                                    "digest": body["digest"], "gaps": list(body["gaps"])}), {"asks": 1}
+        if isinstance(apr, str) and apr:
+            # P2-RV-04: the owner's decision of this ask is consumed (_gap_dispositions); keep which ask it is
+            self._update_gap(project_id, gid, {"approval": apr, **extra}, f"capgap-ask:{gid}")
         return f"verifier capability gap escalated {body['record']}: {len(body['gaps'])} obligation(s) unroutable"
+
+    def _update_gap(self, project_id: str, gid: str, change: Mapping[str, Any], idem: str,
+                    version: int | None = None, then: Any = None) -> bool:
+        with self.engine.store.read() as u:
+            p = u.projections.get(f"record:{CAPABILITY_GAP_RECORD}", gid)
+        if p is None or (version is not None and p.version != version):
+            return False
+        try:
+            self.engine.put_record(CAPABILITY_GAP_RECORD, gid, {**thaw(p.data), **dict(change)},
+                                   project_id=project_id, actor=self.requested_by, idempotency_key=idem,
+                                   expected_version=p.version, then=then)
+            return True
+        except Conflict:
+            return False
 
     def _gap_dispositions(self, project_id: str) -> list[str]:
         """Checkpoint 23 pass 2 P2-RV-04: the owner's decision of a VERIFIER_CAPABILITY_GAP escalation has a
@@ -1222,7 +1254,13 @@ class DesignStageController:
         * GRANTED: the owner takes the change on themselves (withdraw or defer the requirement through the same
           change path): recorded OWNER_CHANGE and listed as the owner's pending work (human_needs) while the design
           is unchanged. P07 is not relaxed: phase 1 still never passes a design with an unroutable obligation
-          (CR-0022 condition 12)."""
+          (CR-0022 condition 12).
+
+        Checkpoint 23 pass 3 P3-ER-02: an ask that LAPSED undecided (EXPIRED, REVOKED, STALE, ...) is never silent:
+        a WaitBounds gap (``wait``) is asked again by the wait itself (``held``; the reask_lapsed sweep too) and its
+        decision is read through ``owner_decision`` (this wait's own ask; the wait is then DISPOSED); a
+        bare-port gap is asked again through the escalation port (a new payload: a new ask) up to MAX_GAP_ASKS, then
+        recorded UNDECIDED and listed in human_needs."""
         from asmh.core.api import ReadView
         from asmh.sched.project import open_planning_task
         out = []
@@ -1235,7 +1273,45 @@ class DesignStageController:
                             if view.projection("approval", d["approval"]) is not None else None)
                       for gid, _, d in gaps}
         for gid, ver, d in gaps:
-            st = states.get(gid)
+            st, used = states.get(gid), None
+            if d.get("wait"):
+                if self.waits is None:
+                    continue
+                dec = self.waits.owner_decision(project_id, d["wait"])
+                if dec is None:
+                    self.waits.held(project_id, d["wait"])           # asks again when the ask lapsed (F-core-03)
+                    cur = (self.waits.record(project_id, d["wait"]) or {}).get("escalation") or {}
+                    if cur.get("approval") and cur["approval"] != d.get("approval") and \
+                            self._update_gap(project_id, gid, {"approval": cur["approval"]},
+                                             f"capgap-reask:{gid}:{cur['approval']}", version=ver):
+                        out.append(f"verifier capability gap {gid}: the owner's open ask is {cur['approval']} "
+                                   "(the wait's own; a lapsed one is asked again)")
+                    continue
+                st, used = dec[0], dec[1]
+            elif st not in ("GRANTED", "DENIED", "REQUESTED"):
+                if self.escalate is None:
+                    continue
+                asks = int(d.get("asks") or 1)
+                lapsed = list(d.get("lapsed") or ()) + [{"approval": d.get("approval"), "state": st}]
+                if asks >= MAX_GAP_ASKS:
+                    if self._update_gap(project_id, gid, {"disposition": "UNDECIDED", "lapsed": lapsed,
+                                                          "disposed_at": self.clock().isoformat()},
+                                        f"capgap-undecided:{gid}", version=ver):
+                        out.append(f"verifier capability gap {gid}: {asks} owner asks lapsed undecided: listed as "
+                                   "the owner's pending decision")
+                    continue
+                try:
+                    apr = self.escalate(project_id, {"reason": "VERIFIER_CAPABILITY_GAP", "record": d.get("record"),
+                                                     "digest": d.get("digest"), "gaps": list(d.get("gaps") or ()),
+                                                     "ask": asks + 1, "lapsed": d.get("approval")})
+                except Exception as e:                                # noqa: BLE001 (the port refused: next round)
+                    out.append(f"verifier capability gap {gid}: asking again refused ({type(e).__name__})")
+                    continue
+                if isinstance(apr, str) and apr and self._update_gap(
+                        project_id, gid, {"approval": apr, "asks": asks + 1, "lapsed": lapsed},
+                        f"capgap-reask:{gid}:{asks + 1}", version=ver):
+                    out.append(f"verifier capability gap {gid}: the owner's {st or 'absent'} ask asked again ({apr})")
+                continue
             if st not in ("GRANTED", "DENIED"):
                 continue
             disp = "REVISION_TASK" if st == "DENIED" else "OWNER_CHANGE"
@@ -1256,25 +1332,40 @@ class DesignStageController:
                                        idempotency_key=f"capgap-disposition:{gid}", expected_version=ver, then=then)
             except Conflict:
                 continue
+            if used is not None:
+                self.waits.dispose(project_id, d["wait"], approval=used)     # used once: not listed as DENIED
             out.append(f"verifier capability gap {gid}: owner {st}: "
                        + (f"revision task {made[0]}" if made else "the owner changes the requirement"))
         return out
 
     def human_needs(self, project_id: str) -> list[dict]:
         """P2-RV-04: the owner's pending work on a capability gap they GRANTED (they withdraw or defer the requirement
-        behind it through the requirement change path) while the design it was found in is still current."""
+        behind it through the requirement change path) while the design it was found in is still current.
+        P3-ER-02: and a gap whose bare-port asks all lapsed undecided (UNDECIDED: the owner decides it, or changes the
+        requirement). (A WaitBounds gap's open ask is an open approval of the project, listed as such.)"""
         from asmh.core.api import ReadView
         with self.engine.store.read() as u:
             view = ReadView(u)
             design = current_design_record(view, project_id)
             cur = design_record_digest(design.data) if design is not None else None
-            return [{"kind": "VERIFIER_CAPABILITY_GAP_OWNER_CHANGE", "record": p.entity_id,
-                     "gaps": list(p.data.get("gaps") or ())[:6],
-                     "action": "withdraw or defer the requirement(s) behind the unroutable obligations through the "
-                               "requirement change path (phase 1 cannot verify non-functional targets; P07 refuses)"}
-                    for p in view.projections(f"record:{CAPABILITY_GAP_RECORD}")
-                    if p.data.get("project_id") == project_id and p.data.get("disposition") == "OWNER_CHANGE"
-                    and p.data.get("digest") == cur]
+            out = []
+            for p in view.projections(f"record:{CAPABILITY_GAP_RECORD}"):
+                if p.data.get("project_id") != project_id or p.data.get("digest") != cur:
+                    continue
+                if p.data.get("disposition") == "OWNER_CHANGE":
+                    out.append({"kind": "VERIFIER_CAPABILITY_GAP_OWNER_CHANGE", "record": p.entity_id,
+                                "gaps": list(p.data.get("gaps") or ())[:6],
+                                "action": "withdraw or defer the requirement(s) behind the unroutable obligations "
+                                          "through the requirement change path (phase 1 cannot verify non-functional "
+                                          "targets; P07 refuses)"})
+                elif p.data.get("disposition") == "UNDECIDED":
+                    out.append({"kind": "VERIFIER_CAPABILITY_GAP_UNDECIDED", "record": p.entity_id,
+                                "gaps": list(p.data.get("gaps") or ())[:6], "asks": p.data.get("asks"),
+                                "action": "the owner's escalation of this verifier capability gap lapsed undecided "
+                                          f"{p.data.get('asks')} times: withdraw or defer the requirement(s) behind "
+                                          "it through the requirement change path (P07 refuses the design until "
+                                          "then)"})
+            return out
 
     @staticmethod
     def _author(u, rec) -> str | None:
@@ -1285,7 +1376,7 @@ class DesignStageController:
         return None
 
 
-__all__ = ["ADR", "ADR_ACCEPTANCE", "CAPABILITY_GAP_RECORD", "approved_criterion_texts", "DesignStageController", "MAX_REWORK", "capability_gap_id", "capability_gaps", "REWORK_RECORD", "rework_id", "spec_denial", "spec_review_failure", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
+__all__ = ["ADR", "ADR_ACCEPTANCE", "CAPABILITY_GAP_RECORD", "MAX_GAP_ASKS", "capability_gap_wait_key", "approved_criterion_texts", "DesignStageController", "MAX_REWORK", "capability_gap_id", "capability_gaps", "REWORK_RECORD", "rework_id", "spec_denial", "spec_review_failure", "ARCH_CHECKS", "ARCH_CHECKS_RECORD", "CLAIM_LEDGER", "COMPARISON",
            "DESIGN_CONTROLLER", "DesignStagePredicates", "INTERFACE_CONTRACT", "interface_contract_problems",
            "approved_requirement_versions", "requirement_version_problems", "configuration_problems", "setting_reference_problems", "criterion_setting_refs", "cli_only_criteria",
            "current_cli_only_criteria", "criteria_by_product_validation",
