@@ -1157,14 +1157,17 @@ class ControlPlane:
         with self._start_lock:
             if self._started is None:
                 anchor = self.log_anchor
-                if anchor is not None and not anchor.exists() and next(iter(self.store.iter_events()), None) is not None:
-                    # second pass N-01: the anchor file is written at the first verified start, so a store with
-                    # events and no file is a deleted anchor (a cut log could otherwise re-anchor itself)
-                    self.store.enter_read_only("the signed event-log anchor file is missing for a store that already "
-                                               "has events (deleted, or never adopted): human restore or "
-                                               "LogAnchor.adopt")
-                    raise Unavailable(f"the control plane's store is read-only: {self.store.read_only_reason}")
-                cps = anchor.checkpoints() if anchor is not None else ()
+                cps = ()
+                if anchor is not None:
+                    # N-01 + CP22-03: the anchor inventory (whole-list MAC, generation, identity) is checked with its
+                    # separately located witness. An empty store with neither is the first bootstrap (recorded);
+                    # a store with events and no anchor, an emptied/stripped/older/foreign inventory or a missing
+                    # or corrupt witness sends the store read-only with the diagnostics (never re-anchored here)
+                    try:
+                        cps = anchor.open_for_start(self.store)
+                    except Unavailable:
+                        raise Unavailable(f"the control plane's store is read-only: {self.store.read_only_reason}") \
+                            from None
                 with self.mutations:
                     out = self.recovery(relaunch=relaunch, checkpoints=cps,
                                         checkpoint_key=anchor.key if anchor is not None else None, alert=alert).start()
@@ -1174,7 +1177,9 @@ class ControlPlane:
             out = self._started
         if out.read_only:
             raise Unavailable(f"the control plane's store is read-only after recovery: "
-                              f"{getattr(self.store, 'read_only_reason', None) or 'chain verification failed'}")
+                              f"{getattr(self.store, 'read_only_reason', None) or 'chain verification failed'} "
+                              f"(human action: investigate the event chain against the signed log anchor "
+                              f"(LogAnchor.state) and restore the store from backup; nothing was re-anchored)")
         return out
 
     def recovery_problems(self) -> list[str]:
@@ -1187,6 +1192,21 @@ class ControlPlane:
             out.append("the control plane's store is read-only (chain or projection divergence)")
         if self.log_anchor is None:
             out.append("no signed event-log anchor is composed (LLD C02.1: log truncation undetectable)")
+        else:
+            # CP22-03: qualified execution needs the authenticated inventory AND its separate witness, still VALID
+            # now (an inventory emptied, rolled back or a witness removed after start is refused here too)
+            state_of = getattr(self.log_anchor, "state", None)
+            if getattr(self.log_anchor, "witness", None) is None or not callable(state_of):
+                out.append("the signed event-log anchor has no separately located witness (CP22-03: an emptied or "
+                           "older anchor inventory would be undetectable)")
+            elif self._started is not None:
+                try:
+                    st = state_of()
+                    status, why = st.status, list(st.problems)
+                except Exception as exc:                  # noqa: BLE001 - any doubt is a problem, never a pass
+                    status, why = "UNREADABLE", [f"{type(exc).__name__}: {exc}"]
+                if status != "VALID":
+                    out.append(f"the signed event-log anchor inventory is {status} (CP22-03): " + "; ".join(why))
         if not self._placement_checked:
             out.append("the state store's placement outside every sandbox root was not audited (FR-CP-03)")
         return out
@@ -1208,6 +1228,13 @@ class ControlPlane:
                                    "(FR-CP-03)")
             if os.path.isdir(os.path.dirname(os.path.abspath(anchor))):
                 require_safe_store(anchor, sandbox_roots=tuple(roots))
+        witness = getattr(self.log_anchor, "witness", None)
+        if witness is not None:                   # CP22-03: the anchor's witness is the control plane's too
+            if is_under_any(witness, tuple(roots)):
+                raise PolicyDenied("the event-log anchor witness is inside (or contains) a sandbox or workspace root "
+                                   "(FR-CP-03)")
+            if os.path.isdir(os.path.dirname(os.path.abspath(witness))):
+                require_safe_store(witness, sandbox_roots=tuple(roots))
         self._placement_checked = True
 
     def _projection_consistency(self) -> int:

@@ -100,3 +100,35 @@ class WaiverAuthority:
         if self.trusted_records() is None:
             return False, "trusted C14 records unavailable"
         return True, ""
+
+
+LOG_ANCHOR_RECOVERY = "LOG_ANCHOR_RECOVERY"
+
+
+def log_anchor_recovery_authorizer(trust: PolicyTrust, *, clock: Callable[[], datetime] | None = None
+                                   ) -> Callable[[Mapping[str, Any], Mapping[str, Any]], dict[str, Any]]:
+    """Independent review CP22-03: the verifier asmh.core LogAnchor.adopt / .restore call before they (re)establish a
+    signed event-log anchor inventory. It accepts only an OWNER AUTHORIZATION (as above: a human `owner` key of the
+    signer register) with capability LOG_ANCHOR_RECOVERY, in force now, whose `projects` list names the anchor's
+    store id and whose predicate names the exact `operation` ("adopt" / "restore") and the exact store `head`
+    ({events, seq, hash}) the owner validated: an authorization for another store, operation or head (a log cut after
+    the owner's review) is refused. Returns {decided_by, decision_ref, keyid} for the anchor's init record."""
+    now_of = clock or (lambda: datetime.now(timezone.utc))
+
+    def check(envelope: Mapping[str, Any], request: Mapping[str, Any]) -> dict[str, Any]:
+        auth = verify_owner_authorization(envelope, trust)
+        if auth.capability != LOG_ANCHOR_RECOVERY or request.get("capability") != LOG_ANCHOR_RECOVERY:
+            raise PolicyDenied(f"the owner authorization is for {auth.capability}, not {LOG_ANCHOR_RECOVERY}")
+        if not (auth.granted_at <= now_of() < auth.expires_at):
+            raise PolicyDenied("the owner's log anchor recovery authorization is not in force")
+        if request.get("store_id") not in auth.projects:
+            raise PolicyDenied(f"the owner's authorization does not cover store {request.get('store_id')!r}")
+        predicate = (json.loads(base64.b64decode(envelope["payload"])).get("predicate") or {})
+        if predicate.get("operation") != request.get("operation"):
+            raise PolicyDenied(f"the owner authorized {predicate.get('operation')!r}, not {request.get('operation')!r}")
+        if predicate.get("head") != dict(request.get("head") or {}):
+            raise PolicyDenied("the owner's authorization names another store head than the one present (the log "
+                               "changed after the owner validated it)")
+        return {"decided_by": auth.decided_by, "decision_ref": auth.decision_ref, "keyid": auth.keyid}
+
+    return check
