@@ -45,8 +45,30 @@ UV = shutil.which("uv") or "/root/.local/bin/uv"
 # the uv-managed CPython this suite COPIES (whichever interpreter runs the tests: the dev venv or a system-Python venv)
 _RUNNING = Path(os.path.realpath(getattr(sys, "_base_executable", None) or sys.executable))
 _XY = f"{sys.version_info[0]}.{sys.version_info[1]}"
-_UV_PYS = sorted(Path(os.path.realpath(p)) for p in (Path.home() / ".local" / "share" / "uv" / "python").glob(
-    f"cpython-{_XY}.*-linux-*/bin/python{_XY}"))
+_UV_DIR = Path.home() / ".local" / "share" / "uv" / "python"
+
+
+def _uv_pythons() -> list[Path]:
+    return sorted(Path(os.path.realpath(p)) for p in _UV_DIR.glob(f"cpython-{_XY}.*-linux-*/bin/python{_XY}"))
+
+
+def _ensure_uv_python() -> list[Path]:
+    """TEST SETUP: the suite plants into a COPY of a uv-managed CPython (python-build-standalone, relocatable). GitHub
+    CI runs the tests with Ubuntu's system Python and has none, so install one into uv's own directory (never the
+    interpreter running the tests, never /usr); refused if uv cannot provide it."""
+    found = _uv_pythons()
+    if not found and (shutil.which(UV) or Path(UV).is_file()):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("UV_PYTHON_DOWNLOADS", "UV_OFFLINE"))}
+        subprocess.run([UV, "python", "install", _XY, "--install-dir", str(_UV_DIR)], capture_output=True, text=True,
+                       env=env, timeout=600)
+        found = _uv_pythons()
+        for py in found:   # settle it like a used interpreter: its stdlib bytecode caches exist before any pin is taken
+            subprocess.run([str(py), "-I", "-m", "compileall", "-q", "-j0", str(py.parent.parent / "lib" / f"python{_XY}")],
+                           capture_output=True, timeout=900)
+    return found
+
+
+_UV_PYS = [] if "/uv/python/" in str(_RUNNING) else _ensure_uv_python()
 UV_PY = _RUNNING if "/uv/python/" in str(_RUNNING) else (_UV_PYS[-1] if _UV_PYS else _RUNNING)
 WHEELS = Path(os.environ.get("ASMH_WHEEL_STORE") or Path.home() / ".cache" / "asmh-wheels")
 PLANT = ("json/__init__.py", "pathlib.py", "subprocess.py", "tomllib/__init__.py")
@@ -104,8 +126,12 @@ def copy_tracked(dst: Path) -> None:
 
 
 def uv_venv(checkout: Path, venv: Path, python: Path) -> Path:
+    # TEST SETUP: a fresh `uv sync --frozen` (every wheel hash-checked against uv.lock); the cache location is kept
+    # (GitHub's setup-uv sets UV_CACHE_DIR) and missing wheels may be fetched, as CI's own `uv sync` does
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "VIRTUAL_ENV", "UV_"))}
-    env.update(UV_OFFLINE="1", UV_PROJECT_ENVIRONMENT=str(venv), UV_PYTHON_DOWNLOADS="never")
+    if os.environ.get("UV_CACHE_DIR"):
+        env["UV_CACHE_DIR"] = os.environ["UV_CACHE_DIR"]
+    env.update(UV_PROJECT_ENVIRONMENT=str(venv), UV_PYTHON_DOWNLOADS="never")
     r = subprocess.run([UV, "sync", "--frozen", "--python", str(python)], cwd=checkout, capture_output=True,
                        text=True, env=env, timeout=600)
     assert r.returncode == 0, r.stderr[-3000:]
