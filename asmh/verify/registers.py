@@ -146,6 +146,7 @@ COMPARATORS = {
     "verify.test_plan:profile_check_outcomes": "PASS",
     "verify.test_plan:profile_gate_evidence_outcomes": "PASS",
     "verify.test_plan:plan_current": True,
+    "verify.test_plan:plan_problems": "PASS",           # checkpoint 24: the release-scope run's plan outcome
     "verify.threat_model:spec_threat_model_ready": True,
     "verify.threat_model:ThreatModelRegistry.current": "a current record",
     "verify.rubrics:item_verdict": "PASS",

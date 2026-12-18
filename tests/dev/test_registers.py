@@ -721,6 +721,20 @@ def _probe_test_plan():
     for args in ((TTP.RISKS[1:], TTP.NFRS, TTP.WEB), (TTP.RISKS, [], TTP.WEB), (TTP.RISKS, TTP.NFRS, None)):
         if TPm.plan_current(p, *args):
             bad.append(("plan_current", len(args[0])))
+    # checkpoint 24: plan_problems is PASS only for a plan whose every domain-mandatory check PASSED with its environment
+    # (or for no plan inputs at all); a refused plan, a missing environment or a missing/odd result never PASSes
+    pp = TPm.ProjectPlan(p, None, p.profile)
+    for env in ({}, {"browser": 1, "product_runtime": "yes", "load_generator": NAN}, {"browser": None}):
+        for res in (TTP.ALL_PASS, {}):
+            if not non_positive(lambda: TPm.plan_problems(pp, env, res), lambda v: v[0] == "PASS"):
+                bad.append(("plan_problems", env, res))
+    for res in ({c: "pass" for c in TTP.ALL_PASS}, {c: "SKIPPED" for c in TTP.ALL_PASS}):
+        if TPm.plan_problems(pp, TTP.ENV_ALL, res)[0] == "PASS":
+            bad.append(("plan_problems results", res))
+    if TPm.plan_problems(TPm.ProjectPlan(None, "an NFR has no metric", None), TTP.ENV_ALL, TTP.ALL_PASS)[0] == "PASS":
+        bad.append("refused plan passes")
+    if TPm.plan_problems(pp, TTP.ENV_ALL, TTP.ALL_PASS)[0] != "PASS":
+        bad.append("positive control: every check PASS with its environment")
     return bad
 
 
@@ -729,6 +743,7 @@ PROBES = {
     "verify.test_plan:profile_check_outcomes": _probe_test_plan,
     "verify.test_plan:profile_gate_evidence_outcomes": _probe_test_plan,
     "verify.test_plan:plan_current": _probe_test_plan,
+    "verify.test_plan:plan_problems": _probe_test_plan,
     "verify.threat_model:spec_threat_model_ready": _probe_threat_model,
     "verify.threat_model:ThreatModelRegistry.current": _probe_threat_model,
     "verify.rubrics:item_verdict": _probe_rubrics,

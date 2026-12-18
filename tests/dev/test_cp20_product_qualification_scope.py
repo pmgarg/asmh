@@ -43,7 +43,7 @@ class Verifier:
     def __init__(self):
         self.outcomes = {}
 
-    def verify(self, *, repo, commit, plan, builder, candidate_run, verifying_run):
+    def verify(self, *, repo, commit, plan, builder, candidate_run, verifying_run, release_scope=False):
         cand = FrozenCandidate(commit, "t" * 40, Path("/x"), {"a.py": "sha256:" + commit[0] * 64})
         res = [CheckResult(1, "build", "PASS", None)]
         res += [CheckResult(2, f"t_{ob}", o, None if o == "PASS" else "TEST_FAILED", obligation_id=ob,

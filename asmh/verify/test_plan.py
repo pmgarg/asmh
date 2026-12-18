@@ -13,16 +13,33 @@ ISO/IEC/IEEE 29119, ISO/IEC 25010).
   result is UNVERIFIABLE; the per-gate-item outcome is the worst of its checks, so a missing E2E environment fails the
   profile's gate item.
 
+Checkpoint 24 (S1.17.6 open integration items; FR-VR-29), the production inputs, read from committed state:
+
+* ``risks_of``: the project's risks are workstream B's ``RiskRegister`` entries (``record:risk``);
+* ``nfrs_of``: the project's NFRs are its APPROVED ``NON_FUNCTIONAL`` requirements of asmh.req, with the ISO/IEC 25010
+  characteristic their ``quality_characteristic`` names and the measurable acceptance parsed from their ``target``
+  ("<metric> <comparator> <number> <unit>"); a target that does not parse leaves the NFR unmeasurable, so the plan is
+  refused (never guessed);
+* ``profile_definition_of``: the active domain profile's definition is the packaged profile bundle (digest-checked
+  ``asmh.gates.profiles.read_bundle``);
+* ``runner_environments``: the environments the verification runner (its executor) reports; one it does not report is
+  unavailable;
+* ``project_test_plan`` / ``plan_problems``: the plan in force for a project and, for the system verification of the
+  release scope (asmh.verify.system), the domain-mandatory checks that are not PASS: a check whose environment is
+  unavailable FAILS the system verification (ENVIRONMENT_UNAVAILABLE), one without a controller result keeps it
+  UNVERIFIABLE; a plan that cannot be derived keeps it UNVERIFIABLE. Never skipped, never not-applicable.
+
 The mapping of Web/SaaS checks to the profile's gate items (WEB-FUN-1, WEB-QLT-1/2, WEB-SEC-1/2) is this module's
 controller table (``WEB_SAAS_CHECK_ITEMS``); the profile bundle names the items but not which check feeds which.
 """
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
-from typing import Iterable, Mapping
+from typing import Any, Iterable, Mapping
 
-from asmh.core.api import ValidationError, record_digest, thaw
+from asmh.core.api import AsmhError, ValidationError, record_digest, thaw
 
 LEVELS3 = ("LOW", "MEDIUM", "HIGH")
 ISO25010 = ("FUNCTIONAL_SUITABILITY", "PERFORMANCE_EFFICIENCY", "COMPATIBILITY", "INTERACTION_CAPABILITY", "RELIABILITY",
@@ -188,3 +205,109 @@ def profile_gate_evidence_outcomes(plan: TestPlan, environments: Mapping[str, bo
         cur, new = items.get(o.gate_item, "PASS"), per[o.ref][0]
         items[o.gate_item] = new if OUTCOME_RANK[new] > OUTCOME_RANK[cur] else cur
     return items
+
+
+# ------------------------------------------------------------------ checkpoint 24: production inputs (S1.17.6)
+_TARGET = re.compile(r"^\s*(?P<metric>[A-Za-z][\w .%/-]*?)\s*(?P<cmp><=|>=|<|>)\s*(?P<num>[-+]?\d+(?:\.\d+)?)\s*"
+                     r"(?P<unit>[A-Za-z%/][\w%/ .-]*)\s*$")
+
+
+def characteristic_of(text: Any) -> str | None:
+    """The ISO/IEC 25010 characteristic a requirement's ``quality_characteristic`` names (case, spaces and hyphens
+    ignored; e.g. "performance efficiency"); None when it names none."""
+    if not isinstance(text, str):
+        return None
+    key = re.sub(r"[\s-]+", "_", text.strip()).upper()
+    return key if key in ISO25010 else None
+
+
+def nfr_of_requirement(req_id: str, data: Mapping) -> dict:
+    """The test-plan NFR of one NON_FUNCTIONAL requirement (asmh.req record data). Fields that cannot be read stay
+    absent, so ``nfr_problems`` names them and the plan is refused."""
+    out: dict[str, Any] = {"id": req_id, "characteristic": characteristic_of(data.get("quality_characteristic"))}
+    m = _TARGET.match(str(data.get("target") or ""))
+    if m:
+        out.update(metric=m["metric"].strip(), comparator=m["cmp"], target=float(m["num"]), unit=m["unit"].strip())
+    return out
+
+
+def nfrs_of(view: Any, project_id: str) -> list[dict]:
+    """The project's NFRs: every APPROVED NON_FUNCTIONAL requirement of asmh.req (committed records), by id."""
+    out = []
+    for p in view.projections("requirement"):
+        d = thaw(p.data)
+        if d.get("project_id") == project_id and p.state == "APPROVED" and d.get("kind") == "NON_FUNCTIONAL":
+            out.append(nfr_of_requirement(p.entity_id, d))
+    return sorted(out, key=lambda n: n["id"])
+
+
+def risks_of(engine: Any, project_id: str) -> list[dict]:
+    """The project's product risks: workstream B's RiskRegister entries (``record:risk``), by risk key."""
+    from asmh.policy.api import RiskRegister
+    return sorted(RiskRegister(engine, project_id=project_id, now=lambda: "").entries(), key=lambda r: r["risk_key"])
+
+
+def profile_definition_of(profiles: Iterable[str]) -> Mapping | None:
+    """The definition of the active executable domain profile from its packaged, digest-checked bundle (None: no
+    profile active). More than one executable profile is refused (phase 1 has web-saas only)."""
+    from asmh.gates.api import builtin_bundle_path, read_bundle
+    names = sorted({str(p).strip().lower() for p in profiles or () if str(p).strip().lower() in CHECK_ENV})
+    if not names:
+        return None
+    if len(names) > 1:
+        raise ValidationError(f"more than one executable domain profile is active: {names}")
+    return thaw(read_bundle(builtin_bundle_path(names[0])).definition)
+
+
+def runner_environments(executor: Any) -> dict[str, bool]:
+    """The environments the verification runner reports (``executor.environments()`` -> {name: bool}); a runner that
+    reports none has none: every domain environment is then unavailable (only an explicit True counts)."""
+    fn = getattr(executor, "environments", None)
+    env = fn() if callable(fn) else {}
+    return {str(k): v is True for k, v in dict(env or {}).items()}
+
+
+@dataclass(frozen=True)
+class ProjectPlan:
+    plan: TestPlan | None          # None with no problem: nothing to plan from (no risk, NFR or domain profile)
+    problem: str | None
+    profile: str | None
+
+
+def project_test_plan(engine: Any, view: Any, project_id: str, profiles: Iterable[str]) -> ProjectPlan:
+    """The test plan in force for a project now, from committed state only (module doc). ``problem`` when the inputs
+    refuse a plan (an unmeasurable NFR, two profiles, an unknown profile)."""
+    try:
+        definition = profile_definition_of(profiles)
+        risks, nfrs = risks_of(engine, project_id), nfrs_of(view, project_id)
+        if definition is None and not risks and not nfrs:
+            return ProjectPlan(None, None, None)          # nothing to plan from: no plan obligation is added
+        plan = derive_test_plan(project_id, risks, nfrs, definition)
+    except AsmhError as e:
+        return ProjectPlan(None, str(e)[:500], None)
+    return ProjectPlan(plan, None, plan.profile)
+
+
+def plan_problems(pp: ProjectPlan, environments: Mapping[str, bool], results: Mapping[str, str]
+                  ) -> tuple[str, list[str], list[dict], dict]:
+    """For the system verification of the release scope: (worst outcome PASS | UNVERIFIABLE | FAIL, problems,
+    failures [{obligation_id, failure_class}], record {plan digest, profile, checks, environments}). No profile and a
+    derivable plan: PASS with nothing to add."""
+    if pp.plan is None and pp.problem is None:
+        return "PASS", [], [], {"digest": None, "reason": "no risk, NFR or executable domain profile to plan from"}
+    if pp.plan is None:
+        return "UNVERIFIABLE", [f"test plan refused (FR-VR-29): {pp.problem}"], [], {"problem": pp.problem}
+    checks = profile_check_outcomes(pp.plan, environments, results)
+    worst, probs, fails = "PASS", [], []
+    for c, (o, cls) in sorted(checks.items()):
+        if OUTCOME_RANK[o] > OUTCOME_RANK[worst]:
+            worst = o
+        if o != "PASS":
+            probs.append(f"domain-mandatory check {c} ({pp.profile}): {o} {cls}")
+        if o == "FAIL":
+            fails.append({"obligation_id": f"TP-P-{c}", "failure_class": cls})
+    rec = {"digest": pp.plan.digest(), "inputs_digest": pp.plan.inputs_digest, "profile": pp.profile,
+           "obligations": [o.id for o in pp.plan.obligations],
+           "checks": {c: {"outcome": o, "failure_class": cls} for c, (o, cls) in sorted(checks.items())},
+           "environments": dict(sorted(environments.items()))}
+    return worst, probs, fails, rec

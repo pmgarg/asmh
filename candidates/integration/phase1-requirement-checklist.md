@@ -2,7 +2,7 @@
 
 152 phase 1 requirements in the frozen RTM: DONE 80, PARTIAL 72, MISSING 0, DEFERRED 0.
 Mandatory-control (MC = Yes) requirements: 94: DONE 41, PARTIAL 53, MISSING 0, DEFERRED 0.
-Requirements whose frozen acceptance test (AT id) no test names: 15. Each is at most PARTIAL until a test states which AT it proves.
+Requirements whose frozen acceptance test (AT id) no test names: 14. Each is at most PARTIAL until a test states which AT it proves.
 
 Not-DONE rows by what they are blocked on: CODE 54, CR 5, KVM 4, OWNER 7, PHASE 2. Only OWNER, CR and PHASE rows wait on someone else; CODE and KVM rows are builder work.
 
@@ -45,7 +45,7 @@ DONE means built, composed and tested on the candidate (builder claim awaiting i
 | FR-VR-04 | Yes | CODE | S1.9.2 PARTIAL, S1.9.3 PARTIAL | 1 open integration item(s); evidence scope COMPONENT; no CI run recorded for its candidate |
 | FR-VR-05 | Yes | OWNER | S1.9.1 PARTIAL, S1.9.6 PARTIAL | per-AT pass: owner-held clause (human/owner input); ledger status IN_PROGRESS; depends on a phase 4 capability (read the note); no CI run recorded for its candidate |
 | FR-VR-06 | Yes | CODE | S1.9.2 PARTIAL | no CI run recorded for its candidate |
-| FR-VR-07 | Yes | CODE | S1.9.1 PARTIAL | per-AT pass: impact analysis is not proven; acceptance test AT-FR-VR-07 is not mapped to any test; no CI run recorded for its candidate |
+| FR-VR-07 | Yes | CODE | S1.9.1 PARTIAL | no CI run recorded for its candidate |
 | FR-VR-08 | No | OWNER | S1.9.5 PARTIAL | per-AT pass: owner threshold not set; ledger status IN_PROGRESS; the note names an owner-controlled prerequisite, but implementation work is not recorded as finished (read the note) |
 | FR-VR-11 | Yes | OWNER | S1.10.1 DONE, S1.10.2 PARTIAL | per-AT pass: owner-held clause (human/owner input); 1 builder hold(s) pending the owner's ledger update; 1 open integration item(s) |
 | FR-VR-12 | Yes | CODE | S1.9.2 PARTIAL | no CI run recorded for its candidate |

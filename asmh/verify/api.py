@@ -241,5 +241,5 @@ __all__ += ["checkpoint_verifying", "verification_checkpoint"]
 
 from asmh.verify.product_qualification import FORMAT as PRODUCT_QUALIFICATION_FORMAT, product_qualification  # noqa: E402
 __all__ += ["PRODUCT_QUALIFICATION_FORMAT", "product_qualification"]
-from asmh.verify.attempts import attempt_tests, evidence_tests  # noqa: E402
-__all__ += ["attempt_tests", "evidence_tests"]
+from asmh.verify.attempts import attempt_regression, attempt_tests, evidence_tests, regression_problems  # noqa: E402
+__all__ += ["attempt_regression", "attempt_tests", "evidence_tests", "regression_problems"]

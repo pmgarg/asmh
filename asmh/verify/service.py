@@ -210,30 +210,35 @@ class RegressionSelection:
     scope: str                  # SELECTED | EXPANDED | FULL_SUITE
     tests: tuple[str, ...]
     reason: str
+    # checkpoint 24 (FR-VR-07): every candidate test the selection chose from, and whether this is a release-scope run
+    suite: tuple[str, ...] = ()
+    release: bool = False
 
 
 def select_regression(report: Mapping | None, all_tests: Iterable[str], components: Mapping[str, str], *,
                       candidate_commit: str, release: bool = False) -> RegressionSelection:
     """`all_tests`: test files of the candidate; `components`: test file -> component."""
     everything = tuple(sorted(set(all_tests)))
+
+    def sel(scope: str, tests: Iterable[str], reason: str) -> RegressionSelection:
+        return RegressionSelection(scope, tuple(tests), reason, everything, bool(release))
     if release:
-        return RegressionSelection("FULL_SUITE", everything, "every release runs the full applicable suite")
+        return sel("FULL_SUITE", everything, "every release runs the full applicable suite")
     if report is None:
-        return RegressionSelection("FULL_SUITE", everything, "no impact analysis available")
+        return sel("FULL_SUITE", everything, "no impact analysis available")
     k5().validate("artifacts/impact-analysis-report.schema.json", dict(report))
     if report["change"]["head_commit"] != candidate_commit:
-        return RegressionSelection("FULL_SUITE", everything, "impact report is for another candidate")
+        return sel("FULL_SUITE", everything, "impact report is for another candidate")
     scope = report["verification_scope"]
     if not report["index_fresh"] or scope == "FULL_SUITE" or report["closure"]["cost_limit_hit"]:
-        return RegressionSelection("FULL_SUITE", everything, f"impact scope {scope}, index fresh {report['index_fresh']}")
+        return sel("FULL_SUITE", everything, f"impact scope {scope}, index fresh {report['index_fresh']}")
     aff = report["affected"]
     named = set(aff.get("tests") or ()) & set(everything)
     if scope == "SELECTED" and report["completeness"] == "COMPLETE":
-        return RegressionSelection("SELECTED", tuple(sorted(named)), "complete impact analysis")
+        return sel("SELECTED", sorted(named), "complete impact analysis")
     comps = set(aff.get("components") or ())
     exp = named | {t for t in everything if components.get(t) in comps}
-    return RegressionSelection("EXPANDED", tuple(sorted(exp)), "approximate impact analysis: all tests of affected "
-                                                               "components")
+    return sel("EXPANDED", sorted(exp), "approximate impact analysis: all tests of affected components")
 
 
 # ------------------------------------------------------------------ isolated execution
@@ -815,16 +820,19 @@ class VerifierService:
     def verify(self, *, repo: Path, commit: str, plan: VerificationPlan, builder: Mapping,
                candidate_run: str | None, verifying_run: str, impact_report: Mapping | None = None,
                test_components: Mapping[str, str] | None = None, protected_handles: Iterable[str] = (),
-               stop: Callable[[], bool] | None = None) -> VerificationRun:
+               stop: Callable[[], bool] | None = None, release_scope: bool = False) -> VerificationRun:
         """``stop``: the controller's stop signal (review A02). It is checked before every isolated step; once set, the
-        run ends with VerificationStopped and no result (a step already running ends at its time limit)."""
+        run ends with VerificationStopped and no result (a step already running ends at its time limit).
+        ``release_scope`` (checkpoint 24, FR-VR-07): the run verifies the release scope (the system verification of the
+        integrated product, K2 P10/P12): the regression selection is the FULL suite whatever impact report is given,
+        and every candidate test runs at level 1 even where the plan's task kind selects no level 1."""
         if stop is not None:
             if stop():
                 raise VerificationStopped("verification stopped before it started")
             return replace(self, executor=_StoppableExecutor(self.executor, stop)).verify(
                 repo=repo, commit=commit, plan=plan, builder=builder, candidate_run=candidate_run,
                 verifying_run=verifying_run, impact_report=impact_report, test_components=test_components,
-                protected_handles=protected_handles)
+                protected_handles=protected_handles, release_scope=release_scope)
         check_separation(CONTROLLER, builder=builder, candidate_run=candidate_run, verifying_run=verifying_run)
         ident = self.identity_of() if self.identity_of is not None else self.executor.identity()
         base = Path(tempfile.mkdtemp(prefix="run-", dir=self.workdir))
@@ -852,8 +860,9 @@ class VerifierService:
                                        None if build_ok else ("TIMEOUT" if b.timed_out else "BUILD_ERROR"),
                                        b.log_tail[-300:]))
         all_tests = [p for p in fc.files if Path(p).name.startswith("test_") and p.endswith(".py")]
-        reg = select_regression(impact_report, all_tests, test_components or {}, candidate_commit=commit)
-        if 1 in levels and build_ok:
+        reg = select_regression(impact_report, all_tests, test_components or {}, candidate_commit=commit,
+                                release=release_scope)
+        if (1 in levels or release_scope) and build_ok:
             for t in reg.tests:
                 src = (fc.root / t).read_text(errors="replace")
                 res = me.executor.pytest(me._ws(fc, base / f"l1-{len(results)}"), [t], list(plan.pythonpath),

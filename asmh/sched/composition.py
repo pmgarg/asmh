@@ -2248,6 +2248,11 @@ class ControlPlane:
             raise PolicyDenied(f"project {pid} is unknown: its profile is unknown (fail closed)")
         return committed_profiles(thaw(prj.data))
 
+    def active_profiles(self, view: Any, pid: str) -> tuple[str, ...]:
+        """The project's active domain profiles in ``view`` (``_profiles``), for D's verification plane (checkpoint 24,
+        FR-VR-29: the executable profile of the project's test plan)."""
+        return self._profiles(view, pid)
+
     def _spec_binds(self, view: Any, requirement_id: str) -> Any:
         """D's SPEC threat-model binds (FR-VR-28 / S1.17.4) over the project's active profiles in the same view."""
         return threat_model.spec_binds_provider(lambda pid: self._profiles(view, pid))(view, requirement_id)

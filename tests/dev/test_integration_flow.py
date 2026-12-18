@@ -3684,8 +3684,9 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
             p.test_reviewer.bind_product_qualification(p.prj, plane.product_qualification)
         workers["qualification test review"] = p.test_reviewer.step
         qualification = {"qualification": p.test_reviewer.problems}
+    # conductor_opts override the defaults below (e.g. a scripted trial whose plane clock moves while it waits)
     p.conductor = Conductor(p.cp, p.prj, human=port, launcher=agents[0], workers=workers, **qualification,
-                            max_rounds=rounds, **(({"poll_s": 5.0, "wall_limit_s": REAL_MODEL_WALL_S + extra, "idle_limit_s": REAL_MODEL_IDLE_S, "human_wait_s": REAL_MODEL_HUMAN_WAIT_S + extra,
+                            max_rounds=rounds, **{**(({"poll_s": 5.0, "wall_limit_s": REAL_MODEL_WALL_S + extra, "idle_limit_s": REAL_MODEL_IDLE_S, "human_wait_s": REAL_MODEL_HUMAN_WAIT_S + extra,
                                                      # run 23: the plane's clock moves with the runner's while the
                                                      # conductor waits, so a retry backoff elapses (C03.5)
                                                      "wait": lambda s: (time.sleep(s), p.clock.advance(seconds=s))}
@@ -3697,7 +3698,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                                          "wait": lambda s: (time.sleep(s), p.clock.advance(seconds=s))})
                                                    if runtime
                                                   else {"wait": lambda s: None}),
-                            **p.authority, **dict(conductor_opts or {}))
+                               **p.authority, **dict(conductor_opts or {})})
     if p.world is not None:
         p.world.append((p, agents[0]))
     try:

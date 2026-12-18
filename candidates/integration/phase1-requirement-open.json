@@ -11,7 +11,6 @@
     "FR-RT-12": {"blocked_on": "CR", "reason": "subagent support needs an owner CR"},
     "FR-RT-13": {"blocked_on": "CR", "reason": "subagent support needs an owner CR"},
     "FR-AD-03": {"blocked_on": "OWNER", "reason": "scope of the clause needs an owner decision"},
-    "FR-VR-07": {"blocked_on": "CODE", "reason": "impact analysis is not proven"},
     "FR-VR-14": {"blocked_on": "OWNER", "reason": "writable candidate mounts need an owner decision"},
     "FR-VR-17": {"blocked_on": "CODE", "reason": "AT not proven by any test"},
     "FR-VR-21": {"blocked_on": "CR", "reason": "K2 T16 change request (known item K2)"},
