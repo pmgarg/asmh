@@ -67,8 +67,8 @@ paid run and not readiness.
 ## 4. Preconditions (all at USD 0, in this order; any failure stops)
 
 1. Independent re-review of checkpoint 23 accepts the candidate; TB-1 and TB-2 (corrected on cp23-h) reviewed; the exact
-   reviewed commit and tree are named (`<<HEAD>>`, `<<TREE>>`) with green exact-head CI and KVM (`<<CI_RUN>>`,
-   `<<KVM_RUN>>`). No later change.
+   reviewed commit and tree are named (PR head and tree in `checkpoint-23-re-review-prompt.md`; code candidate 53f26c2) with green exact-head CI and KVM (https://github.com/pmgarg/asmh/actions/runs/50376639648,
+   https://github.com/pmgarg/asmh/actions/runs/50376701794, https://github.com/pmgarg/asmh/actions/runs/50376639736). No later change.
 2. Owner governance steps done (checkpoint report section 6): OWNER_APPROVER key in the governance register; separate
    OS identity and `$HOME` for the paid runner; `~/.asmh-free-runner` marker on pmgarg; interpreter pin entry for the
    paid runner on the governance ref; branch protection on `main` and `governance/phase1-controls`.
@@ -189,5 +189,5 @@ escalated and not decided; any security refusal. A partial run is DIAGNOSTIC, no
 
 ## 8. Placeholders left for the coordinator
 
-`<<HEAD>>`, `<<TREE>>` (exact reviewed commit and tree), `<<CI_RUN>>`, `<<KVM_RUN>>` (exact-head runs). The
+The exact reviewed commit and tree are in the re-review prompt; the code candidate 53f26c2 runs are named in section 4. The
 reservation number and the authorization are the owner's.
