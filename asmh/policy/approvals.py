@@ -776,6 +776,30 @@ def make_effects(subject_binds: Mapping[str, SubjectBinds], *, clock: Callable[[
     return {"approval.request": approval_request, "escalation.create": escalation_create}
 
 
+def escalation_in_transaction(ctx: EffectContext, approval_id: str, *, subject: tuple[str, str],
+                              binds: Mapping[str, Any], target: str, requested_by: Mapping[str, str], now: datetime,
+                              expires_in_s: int = 7 * 86400) -> str:
+    """Checkpoint 23 B7: an owner ESCALATION approval created INSIDE the caller's transaction (``ctx`` of a K2 effect or
+    of a controller record's ``then``), so the escalation commits with the record that decided it, or not at all (a
+    crash or a concurrent writer can never leave the decision without its owner ask, nor ask twice). Same record shape
+    and K5 check as ``escalation.create``; the subject's binds are the caller's (bound to what is escalated)."""
+    if not binds:
+        raise Unavailable(f"escalation for {subject[0]} {subject[1]}: no binds (fail closed)")
+    roles = APPROVER_ROLES["ESCALATION"]
+    data = {"record_type": "APPROVAL", "kind": "ESCALATION", "data_class": "EVIDENCE_AUDIT",
+            "scope": {"action": "approve.ESCALATION", "target": str(target)},
+            "binds": canonical_binds(binds), "binds_digest": binds_digest(binds),
+            "required_role": "owner" if "owner" in roles else sorted(roles)[0],
+            "created_at": _ts(now), "created_by": dict(requested_by),
+            "expires_at": _ts(now + timedelta(seconds=int(expires_in_s))),
+            "project_id": ctx.command.project_id, "subject": {"type": subject[0], "id": subject[1]},
+            "authors": [], "reviewers": [], "required_acknowledgements": [], "origin_event": ctx.event_id}
+    _check_k5({**{k: v for k, v in data.items() if k not in INTERNAL_KEYS}, "id": approval_id, "version": 1,
+               "state": "REQUESTED"})
+    ctx.put_entity("approval", approval_id, "REQUESTED", data, 0)
+    return approval_id
+
+
 # ------------------------------------------------------------------------------------------------ service
 class ApprovalService:
     """Requests and decisions. Every decision is a K2 transition whose guards (above) decide; the service adds the

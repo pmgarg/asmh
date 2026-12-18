@@ -60,6 +60,9 @@ INTENT_FAILED = ("ABORTED", "MISMATCH")
 RETURN_RECORD = "integration_return"     # a refused merge request whose SUCCEEDED task went back to planning (T20)
 MAX_INTEGRATION_RETURNS = 2              # per project; past it the owner decides (ESCALATION_NEEDED)
 MAX_J03_RUNS = 3                         # cp22 Fverify-05: undecided merge-tree verifications per target revision
+# checkpoint 23 B7: actions of a request that make no progress and are counted as its persistent wait
+COUNTED_WAITS = frozenset({"WAITING", "INTENT_MISMATCH"})
+TASK_ENDED_NOT_SUCCEEDED = frozenset({"FAILED_TERMINAL", "CANCELLED", "INVALIDATED", None})
 
 
 def monitor_findings(task_data: Mapping) -> list[str]:
@@ -240,9 +243,16 @@ class IntegrationWorker:
 
     def __init__(self, controller_of: Callable[[str], IntegrationController | None], verifier: Any, *,
                  job_of: Callable[[str], Mapping | None], clock: Callable[[], str],
-                 product: ProductValidation | None = None, candidate_source_of: Callable[[str], Any] | None = None):
+                 product: ProductValidation | None = None, candidate_source_of: Callable[[str], Any] | None = None,
+                 waits: Any = None):
         self.controller_of, self.verifier, self.job_of, self.clock = controller_of, verifier, job_of, clock
         self.product, self.candidate_source_of = product, candidate_source_of
+        # checkpoint 23 B7: A's bounded waits (asmh.sched.waits.WaitBounds). A request that keeps WAITING with no owner
+        # ask open (a WAIT-class refusal, missing inputs, an intent that does not settle ...) is counted durably per
+        # request and, at the bound (rounds or plane-clock time), the project is held and the owner gets ONE
+        # escalation; the request is then not driven at all until the owner releases it (no accidental merge when the
+        # condition clears by itself). None = not composed (waits are reported only, the old behaviour)
+        self.waits = waits
 
     @staticmethod
     def _intent_state(engine: Any, intent_id: str) -> str | None:
@@ -257,6 +267,12 @@ class IntegrationWorker:
         out = []
         for mr_id, mr in sorted(ctl.project_requests().items()):
             a = {"merge_request": mr_id, "task": mr.task}
+            key = f"merge:{mr_id}"
+            if self.waits is not None and mr.status in ("AWAITING_VERIFICATION", "AUTHORISED") \
+                    and self.waits.held(project_id, key):
+                out.append(dict(a, action="HELD", reason="the owner's escalation of this request's wait is open "
+                                                         "(not driven until released)"))
+                continue
             try:
                 if mr.status == "AWAITING_VERIFICATION":
                     a.update(self._integrate(ctl, project_id, mr_id, mr))
@@ -272,8 +288,27 @@ class IntegrationWorker:
                 # read: this request's decision is not taken this round (fail closed); the other requests and the
                 # control plane go on
                 a.update(action="WAITING", reason=f"Unavailable: {e.detail}")
-            out.append(a)
+            out.append(self._bounded(project_id, key, a))
         return out
+
+    def _bounded(self, project_id: str, key: str, a: dict) -> dict:
+        """Checkpoint 23 B7: count a silent wait of the request, escalate a spent return bound, clear on progress."""
+        if self.waits is None:
+            return a
+        if a.get("action") == "ESCALATION_NEEDED":
+            b = self.waits.escalate(project_id, key, str(a.get("reason") or "integration return bound spent"),
+                                    details={"merge_request": a.get("merge_request"), "task": a.get("task"),
+                                             "reasons": [str(r)[:300] for r in a.get("reasons") or ()][:10]})
+            return dict(a, bound=b, escalation=b.get("escalation"))
+        if a.get("action") in COUNTED_WAITS and not a.get("owner_ask") and not a.get("task_bounded"):
+            b = self.waits.observe(project_id, key, str(a.get("reason") or a.get("action")),
+                                   details={"merge_request": a.get("merge_request"), "task": a.get("task")})
+            a = dict(a, bound=b)
+            if b["action"] != "WAIT_COUNTED":
+                a["action"] = b["action"]
+            return a
+        self.waits.clear(project_id, key)
+        return a
 
     def _integrate(self, ctl: IntegrationController, project_id: str, mr_id: str, mr) -> dict:
         # cold review 4 N4-03: a request that is no longer for its task's current candidate is closed SUPERSEDED (no
@@ -283,7 +318,10 @@ class IntegrationWorker:
             return sup
         t = ctl.checks.task(mr.task) or {}
         if t.get("state") != "SUCCEEDED":
-            return {"action": "WAITING", "reason": f"task {mr.task} is {t.get('state')}, not SUCCEEDED"}
+            # a task still in its own K2 lifecycle is bounded by it (attempts, leases, T15 escalation): not counted
+            # here; an ended task (or none) leaves the request waiting for nothing, which is counted (B7)
+            return {"action": "WAITING", "reason": f"task {mr.task} is {t.get('state')}, not SUCCEEDED",
+                    "task_bounded": t.get("state") not in TASK_ENDED_NOT_SUCCEEDED}
         if self.candidate_source_of is not None and mr.fetched is None:
             src = self.candidate_source_of(mr.task)
             if src is None:
@@ -336,7 +374,8 @@ class IntegrationWorker:
             pending = self.product.awaiting_review(project_id, s)
             if pending:
                 return {"action": "WAITING", "reason": f"awaiting the human judged review of the source (approvals "
-                                                       f"{pending}) on merge-tree session {s.id}"}
+                                                       f"{pending}) on merge-tree session {s.id}",
+                        "owner_ask": list(pending)}          # an explicit human ask is open (bounded by its expiry)
             # run 32 (CR-0018): a PASSing session is the evidence of the task's CLI-only criteria (signed, per criterion)
             ids, why = self.product.publish_cli_evidence(project_id, s, candidate=mr.requested_commit, task_id=mr.task)
             note = {k: v for k, v in (("cli_evidence", ids), ("cli_evidence_missing", why)) if v}

@@ -172,6 +172,11 @@ class VerificationController:
     # VERIFICATION checkpoint is missing or behind the task gets one (asmh.verify.verification_checkpoints). None: none
     # is written and T07 from VERIFYING stays refused (fail closed)
     checkpoint: Any = None
+    # checkpoint 23 B7: A's bounded waits (asmh.sched.waits.WaitBounds, composed by the verification plane). A task whose
+    # verification keeps WAITING (environment changed and not re-pinned, no job inputs, an unavailable dependency) is
+    # counted durably per task; at the bound its project is held and the owner escalated once, and the task is not
+    # verified until the owner releases it. None: waits are reported only (the old behaviour)
+    waits: Any = None
     checkpoint_report: list = field(default_factory=list, init=False, repr=False)
     # cp22 Fverify-07: project id -> fn() -> why the project's verification environment is not its pinned one (None:
     # it is), registered by each project's plane (EnvironmentCurrency.problem). A T12 refused while the environment
@@ -449,6 +454,10 @@ class VerificationController:
             out.append(res)
         for r in self.pending(project_id):
             tid = r["subject"]["id"]
+            if self.waits is not None and self.waits.held(project_id, f"task-verification:{tid}"):
+                out.append({"task": tid, "action": "HELD",
+                            "reason": "the owner's escalation of this verification's wait is open (not run until released)"})
+                continue
             try:
                 kind = self._task(tid).data.get("kind")
                 if kind in BUILD_TASK_KINDS:
@@ -480,10 +489,27 @@ class VerificationController:
             except AsmhError as e:
                 res = {"task": tid, "action": "ERROR", "reason": f"{type(e).__name__}: {e}"}
             out.append(res)
+        if self.waits is not None:
+            out = [self._bounded(project_id, res) for res in out]
         if self.checkpoint is not None:
             from asmh.verify.verification_checkpoints import checkpoint_verifying
             self.checkpoint_report = checkpoint_verifying(self.engine, self.checkpoint, project_id)
         return out
+
+    def _bounded(self, project_id: str, res: dict) -> dict:
+        """Checkpoint 23 B7: a WAITING verification of a task is counted (escalated at the bound); progress clears it."""
+        tid = res.get("task")
+        if not isinstance(tid, str) or res.get("action") == "HELD":
+            return res
+        key = f"task-verification:{tid}"
+        if res.get("action") == "WAITING":
+            b = self.waits.observe(project_id, key, str(res.get("reason") or "waiting"), details={"task": tid})
+            res = dict(res, bound=b)
+            if b["action"] != "WAIT_COUNTED":
+                res["action"] = b["action"]
+            return res
+        self.waits.clear(project_id, key)
+        return res
 
     def _route_or_wait(self, project_id: str, task_id: str, res: dict) -> dict:
         """cp22 Fverify-07: a T12 refused while the project's verification environment is not its pinned one waits

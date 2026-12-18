@@ -141,6 +141,8 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     vc = controller if controller is not None else cp.verification(verifier, publisher)
     if getattr(vc, "checkpoint", None) is None and getattr(cp, "checkpoints", None) is not None:
         vc.checkpoint = cp.checkpoints.write          # S1.3.1: VERIFICATION checkpoints of verifying tasks
+    if hasattr(vc, "waits") and getattr(vc, "waits", None) is None:
+        vc.waits = getattr(cp, "waits", None)        # checkpoint 23 B7: task verification waits are bounded too
     if isinstance(getattr(vc, "environment_problem_of", None), dict):
         vc.environment_problem_of[project_id] = env.problem     # Fverify-07: a changed environment waits, never routes
     build_job = build_jobs(cp.engine, repo_of=repo_of, product_of=product_of, protected_store_of=store_of,
@@ -150,6 +152,10 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     # the control plane's route (C03 drives the project lifecycle): a repairable FAIL of the current system request
     # sends the project back to IMPLEMENTATION with a PLANNING task; the guard re-reads the record (never by hand)
     system.on_failure = getattr(cp, "route_system_failure", None)
+    # checkpoint 23 B7: UNVERIFIABLE (no K2 transition) is re-run once, then held and escalated by the control plane;
+    # a request whose inputs stay missing is a bounded, durable wait
+    system.on_limitation = getattr(cp, "route_system_limitation", None)
+    system.waits = getattr(cp, "waits", None)
     system_job = system_jobs(cp.engine, repo_of=system_repo_of, product_of=product_of, protected_store_of=store_of)
     policy_digest_of = (lambda _pid: policy["digest"])
     env_of = env.current_digest              # Fverify-07: the live, pinned environment, never the record's own
@@ -200,6 +206,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                                                       protected=set(protected_branches))})
     plane.worker = IntegrationWorker(lambda pid: ctl if pid == project_id else None, verifier,
                                      job_of=lambda t: build_job({"subject": {"id": t}}), clock=cp.clock.iso, product=pv,
+                                     waits=getattr(cp, "waits", None),               # checkpoint 23 B7
                                      **({"candidate_source_of": candidate_source_of} if candidate_source_of else {}))
     return plane
 

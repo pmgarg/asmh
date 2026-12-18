@@ -17,7 +17,7 @@ from asmh.policy.pep import (ASK_SUBJECT, ApprovalRequired, Deferred, PolicyEnfo
                              RejectionLimitReached, ask_binds, policy_scope_binds)
 from asmh.policy.approvals import (APPROVER_ROLES, WAIVER_AUTHORITIES, ApprovalGuards, ApprovalService,  # noqa: F401
                                    Directory, binds_digest, canonical_binds, dispatch_by_machine, find_grant,
-                                   k5_view, make_effects, non_waivable)
+                                   escalation_in_transaction, k5_view, make_effects, non_waivable)
 from asmh.policy.authz import (ApiAuthorizer, Authorized, Forbidden, HumanToken, Operation,  # noqa: F401
                                RunToken, openapi, operations)
 from asmh.policy.autonomy import (AutonomyMatrix, MatrixRefused, check_rows, compile_into,  # noqa: F401
@@ -42,7 +42,7 @@ from asmh.policy.risk import (ConfigurationBaselines, RiskRegister, SupplierRegi
 __all__ += ["ConfigurationBaselines", "RiskRegister", "SupplierRegister", "select_architecture"]
 from asmh.policy.approvals import compose_binds, merge_binds  # noqa: F401,E402
 
-__all__ += ["compose_binds", "merge_binds"]
+__all__ += ["compose_binds", "merge_binds", "escalation_in_transaction"]
 from asmh.policy.approvals import (EVAL_OPERATOR_ACTOR, EVAL_OPERATOR_GRANTS, EVAL_OPERATOR_ID,  # noqa: F401,E402
                                    EVAL_OPERATOR_KIND, EVAL_OPERATOR_REVIEW_RECORDS)
 

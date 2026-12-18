@@ -139,6 +139,13 @@ class SystemVerification:
     # of this worker. It sends a project whose latest system verification FAILED with a repairable class back to
     # IMPLEMENTATION (ControlPlane.route_system_failure). None = not composed: a failure then only stops P12
     on_failure: Callable[[str], Any] | None = None
+    # checkpoint 23 B7: A's route of a system result K2 has no transition for (UNVERIFIABLE: one automatic re-run, then
+    # the owner's escalation and a project hold; ControlPlane.route_system_limitation), run after every round too
+    on_limitation: Callable[[str], Any] | None = None
+    # checkpoint 23 B7: A's bounded waits (asmh.sched.waits.WaitBounds: observe/clear/held). A request whose inputs stay
+    # missing is counted per request and escalated to the owner at the bound; once escalated it is not run until the
+    # owner releases it (no accidental progress). None = not composed: the wait is reported only (old behaviour)
+    waits: Any = None
     _live: set = field(default_factory=set, init=False, repr=False)
 
     def _records(self, view: Any, project_id: str) -> list[dict]:
@@ -275,23 +282,42 @@ class SystemVerification:
         out = []
         self.recover(project_id)
         for r in self.pending(project_id):
+            key = f"system-request:{r['request_id']}"
+            if self.waits is not None and self.waits.held(project_id, key):
+                out.append({"request": r["request_id"], "action": "HELD",
+                            "reason": "the owner's escalation of this request's wait is open (not run until released)"})
+                continue
             kw = system_job(r)
             if kw is None:
-                out.append({"request": r["request_id"], "action": "WAITING", "reason": "an input of the system run is missing"})
+                out.append(self._waiting(project_id, key, r["request_id"], "an input of the system run is missing"))
                 continue
             try:
                 rec = self.verify(project_id, r["request_id"], **kw)
             except AsmhError as e:
-                out.append({"request": r["request_id"], "action": "WAITING", "reason": f"{type(e).__name__}: {e}"})
+                out.append(self._waiting(project_id, key, r["request_id"], f"{type(e).__name__}: {e}"))
                 continue
+            if self.waits is not None:
+                self.waits.clear(project_id, key)
             out.append({"request": r["request_id"], "action": "VERIFIED", "outcome": rec["outcome"], "record": rec["id"]})
-        if self.on_failure is not None:
+        for route in (self.on_failure, self.on_limitation):
+            if route is None:
+                continue
             # every round, not only right after a FAIL: a crash between the record and P11 is routed on the next round
             # (the route fires at most once per record and only while the project is in VERIFICATION)
-            routed = self.on_failure(project_id)
+            routed = route(project_id)
             if routed:
                 out.append(dict(routed))
         return out
+
+    def _waiting(self, project_id: str, key: str, request_id: str, reason: str) -> dict:
+        """Checkpoint 23 B7: a WAITING round of a system request, counted (durably) and escalated at the bound."""
+        a = {"request": request_id, "action": "WAITING", "reason": reason}
+        if self.waits is not None:
+            b = self.waits.observe(project_id, key, reason, details={"system_request": request_id})
+            a["bound"] = b
+            if b["action"] != "WAIT_COUNTED":
+                a["action"] = b["action"]
+        return a
 
 
 def _latest(view: Any, project_id: str) -> dict | None:
@@ -411,6 +437,43 @@ def system_failure(view: Any, project_id: str) -> dict | None:
             "failure_class": diag["label"] if diag["recovery_action"] == "REPAIR" else None}
 
 
+def system_limitation(view: Any, project_id: str) -> dict | None:
+    """Checkpoint 23 B7 (CR-DRAFT-D-system-verification-dead-end option A): the project's LATEST system verification
+    when it is UNVERIFIABLE and serves the project's latest system request (K2 has no transition for it: P11 is for a
+    repairable FAIL, P12 needs PASS). ``rerun_of``: the record whose automatic re-run this request is (None: the first
+    run), read from the request record the verification controller wrote. None otherwise."""
+    rec = _latest(view, project_id)
+    if rec is None or rec["outcome"] != "UNVERIFIABLE":
+        return None
+    if latest_system_request(view, project_id) != rec["request_id"]:
+        return None
+    req = view.projection(f"record:{REQUEST_RECORD}", rec["request_id"])
+    rerun_of = req.data.get("rerun_of") if req is not None and req.data.get("by") == CONTROLLER["id"] else None
+    return {"record": rec["id"], "request_id": rec["request_id"], "candidate": rec.get("candidate"),
+            "problems": [str(x)[:300] for x in (rec.get("problems") or ())][:10], "rerun_of": rerun_of}
+
+
+def request_system_rerun(engine: Any, project_id: str, record_id: str, *, clock: Callable[[], str], reason: str,
+                         generation: int = 0) -> str:
+    """Checkpoint 23 B7: a new project-subject verification request (as P10's ``verification.enqueue(system)`` records
+    it) to run system verification again after record ``record_id``; deterministic id per (record, generation), created
+    once (expected version 0: a concurrent second request is refused, never doubled). Returns the request id."""
+    import hashlib
+    rid = new_id("art", ms=0, rand=hashlib.sha256(f"rerun\x00{record_id}\x00{generation}".encode()).digest()[:10])
+    with engine.store.read() as u:
+        if u.projections.get(f"record:{REQUEST_RECORD}", rid) is not None:
+            return rid
+    try:
+        engine.put_record(REQUEST_RECORD, rid, {"subject": {"machine": "project", "id": project_id}, "transition_id": "P10",
+                                                "event_id": None, "scope": "system", "run_id": None,
+                                                "enqueued_at": clock(), "by": CONTROLLER["id"], "reason": str(reason)[:300],
+                                                "rerun_of": record_id, "rerun_generation": int(generation)},
+                          project_id=project_id, actor=dict(CONTROLLER), idempotency_key=f"system-rerun:{record_id}:{generation}")
+    except Conflict:
+        pass                                   # a concurrent route created it
+    return rid
+
+
 def system_failed(view: Any, project_id: str) -> bool:
     """For A's ``system_verification_failed`` (P11): the latest system verification FAILED (a repairable result)."""
     rec = _latest(view, project_id)
@@ -418,5 +481,6 @@ def system_failed(view: Any, project_id: str) -> bool:
 
 
 __all__ = ["RECORDED", "SYSTEM_RECORD", "SystemVerification", "in_scope_criteria", "integrated_baseline", "integrated_candidate",
-           "latest_system_request", "not_current_system_record", "system_evidence", "system_failed", "system_failure", "system_jobs", "system_scope", "system_versions"]
+           "latest_system_request", "not_current_system_record", "request_system_rerun", "system_evidence", "system_failed", "system_failure",
+           "system_jobs", "system_limitation", "system_scope", "system_versions"]
 
