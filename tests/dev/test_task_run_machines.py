@@ -247,7 +247,9 @@ def _restart_checks(w, t, old, seq):
 
 
 def test_recovery_after_lease_expiry_restarts_from_the_checkpoint(store):
-    """FR-SM-11 / review A01: an EXPIRED run is never resumed, even if it declared session resume."""
+    """FR-SM-11 / review A01: an EXPIRED run is never resumed, even if it declared session resume.
+    Proves AT-FR-SM-11: the recovery produces a RESTART run from the checkpoint seq, never a resume of the old run.
+    """
     w = World(store)
     t = w.task("RUNNING", "RUNNING", lease_token=2, lease_expiries=0)
     old = w.get("task", t).data["current_run_id"]
@@ -271,6 +273,7 @@ def test_recovery_after_a_failed_run_restarts_from_the_checkpoint(store):
 
 
 def test_resume_refusal_restarts_from_the_checkpoint(store):
+    """Proves AT-FR-SM-11: the recovery produces a RESTART run from the checkpoint seq, never a resume of the old run."""
     w = World(store)
     t = w.task("READY", "SUSPENDED", lease_token=3)
     old = w.get("task", t).data["current_run_id"]
@@ -300,7 +303,9 @@ def test_nothing_to_restart_from_starts_a_fresh_run(store, prev):
 
 def test_control_plane_crash_recovery_restarts_and_never_resumes(tmp_path):
     """A crash with a live run: the restarted control plane recovers its projections from the log, the lease expires
-    (R14 + T08), and the next lease RESTARTs from the run's checkpoint."""
+    (R14 + T08), and the next lease RESTARTs from the run's checkpoint.
+    Proves AT-FR-SM-11: the recovery produces a RESTART run from the checkpoint seq, never a resume of the old run.
+    """
     from asmh.core.transitions import recover
     path = tmp_path / "crash.db"
     w = World(SqliteStateStore(path))

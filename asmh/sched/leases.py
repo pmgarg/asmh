@@ -175,6 +175,20 @@ class LeaseManager:
         return lease.token, float(lease.expires)
 
     # ----------------------------------------------------------------------------------------- reaper
+    def expiry_due(self, project_id: str | None = None, now: float | None = None) -> bool:
+        """True when a lease of the project (None: any) has run out and is still recorded: the reaper has work NOW
+        (NFR-RE-02, its maintenance job's `due`). A read only; `reap` decides and writes."""
+        now = self.now() if now is None else now
+        with self.engine.store.read() as u:
+            for t in u.projections.list("task"):
+                if t.state not in ("LEASED", "RUNNING", "VERIFYING") or \
+                        (project_id is not None and t.data.get("project_id") != project_id):
+                    continue
+                lease = lease_of(t.data)
+                if lease.lease_id is not None and lease.expires is not None and now >= lease.expires:
+                    return True
+        return False
+
     def reap(self, project_id: str | None = None) -> list[str]:
         """Expire every lease past its end: R14 on the current run, coupled with T05, T08 or T10 (LLD C03.3).
         `project_id` limits it to that project's tasks (the project's periodic maintenance job); None = all (startup

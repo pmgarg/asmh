@@ -964,7 +964,9 @@ def test_crash_recovery_resumes_from_disk(tmp_path):
 def test_composed_recovery_expires_a_crashed_lease_and_restarts_from_the_checkpoint(tmp_path):
     """S1.3.2 integrated: a control-plane crash with a running run. On restart the composed recovery manager keeps
     the live lease; one lease TTL later it expires it (R14 + T08) through every owner's real guards, and the next
-    lease RESTARTs from the run's checkpoint (never resumes it)."""
+    lease RESTARTs from the run's checkpoint (never resumes it).
+    Proves AT-FR-SM-11 (composed, control-plane crash): the expired run is restarted from its checkpoint, never resumed.
+    """
     path = tmp_path / "s.db"
     s, ws = SqliteStateStore(path), _workspace(tmp_path)
     p = Platform(s, workspace_of=lambda run: ws)

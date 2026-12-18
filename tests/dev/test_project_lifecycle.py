@@ -120,7 +120,9 @@ def facts_for(w, tid):
 
 @pytest.mark.parametrize("tid", P_IDS)
 def test_every_project_transition_fires_from_every_source_state_with_its_effects(store, tid):
-    """Contract test of the whole machine: RELEASE and OPERATIONS states need a later-phase engine (R31)."""
+    """Contract test of the whole machine: RELEASE and OPERATIONS states need a later-phase engine (R31).
+    Proves AT-FR-CP-12: every project transition P01 to P18 is exercised (fired from each of its source states).
+    """
     t = K2.transition(tid)
     for source in sorted(t.from_states):
         w = World(store, enabled_phase=6)
@@ -288,6 +290,7 @@ def test_retirement_cancels_unfinished_tasks_and_creates_the_maintenance_task(st
 
 
 def test_scheduler_respects_the_kind_table_in_every_state(store):
+    """Proves AT-FR-CP-12: in every project state, T01 (make READY) is refused for each task kind the state does not allow."""
     w = World(store, enabled_phase=6)
     r = w.new("requirement", "APPROVED", version=1, criteria=[], stale=False)
     ref = [{"id": r, "version": 1}]
@@ -317,6 +320,7 @@ def test_scheduler_respects_the_kind_table_in_every_state(store):
 
 
 def test_hold_is_an_attribute_that_stops_all_leasing(store):
+    """Proves AT-FR-CP-12: while the project is on hold the scheduler leases nothing (T03 empty, T01 refused)."""
     w = World(store)
     w.set("project", w.prj, "DISCOVERY")
     t = w.new("task", "PENDING", kind="PLANNING", role="planner", workspace="ro", depends_on=[],
