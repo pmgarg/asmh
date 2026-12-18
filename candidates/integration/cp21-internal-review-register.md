@@ -75,6 +75,26 @@ ones the CP20 entries cite).
 | N3-06 greenfield tasks get no visible-test signal | (CP18-03) | 923f45a (product from the task's visible-test imports; declared product data) | test_cp21_arms_cold_review_3::test_a_task_without_product_modules_is_refused_before_anything_starts, ::test_a_product_file_that_is_code_a_hook_a_visible_test_or_a_product_module_is_refused | corrected, not re-reviewed | corpus task.toml files are not edited (they feed the registry digest); the product is derived, not declared |
 | N3-07 every authorisation refusal is final | 02 | D 60cd8e6 (ws-d-cp79: `refusal_kind` PLAN vs WAIT; WAIT keeps the request AWAITING_VERIFICATION) | test_cp21_cold_review_3_d::test_every_merge_decision_reason_is_classified, ::test_an_unreviewed_trajectory_finding_waits_and_keeps_the_verified_candidate, ::test_revoked_evidence_waits_instead_of_rebuilding | corrected, not re-reviewed | a WAIT is silent and can last indefinitely: no escalation bound on a waiting merge request yet |
 
+## Cold review 4 (candidate 0dbc4a1). None of these corrections has been re-reviewed
+
+Disposition of earlier items by this review: N3-01, N3-02, N3-05 CLOSED; N3-03, N3-06 CLOSED (source); N3-04 PARTIAL
+(bounded by N2-06); N3-07 PARTIAL (N4-03); N2-13 CLOSED with residual N4-04; P1-1 CLOSED; N2-06 OPEN (owner). Full
+text: project file `sdlc-harness/impl/phase1-ws-a/cp21-cold-review-4.md`.
+
+| Item | CP finding | Correction | Tests | Status | Remaining limitation |
+|---|---|---|---|---|---|
+| N4-01 qualification packet's vacuity run held the protected store (and the plane lock) for the whole sandbox run | 01, (CP19-01) | a30ab60 (one split vacuity helper: job under the store, sandboxes with no lock held, result recorded under the store), D eb3ed0e (ws-d-cp80 `vacuity_job` / `record_vacuity`) | test_cp21_cold_review_4::test_n4_01_submit_and_heartbeat_are_answered_while_the_packet_builds_vacuity_runs, ::test_n4_01_one_vacuity_helper_refuses_a_store_without_the_split_api; test_plane_mutation_lock::test_the_vacuity_sandboxes_run_with_neither_the_plane_lock_nor_the_protected_store_held | corrected, not re-reviewed | none known |
+| N4-02 serialized conductor turns did blocking microVM, sandbox and git work under the plane lock (K1 delivery budget) | (CP19-01) | a30ab60 (`PlaneLock.released()` around launch, sandbox boot and source export), D cp81 (sandbox-worker turns marked; plane.py) | test_cp21_cold_review_4::test_n4_02_a_heartbeat_is_answered_while_a_launch_blocks_in_the_adapter, ::test_n4_02_a_real_heartbeat_is_answered_while_the_sandbox_backend_boots, ::test_n4_02_a_heartbeat_is_answered_while_the_source_review_exports_the_commit; test_plane_mutation_lock::test_the_conductor_holds_the_lock_for_each_turn_but_not_for_a_sandbox_workers_turn | corrected, not re-reviewed | none known |
+| N4-03 a superseded merge request returned a verified task to planning | 02 | sent to D (ws-d-cp81) | D's tests in ws-d-cp81 | see builder report | see builder report |
+| N4-04 routing with criteria texts optional, skipped at two gates | 03 | sent to D (ws-d-cp81) | D's tests in ws-d-cp81 | see builder report | see builder report |
+| N4-05 permission path changed plane state outside the plane lock; the loop monitor was not composed on the Pi path | 03, (CP18-01) | a30ab60 (`PlaneLock.defer`: decision lock-free, its state changes serialized; run endpoints pass `effects=`), C d3e724e (ws-c-cp17ab: `LoopCheckedDecider` effects port; `PiTrial.bind` composes `RunLoopMonitor` by default) | test_cp21_cold_review_4::test_n4_05_the_permission_decision_never_waits_for_the_plane_lock_and_its_state_changes_are_serialized, ::test_n4_05_the_handed_over_changes_are_applied_without_another_holder, ::test_n4_05_a_failing_change_is_reported_and_never_drops_the_next; test_scripted_agent::test_the_trial_composes_the_loop_monitor_so_a_real_run_repeating_a_call_is_suspended_and_its_trajectory_kept | corrected, not re-reviewed | a failing deferred change is logged and kept in `deferred_errors`, not retried |
+| N4-06 latent lock-order inversion (state store RLock vs SerializedStore lock) | 01 | a30ab60 (operator reads a test's facts before opening the state store; documented order plane lock, state store, protected store; checker `ASMH_LOCK_ORDER_CHECK`, on in tests/dev, off in production) | test_cp21_cold_review_4::test_n4_06_the_operator_check_is_decided_before_the_protected_store_call, ::test_n4_06_the_lock_order_checker_catches_each_inversion, ::test_n4_06_the_checker_catches_the_operator_check_as_it_was_before_the_fix, ::test_n4_06_production_composition_has_the_checker_off_by_default | corrected, not re-reviewed | the checker runs only in tests |
+| N4-07 `record_vacuity` bound the result to the body digest only | 01 | sent to D (ws-d-cp81) | D's tests in ws-d-cp81 | see builder report | see builder report |
+
+Also composed after cold review 4: C a1dd997 (ws-c-cp17aa: a duplicate B2 delivery replays the first answer, per-key
+serialization; found by the CP19-01 Pi-runtime drill), D 78fc52e (ws-d-cp80: one re-entrant lock per protected-store
+object), A d4f592b (k2: plane mutation lock; the Pi-runtime drill passed 6 of 6 runs after it, 4 of 5 before).
+
 ## Self-found during checkpoint 21 (not from a cold review)
 
 | Item | Correction | Negative test | Limitation |

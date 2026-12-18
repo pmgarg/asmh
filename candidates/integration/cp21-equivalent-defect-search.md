@@ -13,14 +13,14 @@ tree. They are listed in the checkpoint note.
 
 | # | Class (source finding) | Where searched | Result |
 |---|---|---|---|
-| 1 | Crash windows at durable writes (CP20-01, CP20-04, CP20-05; P2-3, P2-5, P2-9) | every file write in `asmh/` | three decision/authority writers corrected; **found, open:** `asmh/evals/source_review.py` (below) |
+| 1 | Crash windows at durable writes (CP20-01, CP20-04, CP20-05; P2-3, P2-5, P2-9) | every file write in `asmh/` | three decision/authority writers corrected; **found, then corrected:** `asmh/evals/source_review.py` (d805240, below) |
 | 2 | Single-task-only assumptions (CP20-02; P2-10) | every "latest SUCCEEDED build task" reader | qualification and P10 corrected; one development-only fallback left (D) |
 | 3 | Early-return branches skipping checks (CP20-01, CP20-03) | route choosers, `step()` of every human-review port | corrected; none other found |
 | 4 | Records not bound to the exact candidate / reservation / generation (CP20-01, CP20-06; N3-02) | every signed body or packet a person or the gate signs | corrected; source-review packet binds its record id, commit and tree (decided once) |
 | 5 | Stale, foreign or replayed inputs (N2-03, N2-07, N2-08, N3-02, N3-03) | every JSON file read as a decision, seal, reconciliation or ledger | corrected; none other found that grants authority |
 | 6 | Shared per-plane / per-runner state across projects (N2-15, N3-05; P2-10) | attributes assigned on the control plane from outside it; per-runner files | corrected; one last-writer port noted (no cross-project effect today) |
 | 7 | Duplicated rules (P1-2, N2-17) | budget caps, reservation-id parsing, restart/removal word lists, "paid" rule | corrected; one dead constant in D's `capabilities.py` |
-| 8 | Dispatcher-controlled inputs (P1-1, N2-06, N3-04) | governance files read from the checkout; workflows run on `workflow_dispatch` | ledger and register moved to the governance ref; **found, open:** `qualify-slice.yml` / `tools/qualify_slice.py`; N2-06 itself is a recorded limitation |
+| 8 | Dispatcher-controlled inputs (P1-1, N2-06, N3-04) | governance files read from the checkout; workflows run on `workflow_dispatch` | ledger and register moved to the governance ref; **found, then corrected:** `qualify-slice.yml` / `tools/qualify_slice.py` (d805240, governance 1b5b034); N2-06 itself is a recorded limitation |
 | 9 | Thread-unsafe shared stores (self-found b63790e) | every store reached from a thread other than the conductor's | corrected for the protected store; the others are locked or not reached from threads |
 
 ## 1. Crash windows at durable writes
@@ -39,7 +39,7 @@ whether the file is later read as an authority.
 | `asmh/evals/run_archive.py` (archive files, seal, legacy manifest, retired keys) | authority | corrected (b2510eb, c7d0929, f76b452): staging dir, sealed last |
 | `asmh/security/reservation_registry.py` (consumed reservations) | authority | atomic, fsynced, flocked (B 6283fc0) |
 | `asmh/evals/reviewers.py:197,220`, `asmh/thread/stores.py:59`, `asmh/evals/trials.py:226`, `asmh/evals/z6.py:211-213` | authority | already atomic (fd + fsync / rename) |
-| `asmh/evals/source_review.py:210-212, 232` (the CP19-01 human source-review port) | authority | **found, open (A/EXIT).** Same shape as cold review 1 P2-9 in the qualification review: the refusal file and the packet are plain `write_text` (non-atomic), and a refused decision is renamed to `decision.json.refused-{len(self.refused)}`, a counter that restarts at 0 in a new process, so a later refusal can replace an earlier refused file. The packet is re-derived from the committed record and the decision is applied once (`status == DECIDED` returns), so a torn packet is rebuilt and nothing is granted twice; the loss is the audit trail of refused files. Fix: reuse test_review_packet's atomic writer and digest-named moved-aside files |
+| `asmh/evals/source_review.py:210-212, 232` (the CP19-01 human source-review port) | authority | **found; corrected in d805240** (atomic files and digest-named refused files through `asmh.evals.review_files`; tests test_cp21_source_review_files). Same shape as cold review 1 P2-9 in the qualification review: the refusal file and the packet are plain `write_text` (non-atomic), and a refused decision is renamed to `decision.json.refused-{len(self.refused)}`, a counter that restarts at 0 in a new process, so a later refusal can replace an earlier refused file. The packet is re-derived from the committed record and the decision is applied once (`status == DECIDED` returns), so a torn packet is rebuilt and nothing is granted twice; the loss is the audit trail of refused files. Fix: reuse test_review_packet's atomic writer and digest-named moved-aside files |
 | `asmh/security/restore.py:79` (backup manifest) | authority | written last, digest-checked on restore; a torn manifest fails to parse and the drill is refused (fails closed) |
 | `asmh/policy/bundle.py:139,146`, `asmh/verify/qa_signers.py:200-265`, `asmh/verify/qualification.py:337`, `asmh/evals/reviewers.py:129-130` | CLI output or temp files for `ssh-keygen` | not read back as authority by a running plane; no defect |
 | `asmh/verify/service.py:939,953`, `asmh/evals/validity.py:103`, `asmh/adapters/*`, `asmh/context/strategy.py:136` | workspace, report or run-context files | rebuilt per run; no defect |
@@ -153,7 +153,7 @@ Search: `grep -rn "reviewers/register.json\|budget/model-spend.json\|protected-r
 | pi-smoke ledger, kvm-bench-env ledger | from the governance ref (8936e34, a273f96; aba6fe9 removed pi_smoke's checkout fallback) |
 | `tools/model_budget.py:40` default `LEDGER` (checkout) | used only by the unbound lint and status commands; `check --reservation` needs `--ledger` (test_cp21_reservation_authority.py::test_the_tool_reservation_check_needs_an_explicit_ledger) |
 | `tools/reviewer_cli.py:395,406` default `--register` (checkout) | an owner-run CLI on the owner's machine; not on a dispatched path |
-| `tools/qualify_slice.py:58` `DEFAULT_REGISTER` (checkout) run by `.github/workflows/qualify-slice.yml` (`workflow_dispatch`, self-hosted kvm) | **found, open (EXIT).** The qualification producer verifies the owner's signed preregistration against the dispatched checkout's reviewer register, the N3-04 shape. No qualified execution is approved yet (protocol v3 not approved), so nothing depends on it today. Fix: fetch the register from the governance ref in the workflow (protected path, governance patch) and refuse a checkout path in the tool, as the trial does |
+| `tools/qualify_slice.py:58` `DEFAULT_REGISTER` (checkout) run by `.github/workflows/qualify-slice.yml` (`workflow_dispatch`, self-hosted kvm) | **found; corrected in d805240 and governance 1b5b034** (the workflow fetches the register from the governance ref; the tool refuses a checkout register; tests test_cp21_qualify_slice_register). The qualification producer verifies the owner's signed preregistration against the dispatched checkout's reviewer register, the N3-04 shape. No qualified execution is approved yet (protocol v3 not approved), so nothing depends on it today. Fix: fetch the register from the governance ref in the workflow (protected path, governance patch) and refuse a checkout path in the tool, as the trial does |
 | the workflow, `tools/model_budget.py`, `reservation_rules.py`, the gateway and the `test` file of every dispatched run | **N2-06, recorded limitation.** Owner decision 2026-12-17 20:10 UTC: no GitHub environment is added because push is passkey-protected. governance/phase1-controls is not branch-protected |
 
 ## 9. Thread-unsafe shared stores
@@ -174,5 +174,5 @@ Search: `grep -rln "ThreadingHTTPServer\|threading.Thread(\|ThreadPoolExecutor" 
 
 ## Self-found while doing this search
 
-The two "found, open" rows above (`source_review.py` write/rename, `qualify-slice.yml` register) are new. They are not
-corrected on this tree and are listed in the checkpoint 21 note's limitations.
+The two rows above (`source_review.py` write/rename, `qualify-slice.yml` register) were new when the search ran. Both
+are corrected on this tree (d805240; governance 1b5b034) and have not been re-read by a reviewer.
