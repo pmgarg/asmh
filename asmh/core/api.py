@@ -32,7 +32,8 @@ from asmh.core.statemachines import K2Model, k2  # noqa: F401
 from asmh.core.intents import (INTENT_GUARDS, IntentOwner, OutcomeUnknown, Reconciler,  # noqa: F401
                                SideEffectExecutor, TargetAdapter, intent_binds, intent_guards, operations,
                                recover_intents, resolve_mismatch, submit_intent)
-from asmh.core.log_anchor import ANCHOR_FORMAT, LogAnchor  # noqa: F401
+from asmh.core.log_anchor import (ANCHOR_FORMAT, RECOVERY_CAPABILITY, WITNESS_FORMAT, AnchorState,  # noqa: F401
+                                  LogAnchor, store_head)
 from asmh.core.storage_guard import (AccessFinding, audit_store_access, is_under_any,  # noqa: F401
                                      prepare_state_dir, require_safe_store)
 
@@ -52,6 +53,7 @@ __all__ = list(_if_all) + ["EVALUATION_KEYS", "TRIAL_RUNNER", "evaluation_of", "
                            "recover", "AHEAD_OF_LOG", "IDEMPOTENCY_SCOPE", "ProjectionDivergence", "projection_divergence", "DispatchReport", "OutboxDispatcher", "INTENT_GUARDS", "IntentOwner",
                            "OutcomeUnknown", "Reconciler", "SideEffectExecutor", "TargetAdapter", "recover_intents",
                            "submit_intent", "intent_binds", "intent_guards", "operations", "resolve_mismatch", "AccessFinding", "audit_store_access", "is_under_any",
-                           "prepare_state_dir", "require_safe_store", "K2Model", "k2", "ANCHOR_FORMAT", "LogAnchor"]
+                           "prepare_state_dir", "require_safe_store", "K2Model", "k2", "ANCHOR_FORMAT", "LogAnchor",
+           "RECOVERY_CAPABILITY", "WITNESS_FORMAT", "AnchorState", "store_head"]
 from asmh.core.gittree import GITLINK_PAX, tar_tree_id, tree_archive, tree_id_of  # noqa: F401,E402  (FEVALS-01)
 __all__ += ["GITLINK_PAX", "tar_tree_id", "tree_archive", "tree_id_of"]

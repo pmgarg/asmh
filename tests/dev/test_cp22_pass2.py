@@ -5,6 +5,12 @@ tail, rebuilding the projections and deleting the anchor file let start() accept
 The anchor file is now written at the first verified start, and a store that has events but no anchor file is a
 restore case: start() refuses and the store goes read-only. LogAnchor.adopt is the explicit, human-run anchoring of a
 store from before anchors existed.
+
+Checkpoint 23 (CP22-03) setup changes, explained: a LogAnchor now requires its separately located witness (outside
+the anchor file's directory), so every LogAnchor here names one (`_anchor`). A store "from before anchors existed"
+had neither the anchor file nor the witness, so the adopt test removes both, and adoption now needs the owner's
+signed LOG_ANCHOR_RECOVERY authorization bound to the store's head (unauthorized adoption is refused first). The
+assertions about refusal, read-only mode and no re-anchoring are unchanged.
 """
 from __future__ import annotations
 
@@ -18,10 +24,14 @@ from tests.dev.test_integration_flow import Platform, to_implementation
 KEY = b"k" * 32
 
 
+def _anchor(apath, **kw):
+    return LogAnchor(apath, KEY, witness=apath.parent.parent / "witness" / "log-anchor-witness.json", **kw)
+
+
 def _anchored_store(tmp_path):
     path, apath = tmp_path / "s.db", tmp_path / "anchor" / "log-anchor.json"
     s = SqliteStateStore(path)
-    p = Platform(s, log_anchor=LogAnchor(apath, KEY))
+    p = Platform(s, log_anchor=_anchor(apath))
     p.cp.start()                                        # recovery runs before the plane accepts commands
     to_implementation(p)
     p.cp.maintenance(p.prj).run_due()
@@ -34,8 +44,8 @@ def _anchored_store(tmp_path):
 def test_n01_the_anchor_file_exists_from_the_first_start_even_with_no_events(tmp_path):
     apath = tmp_path / "a" / "log-anchor.json"
     s = SqliteStateStore(tmp_path / "s.db")
-    Platform(s, log_anchor=LogAnchor(apath, KEY)).cp.start()
-    assert apath.exists() and LogAnchor(apath, KEY).checkpoints() == []
+    Platform(s, log_anchor=_anchor(apath)).cp.start()
+    assert apath.exists() and _anchor(apath).checkpoints() == []
     s.close()
 
 
@@ -50,7 +60,7 @@ def test_n01_a_cut_log_with_its_anchor_file_deleted_is_refused_not_re_anchored(t
     rebuild(s)
     apath.unlink()
     with pytest.raises(Unavailable, match="anchor file is missing"):
-        Platform(s, clock, log_anchor=LogAnchor(apath, KEY)).cp.start()
+        Platform(s, clock, log_anchor=_anchor(apath)).cp.start()
     assert s.read_only and not apath.exists()           # nothing re-anchored (before: started, head re-anchored)
     s.close()
 
@@ -60,7 +70,7 @@ def test_n01_an_intact_store_with_its_anchor_file_deleted_is_refused_too(tmp_pat
     apath.unlink()
     s = SqliteStateStore(path)
     with pytest.raises(Unavailable):
-        Platform(s, clock, log_anchor=LogAnchor(apath, KEY)).cp.start()
+        Platform(s, clock, log_anchor=_anchor(apath)).cp.start()
     assert s.read_only
     s.close()
 
@@ -68,12 +78,18 @@ def test_n01_an_intact_store_with_its_anchor_file_deleted_is_refused_too(tmp_pat
 def test_n01_adopt_anchors_a_never_anchored_store_once_and_then_start_runs(tmp_path):
     path, apath, clock, n = _anchored_store(tmp_path)
     apath.unlink()                                      # stands in for a store from before anchors existed
+    _anchor(apath).witness.unlink()                     # (which had no witness either: CP22-03)
     s = SqliteStateStore(path)
-    new = LogAnchor(apath, KEY).adopt(s)                # the explicit human step
+    from asmh.core.api import PolicyDenied, store_head
+    from tests.dev.test_cp23_anchor_inventory import STORE_ID, authorizer, recovery_authorization
+    with pytest.raises(PolicyDenied):
+        _anchor(apath, store_id=STORE_ID, authorize=authorizer()).adopt(s)      # CP22-03: never unauthorized
+    auth = recovery_authorization("adopt", store_head(s))
+    new = _anchor(apath, store_id=STORE_ID, authorize=authorizer()).adopt(s, authorization=auth)  # the human step
     assert new and max(c["seq"] for c in new) == n
     with pytest.raises(ValidationError):
-        LogAnchor(apath, KEY).adopt(s)                  # never over an existing anchor file
-    out = Platform(s, clock, log_anchor=LogAnchor(apath, KEY)).cp.start()
+        _anchor(apath, store_id=STORE_ID, authorize=authorizer()).adopt(s, authorization=auth)  # never over a file
+    out = Platform(s, clock, log_anchor=_anchor(apath, store_id=STORE_ID)).cp.start()
     assert not out.read_only
     s.close()
 
