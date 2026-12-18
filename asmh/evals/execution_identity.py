@@ -27,7 +27,12 @@ AS IT IS ON DISK and the interpreter that runs it:
   editable install of another checkout, ``PYTHONPATH``, a user site, an output directory), a loaded module whose file
   is not a tracked checkout path, the environment or the standard library (or is sourceless bytecode), loaded
   bytecode that is not exactly its source's code, and set loader variables (``LOADER_ENV``: ``LD_PRELOAD``,
-  ``PYTHONSTARTUP``, ``PYTEST_ADDOPTS``, ``PYTEST_PLUGINS``...);
+  ``PYTHONSTARTUP``, ``PYTEST_ADDOPTS``, ``PYTEST_PLUGINS``, and since cold review 1 C1-03 ``PYTHONPATH``,
+  ``PYTHONPYCACHEPREFIX``...: read from os.environ, so an isolated-mode check still refuses what later steps honour);
+  and (cold review 1 C1-07) the environment VERIFIED at start, not only digested (``environment_problems``): every
+  file of its site directories is a file of an installed distribution of the checkout's uv.lock whose RECORD lists it
+  with that hash, or bytecode of such a source, or the reviewed venv seeder; the only start-up files accepted are this
+  checkout's editable-install ``.pth`` and the seeder's;
 * trust (``problems``): an identity is trustworthy only when the checkout is clean (``dirty`` False) and both
   UNEXPECTED lists are empty, and no runtime value is null. ``asmh.evals.trial_resume`` refuses to begin or resume a
   trial without it (the kept record's identity and this process's), before any carried state is loaded or any model
@@ -40,11 +45,14 @@ Development evidence plumbing only: it decides nothing about qualification.
 from __future__ import annotations
 
 import ast
+import base64
+import csv
 import fnmatch
 import hashlib
 import importlib.util
 import marshal
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -64,13 +72,29 @@ CODE_SUFFIXES = frozenset({".py", ".pyc", ".pyo", ".pyd", ".pyw", ".pyz", ".pyi"
                            ".egg", ".zip", ".sh", ".bash", ".js", ".mjs", ".cjs", ".ini", ".cfg", ".toml", ".egg-link"})
 CODE_NAMES = frozenset({"conftest.py", "sitecustomize.py", "usercustomize.py", "pytest.ini", "tox.ini", "setup.cfg",
                         "pyproject.toml", "__init__.py", "pyvenv.cfg"})
-# loader and test-runner variables that load code or configuration from outside the identity
+# loader and test-runner variables that load code or configuration from outside the identity, or change which code
+# runs. Checked in os.environ even when the check itself runs isolated (-I ignores them, the later steps of a workflow
+# without -I do not; cold review 1 C1-03): PYTHONPATH (a sitecustomize or a shadowing module), PYTHONPYCACHEPREFIX
+# (bytecode read from elsewhere; only this process's own isolate_bytecode cache is accepted), PYTHONBREAKPOINT and
+# PYTHONWARNINGS (import a module by name), PYTHONOPTIMIZE (strips assertions, reads other bytecode). Variables that
+# only REMOVE an input (PYTHONSAFEPATH, PYTHONNOUSERSITE, PYTHONDONTWRITEBYTECODE) are not refused.
 LOADER_ENV = ("LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH", "PYTHONSTARTUP", "PYTHONHOME", "PYTHONUSERBASE",
-              "PYTHONEXECUTABLE", "PYTHONINSPECT", "PYTHONPLATLIBDIR", "PYTEST_ADDOPTS", "PYTEST_PLUGINS")
+              "PYTHONEXECUTABLE", "PYTHONINSPECT", "PYTHONPLATLIBDIR", "PYTEST_ADDOPTS", "PYTEST_PLUGINS",
+              "PYTHONPATH", "PYTHONPYCACHEPREFIX", "PYTHONBREAKPOINT", "PYTHONOPTIMIZE", "PYTHONWARNINGS")
+# start-up hooks the site module imports from a site directory: never accepted there, whatever a RECORD lists
+STARTUP_HOOKS = frozenset({"sitecustomize", "usercustomize"})
+# the virtual-environment seeder uv writes into every venv's site-packages (not a distribution: no RECORD). Its
+# `.pth` must be exactly the import line and its module one of these digests (uv 0.11.x); another uv version's
+# seeder is refused until its digest is reviewed and added here (fail closed)
+VENV_SEEDER_PTH = ("_virtualenv.pth", b"import _virtualenv")
+VENV_SEEDER_SHA256 = {"_virtualenv.py": frozenset({
+    "sha256:cfb3db86aaa53bb62b5ff764970bec2d71c9228590a0ebec57f6ec926cc0bf1a"})}
 _GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
                  "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")
 _MAX_LISTED = 40
 _HEX = frozenset("0123456789abcdef")
+_VERIFIED: tuple[dict, dict] | None = None      # this process's identity once require_trusted accepted it
+_ISOLATED: str | None = None                    # this process's own private bytecode cache (isolate_bytecode)
 
 
 class ExecutionIdentityError(RuntimeError):
@@ -424,13 +448,164 @@ def _site_dirs() -> list[Path]:
     return sorted({_real(paths["purelib"]), _real(paths["platlib"])})
 
 
+# ------------------------------------------------------------------------------------------------ the environment
+def _norm_dist(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _locked_packages(repo: Path) -> dict[str, frozenset[str]] | None:
+    """{normalised name: locked versions} of the checkout's uv.lock (a tracked file, so bound by the checkout's
+    identity); None when it is missing or unreadable."""
+    try:
+        import tomllib
+        data = tomllib.loads((repo / "uv.lock").read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    out: dict[str, set[str]] = {}
+    for pkg in data.get("package") or []:
+        if isinstance(pkg, Mapping) and isinstance(pkg.get("name"), str):
+            out.setdefault(_norm_dist(pkg["name"]), set()).add(str(pkg.get("version")))
+    return {k: frozenset(v) for k, v in out.items()}
+
+
+def _hash_file(p: Path, algo: str, hashes: dict) -> bytes:
+    key = (str(p), algo)
+    if key not in hashes:
+        h = hashlib.new(algo)
+        with open(p, "rb") as f:
+            while chunk := f.read(1 << 20):
+                h.update(chunk)
+        hashes[key] = h.digest()
+    return hashes[key]
+
+
+def _recorded(site: Path, label: str, locked: Mapping[str, frozenset[str]], out: list[str]
+              ) -> dict[str, tuple[str, str] | None]:
+    """{path relative to `site`: (hash algorithm, urlsafe base64 digest) or None (listed without a hash)} over the
+    RECORD of every installed distribution of `site`; each distribution must be a package of the uv.lock."""
+    recorded: dict[str, tuple[str, str] | None] = {}
+    for di in sorted(site.glob("*.dist-info")):
+        m = re.match(r"^(.+?)-([^-]+)\.dist-info$", di.name)
+        if m is None or di.is_symlink() or not di.is_dir():
+            out.append(f"{label}/{di.name}: not an installed distribution's metadata directory")
+            continue
+        if m.group(2) not in locked.get(_norm_dist(m.group(1)), ()):
+            out.append(f"{label}/{di.name}: distribution {m.group(1)} {m.group(2)} is not a package of the checkout's "
+                       "uv.lock at that version")
+        try:
+            rows = list(csv.reader((di / "RECORD").read_text(encoding="utf-8").splitlines()))
+        except (OSError, UnicodeDecodeError, csv.Error):
+            out.append(f"{label}/{di.name}: the distribution has no readable RECORD")
+            continue
+        for row in rows:
+            if not row or not row[0]:
+                continue
+            rel = os.path.relpath(os.path.normpath(os.path.join(site, row[0])), site).replace(os.sep, "/")
+            if rel.startswith("../") or rel == "..":
+                continue                              # outside the site directory (a script in bin/)
+            algo, _, digest = (row[1] if len(row) > 1 else "").partition("=")
+            recorded[rel] = (algo, digest) if algo else recorded.get(rel)
+    return recorded
+
+
+def _pth_problem(p: Path, rel: str, repo: Path, site: Path) -> str | None:
+    """Why a start-up `.pth` file of a site directory is not accepted: only this checkout's editable install (every
+    line a path that is the checkout's root) and the venv seeder's exact import line are."""
+    try:
+        data = p.read_bytes()
+    except OSError:
+        return "an unreadable .pth start-up file"
+    if rel == VENV_SEEDER_PTH[0] and data.strip() == VENV_SEEDER_PTH[1]:
+        return None
+    lines = [x.strip() for x in data.decode("utf-8", "replace").splitlines()]
+    lines = [x for x in lines if x and not x.startswith("#")]
+    if lines and all(not x.startswith(("import ", "import\t")) and _real(os.path.join(site, x)) == repo
+                     for x in lines):
+        return None
+    return ".pth start-up file (run at every interpreter start) that is neither this checkout's editable install " \
+           "nor the venv seeder's"
+
+
+def environment_problems(repo: str | os.PathLike, site_dirs: Iterable[str | os.PathLike] | None = None, *,
+                         _cache: dict | None = None, _hashes: dict | None = None) -> list[str]:
+    """Cold review 1 C1-07: why the environment's site directories (default: this interpreter's) are not exactly
+    the installed distributions of the checkout's uv.lock: checked at START, against the lock (tracked, so bound by
+    the checkout identity) and each distribution's RECORD, not only digested. Every file must be one a RECORD lists
+    with that hash (a distribution that is not a uv.lock package at its locked version is refused), or bytecode that
+    is exactly its installed source's code (or that the loader never reads: its source is gone), or the venv seeder
+    (``_virtualenv``, reviewed digests only). Start-up files are never accepted on a RECORD's word alone: a
+    ``sitecustomize``/``usercustomize`` and any ``.pth`` other than this checkout's editable install and the seeder's
+    are refused. Files a RECORD lists that are absent are not (nothing runs from a missing file). Sorted; empty when
+    the environment is exactly the locked installation."""
+    repo = Path(repo).resolve()
+    cache = {} if _cache is None else _cache
+    hashes = {} if _hashes is None else _hashes
+    out: list[str] = []
+    locked = _locked_packages(repo)
+    if locked is None:
+        out.append("environment: the checkout has no readable uv.lock to verify the installed distributions against")
+        locked = {}
+    for site in (_site_dirs() if site_dirs is None else [Path(x) for x in site_dirs]):
+        if not site.is_dir():
+            continue
+        label = f"environment {site.name}"
+        recorded = _recorded(site, label, locked, out)
+        for dirpath, dirnames, filenames in os.walk(site):
+            dirnames.sort()
+            reld = os.path.relpath(dirpath, site)
+            reld = "" if reld == "." else reld.replace(os.sep, "/")
+            for name in sorted(filenames) + [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]:
+                rel = f"{reld}/{name}" if reld else name
+                why = _site_file_problem(Path(dirpath) / name, rel, reld, name, repo, site, recorded, cache, hashes)
+                if why:
+                    out.append(f"{label}/{rel}: {why}")
+    return sorted(out)
+
+
+def _site_file_problem(p: Path, rel: str, reld: str, name: str, repo: Path, site: Path,
+                       recorded: Mapping[str, tuple[str, str] | None], cache: dict, hashes: dict) -> str | None:
+    if rel.split("/", 1)[0].split(".", 1)[0] in STARTUP_HOOKS:
+        return "interpreter start-up hook (the site module imports it at every start)"
+    if os.path.islink(p) and not os.path.isfile(p):
+        return "a link to a directory or to nothing"
+    if not reld and name.endswith(".pth"):
+        return _pth_problem(p, rel, repo, site)
+    if rel in VENV_SEEDER_SHA256:
+        if "sha256:" + _hash_file(p, "sha256", hashes).hex() in VENV_SEEDER_SHA256[rel]:
+            return None
+        return "venv seeder that is not a reviewed version (VENV_SEEDER_SHA256)"
+    if rel in recorded and recorded[rel] is not None:
+        algo, digest = recorded[rel]
+        if algo not in hashlib.algorithms_guaranteed:
+            return f"listed in its distribution's RECORD with an unknown hash {algo!r}"
+        got = base64.urlsafe_b64encode(_hash_file(p, algo, hashes)).rstrip(b"=").decode()
+        return None if got == digest.rstrip("=") else "differs from its distribution's RECORD"
+    if rel in recorded and reld.endswith(".dist-info") and "/" not in reld and name.startswith("RECORD"):
+        return None                                   # the RECORD itself (and its signatures) carry no hash
+    parsed = _pyc_source(name) if reld.split("/")[-1] == "__pycache__" else None
+    if parsed is not None:
+        parent = reld.rsplit("/", 1)[0] if "/" in reld else ""
+        src = f"{parent}/{parsed[0]}.py" if parent else f"{parsed[0]}.py"
+        if not (site / src).exists():
+            return None                               # never read: __pycache__ bytecode is used only with its source
+        if not (recorded.get(src) is not None or src in VENV_SEEDER_SHA256):
+            return "bytecode of a source that is not an installed file"
+        return None if bytecode_matches(p, site / src, parsed[1], cache) else \
+            "bytecode that is not its installed source's code"
+    if rel in recorded:
+        return "listed in its distribution's RECORD without a hash"
+    return "not a file of any installed distribution (no RECORD lists it)"
+
+
 def interpreter_identity(repo: str | os.PathLike, *, sys_path: Iterable[str] | None = None,
                          modules: Mapping[str, Any] | None = None, environ: Mapping[str, str] | None = None,
                          cwd: str | os.PathLike | None = None, _cache: dict | None = None,
-                         _tracked: set[str] | None = None) -> dict:
+                         _tracked: set[str] | None = None,
+                         environment_site_dirs: Iterable[str | os.PathLike] | None = None) -> dict:
     """What runs the checkout at `repo`: the interpreter's executable, version, environment and standard library
-    (digests), and every UNEXPECTED input it has loaded or would load (see the module docstring). Defaults: this
-    process's sys.path, sys.modules, os.environ and working directory."""
+    (digests), and every UNEXPECTED input it has loaded or would load (see the module docstring), the environment's
+    site directories verified against the uv.lock and their RECORDs (environment_problems). Defaults: this
+    process's sys.path, sys.modules, os.environ, working directory and site directories."""
     repo = Path(repo).resolve()
     sys_path = list(sys.path if sys_path is None else sys_path)
     modules = dict(sys.modules if modules is None else modules)
@@ -453,8 +628,12 @@ def interpreter_identity(repo: str | os.PathLike, *, sys_path: Iterable[str] | N
     for entry in sys_path:
         p = (cwd / entry) if not os.path.isabs(entry or "") else Path(entry)
         p = _real(str(p))
-        if p in site or (venv_prefix is not None and _inside(p, venv_prefix)):
+        if p in site:
             continue                                       # the environment's own site directories (even in .venv)
+        if venv_prefix is not None and _inside(p, venv_prefix):
+            unexpected.append(f"sys.path {entry}: inside the environment but not one of its site directories "
+                              "(verified by environment_problems)")
+            continue
         if _inside(p, repo):
             rel = p.relative_to(repo).as_posix() if p != repo else ""
             if rel not in tracked_dirs:
@@ -487,8 +666,13 @@ def interpreter_identity(repo: str | os.PathLike, *, sys_path: Iterable[str] | N
             unexpected += _loaded_bytecode(name, m, p, cache)
 
     for k in LOADER_ENV:
-        if environ.get(k):
-            unexpected.append(f"${k} is set: it loads code or configuration from outside the identity")
+        v = environ.get(k)
+        if v and not (k == "PYTHONPYCACHEPREFIX" and _ISOLATED is not None and v == _ISOLATED):
+            unexpected.append(f"${k} is set ({v[:200]}): it loads code or configuration from outside the identity, "
+                              "or changes which code runs, in this or any later process without -I")
+
+    unexpected += environment_problems(repo, site if environment_site_dirs is None else environment_site_dirs,
+                                       _cache=cache)
 
     exe = _real(sys.executable)
     venv = prefix != base
@@ -589,25 +773,36 @@ def measure(repo: str | os.PathLike) -> tuple[dict, dict]:
 def require_trusted(repo: str | os.PathLike) -> tuple[dict, dict]:
     """measure(repo), or ExecutionIdentityError naming every reason it is not trustworthy. The paid entry points
     call this before they compose anything paid."""
+    global _VERIFIED
     harness, interpreter = measure(repo)
     why = problems({"harness": harness, "runtime": {"interpreter": interpreter}})
     if why:
         raise ExecutionIdentityError("this process has no trustworthy execution identity: " + "; ".join(why))
+    _VERIFIED = (harness, interpreter)
     return harness, interpreter
+
+
+def verified_identity() -> tuple[dict, dict] | None:
+    """(checkout identity, interpreter identity) this process was verified on by require_trusted, or None: a paid
+    composition (tools/bench_env.benchmark_gateway) refuses a process that never passed the check (cold review 1
+    C1-02: whatever entry point drove it)."""
+    return _VERIFIED
 
 
 def isolate_bytecode() -> Path:
     """After the identity check: every later import of this process (and of the Python processes it starts) reads
     and writes bytecode only in a fresh private cache, so no ``__pycache__`` file in the checkout, the environment or
     the standard library is read from now on."""
+    global _ISOLATED
     d = Path(tempfile.mkdtemp(prefix="asmh-pyc-"))
     os.chmod(d, 0o700)
     sys.pycache_prefix = str(d)
-    os.environ["PYTHONPYCACHEPREFIX"] = str(d)
+    os.environ["PYTHONPYCACHEPREFIX"] = _ISOLATED = str(d)
     return d
 
 
 __all__ = ["CODE_NAMES", "CODE_SUFFIXES", "EXECUTION_FORMAT", "INTERPRETER_FORMAT", "LOADER_ENV",
-           "PERMITTED_OUTPUTS", "ExecutionIdentityError", "bytecode_matches", "checkout_identity", "file_sha256",
-           "interpreter_identity", "isolate_bytecode", "measure", "problems", "require_trusted", "tracked_paths",
-           "tree_digest"]
+           "PERMITTED_OUTPUTS", "STARTUP_HOOKS", "VENV_SEEDER_PTH", "VENV_SEEDER_SHA256", "ExecutionIdentityError",
+           "bytecode_matches", "checkout_identity", "environment_problems", "file_sha256", "interpreter_identity",
+           "isolate_bytecode", "measure", "problems", "require_trusted", "tracked_paths", "tree_digest",
+           "verified_identity"]

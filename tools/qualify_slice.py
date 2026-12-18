@@ -311,6 +311,15 @@ def main(argv=None) -> int:
                     help="the deployment's protected-root inventory (asmh-protected-roots/1, CP18-05)")
     ap.add_argument("--out", required=True, type=Path)
     a = ap.parse_args(argv)
+    # cold review 1 C1-03 (CP21-04): the producer binds the candidate only when this process runs nothing outside
+    # it (checkout, interpreter, environment, sys.path, loader variables), checked first, before anything is read or
+    # observed; then no __pycache__ file is read again
+    from asmh.evals.execution_identity import ExecutionIdentityError, isolate_bytecode, require_trusted
+    try:
+        require_trusted(ROOT)
+    except ExecutionIdentityError as exc:
+        raise SystemExit(f"refused: {exc}") from None
+    isolate_bytecode()
     governance_register(a.register)     # N3-04: refused before anything is observed
     import yaml
     p = thaw(yaml.safe_load(a.protocol and Path(a.protocol).read_text(encoding="utf-8")) if a.protocol

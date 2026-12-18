@@ -327,8 +327,11 @@ def test_sys_path_loaded_modules_and_output_locations_are_checked(rt, tmp_path):
     ei = EI()
     co = rt.checkout
     tracked = ei.tracked_paths(co)
+    # the environment's site directories are verified separately (test_cp22_cold_review_identity, C1-07): here the
+    # sys.path, module and loader-variable checks alone, on this test process's interpreter
     ident = lambda **kw: ei.interpreter_identity(co, **{"sys_path": [str(co)], "modules": {}, "environ": {},  # noqa: E731
-                                                       "_tracked": tracked, **kw})["unexpected"]
+                                                       "_tracked": tracked, "environment_site_dirs": [],
+                                                       **kw})["unexpected"]
     assert ident() == []
     (co / ".hypothesis").mkdir(exist_ok=True)
     assert any(".hypothesis" in u for u in ident(sys_path=[str(co), str(co / ".hypothesis")]))   # output dir
@@ -571,27 +574,51 @@ def test_the_pi_smoke_refuses_before_it_reads_the_key_or_composes_a_gateway(rt, 
 
 
 # ================================================================== the other entry points that bind a candidate
+# Cold review 1 C1-03: the candidate is the checkout AND the process that runs it (require_trusted), so these run in
+# the fixture runtime's own interpreter, never in this test process (whose sys.path and environment are foreign).
+CANDIDATE_OF = textwrap.dedent("""
+    import importlib.util, json, sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path.cwd()))
+    try:
+        if sys.argv[1] == "production":
+            from asmh.evals.production import harness_candidate
+            out = {"candidate": harness_candidate(Path.cwd())}
+        else:
+            spec = importlib.util.spec_from_file_location("qualify_slice_cp22", Path.cwd() / "tools/qualify_slice.py")
+            Q = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(Q)
+            out = {"candidate": Q.candidate()}
+    except BaseException as exc:
+        out = {"refused": type(exc).__name__ + ": " + str(exc)}
+    print("RESULT " + json.dumps(out))
+""")
+
+
+def _candidate_of(rt, which: str) -> dict:
+    r = subprocess.run([str(rt.python), "-I", "-c", CANDIDATE_OF, which], cwd=rt.checkout, env=_env(rt),
+                       capture_output=True, text=True, timeout=600)
+    lines = [x for x in r.stdout.splitlines() if x.startswith("RESULT ")]
+    assert lines, r.stdout[-3000:] + r.stderr[-3000:]
+    return json.loads(lines[-1][len("RESULT "):])
+
+
 def test_the_qualified_harness_candidate_refuses_untracked_and_ignored_inputs(rt):
-    from asmh.core.api import PolicyDenied
-    from asmh.evals.production import harness_candidate
     head = _git(rt.checkout, "rev-parse", "HEAD").strip()
-    assert harness_candidate(rt.checkout)["commit"] == head
+    assert _candidate_of(rt, "production")["candidate"]["commit"] == head
     (rt.checkout / INJECTED).write_text("X = 1\n")
-    with pytest.raises(PolicyDenied, match=INJECTED):
-        harness_candidate(rt.checkout)
+    bad = _candidate_of(rt, "production")
+    assert "candidate" not in bad and bad["refused"].startswith("PolicyDenied") and INJECTED in bad["refused"], bad
 
 
-def test_the_qualification_producer_binds_only_a_clean_immutable_checkout(rt, monkeypatch):
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("qualify_slice_cp22", ROOT / "tools/qualify_slice.py")
-    Q = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(Q)
-    monkeypatch.setattr(Q, "ROOT", rt.checkout)
+def test_the_qualification_producer_binds_only_a_clean_immutable_checkout(rt):
     head = _git(rt.checkout, "rev-parse", "HEAD").strip()
-    assert Q.candidate() == {"commit": head, "tree": _git(rt.checkout, "rev-parse", "HEAD^{tree}").strip()}
+    assert _candidate_of(rt, "qualify")["candidate"] == {"commit": head,
+                                                         "tree": _git(rt.checkout, "rev-parse", "HEAD^{tree}").strip()}
     (rt.checkout / "sitecustomize.py").write_text("x = 1\n")
-    with pytest.raises(SystemExit, match="sitecustomize.py"):
-        Q.candidate()
+    bad = _candidate_of(rt, "qualify")
+    assert "candidate" not in bad and bad["refused"].startswith("SystemExit") and "sitecustomize.py" in bad["refused"], \
+        bad
 
 
 def test_the_usd0_gate_tool_passes_a_clean_checkout_and_refuses_an_injected_input(rt, tmp_path):

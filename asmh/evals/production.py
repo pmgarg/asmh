@@ -78,15 +78,15 @@ def harness_candidate(root: str | Path) -> dict[str, str]:
     """The running harness checkout {commit, tree}, read from git at `root` (never configured). Checkpoint 21
     re-review CP21-04: only a CLEAN IMMUTABLE checkout is a candidate: its content hashes to the commit's tree (git's
     index is never consulted) and it holds no untracked or ignored input, planted bytecode or code in an output
-    location (asmh.evals.execution_identity.checkout_identity); `git status --untracked-files=no` missed them all."""
-    from asmh.evals.execution_identity import ExecutionIdentityError, checkout_identity
+    location (asmh.evals.execution_identity.checkout_identity); `git status --untracked-files=no` missed them all.
+    Cold review 1 C1-03: and only when THIS PROCESS runs nothing else: the interpreter, its environment (the uv.lock
+    distributions, verified against their RECORDs), sys.path, loaded modules and loader variables (PYTHONPATH...)
+    are checked too (require_trusted). Before, a sitecustomize from PYTHONPATH ran and the clean commit was bound."""
+    from asmh.evals.execution_identity import ExecutionIdentityError, require_trusted
     try:
-        h = checkout_identity(root)
+        h, _interpreter = require_trusted(root)
     except ExecutionIdentityError as exc:
-        raise PolicyDenied(f"the running harness checkout has no identity: {exc}") from None
-    if h["dirty"] or h["execution"]["unexpected"]:
-        raise PolicyDenied("the running harness checkout differs from its commit or holds inputs outside it: it is "
-                           f"no candidate (CP17-06, CP21-04): {'; '.join(h['execution']['unexpected'][:8])}")
+        raise PolicyDenied(f"the running harness is no candidate (CP17-06, CP21-04): {exc}") from None
     return {"commit": h["commit"], "tree": h["tree"]}
 
 
