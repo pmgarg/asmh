@@ -63,6 +63,17 @@ class ProjectCipher:
         self.kms = kms
         self._blocked: dict[str, str] = {}
         self._lock = threading.Lock()
+        # checkpoint 23 fix Fpolicy-05: the content key id each project's sealed content was last seen under (seeded
+        # by the control plane from the state store's sealed headers, updated on every seal and open). The KMS is
+        # never its own witness of which keys existed: a write that gets another key id records the key loss.
+        self._seen: dict[str, str] = {}
+        # checkpoint 23 fix Fpolicy-06: the composed boundary roots ({"evidence": ...}); None = not composed
+        self.roots: Mapping[str, Any] | None = None
+
+    def note_kid(self, project: str, kid: str) -> None:
+        if isinstance(project, str) and isinstance(kid, str) and kid:
+            with self._lock:
+                self._seen[project] = kid
 
     # ---------------------------------------------------------------------------------------------- key status
     def block(self, project: str, status: str) -> None:
@@ -94,7 +105,16 @@ class ProjectCipher:
                                  status="SHREDDED")
         if pinned == "REVOKED":
             raise KeyUnavailable(f"project {project}'s key is revoked: reads and writes are refused", status="REVOKED")
-        return self.kms.project_content_key(project, create=create)
+        key, kid = self.kms.project_content_key(project, create=create)
+        seen = self._seen.get(project)
+        if seen is not None and seen != kid:
+            # the plane sealed this project's content under `seen` and the KMS now hands out another key (minted over
+            # a KMS rolled back to before the project was keyed, or swapped): recorded, never silent (Fpolicy-05)
+            self.kms.record_key_loss(project, f"content key {seen} (the plane's sealed content names it; the KMS "
+                                              f"no longer holds it)")
+        if create:
+            self.note_kid(project, kid)
+        return key, kid
 
     # ------------------------------------------------------------------------------------------------- bytes
     @staticmethod

@@ -1562,6 +1562,13 @@ def write_archive(root: Path, run: str, store: Any, project_id: str, protected: 
     ``evidence_store``: B's signed evidence store of the project, whose revocations are archived with the run
     (CP19-04: revoked evidence never makes a positive replay case). CP21 P2-5: assembled in a staging directory,
     every file written atomically and durably, sealed last (the commit point), then renamed into place."""
+    if getattr(store, "content_cipher", None) is not None:
+        from asmh.core.api import PolicyDenied
+        # checkpoint 23 fix Fcold-05: an archive holds the run's projections and protected bodies OPENED, outside the
+        # per-project encryption, retention and crypto-shredding boundary; a data-protected plane never writes one
+        raise PolicyDenied("run archive refused: the store is under per-project encryption (data protection composed) "
+                           "and an archive would copy its opened content outside that boundary (development runs "
+                           "on synthetic data only)")
     run = str(run)
     if not _RUN.fullmatch(run):
         raise ValueError("a run archive name is letters, digits, '.', '_' or '-'")

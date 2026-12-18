@@ -266,7 +266,9 @@ def test_a_shredded_record_is_unrecoverable_from_every_backup_after_the_window(p
     from asmh.security.api import restored_sample_problems
     p, pid, signer, tmp = plane
     dp = _compose(plane, kms_backup_window_s=86400.0)
-    gone = dp.store.write(pid, "CUSTOMER_DATA", b"customer: Jane Roe, 1 Main St")
+    with pytest.raises(PolicyDenied, match="not proved"):    # checkpoint 23 fix Fpolicy-08: this plane is unproven
+        dp.store.write(pid, "CUSTOMER_DATA", b"customer: Jane Roe, 1 Main St")
+    gone = dp.store.write(pid, "TEST_DATA", b"synthetic customer: Jane Roe, 1 Main St")
     keep = dp.store.write(pid, "SPEC", b"managers approve expenses")
     first = dp.backups.backup()
     dp.kms.backup()
