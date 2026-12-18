@@ -549,7 +549,7 @@ def _spec_submit_effects(u: Any, project_id: str) -> list[dict]:
     event history: {requirement, version (requirement data version), review_binding_digest, event}."""
     out, last = [], {}
     for ev in u.events.since(0, project_id=project_id):
-        pr = ((ev.envelope.get("payload") or {}).get("projection") or {})
+        pr = ((ev.payload or {}).get("projection") or {})
         if pr.get("entity_type") != "requirement":
             continue
         rid, state, data = pr.get("entity_id"), pr.get("state"), thaw(pr.get("data") or {})

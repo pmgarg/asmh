@@ -182,6 +182,10 @@ def test_data_protection_problems_name_every_unencrypted_or_undeclared_boundary_
         seen.append(os.fspath(path))
         return {"encrypted": True, "reason": None}
     assert p.cp.data_protection_problems(encryption_status=all_encrypted) == [
+        # cp23 B1: the fixture's project was created BEFORE data protection was composed, so its event and projection
+        # hold content that is not sealed per project; the check reads the store and reports it (stricter, not weaker)
+        "state store: 1 events and 1 projections hold content that is not sealed per project (written before "
+        "per-project encryption; the log is append-only, so a new store is required)",
         "logs: no path declared in the data-protection boundary"]
     assert os.fspath(p.store.path) in seen and os.fspath(tmp / "custodian" / "kms") in seen
 

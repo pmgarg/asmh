@@ -234,7 +234,7 @@ def attempts_of(engine: Any, project_id: str) -> list[dict]:
         env = ev.envelope
         if env["subject"]["type"] != ETYPE or env["project_id"] != project_id:
             continue
-        proj = (env.get("payload") or {}).get("projection") or {}
+        proj = (ev.payload or {}).get("projection") or {}          # cp23 B1: the opened payload
         data = {k: v for k, v in thaw(proj.get("data") or {}).items() if k != "project_id"}
         seen.setdefault(env["subject"]["id"], []).append({"version": env["subject"]["version"],
                                                           "actor": thaw(env.get("actor")), "data": data,

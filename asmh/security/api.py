@@ -45,7 +45,12 @@ from asmh.security.privacy import (Kms, KmsCustody, LifecycleJob, ProtectedStore
 from asmh.security.data_protection import (MACHINE_CLASSES, RECORD_CLASSES, classify_write,  # noqa: F401,E402
                                            encryption_status, require_data_class, unencrypted_paths)
 from asmh.security.restore import BackupSchedule, DrillFailed, backup_all, restore_drill  # noqa: F401,E402
+from asmh.security.privacy import KeyUnavailable  # noqa: F401,E402
+from asmh.security.project_crypto import (ProjectCipher, SealedLog, SealRefused, is_sealed,  # noqa: F401,E402
+                                          is_sealed_bytes, unsealed_files)
 
+__all__ += ["KeyUnavailable", "ProjectCipher", "SealedLog", "SealRefused", "is_sealed", "is_sealed_bytes",
+            "unsealed_files"]
 __all__ += ["Kms", "LifecycleJob", "ProtectedStore", "probe_tls", "tls13_server_context", "backup_all", "restore_drill",
             "BackupSchedule", "DrillFailed", "restored_sample_problems", "KmsCustody", "MACHINE_CLASSES",
             "RECORD_CLASSES", "classify_write", "encryption_status", "require_data_class", "unencrypted_paths"]

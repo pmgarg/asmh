@@ -1,7 +1,9 @@
 # CR draft Fpolicy-05: data-class tagging and at-rest encryption of the control plane's own stores, and the deployment root that composes data protection
 
 Status: APPROVED-MODIFIED (owner decision 2026-12-18: "Modified Option A", a temporary development measure only; see
-"Decision record (owner 2026-12-18)" below). S1.13.1 and AT-NFR-PR-01/02/04/07 stay OPEN. The frozen design (SRS
+"Decision record (owner 2026-12-18)" below). Superseded in part by the owner decision of 2026-12-18 on Fpolicy-05 for
+checkpoint 23 (per-project encryption is a mandatory PHASE 1 requirement; the encrypted disk is a temporary
+development mitigation only): see "Checkpoint 23 (B1): per-project envelope encryption" at the end. S1.13.1 and AT-NFR-PR-01/02/04/07 stay OPEN. The frozen design (SRS
 NFR-PR-01/02/04/07, HLD C19, LLD C19.4) does not say which component owns this.
 
 ## Problem
@@ -184,3 +186,101 @@ KMS" than redesigning the state store (options B and C). Nothing here is built. 
   workspaces) are inside the verified encrypted volume only when their roots are under a boundary path. They have no
   per-write tag.
 - Per-project encryption of the plane's stores (NFR-PR-04) is not implemented. See the exploration above.
+
+## Checkpoint 23 (B1): per-project envelope encryption (owner decision 2026-12-18, branch cp23-dp2)
+
+Owner decision (2026-12-18): the encrypted disk is a temporary development mitigation only; per-project encryption
+(NFR-PR-01/02/04/07, LLD C19, S1.13.1/S1.13.4) is a mandatory PHASE 1 requirement. Reviewer item B1 (checkpoint 23
+prompt): compose per-project protection, project-bound keys and class enforcement, encrypted artifacts and backups,
+retention, deletion, key revocation and restore verification in phase 1; refuse qualified work and sensitive project
+data when protection cannot be proved.
+
+### Feasibility of option B within the frozen design: FEASIBLE, implemented
+
+Per-record AEAD at the state store's serialization boundary fits the frozen design without changing the event
+envelope schema, the hash function or the repository protocols:
+
+- The K5 event envelope types `payload` as a free object. A sealed payload is `{"data_class": <K5 class>, "sealed":
+  {"asmh_sealed": "v1", "project": <prj id>, "blob": <base64>}}`. `payload_digest` and the event hash are computed
+  over this stored form exactly as before (LLD C02.1 unchanged: the chain covers the ciphertext). Ids, seq, type,
+  subject, actor, timestamps, digests, data classes and project ids stay in clear.
+- Projection rows keep their columns; the `data` column holds `{"sealed": ..., "data_class": ...}`.
+- Readers use `Event.payload` (opened lazily by the store's opener) and `Projection.data` (opened on read). Chain
+  verification needs only the sealed form, so a shredded project's events still verify.
+- Migration-free for new stores: rows written before the cipher was installed stay readable as legacy plaintext and
+  are REPORTED by `data_protection_problems()` (the log is append-only, so they cannot be re-sealed: a new store is
+  required for a deployment that must pass). A plaintext projection row behind a sealed event is refused (downgrade).
+
+No K-contract or schema file changes. Contract delta for the owner's record (code-level, minimal): (1) on a plane with
+composed data protection, `payload` of every new event is the sealed form above and `payload.data_class` stays in
+clear; (2) a new record type `record:project_key_status` (EVIDENCE_AUDIT) in the operations project records every key
+revocation, reinstatement and project shred. A future K5 revision should name the sealed payload form explicitly.
+
+### What is implemented
+
+1. **Keys (asmh/security/privacy.py `Kms`).** One content key per project (`pck:<prj>`, AES-256, wrapped by the
+   project KEK), key id `pck-<sha256 commitment>` registered in a new `project_key` table with the project's status
+   (ACTIVE / REVOKED / SHREDDED). `revoke_project`, `reinstate_project`, `shred_project` (deletes the KEK and every
+   data key it wraps with secure_delete, rewrites every KMS snapshot and every custodian backup without them via
+   `KmsCustody.purge_project`, marks SHREDDED: never keyed again). A key the KMS registered and later lost is
+   recovered from the newest custodian backup that holds it (project and content keys only; never a destroyed
+   record key, never a SHREDDED project), recorded in `key_recovery`; without a custodian copy, reads are refused
+   and a write re-mints a key only with a recorded `key_loss` that `data_protection_problems()` reports.
+2. **Envelope encryption (asmh/security/project_crypto.py, new).** `ProjectCipher`: AES-256-GCM, fresh nonce; the
+   associated data binds the clear header (version, alg, project, key id), the project the reader EXPECTS and the
+   record identity. Refusals (`SealRefused`/`KeyUnavailable`, both PolicyDenied): other project, key id mismatch
+   (key file swapped or rolled back), AAD mismatch (moved, replayed, altered metadata), not sealed, revoked,
+   shredded, missing. `block()` pins REVOKED/SHREDDED from the hash-chained `record:project_key_status`, so a KMS
+   file rolled back to before a revocation or shred cannot reopen content through the plane. `SealedLog`: the
+   plane's per-project log file (one sealed line each, bound to project, log name and line number).
+3. **State store (asmh/core/store.py, eventlog.py, transitions.py).** `StateStore.content_cipher` port; event AAD =
+   (project, event id, seq, type, subject); projection AAD = (project, entity, state, version, last_seq); a
+   projection is sealed under the project of the event that wrote it (its last_seq), else its project_id, else
+   refused. Revoked/shredded content is withheld: `get` refuses, `list` omits, `rebuild` and
+   `projection_divergence` skip it. Readers that used `envelope["payload"]` now use `ev.payload` (evals/results.py,
+   evals/operator.py, context/protected_inputs.py, verify/attempts.py, verify/recovery_qualification.py).
+4. **Evidence and artifacts (asmh/thread/stores.py, signed_path.py).** `EvidenceStore(cipher=)` seals each envelope
+   (index columns in clear, bound as AAD); `ArtifactStore(project_id=, cipher=)` seals each object (digest and class
+   bound as AAD; the path stays the plaintext digest). The composition offers `dp.evidence_store(pid, verifier)` and
+   `dp.artifact_store(pid)` under the boundary roots; `project_evidence_path(..., cipher=)` passes the cipher.
+5. **Backups and restore verification (asmh/security/restore.py).** Data backups copy sealed rows only (each
+   project's content in every backup is under its own project key). `restore_drill(restored_cipher=)` opens the
+   restored state store with a cipher over a KMS RESTORED from the custodian backup (never the live KMS) and rebuilds
+   the projections from the restored log: any content that does not open makes the drill FAIL.
+6. **Composition (asmh/sched/composition.py).** `compose_data_protection` installs the cipher on the durable state
+   store, the sealed lifecycle log (`logs_dir`), the store factories, and pins recorded key statuses;
+   `revoke_project_key`, `reinstate_project_key`, `shred_project` (KMS shred, protected records SHREDDED, projection
+   rows dropped, status recorded). `data_protection_problems()` now also reads what is stored: no cipher on the state
+   store, unsealed events/projections, unsealed evidence rows, artifact or log files without the sealed envelope,
+   plaintext plane working copies (`asmh-*`) in the temporary directory, KMS key losses, and a KMS status that
+   disagrees with the log. The qualified-trial entry already refuses while the list is non-empty.
+
+Tests: `tests/dev/test_cp23_project_encryption.py` (12 tests; all 12 fail on bd90148). Changed existing test:
+`tests/dev/test_cp22d_data_protection.py::test_data_protection_problems_name_every_unencrypted_or_undeclared_boundary_
+path` — the expected list now also contains the new unsealed-history problem (its fixture creates the project before
+data protection is composed); the check is stricter, nothing was removed.
+
+### What stays OPEN
+
+- **S1.13.1 stays OPEN; AT-NFR-PR-01/02/04 stay OPEN; S1.13.4 / AT-NFR-PR-07 stay OPEN** until the owner and the
+  independent reviewer accept the evidence. Nothing here is marked ACCEPTED or CANDIDATE_READY.
+- **Temporary files**: tool working trees (merge trees, verifier outputs, product validation dirs, agent VM dirs) must
+  be plaintext for git, test runners and the VM; they cannot be sealed per project. They rely on the verified
+  encrypted volume and deletion; a lingering `asmh-*` entry is reported. Per-project protection of working copies
+  needs the per-project volume option explored above (own CR).
+- **Logs other than the plane's lifecycle log**: deployment logging handlers, VM console logs
+  (`agent_vm.py console.log`) and `/tmp/product.log` in the product runtime are outside the sealed log; a plaintext
+  file under `logs_dir` is reported, but logs written elsewhere are covered only by the volume check.
+- **Other plane files**: outbox args and idempotency responses are not sealed (core writes only ids, states and
+  versions there, but an outbox effect may carry arguments); SealedStore, BundleStore, ProductEvidenceStore, run
+  workspaces and the policy bundle cache have no per-project sealing.
+- **Projection whole-row rollback** to an older version together with its own older version, seq and ciphertext
+  authenticates (AEAD cannot know it is old); the event log catches it (`projection_divergence`/`recover`).
+- **Offline copies**: an attacker holding an old copy of kms.sqlite from before a shred can still open that
+  project's ciphertext; the KMS file is never copied into data backups, and custodian copies are purged on shred.
+- **Key minting window**: a content key minted after the newest custodian backup is lost with the live KMS (same
+  window as the data RPO); the operations project's key is minted before each custodian copy.
+- **EVIDENCE_AUDIT retention after a shred**: a project shred makes ALL its state-store content unreadable, including
+  audit records; the digests, ids and the hash chain remain. Whether NFR-PR-03 needs selected audit fields kept
+  readable after a whole-project shred is an owner decision.
+- No production deployment root composes this yet (as before); a qualified trial stays refused until one does.

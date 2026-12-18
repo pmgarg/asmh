@@ -87,10 +87,13 @@ def backup_all(stores: Mapping[str, str | os.PathLike], dest: str | os.PathLike,
 def restore_drill(backup_dir: str | os.PathLike, clean_dir: str | os.PathLike, *, live_state: str | os.PathLike,
                   rpo_target_s: float, rto_target_s: float, clock: Callable[[], float] = time.time,
                   parse_ts: Callable[[str], float],
-                  verify_restored: Callable[[Path, Mapping[str, Any]], list[str]] | None = None) -> dict[str, Any]:
+                  verify_restored: Callable[[Path, Mapping[str, Any]], list[str]] | None = None,
+                  restored_cipher: Callable[[Path, Mapping[str, Any]], Any] | None = None) -> dict[str, Any]:
     """`verify_restored(clean_dir, manifest)` (cp22 Fpolicy-08): store-specific proof that the restored copies are
     usable beyond their row counts (e.g. a sample of the restored protected records decrypts to its digest); its
-    problems make the drill FAIL."""
+    problems make the drill FAIL. `restored_cipher(clean_dir, manifest)` (cp23 B1): the per-project content cipher
+    over a KMS RESTORED from its backup (never the live KMS); the restored state store's sealed events and
+    projections are opened with it, so the projection rebuild proves every readable project's content decrypts."""
     b, clean = Path(backup_dir), Path(clean_dir)
     if clean.exists() and any(clean.iterdir()):
         raise ValidationError("restore target must be a clean (empty) directory")
@@ -110,10 +113,15 @@ def restore_drill(backup_dir: str | os.PathLike, clean_dir: str | os.PathLike, *
     chain = state.verify_chain()
     if not chain.ok:
         problems.append(f"event chain does not verify: {[p for p in chain.problems][:3]}")
-    with state.read() as u:
-        before = u.projections.digest()
-    if rebuild(state) != before:
-        problems.append("projections rebuilt from the restored log differ from the restored projections")
+    try:
+        if restored_cipher is not None:
+            state.content_cipher = restored_cipher(clean, manifest)
+        with state.read() as u:
+            before = u.projections.digest()
+        if rebuild(state) != before:
+            problems.append("projections rebuilt from the restored log differ from the restored projections")
+    except Exception as e:  # noqa: BLE001 - content that does not open with the restored KMS: FAIL
+        problems.append(f"restored state store content could not be opened and rebuilt: {e!r}"[:300])
     if verify_restored is not None:
         try:
             problems += list(verify_restored(clean, manifest))
@@ -153,7 +161,8 @@ class BackupSchedule:
                  backups_root: str | os.PathLike, drills_root: str | os.PathLike, rpo_target_s: float = DAY_S,
                  rto_target_s: float = 300.0, keep: int = 7, clock: Callable[[], float] = time.time,
                  verify_restored: Callable[[Path, Mapping[str, Any]], list[str]] | None = None,
-                 notes: Mapping[str, Any] | None = None, kms_custody: Callable[[], str] | None = None):
+                 notes: Mapping[str, Any] | None = None, kms_custody: Callable[[], str] | None = None,
+                 restored_cipher: Callable[[Path, Mapping[str, Any]], Any] | None = None):
         """`kms_custody` (cp22d Fpolicy-05/08): takes the KMS key backup at the separate custodian target right after
         each data backup and returns its name, recorded with the backup (`kms_custody`); the drill then passes it to
         `verify_restored` in the manifest (`manifest["kms_custody"]`) so the restored data is decrypted with a KMS
@@ -171,6 +180,7 @@ class BackupSchedule:
         self.rpo_target_s, self.rto_target_s, self.keep = rpo_target_s, rto_target_s, keep
         self.verify_restored, self.notes = verify_restored, dict(notes or {})
         self.kms_custody = kms_custody
+        self.restored_cipher = restored_cipher          # cp23 B1: open the restored state store's sealed content
 
     def _put(self, record: str, data: Mapping[str, Any]) -> str:
         rid = new_id("art")
@@ -201,10 +211,16 @@ class BackupSchedule:
 
     def drill(self) -> dict[str, Any]:
         now = self.clock()
-        live = [r for r in self._records(BACKUP_RECORD) if (self.backups_root / r["dir"]).is_dir()]
         problems: list[str] = []
         report: dict[str, Any] = {}
-        if not live:
+        try:
+            live = [r for r in self._records(BACKUP_RECORD) if (self.backups_root / r["dir"]).is_dir()]
+        except Exception as e:  # noqa: BLE001 - cp23 B1: the plane's own sealed records do not open (key lost)
+            live = []
+            problems.append(f"the KMS cannot decrypt the plane's backup records: {e}"[:300])
+        if problems:
+            pass
+        elif not live:
             problems.append("no recorded backup on disk to restore")
         else:
             newest = max(live, key=lambda r: r["taken_at"])
@@ -213,7 +229,7 @@ class BackupSchedule:
                 problems.append(f"{newest['dir']}: manifest differs from the recorded backup")
             else:
                 clean = self.drills_root / f"drill-{int(now * 1000)}-{new_id('art')[-6:]}"
-                verify = self.verify_restored
+                verify, opener = self.verify_restored, self.restored_cipher
                 if self.kms_custody is not None:
                     custody_name = newest.get("kms_custody")
                     if not custody_name:
@@ -222,11 +238,15 @@ class BackupSchedule:
 
                     def verify(clean_dir: Path, m: Mapping[str, Any]) -> list[str]:
                         return list(inner(clean_dir, {**m, "kms_custody": custody_name})) if inner else []
+                    outer = self.restored_cipher
+                    if outer is not None:
+                        def opener(clean_dir: Path, m: Mapping[str, Any]) -> Any:
+                            return outer(clean_dir, {**m, "kms_custody": custody_name})
                 try:
                     report = restore_drill(b, clean, live_state=self.stores["state"],
                                            rpo_target_s=self.rpo_target_s, rto_target_s=self.rto_target_s,
                                            clock=lambda: now, parse_ts=event_ts,
-                                           verify_restored=verify)
+                                           verify_restored=verify, restored_cipher=opener)
                 finally:
                     shutil.rmtree(clean, ignore_errors=True)    # the drill proves the restore; it keeps no copy
                 problems += report["problems"]

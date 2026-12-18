@@ -38,13 +38,16 @@ def register_file(path: str | os.PathLike) -> Any:
 def project_evidence_path(project_id: str, *, address: tuple[str, int], server_name: str,
                           client_dir: str | os.PathLike, identity: str, key_register: str | os.PathLike,
                           store_path: str | os.PathLike, trust_policy: Mapping[str, Any],
-                          security_approvers: Iterable[str] = ()) -> tuple[EvidenceProducer, EvidenceStore]:
+                          security_approvers: Iterable[str] = (), cipher: Any = None
+                          ) -> tuple[EvidenceProducer, EvidenceStore]:
+    """`cipher` (cp23 B1): the plane's per-project content cipher (ControlPlane data protection's `cipher`); with
+    it the evidence store seals every envelope under the project's key."""
     records = register_file(key_register)
     signer = RemoteSigner(tuple(address), client_dir=Path(client_dir), server_name=server_name, identity=identity,
                           project_id=project_id, register=records)
     verifier = EvidenceVerifier(trust_policy, LiveKeyRegister(records), security_approvers=security_approvers,
                                 require_project_keys=True)
-    return EvidenceProducer(signer), EvidenceStore(store_path, verifier, project_id=project_id)
+    return EvidenceProducer(signer), EvidenceStore(store_path, verifier, project_id=project_id, cipher=cipher)
 
 
 CLIENT_FORMAT = "asmh-signer-client/1"
@@ -52,7 +55,8 @@ CLIENT_FORMAT = "asmh-signer-client/1"
 
 def evidence_path_from_client(project_id: str, client_dir: str | os.PathLike, *, store_path: str | os.PathLike,
                               trust_policy: Mapping[str, Any], key_register: str | os.PathLike | None = None,
-                              security_approvers: Iterable[str] = ()) -> tuple[EvidenceProducer, EvidenceStore]:
+                              security_approvers: Iterable[str] = (), cipher: Any = None
+                              ) -> tuple[EvidenceProducer, EvidenceStore]:
     """Deployment entry point: the verification controller's host has the client directory the signer zone issued
     (`clients/<identity>/`: ca.pem, cert.pem, key.pem, client.json). `key_register` overrides client.json's path
     when the register is mounted or copied elsewhere on this host. Refuses a project the certificate was not issued
@@ -66,4 +70,4 @@ def evidence_path_from_client(project_id: str, client_dir: str | os.PathLike, *,
     return project_evidence_path(project_id, address=tuple(cfg["address"]), server_name=cfg["server_name"],
                                  client_dir=d, identity=cfg["identity"],
                                  key_register=key_register or cfg["key_register"], store_path=store_path,
-                                 trust_policy=trust_policy, security_approvers=security_approvers)
+                                 trust_policy=trust_policy, security_approvers=security_approvers, cipher=cipher)
