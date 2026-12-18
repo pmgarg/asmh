@@ -302,12 +302,13 @@ def test_planted_bytecode_for_a_tracked_source_is_refused(rt, tmp_path):
 
 def test_the_paid_module_refuses_planted_bytecode_before_it_is_ever_imported(rt, tmp_path):
     """The paid module's identity gate runs before it imports the trial's modules: bytecode planted for the
-    conductor (imported only after the gate) is found and refused, and never runs. Before CP22 it ran."""
-    _plant(rt.checkout / "asmh" / "evals" / "conductor.py")
+    Pi adapter (imported only after the gate) is found and refused, and never runs. Before CP22 it ran during the
+    collection."""
+    _plant(rt.checkout / "asmh" / "adapters" / "pi" / "adapter.py")
     r = _collect_paid_module(rt, tmp_path)
     assert "planted bytecode ran" not in r.stdout + r.stderr, r.stdout[-3000:]
     assert r.returncode != 0 and "no trustworthy execution identity" in r.stdout, r.stdout[-3000:]
-    assert "asmh/evals/__pycache__/conductor" in r.stdout, r.stdout[-3000:]
+    assert "asmh/adapters/pi/__pycache__/adapter" in r.stdout, r.stdout[-3000:]
 
 
 # ================================================================== unexpected loaded config
