@@ -127,6 +127,11 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
             # capability register: a test for an obligation no route verifies (or one the product journey verifies)
             # is refused when written, with the missing capability named (A's capability-gap review)
             comp = compilation_of(pid) if compilation_of is not None else None
+            if compilation_of is not None and comp is None:
+                # CP21-02: the obligation was found but no current design is there to route it against (replaced or
+                # withdrawn between the two reads): never admitted unrouted
+                raise Unavailable(f"no current design compilation for project {pid} to route obligation "
+                                  f"{ob.get('id')} against (fail closed); submit again")
             if comp is not None:
                 if criteria_texts_of is None:
                     raise Unavailable("the capability check at submit has no approved criteria texts (criteria_texts_of "
@@ -134,7 +139,16 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
                 texts = criteria_texts_of(pid)
                 if not isinstance(texts, Mapping):
                     raise Unavailable(f"no approved criteria texts for project {pid} (fail closed)")
-                why = route_problem_for_test(test, ob, comp, criteria_texts=texts)
+                # CP21-02: the obligation as the design routed here states it (a design replaced between the reads may
+                # have changed or dropped it): both must be routable
+                cur = next((o for o in comp.get("test_obligations") or ()
+                            if isinstance(o, Mapping) and o.get("id") == ob.get("id")), None)
+                if cur is None:
+                    raise PolicyDenied(f"SR-15: obligation {ob.get('id')} is not in the current design compilation: "
+                                       "this job is superseded (the controller orders jobs for the current "
+                                       "obligations). Do not resubmit; end the run.")
+                why = route_problem_for_test(test, ob, comp, criteria_texts=texts) or (
+                    route_problem_for_test(test, cur, comp, criteria_texts=texts) if thaw(cur) != thaw(ob) else None)
                 if why:
                     raise PolicyDenied(why)
             if test.get("mode") == "BLACK_BOX":
