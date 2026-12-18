@@ -200,7 +200,7 @@ class RunnerSourceReviewer:
             return self.op.decide(a)
         rid, pid = str(subj.get("id")), str(a.get("project_id"))
         rec = self._record(rid)
-        if rec is None or rec.get("status") == "DECIDED":
+        if rec is None or (rec.get("status") == "DECIDED" and not self._unfinished(rec)):
             return None                     # decided once: never decided again, whichever process asks
         d = self.dir / rid
         packet = self._packet(d, pid, rid, rec, str(a.get("id") or ""))
@@ -234,6 +234,17 @@ class RunnerSourceReviewer:
         self.decided.append({"record": rid, "reviewer": who["id"], "items": dict(body["items"])})
         self.log(f"source review {rid}: decided by {who['id']} {dict(body['items'])}")
         return None                         # decided by the person's review itself, not by the conductor
+
+    def _unfinished(self, rec: Mapping[str, Any]) -> bool:
+        """Checkpoint 22 CP21-01 (equivalent defect): a review whose verdict record committed but whose approval is
+        still REQUESTED (the deciding process was lost between the two writes). The person's signed decision is read
+        and verified again and D finishes it only for that same person and verdicts (HumanJudgedReview.decide)."""
+        apr = rec.get("approval")
+        if not apr:
+            return False
+        with self.p.store.read() as u:
+            a = u.projections.get("approval", str(apr))
+        return a is not None and a.state == "REQUESTED"
 
     def _refuse(self, rid: str, f: Path, raw: bytes, msg: str) -> None:
         """Refused: the decision file is moved aside (durable unique name, its reason beside it) and the refusal the

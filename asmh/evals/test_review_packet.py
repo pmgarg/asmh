@@ -48,6 +48,18 @@ class NothingToReview(ValidationError):
     """Every current critical protected test already has a qualifying review (or there is none): no packet."""
 
 
+class PartialBatch(Exception):
+    """CP21-01 partial-batch semantics: a signed decision whose later test could not be decided after earlier tests
+    of it were committed (a guard that fails now, an expiry, a concurrent writer). ``done`` is what THIS call committed
+    (test -> GRANTED/DENIED), ``reason`` why the rest was not. The batch is NOT accepted: the decision file stays, it
+    is not recorded as applied, and the next ask with the same signed decision decides only the rest (each test exactly
+    once, through the request its answer is bound to) or refuses it if the rest can no longer be decided."""
+
+    def __init__(self, done: Mapping[str, str], reason: str):
+        super().__init__(reason)
+        self.done, self.reason = dict(done), str(reason)
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -533,7 +545,23 @@ class QualificationTestReview:
         return a is not None and (a.data.get("subject") or {}).get("id") == handle \
             and a.data.get("binds_digest") == t["binds_digest"]
 
-    def _still_answers(self, view: Any, project_id: str, handle: str, t: Mapping[str, Any], a: Any) -> bool:
+    @staticmethod
+    def _unattributed(a: Any) -> bool:
+        """CP21-01: a decided qualification approval without its reviewer (only a store written before decisions and
+        their attribution were one write can hold one)."""
+        return a is not None and a.state in ("GRANTED", "DENIED") and not (a.data.get("approver") or {}).get("id")
+
+    @classmethod
+    def _awaiting_recovery(cls, gen: Mapping[str, Any] | None, handle: str, a: Any) -> bool:
+        """An unattributed decision the generation bound to a signed decision BEFORE it was committed (``answered``:
+        decision, test, this approval, this verdict): the person's answer, whose attribution is recovered from that
+        signed decision (:meth:`_apply`), never replaced by a new request."""
+        return cls._unattributed(a) and any(
+            str(e.get("approval")) == a.entity_id and str(e.get("handle")) == handle and e.get("verdict") == a.state
+            for e in (gen or {}).get("answered") or ())
+
+    def _still_answers(self, view: Any, project_id: str, handle: str, t: Mapping[str, Any], a: Any,
+                       gen: Mapping[str, Any] | None = None) -> bool:
         """Cold review CP21 P1-4/P2-9: whether the approval the generation records for one of its tests still answers
         it, so nothing is requested: REQUESTED and unexpired (the person may answer it), DENIED (the person's answer
         in THIS generation; a denial of an earlier generation is never recorded here, so a new generation asks again),
@@ -541,6 +569,8 @@ class QualificationTestReview:
         bound. STALE, EXPIRED or REVOKED, a grant that stopped qualifying (e.g. expired) or none: asked again."""
         if not self._answers(a, handle, t):
             return False
+        if self._awaiting_recovery(gen, handle, a):
+            return True                                     # CP21-01: recovered, never asked again
         if a.state == "REQUESTED":
             return not self._expired(a)
         if a.state == "DENIED":
@@ -745,7 +775,7 @@ class QualificationTestReview:
             with self.cp.store.read() as u:
                 view = ReadView(u)
                 need = [h for h, t in sorted(tests.items())
-                        if not self._still_answers(view, project_id, h, t, by_id.get(reqs.get(h)))]
+                        if not self._still_answers(view, project_id, h, t, by_id.get(reqs.get(h)), gen)]
             if not need:
                 break
             taken = set(reqs.values())
@@ -853,7 +883,12 @@ class QualificationTestReview:
             if gen.get("packet_digest"):
                 self._give_packet(project_id, gen)
             made = self._reconcile(project_id, gen)
-        self._announce(project_id, self.generation(project_id) or gen)
+        gen = self.generation(project_id) or gen
+        if any(self._awaiting_recovery(gen, h, a) for h, a in self._recorded(project_id, gen).items()):
+            # CP21-01: a decision committed without its reviewer (pre-correction store) is recovered from the person's
+            # signed decision, read and verified as any decision is, even when no request of the project is open
+            self.decide({"kind": "TEST_REVIEW", "subject": {"type": QUALIFICATION_SUBJECT}, "project_id": project_id})
+        self._announce(project_id, gen)
         return [f"requested {a}" for a in made]
 
     def _announce(self, project_id: str, gen: Mapping[str, Any]) -> None:
@@ -870,6 +905,11 @@ class QualificationTestReview:
         self.log(f"QUALIFICATION TEST REVIEW NEEDED: {d} (generation {gen['generation']}, packet "
                  f"{gen['packet_digest']}, {len(gen['tests'])} tests); sign with tools/reviewer_cli.py "
                  f"test-review --packet {d / PACKET_FILE} --credential-file <your key> --out {d / DECISION_FILE}")
+
+    def _recorded(self, project_id: str, gen: Mapping[str, Any]) -> dict:
+        """test -> the approval the generation records as its request (when it exists)."""
+        by_id = {a.entity_id: a for a in self._approvals(project_id)}
+        return {h: by_id[r] for h, r in dict(gen.get("requests") or {}).items() if r in by_id}
 
     def waiting(self, project_id: str) -> list[str]:
         return sorted(a.entity_id for a in self._approvals(project_id, ("REQUESTED",)))
@@ -931,14 +971,28 @@ class QualificationTestReview:
             # can carry unsigned extra keys), so a copy wrapped differently is the same decision
             mine = record_digest(dict(body))
             applied, complete = self._apply(pid, gen, body, who, mine)
+        except PartialBatch as part:
+            # CP21-01: some tests of the batch were committed, the rest could not be decided now. Never reported as
+            # accepted: the file stays, the decision is not recorded as applied, the next ask finishes it exactly once
+            # (or refuses it, when the rest can no longer be decided with it)
+            if part.done:
+                self.decided.append({"project": pid, "generation": gen["generation"], "reviewer": who["id"],
+                                     "items": dict(body["items"]), "applied": part.done, "complete": False,
+                                     "pending": part.reason})
+            key = ("partial", pid, int(gen["generation"]), mine, part.reason)
+            if key not in self._announced:
+                self._announced.add(key)
+                self.log(f"qualification test review of {pid}: generation {gen['generation']} decision by {who['id']} "
+                         f"PARTLY applied {part.done}; not accepted yet: {part.reason}")
+            return None
         except (PolicyDenied, ValidationError, KeyError, TypeError) as exc:
             self._refuse(pid, gen, f, raw, f"{type(exc).__name__}: {exc}")
             return None
         if applied:
             self.decided.append({"project": pid, "generation": gen["generation"], "reviewer": who["id"],
-                                 "items": dict(body["items"]), "applied": applied})
+                                 "items": dict(body["items"]), "applied": applied, "complete": bool(complete)})
             self.log(f"qualification test review of {pid}: generation {gen['generation']} decided by {who['id']} "
-                     f"{applied}")
+                     f"{applied}" + ("" if complete else " (the rest stays open)"))
         if complete:
             self._settle(pid, gen, f, raw, mine)
         return None
@@ -991,6 +1045,7 @@ class QualificationTestReview:
         decision can no longer be completed: it is refused with nothing more decided and moved aside (durable unique
         name, :meth:`_refuse`), so the person signs a fresh decision. Returns (what this call did, whether every test
         is decided by it)."""
+        from asmh.core.api import Conflict, NotFound, PreconditionFailed
         n = gen["generation"]
         tests = dict(gen.get("tests") or {})
         for _ in range(8):
@@ -1022,6 +1077,12 @@ class QualificationTestReview:
                 if not self._answers(x, h, t):
                     left.append(h)
                     continue
+                if self._unattributed(x) and x.state == want and x.entity_id in mine_h:
+                    # CP21-01: committed by a pre-correction process lost before it recorded the attribution. This
+                    # signed decision was bound to exactly this request before it was decided; the attribution is
+                    # recovered from the committed transition, for this verified signer only (B refuses any other)
+                    self.cp.approvals.recover_attribution(x.entity_id, who, self._binding(gen, mine, h, want, who))
+                    x = next(a for a in self._approvals(pid) if a.entity_id == x.entity_id)
                 if x.state == want and (x.data.get("approver") or {}).get("id") == who["id"]:
                     keep.append((h, x, want))                   # committed earlier (a resumed batch): kept as it is
                 elif x.state in ("GRANTED", "DENIED"):
@@ -1061,13 +1122,32 @@ class QualificationTestReview:
                 continue                                        # another process wrote the record: check again
             done: dict[str, str] = {}
             for h, x, want in plan:
-                if want == "GRANTED":
-                    self.cp.approvals.grant(x.entity_id, who, str(x.data.get("binds_digest")))
-                else:
-                    self.cp.approvals.deny(x.entity_id, who)
+                # CP21-01: each decision commits WITH its attribution and the exact signed item it answers (one write)
+                item = self._binding(gen, mine, h, want, who)
+                try:
+                    if want == "GRANTED":
+                        res = self.cp.approvals.grant(x.entity_id, who, str(x.data.get("binds_digest")), decision=item)
+                    else:
+                        res = self.cp.approvals.deny(x.entity_id, who, decision=item)
+                except (Conflict, NotFound, PreconditionFailed, PolicyDenied) as exc:
+                    now = next((a for a in self._approvals(pid) if a.entity_id == x.entity_id), None)
+                    if now is not None and now.state == want and \
+                            thaw((now.data.get("decision_binding") or {})).get("decision") == mine:
+                        continue                            # a concurrent process committed this very answer
+                    raise PartialBatch(done, f"{h} ({x.entity_id}) not decided: {type(exc).__name__}: {exc}") \
+                        from None
+                if getattr(res, "replayed", False):
+                    continue                                # the identical command committed by a concurrent process
                 done[h] = want
             return done, not left
         return {}, False                                        # contended: the next ask applies it
+
+    @staticmethod
+    def _binding(gen: Mapping[str, Any], mine: str, handle: str, want: str, who: Mapping[str, str]) -> dict:
+        """CP21-01: the exact signed decision item a qualification approval's decision answers (recorded with it)."""
+        return {"format": DECISION_FORMAT, "decision": mine, "item": handle,
+                "verdict": "APPROVE" if want == "GRANTED" else "DENY", "signer": str(who["id"]),
+                "generation": int(gen["generation"]), "packet_digest": gen.get("packet_digest")}
 
     def problems(self, project_id: str) -> list[str]:
         """The qualification gate: empty only when the product qualifies (D), the generation in force is for exactly
@@ -1104,7 +1184,8 @@ class QualificationTestReview:
         return out
 
 
-__all__ = ["DECISION_FORMAT", "GENERATION_RECORD", "NothingToReview", "PACKET_FORMAT", "QUALIFICATION_SUBJECT",
+__all__ = ["DECISION_FORMAT", "GENERATION_RECORD", "NothingToReview", "PACKET_FORMAT", "PartialBatch",
+           "QUALIFICATION_SUBJECT",
            "QualificationTestReview", "VERDICTS",
            "approval_binds", "build_packet", "confirmation_phrase", "decision_body", "evidence_check", "packet_digest",
            "product_evidence_check", "sign_decision", "verify_decision"]
