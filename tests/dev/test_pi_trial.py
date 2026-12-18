@@ -13,6 +13,7 @@ from asmh.adapters.pi.model_channel import unix_transport
 from asmh.core.api import InMemoryStateStore, new_id, thaw
 from asmh.req.api import proposal_committers, request_ref_of
 from asmh.sched.proposals import ProposalPipeline, planner_committers
+from asmh.security.model_routes import ScriptedTransport  # B cp45: a test double declares paid=False
 from asmh.security.api import RunRequirements
 from tests.dev.greenfield import AllowStandIn
 from tests.dev.k1_support import POLICY_BUNDLE
@@ -47,7 +48,7 @@ def trial(tmp_path, pi_image):  # noqa: F811
     cs.update(proposal_committers(cp.requirements))
     t.bind(cp, model_gateway_for=cp.model_gateway_for(
                ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
-               transports={ROUTE.name: unix_transport(tmp_path / "model" / "model.sock")},
+               transports={ROUTE.name: ScriptedTransport(unix_transport(tmp_path / "model" / "model.sock"))},
                requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"}))),
            run_identity=cp.run_identity(RUN_KEYS, "k1"), policy=AllowAll(), policy_bundle=lambda r: POLICY_BUNDLE,
            routing=pinned_routing(served=lambda prov, mid: mid in ROUTE.gateway.prices), profile_document=PROFILE_DOC, gateway_allows=lambda dc: True,

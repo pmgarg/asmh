@@ -44,7 +44,7 @@ from asmh.adapters.pi.adapter import IMAGE, PiAdapter
 from asmh.adapters.proposal_tool import kinds_for
 from asmh.adapters.runflow import RequestBuilder, RunLauncher, RuntimeCatalogue, RuntimeGuards
 from asmh.adapters.tools import TOOLS
-from asmh.context.api import BundleStore, TaskContext
+from asmh.context.api import BundleStore, RunLoopMonitor, TaskContext
 from asmh.core.api import thaw
 from asmh.core.interfaces import Conflict, PolicyDenied, ValidationError, new_id, record_digest
 
@@ -278,8 +278,15 @@ class PiTrial:
             self.adapter.on_model_calls = usage
         if policy is None:                    # B's real decider, its floor confined by this runtime's write roots
             policy = cp.run_permissions(confinement_of=self.confinement_of)
+        # S1.8.3 on the production path (A's cold review 4 worker: no production code passed loop_monitor=, so no
+        # run's permission path had the control plane's loop detection and no trajectory was recorded for D's
+        # MonitorEnforcer audit). Composed by default; its T07 checkpoint is this trial's run checkpoint port (bound
+        # below). `loop_monitor=False` is the only way to leave it out (a test that measures the bare decider).
+        if loop_monitor is None:
+            loop_monitor = RunLoopMonitor(cp.engine, checkpoint=lambda run_id: self.checkpoint(run_id))
+        self.loop_monitor = loop_monitor or None
         self.b2 = cp.run_endpoints(policy=policy, policy_bundle=policy_bundle, run_identity=run_identity,
-                                   telemetry=telemetry, pipeline=pipeline, loop_monitor=loop_monitor)
+                                   telemetry=telemetry, pipeline=pipeline, loop_monitor=self.loop_monitor)
         self.adapter.endpoints = self.b2
         # only kinds the bound pipeline commits are offered (run, prompt and context); no pipeline commits nothing
         committers = getattr(pipeline, "committers", None)

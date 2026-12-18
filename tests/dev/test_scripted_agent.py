@@ -14,6 +14,7 @@ from asmh.adapters.pi.model_channel import unix_transport
 from asmh.core.api import InMemoryStateStore, ReadView, thaw
 from asmh.req.api import proposal_committers
 from asmh.sched.proposals import Committed, ProposalPipeline, planner_committers
+from asmh.security.model_routes import ScriptedTransport  # B cp45: a test double declares paid=False
 from asmh.security.api import RunRequirements
 from tests.dev.greenfield import AllowStandIn
 from tests.dev.k1_support import POLICY_BUNDLE
@@ -94,7 +95,7 @@ def _trial(tmp_path, policy_of, context_config=None, usage_of=None, profiles=Non
     cs["merge.request"] = merge_request
     t.bind(p.cp, model_gateway_for=p.cp.model_gateway_for(
                ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,),
-               transports={ROUTE.name: unix_transport(tmp_path / "model" / "model.sock")},
+               transports={ROUTE.name: ScriptedTransport(unix_transport(tmp_path / "model" / "model.sock"))},
                requirements_of=lambda req: RunRequirements(frozenset({"SOURCE_CODE"}))),
            run_identity=p.cp.run_identity(RUN_KEYS, "k1"), policy=policy_of(store), policy_bundle=lambda r: POLICY_BUNDLE,
            routing=routing if routing is not None else pinned_routing(profiles=profiles,
@@ -361,3 +362,26 @@ def test_a_run_whose_tools_the_registry_does_not_admit_never_starts(tmp_path, pi
         assert run not in t.adapter.tool_admissions
     finally:
         next(gen, None)
+
+
+# ------------------------------------------- S1.8.3 on the production path: PiTrial composes the loop monitor
+def test_the_trial_composes_the_loop_monitor_so_a_real_run_repeating_a_call_is_suspended_and_its_trajectory_kept(
+        trial):
+    """A's cold review 4 worker: no production code passed loop_monitor=, so the Pi path had no control-plane loop
+    detection and recorded no trajectory (D's MonitorEnforcer audit saw it empty). PiTrial.bind now composes
+    RunLoopMonitor by default: the 3rd identical call leaves record:loop_warning, the 4th is denied LOOP_DETECTED and
+    the task is SUSPENDED through T07 on the trial's run checkpoint; every requested call is in the run trajectory."""
+    t, p, agent, merges = trial
+    assert t.loop_monitor is not None
+    rid, impl = to_implementation(p, budget=BUDGET)
+    agent.plan = lambda kind, task_id: [("shell", "echo same")] * 5 + [("text", "done")]
+    p.tick()
+    run = p.proj("task", impl).data["current_run_id"]
+    t.launcher.launch(run)
+    p.cp.dispatcher.drain()
+    assert wait_for(lambda: p.state("task", impl) == "SUSPENDED", timeout=150), _debug(p, agent, run, impl)
+    with p.store.read() as u:
+        warns = [x for x in u.projections.list("record:loop_warning") if x.data.get("run_id") == run]
+        traj = u.projections.get("record:run_trajectory", run)
+    assert len(warns) == 1 and warns[0].data["count"] == 3
+    assert traj is not None and len(thaw(traj.data).get("events") or ()) >= 4, traj and thaw(traj.data)
