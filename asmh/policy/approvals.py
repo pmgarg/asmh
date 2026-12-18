@@ -82,7 +82,9 @@ TEST_REVIEW_QUALIFICATION_SUBJECT = "protected_test_qualification"
 TEST_REVIEW_HUMAN, TEST_REVIEW_AUTOMATED = "HUMAN", "AUTOMATED_RULE"
 OPERATOR_SCHEMA_FILE = "approval.cr-0012.schema.json"   # byte copy of governance/change-requests/CR-0012.approval-operator.schema.json
 BIND_KEYS = ("requirement_versions", "artifact_digests", "evidence_ids", "policy_bundle_digest")
-INTERNAL_KEYS = ("subject", "authors", "reviewers", "required_acknowledgements", "origin_event")
+INTERNAL_KEYS = ("subject", "authors", "reviewers", "required_acknowledgements", "origin_event", "decision_binding")
+# CP21-01: the verdict each decision transition records, and the K2 transitions that decide a request
+DECISION_VERDICT = {"A01": "APPROVE", "W01": "APPROVE", "A02": "DENY", "W02": "DENY"}
 INTENT_ACTION = {"MERGE": "git.merge", "DEPLOY_STAGING": "deploy", "DEPLOY_CANARY": "deploy", "DEPLOY_FULL": "deploy",
                  "ROLLBACK": "deploy"}
 RELEASE_APPROVAL_KINDS = frozenset({"STAGING_DEPLOY", "RELEASE"})   # decide releases: refused while releases are off
@@ -185,6 +187,27 @@ def k5_view(entity_id: str, p: Projection) -> dict[str, Any]:
     rec = {k: v for k, v in data.items() if k not in INTERNAL_KEYS}
     rec.update({"id": entity_id, "version": p.version, "state": p.state})
     return rec
+
+
+def decision_binding(decision: Mapping[str, Any], approver: Mapping[str, str], tid: str) -> dict[str, Any]:
+    """CP21-01: the exact signed decision item a decision transition answers, as the approval records it
+    (`decision_binding`, controller-internal): ``decision`` (the digest of the signed decision body), ``item`` (what in
+    it this record answers), ``verdict`` (APPROVE for A01/W01, DENY for A02/W02) and ``signer`` (the identity that
+    signed it, which must be the approver); further JSON keys (format, generation, packet) are kept as given. The
+    caller authenticates the signature; this refuses a binding that names another signer or verdict, or none."""
+    if not isinstance(decision, Mapping):
+        raise ValidationError("a decision binding is a mapping naming the signed decision item")
+    b = thaw(dict(decision))
+    for k in ("decision", "item"):
+        if not isinstance(b.get(k), str) or not b[k]:
+            raise ValidationError(f"a decision binding names the signed decision's {k}")
+    if b.get("verdict") != DECISION_VERDICT.get(tid):
+        raise ValidationError(f"{tid} records the verdict {DECISION_VERDICT.get(tid)}, the signed item says "
+                              f"{b.get('verdict')}")
+    if b.get("signer") != approver.get("id"):
+        raise PolicyDenied(f"the signed decision item was signed by {b.get('signer')}, not by the approver "
+                           f"{approver.get('id')}")
+    return b
 
 
 @lru_cache(maxsize=1)
@@ -786,31 +809,37 @@ class ApprovalService:
         return rid
 
     def _transition(self, machine: str, rid: str, tid: str, actor: Mapping[str, str], guard_inputs: Mapping[str, Any],
-                    payload: Mapping[str, Any] | None = None) -> TransitionResult:
-        p = self._get(machine, rid)
+                    payload: Mapping[str, Any] | None = None, *, at: Projection | None = None,
+                    data_patch: Mapping[str, Any] | None = None) -> TransitionResult:
+        p = at if at is not None else self._get(machine, rid)
         cmd = Command(machine, rid, tid, p.version, dict(actor), f"{tid}:{p.version}", p.data["project_id"],
-                      guard_inputs=dict(guard_inputs), payload=dict(payload or {}))
+                      guard_inputs=dict(guard_inputs), payload=dict(payload or {}), data_patch=dict(data_patch or {}))
         return self.engine.transition(cmd)
 
-    def _precheck_decision(self, machine: str, rid: str, p: Projection, state: str, approver: Mapping[str, str],
-                           extra: Mapping[str, Any]) -> None:
-        """The decided record must be K5-valid BEFORE the transition commits: the decision and its recording are two
-        transactions, so a decision whose record K5 refuses (e.g. a non-human approver) must never take effect."""
+    def _decision(self, machine: str, rid: str, p: Projection, tid: str, approver: Mapping[str, str],
+                  extra: Mapping[str, Any], decision: Mapping[str, Any] | None, *,
+                  decided_at: str | None = None) -> dict[str, Any]:
+        """CP21-01: the decision's attribution (approver, decided_at, the acknowledged assumptions and, when the
+        decision answers a signed decision item, the binding to exactly that item). It is committed BY the decision
+        transition itself (`Command.data_patch`: the same event and transaction as A01/A02/W01/W02), so no committed
+        GRANTED/DENIED/ACTIVE record ever lacks its reviewer. The record must be K5-valid before anything commits (e.g.
+        a non-human approver never takes effect)."""
+        patch: dict[str, Any] = {"approver": dict(approver), "decided_at": decided_at or _ts(self.clock()), **extra}
+        if decision is not None:
+            patch["decision_binding"] = decision_binding(decision, approver, tid)
         try:
-            _check_k5({**k5_view(rid, p), "state": state, "approver": dict(approver),
-                       "decided_at": _ts(self.clock()), **extra})
+            _check_k5({**k5_view(rid, p), "state": k2().transitions[tid].to,
+                       **{k: v for k, v in patch.items() if k not in INTERNAL_KEYS}})
         except ValidationError as e:
             raise PreconditionFailed(f"the decision cannot be recorded as a K5 approval: {e}") from None
-
-    def _decision_patch(self, machine: str, rid: str, approver: Mapping[str, str], extra: Mapping[str, Any]) -> None:
-        p = self._get(machine, rid)
-        patch = {"approver": dict(approver), "decided_at": _ts(self.clock()), **extra}
-        _check_k5({**k5_view(rid, p), **patch})
-        self.engine.record_data(machine, rid, patch, expected_version=p.version, project_id=p.data["project_id"],
-                                actor=dict(approver), note="approval decision recorded")
+        return patch
 
     def grant(self, rid: str, approver: Mapping[str, str], expected_binds_digest: str, *,
-              acknowledged_assumptions: Iterable[str] = (), machine: str = "approval") -> TransitionResult:
+              acknowledged_assumptions: Iterable[str] = (), machine: str = "approval",
+              decision: Mapping[str, Any] | None = None) -> TransitionResult:
+        """A01 (W01 for a waiver). ``decision``: the exact signed decision item this grant answers (CP21-01:
+        ``decision`` digest of the signed body, ``item``, ``verdict`` APPROVE, ``signer`` = the approver), recorded with
+        the transition. The grant and its attribution are one durable write."""
         p = self._get(machine, rid)
         if p.state != "REQUESTED":
             raise Conflict(f"{machine} {rid} is {p.state}, not REQUESTED")
@@ -827,21 +856,65 @@ class ApprovalService:
         if missing:
             raise ValidationError(f"the grant must acknowledge every UNVALIDATED assumption: missing {missing}")
         tid = "A01" if machine == "approval" else "W01"
-        self._precheck_decision(machine, rid, p, k2().transitions[tid].to, approver,
-                                {"acknowledged_assumptions": acks} if acks else {})
-        res = self._transition(machine, rid, "A01" if machine == "approval" else "W01", approver,
-                               {"approver": approver.get("id"), "expected_binds_digest": expected_binds_digest},
-                               {"acknowledged_assumptions": acks})
-        self._decision_patch(machine, rid, approver, {"acknowledged_assumptions": acks} if acks else {})
-        return res
+        patch = self._decision(machine, rid, p, tid, approver, {"acknowledged_assumptions": acks} if acks else {},
+                               decision)
+        return self._transition(machine, rid, tid, approver,
+                                {"approver": approver.get("id"), "expected_binds_digest": expected_binds_digest},
+                                {"acknowledged_assumptions": acks}, at=p, data_patch=patch)
 
-    def deny(self, rid: str, approver: Mapping[str, str], *, machine: str = "approval") -> TransitionResult:
-        self._precheck_decision(machine, rid, self._get(machine, rid),
-                                k2().transitions["A02" if machine == "approval" else "W02"].to, approver, {})
-        res = self._transition(machine, rid, "A02" if machine == "approval" else "W02", approver,
-                               {"approver": approver.get("id"), "session": True})
-        self._decision_patch(machine, rid, approver, {})
-        return res
+    def deny(self, rid: str, approver: Mapping[str, str], *, machine: str = "approval",
+             decision: Mapping[str, Any] | None = None) -> TransitionResult:
+        """A02 (W02 for a waiver), with its attribution (and the signed decision item it answers, verdict DENY) in the
+        same durable write (CP21-01)."""
+        p = self._get(machine, rid)
+        tid = "A02" if machine == "approval" else "W02"
+        patch = self._decision(machine, rid, p, tid, approver, {}, decision)
+        return self._transition(machine, rid, tid, approver, {"approver": approver.get("id"), "session": True},
+                                at=p, data_patch=patch)
+
+    def recover_attribution(self, rid: str, approver: Mapping[str, str], decision: Mapping[str, Any], *,
+                            machine: str = "approval") -> Projection:
+        """CP21-01 recovery for a store written before decisions and their attribution were one write: a decided
+        record (GRANTED/DENIED, waiver ACTIVE/DENIED) whose attribution was lost with its process. The attribution is
+        recovered only from the committed decision transition itself (the record's last event: A01/A02/W01/W02 into
+        the record's state) and only for ``approver`` when that transition was committed by exactly that principal,
+        with ``decision``: the exact signed decision item the caller authenticated (verdict of that transition,
+        signer = approver). ``decided_at`` is the transition's own time. A reviewer is never inferred or substituted;
+        an attributed record is never rewritten (the same attribution again is a no-op). Concurrent recoverers write it
+        once (optimistic concurrency on the record version)."""
+        for _ in range(2):
+            with self.engine.store.read() as u:
+                p = u.projections.get(machine, rid)
+                if p is None:
+                    raise NotFound(f"no {machine} {rid}")
+                ev = next(iter(u.events.since(p.last_seq - 1, limit=1)), None) if p.last_seq > 0 else None
+            decided = {k2().transitions[t].to: t for t in DECISION_VERDICT if k2().transitions[t].machine == machine}
+            if p.state not in decided:
+                raise Conflict(f"{machine} {rid} is {p.state}: no committed decision to recover")
+            if p.data.get("approver") is not None:
+                if dict(p.data["approver"]) == dict(approver) and thaw(p.data.get("decision_binding")) == \
+                        decision_binding(decision, approver, decided[p.state]):
+                    return p                                 # recovered (or committed) already: nothing to write
+                raise Conflict(f"{machine} {rid} is attributed already: an attribution is never rewritten")
+            if ev is None or ev.seq != p.last_seq or ev.subject_id != rid or ev.transition_id not in DECISION_VERDICT \
+                    or k2().transitions[ev.transition_id].to != p.state:
+                raise PolicyDenied(f"{machine} {rid}: its last event is not the committed decision transition "
+                                   "(nothing to recover from; fail closed)")
+            if thaw(ev.envelope["actor"]) != dict(approver):
+                raise PolicyDenied(f"{machine} {rid} was decided by another principal than {approver.get('id')}: a "
+                                   "reviewer is never inferred or substituted")
+            acks = thaw(((ev.payload.get("command") or {}).get("payload") or {}).get("acknowledged_assumptions")) \
+                or []
+            patch = self._decision(machine, rid, p, ev.transition_id, approver,
+                                   {"acknowledged_assumptions": sorted(acks)} if acks else {}, decision,
+                                   decided_at=str(ev.envelope["ts"]))
+            try:
+                return self.engine.record_data(machine, rid, patch, expected_version=p.version,
+                                               project_id=p.data["project_id"], actor=dict(approver),
+                                               note="approval decision attribution recovered (CP21-01)")
+            except Conflict:
+                continue                                     # a concurrent recoverer wrote it: read it again
+        raise Conflict(f"{machine} {rid}: the attribution changed while it was recovered")
 
     def revoke(self, rid: str, approver: Mapping[str, str], *, machine: str = "approval") -> TransitionResult:
         return self._transition(machine, rid, "A05" if machine == "approval" else "W04", approver,

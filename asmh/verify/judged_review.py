@@ -115,13 +115,24 @@ class HumanJudgedReview:
         got = {str(k): str(v) for k, v in dict(items).items()}
         if set(got) != set(names) or any(v not in VERDICTS for v in got.values()):
             raise ValidationError(f"a verdict ({'/'.join(VERDICTS)}) for exactly every checklist item {names} is needed")
-        apr = self._live_request(record_id, project_id)
-        if apr is None:
-            raise ValidationError(f"no open REVIEW request for judged review {record_id}")
+        who = {"kind": "human", "id": str(principal["id"])}
+        if d.get("status") == "DECIDED":
+            # checkpoint 22 CP21-01 (equivalent defect): the verdict record commits before the approval decision; a
+            # process lost between the two leaves the record DECIDED and its approval REQUESTED. Only the SAME person
+            # with the SAME verdicts finishes it, on the request the record names; anything else is refused
+            if d.get("decided_by") != who or dict(d.get("items") or {}) != got:
+                raise PolicyDenied(f"judged review {record_id} is decided already by {d.get('decided_by')}: it is "
+                                   "never decided again or otherwise")
+            apr = str(d.get("approval") or "")
+            if not apr or self.approvals.record(apr)["state"] != "REQUESTED":
+                raise ValidationError(f"judged review {record_id} is decided already (approval {apr or None})")
+        else:
+            apr = self._live_request(record_id, project_id)
+            if apr is None:
+                raise ValidationError(f"no open REVIEW request for judged review {record_id}")
         rec = self.approvals.record(apr)
         if rec["binds_digest"] != binds_digest(review_binds(d["snapshot_digest"], d["checklist_digest"])):
             raise PolicyDenied("the review request does not bind this source snapshot and checklist")
-        who = {"kind": "human", "id": str(principal["id"])}
         if d.get("status") != "DECIDED":
             self.engine.put_record(RECORD, record_id, {**d, "status": "DECIDED", "items": got, "decided_by": who,
                                                        "approval": apr, "notes": str(notes)[:2000]},

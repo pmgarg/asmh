@@ -77,12 +77,19 @@ class Command:
     payload: Mapping[str, Any] = field(default_factory=dict)
     fencing_token: int | None = None
     correlation_id: str | None = None
+    # CP21-01: controller-owned data written into the PRIMARY entity's after-state by the transition itself (one event,
+    # one transaction), e.g. an approval decision's attribution (approver, decided_at, the signed decision item). It
+    # only adds keys the entity does not hold (or holds with the same value): it never rewrites what is recorded.
+    data_patch: Mapping[str, Any] = field(default_factory=dict)
 
     def request_digest(self) -> str:
-        return record_digest({"machine": self.machine, "subject": self.subject_id, "transition": self.transition_id,
-                              "expected_version": self.expected_version, "project": self.project_id,
-                              "guard_inputs": thaw(self.guard_inputs), "payload": thaw(self.payload),
-                              "fencing_token": self.fencing_token})
+        body = {"machine": self.machine, "subject": self.subject_id, "transition": self.transition_id,
+                "expected_version": self.expected_version, "project": self.project_id,
+                "guard_inputs": thaw(self.guard_inputs), "payload": thaw(self.payload),
+                "fencing_token": self.fencing_token}
+        if self.data_patch:          # only when present: the digests of commands without one are unchanged
+            body["data_patch"] = thaw(self.data_patch)
+        return record_digest(body)
 
 
 @dataclass(frozen=True)
@@ -502,6 +509,15 @@ class TransitionEngine:
     def _apply(self, u, cmd: Command, machine: str, cur: Projection, tr: Transition, causation: str | None
                ) -> tuple[Projection, str]:
         data = thaw(cur.data)
+        if cmd.data_patch and machine == cmd.machine and cur.entity_id == cmd.subject_id \
+                and tr.id == cmd.transition_id:
+            # CP21-01: the primary transition's controller-owned data (a decision's attribution) is part of THIS
+            # after-state and event: the transition and what it records commit together or not at all
+            clash = sorted(k for k, v in thaw(cmd.data_patch).items() if k in data and data[k] != v)
+            if clash:
+                raise ValidationError(f"{tr.id}: the transition's data patch would rewrite recorded {clash}",
+                                      transition_id=tr.id)
+            data.update(thaw(cmd.data_patch))
         if machine == "task" and tr.id == "T07":
             data["suspended_from"] = cur.state
             reason = (cmd.payload or {}).get("reason") if cmd.transition_id == "T07" else None
