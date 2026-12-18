@@ -78,8 +78,9 @@ def _gate_pass(rt, env: dict) -> dict:
     os.environ[RA.SEAL_KEY_ENV] = str(key)
     try:
         assert RA._seal_key(create=True)[0] is not None
-        # CP22-04: a passing replay of an owner-authorized inventory (setup of the clean control only)
-        RG.record_gate_pass({"ok": True, "inventory": {"owner_authorized": True}},
+        # CP22-04: a passing replay of an owner-authorized inventory (setup of the clean control only); cp23
+        # F-EVALS-01: with archive history (an empty one passes only under a current owner root of trust)
+        RG.record_gate_pass({"ok": True, "inventory": {"owner_authorized": True}, "history": RA.HISTORY},
                             commit=RG.checkout_commit(rt.checkout))
     finally:
         if old is None:

@@ -169,6 +169,7 @@ import secrets
 import shutil
 import socket
 import stat
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -236,6 +237,10 @@ LEGACY_FILES = ("archive.json", "projections.jsonl", "protected-tests.json")
 NEW_CHECK_REFUSES_BOUND_POSITIVE = "NEW_CHECK_REFUSES_BOUND_POSITIVE"
 BLOCKING = ("REGRESSION", NEW_CHECK_REFUSES_BOUND_POSITIVE)
 INCOMPLETE = "ARCHIVE_INCOMPLETE"
+# cp23 F-EVALS-03: the problem prefix of a test binding whose read FAILED at archive time (ARCHIVE_INCOMPLETE); the
+# second form is what archives written before this marker recorded for the same failure
+BINDING_UNREADABLE = "BINDING_UNREADABLE"
+_LEGACY_UNREADABLE = ("the test binding could not be read (", "the run's event log is unreadable (")
 AUTHORITY = ("PASS", "UNCONFIRMED", "EXCLUDED")
 EVIDENCE_AUTHORITY = "B EvidenceStore.get (signature and project re-verified) at archive time"
 BINDING_AUTHORITY = "D asmh.verify.api.evidence_tests over the project's event log at archive time"
@@ -1262,25 +1267,137 @@ def _has_history(entries: Iterable[Mapping]) -> bool:
                or (e.get("op") == "baseline_root" and e.get("replaces_lost_inventory")) for e in entries)
 
 
-def owner_authority(entries: list[Mapping], trust: Any) -> dict:
-    """{authorized, problems, root_of_trust} of an inventory chain (CP22-04): ``authorized`` only when an entry carries
-    an owner-signed first bootstrap, adoption, baseline or key retirement verified against the governance register
-    (``trust``), and every owner-operation entry after the last such one (retire, migration, baseline, key retirement)
-    carries a verified owner-signed authorization of its own operation. A runner state anyone could create (another
-    config or witness directory, a writer's own genesis, an unsigned owner-style entry) is never authorized."""
+# cp23 F-EVALS-01: the owner operation each inventory entry that carries an authorization records
+AUTHORIZED_OP_OF_ENTRY = {"genesis": "first_bootstrap", "adopt": "adopt_inventory", "baseline_root": "record_inventory",
+                          "retire": "retire_archive", "retire_key": "retire_key", "rekey": "retire_key",
+                          "migrate_root": "migrate_root"}
+
+
+def _inventory_digest_at(key: bytes, entries: list[Mapping], i: int) -> str | None:
+    """The digest of the inventory file as :func:`_write_inventory` wrote it holding ``entries[:i]`` (None: no
+    inventory yet): what :func:`owner_op_request` bound an operation appended at entry ``i`` to."""
+    if i <= 0:
+        return None
+    prefix = [dict(x) for x in entries[:i]]
+    body = {"format": INVENTORY_FORMAT, "key_id": _key_id(key), "entries": prefix,
+            "head": {"seq": i - 1, "hash": _entry_hash(prefix[-1])}}
+    data = json.dumps({**body, "mac": _mac(key, body)}, indent=1, sort_keys=True)
+    return "sha256:" + hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def _signature_id(a: Mapping) -> str:
+    return "sha256:" + hashlib.sha256(_canonical({"body": a.get("body"), "signature": a.get("signature")})).hexdigest()
+
+
+def entry_authorization_problems(entries: list[Mapping], i: int, trust: Any, key: bytes | None) -> list[str]:
+    """cp23 F-EVALS-01: why the owner-signed record embedded in inventory entry ``i`` does not authorize THAT entry,
+    re-verified at replay time (never only at write time): the signature (governance register), the operation the
+    entry records, this runner (:func:`runner_binding`), the entry's archive root, the exact chain state before the
+    entry (the inventory bytes it was signed over; a first bootstrap only at the genesis of a runner with no inventory
+    and no witness; a key replacement over the inventory it replaced), the entry's own items (run and digest, archives,
+    destination root, adopted head), the record's validity window at the entry's time, and single use (one signed
+    record authorizes one entry). A copy of a genuine record from another runner, root, chain state or operation, or
+    an expired one, never authorizes anything."""
     from asmh.evals import replay_gate as RG
-    root_at, probs = None, []
+    e = entries[i]
+    a = e.get("authorization")
+    probs = RG.archive_op_signature_problems(a, trust)
+    if probs:
+        return probs
+    body = json.loads(_canonical(dict(a["body"])))
+    op = e.get("op")
+    b = body.get("binding") if isinstance(body.get("binding"), dict) else {}
+    want = AUTHORIZED_OP_OF_ENTRY.get(op)
+    if body.get("op") != want:
+        probs.append(f"the signed record authorizes {body.get('op')!r}, not this {op!r} entry ({want!r})")
+    if b.get("runner") != runner_binding():
+        probs.append("the signed record is bound to another runner (another host, seal key or witness location)")
+    if b.get("root") != _rid_digest(str(e.get("root"))):
+        probs.append("the signed record is bound to another archive root")
+    if op == "genesis":
+        if i != 0 or b.get("inventory") is not None or b.get("witness") is not None:
+            probs.append("a first bootstrap authorizes only the genesis of a runner with no inventory and no witness")
+    elif op == "rekey":
+        if i != 0 or b.get("inventory") != ((e.get("previous") or {}).get("digest")):
+            probs.append("the signed key replacement is bound to another inventory than the one it replaced")
+    elif op == "baseline_root" and all(x.get("op") == "genesis" and x.get("authorization") is None
+                                       for x in entries[:i]):
+        pass        # a baseline over a lost inventory: bound to bytes that are gone (recorded: replaces_lost_inventory)
+    elif key is None or b.get("inventory") != _inventory_digest_at(key, entries, i):
+        probs.append("the signed record is bound to another inventory state than the chain before this entry "
+                     "(replayed from elsewhere, or reused)")
+    after = [x for x in entries[i + 1:]]
+    if op == "retire":
+        if (b.get("run"), b.get("digest")) != (e.get("run"), e.get("digest")):
+            probs.append("the signed retirement names another archive or digest")
+    elif op == "retire_key":
+        if sorted(b.get("archives") or ()) != sorted(e.get("archives") or ()) or b.get("new_key"):
+            probs.append("the signed key retirement names other archives")
+    elif op == "rekey":
+        if sorted(b.get("archives") or ()) != sorted(e.get("retired_archives") or ()) or b.get("new_key") is not True:
+            probs.append("the signed key replacement names other archives")
+    elif op == "adopt":
+        head = {"seq": i - 1, "hash": _entry_hash(entries[i - 1])} if i else None
+        if b.get("head") != e.get("adopted_head") or e.get("adopted_head") != head:
+            probs.append("the signed adoption names another inventory head")
+    elif op == "migrate_root":
+        moved = {}
+        for x in after:
+            if x.get("op") != "migrate" or x.get("from_root") != e.get("root"):
+                break
+            moved[f"run-{x.get('run')}"] = x.get("digest")
+        if b.get("to_root") != _rid_digest(str(e.get("to_root"))) or (b.get("archives") or {}) != moved:
+            probs.append("the signed migration names another destination or other archives")
+    elif op == "baseline_root":
+        base = {}
+        for x in after:
+            if x.get("op") != "baseline" or x.get("root") != e.get("root"):
+                break
+            base[f"run-{x.get('run')}"] = x.get("digest")
+        if (b.get("archives") or {}) != base:
+            probs.append("the signed baseline names other archives")
+    t, d, x = RG._epoch(e.get("at")), RG._epoch(body.get("decided_at")), RG._epoch(body.get("expires_at"))
+    if t is None or d is None or x is None or not d <= t <= x or x - d > RG.ARCHIVE_OP_MAX_VALID_S:
+        probs.append("the entry was not written within the signed record's validity window")
+    sid = _signature_id(a)
+    if any(isinstance(y.get("authorization"), Mapping) and _signature_id(y["authorization"]) == sid
+           for y in entries[:i]):
+        probs.append("the signed record already authorized an earlier entry (single use)")
+    return probs
+
+
+def owner_authority(entries: list[Mapping], trust: Any, key: bytes | None = None, *,
+                    now: float | None = None) -> dict:
+    """{authorized, problems, root_of_trust, root_of_trust_current} of an inventory chain (CP22-04): ``authorized``
+    only when an entry carries an owner-signed first bootstrap, adoption, baseline or key retirement verified against
+    the governance register (``trust``), and every owner-operation entry after the last such one (retire, migration,
+    baseline, key retirement) carries a verified owner-signed authorization of its own operation. A runner state
+    anyone could create (another config or witness directory, a writer's own genesis, an unsigned owner-style entry)
+    is never authorized.
+
+    cp23 F-EVALS-01: "verified" is :func:`entry_authorization_problems` (signature AND binding to the entry, chain
+    state, items, window and single use), re-checked here at every replay; a signature alone authorizes nothing.
+    ``key``: the runner's seal key (the chain state an operation was signed over is recomputed with it; default: the
+    runner's own). ``root_of_trust_current``: the root of trust's signed window contains ``now`` (the gate requires it
+    for a chain with no archive history, :func:`asmh.evals.replay_gate.record_gate_pass`)."""
+    from asmh.evals import replay_gate as RG
+    if key is None:
+        key, _why = _seal_key(create=False)
+    root_at, probs, refused = None, [], []
     for i, e in enumerate(entries):
         a = e.get("authorization")
         if a is None:
             continue
-        p = RG.archive_op_signature_problems(a, trust)
+        p = entry_authorization_problems(entries, i, trust, key)
         if not p and (a.get("body") or {}).get("op") in RG.ARCHIVE_ROOT_OF_TRUST_OPS:
             root_at = i
+        elif p and isinstance(a, Mapping) and (a.get("body") or {}).get("op") in RG.ARCHIVE_ROOT_OF_TRUST_OPS:
+            refused += [f"inventory entry {e.get('seq')} ({e.get('op')}): {x}" for x in p]
     if root_at is None:
         probs.append("no owner-signed first bootstrap, adoption, baseline or key retirement in the runner's archive "
                      "inventory (the owner runs replay_checks.py --first-bootstrap or --adopt-inventory with a signed "
                      "--authorization)")
+        probs += refused
     marker = None
     for i, e in enumerate(entries):
         op = e.get("op")
@@ -1289,8 +1406,7 @@ def owner_authority(entries: list[Mapping], trust: Any) -> dict:
         if root_at is None or i <= root_at:
             continue
         if op in OWNER_ENTRY_OPS:
-            a = e.get("authorization")
-            p = RG.archive_op_signature_problems(a, trust)
+            p = entry_authorization_problems(entries, i, trust, key)
             if p:
                 probs += [f"inventory entry {e.get('seq')} ({op}): {x}" for x in p]
         elif op in ("baseline", "migrate"):          # covered only by the signed marker entry that lists it
@@ -1299,8 +1415,15 @@ def owner_authority(entries: list[Mapping], trust: Any) -> dict:
             if f"run-{e.get('run')}" not in listed or listed.get(f"run-{e.get('run')}") != e.get("digest"):
                 probs.append(f"inventory entry {e.get('seq')} ({op} of run-{e.get('run')}) is not listed by the "
                              "owner's signed operation before it")
+    current = False
+    if root_at is not None:
+        body = entries[root_at]["authorization"].get("body") or {}
+        t = float(time.time() if now is None else now)
+        d, x = RG._epoch(body.get("decided_at")), RG._epoch(body.get("expires_at"))
+        current = d is not None and x is not None and d <= t <= x
     return {"authorized": not probs, "problems": probs,
-            "root_of_trust": None if root_at is None else entries[root_at].get("seq")}
+            "root_of_trust": None if root_at is None else entries[root_at].get("seq"),
+            "root_of_trust_current": current}
 
 
 def adopt_inventory(root: Path, *, write: bool = False, authorization: Any = None, trust: Any = None) -> dict:
@@ -1706,14 +1829,17 @@ def _test_bindings(store: Any, project_id: str, records: Mapping[str, Any]) -> d
     """D's direct binding of every archived (verified) evidence record to the exact protected tests its attempt ran
     (``evidence_tests``): {attempt_id, obligation_id, tests [{handle, test_digest, outcome}], suite, problems} per
     evidence id. Handles and digests only. A binding that cannot be read is recorded with that problem (never
-    dropped, never inferred): the replay treats it as unconfirmed."""
+    dropped, never inferred). cp23 F-EVALS-03: a binding whose READ failed (an exception in the reader, an unreadable
+    event log) is marked :data:`BINDING_UNREADABLE` and makes the archive ARCHIVE_INCOMPLETE (blocks): a reader defect
+    must never turn every case into UNCONFIRMED and the replay into a passing VACUOUS one. A binding D reports with
+    a problem of the record itself (legacy attempt, no test for the obligation) stays UNCONFIRMED, as before."""
     from asmh.core.api import thaw
     from asmh.verify.api import evidence_tests
     out: dict[str, dict] = {}
     try:
         engine = _EventLog(store) if records else None
-    except Exception as e:                           # noqa: BLE001 - no event log: every binding unconfirmed
-        engine, why = None, f"the run's event log is unreadable ({type(e).__name__})"
+    except Exception as e:                           # noqa: BLE001 - no event log: the archive is INCOMPLETE
+        engine, why = None, f"{BINDING_UNREADABLE}: the run's event log is unreadable ({type(e).__name__})"
     for eid, rec in records.items():
         if engine is None:
             out[eid] = {"attempt_id": None, "obligation_id": (rec or {}).get("obligation_id"), "tests": [],
@@ -1723,7 +1849,7 @@ def _test_bindings(store: Any, project_id: str, records: Mapping[str, Any]) -> d
             b = evidence_tests(engine, project_id, thaw(rec))
         except Exception as e:                       # noqa: BLE001 - recorded as a problem, never as a binding
             b = {"attempt_id": None, "obligation_id": (rec or {}).get("obligation_id"), "tests": [], "suite": {},
-                 "problems": [f"the test binding could not be read ({type(e).__name__})"]}
+                 "problems": [f"{BINDING_UNREADABLE}: the test binding could not be read ({type(e).__name__})"]}
         out[eid] = {k: thaw(b.get(k)) for k in BINDING_KEYS}
     return {"binding_authority": BINDING_AUTHORITY if records else None, "tests": out}
 
@@ -1762,13 +1888,26 @@ def _design(rows: list[dict]) -> Mapping | None:
     return content if isinstance(content, dict) and not validate_design_compilation(content) else None
 
 
-def _criteria(rows: list[dict]) -> dict[str, dict]:
-    out = {}
-    for r in rows:
-        if r["type"] == "requirement" and r["state"] == "APPROVED":
-            for c in r["data"].get("acceptance_criteria") or ():
-                out[c["id"]] = {k: c.get(k) for k in ("given", "when", "then")}
-    return out
+class _RowsView:
+    """The archived projection rows as the read view D's ``criteria_texts`` reads (``projections(type)``)."""
+
+    def __init__(self, rows: list[dict]):
+        self._rows = rows
+
+    def projections(self, entity_type: str) -> list[Any]:
+        from types import SimpleNamespace
+        return [SimpleNamespace(entity_type=r["type"], entity_id=r["id"], state=r["state"], version=r["version"],
+                                data=r["data"]) for r in self._rows if r["type"] == entity_type]
+
+
+def _criteria(rows: list[dict], project_id: str) -> dict[str, dict]:
+    """The run's current APPROVED criterion texts exactly as the live checks get them (cp23 F-EVALS-03): D's
+    ``criteria_texts`` over the archived rows, so each carries its requirement {id, version} binding (CP22-05: the
+    route check refuses a criterion text without it against a design that pins requirement versions) and a stale
+    requirement's criteria are left out. A private copy of that function here drifted from it once (every real
+    case then replayed as a ``route`` REGRESSION); it is never copied again."""
+    from asmh.verify.api import criteria_texts
+    return criteria_texts(_RowsView(rows), project_id)
 
 
 def _digest(body: str) -> str:
@@ -1965,7 +2104,7 @@ def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = (), trust: Any
     from asmh.verify.api import analyse_test as analyse
     inv = list(invalidations)
     comp = _design(a["rows"])
-    crits = _criteria(a["rows"])
+    crits = _criteria(a["rows"], a.get("project_id"))
     verified = _verified_cases(a["rows"])
     approved = _approved_versions(a["rows"])
     revoked = a.get("revoked_evidence")
@@ -2121,6 +2260,12 @@ def archive_problems(d: Path) -> list[str]:
             unbound = sorted(set(ev.get("records") or {}) - set(bound))
             if unbound:
                 out.append(f"evidence without its archived test binding: {', '.join(unbound)}")
+            unread = sorted(str(e) for e, b in bound.items() if isinstance(b, Mapping) and any(
+                isinstance(p, str) and (p.startswith(BINDING_UNREADABLE) or p.startswith(_LEGACY_UNREADABLE))
+                for p in b.get("problems") or ()))
+            if unread:                   # cp23 F-EVALS-03: a reader failure is never an unconfirmed (passing) case
+                out.append(f"the test binding of {', '.join(unread)} could not be read when the archive was written "
+                           "(a reader failure, not a property of the evidence): the archive is incomplete")
     return out
 
 
@@ -2274,7 +2419,8 @@ def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted
                 row["missing"] = len(m)
             per_root.append(row)
         authority_chain = owner_authority(entries, trust) if entries else {
-            "authorized": False, "problems": [f"the archive inventory is {st['status']}"], "root_of_trust": None}
+            "authorized": False, "problems": [f"the archive inventory is {st['status']}"], "root_of_trust": None,
+            "root_of_trust_current": False}
         history = (HISTORY if _has_history(entries) else NO_HISTORY) if entries else None
     false = [x for r in runs for x in r["false_refusals"]]
     cases = [x for r in runs for x in r["tests"]]
@@ -2288,7 +2434,8 @@ def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted
                  "resolved": list(rec.get("resolved") or ()), "roots": len(known),
                  "owner_authorized": authority_chain["authorized"],
                  "authorization_problems": authority_chain["problems"],
-                 "root_of_trust": authority_chain["root_of_trust"]}
+                 "root_of_trust": authority_chain["root_of_trust"],
+                 "root_of_trust_current": authority_chain["root_of_trust_current"]}
     return {"archives": len(runs), "tests": len(cases),
             "ok": not false and not incomplete and key["status"] != KEY_LOST and st["status"] in INVENTORY_OK
             and not lost and not root_problems,    # C1-05: BOOTSTRAP is not ok; CP22-04: nor an unknown root
@@ -2322,6 +2469,7 @@ def write_private_report(root: Path, r: Mapping) -> Path:
 
 
 __all__ = ["HISTORY", "NO_HISTORY", "ROOT_UNKNOWN", "adopt_inventory", "migrate_root", "owner_authority",
+           "entry_authorization_problems", "AUTHORIZED_OP_OF_ENTRY", "BINDING_UNREADABLE",
            "owner_op_request", "runner_binding",
            "ARCHIVE_LOST", "AUTHORITY", "BLOCKING", "BOOTSTRAP_UNCONFIRMED", "FORMAT",
            "NEW_CHECK_REFUSES_BOUND_POSITIVE", "INVENTORY", "INVENTORY_HEAD", "KEY_LOST",

@@ -30,7 +30,7 @@ from types import SimpleNamespace
 import pytest
 
 import asmh.verify.api as VAPI
-from asmh.core.api import NotFound, bytes_digest, record_digest
+from asmh.core.api import Event, NotFound, bytes_digest, freeze, record_digest
 from asmh.evals import run_archive as RA
 from asmh.evals.run_archive import (INVALIDATIONS_FORMAT, archive_problems, load, public_summary, replay,
                                     replay_archive, write_archive)
@@ -137,10 +137,12 @@ class _Engine:
             last = dict(r.data)
             first = {k: last[k] for k in ("subject", "run_id", "candidate", "started_at", "project_id")}
             for v, data in ((1, dict(first, status="STARTED")), (2, last)):
-                out.append(SimpleNamespace(envelope={
+                # cp23 F-EVALS-03: the production event type (cp23 B1: readers take the OPENED payload from
+                # ``Event.payload``; the envelope's payload is the stored, possibly sealed, form)
+                out.append(Event(freeze({
                     "id": f"evt_{r.entity_id}_{v}", "project_id": PRJ, "actor": dict(VERIFIER),
                     "subject": {"type": r.entity_type, "id": r.entity_id, "version": v},
-                    "payload": {"projection": {"data": data}}}))
+                    "payload": {"projection": {"data": data}}})))
         return iter(out)
 
 

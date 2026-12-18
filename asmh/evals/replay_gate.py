@@ -40,6 +40,7 @@ import hashlib
 import hmac
 import json
 import os
+import stat
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -306,6 +307,51 @@ def gate_pass_path() -> Path:
     return seal_key_path().parent / GATE_PASS_FILE
 
 
+# cp23 F-EVALS-05: a file the FREE (push-triggered, branch-code) runner's setup leaves in its account's home and state
+# directories. A paid tool that finds it in its own runner state is sharing that state with free jobs: refused.
+FREE_RUNNER_MARKER = ".asmh-free-runner"
+
+
+def runner_state_problems() -> list[str]:
+    """cp23 F-EVALS-05: why this runner's archive authority state (seal key, inventory, gate pass: the config
+    directory; the witness: the state directory) is not private to the paid runner's own OS account: a directory or
+    file there owned by another uid, or writable by group/others, or a free-runner marker (:data:`FREE_RUNNER_MARKER`)
+    in $HOME or one of those directories. Runner labels are not isolation: the owner runs the paid runner under its
+    own OS user (or host) with its own $HOME (CR-DRAFT-cp23-FEVALS-archive-authority.md, F-EVALS-05). What this
+    cannot see: a free job
+    running under the SAME uid without the marker; that is the owner's runner set-up, recorded as open."""
+    from asmh.evals.run_archive import seal_key_path, witness_path
+    uid = os.geteuid()
+    probs: list[str] = []
+    dirs = []
+    for d in (seal_key_path().parent, witness_path().parent):
+        if d not in dirs:
+            dirs.append(d)
+    for d in dirs:
+        for q in (d, *(sorted(d.iterdir()) if d.is_dir() else ())):
+            try:
+                st = os.lstat(q)
+            except OSError:
+                continue
+            if st.st_uid != uid:
+                probs.append(f"{q.name or q}: owned by uid {st.st_uid}, not this runner's uid {uid}")
+            elif stat.S_IMODE(st.st_mode) & 0o022 and not stat.S_ISLNK(st.st_mode):
+                probs.append(f"{q.name or q}: writable by group or others (mode {stat.S_IMODE(st.st_mode):o})")
+    for d in (Path.home(), *dirs):
+        if os.path.lexists(Path(d) / FREE_RUNNER_MARKER):
+            probs.append(f"a free-runner marker ({FREE_RUNNER_MARKER}) is in {'$HOME' if d == Path.home() else d.name}"
+                         ": this account also runs free, branch-code jobs")
+    return probs
+
+
+def _require_private_state(what: str) -> None:
+    probs = runner_state_problems()
+    if probs:
+        raise ReplayGateError(f"refused: replay gate: the runner's archive authority state is not private to the paid "
+                              f"runner's OS account ({'; '.join(probs)}): {what} (labels are not isolation: the paid "
+                              "runner needs its own OS user or host and its own $HOME)")
+
+
 def checkout_commit(repo: Path | str) -> str | None:
     try:
         out = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True,
@@ -330,8 +376,9 @@ def clear_gate_pass() -> None:
 def record_gate_pass(r: Mapping, *, commit: str | None, now: float | None = None) -> dict:
     """Record a PASSING replay (``r`` from ``run_archive.replay``) for this commit and Actions run. ReplayGateError
     (and any earlier record removed) when the replay did not pass or the runner holds no seal key."""
-    from asmh.evals.run_archive import _key_id, _mac, _seal_key, _write
+    from asmh.evals.run_archive import HISTORY, _key_id, _mac, _seal_key, _write
     clear_gate_pass()
+    _require_private_state("no gate pass is recorded")
     if not r.get("ok") or r.get("false_refusals") or (r.get("inventory") or {}).get("bootstrap"):
         raise ReplayGateError("the replay did not pass: no gate pass is recorded")
     if not (r.get("inventory") or {}).get("owner_authorized"):
@@ -341,6 +388,16 @@ def record_gate_pass(r: Mapping, *, commit: str | None, now: float | None = None
         raise ReplayGateError("the runner's archive inventory has no owner-signed root of trust verified against the "
                               "governance register (" + "; ".join((r.get("inventory") or {}).get(
                                   "authorization_problems") or ["none"]) + "): no gate pass is recorded")
+    inv = r.get("inventory") or {}
+    if r.get("history") != HISTORY and not inv.get("root_of_trust_current"):
+        # cp23 F-EVALS-01: an empty archive history (only a bootstrap or adoption since the root of trust) is what a
+        # runner-user process reaches by wiping the authority state and re-using a genuine old owner record; it passes
+        # only while that owner act is current (its signed window contains now: the owner has just bootstrapped or
+        # adopted this runner). Otherwise the owner adopts the runner's chain again (replay_checks.py --adopt-inventory)
+        raise ReplayGateError("the runner's archive inventory has no archive history and its owner-signed root of "
+                              "trust is not current (outside its signed validity window): an empty history passes "
+                              "the gate only right after the owner's own bootstrap or adoption; no gate pass is "
+                              "recorded")
     if not commit:
         raise ReplayGateError("the checkout commit is unknown: no gate pass is recorded")
     key, why = _seal_key(create=False)
@@ -363,6 +420,7 @@ def require_gate_pass(*, repo: Path | str, now: float | None = None, max_age_s: 
     from asmh.evals.run_archive import _key_id, _mac, _seal_key
     run_it = ("run `python tools/replay_checks.py` (the $0 replay of the current checks over archived real agent "
               "output) in this dispatch before any paid step; nothing was spent")
+    _require_private_state("nothing paid starts")
     commit = checkout_commit(repo)
     if not commit:
         raise ReplayGateError(f"refused: replay gate: the checkout commit is unknown; {run_it}")
@@ -402,4 +460,5 @@ __all__ = ["ARCHIVE_OPS", "ARCHIVE_OP_FORMAT", "ARCHIVE_OP_MAX_VALID_S", "ARCHIV
            "GATE_PASS_FILE", "GATE_PASS_FORMAT", "GATE_PASS_MAX_AGE_S", "INVALIDATION_BINDING", "INVALIDATION_FORMAT",
            "INVALIDATION_SIGNER_ROLES", "ReplayGateError", "checkout_commit", "clear_gate_pass", "gate_pass_path",
            "invalidation_body", "invalidation_phrase", "invalidation_problems", "invalidation_summary", "is_signed",
-           "record_gate_pass", "require_gate_pass", "selector", "sign_invalidation"]
+           "record_gate_pass", "require_gate_pass", "selector", "sign_invalidation", "FREE_RUNNER_MARKER",
+           "runner_state_problems"]
