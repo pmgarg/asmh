@@ -1238,6 +1238,34 @@ def owner_op_request(op: str, root: Path, **items: Any) -> dict:
         "inventory": _file_digest(inventory_path()), "witness": _file_digest(witness_path()), **items}))}
 
 
+def checkpoint_request(root: Path, *, checkpoints: Any = None, trust: Any = None) -> dict:
+    """cp23 fix wave 2 (F-EVALS-01): what the owner signs as an archive chain checkpoint (``replay_checks.py
+    --checkpoint-request`` prints it): this runner (:func:`runner_binding`), the archive root (digest and name), the
+    seal key id, the hash of the chain's genesis entry and its head (position and hash), read from the VALID inventory;
+    ``extends``: whether the chain extends the latest verified earlier checkpoint (``checkpoints``, the governance
+    copy) for the owner to see before signing. InventoryError while the inventory is not VALID for ``root``."""
+    from asmh.evals import replay_gate as RG
+    root = Path(root)
+    key, why = _seal_key(create=False)
+    if key is None:
+        raise InventoryError(f"no usable seal key: {why}")
+    with _inventory_lock():
+        st = inventory_state(root)
+        if st["status"] != INV_VALID:
+            raise InventoryError(f"the archive inventory is {st['status']}: " + "; ".join(st["problems"]))
+        entries = st["_inv"]["entries"]
+    rid = _rid_digest(_root_id(root))
+    extends = RG.archive_checkpoint_status(checkpoints, entries, runner=runner_binding(), root=rid,
+                                           key_id=_key_id(key), trust=trust)
+    return {"kind": RG.CHECKPOINT_REQUEST_KIND, "binding": json.loads(_canonical({
+        "runner": runner_binding(), "root": rid, "root_name": root.name, "key_id": _key_id(key),
+        "genesis": _entry_hash(entries[0]), "head": dict(st["head"])})),
+        "extends": {"ok": bool(extends["generation"]) and not [p for p in extends["problems"]
+                                                                 if "MISMATCH" in p or "REFUSED" in p],
+                    "generation": extends["generation"], "head": extends["head"], "tail": extends["tail"],
+                    "problems": extends["problems"]}}
+
+
 def _authorize(request: Mapping, authorization: Any, trust: Any) -> dict:
     """The owner-signed record authorizing exactly ``request`` (verified against the governance register), or
     InventoryError: nothing is written."""
@@ -1781,7 +1809,7 @@ def _fill(d: Path, run: str, store: Any, project_id: str, protected: Any, contro
             revoked = None
     wanted = _referenced_evidence(rows)
     ev = _archive_evidence(evidence_store, wanted)
-    ev.update(_test_bindings(store, project_id, ev["records"]))
+    ev.update(_test_bindings(store, project_id, ev["records"], rows))
     _write(d / "evidence.json", json.dumps(ev, indent=1, sort_keys=True, default=_plain))
     _write(d / "archive.json", json.dumps({"format": FORMAT, "run": run, "project_id": project_id,
                                            "projections": len(rows), "protected_tests": len(tests),
@@ -1829,10 +1857,40 @@ class _EventLog:
 
     def __init__(self, store: Any):
         events = list(store.iter_events())
+        self.count = len(events)
         self.store = type("_Events", (), {"iter_events": staticmethod(lambda: iter(events))})()
 
 
-def _test_bindings(store: Any, project_id: str, records: Mapping[str, Any]) -> dict:
+def _attempts_listing(rows: Iterable[Mapping]) -> dict[str, list[str]]:
+    """evidence id -> the ids of the run's committed ``record:verification_attempt`` projections that list it."""
+    out: dict[str, list[str]] = {}
+    for r in rows or ():
+        if r.get("type") != ATTEMPT:
+            continue
+        ids = ((r.get("data") or {}).get("evidence_ids") or {}) if isinstance(r.get("data"), Mapping) else {}
+        for e in (ids.values() if isinstance(ids, Mapping) else ()):
+            out.setdefault(str(e), []).append(str(r.get("id")))
+    return out
+
+
+def _silent_read(eid: str, b: Mapping, listing: Mapping[str, list], events: int | None) -> str | None:
+    """cp23 fix wave 2 (P2-EVALS-04): why a binding the reader returned WITHOUT raising is still a reader failure
+    (None: it is not): the reader saw no attempt listing ``eid`` while the run's committed attempt projection lists it
+    (the event log and the projections disagree: a reader or store inconsistency, never a property of the evidence),
+    or the event log yielded no event at all for a run that holds verified evidence."""
+    if b.get("attempt_id"):
+        return None
+    if events == 0:
+        return (f"{BINDING_UNREADABLE}: the run's event log yielded no event at all, but the run holds verified "
+                f"evidence {eid} (an empty read is never an unconfirmed binding)")
+    if listing.get(str(eid)):
+        return (f"{BINDING_UNREADABLE}: the event log yielded no verification attempt listing evidence {eid}, but the "
+                f"run's committed attempt projection(s) {', '.join(sorted(listing[str(eid)]))} list it (a silent "
+                "reader or store inconsistency, never a property of the evidence)")
+    return None
+
+
+def _test_bindings(store: Any, project_id: str, records: Mapping[str, Any], rows: Iterable[Mapping] = ()) -> dict:
     """D's direct binding of every archived (verified) evidence record to the exact protected tests its attempt ran
     (``evidence_tests``): {attempt_id, obligation_id, tests [{handle, test_digest, outcome}], suite, problems} per
     evidence id. Handles and digests only. A binding that cannot be read is recorded with that problem (never
@@ -1843,8 +1901,11 @@ def _test_bindings(store: Any, project_id: str, records: Mapping[str, Any]) -> d
     from asmh.core.api import thaw
     from asmh.verify.api import evidence_tests
     out: dict[str, dict] = {}
+    listing = _attempts_listing(rows)
+    events = None
     try:
         engine = _EventLog(store) if records else None
+        events = engine.count if engine is not None else None
     except Exception as e:                           # noqa: BLE001 - no event log: the archive is INCOMPLETE
         engine, why = None, f"{BINDING_UNREADABLE}: the run's event log is unreadable ({type(e).__name__})"
     for eid, rec in records.items():
@@ -1858,6 +1919,9 @@ def _test_bindings(store: Any, project_id: str, records: Mapping[str, Any]) -> d
             b = {"attempt_id": None, "obligation_id": (rec or {}).get("obligation_id"), "tests": [], "suite": {},
                  "problems": [f"{BINDING_UNREADABLE}: the test binding could not be read ({type(e).__name__})"]}
         out[eid] = {k: thaw(b.get(k)) for k in BINDING_KEYS}
+        silent = _silent_read(eid, out[eid], listing, events)
+        if silent:                                   # P2-EVALS-04: an empty read is a reader failure too
+            out[eid]["problems"] = [silent] + list(out[eid].get("problems") or ())
     return {"binding_authority": BINDING_AUTHORITY if records else None, "tests": out}
 
 
@@ -1915,6 +1979,26 @@ def _criteria(rows: list[dict], project_id: str) -> dict[str, dict]:
     case then replayed as a ``route`` REGRESSION); it is never copied again."""
     from asmh.verify.api import criteria_texts
     return criteria_texts(_RowsView(rows), project_id)
+
+
+LEGACY_UNROUTABLE = "LEGACY_UNROUTABLE"
+# the enum of K5 requirement.schema.json "kind" (required, no default; the same set D routes by:
+# asmh.verify.capabilities.REQUIREMENT_KINDS, which this module may not import)
+K5_REQUIREMENT_KINDS = ("BUSINESS", "FUNCTIONAL", "NON_FUNCTIONAL")
+
+
+def _unroutable_requirement(crit: Mapping) -> str | None:
+    """cp23 fix wave 2 (P2-EVALS-03): why an archived criterion text's requirement binding cannot be routed by the
+    current check (None: it can): K5 requirement.schema.json REQUIRES ``kind`` (no default) and ``statement``; an
+    archived row without them predates their routing (Fverify-01)."""
+    req = crit.get("requirement") if isinstance(crit, Mapping) else None
+    if not isinstance(req, Mapping):
+        return None
+    if req.get("kind") not in K5_REQUIREMENT_KINDS or not str(req.get("statement") or "").strip():
+        return (f"{LEGACY_UNROUTABLE}: the archived requirement {req.get('id')} v{req.get('version')} carries no "
+                f"K5 kind/statement (kind {req.get('kind')!r}; both are required by the schema, with no default): the "
+                "current route check cannot be replayed on it (never a regression, never a bound positive)")
+    return None
 
 
 def _digest(body: str) -> str:
@@ -2161,6 +2245,18 @@ def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = (), trust: Any
                         why="obligation or criterion not in the run's accepted design/requirements")
             out.append(case)
             continue
+        legacy = _unroutable_requirement(crit)
+        if legacy:
+            # cp23 fix wave 2 (P2-EVALS-03): an archived requirement row without the K5-required kind/statement
+            # (written before those fields were routed, Fverify-01) cannot be routed by the current check: never read
+            # as a REGRESSION of that check, and never a bound positive either (the current analysis cannot confirm
+            # it). Listed as LEGACY_UNROUTABLE, non-blocking, like an UNCONFIRMED legacy case.
+            case.update(now=None, refused_by=[], classification=LEGACY_UNROUTABLE, why=legacy,
+                        evidence_authority="UNCONFIRMED" if case["evidence_authority"] == "PASS"
+                        else case["evidence_authority"], bound_positive=False, gate_bound_positive=False)
+            case["unbound"] = case["unbound"] + [legacy]
+            out.append(case)
+            continue
         fac = criterion_facets(crit)
         pol = next((p for p in ("REFUSAL", "ERROR", "LIMIT") if p in (fac.get("polarity") or ())), None)
         r = analyse(rec, t["body"].encode("utf-8"), ob, comp, criteria_texts=crits,
@@ -2273,6 +2369,15 @@ def archive_problems(d: Path) -> list[str]:
             if unread:                   # cp23 F-EVALS-03: a reader failure is never an unconfirmed (passing) case
                 out.append(f"the test binding of {', '.join(unread)} could not be read when the archive was written "
                            "(a reader failure, not a property of the evidence): the archive is incomplete")
+            # cp23 fix wave 2 (P2-EVALS-04): archives written before the write-time check: a binding with no attempt
+            # for evidence the archived attempt projections list is the same silent reader failure
+            listing = _attempts_listing(a["rows"])
+            silent = sorted(str(e) for e, b in bound.items() if e not in unread and isinstance(b, Mapping)
+                            and _silent_read(str(e), b, listing, None))
+            if silent:
+                out.append(f"the archived test binding of {', '.join(silent)} names no verification attempt, but the "
+                           "archived attempt projections list that evidence (a silent reader failure when the "
+                           "archive was written): the archive is incomplete")
     return out
 
 
@@ -2351,7 +2456,7 @@ def _recover(root: Path) -> dict:
 
 
 def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted: bool = True,
-           trust: Any = None) -> dict:
+           trust: Any = None, checkpoints: Any = "env") -> dict:
     """Replay every archive under ``root``. ``ok`` is False while any REGRESSION or INCOMPLETE archive exists.
     ``bound_positives`` counts the cases with PASS authority (the only ones that can be a REGRESSION); with none the
     gate is ``vacuous``. Interrupted writes (a staging directory, an older copy, a torn directory of the earlier
@@ -2370,7 +2475,15 @@ def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted
     never read as "no history"). ``roots`` reports each root with its counts; ``history`` is NO_HISTORY only while
     nothing was ever committed or retired (an owner-signed first bootstrap): never regression coverage.
     ``inventory.owner_authorized`` says whether the chain descends from an owner-signed root of trust and every owner
-    operation in it is signed (:func:`owner_authority`, against ``trust``): the gate pass requires it."""
+    operation in it is signed (:func:`owner_authority`, against ``trust``): the gate pass requires it.
+
+    cp23 fix wave 2 (F-EVALS-01 R1/R2/R3): ``inventory.checkpoint`` is the chain checked against the owner-signed
+    chain-head checkpoints ``checkpoints`` (the governance ref's list, ``replay_gate.governance_checkpoints``; None:
+    absent; default: the list named by ``$ASMH_ARCHIVE_CHECKPOINTS``, never a file inside the checkout) by
+    :func:`asmh.evals.replay_gate.archive_checkpoint_status`: the gate pass requires it ``ok``."""
+    from asmh.evals import replay_gate as RG
+    if isinstance(checkpoints, str) and checkpoints == "env":
+        checkpoints, _probs = RG.governance_checkpoints(os.environ.get(RG.CHECKPOINTS_ENV), checkout=_REPO)
     inv = load_invalidations(invalidations)
     root = Path(root)
     with _inventory_lock():                        # CP21-03: no archive write interleaves with recovery and reading
@@ -2429,6 +2542,10 @@ def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted
             "authorized": False, "problems": [f"the archive inventory is {st['status']}"], "root_of_trust": None,
             "root_of_trust_current": False}
         history = (HISTORY if _has_history(entries) else NO_HISTORY) if entries else None
+        ckey, _why = _seal_key(create=False)
+        checkpoint = RG.archive_checkpoint_status(
+            checkpoints, entries if st["status"] == INV_VALID else [], runner=runner_binding(),
+            root=_rid_digest(st["root"]), key_id=_key_id(ckey) if ckey else None, trust=trust)
     false = [x for r in runs for x in r["false_refusals"]]
     cases = [x for r in runs for x in r["tests"]]
     authority = {k: sum(1 for x in cases if x.get("evidence_authority") == k) for k in AUTHORITY}
@@ -2442,7 +2559,7 @@ def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted
                  "owner_authorized": authority_chain["authorized"],
                  "authorization_problems": authority_chain["problems"],
                  "root_of_trust": authority_chain["root_of_trust"],
-                 "root_of_trust_current": authority_chain["root_of_trust_current"]}
+                 "root_of_trust_current": authority_chain["root_of_trust_current"], "checkpoint": checkpoint}
     return {"archives": len(runs), "tests": len(cases),
             "ok": not false and not incomplete and key["status"] != KEY_LOST and st["status"] in INVENTORY_OK
             and not lost and not root_problems,    # C1-05: BOOTSTRAP is not ok; CP22-04: nor an unknown root

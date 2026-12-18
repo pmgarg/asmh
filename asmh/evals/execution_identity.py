@@ -892,6 +892,8 @@ def isolate_bytecode() -> Path:
     d = Path(tempfile.mkdtemp(prefix="asmh-pyc-"))
     os.chmod(d, 0o700)
     sys.pycache_prefix = str(d)
+    sys.dont_write_bytecode = True                  # cp23 fix wave 2 (P2-EVALS-01): -B for this process ...
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"     # ... and the Python processes it starts
     os.environ["PYTHONPYCACHEPREFIX"] = _ISOLATED = str(d)
     return d
 

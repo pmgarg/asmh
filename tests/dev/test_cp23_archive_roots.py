@@ -102,6 +102,20 @@ def owner_adopts(root: Path, cred, trust) -> None:
                        trust=trust)
 
 
+def owner_checkpoint(root: Path, cred, tmp_path: Path, monkeypatch) -> dict:
+    """cp23 fix wave 2: the owner (``cred``) signs a checkpoint of the runner's current archive chain head and adds it
+    to the governance ref's list the workflow fetches ($ASMH_ARCHIVE_CHECKPOINTS, outside the checkout)."""
+    cps = tmp_path / "runner-temp" / "archive-chain-checkpoints.json"
+    cps.parent.mkdir(parents=True, exist_ok=True)
+    have = json.loads(cps.read_text())["checkpoints"] if cps.exists() else []
+    body = RG.checkpoint_body(RA.checkpoint_request(root), generation=1 + len(have), reason="owner checkpoint (test)",
+                              ref="cp23-fix2", identity=cred.identity, role=OWNER_APPROVER, key_id=cred.key_id)
+    rec = RG.sign_checkpoint(body, cred, lambda s: RG.checkpoint_phrase(body))
+    cps.write_text(json.dumps({"format": RG.CHECKPOINTS_FORMAT, "checkpoints": have + [rec]}))
+    monkeypatch.setenv(RG.CHECKPOINTS_ENV, str(cps))
+    return rec
+
+
 def owner_authority_for(tmp_path: Path, monkeypatch):
     """The owner's OWNER_APPROVER key on a test governance register (outside the checkout), named by
     $ASMH_REVIEWER_REGISTER as the paid workflows do; a registered builder-side key of another role too. Synthetic
@@ -134,7 +148,35 @@ def owner_authority_for(tmp_path: Path, monkeypatch):
     def adopt(root: Path) -> None:
         """The owner's signed adoption of a writer-genesis inventory (a gate pass needs an owner root of trust)."""
         RA.adopt_inventory(root, write=True, authorization=sign(RA.adopt_inventory(root)["request"]), trust=trust)
-    return SimpleNamespace(cred=cred, dev=dev, trust=trust, reg=reg, sign=sign, file=file, adopt=adopt)
+    cps = tmp_path / "runner-temp" / "archive-chain-checkpoints.json"
+
+    def checkpoint_record(root: Path, *, generation: int | None = None, max_tail: int = 0, cred_=None,
+                          request=None, **over) -> dict:
+        """cp23 fix wave 2: the owner signs a checkpoint of the runner's CURRENT archive chain head (as
+        tools/reviewer_cli.py archive-checkpoint does over replay_checks.py --checkpoint-request)."""
+        c = cred_ or cred
+        req = request or RA.checkpoint_request(root)
+        if generation is None:
+            have = json.loads(cps.read_text())["checkpoints"] if cps.exists() else []
+            generation = 1 + max([x["body"]["generation"] for x in have if RG.is_signed(x)] or [0])
+        body = RG.checkpoint_body(req, generation=generation, max_tail=max_tail, reason="owner checkpoint (test)",
+                                  ref="cp23-fix2", identity=c.identity, role=OWNER_APPROVER, key_id=c.key_id)
+        body.update(over)
+        if c.role != OWNER_APPROVER:
+            body["reviewer"] = {"identity": c.identity, "role": c.role, "key_id": c.key_id}
+            return {"body": body, "confirmation": {"phrase": RG.checkpoint_phrase(body), "method": "interactive"},
+                    "signature": c.sign(body)}
+        return RG.sign_checkpoint(body, c, lambda s: RG.checkpoint_phrase(body))
+
+    def checkpoint(root: Path, **kw) -> dict:
+        """... and adds it to the governance ref's list the workflow fetches ($ASMH_ARCHIVE_CHECKPOINTS)."""
+        rec = checkpoint_record(root, **kw)
+        have = json.loads(cps.read_text())["checkpoints"] if cps.exists() else []
+        cps.write_text(json.dumps({"format": RG.CHECKPOINTS_FORMAT, "checkpoints": have + [rec]}))
+        monkeypatch.setenv(RG.CHECKPOINTS_ENV, str(cps))
+        return rec
+    return SimpleNamespace(cred=cred, dev=dev, trust=trust, reg=reg, sign=sign, file=file, adopt=adopt,
+                           checkpoint=checkpoint, checkpoint_record=checkpoint_record, checkpoints=cps)
 
 
 @pytest.fixture
@@ -463,6 +505,7 @@ def test_a_valid_non_regression_passes_the_gate_with_per_root_counts(run, owner,
     run.ev.append_evidence(_evidence(run.producer))
     _archive(run, "a1")
     _write(run.tmp / "root-b", "b1", run)
+    owner.checkpoint(a)                                  # cp23 fix wave 2: the owner's signed chain head (setup)
     rc, out = _main(capsys, a)
     assert rc == 0 and "REPLAY: PASS" in out and "VACUOUS" not in out and "REPLAY ROOT: root-b" in out
     assert "owner-signed root of trust at inventory entry 0" in out
@@ -486,6 +529,7 @@ def test_a_writer_genesis_inventory_passes_only_after_the_owner_signs_its_adopti
     req = RA.adopt_inventory(a)["request"]
     rc, out = _main(capsys, "--adopt-inventory", "--yes", "--authorization", owner.file(owner.sign(req)), a)
     assert rc == 0 and "ADOPTED" in out
+    owner.checkpoint(a)                                  # cp23 fix wave 2: the owner's signed chain head (setup)
     rc, out = _main(capsys, a)
     assert rc == 0 and "REPLAY: PASS" in out
 
@@ -504,6 +548,10 @@ def test_a_true_first_bootstrap_is_owner_signed_and_reported_no_history(run, own
     assert rc == 2 and "bound to another root" in out and not RA.seal_key_path().exists()
     signed = owner.sign(req)
     rc, out = _main(capsys, "--first-bootstrap", "--authorization", owner.file(signed), a)
+    # cp23 fix wave 2: the bootstrap is written, but no gate pass until the owner signs the new chain's head
+    assert rc == 1 and "NO_HISTORY" in out and "NOT regression coverage" in out and "NO_CHECKPOINT" in out
+    owner.checkpoint(a)
+    rc, out = _main(capsys, a)
     assert rc == 0 and "NO_HISTORY" in out and "NOT regression coverage" in out and "REPLAY: PASS (VACUOUS)" in out
     rec = RG.require_gate_pass(repo=ROOT)
     assert rec["history"] == RA.NO_HISTORY and rec["vacuous"] and rec["bound_positives"] == 0

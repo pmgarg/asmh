@@ -95,6 +95,17 @@ A first bootstrap is reported as NO_HISTORY, never as regression coverage:
       (an inventory written before CP22-04: the owner vouches for the chain as it is)
   python tools/replay_checks.py --migrate-root DEST [--yes --authorization F] [ARCHIVE_ROOT]
       (every committed archive moved to DEST; a copy left or restored in the old root is never committed again)
+
+Checkpoint 23 fix wave 2 (F-EVALS-01 R1/R2/R3): the runner's seal key authenticates nothing against a process of the
+runner's own OS account (it can roll the chain back, cut entries and re-MAC it, or rebuild it). A gate pass therefore
+also needs the OWNER-SIGNED ARCHIVE CHAIN CHECKPOINT of this runner and root from the protected governance ref
+(governance/archive-chain-checkpoints.json on governance/phase1-controls, fetched by the workflow to the runner's temp
+directory and named by $ASMH_ARCHIVE_CHECKPOINTS): the latest generation, inside its window, with the current chain
+extending its signed head by at most its max_tail entries. Without one the gate FAILS (fail closed):
+
+  python tools/replay_checks.py --checkpoint-request [ARCHIVE_ROOT]
+      (prints the chain head REQUEST; the owner signs it with `tools/reviewer_cli.py archive-checkpoint --request FILE
+       --generation N [--max-tail K]` and adds the record to the governance ref's list)
 """
 import json
 import os
@@ -304,6 +315,7 @@ def _roots_lines(r: dict) -> None:
                                            f"{inv.get('root_of_trust')}" if inv.get("owner_authorized") else
                                            "NOT owner-authorized: " + "; ".join(inv.get("authorization_problems")
                                                                                 or ())))
+    _checkpoint_line(inv)
 
 
 def _inventory_line(inv: dict) -> str:
@@ -335,6 +347,43 @@ def _trust():
         print("REPLAY: the governance reviewer register holds no ACTIVE OWNER_APPROVER key: no owner invalidation can "
               "release a blocking case (fail closed)")
     return ReviewerTrust(reg)
+
+
+def _checkpoints():
+    """cp23 fix wave 2 (F-EVALS-01): the owner's signed archive chain-head checkpoints from the PROTECTED governance ref
+    ($ASMH_ARCHIVE_CHECKPOINTS, fetched by the workflow to the runner's temp directory; never the dispatched
+    checkout's). None (the gate fails closed) without them."""
+    from asmh.evals import replay_gate as RG
+    recs, probs = RG.governance_checkpoints(os.environ.get(RG.CHECKPOINTS_ENV), checkout=ROOT)
+    for p in probs:
+        print(f"REPLAY CHECKPOINT: {p}; the paid gate fails closed")
+    return recs
+
+
+def _checkpoint_line(inv: dict) -> None:
+    cp = inv.get("checkpoint") or {}
+    if inv.get("bootstrap") or not cp:
+        return
+    if cp.get("ok"):
+        print(f"REPLAY CHECKPOINT: the archive chain extends the owner's signed head (generation {cp.get('generation')}"
+              f", entry {(cp.get('head') or {}).get('seq')}, {cp.get('tail')} entry(ies) since)")
+    else:
+        print("REPLAY CHECKPOINT: NOT anchored: " + "; ".join(cp.get("problems") or ()))
+
+
+def _checkpoint_request(root: Path) -> int:
+    """cp23 fix wave 2: print the archive chain checkpoint REQUEST for the owner to sign (dry run; writes nothing)."""
+    from asmh.evals.run_archive import InventoryError, checkpoint_request
+    try:
+        req = checkpoint_request(root, checkpoints=_checkpoints(), trust=_trust())
+    except InventoryError as e:
+        print(f"REFUSED: no checkpoint request: {e}")
+        return 1
+    print("CHECKPOINT REQUEST (the owner signs it with `tools/reviewer_cli.py archive-checkpoint --request FILE "
+          "--generation N`, only after a passing replay of this chain, and adds the signed record to "
+          "governance/archive-chain-checkpoints.json on governance/phase1-controls):")
+    print(json.dumps(req, indent=1, sort_keys=True))
+    return 0
 
 
 def _gate_pass(r: dict) -> int:
@@ -427,6 +476,9 @@ def _main(argv=None) -> int:
         if yes:
             args.remove("--yes")
         return _record_legacy(Path(args[0]) if args else Path.home() / "asmh-run-archive", yes)
+    if "--checkpoint-request" in args:
+        args.remove("--checkpoint-request")
+        return _checkpoint_request(Path(args[0]) if args else Path.home() / "asmh-run-archive")
     if "--retire-key" in args:
         args.remove("--retire-key")
         yes = "--yes" in args
@@ -443,6 +495,7 @@ def _main(argv=None) -> int:
         args.remove("--first-bootstrap")
     root = Path(args[0]) if args else Path.home() / "asmh-run-archive"
     trust = _trust()
+    checkpoints = _checkpoints()
     if bootstrap:
         refused = _first_bootstrap(root, auth, trust)   # C1-05 / CP22-04: the owner's signed act, then the replay
         if refused is not None:
@@ -451,7 +504,7 @@ def _main(argv=None) -> int:
         # CP21-03: a missing root is a first bootstrap only while nothing says this runner committed archives there
         # (or anywhere else it keeps archives): the same replay, over an empty root, decides it. C1-05: and even then
         # only through the owner's explicit --first-bootstrap (BOOTSTRAP_UNCONFIRMED otherwise)
-        r = replay(root, invalidations=inv, trust=trust)
+        r = replay(root, invalidations=inv, trust=trust, checkpoints=checkpoints)
         if r["inventory"]["bootstrap"]:
             return _bootstrap_unconfirmed(root, r["inventory"])
         _roots_lines(r)
@@ -471,7 +524,7 @@ def _main(argv=None) -> int:
               f"{r['inventory']['status']})")
         print(f"{VACUOUS} (no archive)")
         return _gate_pass(r)
-    r = replay(root, invalidations=inv, trust=trust)
+    r = replay(root, invalidations=inv, trust=trust, checkpoints=checkpoints)
     write_private_report(root, r)
     print(json.dumps(public_summary(r), indent=1))
     a = r["authority"]
@@ -512,6 +565,11 @@ def _main(argv=None) -> int:
                   f"{x['obligation']} refused by {', '.join(x['refused_by']) or '(no check named)'}: fix the check, "
                   "or, only if the test is defective, the owner signs an invalidation of exactly this case "
                   "(tools/reviewer_cli.py replay-invalidation)")
+    legacy = [x for x in cases if x.get("classification") == "LEGACY_UNROUTABLE"]
+    if legacy:
+        print(f"REPLAY: LEGACY_UNROUTABLE {len(legacy)} case(s): their archived requirement rows carry no K5 "
+              "kind/statement, so the current route check cannot be replayed on them (listed, non-blocking, never a "
+              "bound positive)")
     strengthened = [x for x in cases if x.get("classification") == "STRENGTHENED"]
     if strengthened:
         print(f"REPLAY: STRENGTHENED {len(strengthened)} refusal(s) of tests without verified PASS evidence by new "

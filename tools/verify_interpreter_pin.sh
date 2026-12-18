@@ -11,8 +11,10 @@
 #      interpreter or the same bytes at another path are refused), and for a venv its pyvenv.cfg `home` is that
 #      executable's directory (otherwise the standard library would be loaded from `home`);
 #   3. the installation's manifest digest (asmh.evals.interpreter_pin.manifest_shell: every entry's type, mode, path,
-#      link target and every file's and link target's SHA-256 under the pinned roots, bytecode caches excluded)
-#      equals the pinned manifest_sha256 and entry count (a planted, edited, added or removed file is refused).
+#      link target and every file's and link target's SHA-256 under the pinned roots, bytecode caches INCLUDED:
+#      cp23 fix wave 2, P2-EVALS-01) equals the pinned manifest_sha256 and entry count (a planted, edited, added or
+#      removed file, a planted __pycache__/*.pyc too, is refused). The Python steps after it run with -B and a fresh
+#      pycache_prefix, so no bytecode cache of the installation is ever loaded or written by them.
 # Exit 0 and "ok: ..." only then; exit 1 with "refused: ..." on stderr otherwise.
 set -eu
 LC_ALL=C
@@ -65,10 +67,10 @@ $entry
 EOF
 [ $# -gt 0 ] && [ "$inroot" = yes ] || refuse "the pinned entry for $exe has no root holding it"
 
-got=$( { find "$@" -name __pycache__ -prune -o ! -type d -printf '%y %m %p -> %l\n' | sort
-         find "$@" -name __pycache__ -prune -o -xtype f -print0 | sort -z | xargs -0 -r sha256sum; } | sha256sum)
+got=$( { find "$@" ! -type d -printf '%y %m %p -> %l\n' | sort
+         find "$@" -xtype f -print0 | sort -z | xargs -0 -r sha256sum; } | sha256sum)
 got=${got%% *}
-got_n=$(find "$@" -name __pycache__ -prune -o ! -type d -print | wc -l)
+got_n=$(find "$@" ! -type d -print | wc -l)
 [ "$got" = "$want" ] && [ "$got_n" = "$want_n" ] \
   || refuse "the interpreter installation $* differs from its pin (manifest sha256:$got with $got_n entries; pinned sha256:$want with $want_n)"
 echo "ok: $exe is the pinned interpreter (manifest sha256:$got, $got_n entries)"

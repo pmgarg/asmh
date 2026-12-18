@@ -238,6 +238,8 @@ def test_replay_checks_fails_on_the_new_class_and_records_a_gate_pass_only_when_
     trust, reg = _gov_trust(tmp_path, owner_entry)
     from tests.dev.test_cp23_archive_roots import owner_adopts   # CP22-04: the gate pass needs the owner's root of
     owner_adopts(run.tmp / "archive", owner, trust)              # trust (setup only)
+    from tests.dev.test_cp23_archive_roots import owner_checkpoint   # cp23 fix wave 2: and the owner's signed
+    owner_checkpoint(run.tmp / "archive", owner, tmp_path, monkeypatch)   # chain-head checkpoint (setup only)
     f = tmp_path / "invalidated.json"
     f.write_text(json.dumps({"format": INVALIDATIONS_FORMAT, "entries": [_sign(_case(d), owner)]}))
     assert rc.main([str(run.tmp / "archive"), "--invalidations", str(f)]) == 1      # no register: the block holds
@@ -262,6 +264,8 @@ def test_a_gate_pass_is_bound_to_the_commit_the_run_and_the_time(run, monkeypatc
     owner_entry, owner = _ssh(tmp_path, "the-owner")             # trust (setup only)
     trust, _ = _gov_trust(tmp_path, owner_entry)
     owner_adopts(run.tmp / "archive", owner, trust)
+    from tests.dev.test_cp23_archive_roots import owner_checkpoint   # cp23 fix wave 2 (setup only)
+    owner_checkpoint(run.tmp / "archive", owner, tmp_path, monkeypatch)
     r = replay(run.tmp / "archive", trust=trust)
     assert r["ok"]
     commit = RG.checkout_commit(ROOT)
@@ -305,6 +309,9 @@ def trusted(monkeypatch):
 
 def test_every_paid_entry_point_refuses_without_a_fresh_passing_replay(tmp_path, monkeypatch, trusted, capsys):
     """No passing replay record on the runner: each paid entry stops before anything paid is composed or read."""
+    # cp23 fix wave 2 (test isolation): the real-model driver locks <state root>/<id>; never the shared default
+    # /var/tmp/asmh-rs (a concurrent regression run holds it)
+    monkeypatch.setenv(TR.STATE_ROOT_ENV, str(tmp_path / "run-state"))
     assert not RG.gate_pass_path().exists()
     gov = tmp_path / "runner-temp" / "model-spend.json"
     gov.parent.mkdir(parents=True)
@@ -382,6 +389,21 @@ def test_the_owner_signs_one_blocking_case_from_the_private_report_with_the_cli(
                               "CP22-04", "--credential-file", str(tmp_path / "keys/the-owner.cred"), "--out",
                               str(adopt)], confirm=phrase) == 0
     assert _replay_checks().main(["--adopt-inventory", "--yes", "--authorization", str(adopt), str(root)]) == 0
+    capsys.readouterr()
+    # cp23 fix wave 2 (setup): and the owner's signed chain-head checkpoint, with the same CLI (--checkpoint-request
+    # -> reviewer_cli archive-checkpoint -> the governance ref's list, fetched to $ASMH_ARCHIVE_CHECKPOINTS)
+    assert _replay_checks().main(["--checkpoint-request", str(root)]) == 0
+    o = capsys.readouterr().out
+    creq = tmp_path / "checkpoint-request.json"
+    creq.write_text(o[o.index("{"):])
+    cp = tmp_path / "checkpoint.json"
+    assert reviewer_cli.main(["archive-checkpoint", "--request", str(creq), "--generation", "1", "--reason",
+                              "after the adoption", "--ref", "cp23-fix2", "--credential-file",
+                              str(tmp_path / "keys/the-owner.cred"), "--out", str(cp)], confirm=phrase) == 0
+    cps = tmp_path / "runner-temp" / "archive-chain-checkpoints.json"
+    cps.parent.mkdir(parents=True, exist_ok=True)
+    cps.write_text(json.dumps({"format": RG.CHECKPOINTS_FORMAT, "checkpoints": [json.loads(cp.read_text())]}))
+    monkeypatch.setenv(RG.CHECKPOINTS_ENV, str(cps))
     capsys.readouterr()
     f = tmp_path / "invalidated.json"
     f.write_text(json.dumps({"format": INVALIDATIONS_FORMAT, "entries": [signed]}))

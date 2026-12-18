@@ -123,3 +123,128 @@ None to K-contracts or schemas. New public names:
 - `owner_authority(..., key=None, now=None)`, which returns `root_of_trust_current`
 - the replay result field `inventory.root_of_trust_current`
 - `replay_gate.runner_state_problems`, `FREE_RUNNER_MARKER`
+
+---
+
+# Fix wave 2 (pass-2 review `impl/phase1-ws-a/cp23/pass2-evals.md`): external anchor of the archive chain
+
+Status: code side implemented on branch cp23-gb; the governance/workflow side is in the protected patch
+`impl/phase1-ws-a/cp23/cp23-all-workflows-v2.patch` (owner applies). F-EVALS-01 stays **OPEN (P1, P0 before paid)**
+until the owner (a) applies the patch, (b) puts `governance/archive-chain-checkpoints.json` on
+`governance/phase1-controls`, and (c) signs the first checkpoint of each paid runner. Until then the paid gate FAILS
+CLOSED (`NO_CHECKPOINT`). No story is marked ACCEPTED or CANDIDATE_READY.
+
+## Correction of the fix-wave-1 text above
+
+Pass 2 showed three chains the runner-local checks cannot tell from the honest one, all reachable by any process of
+the runner's OS account (it can read the seal key):
+
+- **R1** roll the chain back to its genuine genesis (within the bootstrap's 24 h window);
+- **R2** cut the regressing run's `prepare`/`commit` entries out of the honest chain, re-chain and re-MAC it, rewrite
+  the head and the witness (any time, no owner record needed);
+- **R3** wipe, write a back-dated genesis carrying an expired genuine bootstrap, then one self-made archive (the
+  NO_HISTORY currency rule is bypassed by the history this creates).
+
+The sentences above "A wipe followed by reuse of an old genuine bootstrap therefore never opens the gate" and the
+fix-wave-1 test docstring "OLDER COPY refused at the gate" were wrong for R3; the residual was wider than declared
+(R2). A MAC key held by the same OS user cannot close this class: the anchor must be something that user cannot write.
+
+## Change (code, branch cp23-gb)
+
+**Owner-signed archive chain-head checkpoint** (`asmh.evals.replay_gate`, format `asmh-archive-chain-checkpoint/1`):
+
+- The runner prints the request with `python tools/replay_checks.py --checkpoint-request [ARCHIVE_ROOT]`
+  (`run_archive.checkpoint_request`). The request carries:
+  - `runner`: `runner_binding()`, recomputed;
+  - `root`: the archive root's digest, and `root_name`;
+  - `key_id`: the seal key id;
+  - `genesis`: the hash of the chain's genesis entry;
+  - `head`: `{seq, hash}` of the current VALID inventory;
+  - `extends`: whether the chain extends the latest verified earlier checkpoint, shown to the owner.
+- The owner signs it with `tools/reviewer_cli.py archive-checkpoint --request FILE --generation N [--max-tail K]
+  --reason --ref --credential-file --out`. It is OWNER_APPROVER only and needs the typed confirmation phrase. The
+  record adds:
+  - `generation` (an integer of at least 1);
+  - `max_tail` (0..64, default 0);
+  - a validity window of at most 7 days;
+  - a random `nonce`;
+  - the reviewer.
+- The owner adds the record to the `checkpoints` list of `governance/archive-chain-checkpoints.json`
+  (`asmh-archive-chain-checkpoints/1`) on the protected ref `governance/phase1-controls`.
+- The paid workflows fetch that file to `$RUNNER_TEMP` as `$ASMH_ARCHIVE_CHECKPOINTS`, the same trust path as the
+  reviewer register. `replay_gate.governance_checkpoints` refuses a path inside the dispatched checkout.
+
+**Gate.** `replay()` reports `inventory.checkpoint` (`replay_gate.archive_checkpoint_status`), and `record_gate_pass`
+refuses unless it is ok. The status is ok only when all of these hold:
+
+1. At least one checkpoint names THIS runner and root. Both are recomputed: a checkpoint of another runner or root
+   never applies.
+2. Every checkpoint of this runner and root verifies against the governance register: the role, the phrase and the
+   signature. A forged or altered one in the list fails closed.
+3. The anchor is the latest generation, and it is unique. An older checkpoint is never used while a newer exists.
+4. The anchor is inside its signed window now.
+5. The current VALID chain has the signed key id and genesis hash, and holds the signed head hash at the signed
+   position. The hash chain makes that the whole signed prefix: nothing before the head was cut, rolled back or
+   rebuilt.
+6. The chain grew at most `max_tail` entries past the head.
+
+The gate pass record carries the checkpoint `{id, generation, head, tail}`, and `require_gate_pass` refuses a record
+without one.
+
+**Owner workflow.**
+
+- After a passing replay of a dispatched job, the owner signs the printed head before the next paid dispatch.
+- With `max_tail = 0`, which is recommended before paid, the owner signs after every run that archives.
+- A larger `max_tail` lets the chain grow K entries before the owner signs again. That is a stated residual (below).
+- A new runner, a first bootstrap, a rekey or a root migration produces a new chain or head, so the owner signs a new
+  checkpoint. Until then the gate fails closed.
+
+## Residuals (open, stated)
+
+1. **Entries after the signed head** (at most `max_tail`) are protected only by the runner key. A runner-user process
+   can cut them, which is R2 restricted to the tail. With `max_tail = 0` there is no tail at gate time.
+2. **Gate-pass file and in-job TOCTOU.** The gate-pass file is MAC-only. A runner-user process can write one directly,
+   skipping the replay. It now has to name a checkpoint id, but `require_gate_pass` does not re-run the replay. A
+   same-user process can also alter the `$RUNNER_TEMP` copies of the register and checkpoint list between steps.
+   Both are the F-EVALS-05 account-separation class: the owner's runner set-up (its own OS user or host) remains the
+   control and is not verifiable in code.
+3. **The owner signs what the runner prints.** The owner must sign only a head that a passing replay of a dispatched
+   job printed and that extends the previous checkpoint. The CLI shows the runner's `extends` claim, but that claim
+   is runner-computed.
+4. **`retired-keys.json`** (MAC-only FOREIGN_KEY to UNCONFIRMED) is unchanged. Its archives are, however, now inside
+   the anchored chain prefix: retire and rekey entries before the head cannot be removed or re-written.
+
+## Contract delta (minimal)
+
+There is no K-contract or schema change. The new public names are:
+
+- `replay_gate`:
+  - `CHECKPOINT_FORMAT`, `CHECKPOINTS_FORMAT`, `CHECKPOINTS_ENV`, `CHECKPOINTS_GOVERNANCE_PATH`,
+    `CHECKPOINT_MAX_TAIL`, `CHECKPOINT_MAX_VALID_S`, `CHECKPOINT_SIGNER_ROLES`
+  - `archive_checkpoint_status`, `checkpoint_body`, `checkpoint_id`, `checkpoint_phrase`,
+    `checkpoint_signature_problems`, `checkpoint_summary`, `governance_checkpoints`, `sign_checkpoint`
+- `run_archive`:
+  - `checkpoint_request`
+  - `replay(..., checkpoints="env")`
+  - the replay field `inventory.checkpoint`
+  - `LEGACY_UNROUTABLE` (P2-EVALS-03)
+- The gate-pass record field `checkpoint`.
+- CLI: `replay_checks.py --checkpoint-request` and `reviewer_cli.py archive-checkpoint`.
+- Governance file (new, on `governance/phase1-controls`): `governance/archive-chain-checkpoints.json`.
+
+## Governance / workflow side (protected; in `cp23-all-workflows-v2.patch`)
+
+The patch makes these changes:
+
+- `governance/archive-chain-checkpoints.json`, with an empty list, so the paid gate fails closed.
+- In each of the four paid workflows:
+  - a step that fetches the checkpoint list from `governance/phase1-controls` to
+    `$RUNNER_TEMP/archive-chain-checkpoints.json`;
+  - `ASMH_ARCHIVE_CHECKPOINTS` on every replay step;
+  - the replay itself runs with `-B` and a fresh `PYTHONPYCACHEPREFIX`.
+
+Owner steps:
+
+1. Apply the patch.
+2. Commit `governance/archive-chain-checkpoints.json` to `governance/phase1-controls`.
+3. Dispatch a replay, run `--checkpoint-request` on the runner, sign the request, and add the record to the list.

@@ -48,7 +48,7 @@ INSTALLER_WRITTEN = ("BUILD", "lib/python*/EXTERNALLY-MANAGED", "lib/python*/_sy
 def _query(python: str) -> dict:
     code = ("import sys,json;print(json.dumps({'version':sys.version.split()[0],"
             "'cache_tag':sys.implementation.cache_tag,'base_prefix':sys.base_prefix,'path':sys.path}))")
-    out = subprocess.run([python, "-I", "-S", "-c", code], capture_output=True, text=True, check=True, timeout=60,
+    out = subprocess.run([python, "-I", "-S", "-B", "-c", code], capture_output=True, text=True, check=True, timeout=60,
                          env={"PATH": "/usr/bin:/bin"}).stdout
     return json.loads(out)
 
@@ -88,6 +88,24 @@ def _manifest_entries(roots: list[str]) -> list[tuple[str, str, str]]:
     return out
 
 
+def _bytecode_cache(path: str, kind: str) -> bool:
+    """A regular ``__pycache__/*.pyc`` file (compiled at install time: py3compile, or the archive's own caches)."""
+    parts = path.split("/")
+    return kind == "f" and len(parts) >= 2 and parts[-2] == "__pycache__" and parts[-1].endswith(".pyc")
+
+
+def _caches_line(caches: list) -> list[str]:
+    """cp23 fix wave 2 (P2-EVALS-01): the bytecode caches present at pin time are PINNED by their bytes (in the
+    manifest: a planted, edited, added or removed one is refused later) but not vouched for by the provenance (dpkg
+    lists no .pyc; a .pyc cannot be reproduced byte for byte). The gate and the paid steps never load them: they run
+    with -B and a fresh pycache_prefix."""
+    if not caches:
+        return []
+    d = hashlib.sha256("".join(f"{v}  {p}\n" for p, v in sorted(caches)).encode()).hexdigest()
+    return [f"bytecode caches pinned as present at pin time (not from provenance; never loaded by the gate or the "
+            f"paid steps: -B, fresh pycache_prefix): {len(caches)} files sha256:{d}"]
+
+
 def archive_problems(root: str, archive: str, sha: str) -> tuple[list[str], list[str]]:
     """(problems, provenance lines): the standalone installation at `root` against the release archive."""
     got = hashlib.sha256(Path(archive).read_bytes()).hexdigest()
@@ -105,8 +123,12 @@ def archive_problems(root: str, archive: str, sha: str) -> tuple[list[str], list
                 members[parts[1]] = ("l", m.linkname)
     problems, prov = [], [f"python-build-standalone {Path(archive).name} sha256:{got}"]
     seen = set()
+    caches = []
     for path, kind, val in _manifest_entries([root]):
         rel = path[len(root) + 1:]
+        if _bytecode_cache(rel, kind):
+            caches.append((rel, val))
+            continue
         seen.add(rel)
         if members.get(rel) == (kind, val):
             continue
@@ -119,7 +141,7 @@ def archive_problems(root: str, archive: str, sha: str) -> tuple[list[str], list
             continue
         problems.append(f"{rel}: {'not in the archive' if rel not in members else 'differs from the archive'}")
     problems += [f"{rel}: in the archive, missing from the installation" for rel in sorted(set(members) - seen)]
-    return problems, prov
+    return problems, prov + _caches_line(caches)
 
 
 def dpkg_problems(roots: list[str], info: str = "/var/lib/dpkg") -> tuple[list[str], list[str]]:
@@ -147,8 +169,11 @@ def dpkg_problems(roots: list[str], info: str = "/var/lib/dpkg") -> tuple[list[s
                 owner.setdefault(bits[0], (bits[1], pkg or "?"))
         elif not line.startswith(" "):
             in_conf = False
-    problems, used = [], set()
+    problems, used, caches = [], set(), []
     for path, kind, _val in _manifest_entries(roots):
+        if _bytecode_cache(path, kind):
+            caches.append((path, _val))
+            continue
         target = os.path.realpath(path) if kind == "l" else path
         if kind == "l" and not os.path.isfile(target):
             continue
@@ -166,7 +191,7 @@ def dpkg_problems(roots: list[str], info: str = "/var/lib/dpkg") -> tuple[list[s
             problems.append(f"{path}: differs from package {hit[1]} (md5 {md5} != {hit[0]})")
         used.add(hit[1].split(":")[0])
     prov = ["debian packages " + ", ".join(f"{p}={versions.get(p, '?')}" for p in sorted(used))]
-    return problems, prov
+    return problems, prov + _caches_line(caches)
 
 
 def make(python: str, archive: str | None, archive_sha: str | None, use_dpkg: bool, label: str | None) -> int:

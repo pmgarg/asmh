@@ -814,7 +814,9 @@ def test_a_replay_with_no_bound_positive_says_the_gate_is_vacuous(run, capsys, m
     assert r["authority"] == {"PASS": 0, "UNCONFIRMED": 1, "EXCLUDED": 0}
     s = public_summary(r)
     assert s["vacuous"] and s["bound_positives"] == 0
-    _owner(run.tmp, monkeypatch).adopt(run.tmp / "archive")      # CP22-04: a gate pass needs the owner's root of trust
+    o = _owner(run.tmp, monkeypatch)
+    o.adopt(run.tmp / "archive")      # CP22-04: a gate pass needs the owner's root of trust
+    o.checkpoint(run.tmp / "archive")  # cp23 fix wave 2: and the owner's signed checkpoint of the chain head
     assert _replay_checks().main([str(run.tmp / "archive")]) == 0                 # non-blocking ...
     out = capsys.readouterr().out
     assert RA.VACUOUS == "REPLAY GATE VACUOUS: 0 bound positives"
@@ -833,7 +835,9 @@ def test_a_replay_with_bound_positives_states_their_number_and_is_not_vacuous(ru
     _accepting(monkeypatch)
     r = replay(run.tmp / "archive")
     assert r["ok"] and r["bound_positives"] == 1 and not r["vacuous"] and r["seals"] == {"SEALED": 1}
-    _owner(run.tmp, monkeypatch).adopt(run.tmp / "archive")      # CP22-04: a gate pass needs the owner's root of trust
+    o = _owner(run.tmp, monkeypatch)
+    o.adopt(run.tmp / "archive")      # CP22-04: a gate pass needs the owner's root of trust
+    o.checkpoint(run.tmp / "archive")  # cp23 fix wave 2: and the owner's signed checkpoint of the chain head
     assert _replay_checks().main([str(run.tmp / "archive")]) == 0
     out = capsys.readouterr().out
     assert "REPLAY AUTHORITY: 1 bound positive case(s) (PASS authority) of 1 case(s)" in out
