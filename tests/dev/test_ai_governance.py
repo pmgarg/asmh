@@ -44,6 +44,7 @@ def test_profile_needs_every_element_with_a_named_human_owner():
 
 
 def test_at_fr_pol_12_uninventoried_or_unqualified_model_is_refused(inv):
+    """Proves AT-FR-POL-12 (component): uninventoried model refused."""
     g, up = gw(inv)
     with pytest.raises(PolicyDenied, match="NOT_QUALIFIED"):
         g.handle("/v1/messages", {}, req("claude-haiku-5-5"))
@@ -56,6 +57,7 @@ def test_at_fr_pol_12_uninventoried_or_unqualified_model_is_refused(inv):
 
 
 def test_at_fr_pol_12_model_change_requires_requalification(inv):
+    """Proves AT-FR-POL-12 (component): model change needs requalification."""
     inv.qualify(provider="api.anthropic.com", model_id="claude-haiku-5-5", model_version="2026-10-01",
                 evidence=["probe-1"], actor=OWNER, at=AT)
     g, up = gw(inv, version="2026-12-01")                       # provider now serves a different version

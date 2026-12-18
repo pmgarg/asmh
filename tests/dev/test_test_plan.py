@@ -38,6 +38,7 @@ def plan():
 
 
 def test_risk_based_levels_techniques_and_exit_criteria():
+    """Proves AT-FR-VR-29 (component): risk-based levels, techniques, exit criteria."""
     p = {o.ref: o for o in plan().obligations}
     assert TP.risk_priority(RISKS[0]) == "HIGH" and TP.risk_priority(RISKS[1]) == "MEDIUM" and TP.risk_priority(RISKS[2]) == "LOW"
     assert p["R-typo"].levels == ("unit",) and p["R-typo"].techniques == ("equivalence_partitioning",)
@@ -50,6 +51,7 @@ def test_risk_based_levels_techniques_and_exit_criteria():
 
 
 def test_nfrs_need_a_25010_characteristic_and_measurable_acceptance():
+    """Proves AT-FR-VR-29 (component): NFR as 25010 characteristic."""
     p = {o.ref: o for o in plan().obligations}
     assert p["NFR-LAT"].exit_criteria == ("PERFORMANCE_EFFICIENCY: p95 submit latency <= 300 ms measured by the controller",)
     for bad in ({"characteristic": "SPEED"}, {"metric": ""}, {"comparator": "=="}, {"target": float("nan")},
@@ -73,6 +75,7 @@ def test_inputs_are_checked_and_the_plan_goes_stale_when_they_change():
 
 
 def test_profile_checks_must_match_the_executable_profile():
+    """Proves AT-FR-VR-29 (component): Web/SaaS profile checks."""
     with pytest.raises(ValidationError):
         TP.derive_test_plan(PID, RISKS, NFRS, dict(WEB, extra_checks=WEB["extra_checks"][:-1]))   # a check dropped
     with pytest.raises(ValidationError):
@@ -87,6 +90,7 @@ def test_profile_checks_must_match_the_executable_profile():
 
 # ------------------------------------------------------------------ missing environment fails, never skipped
 def test_missing_e2e_environment_fails_the_check_and_the_gate():
+    """Proves AT-FR-VR-29 (component): missing environment fails."""
     p = plan()
     no_browser = dict(ENV_ALL, browser=False)
     per = TP.profile_check_outcomes(p, no_browser, ALL_PASS)

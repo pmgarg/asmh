@@ -73,6 +73,7 @@ def refused(f):
 
 # ---------------------------------------------------------------------------------------------------------- FA-J04
 def test_fa_j04_a_p_b_c_d_lifecycle():
+    """Proves AT-FR-VR-31: FA-J04-a, -b, -c, -d rejected and FA-J04-p accepted."""
     clk = Clock()
     R = registry(clock=clk)
     a1 = calibrate(R)
@@ -93,6 +94,7 @@ def test_fa_j04_a_p_b_c_d_lifecycle():
 
 
 def test_fa_j04_e_f_p2_risk_class_breakdown():
+    """Proves AT-FR-VR-31: FA-J04-e/f (risk subsets) rejected, -p2 accepted."""
     R = registry()
     calibrate(R)
     assert R.qualification("j04", JUDGE, "CRITICAL") == (False, "calibration has no CRITICAL risk-class breakdown")   # J04-e
@@ -114,6 +116,7 @@ def test_fa_j04_e_f_p2_risk_class_breakdown():
 
 
 def test_weak_high_subset_backed_by_items_does_not_qualify_high_jobs():
+    """Proves AT-FR-VR-31: weak HIGH subset refused."""
     R = registry()
     sets = item_sets(R, "weak-high", 80, 80, risk_class=None) + item_sets(R, "high", 5, 5, risk_class="HIGH")
     R.calibrate("fam", JUDGE, {"tp": 85, "fn": 0, "fp": 0, "tn": 85, "abstain": 0}, dict(TH),

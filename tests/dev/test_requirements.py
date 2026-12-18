@@ -667,6 +667,7 @@ def test_simulated_answers_are_not_stakeholder_statements():
 
 
 def test_ambiguous_or_unverifiable_requirement_blocks_spec(env):
+    """Proves AT-FR-RQ-13 clause 1: ambiguous + unverifiable set blocked."""
     svc, *_ = env
     a = svc.draft(ELICIT, body(), idempotency_key="a")
     b = svc.draft(ELICIT, body(title="Reject expense"), idempotency_key="b")
