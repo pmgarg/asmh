@@ -68,7 +68,7 @@ from asmh.sched.convergence import ProjectCapabilities
 from asmh.sched.design_stage import (DesignStageController, DesignStagePredicates, approved_criteria,
                                     approved_criterion_texts, artifact_binds, compilation_of)
 from asmh.arch.api import current_design_record
-from asmh.sched.proposals import ProposalPipeline, design_committers, planner_committers
+from asmh.sched.proposals import ProposalPipeline, committed_profiles, design_committers, planner_committers
 from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
 from asmh.sched.predicates import ControlPredicates
@@ -561,7 +561,9 @@ class ControlPlane:
     evidence_store_of: Callable[[str], Any] | None = None          # project -> B's EvidenceStore (T12, capabilities)
     current_versions_of: Callable[[str, Mapping], Any] | None = None   # (project, task data) -> CurrentVersions
     criterion_results: Callable | None = None                      # capability register evidence per criterion
-    profiles_of: Callable[[str], Any] = lambda _pid: ()            # project -> active profiles (threat model rule)
+    # project -> active profiles (threat model rule, K6 project.profile). None (default): the project's committed
+    # profile_ids, read from the same view as the decision (cp22 Fe2e-05: never "no profile" by default)
+    profiles_of: Callable[[str], Any] | None = None
     trace_impact: Callable | None = None                           # replanner impact; default B's trace_impact
     revoked_evidence: Callable[[], Any] | None = None              # signed revocations over the project stores (A11)
     waiver_authority: Any = None                                   # B WaiverAuthority (signed owner authorization)
@@ -631,8 +633,7 @@ class ControlPlane:
         self.subject_binds = {"project": project_binds, "artifact": _first_binds(design_binds, artifact_binds),
                               "task": task_binds,
                               "side_effect_intent": intent_binds,       # I06/I09 ESCALATION, I07 resolution
-                              "requirement": compose_binds(requirement_binds,
-                                                           threat_model.spec_binds_provider(self.profiles_of)),
+                              "requirement": compose_binds(requirement_binds, self._spec_binds),
                               "protected_test": protected_test_binds(                   # D: TEST_REVIEW (FR-VR-06)
                                   lambda pid: self.protected_store_of(pid) if self.protected_store_of else None),
                               # D/B: the human TEST_REVIEW after EXIT's qualification packet (CR-0024 C7/C8): the
@@ -1404,6 +1405,20 @@ class ControlPlane:
             return None
         return {"subject": subject, **part, "data_classes": [], "history": {"prior_denials_same_params": 0}}
 
+    def _profiles(self, view: Any, pid: str) -> tuple[str, ...]:
+        """Fe2e-05: the project's active profiles: the composed port when given, else its committed profile_ids (an
+        unknown project or a malformed list is refused: PolicyDenied)."""
+        if self.profiles_of is not None:
+            return tuple(self.profiles_of(pid) or ())
+        prj = view.projection("project", pid)
+        if prj is None:
+            raise PolicyDenied(f"project {pid} is unknown: its profile is unknown (fail closed)")
+        return committed_profiles(thaw(prj.data))
+
+    def _spec_binds(self, view: Any, requirement_id: str) -> Any:
+        """D's SPEC threat-model binds (FR-VR-28 / S1.17.4) over the project's active profiles in the same view."""
+        return threat_model.spec_binds_provider(lambda pid: self._profiles(view, pid))(view, requirement_id)
+
     def _project_decision_part(self, view: Any, pid: str) -> dict[str, Any] | None:
         """The K6 input parts the plane knows about a project (project, budget, context.time), from committed state."""
         prj = view.projection("project", pid)
@@ -1412,7 +1427,7 @@ class ControlPlane:
         acc = budget_account(view, "project", pid) or {}
         lim, spent = acc.get("limits") or {}, acc.get("spent") or {}
         remaining = float(lim.get("cost_usd", 0)) - float(spent.get("cost_usd", 0)) if "cost_usd" in lim else 0.0
-        return {"project": {"id": pid, "profile": list(self.profiles_of(pid) or ()),
+        return {"project": {"id": pid, "profile": list(self._profiles(view, pid)),
                             "risk_class": prj.data.get("risk_class") or "MEDIUM", "lifecycle_state": prj.state},
                 "budget": {"remaining_usd": max(0.0, remaining)}, "context": {"time": self.clock.iso()}}
 

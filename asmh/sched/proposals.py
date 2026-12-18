@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, ReadView, record_digest, thaw
+from asmh.core.api import AsmhError, PolicyDenied, ReadView, record_digest, thaw
 from asmh.schemas import k5
 from asmh.sched.admission import PLANNING_MEMBERS, proposal_kinds
 from asmh.sched.leases import lease_of
@@ -65,13 +65,28 @@ Committer = Callable[[ProposalContext], Committed]
 Decide = Callable[[Mapping[str, Any]], Mapping[str, Any]]
 
 
+def committed_profiles(project_data: Mapping[str, Any] | None) -> tuple[str, ...]:
+    """Checkpoint 22 full review Fe2e-05: a project's active profiles are its committed K5 ``profile_ids`` (K4
+    ProjectCreate requires them; absent or empty = no profile). A value that is not a list of profile ids is an unknown
+    profile: refused (PolicyDenied, fail closed), never read as "no profile"."""
+    ids = (project_data or {}).get("profile_ids")
+    if ids is None:
+        return ()
+    if isinstance(ids, (str, bytes, Mapping)) or not isinstance(ids, (list, tuple)) or \
+            not all(isinstance(x, str) and x.strip() for x in ids):
+        raise PolicyDenied(f"the project's profile_ids {ids!r} are not a list of profile ids: its profile is unknown "
+                           f"(fail closed)")
+    return tuple(ids)
+
+
 class ProposalPipeline:
     """C02.9 over committed state. `committers` maps a proposal kind to its owner's committer; `decide` is B's policy
     decision point (PolicyEngine.decide); `profiles_of(project_id)` gives the active profiles (K6 input and the
-    profile restriction of a kind); `budget_of(view, run_id)` the run's remaining USD, when known."""
+    profile restriction of a kind; none given: the project's committed profile_ids, Fe2e-05); `budget_of(view,
+    run_id)` the run's remaining USD, when known."""
 
     def __init__(self, store: Any, *, committers: Mapping[str, Committer], decide: Decide,
-                 clock: Callable[[], datetime], profiles_of: Callable[[str], Any] = lambda _pid: (),
+                 clock: Callable[[], datetime], profiles_of: Callable[[str], Any] | None = None,
                  budget_of: Callable[[ReadView, str], float | None] | None = None):
         unknown = set(committers) - set(proposal_kinds())
         if unknown:
@@ -158,7 +173,11 @@ class ProposalPipeline:
             return None, [f"{kind} is not permitted for role {role!r} on a {task_kind} task (proposal-kinds.yaml)"]
         if task_kind == "VERIFICATION_JOB" and td.get("assurance_type") not in entry.get("assurance_types", ()):
             return None, [f"{kind} is not permitted for assurance type {td.get('assurance_type')!r}"]
-        profiles = list(self.profiles_of(run.project_id) or ())
+        try:
+            profiles = list(self.profiles_of(run.project_id) or ()) if self.profiles_of is not None else \
+                list(committed_profiles(thaw(pj.data)))
+        except PolicyDenied as e:
+            return None, [e.detail]
         if entry.get("profiles") and not set(entry["profiles"]) & set(profiles):
             return None, [f"{kind} needs one of the profiles {entry['profiles']}"]
         # 4. an owner committer
@@ -350,5 +369,5 @@ def _rejected(pid: Any, errors: list[str]) -> dict[str, Any]:
     return {"proposal_id": pid, "status": "REJECTED", "errors": [{"message": str(m)[:2000]} for m in errors]}
 
 
-__all__ = ["Committed", "Committer", "ProposalContext", "ProposalPipeline", "agent_of", "design_committers",
+__all__ = ["Committed", "Committer", "ProposalContext", "ProposalPipeline", "agent_of", "committed_profiles", "design_committers",
            "planner_committers"]

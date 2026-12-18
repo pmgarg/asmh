@@ -274,13 +274,15 @@ class QualifiedTrialRunner:
             if record is None:
                 execution_of = self._observed(a, lambda: project_budget_usd(self.cp, pid))
                 kw = dict(self.conductor_kw)
+                kw.pop("keep_ending_outcomes", None)                     # Fe2e-01: never switched off by a caller
                 self.test_review.inner = self.human                       # every other approval: the runner's human
                 workers = {**dict(kw.pop("workers", None) or {}), **self._plane_workers(pid),
                            "qualification test review": self.test_review.step}
                 conductor = Conductor(self.cp, pid, human=self.test_review, launcher=self.runtime,
                                       protected_sources=self.protected_sources(pid), authorization=a,
                                       protocol_of=self.protocol_of, trust_of=self.trust_of, execution_of=execution_of,
-                                      workers=workers, qualification=self.test_review.problems, **kw)
+                                      workers=workers, qualification=self.test_review.problems,
+                                      keep_ending_outcomes=True, **kw)       # cp22 Fe2e-01: what it signs is kept
                 rec = conductor.run()                                     # boundaries 2/3: continues its limits
                 if rec.outcome in WAITING_OUTCOMES:                       # CP19-06: open, resumable, not finished
                     return {"status": "WAITING", "trial_id": trial_id, "project_id": pid,

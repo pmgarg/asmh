@@ -57,7 +57,8 @@ CONDUCTOR = {"id": "asmh-trial-conductor", "kind": "service"}
 LIVE_RUN_STATES = frozenset({"REQUESTED", "STARTING", "RUNNING", "RESUMING", "CANCELLING"})
 TASK_DONE = frozenset({"SUCCEEDED", "CANCELLED", "INVALIDATED"})
 BUDGET_REASONS = frozenset({"BUDGET_EXHAUSTED", "budget.exhausted"})
-INFRA_FAILURES = frozenset({"SANDBOX_OR_INFRA", "INFRA_LIMIT", "INFRASTRUCTURE"})
+# cp22 Fe2e-03: ENVIRONMENT counts toward the infra limit (LLD C03.5) and D routes it to T10 INFRA_LIMIT
+INFRA_FAILURES = frozenset({"SANDBOX_OR_INFRA", "INFRA_LIMIT", "INFRASTRUCTURE", "ENVIRONMENT"})
 PHASE_REFUSAL = "is disabled until phase"          # asmh.core.enablement refusal text: release stays off in phase 1
 # The phase 1 completion facts (E10), in the order they are reported.
 COMPLETION_FACTS = ("project_in_verification", "p12_guards_pass", "verified_baseline", "system_verification_of_baseline",
@@ -65,6 +66,14 @@ COMPLETION_FACTS = ("project_in_verification", "p12_guards_pass", "verified_base
 LIMITS_RECORD = "trial_limits"
 AUTHORIZATION_RECORD = "trial_authorization"     # CP16-03: the authority a registered trial started under
 AUTHORITY_WITHDRAWN = "AUTHORITY_WITHDRAWN"      # its authority failed a recheck after it started: never a result
+
+
+def _infrastructure_errors() -> tuple[type[BaseException], ...]:
+    """Fe2e-04: exceptions that are infrastructure failures of the plane, not refusals: D's ExecutorUnavailable (no
+    isolated executor), and the operating-system and subprocess failures of the executors' own tooling."""
+    import subprocess
+    from asmh.verify.api import ExecutorUnavailable
+    return ExecutorUnavailable, OSError, subprocess.SubprocessError
 
 
 def _head_event(store: Any, project_id: str) -> dict | None:
@@ -98,6 +107,16 @@ def event_of(store: Any, project_id: str, event_id: str) -> dict | None:
                 return {"seq": int(ev.envelope["seq"]), "id": str(ev.envelope["id"]), "ts": str(ev.envelope["ts"])}
     return None     # re-review M08: a registered trial's limits and cumulative progress, durable
 FINAL_OUTCOMES = frozenset({"DONE", "EXIT_STATE", "ROUND_LIMIT", "WALL_LIMIT", AUTHORITY_WITHDRAWN})
+# Checkpoint 22 full review Fe2e-01 (CP18-04): on the production runner every other outcome but a wait for a person
+# also ENDS a registered trial (it signs it), so its conductor (keep_ending_outcomes) keeps it in the trial's limits
+# record like a final one: a crash before the execution record is signed resumes with that outcome, never re-runs the
+# trial. Elsewhere only the final ones are kept (a non-final outcome is a report; a later conductor may continue it).
+ENDING_OUTCOMES = frozenset({"STALLED", "BUDGET_EXHAUSTED", "INFRASTRUCTURE_FAILURE", "NO_PROGRESS"})
+KEPT_OUTCOMES = FINAL_OUTCOMES | ENDING_OUTCOMES
+# Fe2e-04: an infrastructure error (an executor outage) in this many consecutive rounds ends the trial
+# INFRASTRUCTURE_FAILURE even when the aborted attempts committed events (a transient error of one or two rounds is
+# retried by the next round)
+INFRA_ERROR_ROUNDS = 3
 # Router candidates from each project state (asmh/sched/triggers.py PROJECT), used only to explain a stall.
 STALL_PROBES = {"DISCOVERY": ("P02",), "REQUIREMENTS": ("P03", "P04"), "RESEARCH": ("P05",), "DESIGN": ("P07",),
                 "IMPLEMENTATION": ("P10",)}
@@ -172,7 +191,8 @@ class Conductor:
                  authorization: Any = None, authority: Callable[[], list[str]] | None = None,
                  protocol_of: Callable[[], Mapping[str, Any]] | None = None, trust_of: Callable[[], Any] | None = None,
                  execution_of: Callable[[], Mapping[str, Any]] | None = None, idle_limit_s: float | None = None,
-                 durable_limits: bool = False, qualification: Callable[[str], list[str]] | None = None):
+                 durable_limits: bool = False, qualification: Callable[[str], list[str]] | None = None,
+                 keep_ending_outcomes: bool = False):
         if jobs is None and callable(getattr(cp, "maintenance", None)):
             jobs = cp.maintenance(project_id)
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
@@ -195,6 +215,11 @@ class Conductor:
         # limits and counts in committed state too (record:trial_limits), so a restart after AWAITING_HUMAN continues
         # them, never resets them. A registered trial always does (M08).
         self.durable_limits = bool(durable_limits)
+        # checkpoint 22 full review Fe2e-01: the production runner (asmh.evals.production.QualifiedTrialRunner), which
+        # signs every outcome but a wait for a person as the trial's result, has its conductor keep those outcomes
+        # (ENDING_OUTCOMES) in the registered trial's limits record, so a crash before the signature resumes with the
+        # same outcome instead of re-running the trial
+        self.keep_ending_outcomes = bool(keep_ending_outcomes)
         # checkpoint 19 review CP19-05: the qualification gate of a trial that qualifies (a registered trial, or a
         # development drill of that path): fn(project_id) -> problems. While any remains the trial is not DONE (an
         # extra completion fact); its open human TEST_REVIEW requests make the conductor wait for the person.
@@ -240,7 +265,7 @@ class Conductor:
                 rec.human_wait_s += self._interrupted_wait(lim.get("wait_open_at"), rec.human_wait_s)
                 self._save(rec, round_open=None, wait_open_at=None,
                            interrupted=int(lim.get("interrupted") or 0) + 1)
-            if lim.get("outcome") in FINAL_OUTCOMES:
+            if lim.get("outcome") in KEPT_OUTCOMES:
                 rec.outcome, rec.final_state = lim["outcome"], self._project_state()
                 return self._end(rec)
         self._tokens = self._read_tokens(rec)
@@ -276,6 +301,15 @@ class Conductor:
             self._save(rec, round_open=rec.rounds)      # CP15-05: the round is committed as used before any work
             moved = self.round(rec)
             self._save(rec, round_open=None)
+            if self._infrastructure_rounds(rec) >= INFRA_ERROR_ROUNDS:
+                # Fe2e-04: the plane's infrastructure kept failing (each attempt it aborts may commit events, which
+                # would otherwise count as progress until the round limit graded the arm for an outage)
+                rec.final_state = self._project_state()
+                rec.outcome = "INFRASTRUCTURE_FAILURE"
+                rec.blockers = self.blockers() + [{"infrastructure": e["actor"], "error": e["error"]}
+                                                  for e in rec.errors if e["round"] == rec.rounds
+                                                  and e.get("infrastructure")]
+                return self._end(rec)
             if self.idle_limit_s is not None:
                 mark = self.milestones()
                 if mark != last_mark:
@@ -294,6 +328,7 @@ class Conductor:
                 self.wait(self.poll_s)
                 continue
             rec.final_state = self._project_state()
+            decided_on = _head_event(self.cp.store, self.project_id)    # Fe2e-01: the state the reason is about
             why = self.no_progress_reason(rec)
             if why == "AWAITING_HUMAN":
                 rec.pending_human = self.pending_human()
@@ -310,7 +345,11 @@ class Conductor:
             if why in ("STALLED", "BUDGET_EXHAUSTED"):     # run 15: a budget stop said nothing of which budget
                 rec.blockers = self.blockers() + [{"worker": a["actor"], "report": a["action"]} for a in rec.actions
                                                   if a["round"] == rec.rounds and a["actor"] in self.workers]
-            return self._end(rec)
+            try:
+                return self._end(rec, decided_on=decided_on)
+            except Conflict:            # Fe2e-01: the project moved after the reason was decided: look again
+                rec.outcome, rec.blockers = None, []
+                continue
 
     # ------------------------------------------------------------------ authority (checkpoint 16 review CP16-03)
     def authority_problems(self) -> list[str]:
@@ -341,7 +380,7 @@ class Conductor:
             raise PolicyDenied(f"registered trial project {self.project_id}: no verified trial authorization and "
                                f"authority recheck (CP16-03, CP17-06): nothing runs")
         lim = self._limits_record()
-        if lim is not None and thaw(lim.data).get("outcome") in FINAL_OUTCOMES:
+        if lim is not None and thaw(lim.data).get("outcome") in KEPT_OUTCOMES:
             return                        # a restart of an ended trial only reports its kept outcome: nothing runs
         problems = self.authority_problems()
         if problems:
@@ -509,10 +548,11 @@ class Conductor:
         snap = self.completion_snapshot()
         return snap is not None and self.snapshot_within_limits(rec, snap)
 
-    def _end(self, rec: TrialRecord, snap: Mapping[str, Any] | None = None) -> TrialRecord:
+    def _end(self, rec: TrialRecord, snap: Mapping[str, Any] | None = None,
+             decided_on: Mapping[str, Any] | None = None) -> TrialRecord:
         lim = self._limits_record() if hasattr(self.cp, "engine") else None
         persisted = thaw(lim.data) if lim is not None else {}
-        if persisted.get("outcome") in FINAL_OUTCOMES:
+        if persisted.get("outcome") in KEPT_OUTCOMES:
             # a restart after the final outcome: the persisted snapshot, identity and time are the result (CP15-05)
             rec.outcome = persisted["outcome"]
         elif rec.outcome in FINAL_OUTCOMES:
@@ -524,6 +564,12 @@ class Conductor:
                        completed_at=datetime.fromisoformat(t1.replace("Z", "+00:00")).isoformat() if t1 else None,
                        completion_event=keep["event"] if keep else None, completion_snapshot=keep,
                        then=_nothing_after(self.project_id, keep["event"]["seq"]) if keep else None)
+        elif rec.outcome in ENDING_OUTCOMES and lim is not None and self.keep_ending_outcomes \
+                and self._registered_trial():
+            # Fe2e-01: kept with the trial's limits, bound to the project head the reason was decided on (in the
+            # write's transaction: anything committed since refuses it and the loop decides again)
+            self._save(rec, outcome=rec.outcome, completed_at=None, completion_event=None, completion_snapshot=None,
+                       then=_nothing_after(self.project_id, int(decided_on["seq"])) if decided_on else None)
         else:
             self._save(rec)
         rec.completion = self.completion()
@@ -531,13 +577,23 @@ class Conductor:
                       **(dict(self.provenance(self.project_id)) if self.provenance else {})}
         return rec
 
+    @staticmethod
+    def _infrastructure_rounds(rec: TrialRecord) -> int:
+        """Fe2e-04: how many consecutive rounds, up to the current one, recorded an infrastructure error."""
+        bad = {e["round"] for e in rec.errors if e.get("infrastructure")}
+        n = 0
+        while rec.rounds - n in bad:
+            n += 1
+        return n
+
     def no_progress_reason(self, rec: TrialRecord) -> str:
         """Why nothing moved (E09): BUDGET_EXHAUSTED | INFRASTRUCTURE_FAILURE | AWAITING_HUMAN | STALLED."""
         with self.cp.store.read() as u:
             tasks = [t for t in u.projections.list("task") if t.data.get("project_id") == self.project_id]
         if any(t.state == "SUSPENDED" and t.data.get("suspension_reason") in BUDGET_REASONS for t in tasks):
             return "BUDGET_EXHAUSTED"
-        if any(e["actor"] == "launcher" and e["round"] == rec.rounds for e in rec.errors) or any(
+        if any(e["round"] == rec.rounds and (e["actor"] == "launcher" or e.get("infrastructure"))
+               for e in rec.errors) or any(
                 t.state not in TASK_DONE and t.data.get("last_failure_class") in INFRA_FAILURES for t in tasks):
             return "INFRASTRUCTURE_FAILURE"
         if self.pending_human():
@@ -638,6 +694,14 @@ class Conductor:
             failed = thaw((getattr(exc, "extensions", None) or {}).get("failed"))
             rec.errors.append({"round": rec.rounds, "actor": actor, "error": f"{type(exc).__name__}: {exc}",
                                **({"failed": failed} if failed else {})})
+            return
+        except _infrastructure_errors() as exc:
+            # checkpoint 22 full review Fe2e-04: an outage of the plane's own infrastructure inside an actor's turn
+            # (D's isolated executor unavailable, the container or VM tooling failing) is recorded as an
+            # infrastructure error of the round, never a result: the trial ends INFRASTRUCTURE_FAILURE when nothing
+            # else moves (E09), instead of the exception aborting the conductor and its runner with no outcome
+            rec.errors.append({"round": rec.rounds, "actor": actor, "error": f"{type(exc).__name__}: {exc}"[:2000],
+                               "infrastructure": True})
             return
         rec.actions.extend({"round": rec.rounds, "actor": actor, "action": a} for a in done)
 

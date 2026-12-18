@@ -198,8 +198,28 @@ class LeaseManager:
             # T10 (trigger infra.limit) reads the failure class from the command, so the reaper reports INFRA_LIMIT.
             # Real-model run 46: without it R14 was refused at the limit and the run stayed RUNNING for good
             over = lease.expiries >= self.expiry_limit
+            if over:
+                self._record_infra_limit(t, run.entity_id, lease)
             self.engine.transition(Command("execution_run", run.entity_id, "R14", run.version, REAPER,
                                            f"expire:{t.entity_id}:{lease.token}", t.data.get("project_id"),
                                            guard_inputs={"failure_class": "INFRA_LIMIT"} if over else None))
             expired.append(t.entity_id)
         return expired
+
+    def _record_infra_limit(self, task: Any, run_id: str, lease: Any) -> None:
+        """Checkpoint 22 full review Fe2e-03 (LLD C03.3: above the infra limit the task fails "with class
+        INFRASTRUCTURE"): the failure is recorded on the task BEFORE R14 + T10, as D's failure route records its
+        diagnosis before its T10, so the ESCALATION T10 opens binds it (task_binding's failure keys) and the trial
+        conductor classifies the stall an infrastructure failure. Idempotent across a reaper retried after a crash."""
+        failure = {"source": "lease_expiry", "run_id": run_id, "attempt": int(task.data.get("attempt", 0) or 0),
+                   "expiries": int(lease.expiries), "observed": ["INFRA_LIMIT"]}
+        with self.engine.store.read() as u:
+            cur = u.projections.get("task", task.entity_id)
+        d = thaw(cur.data)
+        if d.get("last_failure_class") == "INFRASTRUCTURE" and d.get("last_failure") == failure:
+            return
+        self.engine.record_data("task", task.entity_id, {"last_failure": failure,
+                                                         "last_failure_class": "INFRASTRUCTURE"},
+                                expected_version=cur.version, project_id=task.data.get("project_id"),
+                                actor=dict(REAPER), note=f"lease reaper: lease-expiry infra limit reached "
+                                                         f"({lease.expiries} of {self.expiry_limit}): INFRASTRUCTURE")
