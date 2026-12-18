@@ -56,7 +56,8 @@ def test_a_tier_1_side_effect_is_never_left_to_an_in_process_test():
     o = dict(ob(side=(SUPPORTED[1],)), tier=1)
     assert obligation_route(o, comp(), criteria_texts={}) == (BLACK_BOX_TEST, None)
     assert "needs a BLACK_BOX test" in route_problem_for_test({"mode": "IN_PROCESS"}, o, comp(), criteria_texts={})
-    unserved = {"interfaces": [dict(comp()["interfaces"][0], kind="LIBRARY_FUNCTION", name="add",
+    # CP21-02: a K5 interface kind (LIBRARY_API); an unknown kind label has no route at all (fail closed)
+    unserved = {"interfaces": [dict(comp()["interfaces"][0], kind="LIBRARY_API", name="add",
                                     signature={"function": "add"}, semantics={"operation": "add"})]}
     route, why = obligation_route(o, unserved, criteria_texts={})
     assert route is None and "disk view" in why

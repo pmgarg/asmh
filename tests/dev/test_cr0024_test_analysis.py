@@ -23,7 +23,9 @@ GOOD = (b"import os, urllib.request, urllib.error, pytest\n\n\n"
 
 
 def _ob(polarity="POSITIVE"):
-    return T.obligation(polarity=polarity)
+    # CP21-02: a K5 obligation contract names its trigger; one without a trigger has no verification route (fail closed)
+    o = T.obligation(polarity=polarity)
+    return dict(o, contract=dict(o["contract"], trigger={"kind": "CALL", "ref": "POST /expenses"}))
 
 
 def _rec(body=GOOD, mode="BLACK_BOX", polarity="POSITIVE"):

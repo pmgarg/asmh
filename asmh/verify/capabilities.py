@@ -8,6 +8,13 @@ TEST_REVIEW binding use the same function, so a test needing an unavailable capa
 the builder's attempts. Pure and deterministic: data in, (route, None) or (None, reason) out. Nothing is weakened: a
 mandatory obligation without a route is a stop, never a pass.
 
+CP21-02 (checkpoint 22): a route must cover ALL of an obligation's needs, not the first one it can serve. Every
+interface it names must resolve and be one the route can exercise or observe (a HARDWARE_INTERFACE, EVENT_MESSAGE,
+PROTOCOL_MESSAGE or JOB interface never is, whatever binding it declares; an HTTP operation beside it does not hide
+it); the trigger's kind must be one the route performs and its ref must name an interface of the obligation the route
+can trigger; concurrency, dependency services, published events and latency bounds are read from every step, effect
+and covered criterion text as whole words. Anything else fails closed with the reason (UNVERIFIABLE path).
+
 Routes (the integration code as of CR-0020):
 
 * ``BLACK_BOX_TEST`` (C13.1 candidate_blackbox, CONTROLLER_OBSERVED, tier 1 or 2): a protected pytest file in the
@@ -29,7 +36,7 @@ import re
 from typing import Any, Mapping
 
 from asmh.verify.disk import side_effect_problems, side_effects
-from asmh.verify.obligations import cli_only_criteria, served_over_network
+from asmh.verify.obligations import HTTP_VERBS, _path_of, cli_only_criteria, http_paths, served_over_network
 
 BLACK_BOX_TEST, IN_PROCESS_TEST, PRODUCT_JOURNEY, HUMAN_REVIEW = (
     "BLACK_BOX_TEST", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "HUMAN_REVIEW")
@@ -97,16 +104,52 @@ UNRESOLVED = "names no interface of the design"
 # honour them is never chosen; the obligation escalates as a verifier capability gap)
 UNSUPPORTED_LEVELS = {"PROTOCOL_CONFORMANCE": "a protocol conformance harness",
                       "HIL_SIMULATION": "a hardware-in-the-loop simulator"}
-CONCURRENCY_WORDS = ("concurrent", "in parallel", "parallel requests", "simultaneous", "at the same time",
-                     "race condition")
-DEPENDENCY_WORDS = ("postgres", "mysql", "mariadb", "mongodb", "redis", "memcached", "kafka", "rabbitmq", "nats",
-                    "elasticsearch", "message bus", "message queue", "database server", "external service",
+CONCURRENCY_WORDS = ("concurrent", "concurrently", "concurrency", "in parallel", "parallel requests", "simultaneous",
+                     "simultaneously", "at the same time", "race condition")
+DEPENDENCY_WORDS = ("postgres", "postgresql", "mysql", "mariadb", "mongodb", "redis", "memcached", "kafka", "rabbitmq",
+                    "nats", "elasticsearch", "message bus", "message queue", "database server", "external service",
                     "external api", "third-party service", "third party service", "smtp", "s3 bucket")
 
 
-def register_limit(obligation: Mapping, compilation: Mapping, route: str) -> str | None:
+def _phrases(words) -> re.Pattern:
+    """CP21-02: whole words or phrases (an optional plural s), so "redistribute" is not Redis and "kafkaesque" not
+    Kafka, while REDIS_URL or kafka.topic still are; whitespace inside a phrase is any whitespace."""
+    alt = "|".join(r"\s+".join(map(re.escape, w.split())) for w in sorted(words, key=len, reverse=True))
+    return re.compile(rf"(?<![a-z0-9-])(?:{alt})s?(?![a-z0-9-])")
+
+
+_CONCURRENCY_RE = _phrases(CONCURRENCY_WORDS)
+_DEPENDENCY_RE = _phrases(DEPENDENCY_WORDS)
+# CP21-02: an event or message the product publishes (the register: events False on every route)
+_EVENT_RE = re.compile(r"(?<![\w-])(?:publish(?:es|ed|ing)?|emit(?:s|ted|ting)?|broadcast(?:s|ed|ing)?)(?![\w-])"
+                       r"(?:\W+[\w.-]+){0,3}?\W+(?:events?|messages?|notifications?)(?![\w-])|"
+                       r"(?<![\w-])(?:events?|messages?|notifications?)\W+(?:is|are|gets?|was|were|be)\W+"
+                       r"(?:published|emitted|broadcast)(?![\w-])|(?<![\w-])(?:event|message) (?:bus|broker)(?![\w-])")
+# CP21-02: a latency bound written in a step or criterion (the contract's own `timing` is checked as before)
+_TIMING_RE = re.compile(r"(?<![\w-])(?:within|under|in (?:less|no more) than|at most|no more than|faster than|"
+                        r"less than)\s+\d+(?:\.\d+)?\s*(?:ms|milliseconds?|s|secs?|seconds?)(?![\w-])|"
+                        r"(?<![\w-])(?:latency|p9[59]|p99\.9|response time)(?![\w-])")
+
+
+def _need_text(obligation: Mapping, criteria_texts: Mapping | None) -> str:
+    """CP21-02: every place a need can be written: the obligation's scenario step, the contract's preconditions,
+    fixtures, sequence, expected effects (outputs, state changes, events, side effects, errors) and cleanup, and the
+    given/when/then of every criterion the obligation covers. Inputs and assertion values are data, not needs."""
+    contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
+    parts = [obligation.get("scenario_step")] + [contract.get(k) for k in ("preconditions", "fixtures", "sequence",
+                                                                           "expected", "cleanup")]
+    out = " ".join(_all_text(p) for p in parts if p)
+    if criteria_texts:
+        out += " " + _criteria_text(obligation, criteria_texts)
+    return " ".join(out.lower().split())
+
+
+def register_limit(obligation: Mapping, compilation: Mapping, route: str, *,
+                   criteria_texts: Mapping | None = None) -> str | None:
     """Why ``route`` cannot honour this obligation under its register entry (None: it can): a timing bound, concurrent
-    requests, dependency services, a non-Python interface binding, or a test level no executor runs."""
+    requests, dependency services, published events, a non-Python interface binding, or a test level no executor runs.
+    CP21-02: the needs are read from every step, effect and covered criterion text (``criteria_texts``), as whole
+    words, not only from the preconditions, sequence and fixtures."""
     oid = obligation.get("id")
     cap = CAPABILITIES[route]
     contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
@@ -116,13 +159,19 @@ def register_limit(obligation: Mapping, compilation: Mapping, route: str) -> str
     if isinstance(contract.get("timing"), Mapping) and contract["timing"]:
         return (f"{oid}: a timing bound ({dict(contract['timing'])}) needs a latency-qualified harness; the verifier's "
                 "test traffic crosses a container network or vsock relay whose timing is not calibrated")
-    text = " ".join(str(x) for k in ("preconditions", "sequence", "fixtures")
-                    for x in (contract.get(k) or ())).lower()
-    if not cap.get("concurrency") and any(w in text for w in CONCURRENCY_WORDS):
-        return f"{oid}: concurrent requests need a concurrency harness the {route} route does not have"
-    if not cap.get("dependency_services") and any(w in text for w in DEPENDENCY_WORDS):
-        return (f"{oid}: its fixtures or preconditions need a dependency service (database, cache, bus or external "
-                f"service), which the {route} route never starts")
+    text = _need_text(obligation, criteria_texts)
+    if not cap.get("concurrency") and (m := _CONCURRENCY_RE.search(text)):
+        return (f"{oid}: concurrent requests ({m.group(0)!r} in its steps, effects or criterion text) need a "
+                f"concurrency harness the {route} route does not have")
+    if not cap.get("dependency_services") and (m := _DEPENDENCY_RE.search(text)):
+        return (f"{oid}: its steps, effects or criterion text need a dependency service ({m.group(0)!r}: database, "
+                f"cache, bus or external service), which the {route} route never starts")
+    if not cap.get("events") and (m := _EVENT_RE.search(text)):
+        return (f"{oid}: a published event or message ({m.group(0)!r} in its steps, effects or criterion text) needs "
+                "an event/message bus the verifier can observe")
+    if (m := _TIMING_RE.search(text)):
+        return (f"{oid}: a timing bound ({m.group(0)!r} in its steps, effects or criterion text) needs a "
+                "latency-qualified harness; the verifier's test traffic timing is not calibrated")
     langs = {str((i.get("binding") or {}).get("language")) for i in _interfaces(obligation, compilation)
              if isinstance(i.get("binding"), Mapping) and (i.get("binding") or {}).get("language")}
     other = sorted(l for l in langs if l.lower() not in cap.get("runtime_languages", frozenset()))
@@ -136,6 +185,146 @@ def _interfaces(obligation: Mapping, compilation: Mapping) -> list[Mapping]:
     want = set(obligation.get("interfaces") or ())
     return [i for i in compilation.get("interfaces") or () if isinstance(i, Mapping)
             and (i.get("id") in want or i.get("name") in want)]
+
+
+# CP21-02: interface kinds whose behaviour needs a capability no phase 1 route has (a device or simulator, an event or
+# message bus, a protocol harness, the candidate's clock), whatever binding they declare: an HTTP binding on them is
+# not the hardware, the bus or the schedule an obligation naming them needs
+INTRINSIC_KINDS = frozenset({"HARDWARE_INTERFACE", "EVENT_MESSAGE", "PROTOCOL_MESSAGE", "JOB"})
+
+
+def _norm(text: Any) -> str:
+    """A reference as written (case of an HTTP verb ignored, whitespace collapsed)."""
+    w = str(text or "").split()
+    if w and w[0].upper() in HTTP_VERBS:
+        w[0] = w[0].upper()
+    return " ".join(w)
+
+
+def _verbs(interface: Mapping) -> set[str]:
+    sig = interface.get("signature") if isinstance(interface.get("signature"), Mapping) else {}
+    sem = interface.get("semantics") if isinstance(interface.get("semantics"), Mapping) else {}
+    out = {str(sig.get("method") or "").upper()} - {""}
+    for op in (sig.get("operation"), sem.get("operation"), interface.get("name")):
+        w = str(op or "").split()
+        if w and w[0].upper() in HTTP_VERBS:
+            out.add(w[0].upper())
+    return out
+
+
+def _ref_names(interface: Mapping) -> set[str]:
+    """Every way a trigger ref may name a design interface: its id and name, the operation of its signature and
+    semantics, its function, command or argv (whole and first word), and "VERB /path" of its HTTP binding."""
+    sig = interface.get("signature") if isinstance(interface.get("signature"), Mapping) else {}
+    sem = interface.get("semantics") if isinstance(interface.get("semantics"), Mapping) else {}
+    names = [interface.get("id"), interface.get("name"), sig.get("operation"), sem.get("operation"),
+             sig.get("function"), sig.get("command"), sig.get("name")]
+    argv = sig.get("argv")
+    argv = " ".join(map(str, argv)) if isinstance(argv, (list, tuple)) else argv
+    if isinstance(argv, str) and argv.split():
+        names += [argv, *(w for w in argv.split()[:2] if not w.startswith("-"))]
+    paths = http_paths(interface) if served_over_network(interface) else []
+    names += [f"{v} {p}" for v in _verbs(interface) for p in paths]
+    return {_norm(n) for n in names if isinstance(n, str) and n.strip()}
+
+
+def _ref_matches(ref: str, interface: Mapping) -> bool:
+    if _norm(ref) in _ref_names(interface):
+        return True
+    path = _path_of(ref)                       # "/readings", "POST /readings/{id}" or a URL: by its fixed HTTP path
+    if path is None or not served_over_network(interface) or path not in http_paths(interface):
+        return False
+    w = str(ref).split()
+    verb = w[0].upper() if len(w) >= 2 and w[0].upper() in HTTP_VERBS else None
+    return verb is None or not _verbs(interface) or verb in _verbs(interface)
+
+
+def _trigger_targets(ref: Any, obligation: Mapping, compilation: Mapping) -> tuple[list[Mapping], list[Mapping]]:
+    """(the obligation's own interfaces the trigger ref names, the other design interfaces it names)."""
+    if not isinstance(ref, str) or not ref.strip():
+        return [], []
+    own = _interfaces(obligation, compilation)
+    mine = [i for i in own if _ref_matches(ref, i)]
+    if mine:
+        return mine, []
+    ids = {id(i) for i in own}
+    return [], [i for i in compilation.get("interfaces") or () if isinstance(i, Mapping) and id(i) not in ids
+                and _ref_matches(ref, i)]
+
+
+def _reaches(route: str, interface: Mapping) -> bool:
+    """Whether ``route`` can exercise or observe this interface (the register's interface kinds; a BLACK_BOX test also
+    reaches any interface the candidate serves over its network interface, whatever kind it is labelled, CR-0018)."""
+    kind = interface.get("kind")
+    if kind in INTRINSIC_KINDS:
+        return False
+    if route == BLACK_BOX_TEST and served_over_network(interface):
+        return True
+    return kind in CAPABILITIES[route].get("interface_kinds", frozenset())
+
+
+def _can_trigger(route: str, interface: Mapping) -> str | None:
+    """Why the trigger of ``route`` cannot be aimed at this interface (None: it can)."""
+    kind = interface.get("kind")
+    if kind in INTRINSIC_KINDS:
+        return f"it is a {kind} interface, which needs {MISSING_FOR_KIND.get(kind)}"
+    if route == BLACK_BOX_TEST and not served_over_network(interface):
+        return (f"it is a {kind} interface not served over the candidate's network interface, so a controller-observed "
+                "test cannot call it")
+    if route == PRODUCT_JOURNEY and kind != "CLI_COMMAND":
+        return f"it is a {kind} interface, and a product-validation journey triggers only CLI_COMMAND interfaces"
+    if route == IN_PROCESS_TEST and kind not in CAPABILITIES[route]["interface_kinds"]:
+        return f"it is a {kind} interface, which an in-process test cannot call"
+    return None
+
+
+def coverage_problem(route: str, obligation: Mapping, compilation: Mapping) -> str | None:
+    """CP21-02: why ``route`` does not cover every interface and the trigger of this obligation (None: it does). Every
+    interface the obligation names must resolve in the design (else the obligation is a design defect, UNRESOLVED) and
+    be one the route can exercise or observe; a supported interface never hides an unsupported one. The trigger's kind
+    must be one the route has, and its ref must name exactly the interface(s) of the obligation the route triggers:
+    a ref naming nothing, or naming only interfaces the obligation does not list, is refused (fail closed)."""
+    oid = obligation.get("id")
+    cap = CAPABILITIES[route]
+    if obligation.get("tier") == 2 and cap.get("channel") != "CONTROLLER_OBSERVED":
+        return (f"{oid}: a tier-2 obligation needs controller observation; the {route} route's results are "
+                f"{cap.get('channel')}")
+    refs = list(obligation.get("interfaces") or ())
+    design = [i for i in compilation.get("interfaces") or () if isinstance(i, Mapping)]
+    missing = [r for r in refs if not any(i.get("id") == r or i.get("name") == r for i in design)]
+    ifs = _interfaces(obligation, compilation)
+    if missing or not ifs:
+        return f"{oid}: {UNRESOLVED} ({missing or refs})"
+    if cap.get("requires_network_interface") and not any(served_over_network(i) for i in ifs):
+        return (f"{oid}: no interface it names is served over the candidate's network interface, so no "
+                f"controller-observed test can reach it")
+    unreached = [i for i in ifs if not _reaches(route, i)]
+    if unreached:
+        needs = sorted({MISSING_FOR_KIND.get(i.get("kind"), f"an observation route for {i.get('kind')} interfaces")
+                        for i in unreached})
+        named = [f"{i.get('id')} ({i.get('kind')})" for i in unreached]
+        return f"{oid}: the {route} route cannot exercise or observe interface(s) {named} it names; needs {needs}"
+    contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
+    trigger = contract.get("trigger") if isinstance(contract.get("trigger"), Mapping) else {}
+    kind, ref = trigger.get("kind"), trigger.get("ref")
+    if kind not in cap.get("trigger_kinds", frozenset()):
+        how = {BLACK_BOX_TEST: "calls the candidate over its network interface (CALL)",
+               IN_PROCESS_TEST: "calls the candidate's code in its process (CALL)",
+               PRODUCT_JOURNEY: "runs CLI commands (CLI)"}.get(route, "has no trigger")
+        return (f"{oid}: trigger {kind or 'missing'} cannot be performed by the {route} route, which only {how}; "
+                "write the trigger as the route performs it, or the obligation needs another verification route")
+    mine, foreign = _trigger_targets(ref, obligation, compilation)
+    if not mine:
+        if foreign:
+            return (f"{oid}: trigger ref {ref!r} names interface(s) {sorted(str(i.get('id')) for i in foreign)}, "
+                    f"which the obligation does not list; an obligation lists every interface it exercises")
+        return (f"{oid}: trigger ref {ref!r} names no interface of the obligation (by id, name, operation or HTTP "
+                f"path); name the interface the {kind} trigger acts on, one of {[str(i.get('id')) for i in ifs]}")
+    bad = [(i, why) for i in mine if (why := _can_trigger(route, i))]
+    if bad:
+        return (f"{oid}: trigger {kind} {ref!r} acts on " +
+                "; ".join(f"{i.get('id')}: {why}" for i, why in bad))
+    return None
 
 
 RESTART_NEEDS = ("restart", "reboot", "after a crash", "relaunch", "re-launch", "power cycle", "power-cycle",
@@ -212,11 +401,19 @@ def route_needs(route: str, obligation: Mapping, compilation: Mapping, *, criter
     state changes, events, errors), each declared side effect, a restart of the candidate, and the register's own
     limits. A supported interface type never hides an unsupported observation. ``criteria_texts`` (required, cold
     review 4 N4-04): the approved criteria's given/when/then (asmh.verify.api.criteria_texts); an empty mapping says
-    there are none, None is refused."""
+    there are none, None is refused. CP21-02: also every interface the obligation names, the trigger's kind and the
+    interface its ref names (coverage_problem), the needs written in any step, effect or covered criterion text
+    (register_limit), and a covered criterion with no approved text when texts are given (its needs are unknown)."""
     _require_texts(criteria_texts)
     oid = obligation.get("id")
     cap = CAPABILITIES[route]
     contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
+    # CP21-02: with approved texts given, a covered criterion without one has needs nobody can derive (fail closed)
+    untexted = sorted(str(c) for c in obligation.get("criteria") or () if criteria_texts and c not in criteria_texts)
+    if untexted:
+        return (f"{oid}: criterion {', '.join(untexted)} has no approved text (given/when/then) among the approved "
+                "criteria, so its verification needs cannot be derived; the obligation must cover APPROVED, current "
+                "criteria only")
     trig = (contract.get("trigger") or {}).get("kind") if isinstance(contract.get("trigger"), Mapping) else None
     if trig in MISSING_FOR_TRIGGER:
         return f"{oid}: trigger {trig} needs {MISSING_FOR_TRIGGER[trig]}"
@@ -252,7 +449,8 @@ def route_needs(route: str, obligation: Mapping, compilation: Mapping, *, criter
         if restart_need(_criteria_text(obligation, criteria_texts)):
             return (f"{oid}: a criterion it covers needs a restart of the candidate, which the {route} route cannot "
                     "request")
-    return register_limit(obligation, compilation, route)
+    return (register_limit(obligation, compilation, route, criteria_texts=criteria_texts)
+            or coverage_problem(route, obligation, compilation))
 
 
 def _choose(obligation: Mapping, compilation: Mapping) -> tuple[str | None, str | None]:
@@ -337,5 +535,5 @@ def register() -> dict[str, dict[str, Any]]:
 
 
 __all__ = ["UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "MISSING_FOR_KIND",
-           "MISSING_FOR_TRIGGER", "PRODUCT_JOURNEY", "design_routes", "obligation_route", "register",
+           "MISSING_FOR_TRIGGER", "PRODUCT_JOURNEY", "coverage_problem", "design_routes", "obligation_route", "register",
            "register_limit", "removal_effect", "restart_need", "route_needs", "route_problem_for_test", "unroutable"]
