@@ -291,6 +291,14 @@ class IntegrationWorker:
             out.append(self._bounded(project_id, key, a))
         return out
 
+    @staticmethod
+    def _counted(a: Mapping) -> bool:
+        """A round that did not move the request on (checkpoint 23 F-core-03 N1): a WAITING round, an intent that did
+        not settle (INTENT_MISMATCH, INTENT_FAILED, ...) or a refused return that could not be recorded. Such a round
+        counts toward the bound; it never resets it (an alternating WAITING / error subject is still escalated)."""
+        act = str(a.get("action") or "")
+        return act in COUNTED_WAITS or act.startswith("INTENT_") or (act == "REFUSED" and bool(a.get("return_error")))
+
     def _bounded(self, project_id: str, key: str, a: dict) -> dict:
         """Checkpoint 23 B7: count a silent wait of the request, escalate a spent return bound, clear on progress."""
         if self.waits is None:
@@ -300,7 +308,7 @@ class IntegrationWorker:
                                     details={"merge_request": a.get("merge_request"), "task": a.get("task"),
                                              "reasons": [str(r)[:300] for r in a.get("reasons") or ()][:10]})
             return dict(a, bound=b, escalation=b.get("escalation"))
-        if a.get("action") in COUNTED_WAITS and not a.get("owner_ask") and not a.get("task_bounded"):
+        if self._counted(a) and not a.get("owner_ask") and not a.get("task_bounded"):
             b = self.waits.observe(project_id, key, str(a.get("reason") or a.get("action")),
                                    details={"merge_request": a.get("merge_request"), "task": a.get("task")})
             a = dict(a, bound=b)

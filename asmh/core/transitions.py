@@ -167,6 +167,11 @@ class EffectContext:
             raise Conflict(f"{effect} is not an outbox effect of the K2 effect registry")
         self._u.outbox.add(self.event_id, effect, args)
 
+    def dispose_parked(self, event_id: str, effect: str, disposition: str, *, now: float, note: str) -> Any:
+        """Checkpoint 23 Fcold-02: REQUEUE or DISCARD a PARKED outbox row in the SAME transaction as the event that
+        records the human disposition (the caller checks the owner's decision); Conflict when the row is not PARKED."""
+        return self._u.outbox.dispose_parked(event_id, effect, disposition, now=now, note=note)
+
     def put_entity(self, entity_type: str, entity_id: str, state: str, data: Mapping[str, Any],
                    expected_version: int) -> Projection:
         return self._e._write_entity(self._u, self.command, entity_type, entity_id, state, data, expected_version,

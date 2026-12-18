@@ -38,6 +38,8 @@ MAX_OUTBOX_ATTEMPTS = 10          # LLD C02.8: after 10 attempts park and alert;
 BUSY_RETRIES = 5                  # LLD C02.8: SQLite busy -> retry with jitter up to 5 times, then 503
 
 OUTBOX_PENDING, OUTBOX_DONE, OUTBOX_PARKED = "PENDING", "DONE", "PARKED"
+OUTBOX_DISCARDED = "DISCARDED"   # checkpoint 23 Fcold-02: a PARKED row the owner's decision discarded (never performed)
+PARKED_DISPOSITIONS = ("REQUEUE", "DISCARD")
 
 
 class DuplicateEvent(Conflict):
@@ -124,6 +126,7 @@ class OutboxRepository(Protocol):
     def due(self, now: float, limit: int = 100) -> list[OutboxItem]: ...
     def mark_done(self, event_id: str, effect: str) -> OutboxItem: ...
     def record_failure(self, event_id: str, effect: str, error: str, retry_at: float) -> OutboxItem: ...
+    def dispose_parked(self, event_id: str, effect: str, disposition: str, *, now: float, note: str) -> OutboxItem: ...
     def items(self, state: str | None = None) -> list[OutboxItem]: ...
 
 
@@ -421,6 +424,9 @@ class _MemOutbox:
 
     def record_failure(self, event_id, effect, error, retry_at) -> OutboxItem:
         return self._update(event_id, effect, lambda c: _failed(c, error, retry_at, self._u._s.max_outbox_attempts))
+
+    def dispose_parked(self, event_id, effect, disposition, *, now, note) -> OutboxItem:
+        return self._update(event_id, effect, lambda c: _disposed(c, disposition, now, note))
 
     def items(self, state: str | None = None) -> list[OutboxItem]:
         return sorted((i for i in self._u._r().outbox.values() if state in (None, i.state)), key=lambda i: i.order)
@@ -789,6 +795,9 @@ class _SqlOutbox:
     def record_failure(self, event_id, effect, error, retry_at) -> OutboxItem:
         return self._store(_failed(self._cur(event_id, effect), error, retry_at, self._u._s.max_outbox_attempts))
 
+    def dispose_parked(self, event_id, effect, disposition, *, now, note) -> OutboxItem:
+        return self._store(_disposed(self._cur(event_id, effect), disposition, now, note))
+
     def items(self, state=None) -> list[OutboxItem]:
         sql, params = _OUTBOX_SELECT, ()
         if state is not None:
@@ -1001,6 +1010,18 @@ def _done(cur: OutboxItem) -> OutboxItem:
     if cur.state == OUTBOX_PARKED:
         raise Conflict("parked outbox item needs a human decision", event_id=cur.event_id, effect=cur.effect)
     return replace(cur, state=OUTBOX_DONE, last_error=None)
+
+
+def _disposed(cur: OutboxItem, disposition: str, now: float, note: str) -> OutboxItem:
+    """Checkpoint 23 Fcold-02: the human disposition of a PARKED row (the caller checks the owner's decision and
+    records it in the same transaction): REQUEUE (attempts reset, due now) or DISCARD (never performed)."""
+    if cur.state != OUTBOX_PARKED:
+        raise Conflict(f"outbox item is {cur.state}, not PARKED", event_id=cur.event_id, effect=cur.effect)
+    if disposition == "REQUEUE":
+        return replace(cur, state=OUTBOX_PENDING, attempts=0, next_at=float(now), last_error=str(note)[:2000])
+    if disposition == "DISCARD":
+        return replace(cur, state=OUTBOX_DISCARDED, last_error=str(note)[:2000])
+    raise ValidationError(f"unknown parked-effect disposition {disposition!r} (REQUEUE or DISCARD)")
 
 
 def _failed(cur: OutboxItem, error: str, retry_at: float, max_attempts: int) -> OutboxItem:

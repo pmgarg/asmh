@@ -3229,7 +3229,8 @@ class TrialRequirementReviewer:
 def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, work=None,
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
-          policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None):
+          policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None,
+          log_anchor=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3254,6 +3255,9 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     state (no create, no P01, the product repository already exists). Only the model double's memory is carried.
     The C02.7 recovery runs before the conductor's first round.
     `conductor_opts`: extra Conductor arguments (CP19-01: `durable_limits`, `human_wait_s`).
+    `log_anchor` (checkpoint 23 F-core-02): the runner's signed event-log anchor (asmh.evals.trial_resume
+    log_anchor_of). A fresh trial starts the plane (ControlPlane.start: the anchor's bootstrap binds the empty store)
+    before anything is written; a resume verifies the kept store against it in ControlPlane.start.
     `dependencies` (checkpoint 19 section 9, B's dependency scenario): {"registry", "org", "admission_policy",
     "wheelhouse"[, "environment"]}: B's production dependency controller of the trial project is composed before the
     first agent run (cp.dependency_controller, so an agent's dependency.add reaches it through the proposal pipeline),
@@ -3300,8 +3304,11 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
                  **({"policy_engine": _policy_engine(policy_registry, store)} if policy_registry else {}),
                  **(runtime.trial.control_plane_kwargs() if runtime else {}),
                  **({"protected_root": work.parent / f"{work.name}-protected", "sandbox_roots": (work,)}
-                    if persistent else {}))
+                    if persistent else {}),
+                 **({"log_anchor": log_anchor} if log_anchor is not None else {}))
     store._clock = p.clock.dt              # one clock for the store's outbox stamps and the plane (both wall time live)
+    if log_anchor is not None and not resume:
+        p.recovery = p.cp.start()          # F-core-02: the anchor's first bootstrap binds the empty trial store
     p.prj = resume["project"] if resume else new_id("prj")
     if policy_bundle is not None:                       # ControlPlane.policy_registry: durable high water, then load
         from asmh.policy.api import EngineBundleHighWater
@@ -3652,8 +3659,11 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
         p.world.append((p, agents[0]))
     try:
         if resume:                                         # C02.7 on start of the new process
-            p.recovery = p.cp.recovery(relaunch=lambda: agents[0].launch_all(p.prj)).start()
+            # checkpoint 23 F-core-02: through ControlPlane.start (the signed log anchor first, once per plane),
+            # never the bare RecoveryManager entry (which an anchored plane refuses)
+            p.recovery = p.cp.start(relaunch=lambda: agents[0].launch_all(p.prj))
         rec = p.conductor.run()
+        p.cp.anchor_due(force=True)                        # F-core-01: the orderly end's head signed (0: no anchor)
     except Exception as exc:          # run 39: the caller's report reads the plane of a trial that crashed mid-loop
         exc.trial_plane = (p, op)
         raise

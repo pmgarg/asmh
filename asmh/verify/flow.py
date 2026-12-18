@@ -44,6 +44,10 @@ MAX_VERIFY_ERRORS = 2     # controller refusals of one run's verification job be
 REVIEW_FAMILIES = {"derivation_scope": "REQUIREMENT_REVIEW", "requirement_quality": "REQUIREMENT_REVIEW"}
 
 
+# checkpoint 23 F-core-03 N1: task-verification rounds that did not move the task on (counted, never a reset)
+COUNTED_VERIFICATION_WAITS = frozenset({"WAITING", "ERROR", "ROUTE_ERROR", "T12_REFUSED"})
+
+
 @dataclass
 class ReviewJobService:
     engine: Any
@@ -460,6 +464,11 @@ class VerificationController:
         for tid in self.settled_unfinished(project_id):
             # a build task whose obligation set of the current run is recorded but which is still VERIFYING (the
             # controller stopped between recording and T12, or an earlier T12 was refused without a route)
+            if self.waits is not None and self.waits.held(project_id, f"task-verification:{tid}"):
+                # checkpoint 23 F-core-03 audit: an escalated verification is not completed either until released
+                out.append({"task": tid, "action": "HELD",
+                            "reason": "the owner's escalation of this verification's wait is open (not run until released)"})
+                continue
             res = self.complete(tid)
             if res["action"] == "T12_REFUSED":
                 res = self._route_or_wait(project_id, tid, res)
@@ -520,7 +529,9 @@ class VerificationController:
         if not isinstance(tid, str) or res.get("action") == "HELD":
             return res
         key = f"task-verification:{tid}"
-        if res.get("action") == "WAITING":
+        # checkpoint 23 F-core-03 N1: an ERROR, a refused T12 left unrouted or a ROUTE_ERROR is no progress: it counts
+        # toward the bound like WAITING and never resets it (an alternating WAITING / error task is still escalated)
+        if res.get("action") in COUNTED_VERIFICATION_WAITS:
             b = self.waits.observe(project_id, key, str(res.get("reason") or "waiting"), details={"task": tid})
             res = dict(res, bound=b)
             if b["action"] != "WAIT_COUNTED":
