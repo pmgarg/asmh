@@ -199,6 +199,20 @@ def _policy_dependents(view: Any, digest: str) -> set[str]:
     return out
 
 
+def _restale_subject_of(ctx: Any) -> None:
+    """In the put_record transaction of `ctx.entity_id` (record observer, FR-GT-05): every live approval (A04) and waiver
+    (W05) of the record's project whose subject id is that record is offered the stale transition; B's guard
+    (`dependency_new_version`: the subject's current binds digest differs from the recorded one) decides, so an
+    unchanged binding stays as it is. The approval's own records are never their own subject."""
+    rid, pid = ctx.entity_id, ctx.command.project_id
+    for machine, live in _APPROVAL_LIVE:
+        trans = "A04" if machine == "approval" else "W05"
+        for a in ctx.view.projections(machine):
+            s = a.data.get("subject")
+            if a.state in live and a.data.get("project_id") == pid and isinstance(s, Mapping) and s.get("id") == rid:
+                ctx.transition(machine, a.entity_id, trans, if_enabled=True)
+
+
 class ApprovalsPort:
     """C's ApprovalPort onto B's ApprovalService. C binds a content digest; B binds a canonical mapping, so the
     mapping is {"artifact_digests": [<C digest>]} and C's binds provider returns the same shape."""
@@ -775,6 +789,10 @@ class ControlPlane:
         guards.update(standin_guards)
         effects.update(standin_effects)
         self.engine = TransitionEngine(self.store, guards=guards, effects=effects)
+        # checkpoint 24 (FR-GT-05, S1.11.3): a record versioned in place (a design compilation, research plan, ADR,
+        # interface contract, ...) re-offers A04 / W05 to the live approvals and waivers whose subject it is, IN THE
+        # SAME TRANSACTION as the new version (B's dependency_new_version guard decides: binds digest changed)
+        self.engine.record_observers.append(_restale_subject_of)
         self.leases.engine = self.lifecycle.engine = self.capabilities.engine = self.checkpoints.engine = self.engine
         self.approvals = ApprovalService(self.engine, clock=self.clock.dt)
         self.defects = DefectReportDesk(self.engine, self.clock.iso)   # D S1.9.3: the only defect-report path

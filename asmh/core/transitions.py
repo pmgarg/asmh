@@ -247,6 +247,11 @@ class TransitionEngine:
         self.partner_fields = dict(PARTNER_FIELDS if partner_fields is None else partner_fields)
         self.partner_resolvers = {("project", "release"): promoting_release, **dict(partner_resolvers or {})}
         self._nesting = 0
+        # checkpoint 24 (FR-GT-05): observers run inside EVERY put_record transaction after the record (and the
+        # caller's `then`) is written, each with an EffectContext on the record (same rules as `then`: it may fire
+        # transitions and put entities, never patch the record). The control plane registers the approval re-check:
+        # a live approval or waiver whose subject is the record just versioned is offered A04 / W05 there.
+        self.record_observers: list[EffectFn] = []
         unknown = set(self.effects) - set(self.k2.effect_registry)
         if unknown:
             raise ValidationError(f"effect handlers for effects not in the K2 effect registry: {sorted(unknown)}")
@@ -335,9 +340,9 @@ class TransitionEngine:
             p, ev_id = self._write_entity(u, cmd, etype, record_id, "RECORDED", {**thaw(data), "project_id": project_id},
                                           expected_version, causation_id=None, note="record put",
                                           idempotency_key=idempotency_key)
-            if then is not None:
+            for fn in ([then] if then is not None else []) + list(self.record_observers):
                 ctx = EffectContext(self, u, cmd, etype, record_id, ev_id, f"record.{record_type}", None)
-                then(ctx)
+                fn(ctx)
                 if ctx._patch:
                     raise ValidationError("a record's `then` may not patch the record (put a new version instead)")
                 p = u.projections.get(etype, record_id)

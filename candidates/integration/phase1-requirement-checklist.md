@@ -65,12 +65,12 @@ DONE means built, composed and tested on the candidate (builder claim awaiting i
 | FR-VR-36 | Yes | CODE | S1.18.1 PARTIAL | no CI run recorded for its candidate |
 | FR-VR-37 | Yes | CR | S1.18.4 PARTIAL | per-AT pass: K-10 canary moves by the phase 1 scope CR (draft); no CI run recorded for its candidate |
 | FR-VR-39 | Yes | CODE | S1.18.2 PARTIAL | no CI run recorded for its candidate |
-| FR-GT-05 | Yes | CODE | S1.11.3 PARTIAL | per-AT pass: AT proven only in part; 1 open integration item(s); evidence scope COMPONENT |
+| FR-GT-05 | Yes | CODE | S1.11.3 PARTIAL | per-AT pass: AT proven on the composed plane for requirement, policy-bundle and artifact versions (same transaction); evidence-id bindings kept in D's protected store (qualification review packets) go STALE only at use and by the restale sweep, not in the transaction of the evidence change; 1 open integration item(s); evidence scope COMPONENT |
 | FR-GT-06 | Yes | CODE | S1.11.3 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
 | FR-RL-05 | Yes | KVM | S1.5.6 DONE | per-AT pass: needs the kvm-role-sandbox workflow run on the candidate; acceptance test AT-FR-RL-05 is not mapped to any test |
 | FR-DT-01 | Yes | CODE | S1.12.1 DONE | per-AT pass: functionality missing; acceptance test AT-FR-DT-01 is not mapped to any test |
 | FR-DT-02 | Yes | CODE | S1.12.1 DONE | per-AT pass: AT named but not fully proven |
-| FR-KN-01 | Yes | CODE | S1.12.3 PARTIAL | per-AT pass: AT not proven; 1 open integration item(s); evidence scope COMPONENT |
+| FR-KN-01 | Yes | CODE | S1.12.3 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
 | FR-AD-03 | No | OWNER | S1.6.2 DONE | per-AT pass: scope of the clause needs an owner decision; acceptance test AT-FR-AD-03 is not mapped to any test |
 | NFR-SE-01 | Yes | KVM | S1.5.1 DONE, S1.5.2 PARTIAL | per-AT pass: needs the kvm-role-sandbox workflow run on the candidate; acceptance test AT-NFR-SE-01 is not mapped to any test; 1 open integration item(s); evidence scope COMPONENT |
 | NFR-SE-03 | Yes | CODE | S1.5.2 PARTIAL, S1.5.3 DONE | per-AT pass: no memory-dump scan for secrets exists; 1 open integration item(s); evidence scope COMPONENT |
