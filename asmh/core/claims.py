@@ -147,6 +147,10 @@ def _not_admitted() -> dict[str, tuple[str, str]]:
 CLAIM_CONTROLS.update({k: v for k, v in _not_admitted().items() if k not in CLAIM_CONTROLS})
 
 GRANTED_USES: dict[str, tuple[str, str]] = {
+    "asmh/req/service.py::_request_ask": (
+        "NON_AUTHORITY", "dedupe only (cp22 F-runtime-04): an ASK already requested or granted for exactly this "
+        "consultation record (binds digest) is linked to it instead of asking the owner twice; resume still needs "
+        "approval_current"),
     "asmh/policy/approvals.py::approval_current": (
         "AUTHORITY", "B's approval_current(KIND) guard: GRANTED, unexpired, subject = the transitioning entity, "
         "binds_digest == the entity's CURRENT binds digest, no revoked bound evidence"),

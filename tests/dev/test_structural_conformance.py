@@ -70,7 +70,10 @@ def store(request, tmp_path):
 
 
 def state_digest(store) -> tuple:
-    events = list(store.iter_events())
+    # A refusal is logged as a `request.rejected` event (LLD C03.3, LLD section 0, cp22 F-runtime-03). That record says
+    # only that something was refused: like the reference kernel's DIAGNOSTIC `rejections` (asmh_ref/surface.py
+    # snapshot), it is not an effect. Every other event, the projections and the outbox are.
+    events = [e for e in store.iter_events() if e.type != "request.rejected"]
     with store.read() as u:
         proj = u.projections.digest()
         outbox = len(list(u.outbox.pending())) if hasattr(u.outbox, "pending") else None
@@ -187,10 +190,21 @@ def _required(endpoint):
     return k5().schema(REQUEST_SCHEMA[endpoint] + ".schema.json").get("required", [])
 
 
+def _only_output_invalid(store, r, seen, resp) -> bool:
+    """The effect of a malformed run result (FR-RT-08): R13 of this run with failure class OUTPUT_INVALID and the
+    coupled transition of its task, besides the logged rejection; no other entity changes."""
+    new = [e for e in list(store.iter_events())[seen:] if e.type != "request.rejected"]
+    r13 = [e for e in new if e.subject_id == r.run and e.type == "run.transitioned"
+           and thaw(e.payload)["command"]["payload"].get("failure", {}).get("class") == "OUTPUT_INVALID"]
+    others = [e for e in new if e.subject_id not in (r.run, r.task)]
+    return (resp.body or {}).get("failure_class") == "OUTPUT_INVALID" and len(r13) == 1 and not others \
+        and r.p.state("execution_run", r.run) == "FAILED"
+
+
 @pytest.mark.parametrize("endpoint", RUN_ENDPOINTS)
-def test_str02_every_required_field_refuses_wrong_types_and_absence_with_no_effect(store, endpoint):
+def test_str02_every_required_field_refuses_wrong_types_and_absence_with_no_effect(store, endpoint, tmp_path):
     r = Running(store)
-    bad = []
+    bad, fresh = [], []
     for field in _required(endpoint):
         if field == "idempotency_key":
             continue                                   # must equal the header; covered by the header check below
@@ -201,17 +215,37 @@ def test_str02_every_required_field_refuses_wrong_types_and_absence_with_no_effe
                 b.pop(field)
             else:
                 b[field] = v
-            before = state_digest(store)
+            before, seen = state_digest(store), len(list(store.iter_events()))
             resp = r.call(endpoint, b)
+            if endpoint == "result" and resp.status == 400 and state_digest(store) != before:
+                # FR-RT-08: a malformed result from the run's CURRENT lease holder marks ITS run FAILED (OUTPUT_INVALID)
+                # and nothing else; then the next variant gets a live run again
+                if not _only_output_invalid(store, r, seen, resp):
+                    bad.append((field, repr(v), resp.status, "effect other than FR-RT-08's"))
+                store = (InMemoryStateStore() if isinstance(store, InMemoryStateStore)
+                         else SqliteStateStore(tmp_path / f"fresh-{len(fresh)}.db"))
+                fresh.append(store)
+                r = Running(store)
+                continue
             if resp.status < 400 or state_digest(store) != before:
                 bad.append((field, repr(v), resp.status))
     b = r.body(endpoint, undeclared_member=1)
-    before = state_digest(store)
-    assert r.call(endpoint, b).status == 400 and state_digest(store) == before
+    before, seen = state_digest(store), len(list(store.iter_events()))
+    resp = r.call(endpoint, b)
+    if endpoint == "result":                              # FR-RT-08, as above
+        assert resp.status == 400 and _only_output_invalid(store, r, seen, resp)
+        store = (InMemoryStateStore() if isinstance(store, InMemoryStateStore)
+                 else SqliteStateStore(tmp_path / f"fresh-{len(fresh)}.db"))
+        fresh.append(store)
+        r = Running(store)
+    else:
+        assert resp.status == 400 and state_digest(store) == before
     b = r.body(endpoint)
     before = state_digest(store)
     resp = r.b2.handle(endpoint, r.run, token=r.bearer, idempotency_key="other-key-1", body=b)
     assert resp.status == 400 and state_digest(store) == before
+    for x in fresh:
+        x.close()
     assert not bad, bad
 
 

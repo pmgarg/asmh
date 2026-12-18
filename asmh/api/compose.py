@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping
 
-from asmh.api.server import ApiApp, IdempotencyCache, TokenVerifier
+from asmh.api.server import ApiApp, IdempotencyCache, StoreIdempotencyCache, TokenVerifier
 from asmh.policy.api import ApiAuthorizer
 
 
@@ -44,9 +44,11 @@ def build_api(engine, *, verify_token: TokenVerifier, lifecycle: Any = None, app
     components = {"engine": engine, "lifecycle": lifecycle, "approvals": approvals, "requirements": requirements,
                   "run_endpoints": run_endpoints, **dict(extra or {})}
     authz = ApiAuthorizer(current_fencing=_fencing(engine), record_role=_record_role(engine))
+    # cp22 F-runtime-06: the K4 Idempotency-Key answers live in the state store, so they survive a restart
     app = ApiApp(authorizer=authz, verify_token=verify_token,
                  components={k: v for k, v in components.items() if v is not None},
-                 idempotency=idempotency, telemetry=telemetry)
+                 idempotency=idempotency if idempotency is not None else StoreIdempotencyCache(engine.store),
+                 telemetry=telemetry)
     if lifecycle is not None:
         prior = lifecycle.may_hold
         lifecycle.may_hold = lambda actor, action: bool(prior(actor, action)) or app.may_hold(actor, action)

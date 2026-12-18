@@ -1624,6 +1624,9 @@ class ControlPlane:
         jobs.register("approval_restale", 60.0, lambda: self.restale_approvals(project_id))   # cp22 Fpolicy-02
         if self.policy_engine is not None:
             jobs.register("policy_version", 60.0, self.announce_policy_bundle)               # cp22 Fpolicy-02
+        # cp22 F-runtime-04: a consultation whose T07 committed but whose ASK was never requested (a crash between
+        # them) gets its ASK, so the SUSPENDED task can be resumed by the owner's answer
+        jobs.register("consultation_ask", HEARTBEAT, lambda: self.requirements.ensure_consultation_asks(project_id))
         if self._reconciler is not None:          # S1.16.2: UNKNOWN intents are observed again until decided
             jobs.register("intent_reconcile", 60.0, self._reconciler.reconcile_pending)
         if project_id in self._gates:
