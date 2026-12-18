@@ -64,7 +64,9 @@ env:
 jobs:
   microvm-boot:
     if: github.repository == 'pmgarg/asmh'
-    runs-on: [self-hosted, linux, kvm]
+    # state is per runner (trial-state key, seal key, consumed-reservation registry): only the runner labelled
+    # asmh-paid runs paid or stateful work, so a reservation is never used once on each runner
+    runs-on: [self-hosted, linux, kvm, asmh-paid]
     timeout-minutes: 1440      # a full CR-0006 baseline boots hundreds of microVMs (hours)
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
