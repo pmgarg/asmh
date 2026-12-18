@@ -206,7 +206,7 @@ class Conductor:
                  protocol_of: Callable[[], Mapping[str, Any]] | None = None, trust_of: Callable[[], Any] | None = None,
                  execution_of: Callable[[], Mapping[str, Any]] | None = None, idle_limit_s: float | None = None,
                  durable_limits: bool = False, qualification: Callable[[str], list[str]] | None = None,
-                 keep_ending_outcomes: bool = False):
+                 keep_ending_outcomes: bool = False, signed_requirement_reviews: bool = False):
         if jobs is None and callable(getattr(cp, "maintenance", None)):
             jobs = cp.maintenance(project_id)
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
@@ -216,6 +216,10 @@ class Conductor:
             progress_sources = cp.progress_sources(project_id)
         self.progress_sources = dict(progress_sources or {})     # name -> fn(project_id) -> token of committed state
         self.human_dependencies = dict(human_dependencies or {})  # name -> fn(project_id) -> [what a person must do]
+        # checkpoint 23 pass 2 P3-RV-08: the qualified trial takes only a SIGNED requirement review (a scripted or
+        # development decision is refused when it is made, so the trial waits for the person instead of running to
+        # its end and failing only at the qualification gate)
+        self.signed_requirement_reviews = bool(signed_requirement_reviews)
         self.human_wait_s = wall_limit_s if human_wait_s is None else human_wait_s
         self.provenance = provenance        # project -> {"isolation": ..., "model": ...} read from the run records
         self.stop_states, self.max_rounds, self.wall_limit_s, self.poll_s = stop_states, max_rounds, wall_limit_s, poll_s
@@ -636,8 +640,31 @@ class Conductor:
         out = [{"approval": a["id"], "kind": a.get("kind"), "required_role": a.get("required_role"),
                 "expires_at": a.get("expires_at")} for a in self.open_approvals()
                if not self._held_for_requirement_review(a)]
+        for name, fn in self.builtin_human_dependencies().items():
+            out += [{"dependency": name, **dict(d)} for d in (fn(self.project_id) or [])]
         for name, fn in self.human_dependencies.items():
             out += [{"dependency": name, **dict(d)} for d in (fn(self.project_id) or [])]
+        return out
+
+    def builtin_human_dependencies(self) -> dict[str, Callable[[str], list[dict]]]:
+        """Checkpoint 23 pass 2 P2-RV-01 / P3-RV-07: what a person must do that is not an open approval, read from the
+        composed plane itself (never left to the caller to register): the stakeholder map the owner must confirm or a
+        requirement review whose grant the owner revoked (C's review_needs), and every escalation the owner DENIED (a
+        durable disposition only the owner re-opens: WaitBounds.denied). Without them a run whose held SPEC approvals
+        wait for the map ended STALLED with nothing pending."""
+        out: dict[str, Callable[[str], list[dict]]] = {}
+        req = getattr(self.cp, "requirements", None)
+        if callable(getattr(req, "review_needs", None)):
+            out["requirement review"] = req.review_needs
+        ds = getattr(self.cp, "design_stage", None)
+        if callable(getattr(ds, "human_needs", None)):
+            out["verifier capability gap"] = ds.human_needs                 # P2-RV-04: the owner's change
+        waits = getattr(self.cp, "waits", None)
+        if callable(getattr(waits, "denied", None)):
+            out["owner-denied escalation"] = lambda pid: [
+                {"kind": "OWNER_DENIED_ESCALATION", **d,
+                 "action": "the owner re-opens it (ControlPlane.reopen_wait) or changes the subject"}
+                for d in waits.denied(pid)]
         return out
 
     def _seq(self) -> int:
@@ -756,7 +783,7 @@ class Conductor:
         for a in sorted(self.open_approvals(), key=lambda a: 0 if _requirement_review(a) else 1):
             if self._held_for_requirement_review(a):
                 continue
-            key = f"{a['id']}:{a['binds_digest']}"
+            key = f"{a['id']}:{a['binds_digest']}" + self._review_gate_key(a)
             if key in self._answered:
                 continue                 # asked once per (approval, binds): no re-asking the human every round
             self._answered.add(key)
@@ -780,6 +807,18 @@ class Conductor:
                 self.cp.approvals.deny(a["id"], dict(d.principal))
                 out.append(f"denied {a['id']} by {d.principal.get('id')}")
         return out
+
+    def _review_gate_key(self, a: Mapping[str, Any]) -> str:
+        """Fruntime-02 (pass 2): a SPEC approval is asked again once the requirement review that gates it changes (a
+        revised set gets a new review): before, a SPEC approval left open while the old review gated it was never put
+        to anyone again (asked once per approval and binds), so a revision that passed its new review stalled."""
+        subj = a.get("subject") or {}
+        if a.get("kind") != "SPEC" or subj.get("type") != "requirement":
+            return ""
+        with self.cp.store.read() as u:
+            q = u.projections.get("requirement", str(subj.get("id")))
+        ptr = thaw(q.data).get("quality_review") if q is not None else None
+        return f":{record_digest(ptr)}" if ptr else ""
 
     def _held_for_requirement_review(self, a: Mapping[str, Any]) -> bool:
         """A SPEC approval of a requirement whose independent requirement-quality review (C06.7) does not allow it
@@ -805,6 +844,10 @@ class Conductor:
         refused decider: nothing is decided, the approval stays open."""
         subj = a.get("subject") or {}
         who = dict(d.principal)
+        if self.signed_requirement_reviews and d.signed is None:
+            return (f"left open {a['id']}: a qualified trial takes only the person's SIGNED requirement review "
+                    f"(tools/reviewer_cli.py requirement-review); the decision by {who.get('id')} is a development "
+                    f"stand-in (P3-RV-08)")
         try:
             if d.signed is not None:
                 rid, apr = self.cp.requirements.record_signed_quality_review(

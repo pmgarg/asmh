@@ -168,8 +168,10 @@ def test_every_builder_carries_the_requirement_fields():
     req = _req()
     a = pl_criteria_texts(View([req]), PRJ)[AC[1]]["requirement"]
     b = DS.approved_criterion_texts(View([req]), PRJ)[AC[1]]["requirement"]
-    rows = [{"type": "requirement", "state": "APPROVED", "id": R, "entity_id": R, "data": dict(req.data)}]
-    c = _criteria(rows)[AC[1]]["requirement"]
+    # checkpoint 23 pass 2 P3-RV-05: the archive replay's _criteria takes the project (evals fix 99492c9) and reads the
+    # row's version; the merged test called the old signature and never reached the comparison
+    rows = [{"type": "requirement", "state": "APPROVED", "id": R, "entity_id": R, "version": 1, "data": dict(req.data)}]
+    c = _criteria(rows, PRJ)[AC[1]]["requirement"]
     for x in (a, b, c):
         assert {k: x.get(k) for k in ("id", "version", "kind", "statement", "quality_characteristic", "target")} == {
             "id": R, "version": 1, "kind": "NON_FUNCTIONAL", "statement": NFR_STATEMENT,
@@ -285,10 +287,18 @@ def test_control_plane_currency_is_the_planes_env_bound_reader(store, evidence, 
     p = IF.Platform(store, evidence=evidence)
     IF.to_implementation(p)
     plane = verification_plane(p.cp, p.prj, **_ports(p, evidence, tmp_path, merges=False, host=None))
+    # checkpoint 23 pass 2 P3-RV-05: a plane composed without merges has no `integration` worker, so the runner refused
+    # it on CP19-07 before it ever reached the currency check this test is about; a stand-in integration worker lets
+    # the runner get to the currency check (the good case below proves it passes there)
+    orig = plane.workers
+    plane.workers = lambda: {**orig(), "integration": lambda pid: []}
     assert p.cp.currency_ports[p.prj] == (plane.versions, plane.system_evidence)
     assert p.cp.versions_provider(p.prj) is plane.versions                     # T12/T22/P10 read the plane's
     assert currency_problem(p.cp, plane) is None
     good = p.cp.currency_ports[p.prj]
+    runner = SimpleNamespace(verification_plane_of=lambda pid: plane, cp=p.cp,
+                             test_review=SimpleNamespace(bind_product_qualification=lambda *a: None))
+    assert sorted(QualifiedTrialRunner._plane_workers(runner, p.prj)) == ["integration", "system", "verification"]
     # ALTERNATE ROUTE: a reader with no live environment, or bound to another environment, is refused
     unbound = verification_versions(p.eng, p.cp.protected_store_of, policy_digest_of=lambda pid: IF.POL,
                                     environment_digest_of=None)
@@ -306,6 +316,14 @@ def test_control_plane_currency_is_the_planes_env_bound_reader(store, evidence, 
             QualifiedTrialRunner._plane_workers(runner, p.prj)
     del p.cp.currency_ports[p.prj]                                              # ABSENT
     assert currency_problem(p.cp, plane)
+    with pytest.raises(PolicyDenied, match="currency"):
+        QualifiedTrialRunner._plane_workers(runner, p.prj)
+    # CONSISTENT FORGERY: a wrapper carrying the plane's own environment_digest_of attribute is not the plane's reader
+    fake = lambda pid, d: good[0](pid, d)  # noqa: E731
+    fake.environment_digest_of = plane.environment.current_digest
+    p.cp.currency_ports[p.prj] = (fake, good[1])
+    with pytest.raises(PolicyDenied, match="currency"):
+        QualifiedTrialRunner._plane_workers(runner, p.prj)
     p.cp.currency_ports[p.prj] = good
 
 

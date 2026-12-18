@@ -181,6 +181,38 @@ def stakeholder_map_problems(smap: Sequence[Mapping[str, Any]], report: Mapping[
     return errs
 
 
+_CLASS_WORDS = {"end_user": ("end user", "end-user", "user", "customer", "client"),
+                "administrator": ("administrator", "admin"), "support": ("support", "helpdesk", "help desk"),
+                "security": ("security",), "operations": ("operations", "operator", "ops", "sre"),
+                "compliance": ("compliance", "legal", "audit", "regulator"),
+                "integrators": ("integrator", "integration", "developer", "api consumer")}
+
+
+def proposed_stakeholder_map(report: Mapping[str, Any], *, owner: str | None = None) -> list[dict]:
+    """Checkpoint 23 pass 2 P2-RV-01: the stakeholder map PROPOSED to the owner from the project's discovery report
+    (its ``stakeholders`` {id, role, interest}), one entry per C06.7 class: a class whose words appear in a
+    stakeholder's role is CONSULTED with those stakeholders (their interests as concerns); the end user falls back to
+    the project owner when no stakeholder names it; every other class is NOT_APPLICABLE with a reason the owner must
+    check. It is only a proposal: nothing is recorded until the owner confirms it with their own key (they may edit
+    the packet before signing); a proposal is never evidence."""
+    rows = [s for s in (report or {}).get("stakeholders") or () if isinstance(s, Mapping) and s.get("id")]
+    out = []
+    for c in STAKEHOLDER_CLASSES:
+        words = _CLASS_WORDS.get(c, (c,))
+        hit = [s for s in rows if any(w in str(s.get("role") or "").lower() for w in words)]
+        if not hit and c == "end_user" and owner:
+            hit = [{"id": owner, "interest": "the product's primary user (the project owner)"}]
+        if hit:
+            out.append({"class": c, "status": "CONSULTED", "stakeholder_ids": sorted({str(s["id"]) for s in hit}),
+                        "concerns": sorted({str(s.get("interest") or s.get("role") or "named in discovery")
+                                            for s in hit})})
+        else:
+            out.append({"class": c, "status": "NOT_APPLICABLE", "stakeholder_ids": [], "concerns": [],
+                        "reason": "proposed: no stakeholder of this class in the discovery report (the owner "
+                                  "confirms or corrects this before signing)"})
+    return out
+
+
 def simulated_stakeholders(smap: Sequence[Mapping[str, Any]] | None) -> set[str]:
     """Ids the stakeholder map marks SIMULATED: a simulated persona never approves anything (C06.7)."""
     return {s for e in smap or () if isinstance(e, Mapping) and e.get("status") == "SIMULATED"
@@ -201,9 +233,13 @@ QUALITY_RECORD = "requirement_review"          # record:requirement_review (the 
 QUALITY_SUBJECT = "requirement_review"         # approval subject type of its REVIEW approval
 MAP_RECORD = "stakeholder_map"                 # record:stakeholder_map, keyed by project id
 VERDICTS = ("PASS", "FAIL", "UNVERIFIABLE")
-# who may decide the human REQUIREMENT_REVIEW: an authenticated human with a REVIEW approver role (K4 REVIEW: owner,
-# reviewer), checked against the trusted directory (checkpoint 23 B2)
-REVIEWER_ROLES = frozenset({"owner", "reviewer"})
+# who may decide the human REQUIREMENT_REVIEW: an authenticated human of the trusted directory (checkpoint 23 B2) who
+# holds the role its REVIEW approval is requested for, so the decider can also settle (grant/deny) that approval.
+# Checkpoint 23 pass 2 P2-RV-02: ONE rule. The REVIEW ask is requested for REVIEW_DECIDER_ROLE (B's default for REVIEW,
+# owner), and a decider without that role is refused at ingest BEFORE anything is recorded; before, a `reviewer`-role
+# signer was recorded HUMAN but could never settle the owner-role ask (a dead end until the set changed)
+REVIEW_DECIDER_ROLE = "owner"
+REVIEWER_ROLES = frozenset({REVIEW_DECIDER_ROLE})
 SET_STATES = ("DRAFT", "PROPOSED", "APPROVED")
 
 

@@ -230,13 +230,22 @@ def test_a_simulated_stakeholder_cannot_review_or_grant(p):
 
 
 def test_another_human_cannot_grant_someone_elses_verdicts(p):
+    """Checkpoint 23 pass 2 P2-RV-02 (one role rule): rita (directory role `reviewer`) cannot hold the role the REVIEW
+    ask is requested for (owner), so her verdicts are refused BEFORE anything is recorded (before: recorded, then
+    nobody could settle them); with no review the owner cannot grant SPEC; and the verdicts the owner did record are
+    settled by nobody else."""
     _, (rid,), (apr,) = submitted(p)
     p.req.record_stakeholder_map(p.prj, smap(), recorded_by=OWNER, idempotency_key="map")
-    rv, rapr = p.req.record_quality_review(p.prj, reviewer={"id": "rita", "kind": "human"},
-                                           verdicts=all_pass([rid]), idempotency_key="qr")
-    p.grant(rapr, OWNER)                        # the owner grants the REVIEW approval of rita's verdicts
+    with pytest.raises(PolicyDenied):
+        p.req.record_quality_review(p.prj, reviewer={"id": "rita", "kind": "human"}, verdicts=all_pass([rid]),
+                                    idempotency_key="qr")
+    assert not [r for r in p.listing("record:requirement_review") if r.data.get("status") == "DECIDED"]
     with pytest.raises((PreconditionFailed, PolicyDenied)):
-        p.grant(apr, OWNER)                     # the verdicts were not decided by the human who granted them
+        p.grant(apr, OWNER)                     # no decided review of the set: SPEC is not granted
+    rv, rapr = p.req.record_quality_review(p.prj, reviewer=OWNER, verdicts=all_pass([rid]), idempotency_key="qr2")
+    with pytest.raises(PolicyDenied):
+        p.req.settle_quality_review(rv, rapr, p.proj("approval", rapr).data["binds_digest"], grant=True,
+                                    decider={"id": "rita", "kind": "human"})
 
 
 # ------------------------------------------------------------------------------- stakeholder map

@@ -73,6 +73,9 @@ class World:
                                                           "criteria": {c: "PASS" for c in CRITERIA}})
         self.mechanisms = mechanisms(p, self.pre.slices, plane=self.cp)
         self.test_review = TestReviewPort()
+        # checkpoint 23 pass 2 P2-RV-01 setup: the runner requires the person's signed requirement-review channel on its
+        # own plane (composed for real in tests/dev/test_cp23_fix2_review.py); a stand-in that records its turns here
+        self.requirement_review = RequirementReviewStandIn(self.cp)
         self.planes = []                          # (project, plane) the runner composed
         self.plane_of = self._plane
         self.runner = self._runner()
@@ -100,7 +103,7 @@ class World:
             service=SERVICE, costs_of=lambda pid: {"infra_usd": 0.25}, human_minutes_of=lambda pid: {
                 "approval_review": 1.0, "fallback_qa": 0.0}, human=None, protected_roots_of=lambda: self.roots,
             test_review=self.test_review, verification_plane_of=lambda pid: self.plane_of(pid), max_rounds=3,
-            wait=lambda s: None)
+            requirement_review=self.requirement_review, wait=lambda s: None)
 
     def _plane(self, pid):
         plane = PlaneStandIn(pid, cp=self.cp)
@@ -157,6 +160,17 @@ class PlaneStandIn:
 
     def workers(self):
         return {n: (lambda pid, n=n: self.ran.append((n, pid)) or []) for n in self.names}
+
+
+class RequirementReviewStandIn:
+    """Stands for asmh.evals.requirement_review.SignedRequirementReview bound to the runner's plane: records its turns."""
+
+    def __init__(self, cp):
+        self.cp, self.stepped = cp, []
+
+    def step(self, pid):
+        self.stepped.append(pid)
+        return []
 
 
 class TestReviewPort:
@@ -908,7 +922,7 @@ def _kw(w):
                 create_project=w.create, protected_sources=dict, grader=w._grade, sign=lambda f, b: {},
                 service=SERVICE, costs_of=dict, human_minutes_of=dict, human=None,
                 protected_roots_of=lambda: w.roots, test_review=w.test_review,
-                verification_plane_of=lambda pid: PlaneStandIn(pid, cp=w.cp))
+                verification_plane_of=lambda pid: PlaneStandIn(pid, cp=w.cp), requirement_review=w.requirement_review)
 
 
 @pytest.mark.parametrize("gaps", [

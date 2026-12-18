@@ -122,3 +122,45 @@ requirement, its `quality_characteristic` and `target` (K5 requirement.schema.js
 Contract delta: none to K5/K3 schemas. New routing reason code `NEED_NFR_ACCEPTANCE` (ROUTE_REASON_KINDS:
 CAPABILITY_GAP). If option B or C is approved, typed NFR needs (e.g. a `TIMING_BOUND`/`LOAD` class with the target as
 a typed bound) should replace the blanket NFR refusal; until then CP19-03/CP20-03 stay OPEN.
+
+## Checkpoint 23 fix wave 2 (second review pass P2-RV-04, P3-RV-06): a disposition for the NFR refusal
+
+The second review pass found that the blanket NFR refusal above had no owner disposition: P07 refused, one
+VERIFIER_CAPABILITY_GAP escalation was asked per design digest, and nothing read the owner's GRANT or DENY, so every
+project whose agent wrote a NON_FUNCTIONAL requirement stopped at DESIGN for good; and no earlier gate or prompt told the
+agents. Implemented (branch cp23-gc), without a K2/K5 change:
+
+* **Told up front.** `asmh.context.task_context.NFR_PHASE1_RULE` is part of the ELICITATION and DESIGN deliverables:
+  phase 1 cannot verify non-functional targets; such a requirement stops the design at the design review as a verifier
+  capability gap; draft only what a protected test or the product journey can observe and record quality goals as
+  open questions or assumptions for the owner.
+* **The escalation has a disposition** (`DesignStageController._gap_dispositions`, the design stage's step). The gap
+  record keeps the id of its ESCALATION ask (`approval`). Once the owner decides it:
+  * DENIED: one ELICITATION revision task (reason `VERIFIER_CAPABILITY_GAP_DENIED`: gap record, design digest, the
+    unroutable obligations and why). Its context item (`TaskContext._capability_gap_rework`, shown only when the
+    committed gap record says REVISION_TASK for the same digest) asks the requirements agent to bring the requirements
+    behind the gap back to what phase 1 verifies through the existing change path (`consultation.request` to the
+    owner to withdraw or defer the target, then `requirement.clarify`; P06 replans).
+  * GRANTED: the owner takes the change on themselves (withdraw or defer the requirement through the same change path):
+    recorded `OWNER_CHANGE` and listed as the owner's pending work (`DesignStageController.human_needs`, read by the
+    conductor's built-in human dependencies) while that design is current, so the run waits visibly
+    (AWAITING_HUMAN) instead of STALLED.
+  * Recorded once per gap record (`disposition`, optimistic concurrency). P07 is NOT relaxed: CR-0022 condition 12
+    still refuses every design with an unroutable obligation in phase 1.
+* Tests: tests/dev/test_cp23_fix2_review.py (`test_an_owner_deny_of_a_capability_gap_opens_a_revision_task_with_the_
+  reason`, `test_an_owner_grant_of_a_capability_gap_is_the_owners_listed_change`,
+  `test_agents_are_told_up_front_that_phase_1_cannot_verify_nfr_targets`).
+
+Residual, stays OPEN (owner decision needed):
+
+* **P3-RV-06 (class C1-04).** The requirement `kind`, `quality_characteristic` and `target` that the NFR refusal
+  trusts are written by the agent being verified. A FUNCTIONAL-labelled requirement with the bound only in its
+  statement ("available 99.9% of the month") still routes BLACK_BOX_TEST. The human REQUIREMENT_REVIEW packet shows
+  `kind`; closing the field angle needs "kind and target correct" in the 29148 checklist (a checklist change of the
+  requirement review, K5 `requirement_review` items) or an operator SPEC check. The text-heuristic class itself
+  (C1-04) is not corrected here; CP19-03/CP20-03 stay OPEN.
+* The real-model NFR path (an agent that writes an NFR, the owner's decision, the revision task's consultation and
+  clarification, P06) was exercised in unit composition only, not in an end-to-end run.
+* Owner decision requested: whether the GRANT of a VERIFIER_CAPABILITY_GAP escalation should instead record the gap
+  as an accepted UNVERIFIED obligation in the trace and let P07 pass (a CR-0022 condition 12 change), or the
+  requirement be descoped automatically. Until decided, GRANT = OWNER_CHANGE as above.

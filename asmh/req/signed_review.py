@@ -44,9 +44,11 @@ def _now() -> str:
 
 # ------------------------------------------------------------------------------------------ requirement review
 def build_packet(review_id: str, review: Mapping[str, Any], requirements: Mapping[str, Mapping[str, Any]],
-                 binding: str) -> dict:
+                 binding: str, ask: str | None = None) -> dict:
     """What the reviewer is shown and signs for: the OPEN review of the project's current set (record
-    ``record:requirement_review``), its binding (``review_binding``), its checklist and each member's content."""
+    ``record:requirement_review``), its binding (``review_binding``), its checklist and each member's content, and
+    the ASK it answers (checkpoint 23 pass 2 P2-RV-03: the REVIEW approval id now requested; a signed decision answers
+    exactly that ask, once: a re-ask after an expiry or an owner's revocation needs a NEW signed decision)."""
     r = thaw(dict(review))
     shown = []
     for e in r.get("set") or ():
@@ -57,7 +59,7 @@ def build_packet(review_id: str, review: Mapping[str, Any], requirements: Mappin
     return {"format": PACKET_FORMAT, "project_id": r["project_id"], "review_id": str(review_id),
             "set_digest": r["set_digest"], "binding": binding, "items": list(r["items"]),
             "stakeholder_map_digest": r.get("stakeholder_map_digest"), "requirements": shown,
-            "checklist": [{"item": i} for i in r["items"]]}
+            "checklist": [{"item": i} for i in r["items"]], "ask": ask}
 
 
 def decision_body(packet: Mapping[str, Any], verdicts: Mapping[str, Mapping[str, str]], *, identity: str, role: str,
@@ -74,6 +76,7 @@ def decision_body(packet: Mapping[str, Any], verdicts: Mapping[str, Mapping[str,
         raise ValidationError(f"verdicts for items not in the review: {extra}")
     return {"format": DECISION_FORMAT, "project_id": packet["project_id"], "review_id": packet["review_id"],
             "set_digest": packet["set_digest"], "binding": packet["binding"], "items": list(packet["items"]),
+            "ask": packet.get("ask"),
             "verdicts": v, "notes": str(notes)[:2000],
             "reviewer": {"identity": identity, "role": role, "key_id": key_id}, "reviewed_at": reviewed_at or _now()}
 
@@ -126,13 +129,19 @@ def _verified(signed: Any, fmt: str, who_key: str, roles: tuple[str, ...], trust
 
 
 def verify_decision(signed: Any, trust: Any, *, project_id: str, review_id: str, set_digest: str, binding: str,
-                    items: list[str]) -> dict:
+                    items: list[str], ask: str | None) -> dict:
     """The decision's body when it is a valid signature, by an ACTIVE owner-registered key in a signer role, over a
-    decision of exactly this review (project, review id, set digest, binding and checklist). Raises otherwise."""
+    decision of exactly this review (project, review id, set digest, binding and checklist) answering exactly the ask
+    ``ask`` (the REVIEW approval it was signed for; P2-RV-03: an older signature never answers a later ask). Raises
+    otherwise; no ask (None) refuses every decision."""
     body = _verified(signed, DECISION_FORMAT, "reviewer", REVIEW_SIGNER_ROLES, trust, "requirement review")
     want = {"project_id": project_id, "review_id": review_id, "set_digest": set_digest, "binding": binding}
     if any(body.get(k) != v for k, v in want.items()) or sorted(body.get("items") or ()) != sorted(items):
         raise PolicyDenied("the signed requirement review answers another review, set or checklist (stale or foreign)")
+    if not ask or body.get("ask") != ask:
+        raise PolicyDenied(f"the signed requirement review answers ask {body.get('ask')!r}, not the open ask {ask!r} "
+                           "of this review: a signed decision answers one ask once (an expired or revoked ask's "
+                           "decision is never replayed; P2-RV-03)")
     return body
 
 
@@ -217,7 +226,7 @@ def qualified_problems(view: Any, project_id: str, trust: Any) -> list[str]:
                                    "not decided through the signed reviewer-key path")
             body = verify_decision((rec.get("authentication") or {}).get("signed"), trust, project_id=project_id,
                                    review_id=rid, set_digest=rec["set_digest"], binding=RV.review_binding(rec),
-                                   items=list(rec["items"]))
+                                   items=list(rec["items"]), ask=rec.get("approval"))
             got = {i: {"verdict": body["verdicts"][i]["verdict"], "evidence": str(body["verdicts"][i]["evidence"])[:2000]}
                    for i in rec["items"]}
             if got != rec.get("verdicts") or (rec.get("reviewer") or {}).get("id") != body["reviewer"]["identity"]:

@@ -184,7 +184,13 @@ class QualifiedTrialRunner:
         self.test_review = test_review
         # checkpoint 23 fix wave Fruntime-01: the person's signed requirement review and stakeholder map
         # (asmh.evals.requirement_review.SignedRequirementReview: packets written, signed decisions ingested) as a
-        # conductor worker. Without it the trial waits at REQUIREMENTS for them (never decided by a stand-in)
+        # conductor worker. Checkpoint 23 pass 2 P2-RV-01: REQUIRED. Without it nobody was asked for the map or the
+        # review and the trial ended STALLED at REQUIREMENTS (not a waiting outcome: finished as a failure)
+        if requirement_review is None or not callable(getattr(requirement_review, "step", None)) \
+                or getattr(requirement_review, "cp", None) is not cp:
+            raise PolicyDenied("a registered trial runs only with the person's signed requirement review and "
+                               "stakeholder map channel composed on its own plane (SignedRequirementReview; "
+                               "C06.7, P2-RV-01)")
         self.requirement_review = requirement_review
         # CP19-07 (S1.9.1/S1.17.1/S1.18.1/S1.18.4): verification, system verification and merge run on D's production
         # plane composed for this trial's project, never on caller-supplied stand-ins
@@ -289,11 +295,13 @@ class QualifiedTrialRunner:
                 kw = dict(self.conductor_kw)
                 kw.pop("keep_ending_outcomes", None)                     # Fe2e-01: never switched off by a caller
                 self.test_review.inner = self.human                       # every other approval: the runner's human
+                self._development_reviews(trial_id, pid)
+                kw.pop("signed_requirement_reviews", None)               # P3-RV-08: never switched off by a caller
                 workers = {**dict(kw.pop("workers", None) or {}), **self._plane_workers(pid),
                            "qualification test review": self.test_review.step,
-                           **({"requirement review": self.requirement_review.step}
-                              if self.requirement_review is not None else {})}
+                           "requirement review": self.requirement_review.step}
                 conductor = Conductor(self.cp, pid, human=self.test_review, launcher=self.runtime,
+                                      signed_requirement_reviews=True,
                                       protected_sources=self.protected_sources(pid), authorization=a,
                                       protocol_of=self.protocol_of, trust_of=self.trust_of, execution_of=execution_of,
                                       workers=workers, qualification=self._qualification,
@@ -306,6 +314,21 @@ class QualifiedTrialRunner:
                 record = self._finish(a, self.pre.entry(trial_id), registration, pid, rec, execution_of())
             self.register.finish(trial_id, execution=record)
             return record
+
+    def _development_reviews(self, trial_id: str, project_id: str) -> None:
+        """P3-RV-08: a trial project that already holds a DEVELOPMENT (scripted, caller-named) stakeholder map or
+        requirement review can never qualify (the completion gate refuses it): refused before any round, so no run
+        is spent on it. New decisions are taken only signed (the conductor's signed_requirement_reviews)."""
+        with self.cp.store.read() as u:
+            m = u.projections.get("record:stakeholder_map", project_id)
+            dev = [f"stakeholder map ({m.data.get('use')})"] if m is not None and m.data.get("use") != "HUMAN" else []
+            dev += [f"requirement review {r.entity_id} ({r.data.get('use')})"
+                    for r in u.projections.list("record:requirement_review")
+                    if r.data.get("project_id") == project_id and r.data.get("status") == "DECIDED"
+                    and r.data.get("use") != "HUMAN"]
+        if dev:
+            raise PolicyDenied(f"trial {trial_id}: project {project_id} holds development requirement-review evidence "
+                               f"that can never qualify: {dev} (P3-RV-08)", issues=dev)
 
     def _qualification(self, project_id: str) -> list[str]:
         """The qualified trial's completion gate: the human TEST_REVIEW qualification (CP19-05) and, Fcold-04 (C06.7
