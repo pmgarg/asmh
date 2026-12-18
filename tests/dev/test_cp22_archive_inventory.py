@@ -444,7 +444,9 @@ def test_a_crash_after_the_inventory_prepare_is_settled_by_recovery(run, monkeyp
     assert (now == before) == (point != "before_commit")
     assert RA.inventory_state(root)["committed"]["y"]["digest"] == now and not RA.inventory_state(root)["pending"]
     assert r["bound_positives"] == (0 if point == "before_commit" else 1)
-    _owner(run.tmp, monkeypatch).adopt(root)                        # CP22-04: a gate pass needs the owner's root
+    ow = _owner(run.tmp, monkeypatch)
+    ow.adopt(root)                                                  # CP22-04: a gate pass needs the owner's root
+    ow.checkpoint(root)                                             # cp23 fix wave 2: and its signed chain head
     rc, out = _main(capsys, root)
     assert rc == 0
     _archive(run, "y")                                              # restart: the next write commits normally
@@ -510,7 +512,12 @@ def test_a_first_bootstrap_is_permitted_and_reported_vacuous(run, seal_key, caps
     ow = _owner(run.tmp, monkeypatch)                               # CP22-04: the owner's signed first bootstrap
     rc, out = _main(capsys, "--first-bootstrap", "--authorization",
                     ow.file(ow.sign(RA.owner_op_request("first_bootstrap", root))), root)
-    assert rc == 0 and "FIRST_BOOTSTRAP" in out and "REPLAY: PASS (VACUOUS)" in out and seal_key.exists()
+    # cp23 fix wave 2 (F-EVALS-01 R1/R2/R3): the new chain passes the gate only once the owner signed its head
+    assert rc == 1 and "FIRST_BOOTSTRAP" in out and "NO_CHECKPOINT" in out and "REPLAY: PASS" not in out
+    assert seal_key.exists()
+    ow.checkpoint(root)
+    rc, out = _main(capsys, root)
+    assert rc == 0 and "REPLAY: PASS (VACUOUS)" in out
     run.ev.append_evidence(_evidence(run.producer))
     _archive(run, "first")                                          # the first archive: commit under that genesis
     g = _inv()["entries"][0]

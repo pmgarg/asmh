@@ -181,7 +181,10 @@ def _rows(*, observed=((OB, EID),), attempt_ids=None, ran=RAN):
         attempt["tests"] = ran
     return [
         {"entity_type": "requirement", "entity_id": REQ, "state": "APPROVED", "version": 3, "last_seq": 1,
-         "data": {"project_id": PRJ, "version": 2, "acceptance_criteria": [
+         # cp23 fix wave 2 (P2-EVALS-03): K5 requirement.schema.json requires kind and statement (routed since
+         # Fverify-01); a row without them replays as LEGACY_UNROUTABLE
+         "data": {"project_id": PRJ, "version": 2, "kind": "FUNCTIONAL",
+                  "statement": "The service returns a stored item to the client.", "acceptance_criteria": [
              {"id": CRIT, "given": "a stored item", "when": "the client reads it", "then": "it is returned"}]}},
         {"entity_type": "record:design_compilation", "entity_id": "rec_design", "state": "RECORDED", "version": 1,
          "last_seq": 2, "data": {"project_id": PRJ, "content": {"test_obligations": [{"id": OB}, {"id": "OB-2"}]}}},

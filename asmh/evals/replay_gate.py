@@ -300,6 +300,233 @@ def archive_op_problems(entry: Any, request: Mapping, trust: Any, *, now: float 
     return probs
 
 
+# --------------------------------------- owner-signed archive chain-head checkpoint (cp23 fix wave 2, F-EVALS-01)
+# The runner's inventory chain is MACed with the runner's seal key, which every process of the runner's OS account can
+# read: such a process can roll the chain back, cut entries out of it and re-MAC it, or rebuild it after a wipe (pass-2
+# probes R1/R2/R3). No key held by that account can tell those chains from the honest one. The external anchor is an
+# owner-signed checkpoint of the chain head, kept on the PROTECTED governance ref
+# (governance/archive-chain-checkpoints.json on governance/phase1-controls), fetched by the paid workflow to the
+# runner's temp directory and named by $ASMH_ARCHIVE_CHECKPOINTS (never a file inside the dispatched checkout). The
+# paid gate passes only when the latest checkpoint of this runner and archive root verifies against the governance
+# register, is inside its signed window, and the current chain EXTENDS its signed head (same genesis, the signed entry
+# at the signed position with the signed hash: no cut, no rollback, no rebuild) by at most its signed ``max_tail``
+# entries. Without such a checkpoint the paid gate fails closed.
+CHECKPOINT_FORMAT = "asmh-archive-chain-checkpoint/1"
+CHECKPOINTS_FORMAT = "asmh-archive-chain-checkpoints/1"
+CHECKPOINTS_ENV = "ASMH_ARCHIVE_CHECKPOINTS"
+CHECKPOINTS_GOVERNANCE_PATH = "governance/archive-chain-checkpoints.json"
+CHECKPOINT_SIGNER_ROLES = ("OWNER_APPROVER",)
+CHECKPOINT_REQUEST_KIND = "archive-chain-checkpoint"
+CHECKPOINT_MAX_VALID_S = 7 * 24 * 3600
+CHECKPOINT_MAX_TAIL = 64
+CHECKPOINT_BINDING = ("runner", "root", "root_name", "key_id", "genesis", "head")
+
+
+def checkpoint_body(request: Mapping, *, generation: int, reason: str, ref: str, identity: str, role: str,
+                    key_id: str, max_tail: int = 0, now: float | None = None,
+                    valid_s: float = CHECKPOINT_MAX_VALID_S, nonce: str | None = None) -> dict:
+    """The unsigned owner checkpoint of the archive chain head the runner's dry run printed
+    (``replay_checks.py --checkpoint-request``: ``run_archive.checkpoint_request``): bound to the runner, the archive
+    root, the seal key id, the chain's genesis hash and its head (position and hash); ``generation`` (> the previous
+    checkpoint of this runner and root), ``max_tail`` (entries the chain may grow past the signed head before the owner
+    signs again; 0: the gate needs exactly the signed head), a validity window (<= 7 days) and a random nonce."""
+    if role not in CHECKPOINT_SIGNER_ROLES:
+        raise ValueError(f"an archive chain checkpoint is signed with the owner's {'/'.join(CHECKPOINT_SIGNER_ROLES)} "
+                         f"key only, not {role}")
+    b = request.get("binding") if isinstance(request, Mapping) else None
+    if not isinstance(request, Mapping) or request.get("kind") != CHECKPOINT_REQUEST_KIND or not isinstance(b, Mapping) \
+            or any(not b.get(k) and b.get(k) != 0 for k in CHECKPOINT_BINDING):
+        raise ValueError("not an archive chain checkpoint request (run replay_checks.py --checkpoint-request on the "
+                         "runner)")
+    head = b.get("head")
+    if not isinstance(head, Mapping) or not isinstance(head.get("seq"), int) or not head.get("hash"):
+        raise ValueError("the checkpoint request names no chain head")
+    if not isinstance(generation, int) or isinstance(generation, bool) or generation < 1:
+        raise ValueError("a checkpoint generation is an integer >= 1 (one more than the previous checkpoint's)")
+    if not isinstance(max_tail, int) or isinstance(max_tail, bool) or not 0 <= max_tail <= CHECKPOINT_MAX_TAIL:
+        raise ValueError(f"max_tail is an integer 0..{CHECKPOINT_MAX_TAIL}")
+    if not (isinstance(reason, str) and reason.strip()) or not (isinstance(ref, str) and ref.strip()):
+        raise ValueError("an archive chain checkpoint needs a reason and a reference")
+    if not 0 < valid_s <= CHECKPOINT_MAX_VALID_S:
+        raise ValueError(f"an archive chain checkpoint is valid for at most {CHECKPOINT_MAX_VALID_S} s")
+    t = float(time.time() if now is None else now)
+    return {"format": CHECKPOINT_FORMAT, "binding": json.loads(_canonical({k: b[k] for k in CHECKPOINT_BINDING})),
+            "generation": generation, "max_tail": max_tail, "nonce": nonce or os.urandom(16).hex(),
+            "reason": reason.strip()[:2000], "ref": ref.strip()[:200],
+            "reviewer": {"identity": identity, "role": role, "key_id": key_id},
+            "decided_at": _iso(t), "expires_at": _iso(t + valid_s)}
+
+
+def checkpoint_phrase(body: Mapping) -> str:
+    return "CHECKPOINT ARCHIVE CHAIN " + hashlib.sha256(_canonical(dict(body))).hexdigest()[:16]
+
+
+def checkpoint_summary(body: Mapping, extends: Any = None) -> str:
+    r, b = body.get("reviewer") or {}, body.get("binding") or {}
+    head = b.get("head") or {}
+    return "\n".join([
+        f"Archive chain checkpoint generation {body.get('generation')} of archive root {b.get('root_name')} "
+        f"({b.get('root')}) on runner {b.get('runner')}",
+        f"  chain: genesis {b.get('genesis')}, head entry {head.get('seq')} {head.get('hash')}, seal key {b.get('key_id')}",
+        "  the runner's dry run says: " + (f"it extends checkpoint generation {extends.get('generation')} (head entry "
+                                           f"{(extends.get('head') or {}).get('seq')})" if isinstance(extends, Mapping)
+                                           and extends.get("ok") else
+                                           f"it does NOT extend a verified earlier checkpoint ({extends!r})"),
+        f"  max_tail {body.get('max_tail')} (entries the chain may grow before the next checkpoint); valid "
+        f"{body.get('decided_at')} .. {body.get('expires_at')}",
+        "  Sign only a head a passing replay of a dispatched job printed, that extends your previous checkpoint.",
+        f"  reason: {body.get('reason')} ({body.get('ref')})",
+        f"Signer {r.get('identity')} ({r.get('role')}, {r.get('key_id')})"])
+
+
+def sign_checkpoint(body: Mapping, credential: Any, confirm: Callable[[str], str], extends: Any = None) -> dict:
+    """Sign after the owner types the exact confirmation phrase shown with the checkpoint."""
+    if body.get("format") != CHECKPOINT_FORMAT:
+        raise ValueError("not an archive chain checkpoint")
+    r = body.get("reviewer") or {}
+    if (r.get("identity"), r.get("role"), r.get("key_id")) != (credential.identity, credential.role, credential.key_id):
+        raise ValueError("the checkpoint names another signer, role or key: not this credential")
+    if credential.role not in CHECKPOINT_SIGNER_ROLES:
+        raise ValueError(f"a {credential.role} credential cannot sign an archive chain checkpoint")
+    phrase = checkpoint_phrase(body)
+    typed = confirm(checkpoint_summary(body, extends) + f"\n\nType exactly: {phrase}\n")
+    if not isinstance(typed, str) or typed.strip() != phrase:
+        raise ValueError("the owner did not confirm this exact checkpoint; nothing signed")
+    return {"body": dict(body), "confirmation": {"phrase": phrase, "method": "interactive"},
+            "signature": credential.sign(dict(body))}
+
+
+def checkpoint_id(entry: Mapping) -> str:
+    return "sha256:" + hashlib.sha256(_canonical({"body": entry.get("body"),
+                                                  "signature": entry.get("signature")})).hexdigest()
+
+
+def governance_checkpoints(path: Any, *, checkout: Path | str) -> tuple[list | None, list[str]]:
+    """(records, problems) of the owner's archive chain checkpoints: the copy of
+    ``governance/archive-chain-checkpoints.json`` the workflow fetched from the PROTECTED governance ref to the runner's
+    temp directory (``$ASMH_ARCHIVE_CHECKPOINTS``). Refused (None and a problem) when no path is given, the path lies
+    inside the dispatched checkout, or the file is missing, unreadable or not a checkpoint list."""
+    if not path or not str(path).strip():
+        return None, [f"no owner archive chain checkpoints from the protected governance ref (${CHECKPOINTS_ENV}, "
+                      f"fetched by the workflow from governance/phase1-controls:{CHECKPOINTS_GOVERNANCE_PATH})"]
+    p = Path(str(path)).expanduser()
+    try:
+        inside = p.resolve().is_relative_to(Path(checkout).resolve())
+    except OSError:
+        inside = True
+    if inside:
+        return None, [f"${CHECKPOINTS_ENV} names a file inside the dispatched checkout: the anchor is the protected "
+                      "governance ref's checkpoint list (fetched to the runner's temp directory)"]
+    try:
+        m = json.loads(p.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, ["the owner archive chain checkpoint list is absent"]
+    except (OSError, ValueError) as e:
+        return None, [f"the owner archive chain checkpoint list is unreadable ({type(e).__name__})"]
+    if not isinstance(m, dict) or m.get("format") != CHECKPOINTS_FORMAT or not isinstance(m.get("checkpoints"), list):
+        return None, [f"the owner archive chain checkpoint list is not a {CHECKPOINTS_FORMAT} document"]
+    return list(m["checkpoints"]), []
+
+
+def checkpoint_signature_problems(entry: Any, trust: Any) -> list[str]:
+    if not is_signed(entry):
+        return ["not an owner-signed checkpoint record"]
+    body = json.loads(_canonical(dict(entry["body"])))
+    if body.get("format") != CHECKPOINT_FORMAT:
+        return [f"not an {CHECKPOINT_FORMAT} record"]
+    probs = []
+    if (entry.get("confirmation") or {}).get("phrase") != checkpoint_phrase(body):
+        probs.append("no owner confirmation of its exact content")
+    r = body.get("reviewer") or {}
+    if r.get("role") not in CHECKPOINT_SIGNER_ROLES:
+        probs.append(f"signed with role {r.get('role')!r}, not the owner's {'/'.join(CHECKPOINT_SIGNER_ROLES)}")
+    elif trust is None:
+        probs.append("no reviewer register from the protected governance ref ($ASMH_REVIEWER_REGISTER): no owner "
+                     "signature can be verified (fail closed)")
+    else:
+        from asmh.core.api import AsmhError
+        try:
+            trust.verify(str(r.get("identity")), str(r["role"]), str(r.get("key_id")), body, entry.get("signature"),
+                         "archive chain checkpoint")
+        except AsmhError as exc:
+            probs.append(f"signature refused: {exc}")
+    return probs
+
+
+def archive_checkpoint_status(records: Any, entries: list, *, runner: str, root: str, key_id: str | None,
+                              trust: Any, now: float | None = None) -> dict:
+    """{ok, problems, generation, id, head, tail} of the current archive chain (``entries``: the VALID inventory
+    entries, MAC and hash chain verified) against the owner's checkpoints (``records``, from
+    :func:`governance_checkpoints`; None or [] : absent / empty). Only checkpoints of THIS runner (``runner``:
+    ``run_archive.runner_binding()``, recomputed) and archive root (``root``: its digest) apply; the latest generation
+    is the anchor (an older one is never used while a newer exists), and every checkpoint of this runner and root must
+    verify (a forged or altered one in the list fails closed). The chain passes only when it has the signed genesis and
+    seal key, holds the signed entry at the signed position with the signed hash (the hash chain makes that the whole
+    signed prefix: nothing before the head cut, rolled back or rebuilt), grew at most ``max_tail`` entries past it, and
+    the checkpoint is inside its signed window now."""
+    from asmh.evals.run_archive import _entry_hash
+    out: dict = {"ok": False, "problems": [], "generation": None, "id": None, "head": None, "tail": None}
+    fix = (" (the owner signs a checkpoint of the runner's current chain head: replay_checks.py --checkpoint-request "
+           "on the runner, tools/reviewer_cli.py archive-checkpoint, then add it to "
+           f"{CHECKPOINTS_GOVERNANCE_PATH} on governance/phase1-controls)")
+    if not records:
+        out["problems"].append("NO_CHECKPOINT: no owner-signed archive chain checkpoint (absent or empty list): the "
+                               "paid gate fails closed" + fix)
+        return out
+    mine = [x for x in records if is_signed(x) and isinstance(x["body"].get("binding"), Mapping)
+            and x["body"]["binding"].get("runner") == runner and x["body"]["binding"].get("root") == root]
+    if not mine:
+        out["problems"].append("NO_CHECKPOINT: no owner-signed archive chain checkpoint of this runner and archive "
+                               "root (a checkpoint of another runner or root never applies)" + fix)
+        return out
+    bad = [p for x in mine for p in checkpoint_signature_problems(x, trust)]
+    if bad:
+        out["problems"].append("CHECKPOINT_REFUSED: a checkpoint of this runner and root does not verify against the "
+                               "governance register (forged, altered or another role): " + "; ".join(sorted(set(bad))))
+        return out
+    gens = [x["body"].get("generation") for x in mine]
+    if any(not isinstance(g, int) or isinstance(g, bool) or g < 1 for g in gens):
+        out["problems"].append("CHECKPOINT_REFUSED: a checkpoint generation is not an integer >= 1")
+        return out
+    top = max(gens)
+    latest = [x for x in mine if x["body"]["generation"] == top]
+    if len(latest) != 1:
+        out["problems"].append(f"CHECKPOINT_REFUSED: {len(latest)} checkpoints of generation {top} for this runner and "
+                               "root (the latest must be unique)")
+        return out
+    body = json.loads(_canonical(dict(latest[0]["body"])))
+    b, head = body.get("binding") or {}, (body.get("binding") or {}).get("head") or {}
+    out.update(generation=top, id=checkpoint_id(latest[0]), head=head)
+    probs = []
+    t, d, x = float(time.time() if now is None else now), _epoch(body.get("decided_at")), _epoch(body.get("expires_at"))
+    if d is None or x is None or not d <= t <= x or x - d > CHECKPOINT_MAX_VALID_S:
+        probs.append(f"CHECKPOINT_EXPIRED: the latest checkpoint (generation {top}) is not valid now (expired, not yet "
+                     "valid or longer than the maximum validity)" + fix)
+    seq = head.get("seq")
+    if not entries:
+        probs.append("CHECKPOINT_MISMATCH: the runner has no verified archive chain")
+    elif b.get("key_id") != key_id or b.get("genesis") != _entry_hash(entries[0]):
+        probs.append(f"CHECKPOINT_MISMATCH: the current archive chain is not the one the owner signed at generation "
+                     f"{top} (another seal key or genesis: rebuilt or replaced)")
+    elif not isinstance(seq, int) or isinstance(seq, bool) or not 0 <= seq < len(entries) \
+            or not hmac.compare_digest(_entry_hash(entries[seq]), str(head.get("hash"))):
+        probs.append(f"CHECKPOINT_MISMATCH: the current archive chain ({len(entries)} entries) does not extend the "
+                     f"owner's signed head (entry {seq}) of generation {top}: entries were cut, rolled back or "
+                     "rewritten")
+    else:
+        out["tail"] = len(entries) - 1 - seq
+        mt = body.get("max_tail")
+        if not isinstance(mt, int) or isinstance(mt, bool) or not 0 <= mt <= CHECKPOINT_MAX_TAIL:
+            probs.append("CHECKPOINT_REFUSED: the checkpoint's max_tail is not an integer 0..64")
+        elif out["tail"] > mt:
+            probs.append(f"CHECKPOINT_STALE: the archive chain grew {out['tail']} entries past the owner's signed head "
+                         f"(generation {top} allows {mt}): entries after the signed head are protected only by the "
+                         "runner's key" + fix)
+    out["problems"] = probs
+    out["ok"] = not probs
+    return out
+
+
 # ---------------------------------------------------------------------------------------------- gate pass record
 def gate_pass_path() -> Path:
     """Beside the runner's archive seal key (the runner config directory), never in the checkout or archive tree."""
@@ -398,6 +625,13 @@ def record_gate_pass(r: Mapping, *, commit: str | None, now: float | None = None
                               "trust is not current (outside its signed validity window): an empty history passes "
                               "the gate only right after the owner's own bootstrap or adoption; no gate pass is "
                               "recorded")
+    cp = inv.get("checkpoint") if isinstance(inv.get("checkpoint"), Mapping) else {}
+    if not cp.get("ok") or not cp.get("id"):
+        # cp23 fix wave 2 (F-EVALS-01 residuals R1/R2/R3): the runner's key authenticates nothing against a
+        # runner-user process; the chain must extend the owner's signed head (archive_checkpoint_status)
+        raise ReplayGateError("the runner's archive chain is not anchored by a current owner-signed checkpoint ("
+                              + "; ".join(cp.get("problems") or ["NO_CHECKPOINT: none was checked"])
+                              + "): no gate pass is recorded")
     if not commit:
         raise ReplayGateError("the checkout commit is unknown: no gate pass is recorded")
     key, why = _seal_key(create=False)
@@ -408,7 +642,9 @@ def record_gate_pass(r: Mapping, *, commit: str | None, now: float | None = None
             "tests": int(r.get("tests") or 0), "bound_positives": int(r.get("bound_positives") or 0),
             "vacuous": bool(r.get("vacuous")), "history": str(r.get("history") or ""),
             "roots": [{k: x.get(k) for k in ("root", "id", "committed", "archives", "tests", "bound_positives")}
-                      for x in r.get("roots") or ()], "blocking": 0, "key_id": _key_id(key)}
+                      for x in r.get("roots") or ()], "blocking": 0, "key_id": _key_id(key),
+            "checkpoint": {"id": cp["id"], "generation": cp.get("generation"), "head": cp.get("head"),
+                           "tail": cp.get("tail")}}
     rec = {**body, "mac": _mac(key, body)}
     _write(gate_pass_path(), json.dumps(rec, indent=1, sort_keys=True))
     return rec
@@ -441,6 +677,9 @@ def require_gate_pass(*, repo: Path | str, now: float | None = None, max_age_s: 
         raise ReplayGateError(f"refused: replay gate: the gate record does not verify under this runner's key; {run_it}")
     if rec.get("blocking") != 0:
         raise ReplayGateError(f"refused: replay gate: the recorded replay did not pass; {run_it}")
+    if not isinstance(rec.get("checkpoint"), Mapping) or not rec["checkpoint"].get("id"):
+        raise ReplayGateError("refused: replay gate: the recorded replay was not anchored by an owner-signed archive "
+                              f"chain checkpoint; {run_it}")
     if rec.get("commit") != commit:
         raise ReplayGateError(f"refused: replay gate: the passing replay was of commit {str(rec.get('commit'))[:12]}, "
                               f"this checkout is {commit[:12]}; {run_it}")
@@ -461,4 +700,7 @@ __all__ = ["ARCHIVE_OPS", "ARCHIVE_OP_FORMAT", "ARCHIVE_OP_MAX_VALID_S", "ARCHIV
            "INVALIDATION_SIGNER_ROLES", "ReplayGateError", "checkout_commit", "clear_gate_pass", "gate_pass_path",
            "invalidation_body", "invalidation_phrase", "invalidation_problems", "invalidation_summary", "is_signed",
            "record_gate_pass", "require_gate_pass", "selector", "sign_invalidation", "FREE_RUNNER_MARKER",
-           "runner_state_problems"]
+           "runner_state_problems", "CHECKPOINT_FORMAT", "CHECKPOINTS_FORMAT", "CHECKPOINTS_ENV",
+           "CHECKPOINTS_GOVERNANCE_PATH", "CHECKPOINT_MAX_TAIL", "CHECKPOINT_MAX_VALID_S", "CHECKPOINT_SIGNER_ROLES",
+           "archive_checkpoint_status", "checkpoint_body", "checkpoint_id", "checkpoint_phrase",
+           "checkpoint_signature_problems", "checkpoint_summary", "governance_checkpoints", "sign_checkpoint"]

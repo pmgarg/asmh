@@ -217,9 +217,11 @@ def test_the_replay_command_passes_with_no_archive_and_never_prints_a_body(tmp_p
     assert "BOOTSTRAP_UNCONFIRMED" in out and not (tmp_path / "none").exists()
     ow = owner_authority_for(tmp_path, monkeypatch)        # CP22-04: the first bootstrap is an owner-SIGNED act
     auth = ow.file(ow.sign(RA.owner_op_request("first_bootstrap", tmp_path / "archive")))
-    assert replay_checks.main(["--first-bootstrap", "--authorization", str(auth), str(tmp_path / "archive")]) == 0
+    # cp23 fix wave 2 (F-EVALS-01 R1/R2/R3): written, but no gate pass before the owner signs the new chain's head
+    assert replay_checks.main(["--first-bootstrap", "--authorization", str(auth), str(tmp_path / "archive")]) == 1
     out = capsys.readouterr().out
-    assert "NO_HISTORY" in out and "REPLAY: PASS (VACUOUS)" in out
+    assert "NO_HISTORY" in out and "NO_CHECKPOINT" in out and "REPLAY: PASS" not in out
+    ow.checkpoint(tmp_path / "archive")
     assert replay_checks.main([str(tmp_path / "archive")]) == 0   # the bootstrapped root: NO_HISTORY, never coverage
     out = capsys.readouterr().out
     assert "NO_HISTORY" in out and "REPLAY: PASS (VACUOUS)" in out

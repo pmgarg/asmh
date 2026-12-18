@@ -99,6 +99,16 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         archive root, the runner's current inventory and witness bytes and the listed archives; valid 24 h at most and
         once. The runner verifies it against the governance ref's reviewer register
 
+  reviewer_cli.py archive-checkpoint --request REQUEST.json --generation N [--max-tail K] --reason TEXT --ref REF
+        --credential-file PATH --out FILE
+        Checkpoint 23 fix wave 2 (F-EVALS-01): OWNER_APPROVER only. Sign the archive chain head REQUEST that
+        `tools/replay_checks.py --checkpoint-request` printed on the runner (runner, archive root, seal key id, genesis
+        and head hash; N one more than your previous checkpoint of this runner and root; K entries the chain may grow
+        before you sign again, default 0; valid 7 days at most; random nonce). Sign only a head a passing replay of a
+        dispatched job printed and that extends your previous checkpoint. Add the record to the "checkpoints" list of
+        governance/archive-chain-checkpoints.json on governance/phase1-controls: the paid gate fails closed without
+        a current one
+
   reviewer_cli.py replay-invalidation --report REPLAY-REPORT.json --run RUN --handle HANDLE --reason TEXT --ref REF
         [--defective-test] --credential-file PATH --out FILE
         Checkpoint 22 FEVALS-05 (owner decision 2026-12-18): the owner's signed invalidation of ONE blocking replay case
@@ -477,6 +487,22 @@ def archive_op(cred, request: dict, *, reason: str, ref: str, confirm) -> dict:
         raise ValidationError(str(e)) from None
 
 
+def archive_checkpoint(cred, request: dict, *, generation: int, max_tail: int, reason: str, ref: str,
+                       confirm) -> dict:
+    """cp23 fix wave 2 (F-EVALS-01): the owner's signed checkpoint of the runner's archive chain head, exactly as
+    ``replay_checks.py --checkpoint-request`` printed it (asmh.evals.replay_gate). OWNER_APPROVER only."""
+    from asmh.evals import replay_gate as RG
+    if cred.role not in RG.CHECKPOINT_SIGNER_ROLES:
+        raise PolicyDenied(f"{cred.identity} holds {cred.role}: an archive chain checkpoint is signed with the owner's "
+                           f"{'/'.join(RG.CHECKPOINT_SIGNER_ROLES)} key only")
+    try:
+        body = RG.checkpoint_body(request, generation=generation, max_tail=max_tail, reason=reason, ref=ref,
+                                  identity=cred.identity, role=cred.role, key_id=cred.key_id)
+        return RG.sign_checkpoint(body, cred, confirm, extends=(request or {}).get("extends"))
+    except ValueError as e:
+        raise ValidationError(str(e)) from None
+
+
 def main(argv=None, confirm=_tty_confirm) -> int:
     ap = argparse.ArgumentParser(prog="reviewer_cli.py", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -579,6 +605,12 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--credential-file")
     for a in ("--request", "--reason", "--ref", "--out"):
         p.add_argument(a, required=True)
+    p = sub.add_parser("archive-checkpoint")
+    p.add_argument("--credential-file")
+    for a in ("--request", "--reason", "--ref", "--out"):
+        p.add_argument(a, required=True)
+    p.add_argument("--generation", type=int, required=True)
+    p.add_argument("--max-tail", type=int, default=0)
     args = ap.parse_args(argv)
     from asmh.evals.trial_resume import TrialStateError
     try:
@@ -666,6 +698,13 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             _write_new(args.out, signed)
             print(f"signed archive-authority operation written to {args.out}: run the step on the runner with --yes "
                   "--authorization FILE (or --first-bootstrap --authorization FILE)")
+        elif args.cmd == "archive-checkpoint":
+            req = json.loads(Path(args.request).read_text(encoding="utf-8"))
+            signed = archive_checkpoint(load_credential(_cred_path(args)), req, generation=args.generation,
+                                        max_tail=args.max_tail, reason=args.reason, ref=args.ref, confirm=confirm)
+            _write_new(args.out, signed)
+            print(f"signed archive chain checkpoint written to {args.out}: add it to the \"checkpoints\" list of "
+                  "governance/archive-chain-checkpoints.json on governance/phase1-controls")
         elif args.cmd == "reconcile":
             out = Path(args.out or Path(args.state) / "reconciliation.json")
             if out.exists():

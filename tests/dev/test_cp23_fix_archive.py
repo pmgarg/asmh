@@ -31,6 +31,10 @@ TRUST-ANCHOR RULE (owner standing rule). What the checks here trust, and who can
   THIS runner and root reused within its own 24 h window, or a chain rebuilt with self-made archives after a wipe
   (history then not empty), cannot be told apart from the honest chain by runner-local state alone; F-EVALS-05's
   separate OS account for the paid runner is what keeps branch-code jobs from writing that state.
+  CORRECTION (cp23 fix wave 2, pass 2 R1/R2/R3): "OLDER COPY -> refused at the gate" held only while the history was
+  empty; one self-made archive (R3), a rollback within the window (R1) or a cut re-MACed chain (R2) passed. The class
+  is now closed by the owner-signed archive chain-head checkpoint the gate requires
+  (tests/dev/test_cp23_fix2_evals.py); this file's tests keep checking the per-entry owner-record binding.
 
 Synthetic SSH keys under tmp_path (the repo's test helpers); no network, no model call, no real runner state."""
 from __future__ import annotations
@@ -113,7 +117,9 @@ def test_the_replay_gives_the_current_analysis_ds_criterion_texts_with_their_req
     # a stale requirement's criteria are not current texts (same set as D's criteria_texts)
     stale = [dict(x, data=dict(x["data"], stale=True)) if x["type"] == "requirement" else x for x in load(d)["rows"]]
     assert RA._criteria(stale, PRJ) == {}
-    assert RA._criteria(load(d)["rows"], PRJ)[CRIT]["requirement"] == {"id": REQ, "version": 2}
+    assert RA._criteria(load(d)["rows"], PRJ)[CRIT]["requirement"] == {
+        "id": REQ, "version": 2, "kind": "FUNCTIONAL", "statement": "The service returns a stored item to the client.",
+        "quality_characteristic": None, "target": None}
 
 
 # ------------------------------------------------------------------------------------------------- F-EVALS-01
@@ -243,6 +249,7 @@ def test_the_gate_refuses_runner_state_shared_with_free_jobs_or_writable_by_othe
     a = _root_a_regressing(run, owner)
     RA.retire_archive(a, "a1", reason="t", write=True, trust=owner.trust, authorization=owner.sign(
         RA.owner_op_request("retire_archive", a, run="a1", digest=RA.inventory_state(a)["committed"]["a1"]["digest"])))
+    owner.checkpoint(a)                                # cp23 fix wave 2: the owner's signed chain head (setup)
     r = replay(a, trust=owner.trust)
     assert r["ok"] and r["inventory"]["owner_authorized"]
     commit = RG.checkout_commit(ROOT)

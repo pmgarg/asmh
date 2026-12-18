@@ -106,7 +106,8 @@ def test_a_genuinely_new_runner_bootstraps_only_through_the_explicit_owner_step(
     ow = _owner(run.tmp, monkeypatch)                               # CP22-04: the owner's signed act
     auth = ow.file(ow.sign(RA.owner_op_request("first_bootstrap", root)))
     rc, out = _main(capsys, "--first-bootstrap", "--authorization", auth, root)   # the owner's explicit act
-    assert rc == 0 and "FIRST_BOOTSTRAP" in out and RA.VACUOUS in out, out
+    # cp23 fix wave 2 (F-EVALS-01 R1/R2/R3): no gate pass until the owner signs the new chain's head
+    assert rc == 1 and "FIRST_BOOTSTRAP" in out and RA.VACUOUS in out and "NO_CHECKPOINT" in out, out
     g = _entries()[0]
     assert g["op"] == "genesis" and g["by"] == "owner" and "--first-bootstrap" in g["reason"]
     assert set(RA.legacy_manifest(root)["archives"]) == {"run-45", "run-46"}
@@ -114,6 +115,7 @@ def test_a_genuinely_new_runner_bootstraps_only_through_the_explicit_owner_step(
     assert RA.witness_path().parent != seal_key.parent and root not in RA.witness_path().parents
     r = replay(root)
     assert r["ok"] and r["inventory"]["status"] == "VALID" and not r["inventory"]["bootstrap"] and r["vacuous"]
+    ow.checkpoint(root)                                             # cp23 fix wave 2: the owner's chain head
     rc, out = _main(capsys, root)                                   # bootstrapped: no flag needed any more
     assert rc == 0 and "REPLAY: PASS (VACUOUS)" in out
     before = RA.inventory_path().read_bytes()
@@ -158,6 +160,9 @@ def test_the_witness_outside_the_config_dir_and_root_refuses_a_bootstrap_after_a
     g = _entries()[0]
     assert g["op"] == "rekey" and g["by"] == "owner"
     assert g["lost_witness"]["seq"] == head["seq"] and g["lost_witness"]["hash"] == head["hash"]
+    rc, out = _main(capsys, root)                                   # cp23 fix wave 2: a new key, a new chain:
+    assert rc == 1 and "NO_CHECKPOINT" in out and "REPLAY: PASS" not in out   # no gate pass before the owner ...
+    ow.checkpoint(root)                                             # ... signs its head
     rc, out = _main(capsys, root)
     assert rc == 0 and "REPLAY: PASS (VACUOUS)" in out and "BOOTSTRAP:" not in out
 

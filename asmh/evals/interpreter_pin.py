@@ -16,8 +16,10 @@ Trust anchor (what this check trusts, who can write it):
   (``tools/verify_interpreter_pin.sh``) checks with git that it is the committed file before any Python runs;
 * per pinned interpreter: its real executable path, version, bytecode tag, base prefix, the installation ROOTS and
   ``manifest_sha256``, a digest of every non-directory entry under the roots (type, permission bits, path, link
-  target) and of the content of every file and of every link's target file (``sitecustomize.py -> /etc/...``), bytecode
-  caches excluded. The digest is defined so that coreutils/findutils reproduce it byte for byte without Python
+  target) and of the content of every file and of every link's target file (``sitecustomize.py -> /etc/...``),
+  bytecode caches INCLUDED (cp23 fix wave 2, P2-EVALS-01: a ``__pycache__/*.pyc`` planted, edited, added or removed
+  after the pin changes the digest; before, caches were excluded and a planted stdlib ``.pyc`` stamped with its
+  source's mtime and size passed and ran). The digest is defined so that coreutils/findutils reproduce it byte for byte without Python
   (``manifest_shell``), which is what the workflow step does.
 
 What it does NOT trust: anything the running interpreter says about itself (its version string is compared, never
@@ -118,13 +120,11 @@ def file_sha256(path: str) -> str:
 
 
 def _entries(root: str, out: list) -> None:
-    """`find ROOT -name __pycache__ -prune -o ! -type d -print` (no link followed), into `out` as (path, lstat)."""
+    """`find ROOT ! -type d -print` (no link followed; bytecode caches included), into `out` as (path, lstat)."""
     try:
         st = posix.lstat(root)
     except OSError:
         out.append((root, None))
-        return
-    if root.rsplit("/", 1)[-1] == "__pycache__":
         return
     if st.st_mode & _IFMT != _IFDIR:
         out.append((root, st))
@@ -141,12 +141,13 @@ def _entries(root: str, out: list) -> None:
 def manifest(roots: list) -> tuple:
     """(manifest bytes, number of entries, problems) of the installation `roots`: exactly the bytes of
 
-        { find ROOTS -name __pycache__ -prune -o ! -type d -printf '%y %m %p -> %l\\n' | LC_ALL=C sort
-          find ROOTS -name __pycache__ -prune -o -xtype f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum; }
+        { find ROOTS ! -type d -printf '%y %m %p -> %l\\n' | LC_ALL=C sort
+          find ROOTS -xtype f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum; }
 
     (``manifest_shell``): every non-directory entry (type, permission bits, path, link target), then the SHA-256 of
-    every regular file and of every link's final target file. A path sha256sum would escape (newline, backslash) or
-    an unreadable entry is a problem (refused: the shell digest could not be the same)."""
+    every regular file and of every link's final target file, bytecode caches (``__pycache__``) included. A path
+    sha256sum would escape (newline, backslash) or an unreadable entry is a problem (refused: the shell digest could
+    not be the same)."""
     entries: list = []
     problems: list = []
     for r in roots:
@@ -348,8 +349,8 @@ def check_running(repo: str, *, skip_paths: list = (), executable: str = None, p
 
 def manifest_shell() -> str:
     """The POSIX shell + coreutils/findutils pipeline whose output's SHA-256 is manifest_sha256 (roots as "$@")."""
-    return ("{ find \"$@\" -name __pycache__ -prune -o ! -type d -printf '%y %m %p -> %l\\n' | LC_ALL=C sort; "
-            "find \"$@\" -name __pycache__ -prune -o -xtype f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum; } "
+    return ("{ find \"$@\" ! -type d -printf '%y %m %p -> %l\\n' | LC_ALL=C sort; "
+            "find \"$@\" -xtype f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum; } "
             "| sha256sum")
 
 

@@ -80,7 +80,10 @@ def _gate_pass(rt, env: dict) -> dict:
         assert RA._seal_key(create=True)[0] is not None
         # CP22-04: a passing replay of an owner-authorized inventory (setup of the clean control only); cp23
         # F-EVALS-01: with archive history (an empty one passes only under a current owner root of trust)
-        RG.record_gate_pass({"ok": True, "inventory": {"owner_authorized": True}, "history": RA.HISTORY},
+        # cp23 fix wave 2: anchored by the owner's chain-head checkpoint (replay_gate.archive_checkpoint_status)
+        RG.record_gate_pass({"ok": True, "history": RA.HISTORY, "inventory": {
+                                "owner_authorized": True, "checkpoint": {"ok": True, "id": "sha256:test-checkpoint",
+                                                                          "generation": 1}}},
                             commit=RG.checkout_commit(rt.checkout))
     finally:
         if old is None:

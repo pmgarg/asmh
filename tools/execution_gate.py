@@ -20,7 +20,10 @@ bytecode cache:
 ``fetch`` fills the wheel store from the lock's URLs, storing only bytes that hash to the lock's values (the store is
 content-addressed and verified on every read, so it is not itself trusted):
 
-  .venv/bin/python -I -S tools/execution_gate.py fetch --wheels "$HOME/.cache/asmh-wheels"
+  .venv/bin/python -I -S -B -X pycache_prefix="$(mktemp -d)" tools/execution_gate.py fetch --wheels "$HOME/.cache/asmh-wheels"
+
+(cp23 fix wave 2, P2-EVALS-01: whatever the command line, after the pin check the process sets -B and a fresh private
+pycache_prefix before importing anything else: ``fresh_bytecode``.)
 
 The paid step then runs under tools/trusted_run.py (same ``-I -S`` start, the check again in-process, then the
 environment's site directories added to sys.path WITHOUT processing their .pth files) and its entry point checks
@@ -58,6 +61,21 @@ def bootstrap_problem() -> str | None:
     return None
 
 
+def fresh_bytecode() -> str:
+    """cp23 fix wave 2 (P2-EVALS-01): after the pin check and before any other import, for this process and every
+    Python process it starts: never write bytecode (-B) and read bytecode only from a FRESH private cache directory,
+    so no ``__pycache__`` file of the interpreter, the environment or the checkout is ever loaded (``fetch`` and the
+    gate alike, whatever -X pycache_prefix was given). Built-ins only."""
+    base = (posix.environ.get(b"TMPDIR") or b"/tmp").decode("utf-8", "surrogateescape")
+    d = base.rstrip("/") + "/asmh-pyc-" + posix.urandom(12).hex()
+    posix.mkdir(d, 0o700)
+    sys.dont_write_bytecode = True
+    sys.pycache_prefix = d
+    posix.putenv(b"PYTHONPYCACHEPREFIX", d.encode("utf-8", "surrogateescape"))
+    posix.putenv(b"PYTHONDONTWRITEBYTECODE", b"1")
+    return d
+
+
 def startup_problem() -> str | None:
     """Why this interpreter may already have run code of the environment it is about to check."""
     if not (sys.flags.isolated and sys.flags.no_site):
@@ -86,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     if why:
         print(f"refused: {why}", file=sys.stderr)
         return 1
+    fresh_bytecode()                                    # P2-EVALS-01: no unpinned (or pinned) .pyc is loaded
     import json
     from pathlib import Path
     from asmh.evals import trusted_manifest as TM
