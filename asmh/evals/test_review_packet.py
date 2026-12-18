@@ -975,9 +975,10 @@ class QualificationTestReview:
             # CP21-01: some tests of the batch were committed, the rest could not be decided now. Never reported as
             # accepted: the file stays, the decision is not recorded as applied, the next ask finishes it exactly once
             # (or refuses it, when the rest can no longer be decided with it)
-            self.decided.append({"project": pid, "generation": gen["generation"], "reviewer": who["id"],
-                                 "items": dict(body["items"]), "applied": part.done, "complete": False,
-                                 "pending": part.reason})
+            if part.done:
+                self.decided.append({"project": pid, "generation": gen["generation"], "reviewer": who["id"],
+                                     "items": dict(body["items"]), "applied": part.done, "complete": False,
+                                     "pending": part.reason})
             key = ("partial", pid, int(gen["generation"]), mine, part.reason)
             if key not in self._announced:
                 self._announced.add(key)
