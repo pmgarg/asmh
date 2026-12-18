@@ -605,3 +605,20 @@ def test_the_usd0_gate_tool_passes_a_clean_checkout_and_refuses_an_injected_inpu
     (rt.checkout / INJECTED).write_text("X = 1\n")
     bad = subprocess.run(cmd, cwd=rt.checkout, env=_env(rt), capture_output=True, text=True, timeout=600)
     assert bad.returncode == 1 and INJECTED in bad.stderr and not bad.stdout, bad.stderr[-3000:]
+
+
+def test_the_gate_accepts_uvs_venv_inside_the_checkout_and_still_refuses_an_injected_input(rt, tmp_path):
+    """The runner's `uv sync` puts the environment at <checkout>/.venv. Its site directories and modules are bound
+    by the interpreter's environment digest, so the gate must pass a clean checkout run from there (before this,
+    every paid run was refused: "sys.path .../.venv/lib/.../site-packages: not a tracked directory"), while an
+    untracked input in the checkout itself is still refused."""
+    python = _make_venv(rt.checkout / ".venv", rt.checkout)
+    cmd = [str(python), "-I", "-X", f"pycache_prefix={tmp_path / 'pyc'}", "tools/execution_gate.py"]
+    ok = subprocess.run(cmd, cwd=rt.checkout, env=_env(rt), capture_output=True, text=True, timeout=600)
+    assert ok.returncode == 0, ok.stderr[-3000:]
+    shown = json.loads(ok.stdout)
+    assert Path(shown["interpreter"]["prefix"]) == (rt.checkout / ".venv").resolve()
+    assert shown["harness"]["execution"]["unexpected"] == [] and shown["interpreter"]["unexpected"] == []
+    (rt.checkout / INJECTED).write_text("X = 1\n")
+    bad = subprocess.run(cmd, cwd=rt.checkout, env=_env(rt), capture_output=True, text=True, timeout=600)
+    assert bad.returncode == 1 and INJECTED in bad.stderr and not bad.stdout, bad.stderr[-3000:]
