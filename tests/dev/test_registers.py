@@ -20,6 +20,7 @@ from asmh.verify import oracles as OR
 from asmh.verify import validation as VA
 from asmh.verify import policy as PO
 from asmh.verify import registers as RG
+from asmh.verify.service import CONTROLLER
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -47,8 +48,18 @@ def non_positive(f, positive) -> bool:
     return not positive(v)
 
 
+def denied(f) -> bool:
+    """True only when f() is refused by policy (PolicyDenied); any other error or a return is not a refusal."""
+    try:
+        f()
+    except PolicyDenied:
+        return True
+    return False
+
+
 # ---------------------------------------------------------------------------------------------------------- register integrity
 def test_every_registered_site_exists():
+    """Proves AT-FR-SM-16: every register entry names a real site (registers complete)."""
     missing = []
     for entry in list(RG.COMPARATORS) + list(RG.NOT_DECISIONS) + list(RG.PROVENANCE_STORES):
         if entry.endswith("apv_items.item"):
@@ -87,7 +98,8 @@ def _scan() -> set[str]:
 
 def test_no_unregistered_positive_decision_site():
     """A new function that can return a positive decision literal fails here until it is registered (COMPARATORS, with a probe
-    below) or listed in NOT_DECISIONS with the reason."""
+    below) or listed in NOT_DECISIONS with the reason.
+    Proves AT-FR-SM-16: the registers list every decision site the scan finds."""
     unregistered = sorted(_scan() - set(RG.COMPARATORS) - set(RG.NOT_DECISIONS))
     assert not unregistered, f"register these decision sites in asmh/verify/registers.py: {unregistered}"
 
@@ -103,22 +115,26 @@ def test_the_scan_catches_a_planted_site(tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------------------------------------------------- STR-11 provenance
 def test_str11_store_provenance():
+    """Proves AT-FR-SM-16: STR-11 (authority-bearing stores refuse foreign writes/reads)."""
     out = {}
     # product evidence: only the controller writes; agents never read
     s = TPV.service()
     store = s.store
-    out["product store refuses agent writes"] = non_positive(lambda: store.put("evidence", "x", {"a": 1}, TPV.AGENT), lambda v: True)
-    out["product store refuses agent reads"] = non_positive(lambda: store.get("evidence", "x", TPV.AGENT), lambda v: True)
+    # checkpoint 24: each probe calls the real signature and must be REFUSED (PolicyDenied); a TypeError from a malformed
+    # call no longer counts as a refusal (the product-store probes used to pass that way)
+    store.put(CONTROLLER, "evidence", "x", {"a": 1}, purpose="controller write (positive control)")
+    out["product store refuses agent writes"] = denied(lambda: store.put(TPV.AGENT, "evidence", "y", {"a": 1}, purpose="plant"))
+    out["product store refuses agent reads"] = denied(lambda: store.get(TPV.AGENT, "evidence", "x", purpose="peek"))
+    out["controller reads it"] = store.get(CONTROLLER, "evidence", "x", purpose="gate") == {"a": 1}
     # manifest: attestations only by the trusted qa role
-    out["manifest attestation needs qa"] = non_positive(
-        lambda: s.registry.attest_obligations(TPV.SIM_MANIFEST["journeys"], {"kind": "human", "id": "dev-1"}), lambda v: True)
+    out["manifest attestation needs qa"] = denied(
+        lambda: s.registry.attest_obligations(TPV.SIM_MANIFEST["journeys"], {"kind": "human", "id": "dev-1"}))
     # judges: items by labeller roles only; an agent cannot revoke or restore
     R = TJ.registry()
-    out["items need a labeller role"] = non_positive(
-        lambda: R.register_calibration_items([{"id": "i", "content_digest": "sha256:" + "1" * 64, "label": "POSITIVE"}], TPV.AGENT),
-        lambda v: True)
+    out["items need a labeller role"] = denied(
+        lambda: R.register_calibration_items([{"id": "i", "content_digest": "sha256:" + "1" * 64, "label": "POSITIVE"}], TPV.AGENT))
     a = TJ.calibrate(R)
-    out["agent cannot revoke"] = non_positive(lambda: R.revoke(a, "x", TPV.AGENT), lambda v: True)
+    out["agent cannot revoke"] = denied(lambda: R.revoke(a, "x", TPV.AGENT))
     # every record in the judge store carries a controller-set kind and the consumer reads only the latest of its key
     out["every judge record typed"] = all(r.kind in ("item_set", "report", "revocation") for r in R.records())
     # evidence-store readers: an evd_ reference the store does not hold is never citable, never a fallback to held facts
@@ -146,6 +162,7 @@ LOOSEN = [INF, -INF, NAN, 1e12, -1e12, -1, 0, 1, 2, "0.99", None, True, [], {}]
 
 
 def test_str12_policy_thresholds_are_never_loosened_by_data():
+    """Proves AT-FR-SM-16: STR-12 (looser data thresholds never change a decision)."""
     fails = []
     for site, (src, name, tighter) in RG.THRESHOLD_SITES.items():
         if src != "POLICY":
@@ -769,4 +786,5 @@ def test_every_comparator_has_a_probe():
 
 @pytest.mark.parametrize("site", sorted(RG.COMPARATORS))
 def test_str13_registered_comparator_is_fail_closed(site):
+    """Proves AT-FR-SM-16: STR-13 (each registered comparator fails closed)."""
     assert PROBES[site]() == []
