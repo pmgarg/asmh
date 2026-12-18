@@ -40,6 +40,7 @@ def other_requirement(b, *, approve: bool, key="2"):
                             "assumption_ids": []}, idempotency_key=f"d{key}")
     if approve:
         assert b.p.req.submit_spec(rid, review=b.p.req.current_review(rid), elicitation_report=None, idempotency_key=f"s{key}") == "PROPOSED"
+        IF.quality_review(b.p)              # cp22 F-runtime-02: the human REQUIREMENT_REVIEW of the current set
         b.p.grant(b.p.proj("requirement", rid).data["pending_spec_approval"], IF.OWNER)
         b.p.fire("requirement", rid, "Q02")
         assert b.p.state("requirement", rid) == "APPROVED"

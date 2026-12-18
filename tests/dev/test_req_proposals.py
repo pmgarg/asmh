@@ -21,6 +21,7 @@ from asmh.req.api import is_brownfield, proposal_committers, request_ref_of
 from asmh.req.service import ACTOR as SVC_ACTOR
 from tests.dev.test_integration_flow import (
     OWNER,
+    quality_review,
     ROOT,
     SVC,
     Platform,
@@ -314,6 +315,7 @@ def test_whoever_submits_the_spec_can_still_grant_it(p):
     p.req.operator_allowed = lambda pid: pid == p.prj
     assert p.req.submit_attached_spec(a, actor=OWNER, idempotency_key="own-a") == "PROPOSED"
     assert p.req.submit_attached_spec(b, actor=OPERATOR, idempotency_key="op-b") == "PROPOSED"
+    quality_review(p)                       # cp22 F-runtime-02: the human REQUIREMENT_REVIEW of the set
     for rid, who in ((a, OWNER), (b, OPERATOR)):
         apr = p.proj("requirement", rid).data["pending_spec_approval"]
         assert p.proj("approval", apr).data.get("created_by") != who

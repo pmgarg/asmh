@@ -147,6 +147,9 @@ def _not_admitted() -> dict[str, tuple[str, str]]:
 CLAIM_CONTROLS.update({k: v for k, v in _not_admitted().items() if k not in CLAIM_CONTROLS})
 
 GRANTED_USES: dict[str, tuple[str, str]] = {
+    "asmh/req/records.py::spec_quality_problem": (
+        "AUTHORITY", "cp22 F-runtime-02 (C06.7): the REVIEW approval of the human REQUIREMENT_REVIEW verdict record is "
+        "GRANTED by the record's reviewer and binds exactly the record and the CURRENT requirement-set digest"),
     "asmh/req/service.py::_request_ask": (
         "NON_AUTHORITY", "dedupe only (cp22 F-runtime-04): an ASK already requested or granted for exactly this "
         "consultation record (binds digest) is linked to it instead of asking the owner twice; resume still needs "

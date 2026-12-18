@@ -30,7 +30,7 @@ from asmh.core.api import ReadView, new_id, thaw
 from asmh.req.api import proposal_committers, request_ref_of
 from asmh.sched import design_stage as DS
 from asmh.sched.proposals import ProposalPipeline, design_committers, planner_committers
-from tests.dev.test_integration_flow import OWNER, REVIEW, REVIEWER, ROOT, SVC, fire_project
+from tests.dev.test_integration_flow import OWNER, REVIEW, quality_review, REVIEWER, ROOT, SVC, fire_project
 from tests.dev.test_pi_composed import BUDGET, PiPlatform, wait_for
 from tests.dev.test_runflow import MODEL
 
@@ -136,8 +136,13 @@ def after_elicitation(p) -> list[str]:
     """Every drafted requirement gets the stand-in review and SPEC submission; the owner grants each SPEC approval
     (Q02); P04 -> DESIGN; the DESIGN task is leased."""
     done = []
-    for i, r in enumerate(requirements(p, "DRAFT")):
+    drafts = requirements(p, "DRAFT")
+    for i, r in enumerate(drafts):
         p.req.submit_spec(r.entity_id, review=p.req.current_review(r.entity_id), elicitation_report=None, idempotency_key=f"spec-{i}")
+    if drafts:
+        quality_review(p)                       # cp22 F-runtime-02: the owner's human REQUIREMENT_REVIEW of the set
+        done.append("human REQUIREMENT_REVIEW of the requirement set (all 29148 items PASS) granted by the owner")
+    for i, r in enumerate(drafts):
         apr = p.proj("requirement", r.entity_id).data["pending_spec_approval"]
         p.grant(apr, OWNER)
         p.fire("requirement", r.entity_id, "Q02")

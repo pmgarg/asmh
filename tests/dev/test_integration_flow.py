@@ -382,6 +382,34 @@ def to_requirements(p, evaluation=None):
     return p.task_of("ELICITATION")
 
 
+def stakeholder_map():
+    """A minimal C06.7 stakeholder map: the owner is the consulted end user; every other class is not applicable."""
+    from asmh.req.review import STAKEHOLDER_CLASSES
+    return [{"class": c, "concerns": ["approve and track expenses"], "status": "CONSULTED", "stakeholder_ids": ["olivia"]}
+            if c == "end_user" else {"class": c, "concerns": [], "status": "NOT_APPLICABLE",
+                                     "reason": "single-team expense tool: no such stakeholder", "stakeholder_ids": []}
+            for c in STAKEHOLDER_CLASSES]
+
+
+def quality_review(p, reviewer=OWNER):
+    """cp22 F-runtime-02 (C06.7, FR-RQ-13): the human REQUIREMENT_REVIEW of the project's CURRENT requirement set,
+    every 29148 item PASS, granted by the reviewer; SPEC approval needs it. The stakeholder map is recorded first when
+    the project has none (at discovery: DISCOVERY or REQUIREMENTS)."""
+    from asmh.core.api import ReadView
+    from asmh.req.api import current_review_set, quality_items
+    with p.store.read() as u:
+        has_map = u.projections.get("record:stakeholder_map", p.prj) is not None
+    if not has_map:
+        p.req.record_stakeholder_map(p.prj, stakeholder_map(), recorded_by=OWNER, idempotency_key=f"map-{p.prj}")
+    with p.store.read() as u:
+        entries, _, digest = current_review_set(ReadView(u), p.prj)
+    _, apr = p.req.record_quality_review(p.prj, reviewer=reviewer,
+                                         verdicts={i: "PASS" for i in quality_items([e["id"] for e in entries])},
+                                         idempotency_key=f"qr-{digest}")
+    p.grant(apr, reviewer)
+    return apr
+
+
 def approved_requirement(p, elic, criterion=None):
     task = {**thaw(elic.data), "id": elic.entity_id}
     rid = p.req.draft(task, {"title": "Approve expense", "statement": "A manager can approve a pending expense.",
@@ -390,6 +418,7 @@ def approved_requirement(p, elic, criterion=None):
                              "assumption_ids": []}, idempotency_key="d1")
     assert p.req.submit_spec(rid, review=p.req.current_review(rid), elicitation_report=None, idempotency_key="s1") == "PROPOSED"
     apr = p.proj("requirement", rid).data["pending_spec_approval"]              # created by B's in-txn effect
+    quality_review(p)                                                           # C06.7 human REQUIREMENT_REVIEW
     return rid, apr
 
 
@@ -405,6 +434,7 @@ def approved_new_version(p, rid, statement="A manager can approve or reject a pe
     with pytest.raises(PreconditionFailed):
         p.fire("requirement", rid, "Q04", OWNER)                                # successor not APPROVED yet
     assert p.req.submit_spec(new, review=p.req.current_review(new), elicitation_report=None, idempotency_key=f"s-{new}") == "PROPOSED"
+    quality_review(p)                                                           # C06.7 human REQUIREMENT_REVIEW
     p.grant(p.proj("requirement", new).data["pending_spec_approval"], OWNER)
     p.fire("requirement", new, "Q02")
     return new

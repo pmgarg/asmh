@@ -57,7 +57,8 @@ from asmh.policy.api import ASK_SUBJECT, policy_scope_binds
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, PolicyEnforcementPoint, compose_binds,
                              dispatch_by_machine, make_effects, run_permission_decider)
 from asmh.req.api import (REQUIREMENT_GUARDS, RESOLUTION_RECORD, RESOLUTION_SUBJECT, RequirementsService,
-                           compose_resolution_reader, request_resolution_binds, requirement_binds)
+                           compose_resolution_reader, request_resolution_binds, requirement_binds,
+                           QUALITY_RECORD, QUALITY_SUBJECT, requirement_review_binds, spec_quality_problem)
 from asmh.req.api import proposal_committers as req_committers
 from asmh.sched.integration.controller import (BASELINE_RECORD, INTEGRATION_CONTROLLER, BaselineSources,
                                                IntegrationController, latest_verified_baseline)
@@ -642,6 +643,8 @@ class ControlPlane:
                                   lambda pid: self.protected_store_of(pid) if self.protected_store_of else None),
                               "judged_review": judged_review_binds,     # D: human judged review (CR-0017 part 2)
                               RESOLUTION_SUBJECT: request_resolution_binds,   # C: owner resolution (CR-0021)
+                              # C: the human REQUIREMENT_REVIEW verdict record (cp22 F-runtime-02, C06.7)
+                              QUALITY_SUBJECT: requirement_review_binds,
                               # B: policy ASK approvals (PEP run path, dep.add, the dependency view review) bind the
                               # active signed bundle (cp22 Fpolicy-01: without it no policy ASK could be granted)
                               **({ASK_SUBJECT: policy_scope_binds(self.policy_engine.registry)}
@@ -662,7 +665,8 @@ class ControlPlane:
                                               operator_rule_digest=self._operator_rule_digest,
                                               merge_binding_current=self._merge_binding_current,
                                               policy_engine=self.policy_engine,
-                                              decision_context=self._intent_decision_context)
+                                              decision_context=self._intent_decision_context,
+                                              spec_quality=spec_quality_problem)
         # CR-0021: a request part's exclusion, ambiguity or conflict counts as resolved only through B's owner-only
         # reader (a GRANTED owner ASK decided by a human owner, bound to the current resolution record)
         compose_resolution_reader(self.approval_guards.owner_resolution_current)
@@ -999,7 +1003,8 @@ class ControlPlane:
 
     def _project_of(self, subject: Mapping) -> str:
         with self.store.read() as u:
-            kind = f"record:{RESOLUTION_RECORD}" if subject["type"] == RESOLUTION_SUBJECT else subject["type"]
+            kind = (f"record:{RESOLUTION_RECORD}" if subject["type"] == RESOLUTION_SUBJECT
+                    else f"record:{QUALITY_RECORD}" if subject["type"] == QUALITY_SUBJECT else subject["type"])
             p = u.projections.get(kind, subject["id"])
         pid = None if p is None else p.data.get("project_id")
         if not isinstance(pid, str):

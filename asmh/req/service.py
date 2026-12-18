@@ -12,7 +12,7 @@ from typing import Any, Callable, Mapping, Protocol
 
 from asmh.core.api import Command, Conflict, NotFound, PolicyDenied, TransitionEngine, ValidationError, new_id, record_digest, thaw
 from asmh.req import intake, records
-from asmh.req.review import apply_quality_review, review_rounds
+from asmh.req.review import apply_quality_review, review_rounds, stakeholder_map_digest, stakeholder_map_problems
 
 ACTOR = {"id": "asmh-requirements", "kind": "service"}
 
@@ -253,6 +253,90 @@ class RequirementsService:
             self._put("requirement", r, {"quality_defects": own, "quality_review": result.get("job_id")},
                       "requirement quality review recorded")
         return defects
+
+    # ------------------------------------------------------------------- human REQUIREMENT_REVIEW (cp22 F-runtime-02)
+    def record_stakeholder_map(self, project_id: str, smap: list, *, recorded_by: Mapping[str, str],
+                               idempotency_key: str) -> int:
+        """C06.7 stakeholder map, recorded at discovery (project DISCOVERY or REQUIREMENTS, before SPEC) by the human
+        owner confirming the stakeholders (C07.2 step 1): every class CONSULTED, SIMULATED or NOT_APPLICABLE, with a
+        reason where needed (stakeholder_map_problems). A malformed map is refused. A new map changes the requirement
+        set digest, so every requirement-quality review made before it is stale. Returns the record version."""
+        from asmh.req import review as RV
+        if (recorded_by or {}).get("kind") != "human":
+            raise PolicyDenied("the stakeholder map is confirmed by the human owner, not by an agent or a service")
+        pj = self.get("project", project_id)
+        if pj.state not in ("DISCOVERY", "REQUIREMENTS"):
+            raise ValidationError(f"project is {pj.state}: the stakeholder map is recorded at discovery")
+        m = thaw(smap)
+        if not isinstance(m, list) or not all(isinstance(e, dict) for e in m):
+            raise ValidationError("the stakeholder map is a list of class entries")
+        errs = stakeholder_map_problems(m)
+        if errs:
+            raise ValidationError("stakeholder map refused: " + "; ".join(errs[:6]))
+        with self.engine.store.read() as u:
+            prior = u.projections.get(f"record:{RV.MAP_RECORD}", project_id)
+        data = {"map": m, "digest": stakeholder_map_digest(m), "recorded_by": dict(recorded_by),
+                "recorded_at": self.now()}
+        return self.engine.put_record(RV.MAP_RECORD, project_id, data, project_id=project_id, actor=ACTOR,
+                                      idempotency_key=idempotency_key,
+                                      expected_version=prior.version if prior is not None else 0).version
+
+    def record_quality_review(self, project_id: str, *, reviewer: Mapping[str, str], verdicts: Mapping[str, str],
+                              idempotency_key: str) -> tuple[str, str]:
+        """The human-backed REQUIREMENT_REVIEW (C06.7, FR-RQ-13; owner decision 2026-12-18, Option B interim): the
+        reviewer's verdict on each 29148 characteristic of every requirement of the project's current set, and on the
+        set's completeness and consistency, recorded as `record:requirement_review` bound to the exact set digest
+        (requirements, their content bindings and the stakeholder map). The reviewer is a human, never an author of
+        the set and never a simulated stakeholder; a missing or unknown verdict is refused. FAIL and UNVERIFIABLE are
+        recorded as `quality_defects` on the DRAFT/PROPOSED members (they block Q01 and SPEC approval). A REVIEW
+        approval of the record is requested; the reviewer grants it through the approval API (or denies it).
+        Returns (review id, REVIEW approval id)."""
+        from asmh.req import review as RV
+        who = dict(reviewer or {})
+        if who.get("kind") != "human" or not isinstance(who.get("id"), str) or not who["id"]:
+            raise PolicyDenied("the REQUIREMENT_REVIEW is decided by a human: agents, services and the evaluation "
+                               "operator are refused (C06.7; cp22 F-runtime-02)")
+        with self.engine.store.read() as u:
+            from asmh.core.api import ReadView
+            view = ReadView(u)
+            entries, map_digest, digest = records.current_review_set(view, project_id)
+            m = u.projections.get(f"record:{RV.MAP_RECORD}", project_id)
+            members = {p.entity_id: p for p in u.projections.list("requirement")
+                       if p.data.get("project_id") == project_id and RV.in_review_set(p.state, p.data)}
+        if m is None:
+            raise ValidationError("no stakeholder map recorded at discovery: the requirement set cannot be reviewed")
+        if not entries:
+            raise ValidationError(f"project {project_id} has no requirement to review")
+        if who["id"] in RV.simulated_stakeholders(thaw(m.data).get("map")):
+            raise PolicyDenied(f"{who['id']} is a simulated stakeholder: a simulated persona never approves anything")
+        authors = {a for e in entries for a in e["authors"]}
+        if who["id"] in authors:
+            raise PolicyDenied(f"{who['id']} authored a requirement of the set: the review must be independent")
+        items = RV.quality_items([e["id"] for e in entries])
+        v = thaw(verdicts) if isinstance(verdicts, Mapping) else None
+        if v is None:
+            raise ValidationError("verdicts is a mapping {item: PASS|FAIL|UNVERIFIABLE}")
+        bad = RV.verdict_problems(items, v)
+        if bad:
+            raise ValidationError("requirement-quality review refused: " + "; ".join(bad[:6]))
+        defects = RV.verdict_defects(items, v)
+        rid = new_id("art")
+        rec = {"assurance_type": "REQUIREMENT_REVIEW", "set": entries, "stakeholder_map_digest": map_digest,
+               "set_digest": digest, "items": items, "verdicts": {i: v[i] for i in items}, "reviewer": who,
+               "defects": defects, "outcome": "DEFECTS" if defects else "PASS", "recorded_at": self.now()}
+        stored = self.engine.put_record(RV.QUALITY_RECORD, rid, rec, project_id=project_id, actor=ACTOR,
+                                        idempotency_key=idempotency_key)
+        ptr = {"review_id": rid, "digest": record_digest(thaw(stored.data))}
+        for e in entries:
+            p = members[e["id"]]
+            if p.state == "APPROVED":
+                continue                     # an approved version is never re-gated by a later review
+            own = defects.get(e["id"], []) + [f"set {d}" for d in defects.get("SET", [])]
+            self._put("requirement", e["id"], {"quality_review": ptr, "quality_defects": own},
+                      "independent requirement-quality review recorded (C06.7)")
+        apr = self.approvals.request("REVIEW", {"type": RV.QUALITY_SUBJECT, "id": rid},
+                                     binds_digest=RV.review_binding(thaw(stored.data)), requested_by=ACTOR["id"])
+        return rid, apr
 
     def clarify(self, task: Mapping[str, Any], body: Mapping[str, Any]) -> str:
         req = self.get("requirement", body["requirement_ref"]["id"])
