@@ -58,6 +58,9 @@ def fail_and_retry(p, impl, attempt):
 
 
 def test_s1_9_3_defect_report_cap_is_durable_and_ends_in_t10_with_escalation(tmp_path):
+    """Proves AT-FR-VR-04 (cap clause): at the defect-report cap the task moves to FAILED_TERMINAL (T10) with one
+    escalation, the count survives a restart of the durable store, and every report has its audit record. The audit
+    clause is proven by tests/dev/test_at_req_verify.py::test_at_fr_vr_04_tier_2_and_tier_3_accesses_are_listed_with_principal_and_time_after_a_restart."""
     p = platform(tmp_path / "s.db")
     _, impl = IF.to_implementation(p)
     verifying(p, impl)

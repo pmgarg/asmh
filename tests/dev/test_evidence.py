@@ -114,6 +114,7 @@ def _forge(signer, identity, statement, *, canonical=True):
                                   "verifier_identity_mismatch", "unknown_predicate", "foreign_key",
                                   "tampered_payload", "no_signature"])
 def test_verifier_rejects(signer, verifier, identity_keys, case):
+    """Proves AT-FR-VR-16 (clause: evidence is signed only with the controller identity: any other identity, a foreign key or no signature is rejected)."""
     st_ = evidence_statement(record())
     if case == "build_service_signs_evidence":
         env = _forge(signer, "asmh-build-service", st_)

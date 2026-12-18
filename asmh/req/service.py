@@ -251,6 +251,11 @@ class RequirementsService:
                 raise ValidationError(f"the elicitation report supplied for {req_id} is not the linked, recorded one")
             elicitation_report = linked
         errs = records.spec_submit_problems(p.data, p.state, review, elicitation_report)
+        from asmh.core.api import ReadView
+        with self.engine.store.read() as u:
+            recorded = records.project_blocking_open(ReadView(u), p.data["project_id"])
+        if recorded:
+            errs.append(f"BLOCKING ambiguity open in the project's recorded elicitation report: {recorded}")
         if errs:
             raise ValidationError("; ".join(errs))
         own = self.current_review(req_id, elicitation_report=elicitation_report)
