@@ -56,9 +56,11 @@ REPO = Path(__file__).resolve().parents[2]
 
 # ------------------------------------------------------------------------------------------- owner authorization
 
-def recovery_authorization(operation, head, *, store=STORE_ID, decided_by="olivia-owner", expires_in_h=1):
+def recovery_authorization(operation, head, *, store=STORE_ID, decided_by="olivia-owner", expires_in_h=1,
+                           replaces=None, nonce=None):
     """The owner's signed LOG_ANCHOR_RECOVERY authorization (test owner key; production keys come from the owner's
-    key ceremony)."""
+    key ceremony). A restore also names what it replaces (LogAnchor.recovery_binding(): the exact damaged anchor and
+    witness bytes the owner inspected) and a nonce (checkpoint 23 fix Fpolicy-07)."""
     from asmh.core.api import canonical_json
     from asmh.security.api import IN_TOTO_PAYLOAD_TYPE, sign_envelope
     from tests.dev.test_approvals import owner_key
@@ -69,7 +71,9 @@ def recovery_authorization(operation, head, *, store=STORE_ID, decided_by="olivi
           "predicate": {"capability": "LOG_ANCHOR_RECOVERY", "projects": [store], "decided_by": decided_by,
                         "decision_ref": "owner decision (CP22-03 contract test)",
                         "granted_at": iso(now - timedelta(hours=2)), "expires_at": iso(now + timedelta(hours=expires_in_h)),
-                        "operation": operation, "head": dict(head)}}
+                        "operation": operation, "head": dict(head),
+                        **({"replaces": replaces} if replaces is not None else {}),
+                        **({"nonce": nonce} if nonce is not None else {})}}
     return sign_envelope(canonical_json(st), IN_TOTO_PAYLOAD_TYPE, [owner_key()])
 
 
@@ -505,13 +509,18 @@ def test_restore_with_and_without_owner_authorization_validates_history(tmp_path
         _anchor(lay, authorize=authorizer()).restore(s)
     with pytest.raises(PolicyDenied):
         _anchor(lay, authorize=authorizer()).restore(s, authorization=recovery_authorization("adopt", head))
-    new = _anchor(lay, authorize=authorizer()).restore(s, authorization=recovery_authorization("restore", head))
+    with pytest.raises(PolicyDenied):           # checkpoint 23 fix Fpolicy-07: a restore names what it replaces
+        _anchor(lay, authorize=authorizer()).restore(s, authorization=recovery_authorization("restore", head))
+    binding = {"replaces": _anchor(lay).recovery_binding(), "nonce": "owner-nonce-1"}
+    new = _anchor(lay, authorize=authorizer()).restore(s, authorization=recovery_authorization("restore", head,
+                                                                                              **binding))
     assert new
     st = _anchor(lay).state()
     assert st.status == "VALID" and st.doc["init"]["op"] == "restore" and st.doc["init"]["by"] == "olivia-owner"
     assert any("does not verify" in r for r in st.doc["init"]["replaced"])    # names what it replaced
     with pytest.raises(ValidationError):
-        _anchor(lay, authorize=authorizer()).restore(s, authorization=recovery_authorization("restore", head))
+        _anchor(lay, authorize=authorizer()).restore(s, authorization=recovery_authorization("restore", head,
+                                                                                             **binding))
     s.close()
     out = _proc(lay, more=1, anchor=True)
     assert out["started"] and out["state"]["generation"] > st.generation

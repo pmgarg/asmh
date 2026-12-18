@@ -29,7 +29,11 @@ whose list was emptied (or had entries removed, or was replaced by an older vali
   `adopt`ed, and an invalid inventory is `restore`d, only with the owner's signed authorization (capability
   LOG_ANCHOR_RECOVERY, bound to this store id, the operation and the exact store head the owner validated), after the
   chain verifies against every checkpoint that still authenticates individually; the record names who decided and
-  what was replaced.
+  what was replaced;
+* checkpoint 23 fix (Fpolicy-07): a restore authorization also binds the sha256 of the exact damaged anchor and
+  witness files the owner inspected (`recovery_binding()`) and a nonce, and is at most 24 h long; the witness records
+  the authorizations already used and the highest sequence ever anchored, so the same envelope never restores again
+  and a head below that sequence (a log cut after more work was anchored) is refused whoever authorizes it.
 
 Trust (owner standing rule): the checkpoint key (control plane credential, outside the store and every sandbox); the
 anchor file and the witness (both written only by the control plane holding that key); the owner's signer register
@@ -353,9 +357,28 @@ class LogAnchor:
             os.close(dfd)
         _fault(f"{stage}-replaced")
 
+    def _valid_witness(self) -> dict | None:
+        """The present witness when it authenticates with the key and names this store (else None)."""
+        w, err = self._read(self.witness, "anchor witness")
+        if w is None or err or self._check_witness_doc(w):
+            return None
+        return w
+
     def _write_witness(self, doc: Mapping[str, Any]) -> None:
+        # checkpoint 23 fix Fpolicy-07: the witness also carries the highest sequence ever anchored (a restore of a
+        # log cut below it is refused) and the owner authorizations already used (single use), carried forward from
+        # the witness it replaces
+        prior = self._valid_witness() or {}
+        consumed = [c for c in (prior.get("consumed") or []) if isinstance(c, str)]
+        init = doc.get("init") or {}
+        for c in (init.get("authorization"), init.get("nonce")):
+            if isinstance(c, str) and c and c not in consumed:
+                consumed.append(c)
+        seqs = [c.get("seq") for c in doc.get("checkpoints") or [] if isinstance(c, dict) and _is_int(c.get("seq"))]
+        high = max([*seqs, prior.get("high_seq") if _is_int(prior.get("high_seq")) else 0])
         body = {"format": WITNESS_FORMAT, "key_id": key_id(self.key), "store_id": self.store_id,
-                "generation": doc["generation"], "digest": _digest(doc), "at": utc_timestamp()}
+                "generation": doc["generation"], "digest": _digest(doc), "at": utc_timestamp(),
+                "high_seq": high, "consumed": consumed[-256:]}
         self._atomic(self.witness, json.dumps({**body, "mac": _mac(self.key, body)}, sort_keys=True).encode(),
                      "witness")
 
@@ -456,17 +479,36 @@ class LogAnchor:
 
     # ------------------------------------------------------------------------------- owner-authorized recovery
 
-    def _authorized(self, op: str, authorization: Mapping[str, Any] | None, head: Mapping[str, Any]) -> dict:
+    def recovery_binding(self) -> dict[str, Any]:
+        """What an owner's restore authorization binds besides the store head (checkpoint 23 fix Fpolicy-07): the
+        sha256 of the exact anchor file and witness bytes present now (None when absent). The owner signs it after
+        inspecting those files, so the envelope restores only THAT damaged state, never a later one."""
+        with self._locked(create=False):
+            out = {}
+            for name, p in (("anchor", self.path), ("witness", self.witness)):
+                try:
+                    out[name] = "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest() if os.path.lexists(p) else None
+                except OSError:
+                    out[name] = "unreadable"
+            return out
+
+    def _authorized(self, op: str, authorization: Mapping[str, Any] | None, head: Mapping[str, Any],
+                    replaces: Mapping[str, Any] | None = None) -> dict:
         if self.authorize is None:
             raise PolicyDenied(f"log anchor {op} refused: no owner-authorization verifier is composed")
         if not isinstance(authorization, Mapping):
             raise PolicyDenied(f"log anchor {op} needs the owner's signed {RECOVERY_CAPABILITY} authorization")
         request = {"capability": RECOVERY_CAPABILITY, "operation": op, "store_id": self.store_id, "head": dict(head)}
+        if replaces is not None:
+            request["replaces"] = dict(replaces)
         grant = self.authorize(authorization, request)
         if not isinstance(grant, Mapping) or not grant.get("decided_by") or not grant.get("decision_ref"):
             raise PolicyDenied(f"log anchor {op}: the authorization names no decider or decision")
-        return {"by": str(grant["decided_by"]), "decision_ref": str(grant["decision_ref"]),
-                "authorization": _digest(authorization)}
+        out = {"by": str(grant["decided_by"]), "decision_ref": str(grant["decision_ref"]),
+               "authorization": _digest(authorization)}
+        if isinstance(grant.get("nonce"), str) and grant["nonce"]:
+            out["nonce"] = grant["nonce"]
+        return out
 
     def adopt(self, store: Any, *, authorization: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
         """The explicit, owner-authorized first anchoring of a store that has events but neither anchor file nor
@@ -504,7 +546,27 @@ class LogAnchor:
                 raise Unavailable("the event chain does not verify against the surviving signed checkpoints: the "
                                   "history itself is damaged (restore the store from backup)")
             head = store_head(store)
-            who = self._authorized("restore", authorization, head)
+            wit = self._valid_witness()
+            if wit is not None and _is_int(wit.get("high_seq")) and head["seq"] < wit["high_seq"]:
+                # checkpoint 23 fix Fpolicy-07: the authenticated witness saw sequence high_seq anchored; a store
+                # whose head is below it lost committed history (never restored over, whoever authorizes)
+                raise Unavailable(f"the store's head seq {head['seq']} is below seq {wit['high_seq']} that the anchor "
+                                  f"witness recorded as anchored: committed history was cut (restore the store from "
+                                  f"backup)")
+            replaces = {"anchor": None, "witness": None}
+            for name, p in (("anchor", self.path), ("witness", self.witness)):
+                if os.path.lexists(p):
+                    try:
+                        replaces[name] = "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()
+                    except OSError:
+                        replaces[name] = "unreadable"
+            who = self._authorized("restore", authorization, head, replaces)
+            used = set((wit or {}).get("consumed") or ())
+            if who["authorization"] in used or who.get("nonce") in used:
+                raise PolicyDenied("this owner restore authorization was already used (single use; the witness "
+                                   "records it)")
+            if not who.get("nonce"):
+                raise PolicyDenied("an owner restore authorization carries a nonce (single use)")
             gens = [g for g in ((st.doc or {}).get("generation"), (st.witness or {}).get("generation"))
                     if _is_int(g, 1)]
             new = [sign_checkpoint(checkpoint(p, s, h), self.key) for p, (s, h) in sorted(report.heads.items())]

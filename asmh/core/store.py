@@ -636,12 +636,20 @@ class _SqlProjections:
         """cp23 B1: a sealed data field is opened under the project it names, bound to the row's identity."""
         data = json.loads(row[4])
         cipher = self._u._s.content_cipher
-        if cipher is not None and not (isinstance(data, dict) and _is_sealed_value(data.get("sealed"))) and row[5]:
+        if cipher is not None and not (isinstance(data, dict) and _is_sealed_value(data.get("sealed"))):
             # a plaintext row is served only when the event that wrote it was itself written before per-project
-            # encryption (migration-free legacy rows); a plaintext row behind a sealed event is a downgrade: refused
-            ev = self._u._x("SELECT payload FROM events WHERE seq=?", (row[5],)).fetchone()
-            if ev is not None and is_sealed_payload(json.loads(ev[0])):
-                raise PolicyDenied(f"projection {row[0]}/{row[1]} is not sealed but its event is: downgrade refused")
+            # encryption (migration-free legacy rows) AND recorded exactly this row; a plaintext row behind a sealed
+            # event is a downgrade, and so is one naming no event (last_seq 0 or a seq the log does not hold) or an
+            # event that wrote another entity or other data (checkpoint 23 fix Fpolicy-09: legacy status is never
+            # inferred from last_seq alone)
+            ev = self._u._x("SELECT payload FROM events WHERE seq=?", (row[5],)).fetchone() if row[5] else None
+            payload = json.loads(ev[0]) if ev is not None else None
+            after = payload.get("projection") if isinstance(payload, dict) else None
+            if ev is None or is_sealed_payload(payload) or not isinstance(after, dict) or \
+                    (after.get("entity_type"), after.get("entity_id")) != (row[0], row[1]) or \
+                    after.get("data") != data:
+                raise PolicyDenied(f"projection {row[0]}/{row[1]} is not sealed and is not the legacy row its event "
+                                   f"wrote before per-project encryption: downgrade refused")
         if cipher is not None and isinstance(data, dict) and _is_sealed_value(data.get("sealed")):
             pid = data["sealed"].get("project")
             ev = self._u._x("SELECT project_id FROM events WHERE seq=?", (row[5],)).fetchone() if row[5] else None

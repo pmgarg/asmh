@@ -35,7 +35,9 @@ MACHINE_CLASSES: Mapping[str, str] = {
 _SPEC = ("architecture_comparison", "architecture_decision", "adr_acceptance", "architecture_checks", "change_request",
          "constraint", "design_compilation", "elicitation_report", "increment_exclusion", "interface_contract",
          "project_request", "refused_constraint", "request_resolution", "research_plan", "threat_model",
-         "stage_rework", "context_scan", "risk", "supplier", "config_baseline")
+         "stage_rework", "context_scan", "risk", "supplier", "config_baseline",
+         # checkpoint 23 fix Fcold-01: the C06.7 requirement review and its stakeholder map (cp23 B2)
+         "stakeholder_map", "requirement_review")
 _PROMPT_TRACE = ("run_context", "run_context_strategy", "run_isolation", "run_model", "run_result", "run_route",
                  "run_trajectory", "arm_session", "arm_session_history", "arm_trial", "loop_warning", "model_routing",
                  "usage_record")
@@ -50,11 +52,23 @@ _EVIDENCE_AUDIT = (
     "policy_bundle_high_water", "product_validation_session", "proposal_ack", "qualification_review",
     "restore_drill", "kms_custody_backup", "project_key_status", "rubric_score", "runtime_manifest", "sandbox", "source_provenance",
     "system_verification", "trace_link", "trial_authorization", "trial_execution", "trial_limits",
-    "verification_attempt", "verification_request", "verified_baseline", "verifier_capability_gap")
+    "verification_attempt", "verification_request", "verified_baseline", "verifier_capability_gap",
+    # checkpoint 23 fix Fcold-01: B7 bounded waits, the Fverify-07 environment pin, the failure route's defect report
+    # and its delivery (every type written in asmh/ is classified: tests/dev/test_cp23_fix_data.py static scan)
+    "persistent_wait", "verification_environment_pin", "defect_report", "defect_report_delivery")
+# events appended without a projection (the subject type is the written entity type): checkpoint 23 fix Fcold-01
+# (policy/engine.py's decision log was refused on every protected plane, so every proposal failed closed)
+EVENT_SUBJECT_CLASSES: Mapping[str, str] = {"policy_decision": "EVIDENCE_AUDIT"}
 RECORD_CLASSES: Mapping[str, str] = {
     **{n: "SPEC" for n in _SPEC}, **{n: "PROMPT_TRACE" for n in _PROMPT_TRACE},
     **{n: "PROJECT_MEMORY" for n in _PROJECT_MEMORY}, **{n: "TEST_DATA" for n in _TEST_DATA},
     **{n: "EVIDENCE_AUDIT" for n in _EVIDENCE_AUDIT}}
+
+
+# checkpoint 23 fix Fpolicy-08 (reviewer B1: "refuse ... any sensitive project data when protection cannot be
+# proved"; owner decision 2026-12-18: synthetic or public data only until then): the classes a plane accepts only
+# while ControlPlane.data_protection_problems() is empty
+SENSITIVE_CLASSES = frozenset({"CUSTOMER_DATA"})
 
 
 def require_data_class(tag: Any, *, what: str = "write") -> str:
@@ -73,6 +87,8 @@ def classify_write(entity_type: str, data: Mapping[str, Any] | None) -> str:
         return require_data_class(explicit, what=f"{entity_type} write")
     if entity_type in MACHINE_CLASSES:
         return MACHINE_CLASSES[entity_type]
+    if entity_type in EVENT_SUBJECT_CLASSES:
+        return EVENT_SUBJECT_CLASSES[entity_type]
     if isinstance(entity_type, str) and entity_type.startswith("record:") and entity_type[7:] in RECORD_CLASSES:
         return RECORD_CLASSES[entity_type[7:]]
     raise ValidationError(f"unclassified write refused: {entity_type!r} has no registered data class and the record "

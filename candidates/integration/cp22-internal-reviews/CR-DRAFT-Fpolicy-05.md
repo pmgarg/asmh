@@ -284,3 +284,35 @@ data protection is composed); the check is stricter, nothing was removed.
   audit records; the digests, ids and the hash chain remain. Whether NFR-PR-03 needs selected audit fields kept
   readable after a whole-project shred is an owner decision.
 - No production deployment root composes this yet (as before); a qualified trial stays refused until one does.
+
+## Checkpoint 23 fix wave (full-review-policy Fpolicy-01..09, full-review-cold Fcold-01/05; branch cp23-fc)
+
+Scope: implementation fixes of the checkpoint 23 B1 work and the owner-decision trust paths. No story is marked
+ACCEPTED or CANDIDATE_READY; S1.13.1, S1.13.4 and AT-NFR-PR-01/02/03/04/07 stay OPEN as stated above.
+Tests: tests/dev/test_cp23_fix_data.py (trust-anchor section in its docstring).
+
+| Finding | Fix |
+|---|---|
+| Fpolicy-01 (P1) shred ignores legal holds, agent actor accepted | `ControlPlane.shred_project` refuses while ANY hold (record or class scope) exists on the project (`ProtectedStore.holds`); a caller-supplied actor is never authority |
+| Fpolicy-02 no authority, no signed proof | revoke / reinstate / shred need the owner's signed `PROJECT_KEY_CONTROL` authorization (`asmh.policy.api.project_key_authorizer`: human `owner` key of the signer register, the same verifier as WAIVERS and LOG_ANCHOR_RECOVERY), bound to plane, project, operation, `prior` key-status record (`ControlPlane.project_key_binding`) and a nonce, at most 24 h; single use (nonce and envelope digest recorded in the hash-chained key-status records). The decider recorded is the key's principal. A shred ends with a signed C19.4 deletion proof (`ProtectedStore.project_shred_proof`, asmh-lifecycle-manager) whose digest the SHREDDED record carries. Composition: `compose_data_protection(owner_authorizer=...)`; none composed = refused |
+| Fpolicy-03 reinstate rebuild over a cut log | reinstate runs `recover()` (chain against the signed log anchor, projection divergence) before any rebuild; ahead of the log = read-only, key stays revoked |
+| Fpolicy-04 shred not atomic | a hash-chained `SHRED_PENDING` intent precedes any destruction; every step idempotent; `complete_project_shreds()` (also run by the data_lifecycle job) finishes it; a custodian file that does not open no longer stops the purge and is reported (`KmsCustody.unreadable`); a pending shred is reported |
+| Fpolicy-05 rolled-back KMS silently re-keys | the gate reads the key ids named by the sealed headers in the state store and reports each the KMS cannot produce (`Kms.has_content_key`, read-only); `ProjectCipher` remembers the key id each project's content was sealed under and records a key loss when the KMS hands out another |
+| Fpolicy-06 deployment evidence plaintext default | `cipher` is a required argument of `project_evidence_path` / `evidence_path_from_client` (explicit `None` only for development tools/tests); with a composed cipher the store must lie under the plane's evidence root; the gate counts unsealed evidence rows structurally (parsed, not substring) |
+| Fpolicy-07 LOG_ANCHOR_RECOVERY replay | a restore authorization binds the sha256 of the exact damaged anchor and witness files (`LogAnchor.recovery_binding`) and a nonce, at most 24 h; the witness records consumed authorizations and the highest anchored seq; a restore of a head below that seq is refused |
+| Fpolicy-08 CUSTOMER_DATA while unproved | the plane's write classifier and the protected store refuse `SENSITIVE_CLASSES` (CUSTOMER_DATA) unless the last `data_protection_problems()` was empty (never checked = refused); `data_protection_check` job hourly |
+| Fpolicy-09 downgrade bypass | an unsealed projection row under a cipher is served only when its last_seq event exists, is unsealed and recorded exactly this row |
+| Fcold-01 unclassified types | classes added: stakeholder_map, requirement_review (SPEC); persistent_wait, verification_environment_pin, defect_report, defect_report_delivery (EVIDENCE_AUDIT; the last two were also missing); `policy_decision` events (`EVENT_SUBJECT_CLASSES`, EVIDENCE_AUDIT: every agent proposal failed closed on a protected plane). Static scans of every put_record type and EventDraft subject; the composed scripted trial reaches DONE on a protected plane; a failed parked-effect escalation is logged at ERROR |
+| Fcold-05 | still no production deployment root composes data protection (fail closed: the qualified trial refuses). `run_archive.write_archive` refuses a store under per-project encryption; `compose_data_protection(archive_root=...)` adds a run archive to the checked boundary |
+
+Contract delta (minimal, no frozen-baseline change): owner-authorization predicate fields for capability
+`PROJECT_KEY_CONTROL` {operation: revoke|reinstate|shred, projects: [project], plane, prior, nonce} and, for
+LOG_ANCHOR_RECOVERY `restore`, {replaces: {anchor, witness}, nonce}; key-status record status `SHRED_PENDING`. The
+owner's signing tool (tools/reviewer_cli.py) has no command for these yet: production use waits on the owner key
+ceremony as before.
+
+Residuals of the same class (OPEN): a rollback of the state store AND the KMS together (or, for anchors, the store,
+anchor and witness together) to an older consistent copy is indistinguishable from that state (no external monotonic
+counter in phase 1); an `adopt` authorization (neither anchor file nor witness present) has nothing to bind but the
+head and can be replayed within its expiry if both files are deleted again; an explicit development `cipher=None`
+evidence store outside the boundary is not scanned.

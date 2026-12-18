@@ -44,6 +44,20 @@ def _svc():
     return SVC
 
 
+def _owner_authorizer():
+    """Checkpoint 23 fix (Fpolicy-01/02): key revocation, reinstatement and shredding are the owner's signed decisions
+    (test owner key from tests/dev/test_approvals; production keys come from the owner's key ceremony)."""
+    from asmh.policy.api import project_key_authorizer
+    from tests.dev.test_approvals import owner_trust
+    return project_key_authorizer(owner_trust())
+
+
+def _owner(w, operation, project):
+    """The owner's signed PROJECT_KEY_CONTROL authorization (tests/dev/test_cp23_fix_data.key_authorization)."""
+    from tests.dev.test_cp23_fix_data import key_authorization
+    return key_authorization(w, operation, project)
+
+
 @pytest.fixture
 def world(tmp_path, identity_keys):
     from asmh.core.api import SqliteStateStore
@@ -57,7 +71,7 @@ def world(tmp_path, identity_keys):
         data_root=tmp_path / "data", signer=signer, operations_project=ops, backups_root=tmp_path / "backups",
         drills_root=tmp_path / "drills", kms_custody_root=tmp_path / "custodian" / "kms",
         kms_custodian_key=CUSTODIAN_KEY, evidence_root=tmp_path / "evidence", artifacts_root=tmp_path / "artifacts",
-        temp_dir=tmp_path / "tmp", logs_dir=tmp_path / "logs")
+        temp_dir=tmp_path / "tmp", logs_dir=tmp_path / "logs", owner_authorizer=_owner_authorizer())
     notes = {}
     for pid in (ops, a, b):
         p.eng.create("project", pid, project_id=pid, actor=_svc(), idempotency_key="c",
@@ -272,7 +286,7 @@ def test_a_missing_key_is_refused_and_recovered_only_from_the_custodian(world):
 
 def test_key_revocation_blocks_reads_and_writes_and_survives_a_rolled_back_kms(world):
     w = world
-    w.p.cp.revoke_project_key(w.a, reason="incident", actor=_svc())
+    w.p.cp.revoke_project_key(w.a, reason="incident", authorization=_owner(w, "revoke", w.a))
     with pytest.raises(PolicyDenied, match="revoked"):
         _note(w, w.a)
     with pytest.raises(PolicyDenied, match="revoked"):
@@ -291,7 +305,7 @@ def test_key_revocation_blocks_reads_and_writes_and_survives_a_rolled_back_kms(w
     assert any("recorded REVOKED in the log but the KMS says ACTIVE" in x for x in probs), probs
     with w.dp.kms._lock:
         w.dp.kms._c.execute("UPDATE project_key SET status='REVOKED' WHERE project=?", (w.a,))
-    w.p.cp.reinstate_project_key(w.a, reason="resolved", actor=_svc())
+    w.p.cp.reinstate_project_key(w.a, reason="resolved", authorization=_owner(w, "reinstate", w.a))
     assert _note(w, w.a).data["text"].startswith("REQ-TEXT")
 
 
@@ -307,7 +321,7 @@ def test_crypto_shredding_a_project_makes_it_unrecoverable_in_stores_and_every_b
     rid = w.dp.store.write(w.a, "SPEC", b"A protected")
     before = w.dp.backups.backup()                               # a backup and custodian copy holding A's keys
     w.dp.log.append(w.a, {"event": "A log"})
-    out = w.p.cp.shred_project(w.a, reason="erasure request", actor=_svc())
+    out = w.p.cp.shred_project(w.a, reason="erasure request", authorization=_owner(w, "shred", w.a))
     assert out["keys_left"] == 0 and out["custody_backups_rewritten"] >= 1 and out["projections_dropped"] >= 2
     assert w.dp.custody.backups_containing("pck:" + w.a) == 0
     with w.p.store.read() as u:

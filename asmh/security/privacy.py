@@ -253,9 +253,35 @@ class Kms:
                     snaps += 1
             left = (self._c.execute("SELECT COUNT(*) FROM dek WHERE project=?", (project,)).fetchone()[0]
                     + self._c.execute("SELECT COUNT(*) FROM kek WHERE project=?", (project,)).fetchone()[0])
-        custody = self.custody.purge_project(project) if self.custody is not None else 0
+        custody, unreadable = 0, []
+        if self.custody is not None:
+            # checkpoint 23 fix Fpolicy-04: every custodian copy that opens is purged; one that does not open stops
+            # nothing and is reported (ControlPlane.data_protection_problems) for the owner's action
+            custody = self.custody.purge_project(project)
+            unreadable = self.custody.unreadable()
         return {"project": project, "data_keys_destroyed": n, "kms_snapshots_rewritten": snaps,
-                "custody_backups_rewritten": custody, "keys_left": left}
+                "custody_backups_rewritten": custody, "custody_unreadable": unreadable, "keys_left": left}
+
+    def has_content_key(self, project: str, kid: str) -> bool:
+        """Checkpoint 23 fix Fpolicy-05: whether this KMS can produce the content key `kid` of `project` (read only:
+        never mints, recovers or records anything; status is not consulted)."""
+        with self._lock:
+            kek = self._c.execute("SELECT key FROM kek WHERE project=?", (project,)).fetchone()
+            row = self._c.execute("SELECT project, wrapped FROM dek WHERE record=?",
+                                  (CONTENT_KEY_PREFIX + project,)).fetchone()
+        if kek is None or row is None or row[0] != project:
+            return False
+        try:
+            return content_kid(aes_key_unwrap(kek[0], row[1])) == kid
+        except InvalidUnwrap:
+            return False
+
+    def record_key_loss(self, project: str, what: str) -> None:
+        """Checkpoint 23 fix Fpolicy-05: a key the plane's sealed content names and this KMS no longer holds (a KMS
+        rolled back to before the project was keyed knows nothing of it): recorded, reported by key_losses()."""
+        with self._lock:
+            if not self._c.execute("SELECT 1 FROM key_loss WHERE project=? AND what=?", (project, what)).fetchone():
+                self._c.execute("INSERT INTO key_loss VALUES (?, ?, ?)", (project, what, self.clock()))
 
     def new_data_key(self, project: str, record: str) -> bytes:
         with self._lock:
@@ -386,12 +412,28 @@ class KmsCustody:
     def backups_containing(self, record: str) -> int:
         return sum(1 for name in self.backups() if any(e[0] == record for e in self._open(name)["dek"]))
 
+    def unreadable(self) -> list[str]:
+        """Custodian files that do not open with the custodian key (garbage, truncated, another key): they cannot be
+        purged or restored from, and are reported for the owner's action (checkpoint 23 fix Fpolicy-04)."""
+        out = []
+        for name in self.backups():
+            try:
+                self._open(name)
+            except (PolicyDenied, OSError, ValueError):
+                out.append(name)
+        return out
+
     def purge_project(self, project: str) -> int:
         """cp23 B1: remove a crypto-shredded project's keys from every custodian backup (each is rewritten under the
-        custodian key, atomically) and record it SHREDDED there, so no custodian copy can bring its content back."""
+        custodian key, atomically) and record it SHREDDED there, so no custodian copy can bring its content back.
+        Checkpoint 23 fix Fpolicy-04: a file that does not open is skipped (never stops the purge of the others) and
+        listed by `unreadable()`."""
         n = 0
         for name in self.backups():
-            body = self._open(name)
+            try:
+                body = self._open(name)
+            except (PolicyDenied, OSError, ValueError):
+                continue
             kek = [e for e in body["kek"] if e[0] != project]
             dek = [e for e in body["dek"] if e[1] != project]
             if len(kek) == len(body["kek"]) and len(dek) == len(body["dek"]):
@@ -447,11 +489,17 @@ class ProtectedStore:
     def _aad(record: str, project: str, data_class: str) -> bytes:
         return canonical_json({"record": record, "project": project, "class": data_class})
 
+    # checkpoint 23 fix Fpolicy-08: set by the control plane's data protection: (data class) -> None or raises for
+    # a sensitive class while protection is not proved
+    sensitive_gate: Callable[[str], None] | None = None
+
     def write(self, project_id: str, data_class: Any, content: bytes, *, meta: Mapping[str, Any] | None = None) -> str:
         if data_class not in DATA_CLASSES:
             raise ValidationError(f"write refused: data-class tag {data_class!r} is not a K5 data class (NFR-PR-01)")
         if data_class == "SECRET":
             raise PolicyDenied("SECRET is stored only in the vault, never in a project store")
+        if self.sensitive_gate is not None:
+            self.sensitive_gate(data_class)
         if not isinstance(content, (bytes, bytearray)):
             raise ValidationError("content must be bytes")
         rid = new_id("art")
@@ -494,6 +542,11 @@ class ProtectedStore:
         if by.get("kind") != "human":
             raise PolicyDenied("legal holds are released by a human")
         self._c.execute("DELETE FROM hold WHERE project=? AND scope=?", (project_id, scope))
+
+    def holds(self, project_id: str) -> list[dict[str, str]]:
+        """Every legal hold on the project (record and class scope)."""
+        return [{"scope": sc, "by": by, "reason": r} for sc, by, r in self._c.execute(
+            "SELECT scope, by, reason FROM hold WHERE project=? ORDER BY scope", (project_id,))]
 
     def _held(self, project: str, record: str, data_class: str) -> bool:
         return self._c.execute("SELECT 1 FROM hold WHERE project=? AND scope IN (?, ?)",
@@ -598,6 +651,33 @@ class ProtectedStore:
         return out + [self.delete(p, ids, reason="retention period expired", signer=signer)
                       for p, ids in sorted(due.items())]
 
+    def project_shred_proof(self, proof_id: str, project_id: str, reason: str, outcome: Mapping[str, Any],
+                            authorized_by: Mapping[str, Any], signer: Any) -> dict[str, Any]:
+        """Checkpoint 23 fix Fpolicy-02 (LLD C19.4): the signed proof of deletion of a whole project's crypto-shred
+        (predicate DELETION_PREDICATE, signed as asmh-lifecycle-manager), stored with the record proofs. Idempotent per
+        proof id (an interrupted shred resumes and gets exactly one proof)."""
+        row = self._c.execute("SELECT b.body, p.envelope FROM proof_body b JOIN proof p ON p.id = b.id WHERE b.id=?",
+                              (proof_id,)).fetchone()
+        if row is not None:
+            return {"proof": json.loads(row[0]), "envelope": json.loads(row[1])}
+        digest = hashlib.sha256(canonical_json(dict(outcome))).hexdigest()
+        proof = {"proof_id": proof_id, "project_id": project_id, "reason": reason, "at": self.clock(),
+                 "records": [{"record": f"project:{project_id}", "digest": f"sha256:{digest}",
+                              "outcome": "PROJECT_CRYPTO_SHREDDED", **dict(outcome)}],
+                 "authorized_by": dict(authorized_by)}
+        st = {"_type": STATEMENT_TYPE, "predicateType": DELETION_PREDICATE, "predicate": proof,
+              "subject": [{"name": f"project:{project_id}", "digest": {"sha256": digest}}]}
+        env = signer.sign(LIFECYCLE, canonical_json(st), IN_TOTO_PAYLOAD_TYPE)
+        self._c.execute("BEGIN IMMEDIATE")
+        try:
+            self._c.execute("INSERT INTO proof VALUES (?,?,?)", (proof_id, project_id, json.dumps(env)))
+            self._c.execute("INSERT INTO proof_body VALUES (?,?)", (proof_id, json.dumps(proof)))
+            self._c.execute("COMMIT")
+        except BaseException:
+            self._c.execute("ROLLBACK")
+            raise
+        return {"proof": proof, "envelope": env}
+
     def mark_project_shredded(self, project_id: str) -> int:
         """cp23 B1: after the KMS shredded the whole project, its records' ciphertext is dropped here too (their keys
         are already gone everywhere); digest and metadata stay (audit)."""
@@ -684,9 +764,14 @@ class LifecycleJob:
         recorded = {o["proof"]["proof_id"] for o in outs}
         # cp22 Fpolicy-04 (b): a proof the store kept whose plane record did not commit (the process stopped between
         # the two) is recorded now
+        readable = getattr(self.engine.store, "content_readable", lambda _p: True)
         with self.engine.store.read() as u:
-            missing = [o for o in self.store.proofs() if o["proof"]["proof_id"] not in recorded and u.projections.get(
-                f"record:{DELETION_RECORD}", o["proof"]["proof_id"].replace("evd_", "art_", 1)) is None]
+            # a proof of a project whose key is revoked or shredded cannot be recorded in that project any more (its
+            # content key refuses every write); a project shred's own proof is recorded by the control plane in the
+            # operations project (checkpoint 23 fix Fpolicy-02/04)
+            missing = [o for o in self.store.proofs() if o["proof"]["proof_id"] not in recorded
+                       and readable(o["proof"]["project_id"]) and u.projections.get(
+                           f"record:{DELETION_RECORD}", o["proof"]["proof_id"].replace("evd_", "art_", 1)) is None]
         for out in outs + missing:
             proof = out["proof"]
             self.engine.put_record(DELETION_RECORD, proof["proof_id"].replace("evd_", "art_", 1),

@@ -153,7 +153,7 @@ def run(out: Path) -> dict:
             """The deployment entry point of the production composition (asmh.thread.api.evidence_path_from_client
             over project_evidence_path): the client directory the zone issued, a producer over the deployed signer
             and a project store verifying against the zone's live key register."""
-            prod, st = evidence_path_from_client(project, d, trust_policy=trust,
+            prod, st = evidence_path_from_client(project, d, trust_policy=trust, cipher=None,   # synthetic exercise
                                                  store_path=work / f"evidence-{project}-{len(stores)}.sqlite")
             stores.append(st)
             return prod, st
