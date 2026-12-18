@@ -140,24 +140,17 @@ def log_anchor_recovery_authorizer(trust: PolicyTrust, *, clock: Callable[[], da
     """Independent review CP22-03: the verifier asmh.core LogAnchor.adopt / .restore call before they (re)establish a
     signed event-log anchor inventory. It accepts only an OWNER AUTHORIZATION (as above: a human `owner` key of the
     signer register) with capability LOG_ANCHOR_RECOVERY, in force now, whose `projects` list names the anchor's
-    store id and whose predicate names the exact `operation` ("adopt" / "restore") and the exact store `head`
+    store id and whose predicate names the exact `operation` ("adopt" / "restore"), a nonce, and the exact store `head`
     ({events, seq, hash}) the owner validated: an authorization for another store, operation or head (a log cut after
     the owner's review) is refused. Returns {decided_by, decision_ref, keyid} for the anchor's init record."""
     now_of = clock or (lambda: datetime.now(timezone.utc))
 
     def check(envelope: Mapping[str, Any], request: Mapping[str, Any]) -> dict[str, Any]:
-        if request.get("operation") == "restore":
-            auth, predicate = _bound_operation(envelope, trust, LOG_ANCHOR_RECOVERY, request, now_of())
-        else:                                     # adopt: neither file exists, nothing to bind but the head
-            auth = verify_owner_authorization(envelope, trust)
-            if auth.capability != LOG_ANCHOR_RECOVERY or request.get("capability") != LOG_ANCHOR_RECOVERY:
-                raise PolicyDenied(f"the owner authorization is for {auth.capability}, not {LOG_ANCHOR_RECOVERY}")
-            if not (auth.granted_at <= now_of() < auth.expires_at):
-                raise PolicyDenied("the owner's log anchor recovery authorization is not in force")
-            predicate = (json.loads(base64.b64decode(envelope["payload"])).get("predicate") or {})
-            if predicate.get("operation") != request.get("operation"):
-                raise PolicyDenied(f"the owner authorized {predicate.get('operation')!r}, not "
-                                   f"{request.get('operation')!r}")
+        if request.get("operation") not in ("adopt", "restore"):
+            raise ValidationError(f"not a log anchor recovery operation: {request.get('operation')!r}")
+        # checkpoint 23 fix wave 2 (Fpolicy-07): adopt too is at most 24 h long and carries a nonce (single use is
+        # recorded in the store's anchor mark: asmh.core.log_anchor)
+        auth, predicate = _bound_operation(envelope, trust, LOG_ANCHOR_RECOVERY, request, now_of())
         if request.get("store_id") not in auth.projects:
             raise PolicyDenied(f"the owner's authorization does not cover store {request.get('store_id')!r}")
         if predicate.get("head") != dict(request.get("head") or {}):
@@ -189,7 +182,15 @@ def project_key_authorizer(trust: PolicyTrust, *, clock: Callable[[], datetime] 
     def check(envelope: Mapping[str, Any], request: Mapping[str, Any]) -> dict[str, Any]:
         if request.get("operation") not in ("revoke", "reinstate", "shred"):
             raise ValidationError(f"not a project key operation: {request.get('operation')!r}")
-        auth, predicate = _bound_operation(envelope, trust, PROJECT_KEY_CONTROL, request, now_of())
+        now = now_of()
+        at = request.get("decided_at")
+        if at is not None:
+            # checkpoint 23 fix wave 2 (P2-POLICY-CORE-01): completing an interrupted shred re-verifies the envelope
+            # kept in its SHRED_PENDING intent as of the time the intent was recorded (never a future time)
+            if not isinstance(at, (int, float)) or isinstance(at, bool) or at > now.timestamp():
+                raise PolicyDenied("the recorded decision time of the authorization is not a past time")
+            now = datetime.fromtimestamp(float(at), timezone.utc)
+        auth, predicate = _bound_operation(envelope, trust, PROJECT_KEY_CONTROL, request, now)
         if request.get("project") not in auth.projects:
             raise PolicyDenied(f"the owner's authorization does not cover project {request.get('project')!r}")
         for k in ("plane", "prior"):
@@ -197,6 +198,7 @@ def project_key_authorizer(trust: PolicyTrust, *, clock: Callable[[], datetime] 
                 raise PolicyDenied(f"the owner's authorization names {k} {predicate.get(k)!r}, not "
                                    f"{request.get(k)!r} (the key status changed after the owner's decision)")
         return {"decided_by": auth.decided_by, "decision_ref": auth.decision_ref, "keyid": auth.keyid,
-                "nonce": predicate["nonce"], "authorization": _envelope_digest(envelope)}
+                "nonce": predicate["nonce"], "authorization": _envelope_digest(envelope),
+                "verified_at": now.timestamp()}
 
     return check

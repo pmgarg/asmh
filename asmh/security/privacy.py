@@ -97,7 +97,8 @@ class Kms:
             CREATE TABLE IF NOT EXISTS project_key (project TEXT PRIMARY KEY, status TEXT NOT NULL, at REAL NOT NULL,
                 reason TEXT NOT NULL, content_kid TEXT);
             CREATE TABLE IF NOT EXISTS key_loss (project TEXT NOT NULL, what TEXT NOT NULL, at REAL NOT NULL);
-            CREATE TABLE IF NOT EXISTS key_recovery (project TEXT NOT NULL, backup TEXT NOT NULL, at REAL NOT NULL);""")
+            CREATE TABLE IF NOT EXISTS key_recovery (project TEXT NOT NULL, backup TEXT NOT NULL, at REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS dek_destroyed (record TEXT PRIMARY KEY, at REAL NOT NULL);""")
 
     # ---- cp23 B1 (Fpolicy-05, owner decision 2026-12-18): project key status, revocation and crypto-shredding
     def project_status(self, project: str) -> str | None:
@@ -289,6 +290,12 @@ class Kms:
             self._c.execute("INSERT INTO dek VALUES (?, ?, ?)", (record, project, aes_key_wrap(self._kek(project), dek)))
             return dek
 
+    def has_data_key(self, record: str) -> bool:
+        """Checkpoint 23 fix wave 2 (P2-POLICY-CORE-04): whether this KMS holds a wrapped data key for `record` (read
+        only: never unwraps, mints, recovers or records anything)."""
+        with self._lock:
+            return self._c.execute("SELECT 1 FROM dek WHERE record=?", (record,)).fetchone() is not None
+
     def data_key(self, project: str, record: str) -> bytes | None:
         with self._lock:
             row = self._c.execute("SELECT project, wrapped FROM dek WHERE record=?", (record,)).fetchone()
@@ -305,8 +312,16 @@ class Kms:
         """Crypto-shred `record`: its wrapped data key is deleted and its bytes overwritten in the file (secure_delete,
         no write-ahead log). Idempotent: True when no key for `record` remains afterwards."""
         with self._lock:
+            # checkpoint 23 fix wave 2 (P2-POLICY-CORE-04): the destruction is remembered (record id only, no key), so
+            # a missing data key is told apart: destroyed here (a deletion with its proof) or lost (an older KMS copy)
+            self._c.execute("INSERT OR IGNORE INTO dek_destroyed VALUES (?, ?)", (record, self.clock()))
             self._c.execute("DELETE FROM dek WHERE record=?", (record,))
             return self._c.execute("SELECT 1 FROM dek WHERE record=?", (record,)).fetchone() is None
+
+    def was_destroyed(self, record: str) -> bool:
+        """Whether this KMS destroyed `record`'s data key (crypto-shred of a record; a project shred is its status)."""
+        with self._lock:
+            return self._c.execute("SELECT 1 FROM dek_destroyed WHERE record=?", (record,)).fetchone() is not None
 
     def project_keys_distinct(self) -> bool:
         keys = [r[0] for r in self._c.execute("SELECT key FROM kek")]
@@ -528,8 +543,28 @@ class ProtectedStore:
             raise NotFound(f"record {record_id} was deleted")
         dek = self.kms.data_key(project_id, record_id)
         if dek is None:
-            raise NotFound(f"record {record_id} was crypto-shredded")
+            if self.kms.project_status(project_id) == "SHREDDED" or self.kms.was_destroyed(record_id):
+                raise NotFound(f"record {record_id} was crypto-shredded (its data key was destroyed)")
+            # checkpoint 23 fix wave 2 (P2-POLICY-CORE-04): an ACTIVE record (no deletion, no shred, no proof) whose
+            # data key the KMS lacks is a KEY LOSS (an older KMS copy, a lost key file), recorded and never reported
+            # as a crypto-shred
+            self.kms.record_key_loss(project_id, f"data key of record {record_id}")
+            raise KeyUnavailable(f"record {record_id}'s data key is missing from the KMS: the key was lost (no "
+                                 f"deletion or shred was recorded for it); recover the KMS from its custodian backup",
+                                 status="LOST")
         return AESGCM(dek).decrypt(r[2], r[3], self._aad(record_id, project_id, r[1]))
+
+    def missing_data_keys(self) -> list[tuple[str, str]]:
+        """Checkpoint 23 fix wave 2 (P2-POLICY-CORE-04): (project, record) of every ACTIVE record holding ciphertext
+        whose data key the KMS does not hold, outside projects the KMS shredded: a lost key, never a deletion (a
+        deletion or shred changes the record's status and leaves a signed proof)."""
+        out = []
+        for rid, project in self._c.execute("SELECT id, project FROM rec WHERE status='ACTIVE' AND ct IS NOT NULL "
+                                            "ORDER BY project, id").fetchall():
+            if not self.kms.has_data_key(rid) and self.kms.project_status(project) != "SHREDDED" \
+                    and not self.kms.was_destroyed(rid):
+                out.append((project, rid))
+        return out
 
     # ---- holds and deletion -------------------------------------------------------------------------------
     def place_hold(self, project_id: str, scope: str, *, by: Mapping[str, str], reason: str) -> None:

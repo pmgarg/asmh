@@ -69,6 +69,9 @@ class ProjectCipher:
         self._seen: dict[str, str] = {}
         # checkpoint 23 fix Fpolicy-06: the composed boundary roots ({"evidence": ...}); None = not composed
         self.roots: Mapping[str, Any] | None = None
+        # checkpoint 23 fix wave 2 (Fpolicy-08): the plane's sensitive-class gate, (data class) -> None or raises;
+        # every store built with this cipher (artifact, evidence, sealed log) applies it
+        self.sensitive_gate: Any = None
 
     def note_kid(self, project: str, kid: str) -> None:
         if isinstance(project, str) and isinstance(kid, str) and kid:
@@ -200,6 +203,9 @@ class SealedLog:
             return []
 
     def append(self, project: str, record: Mapping[str, Any]) -> int:
+        gate = getattr(self.cipher, "sensitive_gate", None)
+        if gate is not None and isinstance(record.get("data_class"), str):
+            gate(record["data_class"])            # checkpoint 23 fix wave 2 (Fpolicy-08): a classed log line too
         with self._lock:
             n = len(self._lines(project))
             blob = self.cipher.seal(project, {"store": "log", "log": self.name, "line": n}, canonical_json(dict(record)))

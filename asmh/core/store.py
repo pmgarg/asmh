@@ -28,8 +28,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterator, Mapping, Protocol
 
-from asmh.core.eventlog import (ChainReport, Event, EventDraft, _no_nonfinite, build_event, genesis_hash,
-                                is_sealed_payload, utc_timestamp, verify_chain)
+from asmh.core.eventlog import (ChainProblem, ChainReport, Event, EventDraft, _no_nonfinite, build_event,
+                                genesis_hash, is_sealed_payload, utc_timestamp, verify_chain)
 from asmh.core.frozen import FrozenDict, freeze, thaw
 from asmh.core.interfaces import (Conflict, NotFound, PolicyDenied, Unavailable, ValidationError, canonical_json,
                                   new_id, record_digest)
@@ -190,7 +190,36 @@ class StateStore(ABC):
         # record's identity as associated data); the hash chain covers the sealed form, and ids, digests, versions,
         # sequence numbers, timestamps, data classes and project ids stay in clear. The port: seal_json(project, aad,
         # value) -> sealed, open_json(project, aad, sealed) -> value, readable(project) -> bool.
-        self.content_cipher: Any = None
+        self.content_cipher = None
+        self._anchor_mark: str | None = None
+
+    # checkpoint 23 fix wave 2 (Fpolicy-09): installing the cipher fixes the point from which every event and every
+    # projection row must be sealed (protected_from); a plaintext record after it is a downgrade/forgery
+    @property
+    def content_cipher(self) -> Any:
+        return self.__dict__.get("_content_cipher")
+
+    @content_cipher.setter
+    def content_cipher(self, cipher: Any) -> None:
+        self.__dict__["_content_cipher"] = cipher
+        if cipher is not None:
+            self._cipher_installed()
+
+    def _cipher_installed(self) -> None:
+        pass
+
+    def protected_from(self) -> int | None:
+        """The first sequence number from which every event payload and projection row must be sealed (None: no
+        per-project encryption on this store). A store that cannot hold sealed content has none."""
+        return None
+
+    # checkpoint 23 fix wave 2 (Fpolicy-07): the signed log anchor's mark kept IN the store (outside the event rows a
+    # cut removes): asmh.core.log_anchor writes and checks it (MACed under the checkpoint key)
+    def anchor_mark(self) -> str | None:
+        return self._anchor_mark
+
+    def set_anchor_mark(self, text: str) -> None:
+        self._anchor_mark = str(text)
 
     @property
     def read_only(self) -> bool:
@@ -235,7 +264,12 @@ class StateStore(ABC):
     def _opened(self, ev: Event) -> Event:
         """`ev` with this store's opener when its payload is sealed (opened lazily: the chain needs only the sealed
         form, so a shredded or revoked project's events still verify)."""
-        if self.content_cipher is None or not is_sealed_payload(ev.envelope["payload"]):
+        if self.content_cipher is None:
+            return ev
+        if not is_sealed_payload(ev.envelope["payload"]):
+            floor = self.protected_from()
+            if floor is not None and ev.seq >= floor:
+                return Event(ev.envelope, refused=_downgrade_reason("event", ev.seq, floor))
             return ev
         return Event(ev.envelope, opener=self._open_event)
 
@@ -263,7 +297,19 @@ class StateStore(ABC):
     def iter_events(self) -> Iterator[Event]: ...
 
     def verify_chain(self, *, checkpoints=(), checkpoint_key: bytes | None = None) -> ChainReport:
-        return verify_chain(self.iter_events(), checkpoints=checkpoints, checkpoint_key=checkpoint_key)
+        events = list(self.iter_events())
+        report = verify_chain(events, checkpoints=checkpoints, checkpoint_key=checkpoint_key)
+        floor = self.protected_from()
+        if floor is None:
+            return report
+        # checkpoint 23 fix wave 2 (Fpolicy-09): under per-project encryption a plaintext event at or after the point
+        # protection began is a forgery (the public code appends a correctly chained plaintext event): the chain does
+        # not verify, so start, the anchor job and reinstate send the store read-only
+        bad = [ChainProblem(e.seq, e.project_id, _downgrade_reason("event", e.seq, floor)) for e in events
+               if e.seq >= floor and not e.sealed]
+        if not bad:
+            return report
+        return ChainReport(False, report.events, report.heads, tuple(report.problems) + tuple(bad[:100]))
 
     def verify_or_read_only(self, **kw) -> ChainReport:
         """LLD C02.7 step 1: verify the chain; on failure enter read-only mode."""
@@ -554,6 +600,12 @@ def _row_event(row: tuple) -> Event:
     return Event(freeze(env))
 
 
+def _downgrade_reason(what: str, seq: Any, floor: int) -> str:
+    return (f"plaintext {what} (seq {seq}) at or after seq {floor}, where per-project encryption began on this store: "
+            f"not sealed, so not written by this plane (a forgery with the public code; checkpoint 23 Fpolicy-09): "
+            f"downgrade refused")
+
+
 def _is_sealed_value(v: Any) -> bool:
     return isinstance(v, Mapping) and v.get("asmh_sealed") == "v1" and isinstance(v.get("project"), str)
 
@@ -648,6 +700,12 @@ class _SqlProjections:
             # event is a downgrade, and so is one naming no event (last_seq 0 or a seq the log does not hold) or an
             # event that wrote another entity or other data (checkpoint 23 fix Fpolicy-09: legacy status is never
             # inferred from last_seq alone)
+            floor = self._u._s.protected_from()
+            if floor is not None and (not row[5] or row[5] >= floor):
+                # checkpoint 23 fix wave 2: after protection began nothing is written in plaintext (an event plus the
+                # row it "wrote", appended with the public code, is a consistent forgery, not a legacy row)
+                raise PolicyDenied(f"projection {row[0]}/{row[1]} is not sealed: "
+                                   + _downgrade_reason("row", row[5], floor))
             ev = self._u._x("SELECT payload FROM events WHERE seq=?", (row[5],)).fetchone() if row[5] else None
             payload = json.loads(ev[0]) if ev is not None else None
             after = payload.get("projection") if isinstance(payload, dict) else None
@@ -739,6 +797,26 @@ class _SqlProjections:
                 self._u._x("DELETE FROM projections WHERE entity_type=? AND entity_id=?", (r[0], r[1]), write=True)
                 n += 1
         return n
+
+    def sealed(self, entity_type: str, entity_id: str) -> bool:
+        """Whether the stored row's data is sealed per project (checkpoint 23 fix wave 2: security records such as the
+        key status are accepted only from a sealed row under a cipher)."""
+        row = self._u._x("SELECT data FROM projections WHERE entity_type=? AND entity_id=?",
+                         (entity_type, entity_id)).fetchone()
+        if row is None:
+            return False
+        data = json.loads(row[0])
+        return isinstance(data, dict) and _is_sealed_value(data.get("sealed"))
+
+    def unsealed(self) -> list[tuple[str, str, int, Any]]:
+        """(entity type, id, last_seq, data) of every projection row whose data is not sealed."""
+        out = []
+        for et, eid, d, seq in self._u._x("SELECT entity_type, entity_id, data, last_seq FROM projections "
+                                          "ORDER BY entity_type, entity_id").fetchall():
+            data = json.loads(d)
+            if not (isinstance(data, dict) and _is_sealed_value(data.get("sealed"))):
+                out.append((et, eid, seq, data))
+        return out
 
     def unsealed_count(self) -> int:
         """cp23 B1: projection rows whose data is not sealed (written before per-project encryption)."""
@@ -877,6 +955,51 @@ class SqliteStateStore(StateStore):
             require_safe_store(self.path, **placement)
         if verify_on_open:
             self.verify_or_read_only(checkpoints=checkpoints, checkpoint_key=checkpoint_key)
+
+    # -- checkpoint 23 fix wave 2: protection start point (Fpolicy-09) and the log anchor's mark (Fpolicy-07) -----
+    def _cipher_installed(self) -> None:
+        """The cipher fixes the protection start point at the next sequence number (when the log holds no sealed
+        event yet; the first sealed event fixes it otherwise, see protected_from)."""
+        if "_conn" not in self.__dict__:
+            return
+        with self._lock:
+            last = self._exec("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
+        cur = self.__dict__.get("_cipher_floor")
+        self.__dict__["_cipher_floor"] = last + 1 if cur is None else min(cur, last + 1)
+
+    def protected_from(self) -> int | None:
+        """The lower of: the first SEALED event in the log (only a holder of a project content key writes one, so a
+        store-file writer cannot move it) and the sequence at which this handle installed the cipher. Every event and
+        projection row from there on must be sealed."""
+        if self.content_cipher is None:
+            return None
+        first = self.__dict__.get("_sealed_from")
+        if first is None:
+            with self._lock:
+                first = self._exec("SELECT MIN(seq) FROM events WHERE json_extract(payload, '$.sealed.asmh_sealed') "
+                                   "= 'v1'").fetchone()[0]
+            if first is not None:
+                self.__dict__["_sealed_from"] = first
+        found = [x for x in (first, self.__dict__.get("_cipher_floor")) if x is not None]
+        return min(found) if found else None
+
+    def anchor_mark(self) -> str | None:
+        with self._lock:
+            row = self._exec("SELECT value FROM meta WHERE key='log_anchor_mark'").fetchone()
+        return row[0] if row else None
+
+    def set_anchor_mark(self, text: str) -> None:
+        with self._lock:
+            if self._in_txn:
+                raise Conflict("the log anchor mark is written outside a transaction")
+            self._begin("IMMEDIATE")
+            try:
+                self._exec("INSERT INTO meta(key, value) VALUES ('log_anchor_mark', ?) ON CONFLICT(key) DO UPDATE "
+                           "SET value=excluded.value", (str(text),))
+                self._conn.execute("COMMIT")
+            except BaseException:
+                self._rollback()
+                raise
 
     def _schema_version(self) -> str | None:
         try:

@@ -85,7 +85,7 @@ def test_n01_adopt_anchors_a_never_anchored_store_once_and_then_start_runs(tmp_p
     from tests.dev.test_cp23_anchor_inventory import STORE_ID, authorizer, recovery_authorization
     with pytest.raises(PolicyDenied):
         _anchor(apath, store_id=STORE_ID, authorize=authorizer()).adopt(s)      # CP22-03: never unauthorized
-    auth = recovery_authorization("adopt", store_head(s))
+    auth = recovery_authorization("adopt", store_head(s), nonce="owner-nonce-n01")   # cp23 fix wave 2: a nonce
     new = _anchor(apath, store_id=STORE_ID, authorize=authorizer()).adopt(s, authorization=auth)  # the human step
     assert new and max(c["seq"] for c in new) == n
     with pytest.raises(ValidationError):

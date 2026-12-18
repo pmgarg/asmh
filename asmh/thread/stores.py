@@ -45,6 +45,14 @@ def _require_tag(tag: Any, what: str) -> str:
     return tag
 
 
+def _sensitive_gate(cipher: Any, tag: str) -> None:
+    """Checkpoint 23 fix wave 2 (Fpolicy-08 / P2-POLICY-CORE-03): a store built with the plane's cipher applies the
+    plane's sensitive-class gate (CUSTOMER_DATA refused while data protection is not proved), whoever built it."""
+    gate = getattr(cipher, "sensitive_gate", None)
+    if gate is not None:
+        gate(tag)
+
+
 class ArtifactStore:
     """cp22d Fpolicy-05: every object carries its K5 data class (`put(data, data_class=...)`, kept beside the object as
     `<digest>.class`, read-only); an untagged put is refused, and the same bytes stored again under another class are
@@ -72,6 +80,7 @@ class ArtifactStore:
 
     def put(self, data: bytes, *, data_class: str | None = None) -> str:
         tag = _require_tag(data_class, "artifact write")
+        _sensitive_gate(self.cipher, tag)
         if not isinstance(data, (bytes, bytearray)):
             raise ValidationError("artifacts are stored as bytes")
         digest = "sha256:" + hashlib.sha256(data).hexdigest()
@@ -235,6 +244,7 @@ class EvidenceStore:
         if rec["project_id"] != self.project_id:
             raise PolicyDenied(f"evidence of project {rec['project_id']} refused by the store of {self.project_id}")
         _require_tag(rec.get("data_class"), f"evidence {rec.get('id')}")      # cp22d Fpolicy-05 (NFR-PR-01)
+        _sensitive_gate(self.cipher, rec["data_class"])
         env_text = canonical_json(envelope).decode("utf-8")
         self._insert((rec["id"], "EVIDENCE", rec["id"], subject_key(rec), rec["result"]["outcome"],
                       v.signer_identity, v.payload_digest, env_text))

@@ -61,3 +61,42 @@ Residual (open): commits since the last anchor (at most one conductor round or h
 round) can still be cut by a store-only writer; the store+anchor+witness rollback residual above is unchanged. With
 per-project content encryption composed BEFORE the first start, the genesis event is sealed under its pseudo-project
 (not exercised by any test).
+
+## Checkpoint 23 fix wave 2 (pass-2 review Fpolicy-07 PARTIAL, P2-POLICY-CORE-05): implementation-level delta
+Not an owner decision; no K contract change. The story stays open (no ACCEPTED / CANDIDATE_READY mark).
+1. Store mark. Every inventory write (bootstrap, anchor, adopt, restore, the roll-forward of an interrupted write) ends
+   by writing a mark into the store file's `meta` table (key `log_anchor_mark`, format `asmh.eventlog.anchor-mark/v1`,
+   MAC under the checkpoint key): store id, the newest generation written, the highest sequence ever anchored and the
+   owner LOG_ANCHOR_RECOVERY authorizations consumed (digest and nonce), carried forward. It lives outside the event
+   rows a cut removes and outside the anchor and witness files, so writing inspected anchor/witness bytes back (or
+   deleting the witness again) after a cut no longer restores single use. `open_for_start` and `anchor()` refuse an
+   inventory OLDER than the mark (anchor and witness rolled back together), a store head below the marked sequence, a
+   mark that does not verify, and a mark of another store id; `bootstrap` refuses an EMPTY store that carries a mark
+   (anchored before, events removed); `restore` and `adopt` refuse a consumed authorization, a head below the marked
+   sequence and an unverifiable mark, and write a generation above the mark's. Write order: anchor, witness, mark (a
+   mark one write behind is never a problem; only a mark ahead of the inventory is).
+2. Adopt authorization: same rules as restore: at most 24 h long and a non-empty nonce (asmh.policy
+   `log_anchor_recovery_authorizer` uses `_bound_operation` for both operations); single use through the store mark.
+3. Genesis under per-project encryption (P2-POLICY-CORE-05, decision: exemption, not a reseal). The genesis carries
+   only the store's identity (format, store id, random nonce, time, pseudo-project id). When data protection is
+   composed after the first start, that plaintext first event and its row are the one allowed plaintext record
+   (`asmh.core.log_anchor.genesis_identity_only`: exact type, subject, payload keys and data keys; anything more is
+   counted as unsealed content). Composing data protection before the first start still seals it.
+
+### Residual (stated, NOT fixed): whole-state rollback needs an external, owner/governance-held anchor
+An actor who can replace the WHOLE state-store file (with its meta mark), the KMS file, the anchor file and the
+witness together with older consistent copies is indistinguishable from that older state: every in-system record of
+"what happened later" (later events, later generations, consumed authorizations, KMS tombstones and key status) is
+rolled back with it. Within the 24 h validity of an owner LOG_ANCHOR_RECOVERY authorization consumed after the
+copied state, that envelope can then be replayed. Phase 1 has no external monotonic counter, and the same set is the
+legitimate disaster-recovery path (restore all four from one backup). Closing it needs a monotonic anchor OUTSIDE
+everything the plane's service user can write, held by governance or the owner. Proposed (for an owner decision, not
+implemented):
+- an owner-held or governance-held register of consumed recovery/key-control authorizations and of the latest
+  anchored (generation, seq, head hash), appended at each recovery and periodically (e.g. the nightly anchor), on a
+  medium the control plane can append to but not rewrite (WORM bucket with object lock, a transparency log, or a
+  signed entry in the governance repository);
+- start and every owner recovery check the local state against it, and a qualified trial refuses a plane whose
+  register entry is missing or older than its last report.
+Until that exists the code fails closed on every partial rollback (any one or two of store events, store mark,
+anchor, witness) and reports the whole-state rollback only as this residual.

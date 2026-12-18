@@ -316,3 +316,30 @@ anchor and witness together) to an older consistent copy is indistinguishable fr
 counter in phase 1); an `adopt` authorization (neither anchor file nor witness present) has nothing to bind but the
 head and can be replayed within its expiry if both files are deleted again; an explicit development `cipher=None`
 evidence store outside the boundary is not scanned.
+
+## Checkpoint 23 fix wave 2 (pass-2 review pass2-policy-core.md; branch cp23-ga)
+
+No story is marked ACCEPTED or CANDIDATE_READY; S1.13.1, S1.13.4 and AT-NFR-PR-01/02/03/04/07 stay OPEN.
+Tests: tests/dev/test_cp23_fix2_data.py (trust-anchor section in its docstring).
+
+| Finding | Fix |
+|---|---|
+| P2-POLICY-CORE-01 (P1) forged SHRED_PENDING completed by the data_lifecycle job | the SHRED_PENDING intent keeps the owner's signed envelope, the `prior` it was bound to and the verification time; `complete_project_shreds` re-verifies it (owner key, plane, project, operation, the status preceding the intent in the log, in force at the recorded verification time, digest and nonce equal to the intent's and used by no other status) and re-checks every legal hold; the proof's `authorized_by` comes from the verified envelope. Under a cipher a key-status record is accepted only from a sealed row (a plaintext one is refused and reported) |
+| Fpolicy-09 PARTIAL (consistent plaintext forgery) | the protected state store fixes where protection began (the first sealed event, or the sequence at which the cipher was installed); a plaintext event at or after it fails chain verification (read-only at start / anchor / reinstate), its payload is refused, and a plaintext projection row naming it is refused |
+| Fpolicy-07 PARTIAL | see CR-DRAFT-CP22-03 "fix wave 2": a MACed anchor mark in the store (consumed authorizations, highest anchored seq, generation); adopt has the 24 h cap and a nonce |
+| Fpolicy-08 PARTIAL / P2-POLICY-CORE-03 | the gate is carried by the plane's cipher, so the artifact store, evidence store (also one built directly with the cipher) and sealed log apply it; the gate reads only results of the COMPOSED encryption check (`compose_data_protection(encryption_status=...)`, `dp.encryption_status`), never a per-call stand-in |
+| P2-POLICY-CORE-02 | the EventDraft subject scan resolves f-strings made of string constants and module names (ambiguous names stay unresolved) |
+| P2-POLICY-CORE-04 | the KMS remembers record data keys it destroyed (`dek_destroyed`: record id only); a protected ACTIVE record whose key is missing and was not destroyed (and whose project was not shredded) is a recorded KEY LOSS (`KeyUnavailable` status LOST on read, `Kms.record_key_loss`) and a data_protection_problems() entry (`ProtectedStore.missing_data_keys`), never "crypto-shredded" |
+| P2-POLICY-CORE-05 | decision: the identity-only genesis is the one allowed plaintext record (CR-DRAFT-CP22-03, fix wave 2, item 3) |
+
+Contract delta (minimal, implementation-level): LOG_ANCHOR_RECOVERY `adopt` now also requires `nonce` and at most
+24 h; the SHRED_PENDING key-status record carries `envelope`, `prior`, `verified_at`; store meta key
+`log_anchor_mark`; KMS table `dek_destroyed`.
+
+Residuals (OPEN): the whole-state rollback (state store file with its mark + KMS + anchor + witness together) needs an
+external owner/governance-held anchor (CR-DRAFT-CP22-03, fix wave 2 residual); a writer of the data root
+(protected.sqlite / kms.sqlite) can already destroy keys directly, so a forged retention `pending` intent there adds
+no capability beyond that (signed deletion proofs then name the retention job); a protected store composed on a
+non-empty store that crashes before its first sealed write has no sealed event to fix the protection start point
+across the restart (plaintext events then still count as unsealed content, so the data-protection gate stays closed
+and a new store is required, as before).

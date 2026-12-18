@@ -478,17 +478,21 @@ def test_adopt_with_and_without_owner_authorization(tmp_path):
         _anchor(lay).adopt(s)                                                         # no verifier composed
     with pytest.raises(PolicyDenied):
         _anchor(lay, authorize=authorizer()).adopt(s)                                 # no authorization
-    for bad in (recovery_authorization("restore", head),                              # another operation
-                recovery_authorization("adopt", {**head, "seq": head["seq"] - 1}),    # another (older) head
-                recovery_authorization("adopt", head, store="another-store"),         # another store
-                recovery_authorization("adopt", head, expires_in_h=-1)):              # not in force
+    n = {"nonce": "owner-nonce-bad"}            # each negative carries a nonce: refused for its own reason
+    for bad in (recovery_authorization("restore", head, **n),                         # another operation
+                recovery_authorization("adopt", {**head, "seq": head["seq"] - 1}, **n),   # another (older) head
+                recovery_authorization("adopt", head, store="another-store", **n),    # another store
+                recovery_authorization("adopt", head, expires_in_h=-1, **n)):         # not in force
         with pytest.raises((PolicyDenied, ValidationError)):
             _anchor(lay, authorize=authorizer()).adopt(s, authorization=bad)
     with pytest.raises(PolicyDenied):                                                  # signer is not an owner
         _anchor(lay, authorize=authorizer(roles=("security_approver",))).adopt(
-            s, authorization=recovery_authorization("adopt", head))
+            s, authorization=recovery_authorization("adopt", head, **n))
     assert not os.path.lexists(lay["anchor"]) and not os.path.lexists(lay["witness"])
-    new = _anchor(lay, authorize=authorizer()).adopt(s, authorization=recovery_authorization("adopt", head))
+    with pytest.raises(PolicyDenied, match="nonce"):           # checkpoint 23 fix wave 2: adopt is single use too
+        _anchor(lay, authorize=authorizer()).adopt(s, authorization=recovery_authorization("adopt", head))
+    new = _anchor(lay, authorize=authorizer()).adopt(s, authorization=recovery_authorization("adopt", head,
+                                                                                            nonce="owner-nonce-a"))
     assert new
     st = _anchor(lay).state()
     assert st.status == "VALID" and st.doc["init"]["op"] == "adopt" and st.doc["init"]["by"] == "olivia-owner" \

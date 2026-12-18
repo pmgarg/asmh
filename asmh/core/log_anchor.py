@@ -75,6 +75,7 @@ from asmh.core.interfaces import (Conflict, PolicyDenied, Unavailable, Validatio
 ANCHOR_FORMAT = "asmh.eventlog.anchors/v2"
 LEGACY_ANCHOR_FORMATS = ("asmh.eventlog.anchors/v1",)
 WITNESS_FORMAT = "asmh.eventlog.anchor-witness/v1"
+MARK_FORMAT = "asmh.eventlog.anchor-mark/v1"      # checkpoint 23 fix wave 2: the anchor's mark kept in the store
 RECOVERY_CAPABILITY = "LOG_ANCHOR_RECOVERY"
 GENESIS_RECORD = "store_genesis"          # F-core-01: the first event of an anchored store (its identity)
 GENESIS_FORMAT = "asmh.store-genesis/v1"
@@ -405,8 +406,10 @@ class LogAnchor:
                      "witness")
 
     def _commit(self, *, generation: int, prev: str | None, init: Mapping[str, Any],
-                first_event: Mapping[str, Any] | None, cps: list[dict[str, Any]]) -> dict[str, Any]:
-        """Anchor first, then the witness (the crash-safe order: see the module docstring)."""
+                first_event: Mapping[str, Any] | None, cps: list[dict[str, Any]], store: Any = None
+                ) -> dict[str, Any]:
+        """Anchor first, then the witness, then the store's mark (the crash-safe order: see the module docstring; a
+        mark one write behind is never a problem, only a mark AHEAD of the inventory is)."""
         by_project: dict[str, list[dict[str, Any]]] = {}
         for c in cps:
             by_project.setdefault(str(c["project_id"]), []).append(c)
@@ -418,7 +421,77 @@ class LogAnchor:
         doc = {**body, "mac": _mac(self.key, body)}
         self._atomic(self.path, json.dumps(doc, sort_keys=True).encode("utf-8"), "anchor")
         self._write_witness(doc)
+        if store is not None:
+            self._write_mark(store, doc)
         return doc
+
+    # ---------------------------------------------------------- checkpoint 23 fix wave 2 (Fpolicy-07): the store mark
+    def _store_mark(self, store: Any) -> tuple[dict | None, str | None]:
+        """The anchor's mark kept in the store's meta table (not in the event rows a cut removes): the newest
+        inventory generation written, the highest sequence ever anchored and the owner authorizations consumed,
+        MACed with the checkpoint key. (None, None) when absent (a store from before the mark, or a store file
+        rolled back as a whole: the stated residual)."""
+        read = getattr(store, "anchor_mark", None)
+        raw = read() if callable(read) else None
+        if raw is None:
+            return None, None
+        try:
+            m = json.loads(raw)
+        except ValueError:
+            m = None
+        if not isinstance(m, dict) or m.get("format") != MARK_FORMAT or not self._mac_ok(m):
+            return None, ("the store's log anchor mark does not verify with the checkpoint key (altered or foreign: "
+                          "a store-file writer cannot forge it; owner action after review: remove it)")
+        if not _is_int(m.get("generation"), 1) or not _is_int(m.get("high_seq")) \
+                or not isinstance(m.get("consumed"), list) or not isinstance(m.get("store_id"), str):
+            return None, "the store's log anchor mark is malformed"
+        return m, None
+
+    def _write_mark(self, store: Any, doc: Mapping[str, Any]) -> None:
+        write = getattr(store, "set_anchor_mark", None)
+        if not callable(write):
+            return
+        prior, _err = self._store_mark(store)
+        prior = prior or {}               # a mark of another store id: its consumed list and high seq carry over
+        wit = self._valid_witness() or {}
+        consumed = [c for c in (prior.get("consumed") or []) if isinstance(c, str)]
+        init = doc.get("init") or {}
+        for c in (*(wit.get("consumed") or []), init.get("authorization"), init.get("nonce")):
+            if isinstance(c, str) and c and c not in consumed:
+                consumed.append(c)
+        seqs = [c.get("seq") for c in doc.get("checkpoints") or [] if isinstance(c, dict) and _is_int(c.get("seq"))]
+        high = max([*seqs, prior.get("high_seq") if _is_int(prior.get("high_seq")) else 0,
+                    wit.get("high_seq") if _is_int(wit.get("high_seq")) else 0])
+        gen = int(doc["generation"])
+        if prior.get("store_id") == self.store_id:
+            gen = max(gen, int(prior.get("generation") or 0))
+        body = {"format": MARK_FORMAT, "key_id": key_id(self.key), "store_id": self.store_id, "generation": gen,
+                "high_seq": high, "consumed": consumed[-1024:], "at": utc_timestamp()}
+        write(json.dumps({**body, "mac": _mac(self.key, body)}, sort_keys=True))
+
+    def mark_problems(self, store: Any, st: AnchorState | None = None) -> list[str]:
+        """The inventory against the store's mark: a mark that does not verify, an inventory OLDER than the mark (the
+        anchor file and the witness rolled back together, or written back from inspected copies), or a store head
+        below the highest sequence ever anchored (committed history cut)."""
+        st = st or self.state()
+        m, err = self._store_mark(store)
+        if err:
+            return [err]
+        if m is None:
+            return []
+        out = []
+        if m["store_id"] != self.store_id:
+            out.append(f"the store's anchor mark belongs to store {m['store_id']!r}, not {self.store_id!r} (wrong "
+                       f"store identity; an owner's adopt/restore re-anchors it under this id)")
+        elif st.status == VALID and st.generation is not None and m["generation"] > st.generation:
+            out.append(f"ROLLBACK: the anchor inventory is generation {st.generation} but the store's anchor mark "
+                       f"records generation {m['generation']}: the anchor file and its witness were rolled back "
+                       f"together (older copies put back)")
+        head = store_head(store)
+        if head["seq"] < m["high_seq"]:
+            out.append(f"the store's head seq {head['seq']} is below seq {m['high_seq']} that the store's anchor mark "
+                       f"records as anchored: committed history was cut")
+        return out
 
     @staticmethod
     def _refuse(store: Any, problems: list[str]) -> None:
@@ -449,16 +522,17 @@ class LogAnchor:
                     and st.doc.get("first_event") is not None and st.doc.get("first_event") == _first_event(store) \
                     and self._only_own_genesis(store):
                 self._write_witness(st.doc)       # a crash inside the first bootstrap of an empty store
+                self._write_mark(store, st.doc)
                 st = self._state()
             if st.status == VALID and (st.doc or {}).get("first_event") is None and _first_event(store) is None:
                 # an inventory from before F-core-01 over a still EMPTY store: bind its genesis now (nothing to lose)
                 first, cps = self._genesis_bound(store)
                 self._commit(generation=st.generation + 1, prev=_digest(st.doc), init=st.doc["init"],
-                             first_event=first, cps=[dict(c) for c in st.checkpoints] + cps)
+                             first_event=first, cps=[dict(c) for c in st.checkpoints] + cps, store=store)
                 st = self._state()
             if st.status != VALID:
-                self._refuse(store, list(st.problems))
-            idp = self.identity_problems(store, st)
+                self._refuse(store, list(st.problems) + self.mark_problems(store, st))
+            idp = self.identity_problems(store, st) + self.mark_problems(store, st)
             if idp:
                 self._refuse(store, idp)
             return [dict(c) for c in st.checkpoints]
@@ -472,8 +546,15 @@ class LogAnchor:
             if _first_event(store) is not None and not self._only_own_genesis(store):
                 raise ValidationError("the store already has events: a first bootstrap is only for an empty store "
                                       "(LogAnchor.adopt with the owner's authorization)")
+            mark, err = self._store_mark(store)
+            if mark is not None or err:
+                # checkpoint 23 fix wave 2: an EMPTY store that carries an anchor mark was anchored before: its events
+                # were removed (with the anchor file and the witness); never bootstrapped over
+                self._refuse(store, [err or f"the store carries the anchor mark of generation {mark['generation']} "
+                                            f"(anchored up to seq {mark['high_seq']}) but its events and the anchor "
+                                            f"files are gone: removed, not new"])
             first, cps = self._genesis_bound(store)
-            return self._commit(generation=1, prev=None, first_event=first, cps=cps,
+            return self._commit(generation=1, prev=None, first_event=first, cps=cps, store=store,
                                 init={"op": "bootstrap", "by": str(by), "at": utc_timestamp(), "events": 0,
                                       "genesis": dict(first)})
 
@@ -520,7 +601,7 @@ class LogAnchor:
                                   "empty store; a store with events is adopted with the owner's authorization)")
             if st.status != VALID:
                 self._refuse(store, list(st.problems))
-            idp = self.identity_problems(store, st)
+            idp = self.identity_problems(store, st) + self.mark_problems(store, st)
             if idp:
                 self._refuse(store, idp)
             held = [dict(c) for c in st.checkpoints]
@@ -534,9 +615,13 @@ class LogAnchor:
             first = st.doc.get("first_event")         # F-core-01: never bound here (identity_problems refused)
             if new:
                 self._commit(generation=st.generation + 1, prev=_digest(st.doc), init=st.doc["init"],
-                             first_event=first, cps=held + new)
-            elif st.interrupted:
-                self._write_witness(st.doc)       # recovery of the interrupted write
+                             first_event=first, cps=held + new, store=store)
+            else:
+                if st.interrupted:
+                    self._write_witness(st.doc)   # recovery of the interrupted write
+                mark, _err = self._store_mark(store)
+                if mark is None or mark["generation"] < st.generation:
+                    self._write_mark(store, st.doc)          # a mark one write behind (or from before marks)
             return new
 
     # ------------------------------------------------------------------------------- owner-authorized recovery
@@ -587,10 +672,32 @@ class LogAnchor:
             if head["events"] == 0:
                 raise ValidationError("the store is empty: ControlPlane.start bootstraps it")
             who = self._authorized("adopt", authorization, head)
+            mark = self._consumable(store, who, head, "adopt")
             new = [sign_checkpoint(checkpoint(p, s, h), self.key) for p, (s, h) in sorted(report.heads.items())]
-            self._commit(generation=1, prev=None, first_event=_first_event(store), cps=new,
+            self._commit(generation=int((mark or {}).get("generation") or 0) + 1, prev=None,
+                         first_event=_first_event(store), cps=new, store=store,
                          init={"op": "adopt", "at": utc_timestamp(), "head": head, **who})
             return new
+
+    def _consumable(self, store: Any, who: Mapping[str, Any], head: Mapping[str, Any], op: str) -> dict | None:
+        """Checkpoint 23 fix wave 2 (Fpolicy-07): single use recorded where the replayed anchor/witness bytes cannot
+        restore it: the store's MACed mark (consumed authorizations, highest anchored seq). Refuses a nonce-less
+        authorization, one already consumed, a head below the marked seq, and an unverifiable mark. Returns the
+        mark (or None when the store carries none)."""
+        if not who.get("nonce"):
+            raise PolicyDenied(f"an owner {op} authorization carries a nonce (single use)")
+        mark, err = self._store_mark(store)
+        if err:
+            raise PolicyDenied(f"log anchor {op} refused: {err}")
+        if mark is not None:
+            if who["authorization"] in mark["consumed"] or who["nonce"] in mark["consumed"]:
+                raise PolicyDenied(f"this owner {op} authorization was already used (single use; the store's anchor "
+                                   f"mark records it)")
+            if head["seq"] < mark["high_seq"]:
+                raise Unavailable(f"the store's head seq {head['seq']} is below seq {mark['high_seq']} that the "
+                                  f"store's anchor mark records as anchored: committed history was cut (restore the "
+                                  f"store from backup)")
+        return mark
 
     def restore(self, store: Any, *, authorization: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
         """The explicit, owner-authorized re-establishment of an INVALID inventory (lost/rolled-back/corrupt anchor
@@ -599,7 +706,8 @@ class LogAnchor:
         every one seen and its record names who decided and the problems it replaces."""
         with self._locked():
             st = self._state()
-            if st.status != INVALID and not (st.status == VALID and self.identity_problems(store, st)):
+            if st.status != INVALID and not (st.status == VALID and (self.identity_problems(store, st)
+                                                                       or self.mark_problems(store, st))):
                 raise ValidationError(f"the log anchor is {st.status}: restore is only for an invalid inventory or "
                                       "one whose store identity does not match")
             salvage = [dict(c) for c in ((st.doc or {}).get("checkpoints") or [])
@@ -628,15 +736,14 @@ class LogAnchor:
             if who["authorization"] in used or who.get("nonce") in used:
                 raise PolicyDenied("this owner restore authorization was already used (single use; the witness "
                                    "records it)")
-            if not who.get("nonce"):
-                raise PolicyDenied("an owner restore authorization carries a nonce (single use)")
-            gens = [g for g in ((st.doc or {}).get("generation"), (st.witness or {}).get("generation"))
-                    if _is_int(g, 1)]
+            mark = self._consumable(store, who, head, "restore")
+            gens = [g for g in ((st.doc or {}).get("generation"), (st.witness or {}).get("generation"),
+                                (mark or {}).get("generation")) if _is_int(g, 1)]
             new = [sign_checkpoint(checkpoint(p, s, h), self.key) for p, (s, h) in sorted(report.heads.items())]
             keep = {(c["project_id"], c["seq"]) for c in new}
             uniq = {(c["project_id"], c["seq"]): c for c in salvage if (c["project_id"], c["seq"]) not in keep}
             self._commit(generation=max(gens, default=0) + 1, prev=None, first_event=_first_event(store),
-                         cps=list(uniq.values()) + new,
+                         cps=list(uniq.values()) + new, store=store,
                          init={"op": "restore", "at": utc_timestamp(), "head": head, "replaced": list(st.problems),
                                **who})
             return new
@@ -665,6 +772,35 @@ def _write_genesis(store: Any, store_id: str) -> None:
         u.projections.put(projection(etype, rid, "RECORDED", 1, data, ev.seq), expected_version=0)
 
 
+GENESIS_IDENTITY_FIELDS = frozenset({"format", "store_id", "nonce", "at", "project_id"})
+
+
+def genesis_identity_only(envelope: Mapping[str, Any], payload: Any) -> dict[str, Any] | None:
+    """Checkpoint 23 fix wave 2 (P2-POLICY-CORE-05): the projection data of `envelope` when it is exactly a store
+    genesis as `_write_genesis` writes it (subject record:store_genesis, created, its projection data holding ONLY the
+    store identity: format, store id, random nonce, time, pseudo-project id); else None. Such a record carries no
+    project content, so it is the one plaintext record a store protected after its first start may keep (any other
+    field, type or shape is not exempt)."""
+    from asmh.core.transitions import CREATED_TYPE
+    subject = envelope.get("subject") or {}
+    etype = f"record:{GENESIS_RECORD}"
+    if envelope.get("type") != CREATED_TYPE or subject.get("type") != etype or not isinstance(payload, Mapping):
+        return None
+    if not set(payload) <= {"projection", "note", "data_class"} or payload.get("data_class", "EVIDENCE_AUDIT") \
+            != "EVIDENCE_AUDIT" or not isinstance(payload.get("note", ""), str):
+        return None
+    after = payload.get("projection")
+    if not isinstance(after, Mapping) or set(after) != {"entity_type", "entity_id", "state", "version", "data"} \
+            or after.get("entity_type") != etype or after.get("entity_id") != subject.get("id"):
+        return None
+    data = after.get("data")
+    if not isinstance(data, Mapping) or set(data) != GENESIS_IDENTITY_FIELDS or data.get("format") != GENESIS_FORMAT \
+            or not all(isinstance(v, str) for v in data.values()) or data.get("project_id") != envelope.get(
+                "project_id"):
+        return None
+    return dict(data)
+
+
 def _first_event(store: Any) -> dict[str, Any] | None:
     for e in store.iter_events():
         env = e.envelope if hasattr(e, "envelope") else e
@@ -681,6 +817,6 @@ def store_head(store: Any) -> dict[str, Any]:
     return {"events": n, "seq": last["seq"] if last else 0, "hash": last["hash"] if last else None}
 
 
-__all__ = ["ABSENT", "ANCHOR_FORMAT", "GENESIS_RECORD", "INVALID", "RECOVERY_CAPABILITY", "VALID", "WITNESS_FORMAT",
-           "AnchorState",
+__all__ = ["ABSENT", "ANCHOR_FORMAT", "GENESIS_RECORD", "INVALID", "MARK_FORMAT", "RECOVERY_CAPABILITY", "VALID",
+           "WITNESS_FORMAT", "AnchorState", "genesis_identity_only",
            "LogAnchor", "store_head"]

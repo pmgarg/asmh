@@ -412,6 +412,10 @@ def test_fpolicy08_customer_data_is_refused_while_protection_is_not_proved(w):
     w.p.eng.put_record("note", new_id("art"), {"project_id": w.a, "text": "synthetic"}, project_id=w.a,
                        actor=_svc(), idempotency_key="syn")             # other classes go on
     assert w.p.cp.data_protection_problems(encryption_status=OK_ENC) == []
+    with pytest.raises(PolicyDenied, match="not proved"):   # fix wave 2: a per-call stand-in never opens the gate
+        w.dp.store.write(w.a, "CUSTOMER_DATA", b"customer row")
+    w.dp.encryption_status = OK_ENC                         # the COMPOSED check port proves it
+    assert w.p.cp.data_protection_problems() == []
     rid = w.dp.store.write(w.a, "CUSTOMER_DATA", b"customer row")       # proved: accepted
     assert w.dp.store.read(w.a, rid) == b"customer row"
 
@@ -596,17 +600,49 @@ def test_fcold05_archive_root_given_to_the_composition_is_checked(tmp_path, iden
 # ------------------------------------------------------------------------------------------- static scan helper
 def event_subjects_written(root):
     """Every subject type of an `EventDraft(...)` built in the package at `root` (positional index 2 or the
-    `subject_type` keyword), resolved through module constants. Returns ({type: {where}}, [unresolved])."""
+    `subject_type` keyword), resolved through module constants and f-strings made only of string constants and such
+    names (checkpoint 23 fix wave 2, P2-POLICY-CORE-02: the store genesis subject f"record:{GENESIS_RECORD}"). A name
+    assigned two different values in a module, or any other expression, stays unresolved. Returns ({type: {where}},
+    [unresolved])."""
     import ast
     root = Path(root)
     found, unresolved = {}, []
+
+    def module_consts(tree):
+        assigns = [(t.id, n.value) for n in ast.walk(tree) if isinstance(n, ast.Assign)
+                   for t in n.targets if isinstance(t, ast.Name)]
+        values, ambiguous = {}, set()
+
+        def value(v):
+            if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                return v.value
+            if isinstance(v, ast.JoinedStr):
+                parts = []
+                for part in v.values:
+                    if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                        parts.append(part.value)
+                    elif isinstance(part, ast.FormattedValue) and part.conversion == -1 and part.format_spec is None \
+                            and isinstance(part.value, ast.Name) and part.value.id in values \
+                            and part.value.id not in ambiguous:
+                        parts.append(values[part.value.id])
+                    else:
+                        return None
+                return "".join(parts)
+            return None
+        for _ in range(3):                         # names used inside f-strings are resolved first
+            for name, v in assigns:
+                got = value(v)
+                if got is None:
+                    continue
+                if name in values and values[name] != got:
+                    ambiguous.add(name)
+                values[name] = got
+        return {k: v for k, v in values.items() if k not in ambiguous}
     for p in sorted(root.rglob("*.py")):
         rel = p.relative_to(root.parent).with_suffix("")
         mod = ".".join(rel.parts)
         tree = ast.parse(p.read_text())
-        consts = {t.id: n.value.value for n in ast.walk(tree) if isinstance(n, ast.Assign)
-                  and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)
-                  for t in n.targets if isinstance(t, ast.Name)}
+        consts = module_consts(tree)
         for node in ast.walk(tree):
             if not (isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", None))
                     == "EventDraft"):

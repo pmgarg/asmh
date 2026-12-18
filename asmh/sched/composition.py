@@ -827,7 +827,7 @@ class ControlPlane:
                                 kms_custody_root: Any = None, kms_custodian_key: bytes | None = None,
                                 evidence_root: Any = None, artifacts_root: Any = None, temp_dir: Any = None,
                                 logs_dir: Any = None, owner_authorizer: Callable[..., Any] | None = None,
-                                archive_root: Any = None) -> Any:
+                                archive_root: Any = None, encryption_status: Callable[..., Any] | None = None) -> Any:
         """S1.13.1/S1.13.2/S1.13.4 (NFR-PR-01/02/03/07) on this plane (cp22 Fpolicy-05): B's per-project encrypted,
         data-classed ProtectedStore with its KMS under `data_root` (0700), the LifecycleJob (retention, legal holds,
         crypto-shredding, signed deletion proofs by `signer` as asmh-lifecycle-manager, recorded on the plane), and,
@@ -849,7 +849,11 @@ class ControlPlane:
         register) verifies the owner's signed authorization of every key revocation, reinstatement and project shred
         (None: all three are refused); `archive_root`, when this deployment keeps run archives, joins the checked
         boundary (a run archive is never written from a protected store: asmh.evals.run_archive); sensitive classes
-        (CUSTOMER_DATA) are refused while data_protection_problems() is non-empty (Fpolicy-08)."""
+        (CUSTOMER_DATA) are refused while data_protection_problems() is non-empty (Fpolicy-08).
+
+        Checkpoint 23 fix wave 2: the gate applies to every store built with the plane's cipher (artifact, evidence,
+        sealed log) and reads only a result computed with the COMPOSED encryption check (`encryption_status`, default
+        asmh.security.data_protection.encryption_status; `dp.encryption_status`), never a caller's per-call stand-in."""
         import tempfile
         from pathlib import Path
         from types import SimpleNamespace
@@ -940,6 +944,7 @@ class ControlPlane:
         self._dp_problems: list[str] | None = None          # None = never checked: sensitive classes refused
         self.store.write_classifier = classifier            # NFR-PR-01: unclassified writes are refused from here on
         store.sensitive_gate = sensitive_gate
+        cipher.sensitive_gate = sensitive_gate              # checkpoint 23 fix wave 2: artifact/evidence/log stores
         from asmh.core.api import SqliteStateStore
         if isinstance(self.store, SqliteStateStore):
             self.store.content_cipher = cipher              # cp23 B1: new events and projections sealed per project
@@ -981,7 +986,8 @@ class ControlPlane:
                                                 custody=custody, boundary=boundary, cipher=cipher, log=sealed_log,
                                                 roots=roots, other_stores=dict(other_stores or {}),
                                                 artifact_store=artifact_store, evidence_store=evidence_store,
-                                                owner_authorizer=owner_authorizer)
+                                                owner_authorizer=owner_authorizer,
+                                                encryption_status=encryption_status)
         for status in self._key_status_records():          # a revocation or shred the log recorded stays pinned
             if status["status"] in ("REVOKED", "SHREDDED", "SHRED_PENDING"):
                 cipher.block(status["subject_project"], "REVOKED" if status["status"] == "REVOKED" else "SHREDDED")
@@ -995,6 +1001,14 @@ class ControlPlane:
         """Every recorded key status (`record:project_key_status`, hash-chained in the log), in log order."""
         with self.store.read() as u:
             rows = [(p.last_seq, p.entity_id, thaw(p.data)) for p in u.projections.list("record:project_key_status")]
+            if getattr(self.store, "content_cipher", None) is not None:
+                # checkpoint 23 fix wave 2 (P2-POLICY-CORE-01): under per-project encryption a key status is a
+                # security record accepted only from a SEALED row (a store-file writer without the KMS cannot write
+                # one); a plaintext one is a forgery: refused, never acted on
+                plain = [rid for _s, rid, _d in rows if not u.projections.sealed("record:project_key_status", rid)]
+                if plain:
+                    raise PolicyDenied(f"key status record(s) {', '.join(sorted(plain))} are not sealed under the "
+                                       f"plane's cipher: forged or downgraded, refused (human restore required)")
         return [{**d, "_id": rid} for _seq, rid, d in sorted(rows, key=lambda r: (r[0], r[1]))]
 
     def _key_status_records(self) -> list[dict[str, Any]]:
@@ -1037,7 +1051,8 @@ class ControlPlane:
                                    f"used ({r['_id']}): single use")
         return {"by": {"kind": "human", "id": str(grant["decided_by"]), "keyid": str(grant.get("keyid")),
                        "decision_ref": str(grant.get("decision_ref"))},
-                "authorization": grant["authorization"], "nonce": grant["nonce"]}
+                "authorization": grant["authorization"], "nonce": grant["nonce"],
+                "envelope": thaw(authorization), "prior": request["prior"], "verified_at": grant.get("verified_at")}
 
     def _record_key_status(self, project_id: str, status: str, reason: str, decision: Mapping[str, Any],
                            extra: Mapping[str, Any] | None = None) -> str:
@@ -1114,12 +1129,61 @@ class ControlPlane:
                                f"held records are retained (NFR-PR-03); release the holds first")
         if dp.kms.project_status(project_id) == "SHREDDED":
             raise PolicyDenied(f"project {project_id} is already shredded")
-        intent = self._record_key_status(project_id, "SHRED_PENDING", reason, decision)
+        # checkpoint 23 fix wave 2 (P2-POLICY-CORE-01): the intent keeps the owner's signed envelope (and the prior
+        # status and verification time it was checked against) so its completion re-verifies the owner, not the row
+        intent = self._record_key_status(project_id, "SHRED_PENDING", reason, decision,
+                                         {"envelope": decision["envelope"], "prior": decision["prior"],
+                                          "verified_at": decision["verified_at"]})
         return self._complete_shred(project_id, intent)
+
+    def _verified_shred_intent(self, project_id: str, intent: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Checkpoint 23 fix wave 2 (P2-POLICY-CORE-01): a SHRED_PENDING intent is completed only when the owner's
+        signed envelope it keeps verifies again (owner key of the signer register, this plane, this project,
+        operation shred, the key status that preceded the intent in the log as `prior`, in force when the intent was
+        verified), its digest and nonce are the intent's and appear in no other key status, and no legal hold exists
+        on the project. Returns (the intent, the verified `by`)."""
+        dp = self._require_dp()
+        rows = self._key_status_rows()
+        idx = next((i for i, r in enumerate(rows) if r["_id"] == intent), None)
+        if idx is None:
+            raise PolicyDenied(f"no key status {intent}")
+        rec = rows[idx]
+        if rec.get("status") != "SHRED_PENDING" or rec.get("subject_project") != project_id:
+            raise PolicyDenied(f"key status {intent} is not a shred intent for {project_id}")
+        env = rec.get("envelope")
+        if not isinstance(env, Mapping):
+            raise PolicyDenied(f"shred intent {intent} of {project_id} keeps no owner authorization envelope: not "
+                               f"completed (owner action: a new owner-authorized shred_project)")
+        verify = getattr(dp, "owner_authorizer", None)
+        if verify is None:
+            raise PolicyDenied(f"shred intent {intent}: no owner-authorization verifier is composed")
+        before = [r for r in rows[:idx] if r.get("subject_project") == project_id]
+        request = {"capability": "PROJECT_KEY_CONTROL", "operation": "shred", "project": project_id,
+                   "plane": dp.project, "prior": before[-1]["_id"] if before else None}
+        if rec.get("verified_at") is not None:
+            request["decided_at"] = rec["verified_at"]
+        grant = verify(env, request)
+        if not isinstance(grant, Mapping) or not grant.get("decided_by") or not grant.get("nonce") \
+                or grant.get("authorization") != rec.get("authorization") or grant.get("nonce") != rec.get("nonce"):
+            raise PolicyDenied(f"shred intent {intent}: the owner authorization it keeps is not the one it records")
+        for r in rows:
+            if r["_id"] != intent and r.get("intent") != intent and (
+                    r.get("nonce") == grant["nonce"] or r.get("authorization") == grant["authorization"]):
+                raise PolicyDenied(f"shred intent {intent}: its owner authorization was already used ({r['_id']}): "
+                                   f"single use")
+        holds = dp.store.holds(project_id)
+        if holds:
+            raise PolicyDenied(f"shred intent {intent}: project {project_id} is under legal hold "
+                               f"({', '.join(h['scope'] for h in holds)}): held records are retained (NFR-PR-03); "
+                               f"the shred completes after the holds are released")
+        by = {"kind": "human", "id": str(grant["decided_by"]), "keyid": str(grant.get("keyid")),
+              "decision_ref": str(grant.get("decision_ref"))}
+        return rec, by
 
     def _complete_shred(self, project_id: str, intent: str) -> dict[str, Any]:
         dp = self._data_protection
-        rec = next(r for r in self._key_status_rows() if r["_id"] == intent)
+        rec, by = self._verified_shred_intent(project_id, intent)
+        rec = {**rec, "by": by}
         dp.cipher.block(project_id, "SHREDDED")
         out = dp.kms.shred_project(project_id, reason=rec["reason"])            # idempotent
         out["protected_records_shredded"] = dp.store.mark_project_shredded(project_id)
@@ -1147,8 +1211,17 @@ class ControlPlane:
         crash, KMS or signer failure). Run by the data_lifecycle job; idempotent."""
         if self._data_protection is None:
             return []
-        return [self._complete_shred(r["subject_project"], r["_id"]) for r in self._key_status_records()
-                if r["status"] == "SHRED_PENDING"]
+        out, refused = [], []
+        for r in self._key_status_records():
+            if r["status"] != "SHRED_PENDING":
+                continue
+            try:
+                out.append(self._complete_shred(r["subject_project"], r["_id"]))
+            except PolicyDenied as e:       # checkpoint 23 fix wave 2: an unverifiable or held intent is not done
+                refused.append(str(e))
+        if refused:
+            raise PolicyDenied("; ".join(refused))
+        return out
 
     def _sealed_kids(self) -> dict[str, list[str]]:
         """Checkpoint 23 fix Fpolicy-05: project -> the content key ids its sealed events name, in log order (read
@@ -1204,9 +1277,13 @@ class ControlPlane:
             out.append("the KMS's key backup has no separate custodian target (Fpolicy-08: a lost KMS loses every "
                        "backup)")
         out += self._content_encryption_problems(dp)
-        kw = {} if encryption_status is None else {"status": encryption_status}
+        port = encryption_status if encryption_status is not None else getattr(dp, "encryption_status", None)
+        kw = {} if port is None else {"status": port}
         out += unencrypted_paths(dp.boundary, **kw)
-        self._dp_problems = list(out)                   # Fpolicy-08: what the sensitive-class gate reads
+        if encryption_status is None:
+            # Fpolicy-08: what the sensitive-class gate reads; checkpoint 23 fix wave 2: only a result of the
+            # COMPOSED check, never one computed with a caller's per-call stand-in status
+            self._dp_problems = list(out)
         return out
 
     def _content_encryption_problems(self, dp: Any) -> list[str]:
@@ -1222,9 +1299,21 @@ class ControlPlane:
             out.append("state store: per-project content encryption is not installed (a durable SqliteStateStore is "
                        "required; NFR-PR-04)")
         else:
+            from asmh.core.api import genesis_identity_only
             with self.store.read() as u:
-                events = sum(1 for ev in u.events.since(0) if not ev.sealed)
-                projections = u.projections.unsealed_count()
+                plain = [ev for ev in u.events.since(0) if not ev.sealed]
+                rows = u.projections.unsealed()
+            # checkpoint 23 fix wave 2 (P2-POLICY-CORE-05): the F-core-01 genesis carries only the store's identity
+            # (no project content): when it is the FIRST event and exactly that shape (and its row is exactly its
+            # data), it is the one plaintext record allowed on a store protected after its first start
+            genesis = None
+            if plain and plain[0].seq == 1:
+                genesis = genesis_identity_only(plain[0].envelope, plain[0].envelope["payload"])
+            if genesis is not None:
+                g = plain.pop(0)
+                rows = [r for r in rows if not (r[0] == g.envelope["subject"]["type"] and r[1] == g.subject_id
+                                                and r[2] == g.seq and r[3] == genesis)]
+            events, projections = len(plain), len(rows)
             if events or projections:
                 out.append(f"state store: {events} events and {projections} projections hold content that is not "
                            f"sealed per project (written before per-project encryption; the log is append-only, so a "
@@ -1266,12 +1355,17 @@ class ControlPlane:
                 out.append(f"KMS custodian backup {name} does not open with the custodian key: it can neither be "
                            f"restored from nor purged of a shredded project's keys (owner action: remove or "
                            f"replace it; Fpolicy-04)")
-        for rec in self._key_status_records():
+        try:
+            statuses = self._key_status_records()
+        except PolicyDenied as e:                  # checkpoint 23 fix wave 2: a forged key status is a problem
+            out.append(f"key status records: {e}")
+            statuses = []
+        for rec in statuses:
             if rec["status"] == "SHRED_PENDING":
                 out.append(f"project {rec['subject_project']}: crypto-shred recorded ({rec['_id']}) but not completed "
-                           f"(ControlPlane.complete_project_shreds / the data_lifecycle job finishes it)")
-        shredded = {r["subject_project"] for r in self._key_status_records() if r["status"] in ("SHREDDED",
-                                                                                              "SHRED_PENDING")}
+                           f"(ControlPlane.complete_project_shreds / the data_lifecycle job finishes it once the "
+                           f"owner's authorization it keeps verifies and no legal hold remains)")
+        shredded = {r["subject_project"] for r in statuses if r["status"] in ("SHREDDED", "SHRED_PENDING")}
         for project, kids in sorted(self._sealed_kids().items()):
             if project in shredded or dp.kms.project_status(project) == "SHREDDED":
                 continue
@@ -1280,10 +1374,25 @@ class ControlPlane:
                     out.append(f"KMS: content of project {project} is sealed under key {kid} that the KMS cannot "
                                f"produce (key file rolled back, swapped or lost; recover it from the custodian "
                                f"backup; Fpolicy-05)")
+        # checkpoint 23 fix wave 2 (P2-POLICY-CORE-04): a protected record whose data key the KMS lacks (an older KMS
+        # copy) is a key loss: recorded and reported, never taken for a crypto-shred (that has a status and a proof)
+        missing = dp.store.missing_data_keys()
+        for project, rid in missing:
+            dp.kms.record_key_loss(project, f"data key of record {rid}")
+            out.append(f"KMS: the data key of protected record {rid} of project {project} is missing (key lost: an "
+                       f"older or damaged KMS file; the record was neither deleted nor shredded and has no deletion "
+                       f"proof); recover the KMS from its custodian backup")
+        live = {f"data key of record {rid}" for _p, rid in missing}
         for project, what, _at in dp.kms.key_losses():
+            if what in live:
+                continue
+            if what.startswith("data key of record "):
+                out.append(f"KMS: the {what} of project {project} was found lost (recorded key loss): the record is "
+                           f"unreadable until the KMS is recovered from its custodian backup")
+                continue
             out.append(f"KMS: the {what} of project {project} was lost and a new key minted: content sealed under the "
                        f"lost key is unreadable until the KMS is recovered from its custodian backup")
-        for rec in self._key_status_records():
+        for rec in statuses:
             have = dp.kms.project_status(rec["subject_project"])
             if rec["status"] in ("REVOKED", "SHREDDED") and have != rec["status"]:
                 out.append(f"KMS: project {rec['subject_project']} is recorded {rec['status']} in the log but the KMS "

@@ -90,6 +90,9 @@ class Event:
     plaintext payload, opened on first use; `envelope` and `as_dict()` stay the stored (sealed) form."""
     envelope: FrozenDict
     opener: Any = field(default=None, compare=False, repr=False)
+    # checkpoint 23 fix wave 2 (Fpolicy-09): set by a protected store for a PLAINTEXT payload written after per-project
+    # encryption began (a downgrade/forgery): reading the payload is refused with this reason
+    refused: str | None = field(default=None, compare=False, repr=False)
 
     @property
     def seq(self) -> int:
@@ -122,6 +125,9 @@ class Event:
     @property
     def payload(self) -> FrozenDict:
         p = self.envelope["payload"]
+        if self.refused:
+            from asmh.core.interfaces import PolicyDenied
+            raise PolicyDenied(self.refused)
         if self.opener is None or not is_sealed_payload(p):
             return p
         opened = self.__dict__.get("_opened")
