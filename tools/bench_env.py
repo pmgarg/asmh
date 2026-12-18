@@ -240,6 +240,17 @@ def require_paid_identity() -> tuple[dict, dict]:
     return identity
 
 
+def require_replay_gate() -> dict:
+    """Checkpoint 22 FEVALS-05 (owner 2026-12-18): a paid benchmark step (`trial`; pipeline_baseline calibrate|run)
+    starts only after a fresh passing $0 replay of the current checks of this commit in this dispatch
+    (tools/replay_checks.py; asmh.evals.replay_gate.require_gate_pass). SystemExit otherwise: nothing is spent."""
+    from asmh.evals.replay_gate import ReplayGateError, require_gate_pass
+    try:
+        return require_gate_pass(repo=ROOT)
+    except ReplayGateError as exc:
+        raise SystemExit(str(exc)) from None
+
+
 def benchmark_gateway(cfg: GatewayConfig, reservation: str, ledger_path: Path, transport=None,
                       route_name: str = "provider") -> RoutedGateway:
     """B's RoutedGateway for one paid benchmark gateway (budget cfg.budget_usd, at most the reservation): before every
@@ -306,6 +317,7 @@ def trial(artefacts: Path, rootfs: Path, out: Path, slot: int, budget_usd: float
     under the dispatch's open benchmark reservation (`benchmark_reservation`, checked again before every call)."""
     reservation, ledger_path = benchmark_reservation(budget_usd)
     require_paid_identity()                              # C1-02: before the artefacts, the key or the gateway
+    require_replay_gate()                                # FEVALS-05: the $0 replay passed for this commit and run
     out.mkdir(parents=True, exist_ok=True)
     fc, kernel = artefacts / "firecracker", artefacts / "vmlinux"
     for p, want in ((fc, FC_BINARY_SHA256), (kernel, PINS["vmlinux"][1])):

@@ -24,8 +24,13 @@ revoked in the run's store (archived with the run) or invalidated later (``evals
 vacuous results of runs 40/41/43, RM-43) never makes a positive case. A refusal is classified:
 
   REGRESSION          the case is a bound positive and a check that PASSED then refuses now: blocks the paid run;
-  CORRECT_REJECTION   the invalidation list names the test as defective: refusing it now is right;
-  STRENGTHENED        only checks the archived analysis did not have refuse it (a new or stricter check): listed;
+  NEW_CHECK_REFUSES_BOUND_POSITIVE
+                      the case is a bound positive and only checks the archived analysis did not have refuse it
+                      (checkpoint 22 FEVALS-05, owner decision 2026-12-18: run 44's class): blocks the paid run;
+  CORRECT_REJECTION   an owner invalidation SIGNED with an OWNER_APPROVER key of the governance ref's reviewer
+                      register, bound to this exact case, its evidence and every refusing check, names the test as
+                      defective (asmh.evals.replay_gate; FEVALS-05: a plain ``defective_test`` entry releases nothing);
+  STRENGTHENED        only checks the archived analysis did not have refuse a case WITHOUT PASS authority: listed;
   STILL_REFUSED       the analysis refused it then too;
   UNCONFIRMED         no bound positive (no evidence, revoked or invalidated evidence, stale test): listed.
 
@@ -56,8 +61,12 @@ format 3; digests only, never a body). Each case carries ``evidence_authority``:
                requirement, candidate or attempt, an attempt that ran another body of the test (a differing digest),
                ran no test with this handle, or did not pass it, a stale test.
 
-Only a PASS case can be a REGRESSION; every other refusal stays listed (UNCONFIRMED / CORRECT_REJECTION / STRENGTHENED
-/ STILL_REFUSED as above). Nothing is inferred from the whole-suite digest or the free-text ``result.details``.
+Only a case with verified PASS authority can be a REGRESSION or a NEW_CHECK_REFUSES_BOUND_POSITIVE; every other
+refusal stays listed (UNCONFIRMED / CORRECT_REJECTION / STRENGTHENED / STILL_REFUSED as above). Nothing is inferred from
+the whole-suite digest or the free-text ``result.details``. Checkpoint 22 FEVALS-05: an invalidation entry still keeps
+a case's evidence out of the bound-positive count (``evidence_authority`` EXCLUDED), but only an owner-signed one
+(asmh.evals.replay_gate: OWNER_APPROVER of the governance ref's register, bound to the case, its evidence, reason and
+every refusing check) releases a blocking classification; ``gate_bound_positive`` says whether the case still blocks.
 
 Archive completeness (ARCHIVE_INCOMPLETE, blocks like INCOMPLETE): ``archive.json`` declares what the archive must
 hold (files, the protected-test handles, the evidence ids the run's projections name, the projection count); a
@@ -212,7 +221,12 @@ _REPO = Path(__file__).resolve().parents[2]
 INVALIDATIONS_FORMAT = "asmh-replay-invalidations/1"
 FILES = ("archive.json", "projections.jsonl", "protected-tests.json", "evidence.json")
 LEGACY_FILES = ("archive.json", "projections.jsonl", "protected-tests.json")
-BLOCKING = ("REGRESSION",)
+# FEVALS-05 (owner decision 2026-12-18 10:24 UTC, Option A with safeguards): a check the archived analysis did not have
+# that refuses a bound positive (verified, cryptographically bound PASS evidence of the exact test) blocks paid
+# execution like a regression of an existing check (run 44's class); STRENGTHENED stays for cases without PASS
+# authority (UNCONFIRMED legacy or unbound): listed, never blocking
+NEW_CHECK_REFUSES_BOUND_POSITIVE = "NEW_CHECK_REFUSES_BOUND_POSITIVE"
+BLOCKING = ("REGRESSION", NEW_CHECK_REFUSES_BOUND_POSITIVE)
 INCOMPLETE = "ARCHIVE_INCOMPLETE"
 AUTHORITY = ("PASS", "UNCONFIRMED", "EXCLUDED")
 EVIDENCE_AUTHORITY = "B EvidenceStore.get (signature and project re-verified) at archive time"
@@ -1606,8 +1620,16 @@ def load_invalidations(path: Path | None) -> list[dict]:
 
 
 def _invalidated(inv: Iterable[Mapping], run: str, case: Mapping) -> list[Mapping]:
+    """The entries naming this case: a plain (legacy, unsigned) entry by its selectors; an owner-signed record
+    (asmh.evals.replay_gate) by its run and handle, its exact binding then checked by ``invalidation_problems``."""
+    from asmh.evals.replay_gate import is_signed
     hits = []
     for e in inv:
+        if is_signed(e):
+            b = e["body"]
+            if str(b.get("run")) == str(run) and b.get("handle") == case.get("handle"):
+                hits.append(e)
+            continue
         if str(e.get("run")) != str(run):
             continue
         if any(e.get(k) is not None and e.get(k) != case.get(k) for k in ("handle", "obligation", "test_digest")):
@@ -1712,9 +1734,16 @@ def _binding(eid: str, b: Any, case: Mapping, handle: str, digest: str) -> tuple
     return [], excluded
 
 
-def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = ()) -> dict:
+def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = (), trust: Any = None) -> dict:
     """The current analysis of every archived protected test of one run (no model call), each case bound to its test
-    digest, requirement version, candidate and evidence, and every refusal classified (see the module text)."""
+    digest, requirement version, candidate and evidence, and every refusal classified (see the module text).
+
+    FEVALS-05: ``trust`` is a ReviewerTrust over the reviewer register of the PROTECTED governance ref (None: no owner
+    signature can be verified). Every invalidation entry naming a case keeps its evidence out of the bound positives
+    (``evidence_authority`` EXCLUDED, as before); only an owner-signed record bound to the exact case and every check
+    refusing it now RELEASES a blocking classification. ``gate_bound_positive``: the case is verified PASS evidence
+    and no authenticated owner decision released it (the blocking classes need it)."""
+    from asmh.evals.replay_gate import invalidation_problems, selector
     from asmh.req.api import criterion_facets
     from asmh.verify.api import analyse_test as analyse
     inv = list(invalidations)
@@ -1751,11 +1780,17 @@ def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = ()) -> dict:
         auth, missing, contra = _authority(a, t, case, attempts)
         unbound += missing
         excluded += contra
+        # FEVALS-05: verified historical evidence (PASS before any invalidation) vs unconfirmed legacy evidence
+        verified_pass = not excluded and not unbound and auth == "PASS"
         hits = _invalidated(inv, a["run"], case)
         if hits:
-            excluded.append("invalidated: " + "; ".join(f"{h.get('ref')}: {h.get('reason')}" for h in hits))
+            excluded.append("invalidated: " + "; ".join(f"{selector(h).get('ref')}: {selector(h).get('reason')}"
+                                                        for h in hits))
         case["evidence_authority"] = "EXCLUDED" if excluded else "UNCONFIRMED" if unbound or auth != "PASS" else "PASS"
         case["bound_positive"] = case["evidence_authority"] == "PASS"
+        case["verified_positive"] = verified_pass
+        case["gate_bound_positive"] = verified_pass
+        case["invalidations"] = {"released": [], "refused": []}
         case["unbound"] = excluded + unbound
         ob, crit = obligations.get(ob_id), crits.get(rec.get("criterion"))
         if ob is None or crit is None:
@@ -1771,16 +1806,31 @@ def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = ()) -> dict:
         case.update(now=r["ok"], refused_by=refused_by,
                     why="; ".join(f"{k}: {r['checks'][k]['detail']}" for k in refused_by))
         then_checks = then.get("checks") or {}
+        released = []
+        if not r["ok"]:
+            for h in hits:                       # FEVALS-05: only an authenticated owner decision releases a refusal
+                probs = invalidation_problems(h, case, refused_by, trust)
+                sel = selector(h)
+                if probs:
+                    case["invalidations"]["refused"].append({"ref": sel.get("ref"), "why": "; ".join(probs)})
+                else:
+                    released.append(sel)
+                    case["invalidations"]["released"].append(
+                        {"ref": sel.get("ref"), "checks": list(sel.get("checks") or ()),
+                         "defective_test": sel.get("defective_test"),
+                         "signer": dict(sel.get("reviewer") or {})})
+        case["gate_bound_positive"] = verified_pass and not released
         if r["ok"]:
             case["classification"] = "ACCEPTED"
-        elif any(h.get("defective_test") for h in hits):
+        elif any(h.get("defective_test") is True for h in released):
             case["classification"] = "CORRECT_REJECTION"
         elif then.get("ok") is False:
             case["classification"] = "STILL_REFUSED"
         elif all(k not in then_checks for k in refused_by):
-            case["classification"] = "STRENGTHENED"
-        elif case["bound_positive"] and any((then_checks.get(k) or {}).get("ok") is not False for k in refused_by
-                                            if k in then_checks):
+            case["classification"] = NEW_CHECK_REFUSES_BOUND_POSITIVE if case["gate_bound_positive"] \
+                else "STRENGTHENED"
+        elif case["gate_bound_positive"] and any((then_checks.get(k) or {}).get("ok") is not False for k in refused_by
+                                                 if k in then_checks):
             case["classification"] = "REGRESSION"
         else:
             case["classification"] = "UNCONFIRMED"
@@ -1931,7 +1981,8 @@ def _recover(root: Path) -> dict:
     return {"restored": restored, "quarantined": quarantined, "resolved": resolved}
 
 
-def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted: bool = True) -> dict:
+def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted: bool = True,
+           trust: Any = None) -> dict:
     """Replay every archive under ``root``. ``ok`` is False while any REGRESSION or INCOMPLETE archive exists.
     ``bound_positives`` counts the cases with PASS authority (the only ones that can be a REGRESSION); with none the
     gate is ``vacuous``. Interrupted writes (a staging directory, an older copy, a torn directory of the earlier
@@ -1939,7 +1990,9 @@ def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted
     removed or downgraded is never quarantined: it is ARCHIVE_INCOMPLETE and blocks (CP21 N2-07). CP21-03: ``ok`` is
     also False while the runner's archive inventory is not VALID (checkpoint 22 cold review C1-05: BOOTSTRAP too, until
     the owner's explicit :func:`first_bootstrap`), or any archive it committed (in this root or another root it
-    names) is missing (``missing``, ARCHIVE_LOST)."""
+    names) is missing (``missing``, ARCHIVE_LOST). FEVALS-05: ``ok`` is also False while a NEW check refuses a bound
+    positive (NEW_CHECK_REFUSES_BOUND_POSITIVE); ``trust`` (ReviewerTrust over the PROTECTED governance ref's reviewer
+    register, or None) verifies the owner-signed invalidations, the only ones that release a blocking case."""
     inv = load_invalidations(invalidations)
     with _inventory_lock():                        # CP21-03: no archive write interleaves with recovery and reading
         rec = recover(root) if recover_interrupted else {"restored": [], "quarantined": [], "resolved": []}
@@ -1953,7 +2006,7 @@ def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted
             if probs:
                 incomplete.append({"archive": d.name, "classification": INCOMPLETE, "problems": probs})
                 continue
-            runs.append(replay_archive(load(d), inv))
+            runs.append(replay_archive(load(d), inv, trust))
         lost = _expected_problems(st, root) if st["status"] == INV_VALID else []
     false = [x for r in runs for x in r["false_refusals"]]
     cases = [x for r in runs for x in r["tests"]]
@@ -1977,7 +2030,7 @@ def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted
 def public_summary(r: Mapping) -> dict:
     """What may be printed (a public job log): no test body, no analysis detail (it can quote test code), no key."""
     keep = ("run", "handle", "obligation", "criterion", "then", "now", "verified_obligation", "bound_positive",
-            "evidence_authority", "classification", "refused_by")
+            "gate_bound_positive", "evidence_authority", "classification", "refused_by")
     return {"archives": r["archives"], "tests": r["tests"], "ok": r["ok"], "incomplete": r["incomplete"],
             "key": dict(r.get("key") or {}), "inventory": dict(r.get("inventory") or {}),
             "missing": list(r.get("missing") or ()),
@@ -1995,7 +2048,8 @@ def write_private_report(root: Path, r: Mapping) -> Path:
     return f
 
 
-__all__ = ["ARCHIVE_LOST", "AUTHORITY", "BOOTSTRAP_UNCONFIRMED", "FORMAT", "INVENTORY", "INVENTORY_HEAD", "KEY_LOST",
+__all__ = ["ARCHIVE_LOST", "AUTHORITY", "BLOCKING", "BOOTSTRAP_UNCONFIRMED", "FORMAT",
+           "NEW_CHECK_REFUSES_BOUND_POSITIVE", "INVENTORY", "INVENTORY_HEAD", "KEY_LOST",
            "LEGACY_FORMATS",
            "LEGACY_MANIFEST", "INCOMPLETE", "INVALIDATIONS_FORMAT", "RETIRED_KEYS", "SEAL_KEY_ENV", "InventoryError",
            "LegacyManifestError", "SealKeyError", "VACUOUS", "archive_problems", "inventory_path", "inventory_state",

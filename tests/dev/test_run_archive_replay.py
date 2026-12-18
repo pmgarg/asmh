@@ -135,22 +135,26 @@ def test_replay_classifies_each_refusal_against_its_bound_case(store, evidence, 
     assert not r["ok"] and {x["handle"] for x in r["false_refusals"]} >= {h}
     assert all(x["classification"] == "REGRESSION" and x["refused_by"] == ["operation"] for x in r["false_refusals"])
 
-    # 2. the same refusal when the evidence was invalidated after the run: UNCONFIRMED (listed, not blocking); when
-    #    the list names the test as defective: CORRECT_REJECTION
+    # 2. the same refusal when an UNSIGNED entry invalidates the evidence or names the test as defective: checkpoint
+    #    22 FEVALS-05 (owner 2026-12-18), a plain entry releases nothing (the case still blocks); only an owner-signed
+    #    record does (UNCONFIRMED / CORRECT_REJECTION then: tests/dev/test_cp22d_replay_gate.py)
     inv = _invalidations(tmp_path, {"run": "t2", "obligation": ob, "reason": "vacuous", "ref": "RM-43"})
     r = replay(root, invalidations=inv)
-    assert r["ok"] and {x["classification"] for x in r["refusals"]} == {"UNCONFIRMED"}
+    assert not r["ok"] and {x["classification"] for x in r["false_refusals"]} == {"REGRESSION"}
     inv = _invalidations(tmp_path, {"run": "t2", "obligation": ob, "reason": "defective test", "ref": "RM-43",
                                     "defective_test": True})
-    assert {x["classification"] for x in replay(root, invalidations=inv)["refusals"]} == {"CORRECT_REJECTION"}
+    r = replay(root, invalidations=inv)
+    assert not r["ok"] and {x["classification"] for x in r["false_refusals"]} == {"REGRESSION"}
 
-    # 3. a check the archived analysis did not have (legitimate strengthening): STRENGTHENED, never blocking
+    # 3. a check the archived analysis did not have refusing bound positives: FEVALS-05, it blocks (run 44's class;
+    #    was STRENGTHENED, non-blocking)
     monkeypatch.undo()
     _stricter(monkeypatch, "a_new_check")
     root = tmp_path / "r3"
     _copy(src, root, "t2")
     r = replay(root)
-    assert r["ok"] and r["refusals"] and {x["classification"] for x in r["refusals"]} == {"STRENGTHENED"}
+    assert not r["ok"] and r["refusals"]
+    assert {x["classification"] for x in r["refusals"]} == {"NEW_CHECK_REFUSES_BOUND_POSITIVE"}
 
     # 4. evidence revoked in the run's store: no positive case, so the stricter check does not block
     monkeypatch.undo()

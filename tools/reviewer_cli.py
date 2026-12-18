@@ -76,6 +76,17 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         workflow's $ASMH_REVIEWER_REGISTER, never the dispatched checkout's) and the exact identity record: it applies
         once, to this generation only. The key must be registered ACTIVE on governance/phase1-controls
 
+  reviewer_cli.py replay-invalidation --report REPLAY-REPORT.json --run RUN --handle HANDLE --reason TEXT --ref REF
+        [--defective-test] --credential-file PATH --out FILE
+        Checkpoint 22 FEVALS-05 (owner decision 2026-12-18): the owner's signed invalidation of ONE blocking replay case
+        (REGRESSION or NEW_CHECK_REFUSES_BOUND_POSITIVE) from the private replay report on the runner
+        (<archive root>/replay-report.json): binds the run, test, test digest, candidate, attempt, evidence ids, the
+        checks refusing it now, the reason and the reference; shows them, asks for the confirmation phrase, and signs
+        with your own OWNER_APPROVER key (registered ACTIVE on governance/phase1-controls). Add the written entry to
+        evals/replay/invalidated.json. --defective-test: the check is right and the test is defective
+        (CORRECT_REJECTION); without it the evidence is invalidated. If the test is valid and the check is wrong, do
+        not sign: fix the check.
+
 The credential file path may also come from ASMH_REVIEWER_CREDENTIAL_FILE (a path, never a key).
 """
 import argparse
@@ -358,6 +369,32 @@ def reconcile(cred, state: Path, *, reason: str, lost_process_charged_usd: float
     return TR.sign_reconciliation(body, cred, confirm)
 
 
+def replay_invalidation(cred, report: dict, *, run: str, handle: str, reason: str, ref: str, defective_test: bool,
+                        confirm) -> dict:
+    """FEVALS-05: the owner's signed invalidation of one blocking replay case of the private replay report, bound to
+    the case and the checks refusing it now (asmh.evals.replay_gate). OWNER_APPROVER only."""
+    from asmh.evals import replay_gate as RG
+    from asmh.evals.run_archive import BLOCKING
+    if cred.role not in RG.INVALIDATION_SIGNER_ROLES:
+        raise PolicyDenied(f"{cred.identity} holds {cred.role}: a replay invalidation is signed with the owner's "
+                           f"{'/'.join(RG.INVALIDATION_SIGNER_ROLES)} key only")
+    cases = [c for r in report.get("runs") or () for c in r.get("tests") or ()
+             if str(c.get("run")) == str(run) and c.get("handle") == handle]
+    if len(cases) != 1:
+        raise ValidationError(f"the replay report holds {len(cases)} case(s) of run {run} test {handle}, not one")
+    case = cases[0]
+    if case.get("classification") not in BLOCKING:
+        raise ValidationError(f"case {handle} of run {run} is {case.get('classification')}, not blocking: nothing to "
+                              "invalidate")
+    try:
+        body = RG.invalidation_body(case, checks=case.get("refused_by") or (), reason=reason, ref=ref,
+                                    defective_test=defective_test, identity=cred.identity, role=cred.role,
+                                    key_id=cred.key_id)
+        return RG.sign_invalidation(body, cred, confirm)
+    except ValueError as e:
+        raise ValidationError(str(e)) from None
+
+
 def main(argv=None, confirm=_tty_confirm) -> int:
     ap = argparse.ArgumentParser(prog="reviewer_cli.py", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -437,6 +474,11 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--reason", required=True)
     p.add_argument("--lost-process-charged-usd", type=float)
     p.add_argument("--out")
+    p = sub.add_parser("replay-invalidation")
+    p.add_argument("--credential-file")
+    for a in ("--report", "--run", "--handle", "--reason", "--ref", "--out"):
+        p.add_argument(a, required=True)
+    p.add_argument("--defective-test", action="store_true")
     args = ap.parse_args(argv)
     from asmh.evals.trial_resume import TrialStateError
     try:
@@ -489,6 +531,14 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             _write_new(args.out + ".partial", signed)
             os.rename(args.out + ".partial", args.out)
             print(f"signed test review written to {args.out}")
+        elif args.cmd == "replay-invalidation":
+            signed = replay_invalidation(load_credential(_cred_path(args)),
+                                         json.loads(Path(args.report).read_text(encoding="utf-8")), run=args.run,
+                                         handle=args.handle, reason=args.reason, ref=args.ref,
+                                         defective_test=args.defective_test, confirm=confirm)
+            _write_new(args.out, signed)
+            print(f"signed replay invalidation written to {args.out}: add it to the entries of "
+                  "evals/replay/invalidated.json")
         elif args.cmd == "reconcile":
             out = Path(args.out or Path(args.state) / "reconciliation.json")
             if out.exists():

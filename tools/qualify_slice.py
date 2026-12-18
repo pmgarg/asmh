@@ -321,6 +321,13 @@ def main(argv=None) -> int:
         raise SystemExit(f"refused: {exc}") from None
     isolate_bytecode()
     governance_register(a.register)     # N3-04: refused before anything is observed
+    # checkpoint 22 FEVALS-05 (owner 2026-12-18): every paid workflow runs only after a fresh passing $0 replay of the
+    # current checks of this commit in this dispatch (tools/replay_checks.py)
+    from asmh.evals.replay_gate import ReplayGateError, require_gate_pass
+    try:
+        require_gate_pass(repo=ROOT)
+    except ReplayGateError as exc:
+        raise SystemExit(str(exc)) from None
     import yaml
     p = thaw(yaml.safe_load(a.protocol and Path(a.protocol).read_text(encoding="utf-8")) if a.protocol
              else load_protocol())
