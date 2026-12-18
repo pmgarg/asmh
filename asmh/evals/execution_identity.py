@@ -32,7 +32,11 @@ AS IT IS ON DISK and the interpreter that runs it:
   and (cold review 1 C1-07) the environment VERIFIED at start, not only digested (``environment_problems``): every
   file of its site directories is a file of an installed distribution of the checkout's uv.lock whose RECORD lists it
   with that hash, or bytecode of such a source, or the reviewed venv seeder; the only start-up files accepted are this
-  checkout's editable-install ``.pth`` and the seeder's;
+  checkout's editable-install ``.pth`` and the seeder's; since checkpoint 23 (CP22-02) every such file must ALSO be,
+  byte for byte, a file of the wheel the uv.lock pins by SHA-256 (asmh.evals.trusted_manifest: the expected manifest
+  comes from the hash-verified wheel archive, never from the RECORD of the environment being checked; a missing
+  file, a second distribution and anything of the venv prefix outside its documented footprint are refused), and
+  the workflow gate runs ``-I -S`` (tools/execution_gate.py) so none of the environment's start-up code runs first;
 * trust (``problems``): an identity is trustworthy only when the checkout is clean (``dirty`` False) and both
   UNEXPECTED lists are empty, and no runtime value is null. ``asmh.evals.trial_resume`` refuses to begin or resume a
   trial without it (the kept record's identity and this process's), before any carried state is loaded or any model
@@ -540,6 +544,7 @@ def _pth_problem(p: Path, rel: str, repo: Path, site: Path) -> str | None:
 
 
 def environment_problems(repo: str | os.PathLike, site_dirs: Iterable[str | os.PathLike] | None = None, *,
+                         prefix: str | os.PathLike | None = None, wheel_store: str | os.PathLike | None = None,
                          _cache: dict | None = None, _hashes: dict | None = None) -> list[str]:
     """Cold review 1 C1-07: why the environment's site directories (default: this interpreter's) are not exactly
     the installed distributions of the checkout's uv.lock: checked at START, against the lock (tracked, so bound by
@@ -549,7 +554,16 @@ def environment_problems(repo: str | os.PathLike, site_dirs: Iterable[str | os.P
     (``_virtualenv``, reviewed digests only). Start-up files are never accepted on a RECORD's word alone: a
     ``sitecustomize``/``usercustomize`` and any ``.pth`` other than this checkout's editable install and the seeder's
     are refused. Files a RECORD lists that are absent are not (nothing runs from a missing file). Sorted; empty when
-    the environment is exactly the locked installation."""
+    the environment is exactly the locked installation.
+
+    Checkpoint 22 re-review CP22-02: a RECORD is the installed distribution's OWN claim, in the same writable
+    directory as its code (editing a module and its RECORD row passed). Every site-directory file (and bytecode's
+    source) must now also be a file of the hash-pinned wheel the tracked uv.lock names for that distribution, byte
+    for byte, read from the content-addressed, verify-on-read wheel store (asmh.evals.trusted_manifest; default
+    ``$ASMH_WHEEL_STORE`` or ``~/.cache/asmh-wheels``); a missing wheel file is refused, and (with `prefix`, default
+    this interpreter's venv when `site_dirs` is None) every file of the venv outside the site directories must be
+    in the documented footprint or a verified distribution's generated script/data. The RECORD checks are kept."""
+    from asmh.evals import trusted_manifest as TM
     repo = Path(repo).resolve()
     cache = {} if _cache is None else _cache
     hashes = {} if _hashes is None else _hashes
@@ -558,7 +572,14 @@ def environment_problems(repo: str | os.PathLike, site_dirs: Iterable[str | os.P
     if locked is None:
         out.append("environment: the checkout has no readable uv.lock to verify the installed distributions against")
         locked = {}
-    for site in (_site_dirs() if site_dirs is None else [Path(x) for x in site_dirs]):
+    if site_dirs is None:
+        site_dirs = _site_dirs()
+        if prefix is None and _real(sys.prefix) != _real(sys.base_prefix):
+            prefix = sys.prefix
+    sites = [Path(x) for x in site_dirs]
+    manifest_out, covered = TM.venv_problems(repo, sites, prefix=prefix, store=wheel_store, hashes={})
+    out += manifest_out
+    for site in sites:
         if not site.is_dir():
             continue
         label = f"environment {site.name}"
@@ -569,14 +590,27 @@ def environment_problems(repo: str | os.PathLike, site_dirs: Iterable[str | os.P
             reld = "" if reld == "." else reld.replace(os.sep, "/")
             for name in sorted(filenames) + [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]:
                 rel = f"{reld}/{name}" if reld else name
-                why = _site_file_problem(Path(dirpath) / name, rel, reld, name, repo, site, recorded, cache, hashes)
+                why = _site_file_problem(Path(dirpath) / name, rel, reld, name, repo, site, recorded, cache, hashes,
+                                         covered)
                 if why:
                     out.append(f"{label}/{rel}: {why}")
     return sorted(out)
 
 
 def _site_file_problem(p: Path, rel: str, reld: str, name: str, repo: Path, site: Path,
-                       recorded: Mapping[str, tuple[str, str] | None], cache: dict, hashes: dict) -> str | None:
+                       recorded: Mapping[str, tuple[str, str] | None], cache: dict, hashes: dict,
+                       covered: set | frozenset = frozenset()) -> str | None:
+    why = _site_file_record_problem(p, rel, reld, name, repo, site, recorded, cache, hashes, covered)
+    if why is not None or (str(site), rel) in covered or rel in VENV_SEEDER_SHA256:
+        return why
+    if (not reld and name.endswith(".pth")) or reld.split("/")[-1] == "__pycache__":
+        return None                                   # accepted start-up file or verified bytecode (above)
+    return "not a file of the hash-pinned wheel the uv.lock names for its distribution (a RECORD is never trusted)"
+
+
+def _site_file_record_problem(p: Path, rel: str, reld: str, name: str, repo: Path, site: Path,
+                              recorded: Mapping[str, tuple[str, str] | None], cache: dict, hashes: dict,
+                              covered: set | frozenset) -> str | None:
     if rel.split("/", 1)[0].split(".", 1)[0] in STARTUP_HOOKS:
         return "interpreter start-up hook (the site module imports it at every start)"
     if os.path.islink(p) and not os.path.isfile(p):
@@ -603,10 +637,15 @@ def _site_file_problem(p: Path, rel: str, reld: str, name: str, repo: Path, site
             return None                               # never read: __pycache__ bytecode is used only with its source
         if not (recorded.get(src) is not None or src in VENV_SEEDER_SHA256):
             return "bytecode of a source that is not an installed file"
+        if src not in VENV_SEEDER_SHA256 and (str(site), src) not in covered:
+            return "bytecode of a source that is not a file of a hash-pinned wheel"
         return None if bytecode_matches(p, site / src, parsed[1], cache) else \
             "bytecode that is not its installed source's code"
     if rel in recorded:
         return "listed in its distribution's RECORD without a hash"
+    if reld.split("/")[-1] == "__pycache__" and re.search(r"-pytest-[^/]+\.pyc$", name):
+        return "pytest assertion-rewritten bytecode this check cannot verify without importing pytest from the " \
+               "environment (-S gate): refused; gated steps read bytecode only from their own fresh cache"
     return "not a file of any installed distribution (no RECORD lists it)"
 
 
@@ -685,7 +724,7 @@ def interpreter_identity(repo: str | os.PathLike, *, sys_path: Iterable[str] | N
                               "or changes which code runs, in this or any later process without -I")
 
     unexpected += environment_problems(repo, site if environment_site_dirs is None else environment_site_dirs,
-                                       _cache=cache)
+                                       prefix=venv_prefix if environment_site_dirs is None else None, _cache=cache)
 
     exe = _real(sys.executable)
     venv = prefix != base

@@ -60,7 +60,9 @@ def _paid_env(tmp_path: Path) -> dict:
     no key (nothing can be read or spent)."""
     home = tmp_path / "home"
     home.mkdir(parents=True, exist_ok=True)
-    return {"ASMH_MODEL_LEDGER": str(_ledger(tmp_path / "gov.json")), "ASMH_LEDGER_RUN": "bench-1",
+    from asmh.evals import trusted_manifest as TM     # CP22-02: the hash-pinned wheel store of the runner (setup only)
+    return {"ASMH_WHEEL_STORE": str(TM.default_store().resolve()),
+            "ASMH_MODEL_LEDGER": str(_ledger(tmp_path / "gov.json")), "ASMH_LEDGER_RUN": "bench-1",
             "ASMH_RESERVATION_REGISTRY": str(tmp_path / "reg" / "consumed.json"), "HOME": str(home),
             "HTTPS_PROXY": "http://127.0.0.1:9"}
 
@@ -229,9 +231,9 @@ def test_c1_03_the_isolated_gate_refuses_a_variable_a_later_step_would_honour(rt
     evil.mkdir()
     (evil / "sitecustomize.py").write_text(EVIL_SITE)
     v = value.format(evil=evil, tmp=tmp_path)
-    r = _run(rt, ["-X", f"pycache_prefix={tmp_path / 'pyc'}", "tools/execution_gate.py"], env={var: v})
+    r = _run(rt, ["-S", "-X", f"pycache_prefix={tmp_path / 'pyc'}", "tools/execution_gate.py"], env={var: v})
     assert r.returncode == 1 and f"${var} is set" in r.stderr and not r.stdout, r.stdout[-2000:] + r.stderr[-2000:]
-    clean = _run(rt, ["-X", f"pycache_prefix={tmp_path / 'pyc'}", "tools/execution_gate.py"])
+    clean = _run(rt, ["-S", "-X", f"pycache_prefix={tmp_path / 'pyc'}", "tools/execution_gate.py"])
     assert clean.returncode == 0, clean.stderr[-3000:]
 
 
@@ -315,7 +317,7 @@ def _site(venv: Path) -> Path:
 
 
 def _gate(rt, python: Path, tmp_path: Path) -> subprocess.CompletedProcess:
-    return _run(rt, ["-X", f"pycache_prefix={tmp_path / 'pyc'}", "tools/execution_gate.py"], python=python)
+    return _run(rt, ["-S", "-X", f"pycache_prefix={tmp_path / 'pyc'}", "tools/execution_gate.py"], python=python)
 
 
 def _b64(data: bytes) -> str:
@@ -333,7 +335,9 @@ def test_c1_07_reviewer_probe_a_planted_pth_in_the_in_checkout_venv_is_refused_a
     (_site(rt.checkout / ".venv") / "zz_evil.pth").write_text(
         f"import pathlib; pathlib.Path({str(marker)!r}).write_text('EVIL .pth ran before the gate')\n")
     bad = _gate(rt, python, tmp_path)
-    assert marker.exists()                                   # it did run: the gate must not pass it
+    # checkpoint 23 CP22-02: the gate now starts -I -S, so the planted start-up code does NOT run before the check
+    # (before: `assert marker.exists()`, it ran first); the gate still refuses it by name
+    assert not marker.exists()
     assert bad.returncode == 1 and "zz_evil.pth" in bad.stderr and not bad.stdout, bad.stderr[-3000:]
 
 
