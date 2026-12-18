@@ -43,6 +43,8 @@ jobs:
           test -s "$ASMH_REVIEWER_REGISTER"
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - run: uv sync --frozen
+      - name: "Execution identity (USD 0, CP21-04): a clean immutable checkout and an interpreter loading nothing outside it, before anything of the checkout runs"
+        run: uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py
       - name: Pinned Firecracker and guest kernel (SHA-256 checked)
         run: uv run --frozen python tools/bench_env.py fetch "$HOME/.cache/asmh-bench"
       - name: Trial rootfs
