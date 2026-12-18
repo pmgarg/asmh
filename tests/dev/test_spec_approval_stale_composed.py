@@ -15,6 +15,7 @@ def spec_approvals(p, rid):
 
 
 def test_superseding_a_requirement_marks_its_spec_approval_stale_in_the_same_transaction(store):
+    """Proves AT-FR-GT-05 (requirement versions, composed plane): changing a bound requirement version marks the approval STALE in the same transaction (A04 caused by the Q04 event)."""
     p = Platform(store)
     rid, _ = to_implementation(p)
     (old,) = spec_approvals(p, rid)

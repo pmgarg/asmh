@@ -31,6 +31,7 @@ def _check(repo, env=None):
 
 @pytest.mark.parametrize("path", ["design/baseline/a.md", "acceptance/t.py", "evidence/e.json", "governance/verdicts/v.json"])
 def test_protected_change_fails(repo, path):
+    """Proves AT-FR-VR-22 (variant unauthorized_changes): a builder change to a protected acceptance-test path is rejected by the CI guard."""
     (repo / path).write_text("2\n"); _git(repo, "commit", "-qam", "edit")
     r = _check(repo)
     assert r.returncode == 1 and "PROTECTED PATH CHANGED: " + path in r.stdout

@@ -6,6 +6,8 @@ the baseline, because the validator and its Hypothesis tests write caches and th
 Before running, it checks the baseline's release manifest so the validator runs on the exact frozen package.
 
   --checks CHK-00,...,CHK-12   run only these checks and the negative tests that target them (default: all)
+  --negatives NT-G20c,...      run only the named negative tests, whatever check they target (an acceptance test
+                               names its own); without it, the negative tests of the selected checks
   --shard I/N                  run negative tests with index % N == I (checks run only in shard 0); the union of all
                                N shards is the complete run (CI runs them as a matrix to stay inside job time limits)
   --json/--md                  write the validator's own report
@@ -29,6 +31,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--checks", default="")
     ap.add_argument("--shard", default="0/1")
+    ap.add_argument("--negatives", default="")
     ap.add_argument("--json")
     ap.add_argument("--md")
     a = ap.parse_args()
@@ -63,13 +66,19 @@ def main():
     os.chdir(os.path.join(pkg, "tools"))
     spec.loader.exec_module(V)
     sel = [c.strip() for c in a.checks.split(",") if c.strip()]
+    full_neg = V.NEG
     if sel:
         unknown = set(sel) - {c[0] for c in V.CHECKS}
         if unknown:
             print("unknown checks:", sorted(unknown)); return 2
         V.CHECKS[:] = [c for c in V.CHECKS if c[0] in sel]
-        full_neg = V.NEG
         V.NEG = lambda: [n for n in full_neg() if n[2] in sel]
+    nsel = [n.strip() for n in a.negatives.split(",") if n.strip()]
+    if nsel:                    # named negative tests, whichever check they target (that check is run in fast mode)
+        known = {n[0] for n in full_neg()}
+        if set(nsel) - known:
+            print("unknown negative tests:", sorted(set(nsel) - known)); return 2
+        V.NEG = lambda: [n for n in full_neg() if n[0] in nsel]
     si, sn = (int(x) for x in a.shard.split("/"))
     if not (sn >= 1 and 0 <= si < sn):
         print("bad --shard"); return 2

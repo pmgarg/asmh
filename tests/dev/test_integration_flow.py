@@ -664,6 +664,7 @@ def test_grant_after_expiry_is_refused_before_the_expiry_job_runs(store):
 
 
 def test_approval_bound_to_old_content_does_not_approve_the_new_content(store):
+    """Proves AT-FR-SM-12: an approval that goes stale between check and effect makes Q02 abort (stale_approval)."""
     p = Platform(store)
     elic = to_requirements(p)
     rid, apr = approved_requirement(p, elic)
@@ -2307,6 +2308,7 @@ NOT_YET_IMPLEMENTED = {
 
 
 def test_every_k2_guard_predicate_is_implemented_or_listed_with_a_reason(store):
+    """Proves AT-FR-SM-12 (phase 1 part of CHK-15 on the code): every guard K2 names resolves to an owner's predicate, except the gate-machine and release-machine predicates listed in NOT_YET_IMPLEMENTED."""
     import yaml
     from asmh.adapters.api import ProbeLedger, RuntimeCatalogue, RuntimeGuards
     reg = yaml.safe_load((ROOT / "asmh/core/contracts/guard-predicates.yaml").read_text())["predicates"]
@@ -2326,7 +2328,8 @@ def test_every_k2_guard_predicate_is_implemented_or_listed_with_a_reason(store):
 
 def test_owner_actions_need_an_authenticated_owner_on_the_composed_plane(store):
     """S1.16.1 owner_action (P17 abandon, Q05 withdraw) through the production guards: an agent, a service, a
-    non-owner human, or an owner without an authenticated session are refused; the authenticated owner passes."""
+    non-owner human, or an owner without an authenticated session are refused; the authenticated owner passes.
+    Proves AT-FR-SM-12: RX3-03 (P17 abandon and Q05 withdraw by a spoofed principal refused) and RX4-01's owner-action half (naming the owner without an authenticated session is refused)."""
     p = Platform(store)
     to_requirements(p)
     elic = p.task_of("ELICITATION")
@@ -2484,7 +2487,8 @@ def test_p10_trace_report_reads_node_versions_from_the_composed_plane(store):
 def test_variant_expired_lease_a_late_result_is_refused_and_the_task_returns_to_ready(store):
     """S1.16.1 acceptance, negative variant expired_lease (reference negatives.expired_lease) on the composed engine:
     a result reported after lease expiry is refused (R12 coupled with T06, lease_token_current), the reaper returns
-    the task to READY (T08 with R14), the next lease has a higher fencing token and the old token stays refused."""
+    the task to READY (T08 with R14), the next lease has a higher fencing token and the old token stays refused.
+    Proves AT-FR-SM-12: negative variant expired_lease (a lease that expires between check and effect aborts the transition)."""
     p = Platform(store)
     _, impl = to_implementation(p)
     p.tick()
@@ -2508,7 +2512,8 @@ def test_variant_stale_approval_a_superseded_requirement_cannot_be_leased(store)
     the release parts are runtime-disabled until phase 4): Q04 is refused until an APPROVED version supersedes the
     requirement; once it does, the READY build task bound to the old version is never leased (task_authorized is
     re-checked at T03; A's replanner invalidates it in the same transaction), and a SPEC grant bound to an older
-    digest is refused (test_approval_bound_to_old_content_does_not_approve_the_new_content)."""
+    digest is refused (test_approval_bound_to_old_content_does_not_approve_the_new_content).
+    Proves AT-FR-SM-12: negative variant stale_approval (phase 1 part) and RX3-03's Q04 half (supersede refused without an APPROVED successor)."""
     p = Platform(store)
     rid, impl = to_implementation(p)
     assert p.state("task", impl) in ("PENDING", "READY")                       # not leased yet

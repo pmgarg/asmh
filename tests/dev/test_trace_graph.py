@@ -80,6 +80,7 @@ def test_rules_are_the_frozen_contract():
 
 
 def test_backward_query_from_a_digest_reaches_the_approved_requirement(g):
+    """Proves AT-FR-DT-02 (phase 1 part): a backward query from an artifact digest reaches the approved requirement version and never an unapproved one."""
     chain(g)
     for lid, need in (("l1", {"semantic": "PASS", "release_bound": "PASS"}), ("l2", {}), ("l3", {"semantic": "PASS"}),
                       ("l4", {}), ("l5", {})):
