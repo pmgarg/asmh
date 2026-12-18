@@ -3,6 +3,7 @@
 The Pi runtime, the ASMH Pi extension, the shim, the harness tools, the sandbox and the B2 endpoints are real. Only
 the model is scripted (tests/dev/scripted_model.py), so these tests show the plumbing and enforcement, never model
 quality. The Pi image is built by tools/build_pi_image.sh when missing (pinned Node, Pi lockfile, pyflakes hash)."""
+import re
 import json
 import shutil
 import subprocess
@@ -371,6 +372,7 @@ def test_pi_run_produces_one_complete_trace_tree(pi_image, tmp_path):
 
 
 def test_hung_command_is_killed_and_output_capped_and_secrets_redacted(pi_image, tmp_path):
+    """Proves AT-FR-RT-11 on the first runtime (Pi): a hung command is killed at the idle timeout, a large output reaches the context as a capped preview naming the workspace file that holds the full output."""
     script = [
         {"tools": [{"name": "shell", "input": {"command": "sleep 30"}}]},
         {"tools": [{"name": "shell", "input": {"command": "python3 -c \"print('x' * 20000)\""}}]},
@@ -388,6 +390,10 @@ def test_hung_command_is_killed_and_output_capped_and_secrets_redacted(pi_image,
         assert "exceeds the cap" in r[1] and len(r[1]) < 3000
         assert CANARY not in r[2] and "redacted" in r[2]
         assert list((env.ws / ".asmh" / "outputs").iterdir())
+        # AT-FR-RT-11: the capped preview names the workspace file that holds the full output
+        rel = re.search(r"full output in (\.asmh/outputs/[^\]\s]+)", r[1])
+        assert rel, r[1]
+        assert (env.ws / rel.group(1)).read_text().count("x") >= 20000
     finally:
         env.close()
 
@@ -420,6 +426,7 @@ def test_start_refused_without_a_bound_middleware_manifest(pi_image, tmp_path):
 # --------------------------------------------------------------------------------------------- S1.6.7 tool probes
 
 def test_tool_behaviour_probes_pass_for_pi_in_python_and_shell(pi_image, tmp_path):
+    """Proves AT-FR-RT-15: the per-language tool probes (viewer, search, edit with syntax guard; asmh.adapters.conformance LANGUAGE_CASES) pass for the first runtime (Pi) in Python and shell, and each includes a two-step edit batch whose intermediate state does not parse, which must be accepted (judged on the batch result)."""
     from asmh.adapters.conformance import ProbeLedger, run_tool_probes
     env = Env(tmp_path, [])
     try:

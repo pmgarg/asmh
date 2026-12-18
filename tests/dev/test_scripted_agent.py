@@ -347,6 +347,7 @@ def test_a_run_whose_tools_the_registry_does_not_admit_never_starts(tmp_path, pi
     from asmh.security.tools import ToolRegistry
     doc = _json.loads((_Path(__file__).resolve().parents[2] / "asmh/security/contracts/tool-registry.json").read_text())
     for e in doc["entries"]:
+        """Proves AT-NFR-SE-04 (digest-mismatched tool, composed runtime path): the run never starts, no container, no model call."""
         if e["name"] == "shell":
             e["digest"] = "sha256:" + "1" * 64
     gen = _trial(tmp_path, lambda store: AllowAll())

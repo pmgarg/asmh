@@ -78,6 +78,7 @@ def test_produce_and_verify_round_trip(producer, verifier):
 
 
 def test_signer_refuses_and_logs_other_identities(signer, identity_keys):
+    """Proves AT-NFR-SE-08 (second clause): signature requests from a run identity and other non-signing identities are refused and each refusal is logged."""
     n = len(signer.log)
     for who in ("run-identity", "asmh-builder", "run_01J00000000000000000000000", ""):
         with pytest.raises(PolicyDenied):

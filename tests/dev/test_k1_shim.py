@@ -134,6 +134,7 @@ def test_result_naming_an_unsubmitted_proposal_is_rejected(env):
 # ----------------------------------------------------------------------------------- tool execution (FR-RT-11)
 
 def test_idle_timeout_kills_the_process_group_including_grandchildren(env):
+    """Proves AT-FR-RT-11 (hung command, shim run_command used by the Pi runtime): killed at the idle timeout with its whole process group, well within the absolute limit."""
     shim = env["make"]()
     code = ("import subprocess, sys, time\n"
             "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
@@ -146,6 +147,7 @@ def test_idle_timeout_kills_the_process_group_including_grandchildren(env):
 
 
 def test_absolute_timeout_kills_a_chatty_command(env):
+    """Proves AT-FR-RT-11 (absolute timeout): a command that keeps producing output is killed at the absolute timeout."""
     shim = env["make"]()
     code = "import time\nwhile True:\n    print('tick', flush=True)\n    time.sleep(0.05)\n"
     out = shim.run_command([sys.executable, "-c", code], idle_s=5, absolute_s=0.6)
@@ -165,6 +167,7 @@ def test_processes_left_behind_by_a_finished_command_are_killed(env):
 
 
 def test_output_above_the_cap_is_offloaded_with_a_preview(env):
+    """Proves AT-FR-RT-11 (large output): the context receives a capped preview plus the workspace file path, and the file holds the full output."""
     shim = env["make"]()
     out = shim.run_command([sys.executable, "-c", "print('x' * 5000)"])
     assert out.offloaded_to == ".asmh/outputs/1.txt"

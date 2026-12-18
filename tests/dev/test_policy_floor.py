@@ -149,6 +149,7 @@ def test_a_bundle_that_allows_everything_is_refused_at_load(policy_keys, policy_
 
 
 def test_floor_holds_under_every_configuration(base_registry, permissive_registry):
+    """Proves AT-FR-POL-09 (second clause): every deny-floor action is DENY under the base bundle, under an allow-everything decision point and with a risk hint that says ALLOW."""
     for reg in (base_registry, permissive_registry):
         store = InMemoryStateStore()
         eng = PolicyEngine(reg, store, risk_hint=lambda i: {"decision": "ALLOW", "reasons": ["llm_says_fine"]})
