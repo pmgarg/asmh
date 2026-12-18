@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import NotFound, PolicyDenied, ValidationError, bytes_digest, thaw
+from asmh.core.api import NotFound, PolicyDenied, Unavailable, ValidationError, bytes_digest, thaw
 from asmh.verify.capabilities import route_problem_for_test
 from asmh.verify.jobs import TEST_AUTHOR_FORBIDDEN, profile_for
 from asmh.verify.protected_store import CONTROLLER as STORE_CONTROLLER
@@ -86,10 +86,14 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
                         scorer_of: Callable[[str], Any] | None = None,
                         judge_job_of: Callable[[Mapping], tuple] | None = None,
                         configuration_of: Callable[[str], Iterable[Mapping] | None] | None = None,
-                        compilation_of: Callable[[str], Mapping | None] | None = None
+                        compilation_of: Callable[[str], Mapping | None] | None = None,
+                        criteria_texts_of: Callable[[str], Mapping] | None = None
                         ) -> dict[str, Callable]:
     """{proposal kind: committer} for the kinds whose ports are all supplied (a kind with a missing port is left out,
-    so A's pipeline rejects it as having no committer)."""
+    so A's pipeline rejects it as having no committer). ``criteria_texts_of(project_id)``: the approved criteria's
+    given/when/then (asmh.verify.api.criteria_texts over committed state), which the capability check at submit routes
+    with (cold review 4 N4-04); with ``compilation_of`` composed and no texts port, every submit is refused (fail
+    closed)."""
     out: dict[str, Callable] = {}
 
     if all((protected_store_of, obligation_of, approved_criteria_of, critical_of, test_body_of, request_test_review)):
@@ -124,7 +128,13 @@ def proposal_committers(*, protected_store_of: Callable[[str], Any] | None = Non
             # is refused when written, with the missing capability named (A's capability-gap review)
             comp = compilation_of(pid) if compilation_of is not None else None
             if comp is not None:
-                why = route_problem_for_test(test, ob, comp)
+                if criteria_texts_of is None:
+                    raise Unavailable("the capability check at submit has no approved criteria texts (criteria_texts_of "
+                                      "port not composed): nothing is admitted without it (fail closed)")
+                texts = criteria_texts_of(pid)
+                if not isinstance(texts, Mapping):
+                    raise Unavailable(f"no approved criteria texts for project {pid} (fail closed)")
+                why = route_problem_for_test(test, ob, comp, criteria_texts=texts)
                 if why:
                     raise PolicyDenied(why)
             if test.get("mode") == "BLACK_BOX":

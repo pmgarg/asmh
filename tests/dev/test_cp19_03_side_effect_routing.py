@@ -32,32 +32,32 @@ UNSUPPORTED = [
 @pytest.mark.parametrize("text", SUPPORTED)
 def test_a_working_directory_effect_routes_to_the_black_box_disk_view(text):
     assert side_effect_class(text) == "WORKING_DIRECTORY" and side_effect_problems(ob(side=(text,))) == []
-    assert obligation_route(ob(side=(text,)), comp()) == (BLACK_BOX_TEST, None)
+    assert obligation_route(ob(side=(text,)), comp(), criteria_texts={}) == (BLACK_BOX_TEST, None)
 
 
 @pytest.mark.parametrize("text,cls", UNSUPPORTED)
 def test_every_other_effect_is_a_capability_gap_never_a_snapshot(text, cls):
     assert side_effect_class(text) == cls and cls in SIDE_EFFECT_CLASSES
-    route, why = obligation_route(ob(side=(text,)), comp())
+    route, why = obligation_route(ob(side=(text,)), comp(), criteria_texts={})
     assert route is None and f"is a {cls} effect" in why, why
     # the gap reaches the design check and refuses a test of it at submission, disk expectation or not
-    assert any(cls in w for w in unroutable({"interfaces": comp()["interfaces"], "test_obligations": [ob(side=(text,))]}))
+    assert any(cls in w for w in unroutable({"interfaces": comp()["interfaces"], "test_obligations": [ob(side=(text,))]}, criteria_texts={}))
     assert "no verification route" in route_problem_for_test({"mode": "BLACK_BOX", "disk": NONE_NEW},
-                                                             ob(side=(text,)), comp())
+                                                             ob(side=(text,)), comp(), criteria_texts={})
 
 
 def test_one_unsupported_effect_makes_the_obligation_a_gap_and_names_only_it():
     o = ob(side=(SUPPORTED[0], "sends an email to the manager"))
-    route, why = obligation_route(o, comp())
+    route, why = obligation_route(o, comp(), criteria_texts={})
     assert route is None and "NETWORK" in why and SUPPORTED[0] not in why
 
 
 def test_a_tier_1_side_effect_is_never_left_to_an_in_process_test():
     o = dict(ob(side=(SUPPORTED[1],)), tier=1)
-    assert obligation_route(o, comp()) == (BLACK_BOX_TEST, None)
-    assert "needs a BLACK_BOX test" in route_problem_for_test({"mode": "IN_PROCESS"}, o, comp())
+    assert obligation_route(o, comp(), criteria_texts={}) == (BLACK_BOX_TEST, None)
+    assert "needs a BLACK_BOX test" in route_problem_for_test({"mode": "IN_PROCESS"}, o, comp(), criteria_texts={})
     unserved = {"interfaces": [dict(comp()["interfaces"][0], kind="LIBRARY_FUNCTION", name="add",
                                     signature={"function": "add"}, semantics={"operation": "add"})]}
-    route, why = obligation_route(o, unserved)
+    route, why = obligation_route(o, unserved, criteria_texts={})
     assert route is None and "disk view" in why
-    assert obligation_route(dict(ob(side=()), tier=1), unserved)[0] is not None   # no side effect: unchanged
+    assert obligation_route(dict(ob(side=()), tier=1), unserved, criteria_texts={})[0] is not None   # no side effect: unchanged

@@ -51,7 +51,21 @@ def test_threads_sharing_one_persistent_store_never_interleave(tmp_path):
     assert again.suite_digest() == s.suite_digest() and len(again._tests) == 12 and again.verify_log() == []
 
 
-def test_the_vacuity_run_happens_outside_the_store_and_is_recorded_only_for_the_body_that_ran(tmp_path):
+class _NoSandbox:
+    """An executor that cannot run anything (null runs report UNAVAILABLE): enough to exercise the split itself."""
+
+    def identity(self):
+        from asmh.verify.service import ExecutorUnavailable
+        raise ExecutorUnavailable("no sandbox in this test")
+
+    def blackbox(self, *a, **kw):
+        from asmh.verify.service import ExecutorUnavailable
+        raise ExecutorUnavailable("no sandbox in this test")
+
+    pytest = blackbox
+
+
+def test_the_vacuity_run_happens_outside_the_store_and_is_recorded_only_for_the_test_that_ran(tmp_path):
     s = open_store(tmp_path / "root")
     h = T.admit(s)
     job = s.vacuity_job(CONTROLLER, h)
@@ -60,10 +74,11 @@ def test_the_vacuity_run_happens_outside_the_store_and_is_recorded_only_for_the_
     s._lock.release()
     with pytest.raises(ValidationError):
         s.record_vacuity(CONTROLLER, job)                 # not run yet
-    job.result = {"status": "OK", "body_digest": "sha256:" + "0" * 64}
+    with pytest.raises(AttributeError):
+        job.result = {"status": "OK"}                     # N4-07: the result is the run's, never a caller's
+    job.run(_NoSandbox(), port=8080)
+    got = s.record_vacuity(CONTROLLER, job)
+    assert got["binding"]["test"] == job.binding and got["binding"]["port"] == 8080
+    assert open_store(tmp_path / "root")._tests[h].notes["vacuity"] == got     # persisted
     with pytest.raises(Conflict):
-        s.record_vacuity(CONTROLLER, job)                 # another body than the stored one
-    from asmh.core.api import bytes_digest
-    job.result = {"status": "OK", "body_digest": bytes_digest(s._tests[h].body)}
-    assert s.record_vacuity(CONTROLLER, job)["status"] == "OK"
-    assert open_store(tmp_path / "root")._tests[h].notes["vacuity"]["status"] == "OK"     # persisted
+        s.record_vacuity(CONTROLLER, job)                 # single use

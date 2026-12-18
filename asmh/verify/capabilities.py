@@ -183,7 +183,15 @@ def restart_need(text: str) -> bool:
     return bool(_RESTART_RE.search(" ".join(str(text).lower().split())))
 
 
-def _criteria_text(obligation: Mapping, criteria_texts: Mapping | None) -> str:
+def _require_texts(criteria_texts: Any) -> None:
+    """Cold review 4 N4-04: every routing call names the approved criteria texts it routes with (one rule on every
+    branch); None ("not passed") is refused rather than read as "no restart needed"."""
+    if not isinstance(criteria_texts, Mapping):
+        raise TypeError("criteria_texts is required: the approved criteria's given/when/then "
+                        "(asmh.verify.api.criteria_texts(view, project_id)); pass {} only when there are none")
+
+
+def _criteria_text(obligation: Mapping, criteria_texts: Mapping) -> str:
     """The covered criteria's own given/when/then (``criteria_texts``: id -> mapping or string), for needs a design
     obligation may leave implicit (cold review N2-13: a restart written only in the criterion)."""
     if not criteria_texts:
@@ -198,12 +206,14 @@ def _criteria_text(obligation: Mapping, criteria_texts: Mapping | None) -> str:
     return " ".join(out)
 
 
-def route_needs(route: str, obligation: Mapping, compilation: Mapping, *,
-                criteria_texts: Mapping | None = None) -> str | None:
+def route_needs(route: str, obligation: Mapping, compilation: Mapping, *, criteria_texts: Mapping) -> str | None:
     """CP20-03: why ``route`` cannot verify everything this obligation needs (None: it can). Every route is checked
     against every need, whatever chose it: the trigger, each assertion operator, each expected-result kind (outputs,
     state changes, events, errors), each declared side effect, a restart of the candidate, and the register's own
-    limits. A supported interface type never hides an unsupported observation."""
+    limits. A supported interface type never hides an unsupported observation. ``criteria_texts`` (required, cold
+    review 4 N4-04): the approved criteria's given/when/then (asmh.verify.api.criteria_texts); an empty mapping says
+    there are none, None is refused."""
+    _require_texts(criteria_texts)
     oid = obligation.get("id")
     cap = CAPABILITIES[route]
     contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
@@ -275,10 +285,11 @@ def _choose(obligation: Mapping, compilation: Mapping) -> tuple[str | None, str 
 
 
 def obligation_route(obligation: Mapping, compilation: Mapping, *,
-                     criteria_texts: Mapping | None = None) -> tuple[str | None, str | None]:
+                     criteria_texts: Mapping) -> tuple[str | None, str | None]:
     """(route, None) for the route that verifies this test obligation of the approved design, or (None, reason) naming
     the capability no phase 1 route has. Tier-2 obligations need a CONTROLLER_OBSERVED route. CP20-03: the chosen route
     is then checked against every need of the obligation (route_needs); no route returns early."""
+    _require_texts(criteria_texts)
     route, why = _choose(obligation, compilation)
     if route is None:
         return None, why
@@ -286,21 +297,20 @@ def obligation_route(obligation: Mapping, compilation: Mapping, *,
     return (None, why) if why else (route, None)
 
 
-def design_routes(compilation: Mapping, *, criteria_texts: Mapping | None = None
-                  ) -> dict[str, tuple[str | None, str | None]]:
+def design_routes(compilation: Mapping, *, criteria_texts: Mapping) -> dict[str, tuple[str | None, str | None]]:
     """{obligation id: obligation_route(...)} for every test obligation of a design compilation (``criteria_texts``:
     the approved criteria's given/when/then, asmh.verify.api.criteria_texts(view, project))."""
     return {o["id"]: obligation_route(o, compilation, criteria_texts=criteria_texts) for o in compilation.get("test_obligations") or ()
             if isinstance(o, Mapping) and o.get("id")}
 
 
-def unroutable(compilation: Mapping, *, criteria_texts: Mapping | None = None) -> list[str]:
+def unroutable(compilation: Mapping, *, criteria_texts: Mapping) -> list[str]:
     """The reasons of every obligation no route can verify (empty: every obligation has a route)."""
     return [why for _, (r, why) in sorted(design_routes(compilation, criteria_texts=criteria_texts).items()) if r is None and why]
 
 
 def route_problem_for_test(test: Mapping, obligation: Mapping, compilation: Mapping, *,
-                           criteria_texts: Mapping | None = None) -> str | None:
+                           criteria_texts: Mapping) -> str | None:
     """For protected_test.submit and the TEST_REVIEW binding: why this test cannot be the obligation's verification
     (None: it can). A BLACK_BOX test for an obligation routed elsewhere, or for one no route verifies, is refused."""
     route, why = obligation_route(obligation, compilation, criteria_texts=criteria_texts)

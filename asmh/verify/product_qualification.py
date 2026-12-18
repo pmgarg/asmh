@@ -32,6 +32,7 @@ from asmh.arch.api import current_design_record
 from asmh.core.api import AsmhError, record_digest, thaw
 from asmh.verify.capabilities import obligation_route
 from asmh.verify.jobs import CONTROLLER
+from asmh.verify.product_loop import criteria_texts
 from asmh.verify.system import BASELINE_RECORD, SYSTEM_RECORD, in_scope_criteria, system_scope, system_versions
 from asmh.verify.test_jobs import _compilation
 
@@ -76,9 +77,10 @@ def product_qualification(*, evidence_store_of: Callable[[str], Any], protected_
             sc = system_scope(comp, criteria)
             cli = tuple(sc["cli_criteria"])
             by_id = {o["id"]: o for o in comp.get("test_obligations") or () if isinstance(o, Mapping) and o.get("id")}
+            texts = criteria_texts(view, project_id)     # N4-04: routed with the approved criteria texts
             for e in sc["expected"]:
                 o = by_id.get(e["id"], {})
-                route, rwhy = obligation_route(o, comp)
+                route, rwhy = obligation_route(o, comp, criteria_texts=texts)
                 obligations.append({"id": e["id"], "criteria": list(sc["obligation_criteria"].get(e["id"], [])),
                                     "tier": o.get("tier"), "route": route})
                 if route is None:
