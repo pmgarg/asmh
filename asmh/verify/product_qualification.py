@@ -33,7 +33,8 @@ from asmh.core.api import AsmhError, record_digest, thaw
 from asmh.verify.capabilities import obligation_route
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.product_loop import criteria_texts
-from asmh.verify.system import BASELINE_RECORD, SYSTEM_RECORD, in_scope_criteria, system_scope, system_versions
+from asmh.verify.system import (BASELINE_RECORD, RECORDED, SYSTEM_RECORD, in_scope_criteria, system_scope,
+                               system_versions)
 from asmh.verify.test_jobs import _compilation
 
 FORMAT = "asmh-product-qualification/1"
@@ -119,7 +120,7 @@ def product_qualification(*, evidence_store_of: Callable[[str], Any], protected_
             problems.append("no evidence store for the project")
         elif rec is not None:
             cur = system_versions(view, project_id, rec, store, policy,
-                                  environment_digest_of() if environment_digest_of else None,
+                                  environment_digest_of() if environment_digest_of else RECORDED,
                                   product_suite_of(project_id) if product_suite_of is not None else None)
             revoked = estore.revoked_ids()
             # cold review P2-10: every covered criterion needs its own current PASS record (one record per criterion,
