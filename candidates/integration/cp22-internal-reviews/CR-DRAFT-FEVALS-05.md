@@ -155,3 +155,54 @@ Consequences recorded:
 2. Apply the workflow patch (protected files).
 3. The existing plain entries of `evals/replay/invalidated.json` (RM-43, runs 40/41/43) keep excluding their evidence
    from the bound-positive count but release nothing; re-sign them only if a block of those runs ever needs releasing.
+
+## Checkpoint 23: CP22-04 (archive-root selection) and its FEVALS-05 paragraph
+
+Independent review CP22-04 (P0 before paid): with root A holding a bound positive that regressed, a replay started from
+another root B (selected, initialized, missing, renamed, moved) was VALID, ok and VACUOUS: `replay` only enumerated
+`run-*` of the root it was given and only checked the presence of other roots' archives. Reproduced on the unfixed
+code (replay(B) => ok True, vacuous True, 0 bound positives; replay_checks on a missing root => rc 0, gate pass).
+
+Implemented under the owner's FEVALS-05 decision of 2026-12-18 ("Only allow invalidation through an authenticated owner
+decision under trusted governance ... Apply the gate to every paid workflow and continuation path"), extended to the
+archive-authority operations named by CP22-04 (migration, retire/revoke, first bootstrap). No K-contract or frozen
+baseline change. Contract delta (minimal, evals-internal):
+
+- `run_archive.replay(root, ...)` replays EVERY archive root the runner's inventory names (each root's archives, its
+  own head and lost-archive checks), whatever root is given; new result fields `roots` (per root: root name, id digest,
+  requested, inventory status, committed, archives, tests, bound_positives, blocking, missing, incomplete),
+  `root_problems` (`ROOT_UNKNOWN`: a root the inventory never named blocks), `history` (`NO_HISTORY` | `HISTORY`), and
+  `inventory.owner_authorized` / `authorization_problems` / `root_of_trust`; replay cases carry `root`.
+- New record `asmh-run-archive-owner-op/1` (`asmh.evals.replay_gate`): `{"body": {format, op, binding{runner, root,
+  root_name, inventory, witness, ...items}, reason, ref, reviewer{identity, role, key_id}, decided_at, expires_at},
+  "confirmation": {"phrase", "method"}, "signature"}`; ops `first_bootstrap`, `adopt_inventory`, `record_inventory`,
+  `retire_archive`, `retire_key`, `migrate_root`; signed with an ACTIVE OWNER_APPROVER key of the governance ref's
+  register (same trust path as the invalidations); bound to the runner (digest of seal-key and witness locations and
+  host), the root, the digests of the runner's inventory and witness bytes at the dry run (so it applies once) and the
+  operation's items; valid at most 24 h. `tools/reviewer_cli.py archive-op` signs a dry run's REQUEST.
+- `first_bootstrap`, `record_inventory`, `retire_archive`, `retire_key` take `authorization=`, `trust=` and refuse to
+  write without a verified record; new `adopt_inventory`, `migrate_root`; inventory ops `adopt`, `retire_key`,
+  `migrate_root`, `migrate`; each owner entry stores its signed record.
+- `replay_gate.record_gate_pass` refuses unless the replayed inventory is owner-authorized (an owner-signed first
+  bootstrap / adoption / baseline / key retirement in the chain and every later owner entry signed); the gate pass
+  records `history` and per-root counts. Every paid entry point already requires a fresh gate pass (FEVALS-05).
+- `tools/replay_checks.py`: `--authorization FILE` (required with `--yes` and `--first-bootstrap`), `--adopt-inventory`,
+  `--migrate-root DEST`, REPLAY ROOT lines, ROOT_UNKNOWN, NO_HISTORY and authority-chain lines.
+
+Owner steps added: (1) as before, register an OWNER_APPROVER key on governance/phase1-controls; (2) apply
+`/mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp23/CP22-04-workflows.patch` (real-model-trial.yml:
+`first_bootstrap_authorization` input, `--authorization` on the first bootstrap, `ASMH_REVIEWER_REGISTER` on the replay
+step; drop that env line if the FEVALS-05 patch already added it); (3) on the KVM runner, sign `--adopt-inventory`
+(an inventory written before CP23) or `--first-bootstrap` (a new runner): until then the gate records no pass (fail
+closed). CP19-04 and CP20-04 stay OPEN (independent re-review); no story is marked ACCEPTED or CANDIDATE_READY.
+
+Changed existing tests (setup only unless stated): owner-signed `--authorization` added to every `--yes` /
+`--first-bootstrap` step and an owner-signed adoption before every expected gate pass in test_cp21_replay_seal.py,
+test_cp22_archive_inventory.py, test_cp22_cold_review_archive_approvals.py, test_cp22d_replay_gate.py,
+test_run_archive_replay.py; test_cp22_cold_review_identity.py `_gate_pass` fixture records an owner-authorized pass.
+Two assertions changed with the intended behaviour: replay_checks on a root the inventory never named (with
+history, test_cp21_replay_seal.py `..._says_the_gate_is_vacuous`; after a first bootstrap of another root,
+test_run_archive_replay.py `..._passes_with_no_archive_...`) was rc 0 (VACUOUS / NO_ARCHIVE), is now rc 1
+ROOT_UNKNOWN: exactly the CP22-04 bypass. Two refusals now assert their specific reason ("not a new runner",
+"already records", "not a committed archive") with a signed record, so they still test the intended refusal.
+New tests: tests/dev/test_cp23_archive_roots.py.

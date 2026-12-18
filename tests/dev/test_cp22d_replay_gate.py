@@ -235,7 +235,9 @@ def test_replay_checks_fails_on_the_new_class_and_records_a_gate_pass_only_when_
         RG.require_gate_pass(repo=ROOT)
     # the owner's signed decision, verified against the governance register named by $ASMH_REVIEWER_REGISTER
     owner_entry, owner = _ssh(tmp_path, "the-owner")
-    _, reg = _gov_trust(tmp_path, owner_entry)
+    trust, reg = _gov_trust(tmp_path, owner_entry)
+    from tests.dev.test_cp23_archive_roots import owner_adopts   # CP22-04: the gate pass needs the owner's root of
+    owner_adopts(run.tmp / "archive", owner, trust)              # trust (setup only)
     f = tmp_path / "invalidated.json"
     f.write_text(json.dumps({"format": INVALIDATIONS_FORMAT, "entries": [_sign(_case(d), owner)]}))
     assert rc.main([str(run.tmp / "archive"), "--invalidations", str(f)]) == 1      # no register: the block holds
@@ -251,12 +253,16 @@ def test_replay_checks_fails_on_the_new_class_and_records_a_gate_pass_only_when_
     assert not RG.gate_pass_path().exists()
 
 
-def test_a_gate_pass_is_bound_to_the_commit_the_run_and_the_time(run, monkeypatch):
+def test_a_gate_pass_is_bound_to_the_commit_the_run_and_the_time(run, monkeypatch, tmp_path):
     run.ev.append_evidence(_evidence(run.producer))
     _archive(run, "fresh")
     monkeypatch.setattr(VAPI, "analyse_test", lambda rec, body, ob, comp, **kw: {
         "ok": True, "checks": {"operation": {"ok": True, "detail": ""}}})
-    r = replay(run.tmp / "archive")
+    from tests.dev.test_cp23_archive_roots import owner_adopts   # CP22-04: the gate pass needs the owner's root of
+    owner_entry, owner = _ssh(tmp_path, "the-owner")             # trust (setup only)
+    trust, _ = _gov_trust(tmp_path, owner_entry)
+    owner_adopts(run.tmp / "archive", owner, trust)
+    r = replay(run.tmp / "archive", trust=trust)
     assert r["ok"]
     commit = RG.checkout_commit(ROOT)
     rec = RG.record_gate_pass(r, commit=commit, now=1000.0)
@@ -362,6 +368,21 @@ def test_the_owner_signs_one_blocking_case_from_the_private_report_with_the_cli(
     assert signed["body"]["checks"] == ["a_new_check"] and signed["body"]["test_digest"] == case["test_digest"]
     _, reg = _gov_trust(tmp_path, owner_entry, dev_entry)
     monkeypatch.setenv(TR.REVIEWER_REGISTER_ENV, str(reg))
+    # CP22-04 (setup): the gate pass needs the owner's signed root of trust: the owner adopts this inventory with the
+    # same CLI (dry run REQUEST -> reviewer_cli archive-op -> --yes --authorization)
+    assert _replay_checks().main(["--adopt-inventory", str(root)]) == 0
+    req = tmp_path / "adopt-request.json"
+    req.write_text(capsys.readouterr().out.split("(the owner signs it: tools/reviewer_cli.py archive-op --request "
+                                                 "FILE): ")[1].splitlines()[0])
+    adopt = tmp_path / "adopt.json"
+    assert reviewer_cli.main(["archive-op", "--request", str(req), "--reason", "adopt the CP22 inventory", "--ref",
+                              "CP22-04", "--credential-file", str(tmp_path / "keys/dev-signer.cred"), "--out",
+                              str(adopt)], confirm=phrase) == 2 and not adopt.exists()
+    assert reviewer_cli.main(["archive-op", "--request", str(req), "--reason", "adopt the CP22 inventory", "--ref",
+                              "CP22-04", "--credential-file", str(tmp_path / "keys/the-owner.cred"), "--out",
+                              str(adopt)], confirm=phrase) == 0
+    assert _replay_checks().main(["--adopt-inventory", "--yes", "--authorization", str(adopt), str(root)]) == 0
+    capsys.readouterr()
     f = tmp_path / "invalidated.json"
     f.write_text(json.dumps({"format": INVALIDATIONS_FORMAT, "entries": [signed]}))
     assert _replay_checks().main([str(root), "--invalidations", str(f)]) == 0

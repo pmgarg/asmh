@@ -170,6 +170,135 @@ def invalidation_problems(entry: Mapping, case: Mapping, refused_by: Iterable[st
     return probs
 
 
+# ------------------------------------------------------ owner archive-authority operations (checkpoint 22 CP22-04)
+ARCHIVE_OP_FORMAT = "asmh-run-archive-owner-op/1"
+ARCHIVE_OP_SIGNER_ROLES = ("OWNER_APPROVER",)
+# first_bootstrap: a genuinely new runner (NO_HISTORY); adopt_inventory: the owner vouches for an inventory chain
+# written before CP22-04 (no signed root); record_inventory: a baseline over a lost inventory; retire_archive: one
+# committed archive retired; retire_key: archives of a retired or lost seal key (a lost key is replaced); migrate_root:
+# every committed archive of one archive root moved to another (the old root's committed set closes)
+ARCHIVE_OPS = ("first_bootstrap", "adopt_inventory", "record_inventory", "retire_archive", "retire_key",
+               "migrate_root")
+# the operations that vouch for the inventory chain itself (a gate pass needs one, verified, in the chain)
+ARCHIVE_ROOT_OF_TRUST_OPS = ("first_bootstrap", "adopt_inventory", "record_inventory", "retire_key")
+ARCHIVE_OP_MAX_VALID_S = 24 * 3600
+
+
+def _iso(t: float) -> str:
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _epoch(s: Any) -> float | None:
+    try:
+        return datetime.strptime(str(s), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
+def archive_op_body(request: Mapping, *, reason: str, ref: str, identity: str, role: str, key_id: str,
+                    now: float | None = None, valid_s: float = ARCHIVE_OP_MAX_VALID_S) -> dict:
+    """The unsigned owner authorization of one archive-authority operation: ``request`` is what the runner's dry run
+    printed (``run_archive.owner_op_request``: the operation and its exact binding: the runner, the root, the digest of
+    the runner's inventory and witness bytes as they are now, and the operation's own items)."""
+    if role not in ARCHIVE_OP_SIGNER_ROLES:
+        raise ValueError(f"an archive-authority operation is signed with the owner's "
+                         f"{'/'.join(ARCHIVE_OP_SIGNER_ROLES)} key only, not {role}")
+    if not isinstance(request, Mapping) or request.get("op") not in ARCHIVE_OPS \
+            or not isinstance(request.get("binding"), Mapping):
+        raise ValueError("not an archive-authority operation request (run the dry run on the runner)")
+    if not (isinstance(reason, str) and reason.strip()) or not (isinstance(ref, str) and ref.strip()):
+        raise ValueError("an archive-authority operation needs a reason and a reference")
+    if not 0 < valid_s <= ARCHIVE_OP_MAX_VALID_S:
+        raise ValueError(f"an archive-authority operation is valid for at most {ARCHIVE_OP_MAX_VALID_S} s")
+    t = float(time.time() if now is None else now)
+    return {"format": ARCHIVE_OP_FORMAT, "op": request["op"],
+            "binding": json.loads(_canonical(dict(request["binding"]))),
+            "reason": reason.strip()[:2000], "ref": ref.strip()[:200],
+            "reviewer": {"identity": identity, "role": role, "key_id": key_id},
+            "decided_at": _iso(t), "expires_at": _iso(t + valid_s)}
+
+
+def archive_op_phrase(body: Mapping) -> str:
+    return "AUTHORIZE ARCHIVE OPERATION " + hashlib.sha256(_canonical(dict(body))).hexdigest()[:16]
+
+
+def archive_op_summary(body: Mapping) -> str:
+    r = body.get("reviewer") or {}
+    b = body.get("binding") or {}
+    return "\n".join([f"Archive-authority operation {body.get('op')} on archive root {b.get('root_name')} "
+                      f"({b.get('root')})", f"  binding: {json.dumps(b, sort_keys=True)}",
+                      f"  valid {body.get('decided_at')} .. {body.get('expires_at')}",
+                      "  It never makes an archive a positive; it changes which archives the replay gate must find.",
+                      f"  reason: {body.get('reason')} ({body.get('ref')})",
+                      f"Signer {r.get('identity')} ({r.get('role')}, {r.get('key_id')})"])
+
+
+def sign_archive_op(body: Mapping, credential: Any, confirm: Callable[[str], str]) -> dict:
+    """Sign after the owner types the exact confirmation phrase shown with the operation."""
+    if body.get("format") != ARCHIVE_OP_FORMAT:
+        raise ValueError("not an archive-authority operation")
+    r = body.get("reviewer") or {}
+    if (r.get("identity"), r.get("role"), r.get("key_id")) != (credential.identity, credential.role, credential.key_id):
+        raise ValueError("the operation names another signer, role or key: not this credential")
+    if credential.role not in ARCHIVE_OP_SIGNER_ROLES:
+        raise ValueError(f"a {credential.role} credential cannot sign an archive-authority operation")
+    phrase = archive_op_phrase(body)
+    typed = confirm(archive_op_summary(body) + f"\n\nType exactly: {phrase}\n")
+    if not isinstance(typed, str) or typed.strip() != phrase:
+        raise ValueError("the owner did not confirm this exact operation; nothing signed")
+    return {"body": dict(body), "confirmation": {"phrase": phrase, "method": "interactive"},
+            "signature": credential.sign(dict(body))}
+
+
+def archive_op_signature_problems(entry: Any, trust: Any) -> list[str]:
+    """Why ``entry`` is not an owner-signed archive-authority record verified against the governance register (role,
+    confirmation and signature; the binding is checked by :func:`archive_op_problems`)."""
+    if not is_signed(entry):
+        return ["no owner-signed authorization record (an archive-authority operation is an authenticated owner act: "
+                f"{ARCHIVE_OP_FORMAT} signed with an OWNER_APPROVER key of the governance register)"]
+    body = json.loads(_canonical(dict(entry["body"])))
+    if body.get("format") != ARCHIVE_OP_FORMAT or body.get("op") not in ARCHIVE_OPS:
+        return [f"not an {ARCHIVE_OP_FORMAT} record"]
+    probs = []
+    if (entry.get("confirmation") or {}).get("phrase") != archive_op_phrase(body):
+        probs.append("no owner confirmation of its exact content")
+    r = body.get("reviewer") or {}
+    if r.get("role") not in ARCHIVE_OP_SIGNER_ROLES:
+        probs.append(f"signed with role {r.get('role')!r}, not the owner's {'/'.join(ARCHIVE_OP_SIGNER_ROLES)}")
+    elif trust is None:
+        probs.append("no reviewer register from the protected governance ref ($ASMH_REVIEWER_REGISTER): no owner "
+                     "signature can be verified (fail closed)")
+    else:
+        from asmh.core.api import AsmhError
+        try:
+            trust.verify(str(r.get("identity")), str(r["role"]), str(r.get("key_id")), body, entry.get("signature"),
+                         "archive-authority operation")
+        except AsmhError as exc:
+            probs.append(f"signature refused: {exc}")
+    return probs
+
+
+def archive_op_problems(entry: Any, request: Mapping, trust: Any, *, now: float | None = None) -> list[str]:
+    """Why ``entry`` does not authorize exactly ``request`` now ([]: an owner-signed record of this operation, bound to
+    this runner, root, authority state and items, not expired)."""
+    probs = archive_op_signature_problems(entry, trust)
+    if not is_signed(entry):
+        return probs
+    body = json.loads(_canonical(dict(entry["body"])))
+    if body.get("op") != request.get("op"):
+        probs.append(f"authorizes {body.get('op')!r}, not {request.get('op')!r}")
+    want = json.loads(_canonical(dict(request.get("binding") or {})))
+    have = body.get("binding") if isinstance(body.get("binding"), dict) else {}
+    for k in sorted(set(want) | set(have)):
+        if have.get(k) != want.get(k):
+            probs.append(f"bound to another {k} (the runner's {k} changed since the dry run, or another runner, root "
+                         "or operation)")
+    t, d, e = float(time.time() if now is None else now), _epoch(body.get("decided_at")), _epoch(body.get("expires_at"))
+    if d is None or e is None or not d <= t <= e or e - d > ARCHIVE_OP_MAX_VALID_S:
+        probs.append("not valid now (expired, not yet valid or longer than the maximum validity)")
+    return probs
+
+
 # ---------------------------------------------------------------------------------------------- gate pass record
 def gate_pass_path() -> Path:
     """Beside the runner's archive seal key (the runner config directory), never in the checkout or archive tree."""
@@ -205,6 +334,13 @@ def record_gate_pass(r: Mapping, *, commit: str | None, now: float | None = None
     clear_gate_pass()
     if not r.get("ok") or r.get("false_refusals") or (r.get("inventory") or {}).get("bootstrap"):
         raise ReplayGateError("the replay did not pass: no gate pass is recorded")
+    if not (r.get("inventory") or {}).get("owner_authorized"):
+        # CP22-04: the archive authority the replay covered descends from an owner-signed root of trust (first
+        # bootstrap, adoption, baseline or key retirement); a runner state anyone could create (another config or
+        # witness directory, a writer's own genesis) never passes the gate
+        raise ReplayGateError("the runner's archive inventory has no owner-signed root of trust verified against the "
+                              "governance register (" + "; ".join((r.get("inventory") or {}).get(
+                                  "authorization_problems") or ["none"]) + "): no gate pass is recorded")
     if not commit:
         raise ReplayGateError("the checkout commit is unknown: no gate pass is recorded")
     key, why = _seal_key(create=False)
@@ -213,7 +349,9 @@ def record_gate_pass(r: Mapping, *, commit: str | None, now: float | None = None
     body = {"format": GATE_PASS_FORMAT, "commit": commit, "github_run": _run_id(),
             "at": float(time.time() if now is None else now), "archives": int(r.get("archives") or 0),
             "tests": int(r.get("tests") or 0), "bound_positives": int(r.get("bound_positives") or 0),
-            "vacuous": bool(r.get("vacuous")), "blocking": 0, "key_id": _key_id(key)}
+            "vacuous": bool(r.get("vacuous")), "history": str(r.get("history") or ""),
+            "roots": [{k: x.get(k) for k in ("root", "id", "committed", "archives", "tests", "bound_positives")}
+                      for x in r.get("roots") or ()], "blocking": 0, "key_id": _key_id(key)}
     rec = {**body, "mac": _mac(key, body)}
     _write(gate_pass_path(), json.dumps(rec, indent=1, sort_keys=True))
     return rec
@@ -258,7 +396,10 @@ def require_gate_pass(*, repo: Path | str, now: float | None = None, max_age_s: 
     return rec
 
 
-__all__ = ["GATE_PASS_FILE", "GATE_PASS_FORMAT", "GATE_PASS_MAX_AGE_S", "INVALIDATION_BINDING", "INVALIDATION_FORMAT",
+__all__ = ["ARCHIVE_OPS", "ARCHIVE_OP_FORMAT", "ARCHIVE_OP_MAX_VALID_S", "ARCHIVE_ROOT_OF_TRUST_OPS",
+           "archive_op_body", "archive_op_phrase", "archive_op_problems", "archive_op_signature_problems",
+           "archive_op_summary", "sign_archive_op",
+           "GATE_PASS_FILE", "GATE_PASS_FORMAT", "GATE_PASS_MAX_AGE_S", "INVALIDATION_BINDING", "INVALIDATION_FORMAT",
            "INVALIDATION_SIGNER_ROLES", "ReplayGateError", "checkout_commit", "clear_gate_pass", "gate_pass_path",
            "invalidation_body", "invalidation_phrase", "invalidation_problems", "invalidation_summary", "is_signed",
            "record_gate_pass", "require_gate_pass", "selector", "sign_invalidation"]
