@@ -196,10 +196,11 @@ __all__ += ["DEFAULT_LAUNCH", "OVERLAY_KEYS", "RESERVED_LAUNCH_MARKERS", "RESERV
 
 # verifier capability register (A's capability-gap review): obligation -> route or the missing capability
 from asmh.verify.capabilities import (BLACK_BOX_TEST, CAPABILITIES, HUMAN_REVIEW, IN_PROCESS_TEST,  # noqa: E402
-                                      PRODUCT_JOURNEY, UNRESOLVED, design_routes, obligation_route, register,
-                                      route_problem_for_test, unroutable)
+                                      PRODUCT_JOURNEY, ROUTE_UNRESOLVED, UNRESOLVED, design_defect, design_routes,
+                                      obligation_route, register, route_problem_for_test, route_reason_kind,
+                                      unroutable)
 
-__all__ += ["UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "design_routes",
+__all__ += ["ROUTE_UNRESOLVED", "design_defect", "route_reason_kind", "UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "design_routes",
             "obligation_route", "register", "route_problem_for_test", "unroutable"]
 
 # CR-0022: controller view of the candidate's disk (protected-test `disk` expectation)

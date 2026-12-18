@@ -18,6 +18,9 @@ from typing import Callable, Iterable, Mapping
 from asmh.core.api import record_digest
 from asmh.schemas import k5
 from asmh.verify.obligations import derive_obligations
+# Reason: a refusal reason's text plus a stable ``code`` that decisions read (cold review 4 N4-03); shared with the
+# capability register (CP22 C1-08) and re-exported here for its existing importers
+from asmh.verify.reason import Reason  # noqa: F401
 from asmh.verify.service import CONTROLLER, VerificationPlan, VerifierService, without_level4
 
 
@@ -81,22 +84,6 @@ def merge_tree_passes(run, expected: Iterable[Mapping] | None) -> bool:
     ids = {r.obligation_id: f"merge-tree:{r.obligation_id}" for r in run.results if r.obligation_id}
     d = derive_obligations(exp, run.observations(ids))
     return d.complete and d.mandatory_pass
-
-
-class Reason(str):
-    """A refusal reason: its text (what people and records read) and a stable ``code`` that decisions read (cold review
-    4 N4-03: the merge decision classified its reasons by wording, so a rewording could silently turn a refusal into a
-    wait). Compares and serialises as its text."""
-
-    code: str
-
-    def __new__(cls, code: str, text: str) -> "Reason":
-        r = super().__new__(cls, text)
-        r.code = code
-        return r
-
-    def __reduce__(self):
-        return (Reason, (self.code, str(self)))
 
 
 def integration_status(iv: IntegrationVerification | None, host, *, candidate: str) -> tuple[bool, Reason]:
