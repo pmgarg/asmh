@@ -133,6 +133,24 @@ def task_expected(view: Any, compilation: Mapping, task_id: str, task: Mapping) 
     return kept or full
 
 
+def current_unrouted(engine: Any, project_id: str, obligation_ids: Any) -> list[str]:
+    """CP22-05: the routing reasons of the listed obligations under the project's CURRENT design compilation and
+    APPROVED criteria texts, read from committed state (never from a caller's arguments): what verify_task and
+    SystemVerification.verify re-check, so a caller that builds its own job cannot skip the route rule. No current
+    valid design: every listed obligation is unrouted (fail closed)."""
+    ids = sorted(set(obligation_ids or ()))
+    if not ids:
+        return []
+    from asmh.verify.product_loop import criteria_texts
+    with engine.store.read() as u:
+        view = ReadView(u)
+        comp, why = _compilation(current_design_record(view, project_id))
+        texts = criteria_texts(view, project_id)
+    if comp is None:
+        return [f"{o}: no current design compilation to route against ({why})" for o in ids]
+    return unrouted_obligations(comp, ids, criteria_texts=texts)
+
+
 def awaited_reviews_open(view: Any, task: Mapping) -> list[str]:
     """The approvals of the level 4 human semantic reviews the task's current run was set aside for that are still
     REQUESTED (failure_route._await_review); [] when none (decided, lapsed, or another run)."""
@@ -247,4 +265,4 @@ def build_jobs(engine: Any, *, repo_of: Callable[[Mapping], Any], product_of: Ca
     return job
 
 
-__all__ = ["SUITE_ID", "awaited_reviews_open", "build_jobs", "downstream_criteria", "task_expected", "claims_of", "default_run_result", "verification_versions"]
+__all__ = ["SUITE_ID", "awaited_reviews_open", "current_unrouted", "build_jobs", "downstream_criteria", "task_expected", "claims_of", "default_run_result", "verification_versions"]

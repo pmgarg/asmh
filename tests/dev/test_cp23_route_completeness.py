@@ -371,6 +371,9 @@ def test_composed_production_path_refuses_at_every_gate_and_a_supported_route_co
             assert any("TO-ADD has no verification route" in x for x in scope["problems"]), scope["problems"]
         kw = sjobs({"request_id": "art_01J00000000000000000000043", "subject": {"machine": "project", "id": b.p.prj}})
         assert kw["unrouted"] and "concurren" in kw["unrouted"][0], kw["unrouted"]
+        # ALTERNATE ROUTE: a caller that builds its own job (an empty `unrouted`) is re-checked from committed state
+        alt = sysv.verify(b.p.prj, "art_01J00000000000000000000045", **dict(kw, unrouted=[]))
+        assert alt["outcome"] != "PASS" and any("CP22-05" in x for x in alt["problems"]), alt
         rec = sysv.verify(b.p.prj, "art_01J00000000000000000000043", **kw)             # system verification
         assert rec["outcome"] != "PASS" and any("CP22-05" in x for x in rec["problems"]), rec
         with pytest.raises(PolicyDenied, match="CP22-05"):                             # the task's build job
@@ -389,7 +392,12 @@ def test_task_verification_takes_the_bounded_refusal_route_never_a_pass(producer
     b = Build(producer, verifier, tmp_path)
     try:
         b.design()
+        (req,) = b.vc.pending(b.p.prj)
+        kw = b.jobs()(req)                                    # the job as built before the criterion changed
         _patch_criterion(b.p, b.rid, "the response is 201 immediately")
+        # ALTERNATE ROUTE: verify_task called directly with that job (not through build_jobs) is refused too
+        with pytest.raises(PolicyDenied, match="CP22-05"):
+            b.vc.verify_task(b.task, **kw)
         acts = [b.vc.work(b.p.prj, build_job=b.jobs())[0] for _ in range(MAX_VERIFY_ERRORS)]
         assert acts[0]["action"] == "WAITING" and "CP22-05" in acts[0]["reason"], acts[0]
         assert "immediately" in acts[0]["reason"], acts[0]

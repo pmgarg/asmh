@@ -219,6 +219,18 @@ class VerificationController:
                 raise Conflict(f"a verification job of task {task_id} is running")
             self._jobs[task_id] = job
         pid = p.data["project_id"]
+        expected = [dict(e) for e in expected]
+        from asmh.verify.build_jobs import current_unrouted
+        unrouted = current_unrouted(self.engine, pid, [e.get("id") for e in expected])
+        if unrouted:
+            # CP22-05: re-checked here from committed state whoever built the job (no alternate route): refused before
+            # any attempt or verifier call; the worker takes the bounded refusal route (_verification_error)
+            job.done.set()
+            with self._lock:
+                if self._jobs.get(task_id) is job:
+                    self._jobs.pop(task_id, None)
+            raise PolicyDenied(f"verification refused: obligations without a verification route under the current "
+                               f"approved criteria (CP22-05): {unrouted}")
         try:
             # review CP16-01: every execution is its own immutable attempt, committed BEFORE the verifier is called
             aid = start_attempt(self.engine, pid, subject={"kind": "task", "id": task_id}, run_id=run_id,

@@ -178,6 +178,7 @@ class SystemVerification:
         (``product.publish_system_cli_evidence``), and some evidence was signed. FAIL when a result or an obligation FAILED.
         Otherwise UNVERIFIABLE, with the reasons recorded (``problems``). Without ``expected`` (an old caller) the whole run
         must PASS and every criterion needs a level 2 result (the strict rule)."""
+        expected = None if expected is None else [dict(e) for e in expected]      # read twice (judge, CP22-05)
         with self.engine.store.read() as u:
             if any(r["request_id"] == request_id for r in self._records(ReadView(u), project_id)):
                 raise Conflict(f"system verification request {request_id} is already served")
@@ -202,6 +203,11 @@ class SystemVerification:
         crit = tuple(criteria) if criteria is not None else tuple(plan.criteria)
         outcome, problems, cli_ids, missing = self._judge(project_id, run, ids, plan, crit, expected, tuple(cli_criteria),
                                                           tuple(uncovered), tree)
+        if expected is not None:
+            # CP22-05: re-checked from committed state, whoever built the job (no alternate route)
+            from asmh.verify.build_jobs import current_unrouted
+            unrouted = sorted(set(unrouted) | set(current_unrouted(self.engine, project_id,
+                                                                   [dict(e).get("id") for e in expected])))
         if tuple(unrouted):
             # CP22-05: an expected obligation with no route under the current approved criteria is never PASS
             problems = list(problems) + [f"obligations without a verification route (CP22-05): {list(unrouted)}"]
