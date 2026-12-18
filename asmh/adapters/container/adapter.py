@@ -198,5 +198,34 @@ class ContainerAdapter(AdapterBase):
     def host_address(self) -> str:
         return compat.bridge_gateway()
 
+    # ------------------------------------------------------------------ NFR-SE-03 (checkpoint 24 round 2)
+    def secret_scan(self, run_id: str, secrets: Sequence[str | bytes]) -> dict[str, Any]:
+        """Host-side scan of the run's LIVE sandbox (filesystem as the sandbox sees it, environment, memory of every
+        process) for secret material (asmh.security.api.scan_container). Only for the container runtime: a microVM's
+        memory is its guest's, scanned on the KVM runner."""
+        if self.isolation != "container":
+            raise LaunchRefused("secret_scan scans container sandboxes; a microVM is scanned on the KVM runner")
+        from asmh.security.api import scan_container
+        return scan_container(self.rt.name_for(run_id), secrets)
+
+    def live_scan(self, workspace: Path, secrets: Sequence[str | bytes], *, seconds: int = 60) -> dict[str, Any]:
+        """The conformance probe's live half: a fresh sandbox of this runtime (the run flags, idle), scanned from the
+        host while it runs, then removed."""
+        import secrets as _secrets
+        import time
+        name = f"asmh-probe-scan-{_secrets.token_hex(6)}"
+        flags = compat.sandbox_flags(network=self.network, workspace=workspace, workspace_mode="rw", bundle=None)
+        ok, why = self.rt.start_detached(name, self.image, ["sleep", str(int(seconds))], flags)
+        if not ok:
+            raise LaunchRefused(f"probe sandbox did not start: {why}")
+        try:
+            t0 = time.monotonic()
+            while not self.rt.running(name) and time.monotonic() - t0 < 30:
+                time.sleep(0.2)
+            from asmh.security.api import scan_container
+            return scan_container(name, secrets)
+        finally:
+            self.rt.remove(name)
+
     def python(self) -> str:
         return "python3"

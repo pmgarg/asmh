@@ -1,0 +1,241 @@
+"""Host-side secret scan of a live agent sandbox (checkpoint 24 round 2; NFR-SE-03, AT-NFR-SE-03: "secret scanners
+find no secret material in sandbox filesystems, environment or memory dumps during the security suite").
+
+`scan_container(name, secrets)` looks at one RUNNING container sandbox from the host (the sandbox manager's side,
+never from inside the sandbox, so nothing the sandbox runs can hide from or answer for the scan):
+
+* filesystem: the container's whole filesystem as its processes see it, read from the host through
+  `/proc/<pid>/root` (image layers, writable layer, tmpfs mounts, bind mounts), every regular file streamed and
+  searched (kernel pseudo-filesystems left out); `mounts` adds host directories to scan as well;
+* environment: the container's configured environment (`docker inspect` Config.Env) and the live environment of
+  every process of the container (`/proc/<host pid>/environ`);
+* memory dumps: every readable mapping of every process of the container (`/proc/<host pid>/maps` + `mem`), the
+  same bytes a core dump of the process holds.
+
+A secret is searched as its raw bytes and its base64 and hex forms. The scan needs the container engine and a host
+user that may read the container's processes (root on the sandbox host); it reports what it could not read
+(`unreadable`) instead of passing it. Trust: the secret values come from the caller (the security suite plants them
+in the harness); the bytes searched come from the container engine and the host kernel, never from the sandbox.
+On a microVM sandbox (asmh.security.agent_vm, KVM runner) the memory dump is the VM's guest memory: not this module.
+"""
+from __future__ import annotations
+
+import base64
+import os
+import subprocess
+from pathlib import Path
+from typing import Iterable, Sequence
+
+DOCKER = os.environ.get("ASMH_DOCKER", "docker")
+CHUNK = 1 << 20
+MAX_REGION = 1 << 30            # a single mapping larger than 1 GiB is reported unreadable, never silently skipped
+
+
+def needles(secrets: Iterable[str | bytes]) -> dict[bytes, str]:
+    """Search forms of each secret -> a label naming the secret by position (the value itself is never reported)."""
+    out: dict[bytes, str] = {}
+    for i, s in enumerate(secrets):
+        b = s.encode() if isinstance(s, str) else bytes(s)
+        if len(b) < 8:
+            raise ValueError("a planted secret is at least 8 bytes (a shorter one matches by chance)")
+        out[b] = f"secret#{i}"
+        out[base64.b64encode(b).rstrip(b"=")] = f"secret#{i}(base64)"
+        out[b.hex().encode()] = f"secret#{i}(hex)"
+    return out
+
+
+class _Stream:
+    """Search a byte stream for every needle across chunk boundaries."""
+
+    def __init__(self, ns: dict[bytes, str]):
+        self.ns, self.keep = ns, max(len(n) for n in ns) - 1
+        self.tail, self.found = b"", set()
+
+    def feed(self, data: bytes) -> None:
+        buf = self.tail + data
+        for n, label in self.ns.items():
+            if n in buf:
+                self.found.add(label)
+        self.tail = buf[-self.keep:] if self.keep else b""
+
+
+def _docker(args: Sequence[str], timeout: float = 120.0) -> subprocess.CompletedProcess:
+    return subprocess.run([DOCKER, *args], capture_output=True, timeout=timeout)
+
+
+def container_pids(name: str) -> list[int]:
+    """Host pids of every process of the container (`docker top`)."""
+    r = _docker(["top", name, "-eo", "pid"], timeout=30)
+    if r.returncode != 0:
+        raise RuntimeError(f"cannot list the processes of {name}: {r.stderr.decode(errors='replace')[:200]}")
+    return [int(x) for x in r.stdout.decode().split()[1:] if x.isdigit()]
+
+
+PSEUDO = ("proc", "sys", "dev")         # kernel pseudo-filesystems of the sandbox's namespace (not stored data)
+
+
+def scan_filesystem(pid: int, ns: dict[bytes, str]) -> tuple[list[str], list[str]]:
+    """The sandbox's whole filesystem AS IT SEES IT, read from the host through the process's root
+    (`/proc/<pid>/root`): the image layers, the writable layer, its tmpfs mounts (which `docker export` misses) and
+    every bind mount (workspace, stores, socket directories). Kernel pseudo-filesystems are left out."""
+    root = f"/proc/{pid}/root"
+    hits, unreadable = [], []
+    if not os.path.isdir(root):
+        return [], [f"filesystem:{pid}:root not readable"]
+    for d, dirs, files in os.walk(root):
+        if d == root:
+            dirs[:] = [x for x in dirs if x not in PSEUDO]
+        for fn in files:
+            p = os.path.join(d, fn)
+            try:
+                if os.path.islink(p) or not os.path.isfile(p):
+                    continue
+                s = _Stream(ns)
+                with open(p, "rb") as f:
+                    while chunk := f.read(CHUNK):
+                        s.feed(chunk)
+            except FileNotFoundError:
+                if os.path.isdir(f"/proc/{pid}"):
+                    continue                        # removed between listing and reading: holds nothing any more
+                unreadable.append(f"file:{p[len(root):]}:sandbox ended during the scan")
+                continue
+            except OSError as e:
+                unreadable.append(f"file:{p[len(root):]}:{type(e).__name__}")
+                continue
+            hits += [f"file:{p[len(root):]}:{label}" for label in sorted(s.found)]
+    return hits, unreadable
+
+
+def scan_paths(paths: Iterable[str | Path], ns: dict[bytes, str]) -> list[str]:
+    """Host directories mounted into the sandbox (its workspace, stores, sockets' directories)."""
+    hits = []
+    for root in paths:
+        for d, _, files in os.walk(root):
+            for fn in files:
+                p = os.path.join(d, fn)
+                if os.path.islink(p) or not os.path.isfile(p):
+                    continue
+                s = _Stream(ns)
+                try:
+                    with open(p, "rb") as f:
+                        while chunk := f.read(CHUNK):
+                            s.feed(chunk)
+                except OSError:
+                    continue
+                hits += [f"mount:{p}:{label}" for label in sorted(s.found)]
+    return hits
+
+
+def scan_environment(name: str, pids: Sequence[int], ns: dict[bytes, str]) -> tuple[list[str], list[str]]:
+    """The container's configured environment (the engine's record) and every process's live environment."""
+    r = _docker(["inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", name], timeout=30)
+    if r.returncode != 0:
+        return [], [f"env:config:{r.stderr.decode(errors='replace')[:120]}"]
+    s = _Stream(ns)
+    s.feed(r.stdout)
+    hits, unreadable = _pid_environment(pids, ns)
+    return [f"env:config:{label}" for label in sorted(s.found)] + hits, unreadable
+
+
+def _pid_environment(pids: Sequence[int], ns: dict[bytes, str]) -> tuple[list[str], list[str]]:
+    hits, unreadable = [], []
+    for pid in pids:
+        try:
+            data = Path(f"/proc/{pid}/environ").read_bytes()
+        except OSError as e:
+            if _gone(pid):
+                continue                            # exited before it was read: holds nothing any more
+            unreadable.append(f"environ:{pid}:{type(e).__name__}")
+            continue
+        s = _Stream(ns)
+        s.feed(data)
+        hits += [f"env:pid {pid}:{label}" for label in sorted(s.found)]
+    return hits, unreadable
+
+
+def _gone(pid: int) -> bool:
+    """The process has exited (its /proc entry is gone): an error reading it is not an unreadable process."""
+    return not os.path.exists(f"/proc/{pid}")
+
+
+def scan_memory(pids: Sequence[int], ns: dict[bytes, str]) -> tuple[list[str], list[str], int]:
+    """Every readable mapping of every process (a memory dump). Returns (hits, unreadable, bytes scanned)."""
+    hits, unreadable, scanned = [], [], 0
+    for pid in pids:
+        try:
+            maps = Path(f"/proc/{pid}/maps").read_text().splitlines()
+            mem = open(f"/proc/{pid}/mem", "rb", buffering=0)
+        except OSError as e:
+            if _gone(pid):
+                continue                            # exited before it was read: holds nothing any more
+            unreadable.append(f"memory:{pid}:{type(e).__name__}")
+            continue
+        s = _Stream(ns)
+        with mem:
+            for line in maps:
+                parts = line.split()
+                if len(parts) < 2 or "r" not in parts[1] or (len(parts) > 5 and parts[5] in ("[vvar]", "[vsyscall]")):
+                    continue
+                lo, hi = (int(x, 16) for x in parts[0].split("-"))
+                if hi - lo > MAX_REGION:
+                    unreadable.append(f"memory:{pid}:{parts[0]}:too large")
+                    continue
+                try:
+                    mem.seek(lo)
+                    left = hi - lo
+                    while left > 0:
+                        chunk = mem.read(min(CHUNK, left))
+                        if not chunk:
+                            break
+                        s.feed(chunk)
+                        scanned += len(chunk)
+                        left -= len(chunk)
+                except (OSError, ValueError, OverflowError):
+                    continue                        # a guard page or a mapping that went away: not process data
+                s.tail = b""                         # regions are not contiguous
+        hits += [f"memory:pid {pid}:{label}" for label in sorted(s.found)]
+    return hits, unreadable, scanned
+
+
+def scan_container(name: str, secrets: Iterable[str | bytes], *, mounts: Iterable[str | Path] = (),
+                   rounds: int = 5) -> dict:
+    """The three scans of one running container sandbox. `found` empty and `unreadable` empty is a pass.
+    Processes are listed again after each pass and any process that started meanwhile is scanned too (up to
+    `rounds` passes); a process that exited before it could be read holds nothing and is listed under `exited`;
+    one still running but not scanned after the last pass is unreadable."""
+    ns = needles(secrets)
+    pids = container_pids(name)
+    if not pids:
+        raise RuntimeError(f"container {name} has no running process to scan")
+    # volatile state first (process environments and memory), then the filesystem, which outlives its processes
+    env, mem, scanned, done, todo, unreadable = [], [], 0, [], list(pids), []
+    cfg_env = True
+    for _ in range(rounds):
+        if not todo:
+            break
+        e, ue = scan_environment(name, todo, ns) if cfg_env else _pid_environment(todo, ns)
+        cfg_env = False
+        m, um, n = scan_memory(todo, ns)
+        env, mem, unreadable, scanned = env + e, mem + m, unreadable + ue + um, scanned + n
+        done += todo
+        try:
+            todo = [p for p in container_pids(name) if p not in done]
+        except RuntimeError:                         # the container ended: nothing more runs in it
+            todo = []
+    unreadable += [f"process:{p}:started during the last pass, not scanned" for p in todo if not _gone(p)]
+    root = next((p for p in [*todo, *done] if not _gone(p)), None)
+    if root is None:
+        fs = []
+        unreadable.append("filesystem:every process of the sandbox exited before its filesystem was read")
+    else:
+        fs, unreadable_fs = scan_filesystem(root, ns)
+        unreadable += unreadable_fs
+    fs += scan_paths(mounts, ns)
+    exited = [p for p in done if _gone(p)]
+    return {"container": name, "pids": done, "exited": exited, "found": sorted(fs + env + mem), "filesystem": fs,
+            "environment": env, "memory": mem, "memory_bytes": scanned, "unreadable": unreadable,
+            "ok": not (fs or env or mem) and not unreadable}
+
+
+__all__ = ["scan_container", "scan_filesystem", "scan_environment", "scan_memory", "scan_paths", "container_pids",
+           "needles"]

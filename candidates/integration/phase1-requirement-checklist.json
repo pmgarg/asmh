@@ -213,11 +213,9 @@
     "S1.3.4": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "blocked_on": "CODE",
-   "open_reasons": [
-    "per-AT pass: the eval-suite clause of the AT is not exercised"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-CP-07"
    ],
@@ -2345,17 +2343,14 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
-   "blocked_on": "CODE",
+   "blocked_on": "KVM",
    "open_reasons": [
-    "per-AT pass: AT proven only in part by test_at_policy_runtime.py",
-    "acceptance test AT-FR-RT-06 is not mapped to any test"
+    "per-AT pass: cancel within the timeout, the conformance cancel deadline and the timeout path (sandbox destroyed, lease revoked) are proven on the container runtime (test_at_recovery_cancel.py); destroying a microVM on the timeout path needs the KVM runner"
    ],
    "acceptance_tests": [
     "AT-FR-RT-06"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-RT-06"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_k1_contract.py::test_cancel_kills_the_whole_process_group_within_the_deadline",
     "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
@@ -2498,17 +2493,13 @@
     "S1.14.2": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "blocked_on": "CODE",
-   "open_reasons": [
-    "acceptance test AT-FR-RT-09 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-RT-09"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-RT-09"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_integration_flow.py::test_runtime_telemetry_reaches_the_collector_only_through_the_authenticated_run_api",
     "tests/dev/test_k1_contract.py::test_cancel_kills_the_whole_process_group_within_the_deadline",
@@ -4178,7 +4169,7 @@
    "status": "PARTIAL",
    "blocked_on": "CODE",
    "open_reasons": [
-    "per-AT pass: AT not proven by any test",
+    "per-AT pass: per-project RubricScorer over StoreHeldEvidence, scorer_of/judge_job_of ports in proposal_pipeline and the API human-decision route are not built; derivation_scope rubric items need an owner decision; the gate clause is release-bound (CR draft)",
     "2 open integration item(s)",
     "evidence scope COMPONENT"
    ],
@@ -4383,9 +4374,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
-   "blocked_on": "CODE",
+   "blocked_on": "CR",
    "open_reasons": [
-    "per-AT pass: wiring into the production plane not proven",
+    "per-AT pass: phase 1 part composed and proven (test plan from risks, NFRs, active profile, reported environments in the release-scope system verification); the WEB-* gate-item clause is release-bound and waits on cp23-CR-DRAFT-D-release-bound-gate-items",
     "3 open integration item(s)",
     "evidence scope COMPONENT"
    ],
@@ -5076,7 +5067,7 @@
    "status": "PARTIAL",
    "blocked_on": "CODE",
    "open_reasons": [
-    "per-AT pass: functionality missing",
+    "per-AT pass: functionality missing: the core-entity projections are not validated against the K5 entity schemas on write (task, execution_run, project, requirement and approval projections do not validate) and no version-history query API exists (prior versions are only in the event log)",
     "acceptance test AT-FR-DT-01 is not mapped to any test"
    ],
    "acceptance_tests": [
@@ -5127,11 +5118,9 @@
     "S1.12.1": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "blocked_on": "CODE",
-   "open_reasons": [
-    "per-AT pass: AT named but not fully proven"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-FR-DT-02"
    ],
@@ -5499,9 +5488,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
-   "blocked_on": "CODE",
+   "blocked_on": "KVM",
    "open_reasons": [
-    "per-AT pass: no memory-dump scan for secrets exists",
+    "per-AT pass: host-side filesystem, environment and memory-dump scans of live container sandboxes are composed into the conformance probe and proven (test_at_secrets.py); a microVM sandbox (the guest memory of its VMM process) is not scanned yet: to be built and proven on the KVM runner",
     "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
@@ -6035,17 +6024,13 @@
     "S1.14.2": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "blocked_on": "CODE",
-   "open_reasons": [
-    "acceptance test AT-NFR-PF-02 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-NFR-PF-02"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-NFR-PF-02"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_integration_flow.py::test_runtime_telemetry_reaches_the_collector_only_through_the_authenticated_run_api",
     "tests/dev/test_pi_adapter.py::test_pi_run_produces_one_complete_trace_tree",
@@ -6095,17 +6080,13 @@
     "S1.14.2": "DONE"
    },
    "unregistered_stories": [],
-   "status": "PARTIAL",
-   "blocked_on": "CODE",
-   "open_reasons": [
-    "acceptance test AT-NFR-OB-01 is not mapped to any test"
-   ],
+   "status": "DONE",
+   "blocked_on": "",
+   "open_reasons": [],
    "acceptance_tests": [
     "AT-NFR-OB-01"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-NFR-OB-01"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_integration_flow.py::test_runtime_telemetry_reaches_the_collector_only_through_the_authenticated_run_api",
     "tests/dev/test_pi_adapter.py::test_pi_run_produces_one_complete_trace_tree",

@@ -102,12 +102,17 @@ class Collector:
     """Receives K1 telemetry batches (the run endpoints' `telemetry` hook) and control-plane spans; stores spans.
 
     pricing(model) -> (input, output, cache_read, cache_write) USD per million tokens, from the model profile of the
-    run's route; a model with no profile pricing makes the span cost None, which the completeness check reports."""
+    run's route; a model with no profile pricing makes the span cost None, which the completeness check reports.
+    model_of(run_id) -> the model the host routed the run to (its launch provenance), which prices the run's model
+    calls; the model name the runtime reports for a call (the provider's answer) is only used when the host has no
+    record of the run's route."""
 
     def __init__(self, *, pricing: Callable[[str], tuple[float, float, float, float] | None],
-                 redactor: Redactor | None = None, clock: Callable[[], float] | None = None) -> None:
+                 redactor: Redactor | None = None, clock: Callable[[], float] | None = None,
+                 model_of: Callable[[str], str | None] | None = None) -> None:
         import time
         self.pricing, self.redact = pricing, redactor or Redactor()
+        self.model_of = model_of
         self.clock = clock or time.time
         self._lock = threading.Lock()
         self.spans: list[Span] = []
@@ -179,7 +184,8 @@ class Collector:
                 self._extend_root(task_id, min(s.start_ns for s in out))
 
     def _cost(self, a: Mapping[str, Any]) -> float | None:
-        p = self.pricing(str(a.get("gen_ai.request.model", "")))
+        routed = self.model_of(str(a.get("asmh.run_id", ""))) if self.model_of is not None else None
+        p = self.pricing(str(routed or a.get("gen_ai.request.model", "")))
         if p is None:
             return None
         pin, pout, pcr, pcw = p
@@ -316,7 +322,10 @@ def overhead(spans: Iterable[Span], run_id: str) -> dict[str, Any]:
     control_plane / wall; `ok` when under 10%. `unattributed_s` (wall time in no span: runtime start-up, the agent's
     own processing) is reported, not hidden; the eval-suite analysis (AT-NFR-PF-02) reviews it."""
     run = [s for s in spans if s.attributes.get("asmh.run_id") == run_id]
-    (r,) = [s for s in run if s.name == RUN] or [None]
+    roots = [s for s in run if s.name == RUN]
+    if len(roots) > 1:                       # two run spans for one run: not one trace, nothing to measure against
+        return {"run_id": run_id, "ok": False, "reason": f"{len(roots)} asmh.run spans for one run"}
+    r = roots[0] if roots else None
     if r is None or r.end_ns <= r.start_ns:
         return {"run_id": run_id, "ok": False, "reason": "no asmh.run span with a duration"}
     clip = lambda s: (max(s.start_ns, r.start_ns), min(s.end_ns, r.end_ns))   # noqa: E731

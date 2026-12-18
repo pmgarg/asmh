@@ -12,6 +12,7 @@ control plane answers from the SAME transaction view the guard runs in (INV-16):
 | DECISION | a record:architecture_decision of the project | the record version |
 | COMMIT | named by a record:verified_baseline of the project (commit or verified_commit) | the commit id itself |
 | TASK, RUN | a task / execution_run of the project | "1" (identity: a task has no content version) |
+| APPROVAL | an approval of the project while GRANTED | the approval record version |
 | TEST, EVIDENCE, other | only through the `extra(type, id)` port (D's protected store, B's evidence store) | as the port says |
 
 A version from a definition digest means any edit of the interface or obligation makes every link to it stale.
@@ -60,6 +61,12 @@ def trace_node_versions(view: Any, project_id: str, *,
                 if d.get("project_id") == project_id and node_id in (d.get("commit"), d.get("verified_commit")):
                     return node_id
             return None
+        if node_type == "APPROVAL":
+            # checkpoint 24 round 2 (FR-DT-02): an approval is a current node only while GRANTED in this project;
+            # a STALE, expired or revoked one (a new version of the record) drops its approves links from queries
+            p = view.projection("approval", node_id)
+            return str(p.version) if (p is not None and p.state == "GRANTED"
+                                      and p.data.get("project_id") == project_id) else None
         if node_type in ("TASK", "RUN"):
             p = view.projection("task" if node_type == "TASK" else "execution_run", node_id)
             return "1" if p is not None and p.data.get("project_id") == project_id else None

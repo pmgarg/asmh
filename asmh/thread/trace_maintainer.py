@@ -90,6 +90,16 @@ def observed_observations(view: Any, pid: str) -> dict[tuple[str, str], dict]:
     return out
 
 
+def approval_binds_version(approval: Mapping[str, Any], requirement_id: str, version: str) -> bool:
+    """A SPEC approval binds exactly this requirement version: its recorded binds name the requirement at `version`
+    (K5 approval binds: requirement_versions [{id, version}]); a grant of another version approves nothing here."""
+    binds = approval.get("binds") if isinstance(approval.get("binds"), Mapping) else {}
+    for b in binds.get("requirement_versions") or []:
+        if isinstance(b, Mapping) and b.get("id") == requirement_id and str(b.get("version")) == str(version):
+            return True
+    return False
+
+
 class TraceMaintainer:
     """`current_of(view, pid)` -> current(type, id): the SAME resolver the P10 guard uses (A's trace_node_versions
     with extra=evidence_node_versions(...)). `evidence_store_of(pid)` -> EvidenceStore | None.
@@ -138,6 +148,35 @@ class TraceMaintainer:
                                                digest=design_digest,
                                                evidence=[{"method": "PROVENANCE_RECORD",
                                                           "ref": f"design:{design_digest}"}]), {}))
+            # checkpoint 24 round 2 (FR-DT-02, LLD C18.3 "requirement -> child (derives)", C18.5 "approval authorises"):
+            # the backward query from a delivered commit reaches the requirement VERSION only through a derives link
+            # (requirement -> its criterion, read from the APPROVED requirement record that names the criterion) and
+            # counts it approved only through an approves link (a GRANTED SPEC approval of exactly that requirement
+            # version, read from B's approval record; the APPROVAL node is current only while GRANTED). Before, the
+            # composed loop had neither, so no backward query from a commit reached any requirement.
+            if cv is not None and cv.source_commit:
+                for c in sorted(criteria):
+                    rid = c.split(".", 1)[0]
+                    rv = cur("REQUIREMENT", rid)
+                    if rv and crit_v.get(c):
+                        rdig = record_digest({"requirement": rid, "version": rv})
+                        want.append((_link(pid, "derives", ("REQUIREMENT", rid, rv), ("CRITERION", c, crit_v[c]),
+                                           origin="STRUCTURAL_ANALYSIS", at=at, commit=cv.source_commit,
+                                           digest=rdig, evidence=[{"method": "PROVENANCE_RECORD",
+                                                                   "ref": f"requirement:{rid}@{rv}"}]), {}))
+                for a in view.projections("approval"):
+                    ad = thaw(a.data)
+                    subj = ad.get("subject") if isinstance(ad.get("subject"), Mapping) else {}
+                    if (ad.get("project_id") != pid or a.state != "GRANTED" or ad.get("kind") != "SPEC"
+                            or subj.get("type") != "requirement" or not isinstance(subj.get("id"), str)):
+                        continue
+                    av, rv = cur("APPROVAL", a.entity_id), cur("REQUIREMENT", subj["id"])
+                    if av and rv and approval_binds_version(ad, subj["id"], rv):
+                        want.append((_link(pid, "approves", ("APPROVAL", a.entity_id, av),
+                                           ("REQUIREMENT", subj["id"], rv), origin="STRUCTURAL_ANALYSIS", at=at,
+                                           commit=cv.source_commit, digest=str(ad.get("binds_digest")),
+                                           evidence=[{"method": "PROVENANCE_RECORD",
+                                                      "ref": f"approval:{a.entity_id}@{av}"}]), {}))
             observed = observed_observations(view, pid)
             live = [r for r in evidence if cur("EVIDENCE", r["id"])]
             # CR-0020: per (obligation, candidate), the records that pass the launch rule, for the coverage check
@@ -178,6 +217,29 @@ class TraceMaintainer:
                             want.append((_link(pid, "implements", ("COMMIT", commit, cv_commit), ("INTERFACE", iid, iv),
                                                origin="STRUCTURAL_ANALYSIS", at=at, commit=commit, digest=digest,
                                                evidence=ref), {}))
+            # checkpoint 24 round 2 (FR-DT-02, "a backward query from every delivered digest"): the commit delivered on
+            # the protected branch is the merge commit of a reconciled merge, not the candidate the signed evidence
+            # binds. The integration controller's verified-baseline record (the record the COMMIT node itself is
+            # current through) states that the merge commit's tree is the merge tree integration verification ran
+            # on, built from `verified_commit`; the merge commit therefore implements what the verified candidate
+            # implements. Before, no link left the delivered commit, so its backward query reached nothing.
+            impl = {}
+            for lk, _ in want:
+                if lk["edge"] == "implements":
+                    impl.setdefault(lk["from"]["id"], []).append(lk)
+            for b in view.projections("record:verified_baseline"):
+                bd = thaw(b.data)
+                merged, verified = bd.get("commit"), bd.get("verified_commit")
+                if (bd.get("project_id") != pid or not isinstance(merged, str) or merged == verified
+                        or not cur("COMMIT", merged)):
+                    continue
+                for lk in impl.get(verified, []):
+                    t = lk["to"]
+                    want.append((_link(pid, "implements", ("COMMIT", merged, cur("COMMIT", merged)),
+                                       (t["type"], t["id"], t["version"]), origin="STRUCTURAL_ANALYSIS", at=at,
+                                       commit=merged, digest=record_digest(bd),
+                                       evidence=[{"method": "PROVENANCE_RECORD",
+                                                  "ref": f"verified_baseline:{b.entity_id}@{b.version}"}]), {}))
             for p in view.projections(f"record:{RECORD}"):
                 d = thaw(p.data)
                 if (d.get("project_id") == pid and d["edge"] == "implements" and d["origin"] == "AGENT_PROPOSED"
