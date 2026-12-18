@@ -143,12 +143,21 @@ class GateService:
             raise ValidationError("the gate inputs provider must return GateInputs (fail closed)")
         items = [i.id for i in self.catalogue.items_of(gate)]
         evidence, nodes = self.evidence.snapshot(gate, items, inp, self.project_id)
+        # AT-FR-SM-12 / RX3-09 (K2 G07 effect, NT-G06h): a gate made STALE by a new version of something it binds never
+        # re-PASSes on the evidence it rested on then; only evidence recorded after the staleness can decide it again
+        spent = set(self._recorded(subject_id).get(gate, {}).get("spent_evidence") or ())
+        evidence = [e for e in evidence if e.evidence_id not in spent]
         recs = GateRecords(gate, inp.release_state, inp.context, evidence=evidence,
                            blocked_inputs=inp.blocked_inputs, stale_bindings=inp.stale_bindings,
                            waivers=self.waivers(subject_id, gate), trusted_verifiers=self.trusted_verifiers)
         ev = evaluate_gate(self.catalogue, recs, self.clock())
         binds = sorted({(str(n["type"]), str(n["id"])) for n in [*map(dict, inp.binds), *nodes]})
         return ev, binds
+
+    def _recorded(self, subject_id: str) -> dict:
+        with self.engine.store.read() as u:
+            p = u.projections.get(f"record:{RECORD}", subject_id)
+        return (thaw(p.data).get("gates") or {}) if p is not None and p.data.get("project_id") == self.project_id else {}
 
     def evaluate(self, subject_id: str, gate: str) -> GateEvaluation:
         return self._snapshot(subject_id, gate)[0]
@@ -181,6 +190,8 @@ class GateService:
                  "inputs_digest": ev.inputs_digest, "stage": ev.stage,
                  "binds": [{"type": t, "id": i} for t, i in binds]}
         old = data["gates"].get(gate) or {}
+        if old.get("spent_evidence"):
+            entry["spent_evidence"] = list(old["spent_evidence"])      # stays spent (RX3-09)
         same = {k: v for k, v in old.items() if k not in ("evaluated_at", "inputs_digest", "trigger", "transitions")}
         if prev is not None and not moves and same == {k: v for k, v in entry.items()
                                                        if k not in ("inputs_digest", "trigger", "transitions")}:
@@ -298,7 +309,10 @@ def stale_mark(ctx: Any, changed: Iterable[Mapping[str, Any]]) -> list[tuple[str
                 changes.append(state_changed(p.entity_id, gate, g["state"], "STALE", ("G07",), "dependency.new_version"))
                 d["gates"][gate] = {**g, "state": "STALE", "evaluated_state": "STALE", "transitions": ["G07"],
                                     "trigger": "dependency.new_version",
-                                    "reasons": [f"binding changed: {t} {i}" for t, i in sorted(bound & hit)]}
+                                    "reasons": [f"binding changed: {t} {i}" for t, i in sorted(bound & hit)],
+                                    # K2 G07 effect (RX3-09, NT-G06h): the evidence it rested on is spent for this gate
+                                    "spent_evidence": sorted(set(g.get("spent_evidence") or ())
+                                                             | set(g.get("evidence_ids") or ()))}
                 changed_gates.append(gate)
         if changed_gates:
             d["state_changes"] = changes
