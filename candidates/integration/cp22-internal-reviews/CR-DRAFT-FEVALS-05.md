@@ -141,7 +141,10 @@ Consequences recorded:
   assertions: `tests/dev/test_cp20_replay_authority.py::test_strengthening_and_correct_rejection_stay_distinct_from_regression`,
   `::test_invalidated_evidence_is_excluded` and `tests/dev/test_run_archive_replay.py::test_replay_classifies_each_refusal_against_its_bound_case`
   (steps 2 and 3): STRENGTHENED of a bound positive becomes NEW_CHECK_REFUSES_BOUND_POSITIVE; plain entries no longer
-  release; the release is shown with an owner-signed record.
+  release; the release is shown with an owner-signed record. `tests/dev/test_cp22_cold_review_identity.py` (C1-02
+  clean controls of `bench_env.py trial` and `pipeline_baseline.py calibrate|run`): the clean run now records a gate
+  pass first (`_gate_pass`), since the replay gate is a new refusal after the identity check; the assertions are
+  unchanged.
 
 ## Owner steps
 

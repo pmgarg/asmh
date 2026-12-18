@@ -65,6 +65,26 @@ def _paid_env(tmp_path: Path) -> dict:
             "HTTPS_PROXY": "http://127.0.0.1:9"}
 
 
+def _gate_pass(rt, env: dict) -> dict:
+    """Checkpoint 22 FEVALS-05: a paid step runs only after a passing $0 replay of this commit in this dispatch
+    (asmh.evals.replay_gate.require_gate_pass, after the identity check). For the clean controls below, record one for
+    the fixture checkout under the step's own runner config (a test seal key), as tools/replay_checks.py would."""
+    from asmh.evals import replay_gate as RG
+    from asmh.evals import run_archive as RA
+    key = Path(env["HOME"]) / ".config" / "asmh" / "run-archive-seal.key"
+    old = os.environ.get(RA.SEAL_KEY_ENV)
+    os.environ[RA.SEAL_KEY_ENV] = str(key)
+    try:
+        assert RA._seal_key(create=True)[0] is not None
+        RG.record_gate_pass({"ok": True}, commit=RG.checkout_commit(rt.checkout))
+    finally:
+        if old is None:
+            os.environ.pop(RA.SEAL_KEY_ENV, None)
+        else:
+            os.environ[RA.SEAL_KEY_ENV] = old
+    return {**env, RA.SEAL_KEY_ENV: str(key)}
+
+
 # ================================================================== C1-02: the paid benchmark tools
 def test_c1_02_the_benchmark_gateway_is_never_composed_in_an_unverified_process(tmp_path, monkeypatch):
     """The reviewer's probe in its smallest form: this test process (pytest, a foreign sys.path, PYTHONPATH) never
@@ -154,7 +174,7 @@ def test_c1_02_the_paid_benchmark_trial_refuses_before_its_artefacts_key_or_gate
     assert bad.returncode != 0 and REFUSED in out and INJECTED in out, out[-3000:]
     assert "pinned artefact" not in out and not (tmp_path / "out").exists(), out[-3000:]
     (rt.checkout / INJECTED).unlink()
-    ok = _run(rt, args, env=_paid_env(tmp_path / "b"))
+    ok = _run(rt, args, env=_gate_pass(rt, _paid_env(tmp_path / "b")))
     out = ok.stdout + ok.stderr
     assert ok.returncode == 1 and REFUSED not in out and "is not the pinned artefact" in out, out[-3000:]
 
@@ -186,7 +206,7 @@ def test_c1_02_the_paid_pipeline_baseline_refuses_before_it_reads_a_key(rt, tmp_
     assert bad.returncode != 0 and REFUSED in out and INJECTED in out, out[-3000:]
     assert ".config/asmh" not in out and "file_secret" not in out, out[-3000:]
     (rt.checkout / INJECTED).unlink()
-    ok = _run(rt, args, env=_paid_env(tmp_path / "b"))
+    ok = _run(rt, args, env=_gate_pass(rt, _paid_env(tmp_path / "b")))
     out = ok.stdout + ok.stderr
     assert ok.returncode != 0 and REFUSED not in out and ".config/asmh" in out, out[-3000:]     # the (absent) key
 
