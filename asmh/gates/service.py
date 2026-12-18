@@ -188,7 +188,10 @@ class GateService:
         entry = {"state": state, "evaluated_state": ev.state, "transitions": list(moves), "trigger": trigger,
                  "reasons": list(ev.reasons), "evidence_ids": list(ev.evidence_ids), "waiver_ids": list(ev.waiver_ids),
                  "inputs_digest": ev.inputs_digest, "stage": ev.stage,
-                 "binds": [{"type": t, "id": i} for t, i in binds]}
+                 "binds": [{"type": t, "id": i} for t, i in binds],
+                 # FR-AD-02: the selection is recorded with the rule that made it and the rule-table version
+                 "applicability": {"applies": ev.applicability.applies, "rule_id": ev.applicability.rule_id,
+                                   "rules_version": ev.applicability.rules_version}}
         old = data["gates"].get(gate) or {}
         if old.get("spent_evidence"):
             entry["spent_evidence"] = list(old["spent_evidence"])      # stays spent (RX3-09)

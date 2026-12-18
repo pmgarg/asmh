@@ -142,7 +142,8 @@ def test_expired_request_of_a_superseded_bundle_is_not_a_permanent_deny(policy_t
 def test_bundle_activation_on_the_plane_marks_bound_approvals_stale(policy_trust, policy_keys, ask_bundle, tmp_path):
     """Fpolicy-02 (composed): activating a new bundle announces a POLICY version (Replanner.new_version) and the
     plane's approvals bound to the old bundle go STALE in that transaction. Pre-fix: new_version had no production
-    caller; the approval stayed REQUESTED (and a GRANTED one stayed GRANTED)."""
+    caller; the approval stayed REQUESTED (and a GRANTED one stayed GRANTED).
+    Proves AT-FR-GT-05 (policy bundle version, composed plane): activating a new bundle marks the approvals bound to the old one STALE in the announcement's transaction."""
     b2 = _v2(ask_bundle, policy_keys, tmp_path)
     registry = PolicyBundleRegistry(policy_trust)
     registry.load(ask_bundle)

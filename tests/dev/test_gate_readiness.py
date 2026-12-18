@@ -71,6 +71,7 @@ def test_binds_digest_is_canonical():
     (VersionChange(policy_bundle_digest="sha256:" + "d" * 64), "policy"),
 ])
 def test_changing_any_bound_version_marks_approvals_and_waivers_stale(change, why):
+    """Proves AT-FR-GT-05 (component): a change of ANY bound version (requirement, artifact, evidence, policy) marks the bound approvals STALE (A04) and waivers (W05)."""
     recs = [approval(state="GRANTED"), approval(state="REQUESTED", rid="apr_01J00000000000000000000002"),
             approval(state="ACTIVE", record_type="WAIVER", rid="apr_01J00000000000000000000003"),
             approval(state="DENIED", rid="apr_01J00000000000000000000004"),
@@ -102,6 +103,7 @@ def test_staging_ready_only_with_gates_scope_and_authorisation():
 @pytest.mark.parametrize("gate", [g for g, s in CAT.gates.items() if s["stage"] == "PRE_STAGING"
                                   and s["applicability"] == "always"])
 def test_staging_refused_when_any_pre_staging_gate_is_not_passing(gate, state):
+    """Proves AT-FR-GT-06: staging is refused when any applicable PRE_STAGING gate is PENDING, FAIL, BLOCKED or STALE."""
     kw = {"PENDING": {"evidence": []}, "FAIL": {"evidence": [ev(i.id, gate, "FAIL") for i in CAT.items_of(gate)]},
           "BLOCKED": {"blocked_inputs": ["x"]},
           "STALE": {"evidence": [ev(i.id, gate) for i in CAT.items_of(gate)], "stale_bindings": ["x"]}}[state]
@@ -131,6 +133,7 @@ AUTH_CASES = {
 
 @pytest.mark.parametrize("case", sorted(AUTH_CASES))
 def test_staging_refused_without_current_authorisation(case):
+    """Proves AT-FR-GT-06: staging is refused without a current authorisation (no, stale, requested, revoked, wrong-kind, other-release or moved approval; policy DENY or ALLOW for other params)."""
     r = staging_readiness(CAT, REL, evals(), required_scope=SCOPE, scope_evidence=SCOPE, current=CUR,
                           **AUTH_CASES[case])
     assert not r.ready and any("staging authorisation" in x for x in r.reasons)
@@ -147,6 +150,7 @@ def test_staging_allowed_by_policy_allow_for_this_release():
                                       {"REQ-1/AC-1": ev("FUN-1", outcome="FAIL")},
                                       {"REQ-1/AC-1": replace(ev("FUN-1"), signature_verified=False)}])
 def test_staging_refused_without_current_scope_evidence(scope_ev):
+    """Proves AT-FR-GT-06: staging is refused without current, passing, signed scope evidence."""
     r = staging_readiness(CAT, REL, evals(), required_scope=SCOPE, scope_evidence=scope_ev, current=CUR,
                           staging_approval=approval())
     assert not r.ready
@@ -159,6 +163,7 @@ L5 = [ItemEvidence("evd_01J000000000000000000000L5", "OPERATIONS", "OPS-1", "PAS
 
 
 def test_production_ready_only_with_all_gates_l5_evidence_and_current_release_approval():
+    """Proves AT-FR-GT-06: production is refused with a missing, STALE or wrong-kind RELEASE approval, missing or STALE level 5 evidence, or a moved bound version."""
     e = evals("STAGING_VERIFIED", CTX_PROD)
     assert e["OPERATIONS"].state == "PASS"
     rel = approval(kind="RELEASE")
@@ -175,6 +180,7 @@ def test_production_ready_only_with_all_gates_l5_evidence_and_current_release_ap
 
 
 def test_production_refused_when_a_production_gate_is_pending_or_failing():
+    """Proves AT-FR-GT-06: production is refused when a PRODUCTION gate is PENDING or FAIL."""
     for kw in ({"evidence": []}, {"evidence": [ev(i.id, "OPERATIONS", "FAIL") for i in CAT.items_of("OPERATIONS")]}):
         e = evals("STAGING_VERIFIED", CTX_PROD, override={"OPERATIONS": kw})
         r = production_readiness(CAT, REL, e, current=CUR, release_approval=approval(kind="RELEASE"),
@@ -183,6 +189,7 @@ def test_production_refused_when_a_production_gate_is_pending_or_failing():
 
 
 def test_missing_gate_evaluation_is_not_ready():
+    """Proves AT-FR-GT-06: a release with a gate never evaluated is refused."""
     e = dict(evals())
     del e["SECURITY"]
     assert not staging_readiness(CAT, REL, e, required_scope=SCOPE, scope_evidence=SCOPE, current=CUR,

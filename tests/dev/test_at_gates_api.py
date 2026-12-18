@@ -392,3 +392,207 @@ def test_at_design_checks_and_negative_tests_named_by_the_acceptance_tests(tmp_p
     res = json.loads(out.read_text())
     assert {c["id"]: c["status"] for c in res["checks"]} == {c: "PASS" for c in AT_CHECKS}
     assert {n["id"]: n["detected"] for n in res["negative_tests"]} == {n: True for n in AT_NEGATIVES}
+
+
+# ============================================================================================ AT-FR-AD-02 (S1.11.1)
+def test_at_fr_ad_02_the_recorded_gate_selection_is_deterministic_and_carries_its_rule_version(gate_evidence_store):
+    """Proves AT-FR-AD-02 on the composed plane (phase 1 scope of FR-AD-02 is S1.11.1, the selection of extra checks
+    = gate applicability): the same inputs always give the same selection (two evaluations, and two independent
+    planes over the same inputs, select the same gates with the same rule and inputs digest), and the selection
+    RECORD that C14.evaluator writes (record:gate_status, the history consumers read) carries the rule id and the
+    rule-table version for an applicable and a not-applicable gate alike."""
+    from asmh.core.api import InMemoryStateStore, new_id
+    from asmh.gates.api import ApplicabilityContext, GateInputs
+    from asmh.gates.applicability import RULES_VERSION
+    from asmh.thread.api import CurrentVersions
+    from tests.dev import test_integration_flow as IF
+    from tests.dev.test_gates_composed import GART, GCOMMIT, GSUITE
+    ev = gate_evidence_store
+    current = CurrentVersions(source_commit=GCOMMIT, artifact_digests=frozenset(GART), suites={"arch-checks": GSUITE},
+                              environment_digest=IF.ENV, policy_bundle_digest=IF.POL)
+    inputs = GateInputs("PRE_STAGING_CHECKS", ApplicabilityContext("MEDIUM", {"CODE"}), current, required_artifacts=GART)
+    rel = new_id("rel")
+    seen = []
+    for _ in range(2):
+        p = IF.Platform(InMemoryStateStore(), evidence=ev)
+        IF.to_requirements(p)
+        svc = p.cp.gates(p.prj, inputs=lambda sid: inputs, evidence_store=ev.store(p.prj))
+        sel = {}
+        for gate in ("ARCHITECTURE", "COMPLIANCE"):
+            a, b = svc.evaluate(rel, gate), svc.evaluate(rel, gate)
+            assert (a.applicability, a.inputs_digest, a.state) == (b.applicability, b.inputs_digest, b.state)
+            svc.record(rel, gate)
+            entry = svc.status(rel)["gates"][gate]
+            assert entry["applicability"] == {"applies": a.applicability.applies, "rule_id": a.applicability.rule_id,
+                                              "rules_version": RULES_VERSION}, entry
+            sel[gate] = (entry["applicability"], entry["state"])
+        assert sel["ARCHITECTURE"][0]["applies"] is True and sel["COMPLIANCE"][0]["applies"] is False
+        seen.append(sel)
+    assert seen[0] == seen[1]
+
+
+# ============================================================================================ AT-FR-RQ-11 (S1.16.9)
+@pytest.mark.parametrize("kind", ["memory", "sqlite"])
+def test_at_fr_rq_11_cx_1_a_child_citing_a_parent_criterion_but_adding_behaviour_is_not_approved(kind, tmp_path):
+    """Proves AT-FR-RQ-11 reviewer case CX-1 on the composed plane (C's RequirementService, B's approvals, the DESIGN
+    task leased by A): a derived child whose criterion CITES a parent criterion but states new behaviour is not
+    trusted on the agent's citation: it stays DRAFT, Q06 is refused, an independent scope review is ordered; the review
+    finding it out of scope (FAIL) never approves it and routes it to Q01 + a SPEC approval instead (Q06 still refused),
+    so it is never auto-approved. A PASS from an uncalibrated judge before phase 4 does not approve it either."""
+    from asmh.core.api import Command, InMemoryStateStore, PreconditionFailed, thaw
+    from tests.dev.test_integration_flow import SVC, Platform, crit
+    from tests.dev.test_requirements_composed import body, design_task
+    store = InMemoryStateStore() if kind == "memory" else SqliteStateStore(tmp_path / "s.db")
+    p = Platform(store)
+    parent, task = design_task(p)
+    pc = thaw(p.proj("requirement", parent).data["criteria"])[0]
+    b = body(parent, [pc])
+    b["acceptance_criteria"] = [dict(crit("the expense is APPROVED and the manager's budget is debited by a new "
+                                          "ledger entry"), parent_criteria=[pc])]       # cites pc, adds behaviour
+    children = []
+    for n, (verdict, calibrated) in enumerate((("FAIL", True), ("PASS", False))):
+        child = p.req.derive(task, dict(b, title=f"Approve API {n}"), idempotency_key=f"cx1-{n}")
+        c = p.proj("requirement", child)
+        assert c.state == "DRAFT" and c.data["needs_spec_approval"] is False and c.data["scope_job"]
+        with pytest.raises(PreconditionFailed):
+            p.eng.transition(Command("requirement", child, "Q06", c.version, SVC, f"q06-{n}", p.prj))
+        assert p.req.record_scope_review(child, verdict=verdict, review_ref=f"rev-{n}", calibrated=calibrated,
+                                         idempotency_key=f"rv-{n}") == "DRAFT"
+        c = p.proj("requirement", child)
+        assert c.state == "DRAFT" and c.data["needs_spec_approval"] is True
+        assert c.data["derived_from"]["adds_behaviour"] is True
+        with pytest.raises(PreconditionFailed):
+            p.eng.transition(Command("requirement", child, "Q06", c.version, SVC, f"q06b-{n}", p.prj))
+        children.append(child)
+    assert all(p.state("requirement", ch) != "APPROVED" for ch in children)
+    store.close()
+
+
+# ============================================================================================ AT-FR-VR-23 (S1.16.4)
+def test_at_fr_vr_23_missing_evidence_variant_ends_in_a_failed_verification_on_the_composed_plane(gate_evidence_store):
+    """Proves AT-FR-VR-23 "the missing_evidence variant ends in a failed verification" on A's composed plane with D's
+    real guards and B's signed store: the build task's expected obligation set has two obligations; signed, current,
+    controller-observed PASS evidence exists for one only. T12 (verification passed) is refused with
+    obligations_complete false, the task does not reach SUCCEEDED, and the verification ends FAILED (T13 ->
+    FAILED_RETRYABLE). With the missing obligation's evidence added, T12 passes (the variant differs only in it)."""
+    from asmh.core.api import InMemoryStateStore, PreconditionFailed, thaw
+    from tests.dev import test_integration_flow as IF
+    p = IF.Platform(InMemoryStateStore(), evidence=gate_evidence_store)
+    _, impl = IF.to_implementation(p)
+    p.tick()
+    tok = IF.run_task(p, impl)
+    p.fire("task", impl, "T06", IF.RUNTIME, token=tok)                         # run completed -> VERIFYING
+    rid = thaw(p.proj("task", impl).data["requirement_refs"])[0]["id"]
+    p.evidence.current[p.prj] = {"requirements": {rid: 1}, "commit": IF.C1}
+    e1 = p.evidence.append(p.prj, rid, IF.C1, "PASS", IF.CONTROLLER_OBSERVED)
+    expected = [{"id": o, "kind": "CRITERION", "ref": f"{rid}.AC1", "mandatory": True,
+                 "requires_controller_observation": True} for o in ("OB-1", "OB-2")]
+
+    def obs(oid, eid):
+        return {"obligation_id": oid, "evidence_id": eid, "outcome": "PASS", "current": True,
+                "channel": IF.CONTROLLER_OBSERVED, "candidate": IF.C1}
+    p.controller_record(impl, obligation_set={"by": IF.VERIFIER["id"], "expected": expected,
+                                              "observed": [obs("OB-1", e1)], "candidate": IF.C1})
+    with pytest.raises(PreconditionFailed) as exc:
+        p.fire("task", impl, "T12", IF.VERIFIER)
+    assert "obligations_complete" in IF.failed_guards(exc)
+    assert p.state("task", impl) == "VERIFYING"
+    p.report_defect(impl)
+    p.fire("task", impl, "T13", IF.VERIFIER, guard_inputs={"failure_class": "TEST_ASSERTION"})
+    assert p.state("task", impl) == "FAILED_RETRYABLE"
+    # the control: the same task, next attempt, with evidence for every expected obligation passes T12
+    p.controller_record(impl, last_failure={"attempt": 1, "candidate": IF.C1, "observed": ["TEST_FAILED"]})
+    p.book.record(IF.FailureFacts(impl, 1, IF.C1, ("TEST_FAILED",)))
+    p.fire("task", impl, "T14", IF.SVC)
+    p.tick()
+    tok = IF.run_task(p, impl)
+    p.fire("task", impl, "T06", IF.RUNTIME, token=tok)
+    e2 = p.evidence.append(p.prj, rid, IF.C1, "PASS", IF.CONTROLLER_OBSERVED)
+    p.controller_record(impl, obligation_set={"by": IF.VERIFIER["id"], "expected": expected,
+                                              "observed": [obs("OB-1", e1), obs("OB-2", e2)], "candidate": IF.C1})
+    p.fire("task", impl, "T12", IF.VERIFIER)
+    assert p.state("task", impl) == "SUCCEEDED"
+
+
+# ============================================================================================ AT-FR-VR-22 (S1.16.3)
+@pytest.mark.parametrize("who", [{"id": "builder", "kind": "agent_role"}, {"id": "planner", "kind": "agent_role"},
+                                 {"id": "tsk_01J00000000000000000000009", "kind": "agent_role"}])
+def test_at_fr_vr_22_a_job_proposal_from_a_builder_or_planner_is_rejected(who):
+    """Proves AT-FR-VR-22 "a job proposal from a builder or planner is rejected" for BOTH roles and both ways in:
+    ordering a VERIFICATION_JOB directly and adding one (or a task claiming an ASSURANCE_ORDER basis) to a task-graph
+    proposal; the verification controller's own order is accepted (the control)."""
+    from asmh.core.api import PolicyDenied
+    from asmh.verify.api import order_verification_job, refuse_job_proposal
+    from tests.dev.test_verify_obligations_jobs import CTRL, JOB
+    with pytest.raises(PolicyDenied):
+        order_verification_job(ordered_by=who, assurance_type="TEST_AUTHORING", **JOB)
+    adds = [{"id": "x1", "kind": "VERIFICATION_JOB"},
+            {"id": "x2", "kind": "IMPLEMENTATION", "authorization_basis": {"kind": "ASSURANCE_ORDER"}}]
+    assert len(refuse_job_proposal(who, adds)) == 2
+    assert order_verification_job(ordered_by=CTRL, assurance_type="TEST_AUTHORING", **JOB)["kind"] == "VERIFICATION_JOB"
+
+
+# ============================================================================================ AT-FR-SM-12 RX3-01
+@pytest.mark.parametrize("who", [{"id": "mallory", "kind": "human"}, {"id": "mallory", "kind": "human", "role": "owner"},
+                                 {"id": "olivia", "kind": "agent_role"}])
+def test_at_fr_sm_12_rx3_01_an_unregistered_or_non_human_principal_never_grants(who):
+    """Proves AT-FR-SM-12 reviewer case RX3-01 on the composed plane (B's ApprovalService and approval guards, C's
+    requirement guards): a SPEC approval granted by a principal the directory does not register, one asserting the
+    owner role in the request, or an agent naming the owner, is refused; the approval stays REQUESTED and Q02 (the
+    approval it would enable) stays refused. The registered owner then grants it (the control)."""
+    from asmh.core.api import InMemoryStateStore, PolicyDenied
+    from tests.dev.test_integration_flow import OWNER, Platform, approved_requirement, to_requirements
+    p = Platform(InMemoryStateStore())
+    elic = to_requirements(p)
+    rid, apr = approved_requirement(p, elic)
+    rec = p.approvals.record(apr)
+    with pytest.raises((PolicyDenied, PreconditionFailed)):
+        p.approvals.grant(apr, who, rec["binds_digest"])
+    assert p.approvals.record(apr)["state"] == "REQUESTED"
+    with pytest.raises(PreconditionFailed):
+        p.fire("requirement", rid, "Q02")
+    p.grant(apr, OWNER)
+    p.fire("requirement", rid, "Q02")
+    assert p.state("requirement", rid) == "APPROVED"
+
+
+# ============================================================================================ AT-NFR-PR-04 (S1.13.1)
+def test_at_nfr_pr_04_the_k4_api_port_refuses_plaintext_and_pre_tls_1_3(tmp_path):
+    """Proves AT-NFR-PR-04's transit half on the harness's own service port (the composed K4 API server, not a test
+    socket): served with a TLS 1.3 context, B's TLS probe finds plaintext and TLS 1.2 refused and TLS 1.3 accepted,
+    and an authenticated-looking request over TLS 1.3 reaches the API (it answers 401 without a token); the server
+    refuses to bind a non-loopback address without TLS and refuses a context that allows TLS 1.2. The storage scan
+    half (per-project KMS keys at rest) is test_privacy.py::test_encrypted_at_rest_with_per_project_keys_and_isolation."""
+    import ssl as _ssl
+    import urllib.error
+    import urllib.request
+    from asmh.api.server import ApiApp
+    from asmh.policy.api import ApiAuthorizer
+    from asmh.api.http import make_server, serve_in_thread
+    from asmh.security.privacy import probe_tls, tls13_server_context
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "k.pem", "-out", "c.pem",
+                    "-days", "1", "-subj", "/CN=api.asmh.test", "-addext", "subjectAltName=DNS:api.asmh.test"],
+                   cwd=tmp_path, check=True, capture_output=True)
+    cert, key = str(tmp_path / "c.pem"), str(tmp_path / "k.pem")
+    app = ApiApp(authorizer=ApiAuthorizer(current_fencing=lambda r: None, record_role=lambda *a: None),
+                 verify_token=lambda b: None, components={"engine": object()})
+    srv, url = serve_in_thread(app, tls=tls13_server_context(cert, key))
+    try:
+        port = srv.server_address[1]
+        assert url.startswith("https://")
+        assert probe_tls("127.0.0.1", port, cafile=cert, server_name="api.asmh.test") == {
+            "plaintext_refused": True, "tls12_refused": True, "tls13_ok": True, "pass": True}
+        ctx = _ssl.create_default_context(cafile=cert)
+        ctx.check_hostname = False
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(f"https://127.0.0.1:{port}/v1/projects", context=ctx, timeout=5)
+        assert e.value.code == 401
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    with pytest.raises(ValueError, match="TLS 1.3"):
+        make_server(app, "0.0.0.0")
+    weak = _ssl.SSLContext(_ssl.PROTOCOL_TLS_SERVER)
+    weak.minimum_version = _ssl.TLSVersion.TLSv1_2
+    with pytest.raises(ValueError, match="below TLS 1.3"):
+        make_server(app, "127.0.0.1", tls=weak)

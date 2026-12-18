@@ -209,6 +209,7 @@ def test_a_run_checkpoint_is_refused_at_and_after_lease_expiry(store, repo, at, 
 @pytest.mark.parametrize("patch, reason", [({"lease_id": None, "lease_expires": None}, "LEASE_REVOKED"),
                                            ({"lease_token": 2}, "STALE_FENCING_TOKEN")])
 def test_a_run_checkpoint_needs_the_current_lease_and_token(store, repo, patch, reason):
+    """Proves AT-FR-RT-16 (middleware_hooks excursion): stale-token checkpoint block (mw.checkpoint records only under the current lease and fencing token)."""
     w, cps = world(store, repo)
     t = w.task("RUNNING", "RUNNING", lease_token=1)
     r = w.get("task", t).data["current_run_id"]

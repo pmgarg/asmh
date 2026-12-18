@@ -113,6 +113,7 @@ def new_project(env):
 
 # ------------------------------------------------------------------------------------------------------ coverage
 def test_every_human_operation_has_a_cli_command_and_every_command_an_operation():
+    """Proves AT-FR-IN-03: every human-facing K4 operation has a CLI command (and every command is an operation)."""
     ops = {(o.method.upper(), o.path) for o in human_operations()}
     cmds = set(COMMANDS.values())
     assert ops == cmds

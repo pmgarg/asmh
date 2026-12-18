@@ -291,7 +291,8 @@ def test_the_model_proposes_through_the_shim_and_reads_the_ack(pi_image, tmp_pat
 
 def test_exhausted_budget_refuses_the_model_call_before_it_is_made(pi_image, tmp_path):
     """FR-CP-07/08: no reservation, no call. The model never sees the request; Pi gets 429 and the run does not
-    complete (the control plane has already suspended the task inside reserve_or_suspend)."""
+    complete (the control plane has already suspended the task inside reserve_or_suspend).
+    Proves AT-FR-RT-16 (middleware_hooks excursion): budget block (mw.budget, before_model_call, at the gateway)."""
     env = Env(tmp_path, [{"text": "done"}], budget=LedgerPort(refuse=True))
     try:
         env.seed({"calc.py": "x = 1\n"})
@@ -371,6 +372,7 @@ def test_pi_run_produces_one_complete_trace_tree(pi_image, tmp_path):
 
 
 def test_hung_command_is_killed_and_output_capped_and_secrets_redacted(pi_image, tmp_path):
+    """Proves AT-FR-RT-16 (middleware_hooks excursion): secret redaction (mw.secret_scan, after_tool_result, in the shim)."""
     script = [
         {"tools": [{"name": "shell", "input": {"command": "sleep 30"}}]},
         {"tools": [{"name": "shell", "input": {"command": "python3 -c \"print('x' * 20000)\""}}]},
@@ -393,6 +395,7 @@ def test_hung_command_is_killed_and_output_capped_and_secrets_redacted(pi_image,
 
 
 def test_policy_denial_blocks_the_tool_before_it_runs(pi_image, tmp_path):
+    """Proves AT-FR-RT-16 (middleware_hooks excursion): policy block (mw.policy, before_tool_call, outside the worker)."""
     script = [{"tools": [{"name": "write", "input": {"path": "x.txt", "content": "hello"}}]}, {"text": "done"}]
     env = Env(tmp_path, script, decider=Decider(verdict="DENY"))
     try:
@@ -406,6 +409,7 @@ def test_policy_denial_blocks_the_tool_before_it_runs(pi_image, tmp_path):
 
 
 def test_start_refused_without_a_bound_middleware_manifest(pi_image, tmp_path):
+    """Proves AT-FR-RT-16: a runtime start without the bound, pinned middleware manifest is rejected (SR-22 at negotiation)."""
     bad = json.loads(json.dumps(MANIFEST))
     bad["entries"] = [e for e in bad["entries"] if e["id"] != "mw.secret_scan"]
     env = Env(tmp_path, [], manifest=bad)
@@ -500,6 +504,7 @@ def test_packaged_baseline_is_the_frozen_contract():
 
 
 def test_adapter_manifest_passes_sr22_and_matches_the_reference_kernel():
+    """Proves AT-FR-RT-16: the SR-22 rule test passes (the adapter manifest binds every mandatory entry with its pinned digest)."""
     import importlib
     import sys
     import yaml
@@ -531,6 +536,7 @@ def test_adapter_manifest_passes_sr22_and_matches_the_reference_kernel():
 
 
 def test_sr23_rejects_changes_to_mandatory_implementation_paths():
+    """Proves AT-FR-RT-16: the SR-23 rule test passes (a change to a mandatory implementation path is rejected)."""
     assert middleware.sr23_problems(["harness/middleware/policy.py", "README.md"])
     assert middleware.sr23_problems(["asmh/adapters/pi/runtime.py"]) == []
 
