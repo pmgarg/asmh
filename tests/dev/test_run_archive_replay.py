@@ -26,6 +26,7 @@ from asmh.thread.evidence import sign_revocation
 from asmh.verify.api import CONTROLLER
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import VERIFIER, evidence, store, trial  # noqa: F401 (fixtures)
+from tests.dev.test_cp20_replay_authority import recommit
 
 
 @pytest.fixture(autouse=True)
@@ -46,6 +47,7 @@ def _reseal(d):
     assert key is not None, why
     (d / RA.SEAL).unlink()
     RA._seal(d, json.loads((d / "archive.json").read_text())["run"], key)
+    recommit(d)                                     # CP21-03: committed again in the runner's inventory, as it could
 
 
 def _done(store, evidence, base_registry, tmp_path):
