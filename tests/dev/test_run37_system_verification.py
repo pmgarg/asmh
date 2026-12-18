@@ -205,9 +205,10 @@ def test_the_merge_session_of_the_integrated_tree_signs_cli_records_for_the_inte
     store = w.evidence.store(w.p.prj)
     with w.p.store.read() as u:
         view = ReadView(u)
-        cur = system_versions(view, w.p.prj, _system_record(w, ids, merge, mdigest), None, POLICY["digest"],
+        # (checkpoint 23 Fverify-03 setup: the live verifier environment is a required argument; no verifier runs here)
+        cur = system_versions(view, w.p.prj, _system_record(w, ids, merge, mdigest), None, POLICY["digest"], None,
                               product_suite=w.pv.product_suite(w.p.prj))
-        bare = system_versions(view, w.p.prj, _system_record(w, ids, merge, mdigest), None, POLICY["digest"])
+        bare = system_versions(view, w.p.prj, _system_record(w, ids, merge, mdigest), None, POLICY["digest"], None)
     assert evidence_status(rec, cur, store.revoked_ids()) == "CURRENT"
     assert evidence_status(rec, bare, store.revoked_ids()) == "STALE"     # no product suite in force: fail closed
 
@@ -256,7 +257,7 @@ def test_p12_reader_counts_the_cli_records_only_with_the_product_suite(w):
         "evidence": [], "sequence": 1}, project_id=w.p.prj, actor=dict(INTEGRATION_CONTROLLER),
         idempotency_key="baseline:test")
     kw = dict(evidence_store_of=w.evidence.store, protected_store_of=lambda pid: None, evidence_status=evidence_status,
-              policy_digest_of=lambda pid: POLICY["digest"])
+              policy_digest_of=lambda pid: POLICY["digest"], environment_digest_of=None)   # Fverify-03 setup
     with_pv, without = system_evidence(product_suite_of=w.pv.product_suite, **kw), system_evidence(**kw)
     with w.p.store.read() as u:
         assert with_pv(ReadView(u), w.p.prj) == ["PASS"]

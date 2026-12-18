@@ -130,7 +130,10 @@ ROUTE_REASON_KINDS: Mapping[str, str] = {
         # requirement version than the design was compiled from, no assertion, a hardware need written in text, and
         # text whose meaning for a need class is unresolved (clarification needed: never routed as covered)
         "NEED_CRITERION_MAPPING", "NEED_CRITERION_CURRENT", "NEED_ASSERTION", "NEED_HARDWARE",
-        "NEED_CLARIFICATION")},
+        "NEED_CLARIFICATION",
+        # checkpoint 23 full review Fverify-01: a NON_FUNCTIONAL requirement (or any requirement with an ISO/IEC 25010
+        # quality characteristic or a measurable target) needs a measurable-acceptance harness no phase 1 route has
+        "NEED_NFR_ACCEPTANCE")},
 }
 
 
@@ -348,6 +351,42 @@ def _strings(value: Any) -> list[str]:
     return [str(value)] if value is not None else []
 
 
+# checkpoint 23 full review Fverify-01: the approved requirement record, not only its criteria, states what must be
+# verified (K5 requirement.schema.json: statement, kind; for NON_FUNCTIONAL also quality_characteristic and target).
+# Every criterion text carries its requirement's binding with those fields, read from the same committed APPROVED
+# record as its version (criterion_text_entry, the one builder), and routing scans them like criterion text.
+REQUIREMENT_KINDS = ("BUSINESS", "FUNCTIONAL", "NON_FUNCTIONAL")
+REQUIREMENT_TEXT_FIELDS = ("statement", "quality_characteristic", "target")
+
+
+def criterion_text_entry(criterion: Mapping, requirement_id: str, version: Any, requirement: Mapping) -> dict:
+    """One approved criterion text as routing reads it: the criterion's id and given/when/then, and the binding of the
+    requirement it belongs to {id, version, kind, statement, quality_characteristic, target}, every field taken from
+    the same committed requirement record (``requirement``: its data) as the version (no field from anywhere else)."""
+    return {**{k: criterion.get(k) for k in ("id", "given", "when", "then")},
+            "requirement": {"id": requirement_id, "version": int(version), "kind": requirement.get("kind"),
+                            **{k: requirement.get(k) for k in REQUIREMENT_TEXT_FIELDS}}}
+
+
+def _requirement_strings(t: Any) -> list[str]:
+    """The requirement-level texts (statement, quality characteristic, target) of a criterion text's binding."""
+    req = t.get("requirement") if isinstance(t, Mapping) else None
+    if not isinstance(req, Mapping):
+        return []
+    return [str(req.get(k)) for k in REQUIREMENT_TEXT_FIELDS if isinstance(req.get(k), str) and req.get(k).strip()]
+
+
+def _nfr(t: Any) -> str | None:
+    """Why the criterion's requirement is a non-functional one (None: it is not)."""
+    req = t.get("requirement") if isinstance(t, Mapping) else None
+    if not isinstance(req, Mapping):
+        return None
+    if req.get("kind") == "NON_FUNCTIONAL":
+        return f"NON_FUNCTIONAL requirement {req.get('id')} v{req.get('version')}"
+    extra = [k for k in ("quality_characteristic", "target") if str(req.get(k) or "").strip()]
+    return f"requirement {req.get('id')} v{req.get('version')} with a {' and a '.join(extra)}" if extra else None
+
+
 def _need_segments(obligation: Mapping, criteria_texts: Mapping | None) -> list[str]:
     """C1-04: the texts _need_text reads, one segment per string and case kept (a segment starts a sentence)."""
     contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
@@ -356,7 +395,7 @@ def _need_segments(obligation: Mapping, criteria_texts: Mapping | None) -> list[
     for c in obligation.get("criteria") or () if criteria_texts else ():
         t = criteria_texts.get(c)
         if isinstance(t, Mapping):
-            segs += [str(t.get(k) or "") for k in ("given", "when", "then", "text")]
+            segs += [str(t.get(k) or "") for k in ("given", "when", "then", "text")] + _requirement_strings(t)
         elif t is not None:
             segs.append(str(t))
     return [" ".join(s.split()) for s in segs if s and s.strip()]
@@ -705,7 +744,8 @@ def _criteria_text(obligation: Mapping, criteria_texts: Mapping) -> str:
     for c in obligation.get("criteria") or ():
         t = criteria_texts.get(c)
         if isinstance(t, Mapping):
-            out.append(" ".join(str(t.get(k) or "") for k in ("given", "when", "then", "text")))
+            out.append(" ".join([str(t.get(k) or "") for k in ("given", "when", "then", "text")]
+                                + _requirement_strings(t)))
         elif t is not None:
             out.append(str(t))
     return " ".join(out)
@@ -871,7 +911,11 @@ def criteria_mapping_problem(obligation: Mapping, compilation: Mapping, criteria
             continue
         rid, ver = str(req.get("id")), req.get("version")
         owner, dot, _ac = c.partition(".")
-        if dot and owner.startswith("req_") and owner != rid:
+        if req.get("kind") not in REQUIREMENT_KINDS or not str(req.get("statement") or "").strip():
+            # Fverify-01: a binding without its requirement's kind and statement hides the requirement-level needs
+            stale.append(f"{c} (its requirement binding carries no requirement kind/statement "
+                         f"(kind {req.get('kind')!r}), so the requirement's own needs cannot be checked)")
+        elif dot and owner.startswith("req_") and owner != rid:
             stale.append(f"{c} (text bound to another requirement {rid})")
         elif rid not in pins:
             stale.append(f"{c} (requirement {rid} v{ver} is not a requirement version the design compiled from)")
@@ -931,15 +975,20 @@ def _field_needs(route: str, obligation: Mapping, criteria_texts: Mapping) -> li
     contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
     trigger = contract.get("trigger") if isinstance(contract.get("trigger"), Mapping) else {}
     assertions = [a for a in contract.get("assertions") or () if isinstance(a, Mapping)]
-    crit_text = []
+    crit_text, req_text, nfr = [], [], []
     for c in obligation.get("criteria") or () if isinstance(obligation.get("criteria"), (list, tuple)) else ():
         t = criteria_texts.get(c) if isinstance(c, str) else None
         if isinstance(t, Mapping):
             crit_text += [str(t.get(k) or "") for k in ("given", "when", "then", "text")]
+            req_text += _requirement_strings(t)
+            if why := _nfr(t):
+                nfr.append(f"{c} ({why})")
         elif t is not None:
             crit_text.append(str(t))
     fields = [
         ("criteria", "the text of a criterion it covers", _norm_text(crit_text)),
+        # Fverify-01: the statement / quality characteristic / target of the requirement a covered criterion belongs to
+        ("criteria", "the statement or target of a requirement it verifies", _norm_text(req_text)),
         ("scenario", "its scenario step, preconditions or fixtures",
          _norm_text([obligation.get("scenario_step"), contract.get("preconditions"), contract.get("fixtures")])),
         ("input", "its inputs or trigger payload", _data_text([contract.get("inputs"), trigger.get("payload")])),
@@ -949,6 +998,12 @@ def _field_needs(route: str, obligation: Mapping, criteria_texts: Mapping) -> li
         ("cleanup", "its cleanup", _norm_text(contract.get("cleanup"))),
     ]
     out = [(cls, _text_need(route, oid, where, text)) for cls, where, text in fields]
+    # Fverify-01 (FR-VR-29): an NFR's acceptance is a measurable bound (latency, load, availability, ...); no phase 1
+    # route measures one, so it is never routed as covered: a capability gap (P07 escalates it to the owner)
+    out.append(("criteria", _r("NEED_NFR_ACCEPTANCE", f"{oid}: it verifies {'; '.join(nfr)}, whose measurable "
+                                                      "acceptance (quality characteristic and target) needs a "
+                                                      f"measurement harness the {route} route does not have")
+                if nfr else None))
     timed = [a.get("subject") for a in assertions if _SUBJECT_TIMING_RE.search(_data_text(a.get("subject")))]
     out.append(("timing", _r("NEED_TIMING", f"{oid}: assertion subject(s) {timed} observe elapsed time, which needs a "
                                             "latency-qualified harness") if timed else None))

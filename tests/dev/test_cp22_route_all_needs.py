@@ -34,6 +34,7 @@ from asmh.verify.api import validate_design_compilation
 from asmh.verify.capabilities import (BLACK_BOX_TEST, IN_PROCESS_TEST, PRODUCT_JOURNEY, UNRESOLVED, design_routes,
                                       obligation_route, route_needs, route_problem_for_test, unroutable)
 from asmh.verify.protected_store import CONTROLLER
+from tests.dev.cp23_neutral_texts import NEUTRAL_REQUIREMENT
 from tests.dev import test_verify_protected_store as PS
 from tests.dev.test_cp20_product_qualification_scope import Product
 from tests.dev.test_design_stage import NOW, World, _no_request_in_these_fixtures, preds  # noqa: F401
@@ -93,7 +94,8 @@ def design(obligations, *, interfaces=INTERFACES, project_id=PRJ, versions=((R, 
 def text(given="a running service", when="a client sends POST /readings", then="the response is 201"):
     # CP23 (CP22-05) setup: the production texts (design_stage.approved_criterion_texts, product_loop.criteria_texts)
     # carry the requirement version they are current at; routing compares it with the design's requirement_versions
-    return {"given": given, "when": when, "then": then, "requirement": {"id": R, "version": 1}}
+    # (checkpoint 23 Fverify-01 setup: and the requirement's kind and statement, as the production binding has them)
+    return {"given": given, "when": when, "then": then, "requirement": {"id": R, "version": 1, **NEUTRAL_REQUIREMENT}}
 
 
 # the approved criteria's given/when/then; AC6..AC9 need what no phase 1 route has, written ONLY in the criterion

@@ -1763,11 +1763,16 @@ def _design(rows: list[dict]) -> Mapping | None:
 
 
 def _criteria(rows: list[dict]) -> dict[str, dict]:
+    """The approved criteria texts of the archived run, in the production shape (asmh.verify.api.criterion_text_entry:
+    Fverify-01, the requirement's kind, statement, quality characteristic and target are routed too)."""
+    from asmh.verify.api import criterion_text_entry
     out = {}
     for r in rows:
         if r["type"] == "requirement" and r["state"] == "APPROVED":
-            for c in r["data"].get("acceptance_criteria") or ():
-                out[c["id"]] = {k: c.get(k) for k in ("given", "when", "then")}
+            d = r["data"]
+            rid = r.get("entity_id") or r.get("id") or d.get("id")
+            for c in d.get("acceptance_criteria") or ():
+                out[c["id"]] = criterion_text_entry(c, rid, d.get("version", r.get("version", 1)), d)
     return out
 
 

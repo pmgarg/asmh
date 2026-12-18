@@ -595,6 +595,11 @@ class ControlPlane:
     # registered by that project's verification plane (`register_vacuity`); a project with none is not run, so its
     # vacuity stays NOT_RUN and the operator's rule v6 refuses the TEST_REVIEW (fail closed)
     vacuity_ports: dict = field(default_factory=dict)
+    # checkpoint 23 full review Fverify-03: project id -> (versions, system_evidence) of that project's verification
+    # plane, its readers bound to the plane's live EnvironmentCurrency (register_currency). For a registered project
+    # they replace the free `current_versions_of` / `system_evidence` kwargs at T12, T22, P10 and P12; the qualified
+    # trial runner refuses a project whose registered readers are not its plane's env-bound ones
+    currency_ports: dict = field(default_factory=dict)
     # D's persistent tier-2 store (review A4/RC3): with `protected_root` and no explicit protected_store_of, every
     # project's store is persistent_protected_store(root, ...) (SQLite, sealed, controller-only location; refused when
     # the root is inside or contains any of `sandbox_roots`, the roots every run sandbox and workspace lives under)
@@ -689,7 +694,7 @@ class ControlPlane:
                  ("A", self.task_effects.guards()), ("A", self.capabilities.guards()),
                  ("A", ControlPredicates(directory=self.directory, approval_ok=self._approval_ok,
                                          brownfield_verified=self.brownfield_verified,
-                                         system_evidence=self.system_evidence,
+                                         system_evidence=self._system_evidence,
                                          runtime_manifest=self.runtime_manifest or runtime_manifest_of_records,
                                          retirement_evidence=self.retirement_evidence,
                                          system_failure=system_failure).predicates()),
@@ -699,8 +704,7 @@ class ControlPlane:
                  ("B", self.approval_guards.guards()),
                  ("A+B", {n: dispatch_by_machine(n, ps) for n, ps in scoped.items()}),
                  ("B", trace_guards(self._trace_versions)),
-                 ("B", evidence_guards(self.evidence_store_of or (lambda _pid: None),
-                                       self.current_versions_of or (lambda _pid, _d: CurrentVersions()))),
+                 ("B", evidence_guards(self.evidence_store_of or (lambda _pid: None), self._current_versions)),
                  ("C", REQUIREMENT_GUARDS), ("C", CapabilityRegister().guards()), ("C", dict(self.runtime_guards)),
                  ("D", self._verification_guards()), ("D", dict(DEFECT_GUARDS)))
         for owner, part in parts:
@@ -1126,7 +1130,7 @@ class ControlPlane:
                     return False, "no obligation set recorded by the verification controller"
                 pid = d.get("project_id") or ctx.command.project_id        # review A08: only observations that
                 store = self.evidence_store_of(pid) if self.evidence_store_of else None   # resolve in B's store
-                current = self.current_versions_of(pid, d) if self.current_versions_of else CurrentVersions()
+                current = self._current_versions(pid, d)
                 observed = resolved_observations(obs["observed"], store, current, candidate=obs["candidate"],
                                                  evidence_status=evidence_status)
                 out = verification_outcome(obs["expected"], observed, ctx.entity.data.get("kind"),
@@ -1154,8 +1158,7 @@ class ControlPlane:
                 **{n: recovery(n) for n in RECOVERY_GUARDS},
                 # S1.16.1: no_unresolved_gap (T12), candidate_current (T22) over the same store and versions
                 **task_verification_guards(evidence_store_of=self.evidence_store_of or (lambda _pid: None),
-                                           current_versions_of=self.current_versions_of
-                                           or (lambda _pid, _d: CurrentVersions()),
+                                           current_versions_of=self._current_versions,
                                            evidence_status=evidence_status)}
 
     def _trace_versions(self, view, project_id: str):
@@ -1170,7 +1173,7 @@ class ControlPlane:
         # naming it), as the capability register reads them (_store_criterion_results, SR-17). With the project's
         # LATEST build task's versions only, the evidence of every earlier task of a multi-task increment named
         # another candidate, was never CURRENT, and P10's trace report stayed INCOMPLETE for good.
-        builds = self._verified_builds(view, project_id) if self.current_versions_of is not None else {}
+        builds = self._verified_builds(view, project_id) if self.versions_provider(project_id) is not None else {}
         by_criterion: dict[str, Callable[[str, str], str | None]] = {}
 
         def evidence(t: str, i: str) -> str | None:
@@ -1183,7 +1186,7 @@ class ControlPlane:
                 return project(t, i)
             if crit not in by_criterion:
                 by_criterion[crit] = evidence_node_versions(
-                    store, self.current_versions_of(project_id, builds[crit][1]), revoked)
+                    store, self._current_versions(project_id, builds[crit][1]), revoked)
             return by_criterion[crit](t, i)
 
         def extra(t: str, i: str):
@@ -1210,13 +1213,13 @@ class ControlPlane:
     def _project_versions(self, view, project_id: str) -> CurrentVersions | None:
         """The versions in force for the project's increment: those of its latest verified build task (D's
         verification_versions over that task's verification job). No build verified yet, or no provider: None."""
-        if self.current_versions_of is None:
+        if self.versions_provider(project_id) is None:
             return None
         builds = self._verified_builds(view, project_id)
         if not builds:
             return None
         _, data = max(builds.values(), key=lambda b: b[0])
-        return self.current_versions_of(project_id, data)
+        return self._current_versions(project_id, data)
 
     def trace_maintainer(self) -> Any:
         """B's trace maintenance (P10 trace_report_complete): one step per conductor round derives realises links
@@ -1256,7 +1259,7 @@ class ControlPlane:
         out: dict[str, tuple[str | None, list[str]]] = {}
         for crit in criteria:
             task_data = builds.get(crit, (None, {}))[1]
-            current = self.current_versions_of(project_id, task_data) if self.current_versions_of else CurrentVersions()
+            current = self._current_versions(project_id, task_data)
             rid = criterion_requirement(crit)
             req = view.projection("requirement", rid)
             if req is None:
@@ -1610,8 +1613,7 @@ class ControlPlane:
         store = self.evidence_store_of(project_id) if self.evidence_store_of else None
         if store is None:
             raise PreconditionFailed(f"no evidence store composed for {project_id}: a baseline cannot be verified")
-        current = (self.current_versions_of(project_id, dict(task_data or {})) if self.current_versions_of
-                   else CurrentVersions())
+        current = self._current_versions(project_id, dict(task_data or {}))
         return start_increment(baseline, evidence_store=store, current=current, repo=repo, workspace=workspace,
                                approval_current=self.intake_approval_current(project_id))
 
@@ -2256,6 +2258,30 @@ class ControlPlane:
         (PlaneLock.released: only where this thread holds the plane lock once, i.e. no store call or other critical
         section of its own is open)."""
         vacuity_run(store, PROTECTED_CONTROLLER, handle, executor, port=port, released=self.mutations.released)
+
+    def register_currency(self, project_id: str, versions: Callable[[str, Mapping], Any],
+                          system_evidence: Callable[[Any, str], Any]) -> None:
+        """Checkpoint 23 full review Fverify-03: the currency readers of ONE project, composed by its verification
+        plane over its live EnvironmentCurrency (task/merge versions and P12 system evidence)."""
+        if not isinstance(project_id, str) or not project_id or not callable(versions) or not callable(system_evidence):
+            raise ValidationError("register_currency: a project id and both readers are required")
+        self.currency_ports[project_id] = (versions, system_evidence)
+
+    def versions_provider(self, project_id: str) -> Callable[[str, Mapping], Any] | None:
+        """The project's current_versions_of: its plane's registered reader, else the free kwarg (None: none)."""
+        port = self.currency_ports.get(project_id)
+        return port[0] if port else self.current_versions_of
+
+    def _current_versions(self, project_id: str, task_data: Mapping) -> Any:
+        fn = self.versions_provider(project_id)
+        return fn(project_id, task_data) if fn is not None else CurrentVersions()
+
+    def _system_evidence(self, view: Any, project_id: str) -> Any:
+        """P12's system evidence reader of the project (registered plane reader first); none composed: no outcome,
+        so P12 refuses (fail closed)."""
+        port = self.currency_ports.get(project_id)
+        fn = port[1] if port else self.system_evidence
+        return fn(view, project_id) if fn is not None else []
 
     def register_vacuity(self, project_id: str, executor: Any, port_of: Callable[[], int]) -> None:
         """Cold review N2-15: the null-candidate vacuity port of ONE project (its verification plane's isolated executor

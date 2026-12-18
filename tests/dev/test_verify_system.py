@@ -29,7 +29,9 @@ def s(producer, verifier, tmp_path):  # noqa: F811
     assert act["action"] == "T12", act
     b.sys = SystemVerification(b.p.eng, b.verifier, b.vc.publisher, b.p.clock.iso)
     b.read = system_evidence(evidence_store_of=b.evidence.store, protected_store_of=lambda pid: b.store,
-                             evidence_status=evidence_status, policy_digest_of=lambda pid: POLICY["digest"])
+                             evidence_status=evidence_status, policy_digest_of=lambda pid: POLICY["digest"],
+                             # checkpoint 23 Fverify-03 setup: the live environment (the executor's identity now)
+                             environment_digest_of=b.versions_env)
     b.sjobs = system_jobs(b.p.eng, repo_of=lambda pid: b.repo, product_of=lambda pid: PRODUCT,
                           protected_store_of=lambda pid: b.store)
     yield b

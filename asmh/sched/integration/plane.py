@@ -171,6 +171,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                                                         policy_digest_of=policy_digest_of,
                                                         environment_digest_of=env_of)
     if not merges:
+        _register_currency(cp, plane)
         return plane
     _need(host=host, repo_name=repo_name, policy_allows=policy_allows, human_roles=human_roles, qa_signers=qa_signers)
     (work / "product").mkdir(parents=True, exist_ok=True)
@@ -208,7 +209,37 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
                                      job_of=lambda t: build_job({"subject": {"id": t}}), clock=cp.clock.iso, product=pv,
                                      waits=getattr(cp, "waits", None),               # checkpoint 23 B7
                                      **({"candidate_source_of": candidate_source_of} if candidate_source_of else {}))
+    _register_currency(cp, plane)
     return plane
 
 
-__all__ = ["PLANE_FORMAT", "VerificationPlane", "verification_plane"]
+def _register_currency(cp: Any, plane: Any) -> None:
+    """Checkpoint 23 full review Fverify-03: the control plane's T12/T22/P10/P12 currency readers of this project are
+    the plane's env-bound ones (never a free constructor kwarg that may read the record's own environment)."""
+    reg = getattr(cp, "register_currency", None)
+    if callable(reg):
+        reg(plane.project_id, plane.versions, plane.system_evidence)
+
+
+def currency_problem(cp: Any, plane: Any) -> str | None:
+    """Why the control plane's currency readers of the plane's project are not the plane's readers bound to the
+    plane's own live verification environment (None: they are). The qualified trial runner refuses on any."""
+    env = getattr(plane, "environment", None)
+    current = getattr(env, "current_digest", None)
+    if current is None:
+        return "the verification plane composes no live verification environment (Fverify-03)"
+    port = (getattr(cp, "currency_ports", None) or {}).get(getattr(plane, "project_id", None))
+    if port is None:
+        return f"no currency readers of project {plane.project_id} are registered on the control plane (Fverify-03)"
+    if port[0] is not plane.versions or port[1] is not plane.system_evidence:
+        return (f"the control plane's currency readers of project {plane.project_id} are not its verification "
+                "plane's (Fverify-03)")
+    for name, fn in (("task/merge versions", plane.versions), ("system evidence", plane.system_evidence),
+                     ("product qualification", getattr(plane, "product_qualification", None))):
+        if getattr(fn, "environment_digest_of", None) != current:
+            return (f"the {name} currency reader of project {plane.project_id} is not bound to the plane's live "
+                    "verification environment (Fverify-03)")
+    return None
+
+
+__all__ = ["PLANE_FORMAT", "VerificationPlane", "currency_problem", "verification_plane"]

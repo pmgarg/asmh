@@ -225,8 +225,19 @@ class VerificationController:
             self._jobs[task_id] = job
         pid = p.data["project_id"]
         expected = [dict(e) for e in expected]
-        from asmh.verify.build_jobs import current_unrouted
-        unrouted = current_unrouted(self.engine, pid, [e.get("id") for e in expected])
+        from asmh.verify.build_jobs import committed_task_expected, current_unrouted, expected_set_problem
+        # Fverify-02: the expected set is derived from committed state (task + current design), never the caller's
+        committed = committed_task_expected(self.engine, task_id)
+        mismatch = expected_set_problem(expected, committed) if committed is not None else None
+        if mismatch:
+            job.done.set()
+            with self._lock:
+                if self._jobs.get(task_id) is job:
+                    self._jobs.pop(task_id, None)
+            raise PolicyDenied(f"verification refused: {mismatch} (Fverify-02: the committed set is verified, "
+                               "never a caller's)")
+        unrouted = current_unrouted(self.engine, pid, committed if committed is not None
+                                    else [e.get("id") for e in expected])
         if unrouted:
             # CP22-05: re-checked here from committed state whoever built the job (no alternate route): refused before
             # any attempt or verifier call; the worker takes the bounded refusal route (_verification_error)

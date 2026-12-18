@@ -340,6 +340,11 @@ class QualifiedTrialRunner:
         if not callable(pq):
             raise PolicyDenied(f"the verification plane of {pid} composes no product qualification: the qualification "
                                f"test review has no complete product to review (CP20-02)")
+        # checkpoint 23 full review Fverify-03: T12/T22/P10/P12 read currency through the plane's env-bound readers
+        from asmh.sched.api import currency_problem
+        why = currency_problem(self.cp, plane)
+        if why:
+            raise PolicyDenied(f"trial project {pid}: environment currency is not bound: {why}")
         # cold review P2-10: bound for THIS project only (one review serves every trial project of the runner; a
         # shared attribute would let the plane composed last answer for every project)
         self.test_review.bind_product_qualification(pid, pq)
