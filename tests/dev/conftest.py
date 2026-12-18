@@ -25,6 +25,14 @@ def _runner_reservation_registry(request, monkeypatch, tmp_path_factory):
                        str(tmp_path_factory.mktemp("reservation-registry") / "consumed-reservations.json"))
 
 
+@pytest.fixture(autouse=True)
+def _lock_order_check(monkeypatch):
+    """Cold review 4 N4-06: every control plane a test composes runs the debug lock-order checker (plane lock -> state
+    store -> protected store; asmh.sched.composition.PlaneLock.check_order): a thread that takes a lock out of order
+    raises LockOrderViolation, so an inversion fails the test that reaches it instead of deadlocking a trial later."""
+    monkeypatch.setenv("ASMH_LOCK_ORDER_CHECK", "1")
+
+
 @pytest.fixture
 def real_policy_register():
     return None

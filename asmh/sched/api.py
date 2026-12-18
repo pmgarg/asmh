@@ -20,13 +20,13 @@ from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.sched.design_stage import (RESEARCH_PLAN, approved_criteria, compilation_of, current_design_record,
                                      derive_coverage, spec_denial, spec_review_failure)
 from asmh.sched.budget import BUDGET_EXHAUSTED, FIRST_CALL_FLOOR, BudgetControl, budget_reserved
-from asmh.sched.turns import SANDBOX_WORKER, sandbox_worker
+from asmh.sched.turns import SANDBOX_WORKER, sandbox_worker, vacuity_run
 from asmh.sched.convergence import HOLD_REASON, ProjectCapabilities, convergence, derive_status
 from asmh.sched.replanner import DEPENDENCY_TYPES, Replanner, task_dependencies
 from asmh.sched.scheduler import (BACKOFF_BASE_S, BACKOFF_CAP_S, Scheduler, backoff_cap, SchedulerGuards, VERIFICATION_CONTROLLER, allowed_task_kinds,
                                   criterion_requirement, critical_path, task_kinds)
 
-__all__ = ["SANDBOX_WORKER", "sandbox_worker", "spec_denial", "spec_review_failure", "CANCEL_TIMEOUT_S", "CancellationController", "EXPIRY_LIMIT", "HEARTBEAT", "LEASE_TTL", "LeaseManager", "LeaseView", "lease_of", "Scheduler",
+__all__ = ["SANDBOX_WORKER", "sandbox_worker", "vacuity_run", "spec_denial", "spec_review_failure", "CANCEL_TIMEOUT_S", "CancellationController", "EXPIRY_LIMIT", "HEARTBEAT", "LEASE_TTL", "LeaseManager", "LeaseView", "lease_of", "Scheduler",
            "SchedulerGuards", "VERIFICATION_CONTROLLER", "allowed_task_kinds", "critical_path", "task_kinds",
            "CONTROL_PLANE", "ProjectLifecycle", "approved_requirement_refs", "fire_project", "criterion_requirement",
            "MAX_OBJECTIVES", "PLANNING_MEMBERS", "PlannerAdmission", "Rejected", "body_problems", "kahn_acyclic",

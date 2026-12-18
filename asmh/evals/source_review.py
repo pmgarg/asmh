@@ -30,6 +30,7 @@ import hashlib
 import json
 import subprocess
 import time
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -250,10 +251,17 @@ class RunnerSourceReviewer:
             return known
         d.mkdir(parents=True, exist_ok=True)
         tar, tmp = d / SOURCE_FILE, temp_name(d / SOURCE_FILE)
+        # cold review 4 N4-02: the export (up to 120 s) runs in the conductor's human turn; it reads only the product
+        # repository and writes only this review's folder, so it runs without the plane's mutation lock
+        # (PlaneLock.released), and the live runs' heartbeats, proposals and results are answered meanwhile. The
+        # packet binds the record as read before (its snapshot and checklist digests); the decision is applied by
+        # HumanJudgedReview, which re-checks the review as it is then
+        lock = getattr(getattr(self.p, "cp", None), "mutations", None)
         try:
-            out = subprocess.run(["git", "-C", str(self.repo), "archive", "--format=tar", "-o", str(tmp),
-                                  str(rec["commit"])], capture_output=True, timeout=120,
-                                 env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"})
+            with lock.released() if lock is not None else nullcontext():
+                out = subprocess.run(["git", "-C", str(self.repo), "archive", "--format=tar", "-o", str(tmp),
+                                      str(rec["commit"])], capture_output=True, timeout=120,
+                                     env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"})
             if out.returncode != 0:
                 raise ValidationError(f"cannot export commit {rec.get('commit')}: "
                                       f"{out.stderr.decode(errors='replace')[:200]}")

@@ -232,15 +232,17 @@ def test_the_review_has_no_vacuity_executor_or_port_of_its_own():
         QualificationTestReview(cp, "/x", None, criterion_of=lambda pid, c: None, vacuity_port=9000)
 
 
-def test_a_project_without_its_own_vacuity_port_runs_nothing_and_the_packet_is_refused():
+def test_a_project_without_its_own_vacuity_port_runs_nothing_and_the_packet_is_refused(monkeypatch):
     """None from the control plane (no plane registered the project): no null candidates are run and a test whose
     vacuity is not verified refuses the packet (fail closed), never run on another project's executor or a default
     port. The same store under a registered project runs them on exactly that project's executor and port."""
     from tests.dev.test_cr0024_test_review_packet import CRITERIA, _store
     s, h1, h2 = _store(verified=False)
     ran = []
-    real = s.vacuity_check
-    s.vacuity_check = lambda c, h, ex, **kw: ran.append((h, ex, kw.get("port"))) or real(c, h, ex, **kw)
+    from asmh.verify.protected_store import VacuityRun
+    real = VacuityRun.run                          # the null candidates run through D's split API only (N4-01)
+    monkeypatch.setattr(VacuityRun, "run", lambda job, ex, **kw: ran.append((job.handle, ex, kw.get("port")))
+                        or real(job, ex, **kw))
     obligations = {r["obligation_id"] for r in s.inventory(TRP.CONTROLLER, purpose="t")}
     scope = {"qualifying": True, "candidate": "c" * 40, "digest": "sha256:" + "0" * 64,
              "protected_suite": s.suite_digest(), "evidence": {ob: [f"evd_{ob}"] for ob in obligations}}
