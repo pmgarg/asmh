@@ -55,6 +55,7 @@ def risks(engine, clock):
 
 # ------------------------------------------------------------------------------------------------------- risks
 def test_at_fr_pol_13_high_residual_without_acceptance_fails_the_gate(risks):
+    """Proves AT-FR-POL-13 (register gate item): HIGH residual unaccepted FAILs."""
     g = risks.gate_item()
     assert g["status"] == "FAIL" and g["unaccepted"] == ["R-1"]
     risks.accept("R-1", actor=OWNER, approval_ref="apr_01J00000000000000000000009", rationale="mitigated to cache "
@@ -120,6 +121,7 @@ def qrec(identity):
 
 
 def test_at_fr_pol_13_unqualified_supplier_is_refused(engine):
+    """Proves AT-FR-POL-13: an unqualified supplier is refused."""
     s = SupplierRegister(engine, project_id=PRJ)
     with pytest.raises(PolicyDenied, match="not qualified"):
         s.require("MODEL", "api.anthropic.com")
@@ -225,6 +227,7 @@ def ok(cid):
 
 
 def test_sr25_mandatory_feasibility_filters_before_weighted_scoring():
+    """Proves AT-FR-POL-13: SR-25 feasibility semantic test."""
     cheap = alt("embedded", {"COST": 9.0}, [ok("SEC-1"), {"constraint_id": "RES-EU", "mandatory": True,
                                                             "verdict": "FAIL", "evidence": ["chk_2"]}])
     unknown = alt("serverless", {"COST": 8.0}, [ok("SEC-1"), {"constraint_id": "RES-EU", "mandatory": True,
