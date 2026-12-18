@@ -17,6 +17,11 @@ a phase 4 capability (calibrated_judge), so in phase 1 a HUMAN decides it:
   apply. The evaluation operator, services and agent roles are refused. A verdict counts only when the approval is
   decided by the same human who recorded it and still binds the same digests.
 * Nothing here is ever produced on a person's behalf: no stand-in, no synthetic decision, no default PASS.
+* Checkpoint 22 cold review C1-10: a record DECIDED whose approval can no longer carry that decision (it expired, went
+  STALE or was revoked before the decision was finished, or it was decided otherwise than by the person who recorded
+  the verdicts) is superseded (:meth:`HumanJudgedReview.reopen_undecidable`): a new version of the record, status OPEN,
+  the earlier verdict kept under ``superseded`` with the approval and its state. A fresh request is then answered by a
+  fresh decision of a person; the earlier decision is never applied to it (never re-granted).
 """
 from __future__ import annotations
 
@@ -24,7 +29,7 @@ import hashlib
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import PolicyDenied, ReadView, ValidationError, new_id, record_digest, thaw
+from asmh.core.api import Conflict, PolicyDenied, ReadView, ValidationError, new_id, record_digest, thaw
 from asmh.policy.api import binds_digest
 from asmh.verify.jobs import CONTROLLER
 
@@ -92,6 +97,11 @@ class HumanJudgedReview:
         res = self._decided(rid, rec)
         if res is not None:
             return res
+        if self.reopen_undecidable(self.project_id, rid):   # C1-10: half-decided, its request lapsed: asked afresh
+            rec = self._record(rid)
+            res = self._decided(rid, rec)
+            if res is not None:                              # decided meanwhile by another process
+                return res
         apr = self._live_request(rid)
         if apr is None:
             apr = self.approvals.request(
@@ -115,18 +125,34 @@ class HumanJudgedReview:
         got = {str(k): str(v) for k, v in dict(items).items()}
         if set(got) != set(names) or any(v not in VERDICTS for v in got.values()):
             raise ValidationError(f"a verdict ({'/'.join(VERDICTS)}) for exactly every checklist item {names} is needed")
-        apr = self._live_request(record_id, project_id)
-        if apr is None:
-            raise ValidationError(f"no open REVIEW request for judged review {record_id}")
+        who = {"kind": "human", "id": str(principal["id"])}
+        if d.get("status") == "DECIDED" and self.reopen_undecidable(project_id, record_id):
+            # C1-10: its approval can no longer carry the recorded decision: superseded, decided afresh below
+            p = self._record(record_id, project_id)
+            d = thaw(p.data)
+        if d.get("status") == "DECIDED":
+            # checkpoint 22 CP21-01 (equivalent defect): the verdict record commits before the approval decision; a
+            # process lost between the two leaves the record DECIDED and its approval REQUESTED. Only the SAME person
+            # with the SAME verdicts finishes it, on the request the record names; anything else is refused
+            if d.get("decided_by") != who or dict(d.get("items") or {}) != got:
+                raise PolicyDenied(f"judged review {record_id} is decided already by {d.get('decided_by')}: it is "
+                                   "never decided again or otherwise")
+            apr = str(d.get("approval") or "")
+            if not apr or self.approvals.record(apr)["state"] != "REQUESTED":
+                raise ValidationError(f"judged review {record_id} is decided already (approval {apr or None})")
+        else:
+            apr = self._live_request(record_id, project_id)
+            if apr is None:
+                raise ValidationError(f"no open REVIEW request for judged review {record_id}")
         rec = self.approvals.record(apr)
         if rec["binds_digest"] != binds_digest(review_binds(d["snapshot_digest"], d["checklist_digest"])):
             raise PolicyDenied("the review request does not bind this source snapshot and checklist")
-        who = {"kind": "human", "id": str(principal["id"])}
         if d.get("status") != "DECIDED":
+            n = len(d.get("superseded") or ())                # C1-10: one decision per round of the record
             self.engine.put_record(RECORD, record_id, {**d, "status": "DECIDED", "items": got, "decided_by": who,
                                                        "approval": apr, "notes": str(notes)[:2000]},
                                    project_id=project_id, actor=dict(CONTROLLER),
-                                   idempotency_key=f"judged-review-decide:{record_id}",
+                                   idempotency_key=f"judged-review-decide:{record_id}" + (f":{n}" if n else ""),
                                    expected_version=p.version)
         crit = [i["item"] for i in d["checklist"] if i.get("critical")]
         if all(got[c] == "PASS" for c in crit):
@@ -134,6 +160,45 @@ class HumanJudgedReview:
         else:
             self.approvals.deny(apr, who)
         return {"review": record_id, "approval": apr, "items": got}
+
+    def reopen_undecidable(self, project_id: str | None, record_id: str) -> bool:
+        """Checkpoint 22 cold review C1-10: supersede a half-decided record. True when the record was DECIDED but its
+        approval can no longer carry that decision (EXPIRED, STALE or REVOKED, missing, or decided otherwise than by
+        the person who recorded the verdicts: a pre-correction approval without its reviewer among them) and the
+        record is now OPEN again, the earlier verdict kept under ``superseded`` (approval, its state, verdicts, who,
+        notes, why). Never while the approval is still REQUESTED (then only the same person with the same verdicts
+        finishes it) or the decision is complete. Nothing is granted or denied here: B's approvals are untouched, so
+        the earlier decision is never applied to a later request (the next request needs a person's fresh decision).
+        Written through the record's own versioned write (optimistic concurrency; concurrent callers write it once)."""
+        pid = project_id or self.project_id
+        p = self._record(record_id, pid)
+        if p is None or p.data.get("status") != "DECIDED" or self._decided(record_id, p, pid) is not None:
+            return False
+        d = thaw(p.data)
+        apr = str(d.get("approval") or "")
+        a = next((x for x in self._approvals(record_id, pid) if x.entity_id == apr), None) if apr else None
+        if a is not None and a.state == "REQUESTED":
+            return False
+        state = a.state if a is not None else None
+        who = (thaw(a.data.get("approver")) or {}) if a is not None else {}
+        why = (f"its approval {apr} is {state} (it can no longer be decided)" if state in ("EXPIRED", "STALE",
+                                                                                           "REVOKED")
+               else f"its approval {apr} was decided {state} "
+                    + ("without its reviewer" if not who.get("id") else "by another principal")
+               if state in ("GRANTED", "DENIED") else f"its approval {apr or None} does not exist")
+        entry = {"approval": apr or None, "approval_state": state, "items": d.get("items"),
+                 "decided_by": d.get("decided_by"), "notes": d.get("notes", ""),
+                 "reason": f"the verdict was recorded but never decided: {why}; superseded, asked again (C1-10)"}
+        body = {k: v for k, v in d.items() if k not in ("status", "items", "decided_by", "approval", "notes",
+                                                        "superseded", "project_id")}
+        body.update(status="OPEN", superseded=[*(d.get("superseded") or ()), entry])
+        try:
+            self.engine.put_record(RECORD, record_id, body, project_id=pid, actor=dict(CONTROLLER),
+                                   idempotency_key=f"judged-review-supersede:{record_id}:{p.version}",
+                                   expected_version=p.version)
+        except Conflict:                                   # superseded or decided by another process meanwhile
+            pass
+        return True
 
     # ------------------------------------------------------------------ reads
     def live_requests(self, project_id: str | None = None) -> list[str]:
@@ -161,14 +226,14 @@ class HumanJudgedReview:
                       if a.state == "REQUESTED")
         return live[-1][1] if live else None
 
-    def _decided(self, rid: str, rec) -> dict | None:
+    def _decided(self, rid: str, rec, project_id: str | None = None) -> dict | None:
         """The human's verdict when it is complete and authentic: record DECIDED by a human, its approval decided
         (GRANTED or DENIED) by that same human, binding the same digests."""
         d = thaw(rec.data)
         if d.get("status") != "DECIDED":
             return None
         who = d.get("decided_by") or {}
-        a = next((x for x in self._approvals(rid) if x.entity_id == d.get("approval")), None)
+        a = next((x for x in self._approvals(rid, project_id) if x.entity_id == d.get("approval")), None)
         if a is None or a.state not in ("GRANTED", "DENIED"):
             return None
         ad = thaw(a.data)

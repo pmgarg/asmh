@@ -111,14 +111,24 @@ class PolicyEnforcementPoint:
             raise ApprovalRequired("the action needs an approval", decision=d)
         a, project = inp["action"], inp["project"]["id"]
         from asmh.policy.approvals import binds_digest
-        gid = self.approvals.find_grant(project, a["type"], a["target"], a["params_digest"], binds_digest(ask_binds(d)))
+        current = binds_digest(ask_binds(d))
+        gid = self.approvals.find_grant(project, a["type"], a["target"], a["params_digest"], current)
         if gid:
             cite({**d, "approval_id": gid})                # the decision plus the grant that authorises this execution
             return execute(a)
-        prior = self.approvals.scope_outcome(project, a["type"], a["target"], a["params_digest"])
+        # cp22 Fpolicy-02: a request asked under a superseded bundle is STALE, not "waiting" (and its expiry is no
+        # refusal of the current binding): only records bound to the current bundle are an outcome here
+        prior = self.approvals.scope_outcome(project, a["type"], a["target"], a["params_digest"], current)
         if prior and prior[1] in ("DENIED", "EXPIRED"):
-            raise PolicyDenied(f"the approval for this action was {prior[1].lower()} (expiry counts as deny)",
-                               decision=d, approval_id=prior[0])
+            # cp22 Fpolicy-03: the refusal is a DENY of this run's action: logged as its own policy.decided DENY so it
+            # counts toward the run's rejection limit and the same parameters are not retried (FR-POL-08)
+            denied = self.engine.derived_deny(inp, d, f"ask_approval_{prior[1].lower()}")
+            run_id = (inp.get("subject") or {}).get("run_id")
+            msg = f"the approval for this action was {prior[1].lower()} (expiry counts as deny)"
+            if run_id and self.engine.run_denials(run_id) >= self.rejection_limit:
+                raise RejectionLimitReached(msg + "; the run reached its rejection limit and must be suspended",
+                                            decision=denied, approval_id=prior[0], run_id=run_id, suspend_run=True)
+            raise PolicyDenied(msg, decision=denied, approval_id=prior[0])
         if prior:
             raise ApprovalRequired("the action is waiting for its approval", decision=d, approval_id=prior[0])
         ask, subj = d["ask"], inp.get("subject") or {}

@@ -23,19 +23,23 @@ the self-hosted runner has no person inside the process, so this module carries 
   with the qualification test review). A decision file that is not complete JSON is refused only once it has stayed
   unchanged for DECISION_SETTLE_S; a decision is applied once (a decided review is never decided again, whichever
   process asks).
+* Checkpoint 22 cold review C1-10: a review whose verdict record committed but whose approval expired, went STALE or
+  was revoked before the decision was finished is superseded by D (``HumanJudgedReview.reopen_undecidable``: OPEN
+  again, the earlier verdict kept under ``superseded``) and asked afresh. The new packet names the round
+  (``reopened``: how many decisions were superseded), so the earlier signed decision answers another packet and is
+  refused, never applied to the new request; the person signs a fresh decision.
 """
 from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
 import time
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import PolicyDenied, ValidationError, record_digest
+from asmh.core.api import PolicyDenied, ValidationError, record_digest, tar_tree_id, tree_archive
 from asmh.evals.review_files import DECISION_SETTLE_S, install_file, refuse_aside, temp_name, write_json_atomic
 from asmh.evals.reviewers import INDEPENDENT_VERIFIER, OWNER_APPROVER, LoadedCredential, ReviewerTrust
 
@@ -55,17 +59,51 @@ def _now() -> str:
 def make_packet(project_id: str, record_id: str, record: Mapping[str, Any], approval_id: str,
                 source_digest: str) -> dict:
     """What the person reviews: one judged review record (its checklist and the snapshot it is bound to) and the
-    sha256 of the exported source archive."""
-    return {"format": PACKET_FORMAT, "project_id": str(project_id), "record_id": str(record_id),
-            "check": record.get("check"), "family": record.get("family"),
-            "commit": record.get("commit"), "tree": record.get("tree"),
-            "snapshot_digest": record["snapshot_digest"], "checklist_digest": record["checklist_digest"],
-            "checklist": [dict(i) for i in record.get("checklist") or ()],
-            "criteria": list(record.get("criteria") or ()), "source_archive_sha256": str(source_digest)}
+    sha256 of the exported source archive. C1-10: a record whose earlier decision was superseded names the round
+    (``reopened``), so a decision signed for an earlier round never verifies against this packet."""
+    packet = {"format": PACKET_FORMAT, "project_id": str(project_id), "record_id": str(record_id),
+              "check": record.get("check"), "family": record.get("family"),
+              "commit": record.get("commit"), "tree": record.get("tree"),
+              "snapshot_digest": record["snapshot_digest"], "checklist_digest": record["checklist_digest"],
+              "checklist": [dict(i) for i in record.get("checklist") or ()],
+              "criteria": list(record.get("criteria") or ()), "source_archive_sha256": str(source_digest)}
+    reopened = _reopened(record)
+    if reopened:
+        packet["reopened"] = reopened
+    return packet
+
+
+def _reopened(record: Mapping[str, Any]) -> int:
+    """How many decisions of the judged review record were superseded (C1-10)."""
+    return len(record.get("superseded") or ())
 
 
 def packet_digest(packet: Mapping[str, Any]) -> str:
     return record_digest(dict(packet))
+
+
+def _write_export(tmp: Path, data: bytes) -> None:
+    """The exported archive to its new temporary name (made durable and installed by install_file)."""
+    with open(tmp, "xb") as fh:
+        fh.write(data)
+
+
+def verify_source_archive(packet: Mapping[str, Any], data: bytes) -> list[str]:
+    """Checkpoint 22 FEVALS-01: the paths of the packet's ``source.tar`` (``data``) once it is shown to be the packet's
+    archive (its sha256) AND the exact tree the packet names (the git tree id recomputed from the archive alone:
+    every tracked file, byte for byte, nothing left out or rewritten). Anything else is refused before the person is
+    shown any source."""
+    want = str(packet.get("source_archive_sha256") or "")
+    if hashlib.sha256(data).hexdigest() != want:
+        raise ValidationError("source.tar is not the archive this packet names (sha256 differs); nothing shown")
+    tree = packet.get("tree")
+    if not isinstance(tree, str) or not tree:
+        raise ValidationError("the packet names no tree: its source cannot be checked; nothing shown")
+    got, paths = tar_tree_id(data, tree)
+    if got != tree:
+        raise ValidationError(f"source.tar holds tree {got}, not the packet's tree {tree}: files are missing or "
+                              "changed; nothing shown")
+    return paths
 
 
 def _items_problem(packet: Mapping[str, Any], items: Mapping[str, Any]) -> str | None:
@@ -200,8 +238,16 @@ class RunnerSourceReviewer:
             return self.op.decide(a)
         rid, pid = str(subj.get("id")), str(a.get("project_id"))
         rec = self._record(rid)
-        if rec is None or rec.get("status") == "DECIDED":
-            return None                     # decided once: never decided again, whichever process asks
+        if rec is None:
+            return None
+        if rec.get("status") == "DECIDED" and not self._unfinished(rec):
+            # C1-10: a verdict whose approval lapsed before it was decided is superseded and asked afresh (D); a
+            # decided review is never decided again, whichever process asks
+            if not self._judged().reopen_undecidable(pid, rid):
+                return None
+            rec = self._record(rid)
+            if rec is None or rec.get("status") == "DECIDED":
+                return None
         d = self.dir / rid
         packet = self._packet(d, pid, rid, rec, str(a.get("id") or ""))
         f = d / DECISION_FILE
@@ -222,9 +268,7 @@ class RunnerSourceReviewer:
         try:
             body = verify_decision(signed, packet, self.trust)
             who = {"kind": "human", "id": str(body["reviewer"]["identity"])}
-            from asmh.verify.api import HumanJudgedReview
-            HumanJudgedReview(self.p.eng, self.p.cp.approvals, human_roles=self.roles).decide(
-                pid, rid, who, body["items"], notes=body.get("notes", ""))
+            self._judged().decide(pid, rid, who, body["items"], notes=body.get("notes", ""))
         except (PolicyDenied, ValidationError, KeyError, TypeError) as exc:
             now = self._record(rid)
             if now is not None and now.get("status") == "DECIDED":
@@ -234,6 +278,21 @@ class RunnerSourceReviewer:
         self.decided.append({"record": rid, "reviewer": who["id"], "items": dict(body["items"])})
         self.log(f"source review {rid}: decided by {who['id']} {dict(body['items'])}")
         return None                         # decided by the person's review itself, not by the conductor
+
+    def _judged(self):
+        from asmh.verify.api import HumanJudgedReview
+        return HumanJudgedReview(self.p.eng, self.p.cp.approvals, human_roles=self.roles)
+
+    def _unfinished(self, rec: Mapping[str, Any]) -> bool:
+        """Checkpoint 22 CP21-01 (equivalent defect): a review whose verdict record committed but whose approval is
+        still REQUESTED (the deciding process was lost between the two writes). The person's signed decision is read
+        and verified again and D finishes it only for that same person and verdicts (HumanJudgedReview.decide)."""
+        apr = rec.get("approval")
+        if not apr:
+            return False
+        with self.p.store.read() as u:
+            a = u.projections.get("approval", str(apr))
+        return a is not None and a.state == "REQUESTED"
 
     def _refuse(self, rid: str, f: Path, raw: bytes, msg: str) -> None:
         """Refused: the decision file is moved aside (durable unique name, its reason beside it) and the refusal the
@@ -247,7 +306,8 @@ class RunnerSourceReviewer:
         pf = d / PACKET_FILE
         known = self._packets.get(rid)
         if known is not None and known["snapshot_digest"] == rec["snapshot_digest"] \
-                and known["checklist_digest"] == rec["checklist_digest"]:
+                and known["checklist_digest"] == rec["checklist_digest"] \
+                and known.get("reopened", 0) == _reopened(rec):
             return known
         d.mkdir(parents=True, exist_ok=True)
         tar, tmp = d / SOURCE_FILE, temp_name(d / SOURCE_FILE)
@@ -256,16 +316,18 @@ class RunnerSourceReviewer:
         # (PlaneLock.released), and the live runs' heartbeats, proposals and results are answered meanwhile. The
         # packet binds the record as read before (its snapshot and checklist digests); the decision is applied by
         # HumanJudgedReview, which re-checks the review as it is then
+        # Checkpoint 22 FEVALS-01: the exact tree of the commit (asmh.core.api.tree_archive: ls-tree and the blobs,
+        # each hashed to its id), never `git archive`, which obeys the candidate's own .gitattributes (export-ignore
+        # hides files, export-subst and eol rewrite them); the commit's tree must be the record's tree
         lock = getattr(getattr(self.p, "cp", None), "mutations", None)
         try:
             with lock.released() if lock is not None else nullcontext():
-                out = subprocess.run(["git", "-C", str(self.repo), "archive", "--format=tar", "-o", str(tmp),
-                                      str(rec["commit"])], capture_output=True, timeout=120,
-                                     env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"})
-            if out.returncode != 0:
-                raise ValidationError(f"cannot export commit {rec.get('commit')}: "
-                                      f"{out.stderr.decode(errors='replace')[:200]}")
-            digest = hashlib.sha256(tmp.read_bytes()).hexdigest()
+                data, tree, _paths = tree_archive(self.repo, f"{rec['commit']}^{{commit}}")
+            if rec.get("tree") is not None and tree != rec.get("tree"):
+                raise ValidationError(f"commit {rec.get('commit')} has tree {tree}, not the record's tree "
+                                      f"{rec.get('tree')}: no packet")
+            _write_export(tmp, data)
+            digest = hashlib.sha256(data).hexdigest()
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
@@ -281,4 +343,4 @@ class RunnerSourceReviewer:
 
 __all__ = ["DECISION_FORMAT", "PACKET_FORMAT", "RunnerSourceReviewer", "SIGNER_ROLES", "SourceReviewPort",
            "confirmation_phrase", "decision_body", "make_packet", "packet_digest", "reviewer_principals",
-           "sign_decision", "verify_decision"]
+           "sign_decision", "verify_decision", "verify_source_archive"]

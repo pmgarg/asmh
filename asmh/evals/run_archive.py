@@ -115,9 +115,42 @@ Checkpoint 21 cold review P2-5 (CP20-04 residuals).
 * Vacuity. The replay counts the cases with PASS authority (bound positives); only they can be a REGRESSION. With none
   the gate cannot detect any false refusal: ``replay`` reports ``vacuous`` and the command prints ``REPLAY GATE
   VACUOUS: 0 bound positives`` (non-blocking, but never a silent PASS).
+
+Checkpoint 21 review CP21-03 (authenticated archive inventory, replay completeness). A seal protects the files of an
+archive that is there; deleting a whole committed ``run-*`` directory, or the whole root, left a replay that passed
+(vacuously), so missing historical authority looked like a first bootstrap. The runner now keeps an inventory of every
+committed format 4 archive (``run-archive-inventory.json`` beside the seal key, outside every archive root): entries
+{seq, prev, op, root, run, digest, at}, each chained to the hash of the one before (a contiguous monotonic sequence),
+the whole MACed with the seal key and written atomically and durably; the archive root carries a MACed copy of the
+head (``inventory-head.json``), so a rolled-back inventory is behind it. Writes and replays hold the runner-wide
+inventory lock. :func:`write_archive` is one transaction: staging -> sealed -> ``prepare`` (digest) -> installed ->
+``commit``; recovery commits an installed archive or puts the previous one back and ``abort``s. The replay
+(:func:`inventory_state`, :func:`archive_problems`) then distinguishes:
+
+  BOOTSTRAP           no key, no inventory, no witness, no sealed history: reported BOOTSTRAP_UNCONFIRMED and NOT ok
+                      (checkpoint 22 cold review C1-05: a wiped runner looks the same) until the owner's explicit
+                      :func:`first_bootstrap` creates the key and the genesis (``by: owner``); then VALID (unsealed
+                      legacy archives, e.g. runs 45/46, replay UNCONFIRMED; the gate says VACUOUS);
+  ARCHIVE_LOST        a committed archive (or its whole root) is missing: blocks;
+  ARCHIVE_INCOMPLETE  a sealed archive the inventory never committed, under another name, an older or replaced copy,
+                      a retired archive brought back, or a committed one now unsealed / re-sealed: blocks;
+  INVENTORY_LOST / INVENTORY_INVALID / INVENTORY_ROLLBACK / KEY_LOST: block (a key without its inventory, or a
+                      self-declared empty one, is never read as "nothing committed").
+
+Checkpoint 22 cold review C1-05: every inventory write also writes a MACed second witness of its head OUTSIDE the
+config directory and every archive root (:func:`witness_path`: ``$ASMH_RUN_ARCHIVE_WITNESS`` or the runner state
+directory). A wipe of the config directory plus the archive root leaves it: the runner is KEY_LOST (never a bootstrap,
+and :func:`first_bootstrap` is refused); a witness ahead of the inventory is INVENTORY_ROLLBACK even when the root's
+head copy was rolled back too. The witness is absent only on a runner from before it (rewritten by the next write).
+
+Owner steps, traceable in the chain and never a source of positive authority: ``record_inventory`` (a runner that
+held a key before the inventory: records only archives verified SEALED with its key), ``retire_archive`` (one
+committed archive, moved under ``retired/``), and ``retire_key`` after a lost key (the old inventory is kept aside and
+named, with every committed archive lost with it, in the new chain's ``rekey`` entry).
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import hmac
 import json
@@ -126,6 +159,7 @@ import re
 import secrets
 import shutil
 import stat
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -153,6 +187,26 @@ QUARANTINE_REASON = "QUARANTINED.json"
 STAGING = ".staging-run-"
 REPLACED = ".replaced-run-"
 VACUOUS = "REPLAY GATE VACUOUS: 0 bound positives"
+INVENTORY = "run-archive-inventory.json"          # CP21-03: beside the seal key, outside the archive tree
+INVENTORY_LOCK = "run-archive-inventory.lock"
+INVENTORY_FORMAT = "asmh-run-archive-inventory/1"
+INVENTORY_HEAD = "inventory-head.json"            # CP21-03: the root's MACed copy of the inventory head (rollback)
+INVENTORY_HEAD_FORMAT = "asmh-run-archive-inventory-head/1"
+INVENTORY_GENESIS_PREV = "sha256:" + "0" * 64
+INVENTORY_GENESIS_OPS = ("genesis", "rekey")
+INVENTORY_OPS = INVENTORY_GENESIS_OPS + ("prepare", "commit", "abort", "baseline_root", "baseline", "retire")
+INV_BOOTSTRAP, INV_VALID, INV_LOST, INV_INVALID, INV_ROLLBACK = (
+    "BOOTSTRAP", "VALID", "INVENTORY_LOST", "INVENTORY_INVALID", "INVENTORY_ROLLBACK")
+# checkpoint 22 cold review C1-05: BOOTSTRAP is never ok by itself (a wiped runner looks the same); a first bootstrap
+# is the owner's explicit act (:func:`first_bootstrap`, ``replay_checks.py --first-bootstrap``), after which the
+# inventory is VALID
+INVENTORY_OK = (INV_VALID,)
+BOOTSTRAP_UNCONFIRMED = "BOOTSTRAP_UNCONFIRMED"
+WITNESS_ENV = "ASMH_RUN_ARCHIVE_WITNESS"           # C1-05: the inventory head's second witness, outside the config dir
+WITNESS = "run-archive-witness.json"
+WITNESS_FORMAT = "asmh-run-archive-witness/1"
+ARCHIVE_LOST = "ARCHIVE_LOST"                     # CP21-03: a committed archive that is not where it was committed
+RETIRED_DIR = "retired"
 _RUN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _REPO = Path(__file__).resolve().parents[2]
 INVALIDATIONS_FORMAT = "asmh-replay-invalidations/1"
@@ -371,12 +425,16 @@ def _key_held() -> bool:
 
 
 def sealed_history(root: Path) -> bool:
-    """This runner has sealed something under ``root``: a legacy manifest or retired-keys record exists, or a ``run-*``
-    directory holds a seal or declares the sealed format. Then a missing or unusable key is KEY_LOST (blocks) and an
+    """This runner has sealed something under ``root``: a legacy manifest, retired-keys record or inventory head exists
+    under it, the runner's archive inventory exists (CP21-03), its archive authority witness exists (C1-05: outside
+    the config directory and every archive root), or a ``run-*`` directory holds a seal or declares the
+    sealed format. Then a missing or unusable key is KEY_LOST (blocks) and an
     unverifiable seal is FOREIGN_KEY (blocks) unless the owner retired it."""
     root = Path(root)
-    if os.path.lexists(root / LEGACY_MANIFEST) or os.path.lexists(root / RETIRED_KEYS):
-        return True
+    if os.path.lexists(root / LEGACY_MANIFEST) or os.path.lexists(root / RETIRED_KEYS) \
+            or os.path.lexists(root / INVENTORY_HEAD) or os.path.lexists(inventory_path()) \
+            or _witness_present():
+        return True                                  # CP21-03: an inventory (or its head copy) is sealed history
     return any(d.is_dir() and (os.path.lexists(d / SEAL) or _format_of(d) == FORMAT) for d in root.glob("run-*"))
 
 
@@ -466,9 +524,14 @@ def _retirable(root: Path, key: bytes | None) -> dict[str, dict]:
     man_key, man = _manifest_claims(root)
     man_foreign = os.path.lexists(root / LEGACY_MANIFEST) and (mine is None or str(man_key) != mine)
     done = retired_keys(root, key)["archives"] if key is not None else {}
+    st = inventory_state(root) if key is not None else None
+    mine_committed = set(st["committed"]) | set(st["pending"]) if st is not None and st["status"] == INV_VALID \
+        else set()
     out: dict[str, dict] = {}
     for d in sorted(root.glob("run-*")):
         if not d.is_dir():
+            continue
+        if _run_of(d) in mine_committed:             # CP21-03: committed under this key: a replaced seal is tampering
             continue
         if os.path.lexists(d / SEAL):
             st = seal_status(d) if key is not None else {"status": KEY_LOST}
@@ -496,13 +559,20 @@ def retire_key(root: Path, *, write: bool = False) -> dict:
                            f"{SEAL_KEY_BYTES} bytes), or move it aside if it is lost, then retire")
     new_key = key is None
     archives = _retirable(root, key)
-    out = {"archives": archives, "new_key": new_key, "written": False}
+    st = inventory_state(root) if key is not None else None
+    refused = sorted(f"run-{r}" for r in (set(st["committed"]) | set(st["pending"]))
+                     if (root / f"run-{r}").is_dir() and seal_status(root / f"run-{r}")["status"] != SEALED) \
+        if st is not None and st["status"] == INV_VALID else []
+    out = {"archives": archives, "new_key": new_key, "written": False, "refused": refused,
+           "lost": _lost_with_key(root) if new_key else []}
     if not write or not (archives or new_key):        # a lost key is replaced even when nothing is listed
         return out
     if new_key:
-        key, why = _seal_key(create=True)
-        if key is None:
-            raise SealKeyError(why)
+        with _inventory_lock(create=True):
+            key, why = _seal_key(create=True)
+            if key is None:
+                raise SealKeyError(why)
+            out["rekey"] = _rekey_inventory(root, key, archives)
     prev = retired_keys(root, key)
     entries = dict(prev["archives"]) if prev["status"] == "VALID" else {}
     at = _now()
@@ -639,6 +709,621 @@ def _legacy_problems(d: Path) -> list[str]:
     return []
 
 
+# ----------------------------------------------------- the runner's archive inventory (checkpoint 21 review CP21-03)
+class InventoryError(ValueError):
+    """The runner's archive inventory cannot be used or extended (lost, altered, rolled back, or refused)."""
+
+
+_LOCK_DEPTH = [0]
+
+
+def inventory_path() -> Path:
+    """The runner's archive inventory: beside its seal key, outside every (transient) archive root."""
+    return seal_key_path().parent / INVENTORY
+
+
+def witness_path() -> Path:
+    """Checkpoint 22 cold review C1-05: where the runner keeps the second witness of its inventory head:
+    ``$ASMH_RUN_ARCHIVE_WITNESS``, else the runner's state directory (``$XDG_STATE_HOME`` or ``~/.local/state``)
+    ``/asmh/run-archive-witness.json``: outside the config directory that holds the seal key and the inventory, and
+    outside every archive root, so a loss of those two places does not remove it."""
+    env = os.environ.get(WITNESS_ENV)
+    if env:
+        return Path(env).expanduser()
+    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "asmh" / WITNESS
+
+
+def _witness_present() -> bool:
+    return os.path.lexists(witness_path())
+
+
+def _read_witness() -> dict | None:
+    """The witness as written (unverified: its MAC is checked against the key where one is held), None when absent,
+    ``{"unreadable": ...}`` when it cannot be parsed."""
+    p = witness_path()
+    if not os.path.lexists(p):
+        return None
+    try:
+        if not stat.S_ISREG(os.lstat(p).st_mode):
+            raise ValueError("not a regular file")
+        m = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(m, dict) or m.get("format") != WITNESS_FORMAT:
+            raise ValueError("not an archive authority witness")
+    except (ValueError, OSError) as e:
+        return {"unreadable": type(e).__name__}
+    return m
+
+
+def _witness_claim(w: Mapping | None) -> dict | None:
+    """What a (possibly unverifiable) witness claims: the key id and the inventory head, for traceable records."""
+    if w is None:
+        return None
+    if "unreadable" in w:
+        return {"unreadable": w["unreadable"]}
+    return {"key_id": w.get("key_id"), "seq": w.get("seq"), "hash": w.get("hash"), "at": w.get("at")}
+
+
+def _write_witness(key: bytes, head: Mapping) -> None:
+    """Write the inventory head's second witness (MACed with the seal key), atomically and durably. Refused inside the
+    repository or in the config directory of the key (it would be lost with it)."""
+    p = witness_path()
+    if _inside_repo(p):
+        raise InventoryError("the archive authority witness would be inside the repository (refused)")
+    if os.path.realpath(p.parent) == os.path.realpath(inventory_path().parent):
+        raise InventoryError(f"the archive authority witness must be outside the runner's config directory "
+                             f"(${WITNESS_ENV} or the runner state directory)")
+    _private_dir(p.parent)
+    body = {"format": WITNESS_FORMAT, "key_id": _key_id(key), "seq": head["seq"], "hash": head["hash"], "at": _now()}
+    _write(p, json.dumps({**body, "mac": _mac(key, body)}, indent=1, sort_keys=True))
+
+
+def _witness_problems(key: bytes, inv: Mapping) -> list[str]:
+    """Problems of the VALID inventory against the witness outside the config directory: a witness ahead of the
+    inventory, or naming an entry it does not hold with that hash, means the inventory was rolled back or replaced
+    (INVENTORY_ROLLBACK) even when the root's head copy was rolled back with it. Absent or behind: stale (a runner from
+    before the witness, or an interrupted write; rewritten with the next inventory write). Under a key a later rekey
+    entry names as its predecessor: stale too."""
+    w = _read_witness()
+    if w is None:
+        return []
+    if "unreadable" in w:
+        return [f"the runner's archive authority witness is unreadable ({w['unreadable']})"]
+    body = {k: v for k, v in w.items() if k != "mac"}
+    if not hmac.compare_digest(str(w.get("key_id")), _key_id(key)) \
+            or not hmac.compare_digest(str(w.get("mac")), _mac(key, body)):
+        rekeyed = {str((e.get("previous") or {}).get("key_id")) for e in inv["entries"] if e.get("op") == "rekey"} \
+            | {str((e.get("lost_witness") or {}).get("key_id")) for e in inv["entries"]
+               if e.get("op") in ("rekey", "baseline_root")}
+        if str(w.get("key_id")) in rekeyed:
+            return []
+        return ["the runner's archive authority witness does not verify with this runner's key (altered or foreign)"]
+    seq, entries = w.get("seq"), inv["entries"]
+    if not isinstance(seq, int) or isinstance(seq, bool) or seq < 0 or seq >= len(entries) \
+            or not hmac.compare_digest(_entry_hash(entries[seq]), str(w.get("hash"))):
+        return [f"INVENTORY_ROLLBACK: the runner's archive authority witness (outside its config directory) names "
+                f"entry {seq!r}, which the runner's inventory (head entry {inv['head']['seq']}) does not hold with "
+                "that hash: the inventory was rolled back or replaced"]
+    return []
+
+
+def _inside_repo(p: Path) -> bool:
+    try:
+        Path(os.path.abspath(p)).relative_to(_REPO)
+        return True
+    except ValueError:
+        return False
+
+
+def _root_id(root: Path) -> str:
+    """The identity of an archive root in the inventory: its resolved absolute path (a moved root is another root)."""
+    return os.path.realpath(Path(root))
+
+
+def _content_digest(d: Path) -> str:
+    """The committed identity of a sealed archive, independent of its directory name: the digest of every file and of
+    the seal's bytes (the seal names the run and is MACed)."""
+    f = Path(d) / SEAL
+    seal = "sha256:" + hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() and not f.is_symlink() else None
+    return "sha256:" + hashlib.sha256(_canonical({"files": _files_of(d), "seal": seal})).hexdigest()
+
+
+def _entry_hash(e: Mapping) -> str:
+    return "sha256:" + hashlib.sha256(_canonical(dict(e))).hexdigest()
+
+
+@contextmanager
+def _inventory_lock(*, create: bool = False):
+    """The runner-wide inventory lock (an exclusive ``flock`` beside the inventory, released when the process dies):
+    archive writes, recovery and replay never interleave. Re-entrant within a process. Never creates the runner's
+    config directory unless ``create`` (a replay never creates it)."""
+    p = inventory_path()
+    if _LOCK_DEPTH[0] or _inside_repo(p) or (not p.parent.is_dir() and not create):
+        _LOCK_DEPTH[0] += 1
+        try:
+            yield
+        finally:
+            _LOCK_DEPTH[0] -= 1
+        return
+    p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(p.with_name(INVENTORY_LOCK), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        _LOCK_DEPTH[0] += 1
+        try:
+            yield
+        finally:
+            _LOCK_DEPTH[0] -= 1
+    finally:
+        os.close(fd)
+
+
+def _read_inventory(key: bytes | None) -> dict:
+    """{status, entries, head, key_id, problems, raw} of the runner's inventory: ABSENT, VALID (MAC with this runner's
+    key, contiguous sequence, every entry chained to the hash of the one before, head = last entry) or INVALID."""
+    p = inventory_path()
+    out: dict = {"status": "ABSENT", "entries": [], "head": None, "key_id": None, "problems": [], "raw": None}
+    if not os.path.lexists(p):
+        return out
+    try:
+        if not stat.S_ISREG(os.lstat(p).st_mode):
+            raise ValueError("not a regular file")
+        raw = p.read_bytes()
+        m = json.loads(raw.decode("utf-8"))
+        if not isinstance(m, dict) or m.get("format") != INVENTORY_FORMAT or not isinstance(m.get("entries"), list) \
+                or not all(isinstance(e, dict) for e in m["entries"]):
+            raise ValueError("not an archive inventory")
+    except (ValueError, OSError) as e:
+        return {**out, "status": "INVALID", "problems": [f"the archive inventory is unreadable ({type(e).__name__})"]}
+    out.update(raw=raw, key_id=m.get("key_id"), head=m.get("head"), claimed=m["entries"])
+    if key is None:
+        return {**out, "status": "INVALID", "problems": ["the archive inventory cannot be verified without the "
+                                                          "runner's seal key"]}
+    body = {k: v for k, v in m.items() if k != "mac"}
+    if not hmac.compare_digest(str(m.get("key_id")), _key_id(key)) \
+            or not hmac.compare_digest(str(m.get("mac")), _mac(key, body)):
+        return {**out, "status": "INVALID", "problems": ["the archive inventory's MAC does not verify with this "
+                                                          "runner's key (rewritten, or another key's)"]}
+    prev, probs = INVENTORY_GENESIS_PREV, []
+    for i, e in enumerate(m["entries"]):
+        if e.get("seq") != i or e.get("prev") != prev:
+            probs.append(f"inventory entry {i} is not chained to the entry before it (omitted or reordered)")
+            break
+        if (i == 0) != (e.get("op") in INVENTORY_GENESIS_OPS) or e.get("op") not in INVENTORY_OPS:
+            probs.append(f"inventory entry {i} has operation {e.get('op')!r} out of place")
+            break
+        prev = _entry_hash(e)
+    if not m["entries"]:
+        probs.append("the archive inventory has no genesis entry (an empty inventory is never trusted)")
+    elif not probs and m.get("head") != {"seq": len(m["entries"]) - 1, "hash": prev}:
+        probs.append("the archive inventory's head does not name its last entry")
+    if probs:
+        return {**out, "status": "INVALID", "problems": probs}
+    return {**out, "status": "VALID", "entries": list(m["entries"])}
+
+
+def _write_inventory(key: bytes, entries: list[dict]) -> dict:
+    """Write the whole chain (MACed, head = last entry) atomically and durably; returns the head."""
+    p = inventory_path()
+    if _inside_repo(p):
+        raise InventoryError("the archive inventory would be inside the repository (refused)")
+    head = {"seq": len(entries) - 1, "hash": _entry_hash(entries[-1])}
+    body = {"format": INVENTORY_FORMAT, "key_id": _key_id(key), "entries": entries, "head": head}
+    _write(p, json.dumps({**body, "mac": _mac(key, body)}, indent=1, sort_keys=True))
+    _write_witness(key, head)                       # C1-05: the second witness, outside the config directory
+    return head
+
+
+def _append(key: bytes, inv: Mapping, *new: Mapping) -> dict:
+    """Append entries to a VALID (or, for a genesis, ABSENT) inventory: never rewrites an earlier entry."""
+    entries = list(inv["entries"])
+    for e in new:
+        entries.append({**dict(e), "seq": len(entries),
+                        "prev": _entry_hash(entries[-1]) if entries else INVENTORY_GENESIS_PREV, "at": _now()})
+    head = _write_inventory(key, entries)
+    return {**inv, "status": "VALID", "entries": entries, "head": head}
+
+
+def _write_head(root: Path, key: bytes, head: Mapping) -> None:
+    """The archive root's MACed copy of the inventory head (a rollback witness beside the archives it covers)."""
+    body = {"format": INVENTORY_HEAD_FORMAT, "root": _root_id(root), "seq": head["seq"], "hash": head["hash"],
+            "key_id": _key_id(key)}
+    _write(Path(root) / INVENTORY_HEAD, json.dumps({**body, "mac": _mac(key, body)}, indent=1, sort_keys=True))
+
+
+def _root_view(entries: Iterable[Mapping], rid: str) -> dict:
+    """The committed state of one archive root: {committed: run -> {digest, seq, op}, pending: run -> {digest, prev,
+    seq}, retired: run -> {seq, digest, moved_to}, last_seq}."""
+    committed: dict[str, dict] = {}
+    pending: dict[str, dict] = {}
+    retired: dict[str, dict] = {}
+    last = None
+    for e in entries:
+        if e.get("root") != rid:
+            continue
+        op, last = e.get("op"), e.get("seq")
+        if op == "baseline_root":
+            continue
+        run = str(e.get("run"))
+        if op == "prepare":
+            pending[run] = {"digest": e.get("digest"), "prev": (committed.get(run) or {}).get("digest"),
+                            "seq": e.get("seq")}
+        elif op in ("commit", "baseline"):
+            pending.pop(run, None)
+            retired.pop(run, None)
+            committed[run] = {"digest": e.get("digest"), "seq": e.get("seq"), "op": op}
+        elif op == "abort":
+            pending.pop(run, None)
+        elif op == "retire":
+            committed.pop(run, None)
+            retired[run] = {"seq": e.get("seq"), "digest": e.get("digest"), "moved_to": e.get("moved_to")}
+    return {"committed": committed, "pending": pending, "retired": retired, "last_seq": last}
+
+
+def _head_problems(root: Path, key: bytes, inv: Mapping) -> tuple[list[str], bool]:
+    """(problems, stale) of the archive root's inventory head against the VALID inventory. Ahead of the inventory, or
+    naming an entry the inventory does not hold with that hash: the inventory was rolled back (blocks). Naming another
+    root: the root was moved or copied (blocks). Absent or behind: stale (an interrupted write; recovery rewrites it
+    from the inventory). Under the key a later rekey entry names as its predecessor: stale too."""
+    f = Path(root) / INVENTORY_HEAD
+    last = _root_view(inv["entries"], _root_id(root))["last_seq"]
+    if not os.path.lexists(f):
+        return [], last is not None
+    try:
+        m = json.loads(f.read_text(encoding="utf-8"))
+        if not isinstance(m, dict) or m.get("format") != INVENTORY_HEAD_FORMAT:
+            raise ValueError("not an inventory head")
+    except (ValueError, OSError) as e:
+        return [f"the archive root's inventory head is unreadable ({type(e).__name__})"], False
+    body = {k: v for k, v in m.items() if k != "mac"}
+    if not hmac.compare_digest(str(m.get("mac")), _mac(key, body)) \
+            or not hmac.compare_digest(str(m.get("key_id")), _key_id(key)):
+        rekeyed = {str((e.get("previous") or {}).get("key_id")) for e in inv["entries"] if e.get("op") == "rekey"}
+        if str(m.get("key_id")) in rekeyed:
+            return [], last is not None
+        return ["the archive root's inventory head does not verify with this runner's key (altered or foreign)"], False
+    if m.get("root") != _root_id(root):
+        return ["the archive root's inventory head names another archive root (a moved or copied root is never the "
+                "committed one)"], False
+    seq, entries = m.get("seq"), inv["entries"]
+    if not isinstance(seq, int) or isinstance(seq, bool) or seq < 0 or seq >= len(entries) \
+            or not hmac.compare_digest(_entry_hash(entries[seq]), str(m.get("hash"))):
+        return [f"INVENTORY_ROLLBACK: the archive root's inventory head names entry {seq!r}, which the runner's "
+                f"inventory (head entry {inv['head']['seq']}) does not hold with that hash: the inventory was rolled "
+                "back or replaced"], False
+    return [], last is not None and seq < last
+
+
+def inventory_state(root: Path) -> dict:
+    """{status, problems, head, root, committed, pending, retired, other_roots, stale_head} of the runner's archive
+    inventory for ``root`` (checkpoint 21 review CP21-03):
+
+      BOOTSTRAP           no seal key, no inventory and no sealed history under ``root`` (no seal, format 4 archive,
+                          legacy manifest, retired-keys record or inventory head): a fresh runner with no prior
+                          authority to lose (unsealed legacy archives replay UNCONFIRMED, vacuously);
+      VALID               the inventory verifies (MAC, contiguous hash chain, head) and the root's head copy is not
+                          ahead of it: ``committed`` lists every archive this root must hold, with its digest;
+      KEY_LOST            the key is missing or unusable while an inventory or sealed history exists (blocks);
+      INVENTORY_LOST      the runner holds a key but no inventory: prior authority is expected, never read as none;
+      INVENTORY_INVALID   altered, foreign, unchained, empty or unreadable (blocks);
+      INVENTORY_ROLLBACK  the root's MACed head copy names a later or another entry than the inventory holds (blocks)."""
+    root = Path(root)
+    rid = _root_id(root)
+    base: dict = {"root": rid, "head": None, "committed": {}, "pending": {}, "retired": {}, "other_roots": {},
+                  "stale_head": False}
+    key, why = _seal_key(create=False)
+    present = os.path.lexists(inventory_path())
+    if key is None:
+        if not present and not _key_held() and not sealed_history(root):
+            # C1-05: reported, never ok by itself: only the owner's explicit first bootstrap continues
+            return {**base, "status": INV_BOOTSTRAP, "problems": [
+                f"{BOOTSTRAP_UNCONFIRMED}: no seal key, no archive inventory, no archive authority witness and no "
+                "sealed history on this runner. A first bootstrap is never inferred from absence (a runner whose "
+                "config directory and archive root were lost looks the same): the owner confirms a genuinely new "
+                "runner with `python tools/replay_checks.py --first-bootstrap [ARCHIVE_ROOT]` (the real-model "
+                "workflow's first_bootstrap dispatch input)"]}
+        w = _read_witness()
+        return {**base, "status": KEY_LOST, "problems": [
+            f"KEY_LOST: the archive inventory cannot be verified: {why}"
+            + ("; the runner has an archive inventory" if present else "")
+            + (f"; the runner's archive authority witness (outside its config directory) records inventory entry "
+               f"{(_witness_claim(w) or {}).get('seq')!r} under key {(_witness_claim(w) or {}).get('key_id')!r}: "
+               "prior archive authority existed and is never read as a first bootstrap" if w is not None else "")]}
+    if not present:
+        return {**base, "status": INV_LOST, "problems": [
+            "INVENTORY_LOST: the runner holds a seal key but no archive inventory, so prior archive authority is "
+            "expected and cannot be confirmed (a missing inventory is never read as an empty one); restore it from "
+            "the runner's backup, or the owner runs replay_checks.py --record-inventory"]}
+    inv = _read_inventory(key)
+    if inv["status"] != "VALID":
+        return {**base, "status": INV_INVALID, "problems": [f"INVENTORY_INVALID: {p}" for p in inv["problems"]]}
+    view = _root_view(inv["entries"], rid)
+    others: dict[str, dict] = {}
+    for r in sorted({str(e.get("root")) for e in inv["entries"] if e.get("root") and e.get("root") != rid}):
+        v = _root_view(inv["entries"], r)
+        if v["committed"]:
+            others[r] = v
+    probs, stale = _head_problems(root, key, inv)
+    probs = probs + _witness_problems(key, inv)      # C1-05: the witness outside the config dir and the root
+    status = INV_VALID if not probs else INV_ROLLBACK if any("ROLLBACK" in p for p in probs) else INV_INVALID
+    return {**base, "status": status, "problems": probs, "head": inv["head"], "committed": view["committed"],
+            "pending": view["pending"], "retired": view["retired"], "other_roots": others,
+            "stale_head": bool(stale) and not probs, "_inv": inv}
+
+
+def _seal_run(d: Path) -> Any:
+    try:
+        s = json.loads((Path(d) / SEAL).read_text(encoding="utf-8"))
+        return s.get("run") if isinstance(s, dict) else None
+    except (ValueError, OSError):
+        return None
+
+
+def _run_of(d: Path) -> str:
+    return Path(d).name[len("run-"):]
+
+
+def _inventory_problems(d: Path, seal: str) -> list[str]:
+    """Why an archive directory is not the one the runner's inventory committed (CP21-03). A SEALED archive must be
+    the run's latest committed entry, under its own name, with its digest: anything else is an unexpected identity, a
+    rename, a retired archive brought back, or a replaced / rolled-back copy. An archive the inventory committed that
+    is now unsealed, downgraded or sealed under another key never hides behind the legacy manifest or the owner's
+    retired-keys record."""
+    d = Path(d)
+    st = inventory_state(d.parent)
+    run = _run_of(d)
+    if seal == SEALED:
+        if st["status"] != INV_VALID:
+            return [f"the runner's archive inventory is {st['status']}: this sealed archive's committed identity "
+                    f"cannot be confirmed ({'; '.join(st['problems']) or 'no inventory'})"]
+        out = []
+        if _seal_run(d) is not None and d.name != f"run-{_seal_run(d)}":
+            out.append(f"the directory {d.name} holds the sealed archive of run {_seal_run(d)!r} (renamed)")
+        c, p = st["committed"].get(run), st["pending"].get(run)
+        digest = _content_digest(d)
+        if c is None:
+            if p is not None and p["digest"] == digest:
+                out.append(f"an interrupted archive write: prepared at inventory entry {p['seq']} but never "
+                           "committed (recovery settles it)")
+            elif run in st["retired"]:
+                out.append(f"retired by the owner at inventory entry {st['retired'][run]['seq']}: a retired archive "
+                           "brought back is never committed again")
+            else:
+                out.append("not committed in the runner's archive inventory (an unexpected archive identity: never "
+                           "replayed)")
+        elif not hmac.compare_digest(str(c["digest"]), digest):
+            out.append(f"differs from the digest the runner's inventory committed at entry {c['seq']} (a replaced or "
+                       "rolled-back archive)")
+        return out
+    if st["status"] == INV_VALID and (run in st["committed"] or run in st["pending"]):
+        e = st["committed"].get(run) or st["pending"][run]
+        return [f"committed as a sealed format 4 archive in the runner's archive inventory at entry {e['seq']} but now "
+                f"{seal}: a removed seal, downgraded format or replaced seal never hides a committed archive"]
+    return []
+
+
+def _resolve_pending(root: Path, key: bytes, st: Mapping) -> tuple[list[dict], list[dict]]:
+    """Settle archive writes that died between their inventory ``prepare`` and ``commit`` (under the lock, so the
+    writer is dead): installed (``run-<run>`` holds the prepared digest) -> ``commit``; not installed -> the previous
+    committed archive is put back (renamed back from aside) and the write ``abort``ed. Anything else stays pending
+    and blocks. Returns (restored, resolved)."""
+    root = Path(root)
+    inv = st["_inv"]
+    restored: list[dict] = []
+    resolved: list[dict] = []
+    for run, p in sorted(st["pending"].items()):
+        final = root / f"run-{run}"
+        if final.is_dir() and _content_digest(final) == p["digest"]:
+            inv = _append(key, inv, {"op": "commit", "root": st["root"], "run": run, "digest": p["digest"],
+                                     "note": "recovered: the interrupted write had installed the archive"})
+            resolved.append({"archive": final.name, "resolution": "committed", "seq": inv["head"]["seq"]})
+            continue
+        if not final.exists() and p["prev"] is not None:
+            for aside in sorted(root.glob(f"{REPLACED}{run}-*")):
+                if aside.is_dir() and _aside_run(aside.name, REPLACED) == run \
+                        and _content_digest(aside) == p["prev"]:
+                    os.rename(aside, final)
+                    _fsync_dir(root)
+                    restored.append({"archive": final.name, "from": aside.name})
+                    break
+        here = _content_digest(final) if final.is_dir() else None
+        if here == p["prev"]:                        # the previous committed archive (or none) stands
+            inv = _append(key, inv, {"op": "abort", "root": st["root"], "run": run, "digest": p["digest"],
+                                     "note": "recovered: the interrupted write never installed the archive"})
+            resolved.append({"archive": final.name, "resolution": "aborted", "seq": inv["head"]["seq"]})
+    if resolved and Path(root).is_dir():
+        _write_head(root, key, inv["head"])
+    return restored, resolved
+
+
+def _expected_problems(st: Mapping, root: Path) -> list[dict]:
+    """Every archive the inventory committed (in ``root`` and in every other root it names) that is not where it was
+    committed: a missing directory, the whole root lost, or (in another root) a changed digest."""
+    out = []
+    root = Path(root)
+    for run, c in sorted(st["committed"].items()):
+        if not (root / f"run-{run}").is_dir():
+            out.append({"archive": f"run-{run}", "root": root.name, "classification": ARCHIVE_LOST, "problems": [
+                f"committed in the runner's archive inventory at entry {c['seq']} but missing"
+                + ("" if root.is_dir() else " (the whole archive root is missing)")
+                + ": committed archive authority is never lost silently; restore it, or the owner retires it "
+                  "(replay_checks.py --retire-archive)"]})
+    for run, p in sorted(st["pending"].items()):
+        if not (root / f"run-{run}").is_dir() and run not in st["committed"]:
+            out.append({"archive": f"run-{run}", "root": root.name, "classification": ARCHIVE_LOST, "problems": [
+                f"an archive write prepared at inventory entry {p['seq']} was neither committed nor recovered"]})
+    for rid, v in sorted(st["other_roots"].items()):
+        other = Path(rid)
+        for run, c in sorted(v["committed"].items()):
+            d = other / f"run-{run}"
+            why = ("missing" + ("" if other.is_dir() else " (the whole archive root is missing)")) if not d.is_dir() \
+                else None if _content_digest(d) == c["digest"] else "changed since it was committed"
+            if why:
+                out.append({"archive": f"run-{run}", "root": other.name, "classification": ARCHIVE_LOST, "problems": [
+                    f"committed in another archive root of this runner at inventory entry {c['seq']} and {why}"]})
+    return out
+
+
+def record_inventory(root: Path, *, write: bool = False) -> dict:
+    """The owner's step for a runner that held a seal key before the inventory existed (checkpoint 21 writers), or
+    whose inventory is lost for good: list every archive under ``root`` sealed with this runner's key (verified SEALED,
+    format 4: signed and bound evidence) with its digest and, with ``write``, record them as ``baseline`` entries.
+    Unsealed (legacy, e.g. runs 45/46), foreign or retired-key archives are never recorded: they stay UNCONFIRMED.
+    Refused while the inventory holds any entry for this root or does not verify. A lost inventory is named in the
+    record (the head the root still carries), so the baseline is traceable and never looks like a first bootstrap."""
+    root = Path(root)
+    key, why = _seal_key(create=False)
+    if key is None:
+        raise InventoryError(f"no usable seal key: {why}")
+    with _inventory_lock(create=True):
+        inv = _read_inventory(key)
+        if inv["status"] == "INVALID":
+            raise InventoryError("the archive inventory exists but does not verify ("
+                                 + "; ".join(inv["problems"]) + "): restore it from the runner's backup")
+        rid = _root_id(root)
+        if any(e.get("root") == rid for e in inv["entries"]):
+            raise InventoryError("the archive inventory already records this archive root (a baseline is never "
+                                 "written over committed history)")
+        archives, skipped = {}, {}
+        for d in (sorted(root.glob("run-*")) if root.is_dir() else ()):
+            if not d.is_dir():
+                continue
+            s = seal_status(d)["status"]
+            if s == SEALED and _seal_run(d) == _run_of(d) and _format_of(d) == FORMAT:
+                archives[d.name] = _content_digest(d)
+            else:
+                skipped[d.name] = s
+        lost = None
+        try:
+            h = json.loads((root / INVENTORY_HEAD).read_text(encoding="utf-8"))
+            lost = {"seq": h.get("seq"), "hash": h.get("hash"), "key_id": h.get("key_id")} \
+                if isinstance(h, dict) else None
+        except (ValueError, OSError):
+            pass
+        out = {"archives": archives, "skipped": skipped, "replaces_lost_inventory": lost, "written": False}
+        if not write:
+            return out
+        new: list[dict] = [] if inv["entries"] else [
+            {"op": "genesis", "reason": "owner baseline (replay_checks.py --record-inventory)", "by": "owner"}]
+        new.append({"op": "baseline_root", "root": rid, "replaces_lost_inventory": lost, "by": "owner",
+                    "lost_witness": _witness_claim(_read_witness()) if not inv["entries"] else None,
+                    "skipped": dict(sorted(skipped.items()))})
+        new += [{"op": "baseline", "root": rid, "run": _run_of(Path(n)), "digest": dg, "by": "owner"}
+                for n, dg in archives.items()]
+        inv = _append(key, inv, *new)
+        if root.is_dir():
+            _write_head(root, key, inv["head"])
+        return {**out, "written": True, "head": inv["head"]}
+
+
+def retire_archive(root: Path, run: str, *, reason: str = "", write: bool = False) -> dict:
+    """The owner's explicit, traceable retirement of one committed archive (CP21-03): the inventory records a
+    ``retire`` entry (run, committed digest, reason, where the directory went) and the directory, if present, is moved
+    under ``retired/`` (never replayed). A retired archive brought back is never committed again; nothing here can
+    make an archive a positive."""
+    root = Path(root)
+    run = str(run)
+    if not _RUN.fullmatch(run):
+        raise ValueError("a run archive name is letters, digits, '.', '_' or '-'")
+    key, why = _seal_key(create=False)
+    if key is None:
+        raise InventoryError(f"no usable seal key: {why}")
+    with _inventory_lock(create=True):
+        st = inventory_state(root)
+        if st["status"] != INV_VALID:
+            raise InventoryError(f"the archive inventory is {st['status']}: " + "; ".join(st["problems"]))
+        c = st["committed"].get(run)
+        if c is None:
+            raise InventoryError(f"run-{run} is not a committed archive of this archive root")
+        d = root / f"run-{run}"
+        out = {"archive": d.name, "digest": c["digest"], "seq": c["seq"], "present": d.is_dir(),
+               "matches": d.is_dir() and _content_digest(d) == c["digest"], "written": False}
+        if not write:
+            return out
+        moved = None
+        if d.is_dir():
+            dest = _private_dir(root / RETIRED_DIR) / f"{d.name}-{secrets.token_hex(4)}"
+            os.rename(d, dest)
+            _fsync_dir(root)
+            moved = f"{RETIRED_DIR}/{dest.name}"
+        inv = _append(key, st["_inv"], {"op": "retire", "root": st["root"], "run": run, "digest": c["digest"],
+                                        "present_digest_matched": out["matches"], "moved_to": moved,
+                                        "reason": str(reason)[:500] or "owner retirement", "by": "owner"})
+        if root.is_dir():
+            _write_head(root, key, inv["head"])
+        if moved:
+            _write(root / moved / QUARANTINE_REASON, json.dumps(
+                {"from": d.name, "reason": "retired by the owner", "inventory_seq": inv["head"]["seq"],
+                 "at": _now()}, indent=1))
+        return {**out, "written": True, "moved_to": moved, "inventory_seq": inv["head"]["seq"]}
+
+
+def _rekey_inventory(root: Path, key: bytes, retired: Iterable[str]) -> dict:
+    """After the owner replaced a lost key (:func:`retire_key`): the old inventory (MACed with the lost key, so never
+    verifiable again) is kept aside, traceably, and a new chain starts with a ``rekey`` entry naming the old file's
+    digest, the key and head it claims, the archives retired with it and every archive it claims committed in
+    ``root`` that is missing (lost with the key: never authority again)."""
+    p = inventory_path()
+    old = _read_inventory(None)
+    previous, lost = None, []
+    if old["raw"] is not None:
+        rid = _root_id(root)
+        claimed = _root_view([e for e in old.get("claimed") or () if isinstance(e, dict)], rid)
+        lost = sorted(f"run-{r}" for r in claimed["committed"] if not (Path(root) / f"run-{r}").is_dir())
+        aside = p.with_name(f"{INVENTORY}.superseded-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}")
+        os.rename(p, aside)
+        _fsync_dir(p.parent)
+        previous = {"digest": "sha256:" + hashlib.sha256(old["raw"]).hexdigest(), "key_id": old["key_id"],
+                    "head": old["head"], "kept_as": aside.name}
+    inv = _append(key, {"entries": []}, {"op": "rekey", "previous": previous, "root": _root_id(root),
+                                         "retired_archives": sorted(retired), "lost_committed_archives": lost,
+                                         "lost_witness": _witness_claim(_read_witness()), "by": "owner"})
+    if Path(root).is_dir():
+        _write_head(root, key, inv["head"])
+    return {"previous": previous, "lost": lost}
+
+
+def _lost_with_key(root: Path) -> list[str]:
+    """The archives the (unverifiable) inventory of a lost key claims committed in ``root`` that are missing."""
+    old = _read_inventory(None)
+    claimed = _root_view([e for e in old.get("claimed") or () if isinstance(e, dict)], _root_id(root))
+    return sorted(f"run-{r}" for r in claimed["committed"] if not (Path(root) / f"run-{r}").is_dir())
+
+
+def first_bootstrap(root: Path) -> dict:
+    """Checkpoint 22 cold review C1-05: the owner's explicit first bootstrap of a genuinely new runner
+    (``replay_checks.py --first-bootstrap``, carried by a workflow dispatch input, so the act is visible in the run's
+    record). Allowed only while :func:`inventory_state` is BOOTSTRAP: no seal key, no inventory, no archive authority
+    witness and no sealed history under ``root``. It creates the seal key, the inventory's genesis entry (``by:
+    owner``, naming the step) and its witness, the root with its head copy, and (as the first key always does) the
+    legacy manifest of the unsealed pre-seal archives already there (runs 45/46: replayed UNCONFIRMED, never PASS).
+    From then on the runner holds authority state, so absence is never read as "nothing committed". Refused, writing
+    nothing, anywhere else: lost authority continues only through the owner's restore or lost-key retirement."""
+    root = Path(root)
+
+    def refuse_unless_new() -> None:
+        st = inventory_state(root)
+        if st["status"] != INV_BOOTSTRAP:
+            raise InventoryError(f"this runner is not a new runner (archive inventory {st['status']}"
+                                 + "".join(f"; {p}" for p in st["problems"] if not p.startswith(BOOTSTRAP_UNCONFIRMED))
+                                 + "): a first bootstrap is never recorded over prior or lost archive authority")
+    refuse_unless_new()                               # refused before anything (the config directory) is created
+    with _inventory_lock(create=True):
+        refuse_unless_new()                           # and again under the runner-wide lock
+        key, why = _seal_key(create=True)
+        if key is None:
+            raise SealKeyError(why)
+        inv = _append(key, {"entries": []}, {
+            "op": "genesis", "by": "owner",
+            "reason": "owner first bootstrap (replay_checks.py --first-bootstrap): no seal key, no archive inventory, "
+                      "no archive authority witness and no sealed history on this runner"})
+        root = _private_dir(root)
+        legacy = _unsealed_legacy(root)
+        if not os.path.lexists(root / LEGACY_MANIFEST):
+            _write_legacy_manifest(root, legacy, key)
+        _write_head(root, key, inv["head"])
+        return {"head": inv["head"], "legacy": legacy}
+
+
 # --------------------------------------------------------------------------------------------- write an archive
 def write_archive(root: Path, run: str, store: Any, project_id: str, protected: Any, controller: Mapping, *,
                   evidence_store: Any = None) -> Path:
@@ -655,21 +1340,43 @@ def write_archive(root: Path, run: str, store: Any, project_id: str, protected: 
     if key is None:
         raise SealKeyError(why)
     root = _private_dir(Path(root))
-    if first_key and not os.path.lexists(root / LEGACY_MANIFEST):
-        # CP21 N2-07: this runner's first key. Every unsealed archive here predates the seal: recorded once, sealed.
+    with _inventory_lock(create=True):               # CP21-03: one writer, recovery or replay at a time
+        inv = _read_inventory(key)
+        if inv["status"] == "ABSENT":
+            if not first_key:                        # a key without its inventory: lost, never a new empty one
+                raise InventoryError("INVENTORY_LOST: the runner holds a seal key but no archive inventory; restore "
+                                     "it, or the owner runs replay_checks.py --record-inventory")
+            inv = _append(key, inv, {"op": "genesis", "reason": "first bootstrap: the runner's first seal key, no "
+                                     "archive inventory and no sealed history"})
+        elif inv["status"] != "VALID":
+            raise InventoryError("the runner's archive inventory does not verify: " + "; ".join(inv["problems"]))
+        if first_key and not os.path.lexists(root / LEGACY_MANIFEST):
+            # CP21 N2-07: this runner's first key. Every unsealed archive here predates the seal: recorded once, sealed.
+            try:
+                _write_legacy_manifest(root, _unsealed_legacy(root), key)
+            except LegacyManifestError:              # recorded concurrently: that one stands
+                pass
+        stage = _private_dir(root / f"{STAGING}{run}-{secrets.token_hex(4)}", new=True)
         try:
-            _write_legacy_manifest(root, _unsealed_legacy(root), key)
-        except LegacyManifestError:                  # recorded concurrently: that one stands
-            pass
-    stage = _private_dir(root / f"{STAGING}{run}-{secrets.token_hex(4)}", new=True)
-    try:
-        _fill(stage, run, store, project_id, protected, controller, evidence_store)
-        _seal(stage, run, key)                       # commit point: an unsealed directory is never replayed
-        _fsync_dir(stage)
-        return _install(root, stage, run)
-    except Exception:                                # an orderly failure leaves nothing; a crash leaves the stage
-        shutil.rmtree(stage, ignore_errors=True)
-        raise
+            _fill(stage, run, store, project_id, protected, controller, evidence_store)
+            _seal(stage, run, key)                   # the archive's content is sealed: still uncommitted
+            _fsync_dir(stage)
+        except Exception:                            # an orderly failure leaves nothing; a crash leaves the stage
+            shutil.rmtree(stage, ignore_errors=True)
+            raise
+        # CP21-03 transaction: staging -> sealed -> inventory ``prepare`` (digest) -> installed -> ``commit``. A crash
+        # before ``prepare`` leaves an uncommitted stage (quarantined); after it, recovery commits an installed
+        # archive or puts the previous one back and aborts (:func:`_resolve_pending`): never an archive the
+        # inventory does not name, never a committed archive silently gone.
+        rid = _root_id(root)
+        digest = _content_digest(stage)
+        inv = _append(key, inv, {"op": "prepare", "root": rid, "run": run, "digest": digest, "format": FORMAT,
+                                 "key_id": _key_id(key)})
+        _write_head(root, key, inv["head"])
+        final = _install(root, stage, run)
+        inv = _append(key, inv, {"op": "commit", "root": rid, "run": run, "digest": digest})
+        _write_head(root, key, inv["head"])
+        return final
 
 
 def _install(root: Path, stage: Path, run: str) -> Path:
@@ -1106,6 +1813,9 @@ def archive_problems(d: Path) -> list[str]:
         probs = _legacy_problems(d)
         if probs:
             return probs
+    probs = _inventory_problems(d, seal["status"])   # CP21-03: the identity the runner's inventory committed
+    if probs:
+        return probs
     try:
         a = load(d)
     except (ValueError, KeyError, json.JSONDecodeError) as e:
@@ -1180,7 +1890,18 @@ def recover(root: Path) -> dict:
     ``run-*`` directory, a format 4 archive without its seal among them, stays in place and is ARCHIVE_INCOMPLETE
     (:func:`archive_problems`): removing a seal never makes an archive non-blocking."""
     root = Path(root)
-    restored, quarantined = [], []
+    with _inventory_lock():
+        return _recover(root)
+
+
+def _recover(root: Path) -> dict:
+    restored: list[dict] = []
+    quarantined: list[dict] = []
+    resolved: list[dict] = []
+    key, _ = _seal_key(create=False)
+    st = inventory_state(root) if key is not None else None
+    if st is not None and st["status"] == INV_VALID and st["pending"]:      # CP21-03: prepared, never committed
+        restored, resolved = _resolve_pending(root, key, st)
     for d in sorted(root.glob(REPLACED + "*")):
         if not d.is_dir():
             continue
@@ -1203,7 +1924,11 @@ def recover(root: Path) -> dict:
             continue                                 # committed: replayed, or ARCHIVE_INCOMPLETE (never moved aside)
         if not _legacy_problems(d):                  # the earlier writer's torn directory (recorded, if a key is held)
             quarantined.append(_quarantine(root, d, "an interrupted archive write: no archive.json (written last)"))
-    return {"restored": restored, "quarantined": quarantined}
+    if key is not None and root.is_dir():
+        st = inventory_state(root)
+        if st["status"] == INV_VALID and st["stale_head"]:     # behind after an interrupted write: from the inventory
+            _write_head(root, key, st["head"])
+    return {"restored": restored, "quarantined": quarantined, "resolved": resolved}
 
 
 def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted: bool = True) -> dict:
@@ -1211,27 +1936,39 @@ def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted
     ``bound_positives`` counts the cases with PASS authority (the only ones that can be a REGRESSION); with none the
     gate is ``vacuous``. Interrupted writes (a staging directory, an older copy, a torn directory of the earlier
     writer) are recovered or quarantined first (:func:`recover`), never blocking; a ``run-*`` archive whose seal was
-    removed or downgraded is never quarantined: it is ARCHIVE_INCOMPLETE and blocks (CP21 N2-07)."""
+    removed or downgraded is never quarantined: it is ARCHIVE_INCOMPLETE and blocks (CP21 N2-07). CP21-03: ``ok`` is
+    also False while the runner's archive inventory is not VALID (checkpoint 22 cold review C1-05: BOOTSTRAP too, until
+    the owner's explicit :func:`first_bootstrap`), or any archive it committed (in this root or another root it
+    names) is missing (``missing``, ARCHIVE_LOST)."""
     inv = load_invalidations(invalidations)
-    rec = recover(root) if recover_interrupted else {"restored": [], "quarantined": []}
-    key = key_state(root)                          # N3-03: KEY_LOST blocks (never every case UNCONFIRMED)
-    runs, incomplete = [], []
-    for d in sorted(Path(root).glob("run-*")):
-        if not d.is_dir():
-            continue
-        probs = archive_problems(d)
-        if probs:
-            incomplete.append({"archive": d.name, "classification": INCOMPLETE, "problems": probs})
-            continue
-        runs.append(replay_archive(load(d), inv))
+    with _inventory_lock():                        # CP21-03: no archive write interleaves with recovery and reading
+        rec = recover(root) if recover_interrupted else {"restored": [], "quarantined": [], "resolved": []}
+        key = key_state(root)                      # N3-03: KEY_LOST blocks (never every case UNCONFIRMED)
+        st = inventory_state(root)                 # CP21-03: what this runner committed, and where
+        runs, incomplete = [], []
+        for d in sorted(Path(root).glob("run-*")):
+            if not d.is_dir():
+                continue
+            probs = archive_problems(d)
+            if probs:
+                incomplete.append({"archive": d.name, "classification": INCOMPLETE, "problems": probs})
+                continue
+            runs.append(replay_archive(load(d), inv))
+        lost = _expected_problems(st, root) if st["status"] == INV_VALID else []
     false = [x for r in runs for x in r["false_refusals"]]
     cases = [x for r in runs for x in r["tests"]]
     authority = {k: sum(1 for x in cases if x.get("evidence_authority") == k) for k in AUTHORITY}
     seals: dict[str, int] = {}
     for r in runs:
         seals[r.get("seal") or UNSEALED] = seals.get(r.get("seal") or UNSEALED, 0) + 1
+    inventory = {"status": st["status"], "problems": list(st["problems"]), "head": st["head"],
+                 "committed": len(st["committed"]), "retired": len(st["retired"]),
+                 "other_roots": len(st["other_roots"]), "bootstrap": st["status"] == INV_BOOTSTRAP,
+                 "resolved": list(rec.get("resolved") or ())}
     return {"archives": len(runs), "tests": len(cases),
-            "ok": not false and not incomplete and key["status"] != KEY_LOST, "key": key,
+            "ok": not false and not incomplete and key["status"] != KEY_LOST and st["status"] in INVENTORY_OK
+            and not lost,                          # C1-05: BOOTSTRAP is not ok (BOOTSTRAP_UNCONFIRMED)
+            "key": key, "inventory": inventory, "missing": lost,
             "bound_positives": authority["PASS"], "authority": authority, "vacuous": authority["PASS"] == 0,
             "seals": seals, "false_refusals": false, "incomplete": incomplete, "quarantined": rec["quarantined"],
             "restored": rec["restored"], "refusals": [x for r in runs for x in r["refusals"]], "runs": runs}
@@ -1242,7 +1979,8 @@ def public_summary(r: Mapping) -> dict:
     keep = ("run", "handle", "obligation", "criterion", "then", "now", "verified_obligation", "bound_positive",
             "evidence_authority", "classification", "refused_by")
     return {"archives": r["archives"], "tests": r["tests"], "ok": r["ok"], "incomplete": r["incomplete"],
-            "key": dict(r.get("key") or {}),
+            "key": dict(r.get("key") or {}), "inventory": dict(r.get("inventory") or {}),
+            "missing": list(r.get("missing") or ()),
             "bound_positives": r.get("bound_positives", 0), "authority": r.get("authority") or {},
             "vacuous": r.get("vacuous", True), "seals": r.get("seals") or {},
             "quarantined": list(r.get("quarantined") or ()), "restored": list(r.get("restored") or ()),
@@ -1257,8 +1995,11 @@ def write_private_report(root: Path, r: Mapping) -> Path:
     return f
 
 
-__all__ = ["AUTHORITY", "FORMAT", "KEY_LOST", "LEGACY_FORMATS", "LEGACY_MANIFEST", "INCOMPLETE", "INVALIDATIONS_FORMAT",
-           "RETIRED_KEYS", "SEAL_KEY_ENV", "LegacyManifestError", "SealKeyError", "VACUOUS", "archive_problems",
-           "key_state", "legacy_manifest", "load", "load_invalidations", "public_summary", "record_legacy", "recover",
-           "replay", "replay_archive", "retire_key", "retired_keys", "seal_key_path", "seal_status", "sealed_history",
-           "write_archive", "write_private_report"]
+__all__ = ["ARCHIVE_LOST", "AUTHORITY", "BOOTSTRAP_UNCONFIRMED", "FORMAT", "INVENTORY", "INVENTORY_HEAD", "KEY_LOST",
+           "LEGACY_FORMATS",
+           "LEGACY_MANIFEST", "INCOMPLETE", "INVALIDATIONS_FORMAT", "RETIRED_KEYS", "SEAL_KEY_ENV", "InventoryError",
+           "LegacyManifestError", "SealKeyError", "VACUOUS", "archive_problems", "inventory_path", "inventory_state",
+           "key_state", "legacy_manifest", "load", "load_invalidations", "public_summary", "record_inventory",
+           "record_legacy", "recover", "replay", "replay_archive", "retire_archive", "retire_key", "retired_keys",
+           "seal_key_path", "seal_status", "sealed_history", "first_bootstrap", "witness_path", "write_archive",
+           "write_private_report"]

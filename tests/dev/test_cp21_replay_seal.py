@@ -33,7 +33,7 @@ from asmh.evals.run_archive import archive_problems, load, public_summary, repla
 from asmh.verify.api import CONTROLLER, evidence_id_for
 from tests.dev.test_cp20_replay_authority import (AID, BODY, COMMIT, CRIT, EID, H, OB, XENV, _archive, _case,
                                                   _evidence, _Engine, _Protected, _rows, _suite, _test_record,
-                                                  legacy, run, seal_key, unseal)  # noqa: F401 (fixtures)
+                                                  forget, legacy, run, seal_key, unseal)  # noqa: F401 (fixtures)
 from tests.dev.test_evidence import PRJ, REQ, producer, record, signer, verifier  # noqa: F401 (B's fixtures)
 
 CRIT2 = REQ + ".AC2"
@@ -186,7 +186,8 @@ def test_an_unusable_seal_key_refuses_the_archive_and_writes_nothing(run, seal_k
     with pytest.raises(RA.SealKeyError) as e:
         _archive(run, "second")
     assert "mode 0600" in str(e.value) and str(seal_key) not in str(e.value)
-    assert sorted(p.name for p in (run.tmp / "archive").iterdir()) == [RA.LEGACY_MANIFEST, "run-first"]
+    assert sorted(p.name for p in (run.tmp / "archive").iterdir()) == [RA.INVENTORY_HEAD, RA.LEGACY_MANIFEST,
+                                                                       "run-first"]          # CP21-03: + head
     assert seal_status(run.tmp / "archive" / "run-first")["status"] == "KEY_LOST"      # N3-03: blocks
     os.chmod(seal_key, 0o600)
 
@@ -316,7 +317,7 @@ def test_a_failed_write_leaves_no_staging_and_keeps_the_old_archive(run):
         write_archive(root, "z", _Engine(_rows()), PRJ, Broken({H: (_test_record(), BODY)}), CONTROLLER,
                       evidence_store=run.ev)
     assert {p.name: p.read_bytes() for p in old.iterdir()} == before
-    assert sorted(p.name for p in root.iterdir()) == [RA.LEGACY_MANIFEST, "run-z"]
+    assert sorted(p.name for p in root.iterdir()) == [RA.INVENTORY_HEAD, RA.LEGACY_MANIFEST, "run-z"]   # + CP21-03
     with pytest.raises(ValueError):
         write_archive(root, "../escape", _Engine(_rows()), PRJ, None, CONTROLLER)
 
@@ -386,10 +387,16 @@ def test_without_a_runner_key_a_format_4_archive_without_its_seal_still_blocks(r
 
 def _pre_seal_runner(run, tmp_path, name="old", fmt="asmh-run-archive/3"):
     """An archive of the pre-seal writer on a runner that holds no seal key yet: built with a scratch key, its seal
-    removed and its format set to the earlier one, then the runner's key path pointed at a file that does not exist."""
+    removed and its format set to the earlier one, then the runner's key path pointed at a file that does not exist.
+    CP21-03: the pre-seal writer never committed it to an archive inventory nor wrote an inventory head: the scratch
+    key's commit is retired (``forget``) and its head copy removed."""
     d = _archive(run, name)
     _strip(d, fmt)
+    forget(d)
+    (d.parent / RA.INVENTORY_HEAD).unlink()
     os.environ[RA.SEAL_KEY_ENV] = str(tmp_path / "runner2" / "asmh" / "run-archive-seal.key")
+    # checkpoint 22 C1-05: that runner has its own state directory too (the scratch key's witness is not its own)
+    os.environ[RA.WITNESS_ENV] = str(tmp_path / "runner2-state" / "asmh" / RA.WITNESS)
     return d
 
 
@@ -399,7 +406,9 @@ def test_a_pre_seal_archive_is_recorded_by_the_runners_first_key_and_replayed_un
     old = _pre_seal_runner(run, tmp_path)
     (root / RA.LEGACY_MANIFEST).unlink()                            # the scratch key's (this runner had none)
     r = replay(root)                                                # no key held: as before the seal
-    assert r["ok"] and r["archives"] == 1 and _case(old)["evidence_authority"] == "UNCONFIRMED"
+    # checkpoint 22 C1-05: no key, no inventory, no witness is BOOTSTRAP_UNCONFIRMED (never ok by itself)
+    assert not r["ok"] and r["inventory"]["bootstrap"] and not r["incomplete"] and not r["false_refusals"]
+    assert r["archives"] == 1 and _case(old)["evidence_authority"] == "UNCONFIRMED"
     new = _archive(run, "new", evidence_store=None)                 # the first sealed archive creates the key ...
     m = RA.legacy_manifest(root)                                    # ... and records the pre-seal archive, sealed
     assert m["status"] == "VALID" and set(m["archives"]) == {"run-old"}
@@ -614,7 +623,10 @@ def test_a_fresh_runner_without_a_key_or_sealed_history_replays_as_before(run, t
     old = _pre_seal_runner(run, tmp_path)
     (root / RA.LEGACY_MANIFEST).unlink()                            # the scratch key's (this runner had none)
     r = replay(root)
-    assert r["ok"] and r["key"]["status"] == "NONE" and r["archives"] == 1
+    # checkpoint 22 C1-05: replayed as before (UNCONFIRMED), but the gate is BOOTSTRAP_UNCONFIRMED until the owner's
+    # explicit first bootstrap (tests/dev/test_cp22_cold_review_archive_approvals.py)
+    assert not r["ok"] and r["inventory"]["bootstrap"] and r["key"]["status"] == "NONE" and r["archives"] == 1
+    assert not r["incomplete"] and not r["false_refusals"]
     assert _case(old)["evidence_authority"] == "UNCONFIRMED"
     _archive(run, "new", evidence_store=None)                       # the first sealed archive creates the key
     assert Path(os.environ[RA.SEAL_KEY_ENV]).is_file() and replay(root)["key"]["status"] == "HELD"
@@ -626,10 +638,24 @@ def test_the_owner_retires_a_former_runner_key_for_the_archives_listed_only(run,
     dry run first, then --yes. Nothing else claiming that key, and nothing changed after, is admitted."""
     root = run.tmp / "archive"
     key_path = Path(os.environ[RA.SEAL_KEY_ENV])
-    d = _regressed(run, "old-key")
-    old_key = os.urandom(32)
-    _foreign_seal(d, old_key)
+    # CP21-03: an archive of a former key was sealed and committed under that key (its own inventory), never under
+    # this runner's: one the current key committed and someone re-sealed is never retirable (test_cp22_archive_
+    # inventory.py). Written by the former key's runner, then brought into this runner's archive root.
+    former = tmp_path / "former-runner" / "asmh" / "run-archive-seal.key"
+    os.environ[RA.SEAL_KEY_ENV] = str(former)
+    witness = os.environ[RA.WITNESS_ENV]                             # checkpoint 22 C1-05: its own state directory
+    os.environ[RA.WITNESS_ENV] = str(tmp_path / "former-runner-state" / "asmh" / RA.WITNESS)
+    run.ev.append_evidence(_evidence(run.producer))
+    src = write_archive(tmp_path / "former-root", "old-key", _Engine(_rows()), PRJ,
+                        _Protected({H: (_test_record(), BODY)}), CONTROLLER, evidence_store=run.ev)
+    old_key = former.read_bytes()                                   # the former runner's key (created by its archive)
+    r = replay(tmp_path / "former-root")
+    assert not r["ok"] and [x["handle"] for x in r["false_refusals"]] == [H]   # the former runner's REGRESSION
+    os.environ[RA.SEAL_KEY_ENV] = str(key_path)
+    os.environ[RA.WITNESS_ENV] = witness
     tampered = _archive(run, "mine", evidence_store=None)           # this runner's own (sealed, no positive)
+    d = root / "run-old-key"
+    shutil.copytree(src, d)
     _blocked_with(root, {"run-old-key": "FOREIGN_KEY"})
     rc = _replay_checks()
     assert rc.main(["--retire-key", str(root)]) == 0                # dry run: lists, writes nothing
@@ -651,10 +677,12 @@ def test_the_owner_retires_a_former_runner_key_for_the_archives_listed_only(run,
     _blocked_with(root, {"run-mine": "key_id was altered"})
     assert rc.main(["--retire-key", str(root)]) == 0                # a tampered seal is never offered for retirement
     dry = capsys.readouterr().out
-    assert "run-mine" not in dry and "RETIRE: 0" in dry
+    assert "RETIRE: run-mine" not in dry and "RETIRE: 0" in dry
+    assert "NOT RETIRABLE run-mine" in dry                          # CP21-03: committed under this key: named so
     _foreign_seal(tampered, old_key)                                # even sealed with the retired key: not listed
     _blocked_with(root, {"run-mine": "FOREIGN_KEY"})
-    shutil.rmtree(tampered)
+    RA.retire_archive(root, "mine", write=True, reason="tampered")  # CP21-03: a committed archive is retired, not lost
+    assert not tampered.exists()
 
     index = (d / "archive.json").read_bytes()                       # the retired archive changed after it was listed
     (d / "archive.json").write_text(json.dumps({**json.loads(index), "revoked_evidence": []}))

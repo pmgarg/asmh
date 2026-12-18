@@ -248,6 +248,13 @@ def test_p12_reader_counts_the_cli_records_only_with_the_product_suite(w):
                         "candidate_digest": mdigest, "environment_digest": "sha256:" + "7" * 64, "criteria": list(crit),
                         "evidence": dict(ids), "outcome": "PASS", "verified_at": w.p.clock.iso()},
                        project_id=w.p.prj, actor=dict(CONTROLLER), idempotency_key="system:test")
+    # cp22 Fverify-01: the P12 reader counts a system record only for the CURRENT integrated candidate, so the merge
+    # commit it verified is the project's latest verified baseline (as the integration controller records it)
+    from asmh.sched.integration.controller import INTEGRATION_CONTROLLER
+    w.p.eng.put_record("verified_baseline", "art_01J000000000000000000BASE1", {
+        "commit": merge, "tree": "tree-" + snap.commit[:12], "verified_commit": snap.commit, "target_branch": "main",
+        "evidence": [], "sequence": 1}, project_id=w.p.prj, actor=dict(INTEGRATION_CONTROLLER),
+        idempotency_key="baseline:test")
     kw = dict(evidence_store_of=w.evidence.store, protected_store_of=lambda pid: None, evidence_status=evidence_status,
               policy_digest_of=lambda pid: POLICY["digest"])
     with_pv, without = system_evidence(product_suite_of=w.pv.product_suite, **kw), system_evidence(**kw)

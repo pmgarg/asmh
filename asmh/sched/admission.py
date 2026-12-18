@@ -42,8 +42,8 @@ from typing import Any, Callable, Mapping
 
 import yaml
 
-from asmh.core.api import (BUDGET_DIMENSIONS, Conflict, PolicyDenied, ReadView, TransitionEngine, ValidationError,
-                           budget_amounts, budget_headroom, freeze, new_id, thaw)
+from asmh.core.api import (BUDGET_DIMENSIONS, IDEMPOTENCY_SCOPE, Conflict, PolicyDenied, ReadView, TransitionEngine,
+                           ValidationError, budget_amounts, budget_headroom, freeze, new_id, record_digest, thaw)
 from asmh.schemas import k5
 from asmh.sched.budget import first_call
 from asmh.sched.leases import LeaseManager
@@ -227,14 +227,30 @@ class PlannerAdmission:
         order; raises Conflict (stale token), PolicyDenied (authority) or Rejected (validation)."""
         self.leases.lease_live(task_id, token)                                   # 1. fencing, FR-CP-15
         body = thaw(body)
+        # Fcore-04 (FR-SM-09): the key is bound to the REQUEST (planner task and body), not to the task ids minted per
+        # attempt, and a key already committed answers with the tasks it created, without planning again (a retry
+        # after a crash between the commit and the run's ack was re-planned against its own commit and REJECTED)
+        req = record_digest({"proposal": PROPOSAL, "task": task_id, "body": body})
+        scope = f"{PROPOSAL}:{task_id}"
         with self.engine.store.read() as u:
-            view = ReadView(u)
-            planner = view.projection("task", task_id)
-            plan = self._plan(view, planner, body)
-        tasks, items = plan
-        self.engine.create_many(items, project_id=planner.data["project_id"],
-                                actor={"id": task_id, "kind": "agent_role"}, idempotency_key=idempotency_key,
-                                scope_id=f"{PROPOSAL}:{task_id}")
+            prior = u.idempotency.get(IDEMPOTENCY_SCOPE, f"{scope}:{idempotency_key}")
+        if prior is not None:
+            if prior.request_digest != req:
+                raise Conflict("idempotency key already used for a different request")
+            tasks = [str(e) for e in thaw(prior.response).get("entities") or ()]
+        else:
+            with self.engine.store.read() as u:
+                view = ReadView(u)
+                planner = view.projection("task", task_id)
+                plan = self._plan(view, planner, body)
+            tasks, items = plan
+            # Fcore-05 (FR-CP-15, LLD C03.11): the fencing token and lease expiry are checked again in the committing
+            # transaction, so a lease that ended while the graph was planned commits nothing
+            self.engine.create_many(items, project_id=planner.data["project_id"],
+                                    actor={"id": task_id, "kind": "agent_role"}, idempotency_key=idempotency_key,
+                                    scope_id=scope, request_digest=req,
+                                    check=lambda uow: self.leases.check_live(
+                                        task_id, uow.projections.get("task", task_id), token))
         for rid in body.get("remove_task_ids", []):                              # unstarted tasks: cancel request
             self._request_cancel(rid, task_id)
         return tasks
@@ -403,7 +419,7 @@ class PlannerAdmission:
         for _ in range(3):
             with self.engine.store.read() as u:
                 t = u.projections.get("task", task_id)
-            if t.state not in UNSTARTED:
+            if t.state not in UNSTARTED or t.data.get("cancel_requested") is True:     # replay: already asked
                 return
             try:
                 self.engine.record_data("task", task_id, {"cancel_requested": True, "cancel_reason": f"{PROPOSAL} {by}"},

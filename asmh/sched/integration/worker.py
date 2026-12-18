@@ -50,6 +50,7 @@ from asmh.verify.api import CONTROLLER as VERIFY_CONTROLLER
 from asmh.verify.api import MONITOR_AUDIT as MONITOR
 from asmh.verify.api import (RUNTIME_INTERFACE_KINDS, ProductValidation, resolved_observations, verification_outcome,
                              verify_merge_tree)
+from asmh.verify.api import j03_undecided
 from asmh.verify.api import design_compilation as _compilation
 
 INTENT_DONE = ("CONFIRMED", "RECONCILED")
@@ -58,6 +59,7 @@ MERGE_SUBJECT = {"principal": INTEGRATION_CONTROLLER["id"], "kind": "service", "
 INTENT_FAILED = ("ABORTED", "MISMATCH")
 RETURN_RECORD = "integration_return"     # a refused merge request whose SUCCEEDED task went back to planning (T20)
 MAX_INTEGRATION_RETURNS = 2              # per project; past it the owner decides (ESCALATION_NEEDED)
+MAX_J03_RUNS = 3                         # cp22 Fverify-05: undecided merge-tree verifications per target revision
 
 
 def monitor_findings(task_data: Mapping) -> list[str]:
@@ -259,6 +261,9 @@ class IntegrationWorker:
                 a.update(self._integrate(ctl, project_id, mr_id, mr))
             elif mr.status == "AUTHORISED":
                 a.update(self._settle(ctl, mr_id, mr))
+            elif mr.status == "REFUSED" and self._return_unfinished(ctl, project_id, mr_id, mr):
+                # cp22 Fverify-08: a counted return whose T20 a crash interrupted is finished (not counted again)
+                a.update(self._refused(ctl, project_id, mr_id, mr, list(mr.refusal)))
             else:
                 continue
             out.append(a)
@@ -286,14 +291,26 @@ class IntegrationWorker:
                 return self._refused(ctl, project_id, mr_id, mr,
                                      list((e.extensions or {}).get("issues") or [str(e)]))
         cur = mr.integration
-        if cur is None or cur.record["target_revision"] != ctl.host.head(mr.target_branch):
+        head = ctl.host.head(mr.target_branch)
+        rerun = cur is not None and cur.record["target_revision"] == head and j03_undecided(cur)
+        if rerun and self._j03_runs(ctl, mr_id, head) >= MAX_J03_RUNS:
+            # cp22 Fverify-05: the merge tree stayed undecided MAX_J03_RUNS times on this target revision: refused
+            # like a failed merge tree (back to planning, bounded by MAX_INTEGRATION_RETURNS, then the owner decides)
+            why = (f"J03: the merge tree stayed undecided in {MAX_J03_RUNS} verifications on target revision "
+                   f"{str(head)[:12]} (run {cur.run_outcome})")
+            mr.status, mr.refusal = "REFUSED", [why]
+            ctl._put(mr, "refused")
+            return self._refused(ctl, project_id, mr_id, mr, [why])
+        if cur is None or cur.record["target_revision"] != head or rerun:
             try:
                 job = self.job_of(mr.task)
             except Unavailable as e:
                 return {"action": "WAITING", "reason": str(e)}
             if not job:
                 return {"action": "WAITING", "reason": "no verification inputs for the candidate yet"}
-            iv = verify_merge_tree(ctl.host, self.verifier, project_id=project_id, version=1, created_at=self.clock(),
+            # a re-verification of the same merge tree is a new version of its record (distinct digest, counted)
+            iv = verify_merge_tree(ctl.host, self.verifier, project_id=project_id,
+                                   version=1 + (self._j03_runs(ctl, mr_id, head) if rerun else 0), created_at=self.clock(),
                                    merge_request=mr_id, task_id=mr.task, candidate=mr.requested_commit,
                                    target_branch=mr.target_branch, plan=job["plan"], builder=job["builder"],
                                    candidate_run=job.get("candidate_run"), verifying_run=new_id("run"),
@@ -371,13 +388,21 @@ class IntegrationWorker:
             t = view.projection("task", mr.task)
             spent = sum(1 for r in view.projections(f"record:{RETURN_RECORD}") if r.data.get("project_id") == project_id)
             done = any(r.data.get("merge_request") == mr_id for r in view.projections(f"record:{RETURN_RECORD}"))
-        if t is None or t.state != "SUCCEEDED" or done:
+        if t is None or t.state != "SUCCEEDED":
             return out
-        if spent >= MAX_INTEGRATION_RETURNS:
+        if not done and spent >= MAX_INTEGRATION_RETURNS:
             return dict(out, action="ESCALATION_NEEDED",
                         reason=f"{spent} refused merge requests already went back to planning (bound "
                                f"{MAX_INTEGRATION_RETURNS}); the owner decides")
         try:
+            # cp22 Fverify-08: the return is counted (its record) BEFORE T20 moves the task, so a crash in between
+            # never returns a task uncounted; a counted return whose task is still SUCCEEDED finishes its T20 here
+            # (the record's idempotency key and T20's make the replay a no-op)
+            if not done:
+                ctl.engine.put_record(RETURN_RECORD, new_id("art"), {"project_id": project_id, "merge_request": mr_id,
+                                                                      "task": mr.task, "reasons": list(reasons)[:10]},
+                                      project_id=project_id, actor=dict(INTEGRATION_CONTROLLER),
+                                      idempotency_key=f"integration-return:{mr_id}")
             ctl.engine.record_data("task", mr.task, {"integration_refusal": {"merge_request": mr_id,
                                                                               "reasons": list(reasons)[:10]}},
                                    expected_version=t.version, project_id=project_id, actor=dict(INTEGRATION_CONTROLLER),
@@ -386,13 +411,32 @@ class IntegrationWorker:
             ctl.engine.transition(Command("task", mr.task, "T20", t.version, dict(INTEGRATION_CONTROLLER),
                                           f"integration-return:{mr_id}", project_id,
                                           guard_inputs={"changed": [mr.task, mr_id]}))
-            ctl.engine.put_record(RETURN_RECORD, new_id("art"), {"project_id": project_id, "merge_request": mr_id,
-                                                                  "task": mr.task, "reasons": list(reasons)[:10]},
-                                  project_id=project_id, actor=dict(INTEGRATION_CONTROLLER),
-                                  idempotency_key=f"integration-return:{mr_id}")
         except AsmhError as e:
             return dict(out, action="REFUSED", return_error=f"{type(e).__name__}: {e}")
         return dict(out, action="RETURNED_TO_PLANNING", transition="T20")
+
+    @staticmethod
+    def _j03_runs(ctl: IntegrationController, mr_id: str, head: str | None) -> int:
+        """Merge-tree verifications recorded for request ``mr_id`` on target revision ``head`` (committed state)."""
+        if ctl.engine is None:
+            return 0
+        with ctl.engine.store.read() as u:
+            return sum(1 for p in u.projections.list("record:integration_verification")
+                       if p.data.get("merge_request") == mr_id
+                       and (p.data.get("record") or {}).get("target_revision") == head)
+
+    @staticmethod
+    def _return_unfinished(ctl: IntegrationController, project_id: str, mr_id: str, mr) -> bool:
+        """A REFUSED request whose integration return is recorded (counted) while its task is still SUCCEEDED: the
+        process stopped between the return record and T20."""
+        if ctl.engine is None:
+            return False
+        with ctl.engine.store.read() as u:
+            view = ReadView(u)
+            t = view.projection("task", mr.task)
+            done = any(r.data.get("merge_request") == mr_id and r.data.get("project_id") == project_id
+                       for r in view.projections(f"record:{RETURN_RECORD}"))
+        return done and t is not None and t.state == "SUCCEEDED"
 
     def _settle(self, ctl: IntegrationController, mr_id: str, mr) -> dict:
         st = self._intent_state(ctl.engine, mr.intent)
@@ -400,6 +444,10 @@ class IntegrationWorker:
             rc = ctl.reconcile(mr_id)
             return {"action": "MERGED" if rc.status == "MATCH" else rc.status, "intent": mr.intent,
                     "merge_commit": rc.merge_commit, **({"reasons": list(rc.problems)} if rc.problems else {})}
+        if st == "ABORTED":
+            # cp22 Fverify-02: nothing merged; the request is authorised again under a new intent (bounded, then the
+            # controller's incident escalates) instead of staying AUTHORISED on a dead intent for ever
+            return ctl.intent_aborted(mr_id)
         if st in INTENT_FAILED:
             return {"action": "INTENT_" + st, "intent": mr.intent,
                     "reason": f"the MERGE intent is {st}: the side-effect executor did not merge"}

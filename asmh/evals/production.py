@@ -25,14 +25,13 @@ from __future__ import annotations
 
 import math
 import os
-import subprocess
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from asmh.core.api import TRIAL_RUNNER, Conflict, PolicyDenied, evaluation_of, thaw
+from asmh.core.api import TRIAL_RUNNER, Conflict, PolicyDenied, Unavailable, evaluation_of, thaw
 from asmh.security.api import exposure_problems
 from asmh.evals import protected_roots as roots_inventory
 from asmh.evals.arms import ASMH, ArmMechanism, arm_kind, mechanism_problems
@@ -76,12 +75,19 @@ _RUNNING_LOCK = threading.Lock()
 
 
 def harness_candidate(root: str | Path) -> dict[str, str]:
-    """The running harness checkout {commit, tree}, read from git at `root` (never configured)."""
-    def git(*a: str) -> str:
-        return subprocess.run(["git", *a], cwd=str(root), capture_output=True, text=True, check=True).stdout.strip()
-    if git("status", "--porcelain", "--untracked-files=no"):
-        raise PolicyDenied("the running harness checkout has local changes: it is no candidate (CP17-06)")
-    return {"commit": git("rev-parse", "HEAD"), "tree": git("rev-parse", "HEAD^{tree}")}
+    """The running harness checkout {commit, tree}, read from git at `root` (never configured). Checkpoint 21
+    re-review CP21-04: only a CLEAN IMMUTABLE checkout is a candidate: its content hashes to the commit's tree (git's
+    index is never consulted) and it holds no untracked or ignored input, planted bytecode or code in an output
+    location (asmh.evals.execution_identity.checkout_identity); `git status --untracked-files=no` missed them all.
+    Cold review 1 C1-03: and only when THIS PROCESS runs nothing else: the interpreter, its environment (the uv.lock
+    distributions, verified against their RECORDs), sys.path, loaded modules and loader variables (PYTHONPATH...)
+    are checked too (require_trusted). Before, a sitecustomize from PYTHONPATH ran and the clean commit was bound."""
+    from asmh.evals.execution_identity import ExecutionIdentityError, require_trusted
+    try:
+        h, _interpreter = require_trusted(root)
+    except ExecutionIdentityError as exc:
+        raise PolicyDenied(f"the running harness is no candidate (CP17-06, CP21-04): {exc}") from None
+    return {"commit": h["commit"], "tree": h["tree"]}
 
 
 def project_budget_usd(cp: Any, project_id: str) -> float | None:
@@ -253,6 +259,7 @@ class QualifiedTrialRunner:
                                                                          "composition (S1.17.3)"])())
         if gaps:
             raise PolicyDenied(f"trial {trial_id}: " + "; ".join(gaps))
+        self._recovered(trial_id)
         with self._trial_lock(trial_id):
             entry = self.register.entries.get(trial_id)
             if entry is not None and entry.outcome is not None:          # boundary 6: finished (seal is separate)
@@ -267,13 +274,15 @@ class QualifiedTrialRunner:
             if record is None:
                 execution_of = self._observed(a, lambda: project_budget_usd(self.cp, pid))
                 kw = dict(self.conductor_kw)
+                kw.pop("keep_ending_outcomes", None)                     # Fe2e-01: never switched off by a caller
                 self.test_review.inner = self.human                       # every other approval: the runner's human
                 workers = {**dict(kw.pop("workers", None) or {}), **self._plane_workers(pid),
                            "qualification test review": self.test_review.step}
                 conductor = Conductor(self.cp, pid, human=self.test_review, launcher=self.runtime,
                                       protected_sources=self.protected_sources(pid), authorization=a,
                                       protocol_of=self.protocol_of, trust_of=self.trust_of, execution_of=execution_of,
-                                      workers=workers, qualification=self.test_review.problems, **kw)
+                                      workers=workers, qualification=self.test_review.problems,
+                                      keep_ending_outcomes=True, **kw)       # cp22 Fe2e-01: what it signs is kept
                 rec = conductor.run()                                     # boundaries 2/3: continues its limits
                 if rec.outcome in WAITING_OUTCOMES:                       # CP19-06: open, resumable, not finished
                     return {"status": "WAITING", "trial_id": trial_id, "project_id": pid,
@@ -282,6 +291,26 @@ class QualifiedTrialRunner:
                 record = self._finish(a, self.pre.entry(trial_id), registration, pid, rec, execution_of())
             self.register.finish(trial_id, execution=record)
             return record
+
+    def _recovered(self, trial_id: str) -> None:
+        """Checkpoint 22 full review Fcore-02 (FR-CP-05, S1.3.2, C02.7): every (re)start of a trial runs on a plane
+        whose recovery ran in THIS process before anything else: chain verified against the signed log anchor,
+        projection divergence refused, expired leases reaped, EXECUTING intents to UNKNOWN (reconciled, never
+        performed again) and every reservation a crashed gateway call left RESERVED settled at its maximum, so the
+        signed execution never under-reports spend. ControlPlane.start runs once per plane object; a read-only store,
+        a plane without the log anchor or without its store placement audited is refused (no start line, no spend)."""
+        start = getattr(self.cp, "start", None)
+        problems_of = getattr(self.cp, "recovery_problems", None)
+        if not callable(start) or not callable(problems_of):
+            raise PolicyDenied(f"trial {trial_id}: the plane composes no start-up recovery (C02.7, Fcore-02)")
+        try:
+            start()
+        except Unavailable as exc:
+            raise PolicyDenied(f"trial {trial_id}: the control plane's recovery left its store read-only: {exc}") \
+                from None
+        problems = list(problems_of())
+        if problems:
+            raise PolicyDenied(f"trial {trial_id}: " + "; ".join(problems), issues=problems)
 
     def _plane_workers(self, pid: str) -> dict[str, Callable[[str], Any]]:
         """The conductor workers of D's verification plane composed for the trial project ``pid`` (CP19-07). The plane
@@ -396,6 +425,12 @@ class QualifiedTrialRunner:
     def _finish(self, a: Any, entry: Mapping[str, Any], registration: str, pid: str, rec: Any,
                 observed: Mapping[str, Any]) -> dict[str, Any]:
         st = trial_state(self.cp, pid, authorization={"digest": a.digest, "content": a.content()})
+        if st.get("open_reservations"):
+            # Fcore-02: a model call still RESERVED has no booked spend; signing now would under-report the trial's
+            # model spend (the arms are cost-matched). The next start of a runner process settles it (C02.7 step 8)
+            raise PolicyDenied(f"trial {a.trial_id}: {len(st['open_reservations'])} budget reservation(s) of project "
+                               f"{pid} are still open: no execution is signed with unbooked spend (Fcore-02)",
+                               issues=list(st["open_reservations"]))
         # CP17-03 item 5 / CP18-05, post-execution: every agent run's recorded host exposure (B's run isolation
         # record) reaches none of the roots of the deployment's protected-root inventory, which is still the one the
         # authorization binds; else no signed execution exists for the trial and it can never be a result

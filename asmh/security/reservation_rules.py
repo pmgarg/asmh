@@ -50,6 +50,10 @@ continuation is its own single-use ledger reservation:
                     min(base.reserved_usd, per-run max), and this continuation's own reserved_usd fits the same
                     remainder, so the ledger never holds more for one trial than was authorised for it.
 
+Runtime aggregate (checkpoint 22 CP21-05). `allowance(ledger, run, purpose)` is the largest X `evaluate` admits; B's
+gateway makes it the limit of the reservation's ONE runtime account in the runner registry, across every route,
+client, gateway instance and concurrent call (asmh.security.reservation_registry `reserve` / `settle`).
+
 Runtime single use. The ledger rules make a reservation single use once its spend is recorded. Between dispatch and
 that record the trial itself binds the id: a reservation id is consumed by exactly one trial generation. The trial
 (asmh/evals/trial_resume.py, tests/dev/kvm_real_model_trial.py) writes the reservation id into the trial identity
@@ -248,6 +252,30 @@ def evaluate(d: Mapping[str, Any], run: str, usd: float, purpose: Purpose) -> Ve
     return Verdict(True, "OK", f"{purpose.title} reservation {run} (reserved {reserved}), cap {d['cap_usd']}, "
                                f"committed without it {others}, requested {usd}, remaining after "
                                f"{round(d['cap_usd'] - others - usd, 6)}{note}")
+
+
+def allowance(d: Mapping[str, Any], run: str, purpose: Purpose) -> tuple[Verdict, float]:
+    """The aggregate amount reservation `run` authorises for a paid run of `purpose` (checkpoint 22 CP21-05): the
+    LARGEST X that `evaluate` admits, i.e. min(reserved_usd, the purpose's per-run maximum, the cap less every other
+    commitment, and for a continuation what the trial has left). (verdict, amount): a refusal is evaluate's own
+    verdict and code with amount 0. B's gateway makes this the limit of the reservation's ONE runtime account (every
+    route, client, gateway instance and concurrent call of the claiming process together), and tools/model_budget.py
+    `allowance` prints it, so the workflow gate, the gateway's per-call check and the runtime account agree."""
+    probe = evaluate(d, run, EPS, purpose)
+    if not probe.ok:
+        return probe, 0.0
+    e = _all(d, run)[0]
+    amount = min(float(e["reserved_usd"]), purpose.max_run_usd,
+                 round(d["cap_usd"] - (committed(d) - e["reserved_usd"]), 6))
+    cont = continuation_of(run)
+    if cont is not None:
+        base = _all(d, cont[0])[0]
+        spent = base["usd"] + sum(x["usd"] for i in range(1, cont[1]) for r in continuation_ids(cont[0], i)
+                                  for x in _all(d, r))
+        amount = min(amount, round(min(base["reserved_usd"], purpose.max_run_usd) - spent, 6))
+    amount = round(amount, 6)
+    v = evaluate(d, run, amount, purpose)
+    return (v, amount) if v.ok else (v, 0.0)
 
 
 def _continuation(d, run: str, cont: tuple[str, int], usd: float, reserved: float, purpose: Purpose) -> Verdict:

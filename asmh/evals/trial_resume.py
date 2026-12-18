@@ -8,7 +8,13 @@ says whose state it is and under what it ran, and checks it before any carried s
 
 * identity: the COMPLETE reservation and the project id; a resume of another reservation or project is refused;
 * environment: the harness commit and tree (and whether the work tree was dirty), the model, the runtime images and
-  verification environment digests and the trial configuration. A resume in a different environment is refused
+  verification environment digests and the trial configuration. Checkpoint 21 re-review CP21-04: the harness identity
+  is the checkout AS IT IS ON DISK (its content hashed to the commit's tree; every untracked or ignored input,
+  planted bytecode and code in an output location listed) and the runtime names the interpreter that runs it
+  (executable, environment and standard library digests; sys.path, loaded modules, bytecode and loader variables:
+  asmh.evals.execution_identity). A trial begins and resumes only on a trustworthy, non-null identity (the kept
+  record's and this process's), checked before anything kept is loaded; a reconciliation never accepts an untrusted
+  one. A resume in a different environment is refused
   unless an explicit reconciliation record names every changed field with its exact old and new value, a reason and
   who decided, for exactly this generation of the trial. Checkpoint 21 cold review 2 N2-08: the record is
   AUTHENTICATED (format ``asmh-trial-reconciliation/2``): signed, after the person typed the confirmation phrase shown
@@ -66,11 +72,12 @@ import os
 import pickle
 import secrets
 import stat
-import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
+
+from asmh.evals import execution_identity as EI
 
 FORMAT = "asmh-trial-state/2"
 UNKEYED_FORMATS = ("asmh-trial-state/1",)          # checkpoint 20: unkeyed digest; never trusted again
@@ -117,9 +124,9 @@ class TrialStateError(RuntimeError):
 @dataclass(frozen=True)
 class Environment:
     """What a process runs the trial under. Every value must be JSON data (compared in canonical form)."""
-    harness: Mapping[str, Any]            # {"commit", "tree", "dirty"}
+    harness: Mapping[str, Any]            # {"commit", "tree", "dirty", "execution"} (execution_identity)
     model_id: str
-    runtime: Mapping[str, Any]            # runtime image and verification environment digests
+    runtime: Mapping[str, Any]            # runtime image and verification environment digests, "interpreter"
     config: Mapping[str, Any]             # the trial's configuration and committed limits
 
     def as_dict(self) -> dict:
@@ -343,11 +350,58 @@ class StateLock:
         self.release()
 
 
+def _own_dir(d: Path, what: str) -> os.stat_result | None:
+    """The stat of `d` when it is a real directory (not a link) owned by this process's effective user and writable
+    by nobody else; None when it does not exist. Anything else is refused (TrialStateError)."""
+    try:
+        st = os.lstat(d)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(st.st_mode):
+        raise TrialStateError(f"the {what} {d} is a link: trial state is kept only in the runner user's own "
+                              "directory; nothing adopted")
+    if not stat.S_ISDIR(st.st_mode):
+        raise TrialStateError(f"the {what} {d} is not a directory; nothing adopted")
+    if st.st_uid != os.geteuid():
+        raise TrialStateError(f"the {what} {d} is owned by uid {st.st_uid}, not by this runner user "
+                              f"(uid {os.geteuid()}): it may hold planted state or keys; nothing adopted")
+    if st.st_mode & 0o022:
+        raise TrialStateError(f"the {what} {d} is group- or world-writable (mode {oct(stat.S_IMODE(st.st_mode))}): "
+                              "anyone could have planted or replaced its entries; nothing adopted")
+    return st
+
+
+def check_state_dirs(state_dir: Path, *, create: bool = False) -> None:
+    """Checkpoint 22 FEVALS-03: the trial state root (state_dir's parent, default /var/tmp/asmh-rs under a
+    world-writable /var/tmp) and the state directory must be real directories owned by the runner user and writable by
+    nobody else, before anything kept there (identity record, carried state, the synthetic keys) is adopted. With
+    `create`, missing ones are made (mode 0700) and an own state directory readable by others is tightened to 0700."""
+    state_dir = Path(state_dir)
+    root = state_dir.parent
+    if _own_dir(root, "trial state root") is None:
+        if not create:
+            return
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _own_dir(root, "trial state root")
+    st = _own_dir(state_dir, "trial state directory")
+    if st is None:
+        if not create:
+            return
+        try:
+            state_dir.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+        st = _own_dir(state_dir, "trial state directory")
+    if create and st is not None and st.st_mode & 0o077:
+        os.chmod(state_dir, 0o700, follow_symlinks=False)
+
+
 def lock_state(state_dir: Path) -> StateLock:
     """Take the trial's exclusive lock for this process, without waiting: another process holding it (a concurrent
-    begin or resume of the same trial) is refused with TrialStateError and nothing is read or written."""
+    begin or resume of the same trial) is refused with TrialStateError and nothing is read or written. The state root
+    and directory must be the runner user's own (check_state_dirs, FEVALS-03) before the lock is taken there."""
     state_dir = Path(state_dir)
-    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    check_state_dirs(state_dir, create=True)
     path = os.path.realpath(state_dir / LOCK_FILE)
     if path in _HELD:
         _HELD[path][1] += 1
@@ -431,12 +485,49 @@ def _check_continuation(rec: Mapping[str, Any], reservation_id: str) -> int:
 
 # ------------------------------------------------------------------------------------------------ identities
 def harness_identity(repo: Path) -> dict:
-    """The harness commit and tree of a git work tree, and whether tracked files differ from that commit."""
-    def git(*args: str) -> str:
-        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True,
-                              timeout=60).stdout.strip()
-    return {"commit": git("rev-parse", "HEAD"), "tree": git("rev-parse", "HEAD^{tree}"),
-            "dirty": bool(git("status", "--porcelain", "--untracked-files=no"))}
+    """The harness commit and tree of a git work tree, and whether its tracked content differs from that commit.
+    CP21-04: `dirty` is the working tree's content hashed against the commit's tree (asmh.evals.execution_identity),
+    never `git status` (an --assume-unchanged or --skip-worktree index entry, a clean filter or an fsmonitor hook hid
+    a change from it). Untracked and ignored inputs are not part of this triple: ``execution_identity`` adds them."""
+    h = EI.checkout_identity(repo)
+    return {k: h[k] for k in ("commit", "tree", "dirty")}
+
+
+def execution_identity(repo: Path) -> dict:
+    """CP21-04: the harness identity a trial records: commit, tree, dirty and the checkout's execution identity
+    (``execution``: every untracked or ignored input, planted bytecode and code in an output location found in the
+    checkout; empty for a clean immutable checkout). See asmh.evals.execution_identity."""
+    return EI.checkout_identity(repo)
+
+
+def interpreter_identity(repo: Path) -> dict:
+    """CP21-04: the interpreter running the checkout at `repo` (executable, environment and standard library
+    digests; unexpected sys.path entries, loaded modules, bytecode and loader variables). A trial records it as
+    ``runtime["interpreter"]``."""
+    return EI.interpreter_identity(repo)
+
+
+def require_trusted_execution(repo: Path) -> tuple[dict, dict]:
+    """CP21-04: (execution identity, interpreter identity) of this process running the checkout at `repo`, or
+    TrialStateError: the paid entry point's first check, before it takes the trial or composes anything paid."""
+    try:
+        return EI.require_trusted(repo)
+    except EI.ExecutionIdentityError as exc:
+        raise TrialStateError(f"{exc}: refused before the trial is opened or any model is called") from None
+
+
+isolate_bytecode = EI.isolate_bytecode
+measure_execution = EI.measure          # (execution identity, interpreter identity), one bytecode verification pass
+
+
+def _require_trusted(d: Mapping[str, Any], what: str) -> None:
+    """CP21-04: a trial begins and resumes only on a trustworthy, non-null execution identity, the kept record's and
+    this process's (asmh.evals.execution_identity.problems); a reconciliation accepts a CHANGE of identity, never an
+    untrusted one."""
+    why = EI.problems(d)
+    if why:
+        raise TrialStateError(f"{what} has no trustworthy execution identity ({'; '.join(why)[:2000]}); refused "
+                              "before anything kept is loaded or any model is called")
 
 
 def _check_environment(env: Environment) -> dict:
@@ -511,9 +602,11 @@ def begin(state_dir: Path, *, reservation: str, env: Environment, budget_usd: fl
     budget = _amount(budget_usd, "budget_usd")
     if budget <= 0:
         raise TrialStateError("a trial needs a budget > 0")
+    env_d = _check_environment(env)
+    _require_trusted(env_d, "this process")
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     rec = {"format": FORMAT, "reservation": reservation, "project_id": None, "status": RUNNING, "generation": 0,
-           **_check_environment(env), "budget_usd": budget, "charged_usd": 0.0,
+           **env_d, "budget_usd": budget, "charged_usd": 0.0,
            "process": {**json.loads(canonical(dict(process))), "generation": 0, "allowance_usd": budget,
                        "reservation_id": reservation, "continuation": 0},
            "carry": None, "carried": json.loads(canonical(dict(carried or {}))), "history": [],
@@ -761,8 +854,10 @@ def resume(state_dir: Path, *, reservation: str, reservation_id: str, env: Envir
     if not (isinstance(carry_ref.get("file"), str) and isinstance(carry_ref.get("sha256"), str)
             and carry_ref.get("project_id") == project and "/" not in carry_ref["file"]):
         raise TrialStateError("identity record names its carried state inconsistently")
+    _require_trusted(rec, "the trial's identity record")
     env_d = _check_environment(env)
     reconciled, rec_entry = _reconcile(rec, env_d, reconciliation, trust, state_dir)
+    _require_trusted(env_d, "this process")
     recovery = {RUNNING: ABRUPT_PROCESS_LOSS, SUSPENDED: ORDERLY_SUSPENSION, STOPPED: ORDERLY_STOP}[rec["status"]]
     budget = float(rec["budget_usd"])
     unaccounted = 0.0
@@ -889,6 +984,7 @@ def generation_allowance(state_dir: Path | str, *, reservation_id: str, dispatch
     only lower the lost process's charge (resume then gives exactly this amount) and the trial store's own count can
     only raise the cumulative spend (resume then gives less)."""
     state_dir = Path(state_dir)
+    check_state_dirs(state_dir)                      # FEVALS-03: only the runner user's own state counts (no writes)
     dispatch = _amount(dispatch_budget_usd, "dispatch budget")
     if dispatch <= _EPS:
         raise TrialStateError("a trial needs a budget > 0")
@@ -908,6 +1004,7 @@ def generation_allowance(state_dir: Path | str, *, reservation_id: str, dispatch
     if not rec["project_id"] or not rec["carry"]:
         raise TrialStateError(f"the trial of {reservation!r} never kept a project and carried state; nothing to "
                               "resume")
+    _require_trusted(rec, "the trial's identity record")
     held = _amount(rec["process"].get("allowance_usd"), "lost process allowance_usd") if rec["status"] == RUNNING \
         else 0.0
     charged = round(float(rec["charged_usd"]) + held, 6)

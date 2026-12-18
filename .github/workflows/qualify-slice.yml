@@ -43,12 +43,16 @@ jobs:
           test -s "$ASMH_REVIEWER_REGISTER"
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - run: uv sync --frozen
+      - name: "Execution identity (USD 0, CP21-04): a clean immutable checkout and an interpreter loading nothing outside it, before anything of the checkout runs"
+        run: uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py
       - name: Pinned Firecracker and guest kernel (SHA-256 checked)
         run: uv run --frozen python tools/bench_env.py fetch "$HOME/.cache/asmh-bench"
       - name: Trial rootfs
         run: bash tools/build_trial_rootfs.sh "$RUNNER_TEMP/rootfs"
       - name: Agent runtime image (the store probe boots it as evaluation runs do, CP17-03)
         run: bash tools/build_pi_image.sh asmh-pi-runtime:dev
+      - name: "Execution identity again just before the producer (USD 0, CP21-04, cold review 1 C1-03): earlier steps left nothing in the checkout or the environment"
+        run: uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-gate2-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py
       - name: Observe the item
         env:
           SLICE: ${{ inputs.slice }}
@@ -62,7 +66,7 @@ jobs:
                 --protected-roots "$HOME/.asmh-evaluator/$SLICE/protected-roots.json"
                 --builder-root "$GITHUB_WORKSPACE" --preregistration "$PREREG" --image asmh-pi-runtime:dev
                 --register "$ASMH_REVIEWER_REGISTER")
-          uv run --frozen python tools/qualify_slice.py "${args[@]}"
+          uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-qualify-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/qualify_slice.py "${args[@]}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: qualification-report-${{ inputs.slice }}-${{ inputs.item }}

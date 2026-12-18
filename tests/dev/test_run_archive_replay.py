@@ -26,6 +26,7 @@ from asmh.thread.evidence import sign_revocation
 from asmh.verify.api import CONTROLLER
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import VERIFIER, evidence, store, trial  # noqa: F401 (fixtures)
+from tests.dev.test_cp20_replay_authority import recommit
 
 
 @pytest.fixture(autouse=True)
@@ -46,6 +47,7 @@ def _reseal(d):
     assert key is not None, why
     (d / RA.SEAL).unlink()
     RA._seal(d, json.loads((d / "archive.json").read_text())["run"], key)
+    recommit(d)                                     # CP21-03: committed again in the runner's inventory, as it could
 
 
 def _done(store, evidence, base_registry, tmp_path):
@@ -202,6 +204,13 @@ def test_an_incomplete_archive_blocks_and_is_reported_apart_and_nothing_confiden
 def test_the_replay_command_passes_with_no_archive_and_never_prints_a_body(tmp_path, capsys):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
     import replay_checks
-    assert replay_checks.main([str(tmp_path / "none")]) == 0
+    # checkpoint 22 cold review C1-05: on a runner with no archive authority at all the first bootstrap is never
+    # inferred (BOOTSTRAP_UNCONFIRMED, blocking) until the owner's explicit --first-bootstrap
+    assert replay_checks.main([str(tmp_path / "none")]) == 1
+    out = capsys.readouterr().out
+    assert "BOOTSTRAP_UNCONFIRMED" in out and not (tmp_path / "none").exists()
+    assert replay_checks.main(["--first-bootstrap", str(tmp_path / "archive")]) == 0
+    capsys.readouterr()
+    assert replay_checks.main([str(tmp_path / "none")]) == 0      # an archive root this runner never committed to
     out = capsys.readouterr().out
     assert "NO_ARCHIVE" in out and "nothing to replay" in out

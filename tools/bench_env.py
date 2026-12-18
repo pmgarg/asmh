@@ -29,7 +29,9 @@ import time
 import urllib.request
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from asmh.evals import execution_identity as EI  # noqa: E402
 from asmh.security.gateway import GatewayConfig, ModelGateway, Price  # noqa: E402
 from asmh.security.model_routes import ModelRoute, RoutedGateway, RunRequirements, load_ledger  # noqa: E402
 from asmh.security.reservation_rules import BENCHMARK, evaluate  # noqa: E402
@@ -224,10 +226,29 @@ def benchmark_reservation(budget_usd: float) -> tuple[str, Path]:
     return run, Path(ledger)
 
 
+def require_paid_identity() -> tuple[dict, dict]:
+    """Cold review 1 C1-02 (CP21-04 for the benchmark tools): the paid benchmark steps (`trial`; pipeline_baseline
+    calibrate|run) run only in a process with a trustworthy execution identity: this checkout clean and immutable,
+    the interpreter and its environment loading nothing outside it (asmh.evals.execution_identity.require_trusted);
+    then every later import's bytecode goes to a fresh private cache. Called before any key is read or anything paid
+    is composed; SystemExit with the reasons otherwise (nothing read, nothing spent)."""
+    try:
+        identity = EI.require_trusted(ROOT)
+    except EI.ExecutionIdentityError as exc:
+        raise SystemExit(f"refused: {exc}; nothing was read or spent") from None
+    EI.isolate_bytecode()
+    return identity
+
+
 def benchmark_gateway(cfg: GatewayConfig, reservation: str, ledger_path: Path, transport=None,
                       route_name: str = "provider") -> RoutedGateway:
     """B's RoutedGateway for one paid benchmark gateway (budget cfg.budget_usd, at most the reservation): before every
-    call the reservation is re-read from `ledger_path` under the BENCHMARK purpose and claimed for this process."""
+    call the reservation is re-read from `ledger_path` under the BENCHMARK purpose and claimed for this process.
+    Cold review 1 C1-02: never composed in a process that has not passed the execution identity check
+    (`require_paid_identity`; asmh.evals.execution_identity.verified_identity), whichever entry point drives it."""
+    if EI.verified_identity() is None:
+        raise SystemExit("refused: this process never passed the execution identity check (require_paid_identity, "
+                         "CP21-04): no paid benchmark gateway is composed; nothing was spent")
     if not 0 < cfg.budget_usd <= MAX_RUN_USD:
         raise SystemExit(f"refused: a benchmark gateway budget must be in (0, {MAX_RUN_USD}]")
     route = ModelRoute(route_name, cfg, _BENCH_CLASSES, "UNDECLARED", False, 36500)
@@ -284,6 +305,7 @@ def trial(artefacts: Path, rootfs: Path, out: Path, slot: int, budget_usd: float
     provider. Spends real money, capped by `budget_usd` (the gateway reserves the worst case before every call), only
     under the dispatch's open benchmark reservation (`benchmark_reservation`, checked again before every call)."""
     reservation, ledger_path = benchmark_reservation(budget_usd)
+    require_paid_identity()                              # C1-02: before the artefacts, the key or the gateway
     out.mkdir(parents=True, exist_ok=True)
     fc, kernel = artefacts / "firecracker", artefacts / "vmlinux"
     for p, want in ((fc, FC_BINARY_SHA256), (kernel, PINS["vmlinux"][1])):
@@ -443,6 +465,7 @@ def check_key(key_file: str) -> int:
     (no tokens, no spend). Prints only the outcome, never the key."""
     import http.client
     import ssl
+    require_paid_identity()          # cold review 1 C1-02: no process outside the identity ever reads the key
     try:
         file_secret(key_file)
     except Exception as e:                                       # noqa: BLE001 - messages never contain the key

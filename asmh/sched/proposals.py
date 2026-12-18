@@ -29,9 +29,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Mapping
 
-from asmh.core.api import AsmhError, ReadView, record_digest, thaw
+from asmh.core.api import AsmhError, PolicyDenied, ReadView, record_digest, thaw
 from asmh.schemas import k5
 from asmh.sched.admission import PLANNING_MEMBERS, proposal_kinds
+from asmh.sched.leases import lease_of
 
 ENVELOPE = "events/proposal.schema.json"
 LIVE_RUN = ("STARTING", "RUNNING", "RESUMING")
@@ -64,13 +65,28 @@ Committer = Callable[[ProposalContext], Committed]
 Decide = Callable[[Mapping[str, Any]], Mapping[str, Any]]
 
 
+def committed_profiles(project_data: Mapping[str, Any] | None) -> tuple[str, ...]:
+    """Checkpoint 22 full review Fe2e-05: a project's active profiles are its committed K5 ``profile_ids`` (K4
+    ProjectCreate requires them; absent or empty = no profile). A value that is not a list of profile ids is an unknown
+    profile: refused (PolicyDenied, fail closed), never read as "no profile"."""
+    ids = (project_data or {}).get("profile_ids")
+    if ids is None:
+        return ()
+    if isinstance(ids, (str, bytes, Mapping)) or not isinstance(ids, (list, tuple)) or \
+            not all(isinstance(x, str) and x.strip() for x in ids):
+        raise PolicyDenied(f"the project's profile_ids {ids!r} are not a list of profile ids: its profile is unknown "
+                           f"(fail closed)")
+    return tuple(ids)
+
+
 class ProposalPipeline:
     """C02.9 over committed state. `committers` maps a proposal kind to its owner's committer; `decide` is B's policy
     decision point (PolicyEngine.decide); `profiles_of(project_id)` gives the active profiles (K6 input and the
-    profile restriction of a kind); `budget_of(view, run_id)` the run's remaining USD, when known."""
+    profile restriction of a kind; none given: the project's committed profile_ids, Fe2e-05); `budget_of(view,
+    run_id)` the run's remaining USD, when known."""
 
     def __init__(self, store: Any, *, committers: Mapping[str, Committer], decide: Decide,
-                 clock: Callable[[], datetime], profiles_of: Callable[[str], Any] = lambda _pid: (),
+                 clock: Callable[[], datetime], profiles_of: Callable[[str], Any] | None = None,
                  budget_of: Callable[[ReadView, str], float | None] | None = None):
         unknown = set(committers) - set(proposal_kinds())
         if unknown:
@@ -146,6 +162,9 @@ class ProposalPipeline:
             return None, [f"run {run.run_id} is {r.state}, not the task's live run"]
         if td.get("lease_token") != p["fencing_token"] or td.get("project_id") != run.project_id:
             return None, ["fencing token is not the task's current lease token (FR-CP-15)"]
+        if not lease_of(td).live(self.clock().timestamp()):
+            # checkpoint 22 Fcore-05: the token alone is not authority; an expired lease ended it (FR-CP-15)
+            return None, ["lease expired: worker authority has ended (FR-CP-15)"]
         # 3. who may propose this kind
         kind = p["kind"]
         entry = proposal_kinds()[kind]
@@ -154,7 +173,11 @@ class ProposalPipeline:
             return None, [f"{kind} is not permitted for role {role!r} on a {task_kind} task (proposal-kinds.yaml)"]
         if task_kind == "VERIFICATION_JOB" and td.get("assurance_type") not in entry.get("assurance_types", ()):
             return None, [f"{kind} is not permitted for assurance type {td.get('assurance_type')!r}"]
-        profiles = list(self.profiles_of(run.project_id) or ())
+        try:
+            profiles = list(self.profiles_of(run.project_id) or ()) if self.profiles_of is not None else \
+                list(committed_profiles(thaw(pj.data)))
+        except PolicyDenied as e:
+            return None, [e.detail]
         if entry.get("profiles") and not set(entry["profiles"]) & set(profiles):
             return None, [f"{kind} needs one of the profiles {entry['profiles']}"]
         # 4. an owner committer
@@ -270,8 +293,20 @@ def design_committers(engine: Any, clock: Callable[[], datetime]) -> dict[str, C
         return _committed(f"record:{DS.INTERFACE_CONTRACT}", rec)
 
     def adr_draft(ctx: ProposalContext) -> Committed:
-        from asmh.core.api import new_id
-        adr = {**thaw(ctx.body), "id": new_id("art"), "version": 1, "project_id": ctx.run.project_id,
+        # checkpoint 22 Fcore-04 (equivalent defect, FR-SM-09): the ADR id is a function of the proposing run and the
+        # proposal's idempotency key, so a retry after a crash between this commit and the run's ack answers the
+        # committed ADR (before: a fresh id per attempt, a second ADR for one proposal)
+        aid = _stable_id("art", "adr.draft", ctx.run.run_id, ctx.idempotency_key)
+        with engine.store.read() as u:
+            done = u.projections.get(f"record:{DS.ADR}", aid)
+        if done is not None:
+            keep = ("id", "version", "project_id", "data_class", "created_at", "created_by", "status")
+            if {k: v for k, v in thaw(done.data).items() if k not in keep} != \
+                    {k: v for k, v in thaw(ctx.body).items() if k not in keep}:
+                from asmh.core.api import Conflict
+                raise Conflict("idempotency key already used for a different ADR")
+            return _committed(f"record:{DS.ADR}", done)
+        adr = {**thaw(ctx.body), "id": aid, "version": 1, "project_id": ctx.run.project_id,
                "data_class": "SPEC", "created_at": iso(), "created_by": agent_of(ctx), "status": "PROPOSED"}
         with engine.store.read() as u:                      # findings the author alone can fix, told in-run
             from asmh.core.api import ReadView, ValidationError
@@ -288,8 +323,17 @@ def design_committers(engine: Any, clock: Callable[[], datetime]) -> dict[str, C
         if content.get("project_id") != ctx.run.project_id:
             raise ValidationError("the design compilation names another project")
         with engine.store.read() as u:
-            from asmh.core.api import ReadView
+            from asmh.core.api import IDEMPOTENCY_SCOPE, ReadView
             cur = DS.current_design_record(ReadView(u), ctx.run.project_id)
+            done = cur is not None and u.idempotency.get(
+                IDEMPOTENCY_SCOPE, f"record:design_compilation:{cur.entity_id}:{ctx.idempotency_key}") is not None
+        if done:
+            # Fcore-04 (equivalent defect): this proposal is the current record already (committed before a crash
+            # lost the ack): the same answer, never a stale-version refusal; another body under the key is refused
+            if thaw(cur.data).get("content") != content:
+                raise ValidationError("idempotency key already used for a different design compilation")
+            return _committed("record:design_compilation", cur)
+        with engine.store.read() as u:
             errs = DS.requirement_version_problems(ReadView(u), ctx.run.project_id, content)
             errs += DS.setting_reference_problems(ReadView(u), ctx.run.project_id, content)
             from asmh.req.api import approved_request_coverage_findings
@@ -313,9 +357,17 @@ def design_committers(engine: Any, clock: Callable[[], datetime]) -> dict[str, C
             "adr.draft": adr_draft, "design_compilation.submit": design_compilation}
 
 
+def _stable_id(prefix: str, *parts: str) -> str:
+    """A K5 id that is a function of `parts` (same proposal, same id)."""
+    import hashlib
+    from asmh.core.api import new_id
+    h = hashlib.sha256("\0".join(parts).encode()).digest()
+    return new_id(prefix, ms=int.from_bytes(h[10:16], "big"), rand=h[:10])
+
+
 def _rejected(pid: Any, errors: list[str]) -> dict[str, Any]:
     return {"proposal_id": pid, "status": "REJECTED", "errors": [{"message": str(m)[:2000]} for m in errors]}
 
 
-__all__ = ["Committed", "Committer", "ProposalContext", "ProposalPipeline", "agent_of", "design_committers",
+__all__ = ["Committed", "Committer", "ProposalContext", "ProposalPipeline", "agent_of", "committed_profiles", "design_committers",
            "planner_committers"]

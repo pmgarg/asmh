@@ -38,6 +38,11 @@ on:
         description: "the development run to execute: a tests/dev/kvm_real_*.py or tests/dev/kvm_rm_*.py file on the dispatched ref"
         required: true
         default: tests/dev/kvm_real_model_trial.py
+      first_bootstrap:
+        description: "owner only, once, on a genuinely new runner: confirm its first run-archive bootstrap (no seal key, inventory, witness or archive yet); refused on a runner with any prior or lost archive authority"
+        required: false
+        default: false
+        type: boolean
 permissions:
   contents: read
 concurrency:
@@ -69,6 +74,8 @@ jobs:
           test -s "$ASMH_REVIEWER_REGISTER"
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - run: uv sync --frozen
+      - name: "Execution identity (USD 0, CP21-04): a clean immutable checkout and an interpreter loading nothing outside it, before anything of the checkout runs"
+        run: uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py
       - name: This generation's allowance from the trial's kept identity record (USD 0; a resume's is what the trial has left)
         id: allowance
         env:
@@ -86,8 +93,20 @@ jobs:
         run: python3 -I tools/model_budget.py check --reservation "$LEDGER_RUN" --usd "$BUDGET" --purpose trial --ledger "$ASMH_MODEL_LEDGER"
       - name: Replay current checks over archived real agent output (USD 0; no paid run if it fails)
         # owner 2026-12-17 07:31 UTC: validate the checks on what real agents produced before spending credit
-        # (run 44 lost USD 3.29 to analysis refusals of valid tests); tools/replay_checks.py prints no test body
-        run: uv run --frozen python tools/replay_checks.py "$HOME/asmh-run-archive"
+        # (run 44 lost USD 3.29 to analysis refusals of valid tests); tools/replay_checks.py prints no test body.
+        # Checkpoint 22 cold review C1-05: a runner with no seal key, no archive inventory, no witness and no archive
+        # is BOOTSTRAP_UNCONFIRMED and fails (a wiped runner looks the same); only the owner's explicit
+        # first_bootstrap dispatch input (visible in this run's record) bootstraps it, and it is refused on a runner
+        # with any prior or lost authority
+        env:
+          FIRST_BOOTSTRAP: ${{ inputs.first_bootstrap }}
+        run: |
+          if [ "$FIRST_BOOTSTRAP" = "true" ]; then
+            echo "first_bootstrap requested by the dispatch (owner's explicit first run-archive bootstrap)"
+            uv run --frozen python tools/replay_checks.py --first-bootstrap "$HOME/asmh-run-archive"
+          else
+            uv run --frozen python tools/replay_checks.py "$HOME/asmh-run-archive"
+          fi
       - name: Host prerequisites
         run: ls -l /dev/kvm && test -r /dev/kvm && test -w /dev/kvm && docker version --format '{{.Server.Version}}'
       - name: Pinned Firecracker and guest kernel (SHA-256 checked)
@@ -106,6 +125,8 @@ jobs:
           ASMH_MODEL_ID: ${{ inputs.model }}
           ASMH_MODEL_BUDGET_USD: ${{ steps.allowance.outputs.allowance_usd }}
         run: uv run --frozen python tools/scale_preflight.py --strict --report "$RUNNER_TEMP/scale-preflight.json"
+      - name: "Execution identity again just before the paid trial (USD 0, CP21-04): earlier steps left nothing in the checkout"
+        run: uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-gate2-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py
       - name: One real-model composed trial (spends at most this generation's allowance)
         env:
           ASMH_REQUIRE_GRADER: "1"
@@ -124,7 +145,7 @@ jobs:
           esac
           case "$RUN_TEST" in *..*|*" "*) echo "refused: $RUN_TEST"; exit 1 ;; esac
           test -f "$RUN_TEST"
-          uv run --frozen python -m pytest -q -p no:cacheprovider "$RUN_TEST"
+          uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-trial-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" -m pytest -q -p no:cacheprovider "$RUN_TEST"
       - name: Trial report
         if: always()
         run: cat "$RUNNER_TEMP/real-model-trial.json" 2>/dev/null || true

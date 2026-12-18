@@ -15,14 +15,16 @@ A checkpoint captures a run (or a verifying task's verification job) at one poin
 * `checkpoint_current` (K2 T07 guard): a RUN checkpoint of the task's current run (from RUNNING) or a VERIFICATION
   checkpoint of the task (from VERIFYING) whose recorded task and run versions are the current ones, i.e. nothing
   changed the task or its run after the checkpoint was written ("written at the current event sequence").
-* `tag_last_good` (K2 outbox effect checkpoint.tag_last_good, T12): the task's latest RUN checkpoint becomes
-  `refs/asmh/last-good/<task>`, recorded as `record:last_good`. `restore` materialises a checkpoint (or the last-good
+* `tag_last_good` (K2 outbox effect checkpoint.tag_last_good, T12): a RUN checkpoint of the verified (current) run,
+  whose tree is the verified candidate's (Fcore-03), becomes `refs/asmh/last-good/<task>`, recorded as
+  `record:last_good`. `restore` materialises a checkpoint (or the last-good
   one) into an empty directory and refuses it unless the restored files match the recorded digest (FR-VR-09).
 """
 from __future__ import annotations
 
 import hashlib
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -247,8 +249,16 @@ class Checkpoints:
 
     # ------------------------------------------------------------------------------------------- last good / restore
     def tag_last_good(self, task_id: str) -> dict:
-        """checkpoint.tag_last_good (T12, outbox): the task's latest RUN checkpoint becomes its last-good one.
-        Idempotent: re-dispatching tags the same checkpoint again."""
+        """checkpoint.tag_last_good (T12, outbox): the task's last-good checkpoint (FR-VR-09: "the last checkpoint
+        whose evidence was all PASS"). Idempotent: re-dispatching tags the same checkpoint again.
+
+        Checkpoint 22 full review Fcore-03: only a checkpoint of the task's CURRENT run (the run T12 verified) is ever
+        tagged (before, any earlier run's checkpoint stood in when the verified run wrote none: a FAILED attempt's
+        workspace became last-good). For a task verified on a candidate commit (the controller's
+        ``obligation_set.candidate``) the tagged tree IS the candidate's tree: a run checkpoint whose snapshot digest
+        equals the candidate's tree digest, else a checkpoint of the run recorded here from the candidate commit itself
+        (its RESTART restores exactly what was verified). A candidate that cannot be resolved in the run's workspace is
+        refused (Conflict: nothing is tagged rather than something else)."""
         with self.engine.store.read() as u:
             view = ReadView(u)
             task = view.projection("task", task_id)
@@ -256,26 +266,79 @@ class Checkpoints:
                 raise NotFound(f"no task {task_id}")
             if task.state != "SUCCEEDED":
                 raise Conflict(f"task {task_id} is {task.state}: only a verified task has a last-good checkpoint")
+            run_id = task.data.get("current_run_id")
+            run = view.projection("execution_run", run_id) if isinstance(run_id, str) else None
             cands = [thaw(p.data) for p in view.projections(f"record:{CHECKPOINT}")
                      if p.data.get("task_id") == task_id and p.data.get("scope") == "RUN"
+                     and p.data.get("run_id") == run_id
                      and not p.data.get("bundle_only")]               # a bundle-only checkpoint has no tree to tag
-            run_id = task.data.get("current_run_id")
-            cands = [c for c in cands if c["run_id"] == run_id] or cands
-            if not cands:
-                raise Conflict(f"task {task_id} has no run checkpoint to tag")
-            cp = max(cands, key=lambda c: c["seq"])
+            candidate = (thaw(task.data.get("obligation_set")) or {}).get("candidate")
             cur = view.projection(f"record:{LAST_GOOD}", checkpoint_id(task_id, 0))
+            context = None
+            if run is not None:
+                rc = view.projection("record:run_context", run_id)
+                context = ((thaw(rc.data) if rc is not None else {}).get("context_bundle") or {}).get("digest")
+        if candidate is None:
+            if not cands:
+                raise Conflict(f"task {task_id} has no checkpoint of its verified run {run_id} to tag")
+            cp = max(cands, key=lambda c: c["seq"])
+        else:
+            cp = self._candidate_checkpoint(task, run, str(candidate), cands, context)
         _git(Path(cp["workspace"]), "update-ref", last_good_ref(task_id), cp["workspace_commit"])
         data = {"task_id": task_id, "checkpoint": checkpoint_id(cp["key"], cp["seq"]), "run_id": cp["run_id"],
                 "seq": cp["seq"], "workspace_commit": cp["workspace_commit"],
                 "workspace_snapshot_digest": cp["workspace_snapshot_digest"], "workspace": cp["workspace"],
-                "project_id": task.data["project_id"]}
+                "project_id": task.data["project_id"], **({"candidate": candidate} if candidate is not None else {})}
         if cur is not None and thaw(cur.data) == data:
             return data
         self.engine.put_record(LAST_GOOD, checkpoint_id(task_id, 0), data, project_id=task.data["project_id"],
                                actor=self.actor, idempotency_key=f"last-good:{task_id}:{cp['key']}:{cp['seq']}",
                                expected_version=0 if cur is None else cur.version)
         return data
+
+    def _candidate_checkpoint(self, task: Any, run: Any, candidate: str, cands: list, context: str | None) -> dict:
+        """Fcore-03: the current run's checkpoint whose tree is the verified candidate's, recorded from the candidate
+        commit when the run wrote none (typically: the run committed its result after its last periodic checkpoint)."""
+        if run is None:
+            raise Conflict(f"task {task.entity_id}: its verified run is gone: no last-good (fail closed)")
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", candidate):
+            raise Conflict(f"task {task.entity_id}: the verified candidate {candidate!r} is not a commit id")
+        repos = [Path(c["workspace"]) for c in sorted(cands, key=lambda c: c["seq"], reverse=True)]
+        if not repos and self.workspace_of is not None:
+            ws = self.workspace_of(thaw(run.data))
+            repos = [Path(ws)] if ws is not None else []
+        if not repos:
+            raise Conflict(f"task {task.entity_id}: no workspace of run {run.entity_id} holds the verified candidate "
+                           f"{candidate}: no last-good (fail closed)")
+        try:
+            want = tree_digest(repos[0], candidate)
+        except Conflict:
+            raise Conflict(f"task {task.entity_id}: the verified candidate {candidate} is not in run "
+                           f"{run.entity_id}'s workspace: no last-good is tagged rather than another tree "
+                           f"(fail closed)") from None
+        same = [c for c in cands if c.get("workspace_snapshot_digest") == want]
+        if same:
+            return max(same, key=lambda c: c["seq"])
+        seq = 1 + max((c["seq"] for c in cands), default=0)
+        with self.engine.store.read() as u:
+            prev = self._latest(ReadView(u), run.entity_id)
+        seq = max(seq, 1 + (prev["seq"] if prev else 0))
+        bundle = (max(cands, key=lambda c: c["seq"])["context_bundle_digest"] if cands else context)
+        if not isinstance(bundle, str) or not bundle.startswith("sha256:"):
+            raise Conflict(f"task {task.entity_id}: run {run.entity_id} has no context bundle to record with its "
+                           f"verified candidate: no last-good (fail closed)")
+        commit = _git(repos[0], "rev-parse", "--verify", f"{candidate}^{{commit}}").strip()
+        _git(repos[0], "update-ref", shadow_ref(run.entity_id, seq), commit)
+        rec = {"scope": "RUN", "key": run.entity_id, "run_id": run.entity_id, "task_id": task.entity_id, "seq": seq,
+               "project_id": task.data.get("project_id"), "written_at": float(self._clock()),
+               "context_bundle_digest": bundle, "budget_snapshot": None, "workspace_commit": commit,
+               "workspace_snapshot_digest": want, "workspace": str(repos[0]), "verified_candidate": candidate,
+               "task_version": task.version, "run_version": run.version}
+        cid = checkpoint_id(run.entity_id, seq)
+        self.engine.put_record(CHECKPOINT, cid, rec, project_id=rec["project_id"], actor=self.actor,
+                               idempotency_key=f"checkpoint:{run.entity_id}:{seq}:candidate")
+        with self.engine.store.read() as u:
+            return thaw(u.projections.get(f"record:{CHECKPOINT}", cid).data)
 
     def handle_tag_last_good(self, item) -> None:
         """Outbox handler for checkpoint.tag_last_good (args: machine task, entity_id)."""

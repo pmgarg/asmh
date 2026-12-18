@@ -38,6 +38,14 @@
    "raised": ["CP20-01", "CP20-02", "CP20-03", "CP20-04", "CP20-05", "CP20-06"],
    "closed": ["CP19-01", "CP19-02", "CP19-06"],
    "open": ["CP16-02", "CP16-03", "CP17-01", "CP17-03", "CP17-06", "CP18-01", "CP18-03", "CP18-08",
-            "CP19-03", "CP19-04", "CP19-05", "CP19-07"]}
+            "CP19-03", "CP19-04", "CP19-05", "CP19-07"]},
+  {"id": "CP21", "title": "checkpoint 21 re-review", "candidate": "a0a88b7", "tree": "b1d8702", "date": "2026-12-18", "score": "9.4",
+   "verdict": "CHANGES REQUIRED",
+   "source": "recorded from /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-22-correction-prompt.md (the reviewer's correction prompt); the verbatim checkpoint-21-re-review-result.md was not available to the builder",
+   "note": "CP20-02 closed for its original scope defect only (qualification took the latest task, not the complete merged product), not phase acceptance; CP19-01/02/06 keep their limited checkpoint 20 closure. Parents: CP21-01 <- CP20-01, CP19-05; CP21-02 <- CP19-03, CP20-03; CP21-03 <- CP19-04, CP20-04; CP21-04 <- CP20-05; CP21-05 <- CP20-06.",
+   "raised": ["CP21-01", "CP21-02", "CP21-03", "CP21-04", "CP21-05", "CP21-06"],
+   "closed": ["CP20-02"],
+   "open": ["CP16-02", "CP16-03", "CP17-01", "CP17-03", "CP17-06", "CP18-01", "CP18-03", "CP18-08",
+            "CP19-03", "CP19-04", "CP19-05", "CP19-07", "CP20-01", "CP20-03", "CP20-04", "CP20-05", "CP20-06"]}
  ]
 }

@@ -131,7 +131,7 @@ def preregistered(record: dict, p: dict, slice_id: str, register: Path | None) -
     refused). Returns (preregistration, the slice's configurations)."""
     from asmh.evals.results import verify_preregistration
     pre = verify_preregistration(record, _trust(register), p)
-    head = {"commit": _git("rev-parse", "HEAD"), "tree": _git("rev-parse", "HEAD^{tree}")}
+    head = candidate()
     if thaw(pre.harness_candidate) != head:
         raise SystemExit(f"the preregistered harness candidate {thaw(pre.harness_candidate)} is not this checkout {head}")
     s = _slice(p, slice_id)
@@ -243,6 +243,17 @@ def _git(*args: str) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
 
 
+def candidate() -> dict:
+    """Checkpoint 21 re-review CP21-04: this checkout's {commit, tree}, only when it is a CLEAN IMMUTABLE checkout
+    (content hashed to the commit's tree; no untracked or ignored input, planted bytecode or code in an output
+    location: asmh.evals.production.harness_candidate). Before, the producer bound HEAD whatever the work tree held."""
+    from asmh.evals.production import harness_candidate
+    try:
+        return harness_candidate(ROOT)
+    except PolicyDenied as exc:
+        raise SystemExit(f"refused: {exc}") from None
+
+
 def report(p: dict, slice_id: str, item: str, *, preregistration: dict, register: Path | None = None,
            **kw) -> dict:
     s = _slice(p, slice_id)
@@ -258,11 +269,12 @@ def report(p: dict, slice_id: str, item: str, *, preregistration: dict, register
     run_id = int(os.environ.get("GITHUB_RUN_ID") or 0)
     if os.environ.get("GITHUB_JOB") != reg["job"] or run_id <= 0:
         raise SystemExit(f"run inside the registered producer job {reg['job']} of {WORKFLOW}")
-    commit = os.environ.get("GITHUB_SHA") or _git("rev-parse", "HEAD")
-    if commit != _git("rev-parse", "HEAD"):
+    cand = candidate()
+    commit = os.environ.get("GITHUB_SHA") or cand["commit"]
+    if commit != cand["commit"]:
         raise SystemExit("the checkout is not the run's commit")
     return {"format": QUALIFICATION_REPORT_FORMAT, "protocol_digest": protocol_digest(p), "slice_id": slice_id,
-            "item": item, "candidate": {"commit": commit, "tree": _git("rev-parse", "HEAD^{tree}")},
+            "item": item, "candidate": cand,
             "environment_digest": environment(kw["artefacts"], kw["rootfs"]).digest(),
             "preregistration_digest": pre.digest, "configuration_digest": slice_configuration_digest(p, slice_id, confs),
             "producer": {"workflow": WORKFLOW, "job": reg["job"], "run_id": run_id,
@@ -299,6 +311,15 @@ def main(argv=None) -> int:
                     help="the deployment's protected-root inventory (asmh-protected-roots/1, CP18-05)")
     ap.add_argument("--out", required=True, type=Path)
     a = ap.parse_args(argv)
+    # cold review 1 C1-03 (CP21-04): the producer binds the candidate only when this process runs nothing outside
+    # it (checkout, interpreter, environment, sys.path, loader variables), checked first, before anything is read or
+    # observed; then no __pycache__ file is read again
+    from asmh.evals.execution_identity import ExecutionIdentityError, isolate_bytecode, require_trusted
+    try:
+        require_trusted(ROOT)
+    except ExecutionIdentityError as exc:
+        raise SystemExit(f"refused: {exc}") from None
+    isolate_bytecode()
     governance_register(a.register)     # N3-04: refused before anything is observed
     import yaml
     p = thaw(yaml.safe_load(a.protocol and Path(a.protocol).read_text(encoding="utf-8")) if a.protocol

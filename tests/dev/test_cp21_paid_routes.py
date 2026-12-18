@@ -128,6 +128,8 @@ from pathlib import Path
 from asmh.core.interfaces import PolicyDenied
 from asmh.security.api import RESERVATION_SMOKE, ModelRoute, RoutedGateway, RunRequirements
 from asmh.security.gateway import GatewayConfig, Price
+from asmh.security import reservation_registry as RR
+RR.WITNESS_ROOT = Path(os.environ["CP22_TEST_WITNESS_ROOT"])    # this test's witness root (tests/dev/conftest.py)
 class Real:
     calls = 0
     def __call__(self, path, headers, body):

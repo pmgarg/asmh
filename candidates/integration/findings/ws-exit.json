@@ -738,7 +738,8 @@
    ],
    "limitations": [
     "No producer run on the owner's real evaluator deployment yet (needs the owner's protected-roots.json and protocol v3 approval).",
-    "Ablation-control-equivalence compares declared mechanism identities; the plane does not yet apply ablation settings (CP18-03)."
+    "Ablation-control-equivalence compares declared mechanism identities; the plane does not yet apply ablation settings (CP18-03).",
+    "Checkpoint 22 (2026-12-18, builder, not a closure): BLOCKED. Not changed at checkpoint 22. Still no observed, signed per-item protected-root evidence or qualified microVM role/arm evidence: needs the owner's protected-roots.json, protocol v3 approval and a qualified evaluator deployment (none authorised)."
    ],
    "equivalent_search": "CP17-03, CP18-05"
   },
@@ -769,7 +770,8 @@
     }
    ],
    "limitations": [
-    "Open at the production qualification boundary: no qualified trial has run on the owner's evaluator deployment."
+    "Open at the production qualification boundary: no qualified trial has run on the owner's evaluator deployment.",
+    "Checkpoint 22 (2026-12-18, builder, not a closure): BLOCKED. Not changed at checkpoint 22. No actual qualified authorization start, mid-run withdrawal or resume denial has been observed under current trust; it needs a qualified trial, which is not authorised."
    ],
    "equivalent_search": "CP18-04"
   },
@@ -1048,7 +1050,8 @@
     "no real-model run has exercised it yet",
     "run 44's state was in memory and could not be replayed; the gate covers runs from 45 on",
     "the replay re-runs the static analysis only; the null-candidate vacuity run is not composed in real-model trials (reported NOT_RUN)",
-    "no real-model run has yet produced an independently verified, merged and product-validated product end to end: run 37 passed P10 (partly on DEVELOPMENT stand-in evidence that did not exercise every CLI criterion, RM-44) and stopped at system verification; run 43 built the product with 7 supported obligation PASS results (its no-persistence PASS is invalidated, RM-43); run 45 (50006116994) completed every stage, its build task was verified at attempt 0 with all 8 obligations PASS and the install journey PASS; runs 43 and 45 wait on the owner's human source review before they can merge"
+    "no real-model run has yet produced an independently verified, merged and product-validated product end to end: run 37 passed P10 (partly on DEVELOPMENT stand-in evidence that did not exercise every CLI criterion, RM-44) and stopped at system verification; run 43 built the product with 7 supported obligation PASS results (its no-persistence PASS is invalidated, RM-43); run 45 (50006116994) completed every stage, its build task was verified at attempt 0 with all 8 obligations PASS and the install journey PASS; runs 43 and 45 wait on the owner's human source review before they can merge",
+    "Checkpoint 22 (2026-12-18, builder, not a closure): BLOCKED (P0). Not closable with zero-cost scripted evidence. No paid run at checkpoint 22 (zero model spend). Paid runs are now preceded by the CP21-04 execution identity gate and bound to the CP21-05 aggregate reservation account. A fresh provider-backed FUNCTIONAL_SDLC trial is planned only (candidates/integration/cp22-functional-sdlc-trial-plan.md), not dispatched; it needs independent review of checkpoint 22 and the owner's explicit authorization."
    ],
    "equivalent_search": "CP18-01",
    "positive_tests": [
@@ -1165,7 +1168,8 @@
     }
    ],
    "limitations": [
-    "Comparison arm mechanisms are not composed (CP18-03)."
+    "Comparison arm mechanisms are not composed (CP18-03).",
+    "Checkpoint 22 (2026-12-18, builder, not a closure): BLOCKED. Not changed at checkpoint 22. Arm identity is mechanism-derived for development arms only; MICROVM_SESSION_GAP and ARM_TRIAL_PATH_GAP remain blockers; no qualified A-E path has been observed."
    ],
    "equivalent_search": "CP18-03, CP18-05"
   },
@@ -1200,7 +1204,8 @@
    ],
    "limitations": [
     "Comparison arms A-E are composed as mechanisms but refused for qualified execution (MICROVM_SESSION_GAP, ARM_TRIAL_PATH_GAP).",
-    "No run on the owner's evaluator deployment."
+    "No run on the owner's evaluator deployment.",
+    "Checkpoint 22 (2026-12-18, builder, not a closure): BLOCKED. Not changed at checkpoint 22. MICROVM_SESSION_GAP and ARM_TRIAL_PATH_GAP remain; no run on the owner's evaluator deployment."
    ],
    "equivalent_search": "CP18-03..06",
    "positive_tests": [
@@ -1255,7 +1260,8 @@
     }
    ],
    "limitations": [
-    "Real-model runs 32-43 reached verified increments through this lifecycle; a full SDLC run to DONE still waits on the owner's source review of run 43 (CP17-01)."
+    "Real-model runs 32-43 reached verified increments through this lifecycle; a full SDLC run to DONE still waits on the owner's source review of run 43 (CP17-01).",
+    "Checkpoint 22 (2026-12-18, builder, not a closure): BLOCKED (P0). Not changed at checkpoint 22. Real stage outputs, bounded correction/retry/rework, denied-test reauthoring, human wait/resume and infrastructure/lease failure disposition still need a real provider run (not authorised); the planned trial (cp22-functional-sdlc-trial-plan.md) names how each would be observed."
    ],
    "equivalent_search": "candidates/integration/cp18-equivalent-defect-search.md: two dead ends found by search (DENIED SPEC approval: fixed by A; DENIED TEST_REVIEW: fixed by D, ws-d-cp27) and five found by real-model runs 11-14 (TEST_AUTHORING inputs, unattended human wait, unacceptable ADR, budget resume loop, unleasable planned task), each fixed by class"
   },
@@ -1321,7 +1327,8 @@
    "limitations": [
     "Comparison arms A-E run only under development namespace isolation; no microVM session isolation (MICROVM_SESSION_GAP) and no arm path on QualifiedTrialRunner (ARM_TRIAL_PATH_GAP), so their qualified trials are refused (S1.15.2, S1.17.9).",
     "The plane applies no ablation setting yet, so F-minus is refused.",
-    "Arm items corrected after internal cold review 3 (N3-01, N3-06) are not re-reviewed (candidates/integration/cp21-internal-review-register.md)."
+    "Arm items corrected after internal cold review 3 (N3-01, N3-06) are not re-reviewed (candidates/integration/cp21-internal-review-register.md).",
+    "Checkpoint 22 (2026-12-18, builder, not a closure): OPEN. Not changed at checkpoint 22. Common NFR-SE-01-qualified controls are not observed on every arm (development namespace isolation only); no comparative superiority is claimed."
    ],
    "equivalent_search": "N04, CP17-03"
   },
@@ -1442,7 +1449,8 @@
    "negative_tests": [],
    "production_evidence": [],
    "limitations": [
-    "EVIDENCE_READINESS classes and per-owner production-path tests pending."
+    "EVIDENCE_READINESS classes and per-owner production-path tests pending.",
+    "Checkpoint 22 (2026-12-18, builder, not a closure): PARTIAL. Traceability register regenerated on the checkpoint 22 head: 105 stories; evidence readiness EXECUTION_EVIDENCED 21, COMPOSED_EVIDENCED 54, OPEN_INTEGRATION 24, COMPONENT_ONLY 4, NO_EVIDENCE 2 (unchanged from checkpoint 21: the implementation ledger is on the protected governance path and was not changed); no story ACCEPTED. The checkpoint 22 corrections add composed evidence that is not yet recorded in the ledger."
    ],
    "equivalent_search": ""
   },
@@ -1536,7 +1544,8 @@
    "production_evidence": [],
    "limitations": [
     "runs 45 and 46 have archives in the legacy (unsealed) format: they replay UNCONFIRMED, so the gate has 0 bound positives (vacuous, and says so) until a format-4 archive exists",
-    "see CP20-04 for the remaining limitations"
+    "see CP20-04 for the remaining limitations",
+    "Checkpoint 22 (2026-12-18, builder, not a closure): CORRECTED_CANDIDATE via CP21-03. Authenticated run-archive inventory outside the archive tree; a lost committed archive or root fails closed (tests/dev/test_cp22_archive_inventory.py). Residual: the only bound positive is a zero-cost composed development run with development keys; runs 45/46 stay legacy UNCONFIRMED; wiping both the config dir and the root looks like a first bootstrap (reported VACUOUS)."
    ],
    "equivalent_search": "every consumer of archived evidence (replay gate, run report)"
   },
@@ -1578,7 +1587,8 @@
     }
    ],
    "limitations": [
-    "tested with isolated development reviewer keys only; no qualified trial has run (protocol v3 and arms A-E pending)"
+    "tested with isolated development reviewer keys only; no qualified trial has run (protocol v3 and arms A-E pending)",
+    "Checkpoint 22 (2026-12-18, builder, not a closure): CORRECTED_CANDIDATE via CP21-01. The approval decision and its signed attribution commit in one transition (tests/dev/test_cp22_approval_atomicity.py). Residual: isolated development reviewer keys only; no person has signed a qualification packet."
    ],
    "equivalent_search": "source review (same once-per-binds re-ask), operator TEST_REVIEW (labelled AUTOMATED_RULE, never qualifies)"
   },
@@ -1667,7 +1677,8 @@
     "S1.2.5: B's FR-GT-05 STALE fan-out is composed on checkpoint 21 (B 3fa0e5a6 line, merged 3777e35; tests/dev/test_spec_approval_stale_composed.py)",
     "S1.17.3/S1.17.5: no model inventory is composed yet: the governance profile and model qualification are human acts",
     "FR-VR-09 regression restore is exercised at engine level, not yet inside a composed trial",
-    "S1.15.2 and S1.17.9: comparison arms A-E now run as distinct mechanisms on the shared run controls (development isolation), but qualified arm trials are still refused (CP18-03), protocol v3 approval and a qualified benchmark"
+    "S1.15.2 and S1.17.9: comparison arms A-E now run as distinct mechanisms on the shared run controls (development isolation), but qualified arm trials are still refused (CP18-03), protocol v3 approval and a qualified benchmark",
+    "Checkpoint 22 (2026-12-18, builder, not a closure): PARTIAL. Not changed at checkpoint 22: the composed protected-store lifecycle, FR-VR-09 regression restoration inside a composed trial and the remaining production integration items were not reworked in this cycle; S1.2.5 stale-approval fan-out is composed since checkpoint 21. Model/supplier inventory (S1.17.3/S1.17.5) and the release-bound items (S1.9.8, S1.11.3, S1.17.4, S1.17.6, S1.18.4: CR-DRAFT-D-release-bound-gate-items.md) stay blocked on human/owner action; S1.15.2 and S1.17.9 stay NOT_STARTED."
    ],
    "equivalent_search": "every A/EXIT story in the traceability register with OPEN_INTEGRATION, COMPONENT_ONLY or NO_EVIDENCE"
   },
@@ -1710,7 +1721,7 @@
     {
      "kind": "COMPOSED_TEST",
      "ref": "tests/dev/test_cp21_composed_multi_task_qualification.py::test_the_composed_multi_task_product_fails_system_verification_is_repaired_through_p11_and_qualified_as_one",
-     "note": "scripted trial on the production verification plane: generation 1 review, P11 repair, generation 2, DONE"
+     "note": "scripted trial on the production verification plane: three build tasks (two obligation sets) merged; the merged product FAILS system verification (SERVICE_NOT_READY, line 275); P11 from its production source (line 282); the REPAIR task is merged and system-verified PASS (line 288); only then generation 1, for the repaired product (line 295: generation == 1 and its candidate is not the failing one; no generation is made for the failing product); the signed decision is applied and the trial ends DONE still on generation 1 (lines 315-316). It shows no later generation: supersession is tested in tests/dev/test_cp20_qualification_recovery.py (lines 180, 411, 431). Corrected at checkpoint 22 (CP21-06); line numbers unchanged since a0a88b7"
     },
     {
      "kind": "COMPOSED_TEST",
@@ -1729,7 +1740,9 @@
    "limitations": [
     "Exercised with isolated development reviewer keys only; no person has signed a qualification packet, and no qualified trial has run (protocol v3 not approved).",
     "Internal cold review items behind this finding: P1-4, P2-9, N2-03, N2-04, N2-15, N3-02, N3-05 (candidates/integration/cp21-internal-review-register.md).",
-    "The corrections made after internal cold review 3 (N3-01..N3-07, N2-13) have not been re-read by any reviewer; exact-candidate CI of the checkpoint 21 commit is not recorded here (not pushed when this entry was written)."
+    "The corrections made after internal cold review 3 (N3-01..N3-07, N2-13) have not been re-read by any reviewer; exact-candidate CI of the checkpoint 21 commit is not recorded here (not pushed when this entry was written).",
+    "Checkpoint 22 (2026-12-18, builder, not a closure): CORRECTED_CANDIDATE via CP21-01. The internal A01/A02 commit now carries the decision attribution and the signed-item binding; crash, restart, duplicate, stale, foreign, partial-batch and concurrent-recovery cases in tests/dev/test_cp22_approval_atomicity.py. Residual: a pre-fix store approval without a reviewer whose signed file is gone stays fail-closed (revoked and re-asked).",
+    "CP21-06 (checkpoint 22): the checkpoint 21 note and this entry said the composed multi-task test reached 'generation 2'. It does not: it proves no generation for the failing product, generation 1 after the repair, then DONE (test_cp21_composed_multi_task_qualification.py lines 295, 315, 316). A later generation (supersession) is tested only in tests/dev/test_cp20_qualification_recovery.py (test_a_new_generation_keeps_committed_reviews_and_refuses_stale_foreign_and_contradicting_decisions line 180, with a stand-in basis shift; test_a_test_denied_in_an_earlier_generation_is_asked_again_once_by_concurrent_processes lines 411 and 431) and, with a real product change but hand-built, in tests/dev/test_cp21_product_qualification_packet.py lines 253 and 291. No composed trial shows a generation 2 for a moved product. No test was changed."
    ],
    "equivalent_search": "candidates/integration/cp21-equivalent-defect-search.md (records not bound to exact generation; replayed inputs; early return skipping checks)"
   },
@@ -1775,7 +1788,7 @@
     {
      "kind": "COMPOSED_TEST",
      "ref": "tests/dev/test_cp21_composed_multi_task_qualification.py::test_the_composed_multi_task_product_fails_system_verification_is_repaired_through_p11_and_qualified_as_one",
-     "note": "two build tasks with separate obligation sets, a third task's regression fails system verification, P11 from its production source, repair, generation 2"
+     "note": "scripted trial on the production verification plane: three build tasks (two obligation sets) merged; the merged product FAILS system verification (SERVICE_NOT_READY, line 275); P11 from its production source (line 282); the REPAIR task is merged and system-verified PASS (line 288); only then generation 1, for the repaired product (line 295: generation == 1 and its candidate is not the failing one; no generation is made for the failing product); the signed decision is applied and the trial ends DONE still on generation 1 (lines 315-316). It shows no later generation: supersession is tested in tests/dev/test_cp20_qualification_recovery.py (lines 180, 411, 431). Corrected at checkpoint 22 (CP21-06); line numbers unchanged since a0a88b7"
     },
     {
      "kind": "COMPOSED_TEST",
@@ -1792,7 +1805,9 @@
     "A non-repairable system failure (or UNVERIFIABLE) leaves the project in VERIFICATION with no K2 exit and no escalation: D's CR draft CR-DRAFT-D-system-verification-dead-end.md (project files, ws-d) waits for the owner.",
     "A WAIT-class merge refusal (N3-07) keeps the request AWAITING_VERIFICATION silently; there is no escalation bound yet, so a waiting merge request can wait indefinitely.",
     "D's own entry for its part is not in ws-d.json yet (D maintains that file); D's commits are named above.",
-    "The corrections made after internal cold review 3 (N3-01..N3-07, N2-13) have not been re-read by any reviewer; exact-candidate CI of the checkpoint 21 commit is not recorded here (not pushed when this entry was written)."
+    "The corrections made after internal cold review 3 (N3-01..N3-07, N2-13) have not been re-read by any reviewer; exact-candidate CI of the checkpoint 21 commit is not recorded here (not pushed when this entry was written).",
+    "CP21-06 (checkpoint 22): the checkpoint 21 note and this entry said the composed multi-task test reached 'generation 2'. It does not: it proves no generation for the failing product, generation 1 after the repair, then DONE (test_cp21_composed_multi_task_qualification.py lines 295, 315, 316). A later generation (supersession) is tested only in tests/dev/test_cp20_qualification_recovery.py (test_a_new_generation_keeps_committed_reviews_and_refuses_stale_foreign_and_contradicting_decisions line 180, with a stand-in basis shift; test_a_test_denied_in_an_earlier_generation_is_asked_again_once_by_concurrent_processes lines 411 and 431) and, with a real product change but hand-built, in tests/dev/test_cp21_product_qualification_packet.py lines 253 and 291. No composed trial shows a generation 2 for a moved product. No test was changed.",
+    "Checkpoint 21 review closed CP20-02 for the original scope defect only (qualification_candidate took the latest task, not the complete merged product); that closure is not phase acceptance and is not broadened here. Its regression tests stay in force."
    ],
    "equivalent_search": "candidates/integration/cp21-equivalent-defect-search.md (single-task-only assumptions; records not bound to the exact candidate)"
   },
@@ -1846,7 +1861,8 @@
     "The replay gate is vacuous until a format-4 archive exists: every existing archive (run 45, run 46) is legacy and replays UNCONFIRMED, so 0 bound positives today; the gate says so.",
     "Signatures are not re-verified at replay: B now serves verified envelopes (ws-b-cp44 bfd0db2) but the archive does not consume them yet; the runner-key seal covers the unsigned parts instead.",
     "replay_checks.py --record-legacy --yes and --retire-key --yes are owner steps that are not signed; the owner should inspect the archives first.",
-    "The corrections made after internal cold review 3 (N3-01..N3-07, N2-13) have not been re-read by any reviewer; exact-candidate CI of the checkpoint 21 commit is not recorded here (not pushed when this entry was written)."
+    "The corrections made after internal cold review 3 (N3-01..N3-07, N2-13) have not been re-read by any reviewer; exact-candidate CI of the checkpoint 21 commit is not recorded here (not pushed when this entry was written).",
+    "Checkpoint 22 (2026-12-18, builder, not a closure): CORRECTED_CANDIDATE via CP21-03. See CP21-03. Residual: --record-inventory and --retire-* are unsigned owner steps; config-dir write access equals key access (outside the trust model)."
    ],
    "equivalent_search": "candidates/integration/cp21-equivalent-defect-search.md (crash windows at durable writes; stale/foreign/replayed inputs)"
   },
@@ -1910,7 +1926,8 @@
     "Run 46's kept state is not resumable: it was written in the earlier unkeyed record format, which the keyed format refuses.",
     "N2-06: the real-model-trial workflow, this module and the trial file run from the dispatched ref; the governance ref supplies only the ledger and the reviewer register. Owner decision 2026-12-17 20:10 UTC: no GitHub environment (push is passkey-protected); governance/phase1-controls is not branch-protected.",
     "No paid run has yet paused for and resumed on a genuine owner decision.",
-    "The corrections made after internal cold review 3 (N3-01..N3-07, N2-13) have not been re-read by any reviewer; exact-candidate CI of the checkpoint 21 commit is not recorded here (not pushed when this entry was written)."
+    "The corrections made after internal cold review 3 (N3-01..N3-07, N2-13) have not been re-read by any reviewer; exact-candidate CI of the checkpoint 21 commit is not recorded here (not pushed when this entry was written).",
+    "Checkpoint 22 (2026-12-18, builder, not a closure): CORRECTED_CANDIDATE via CP21-04. Execution identity now covers untracked/ignored inputs, bytecode, interpreter and loaded modules, enforced before anything relevant loads (asmh/evals/execution_identity.py; tests/dev/test_cp22_execution_identity.py). Residual: no OWNER_APPROVER key, so no reconciliation can be signed; a resume needs a byte-identical venv; the workflows' paid steps cannot be exercised end to end at USD 0."
    ],
    "equivalent_search": "candidates/integration/cp21-equivalent-defect-search.md (crash windows; stale/foreign/replayed inputs; dispatcher-controlled inputs)"
   },
@@ -1976,9 +1993,405 @@
     "N2-06 (open, recorded limitation): workflow_dispatch runs the workflow, tools/model_budget.py, reservation_rules.py, the gateway and the trial file from the dispatched ref, so whoever can push a branch and dispatch controls the gate's code. Owner decision 2026-12-17 20:10 UTC: no GitHub environment is added because push is passkey-protected.",
     "governance/phase1-controls, which supplies the authoritative ledger and reviewer register, is not branch-protected.",
     "The consumed-reservation registry is per runner: a second runner with the kvm label would keep its own.",
-    "The corrections made after internal cold review 3 (N3-01..N3-07, N2-13) have not been re-read by any reviewer; exact-candidate CI of the checkpoint 21 commit is not recorded here (not pushed when this entry was written)."
+    "The corrections made after internal cold review 3 (N3-01..N3-07, N2-13) have not been re-read by any reviewer; exact-candidate CI of the checkpoint 21 commit is not recorded here (not pushed when this entry was written).",
+    "Checkpoint 22 (2026-12-18, builder, not a closure): CORRECTED_CANDIDATE via CP21-05. One durable aggregate account per reservation at the gateway boundary (tests/dev/test_cp22_aggregate_budget.py). Residual: cross-process protection relies on the one registry on the asmh-paid runner; N2-06 dispatched-ref trust; governance branch not branch-protected; the spend report does not show the account yet."
    ],
    "equivalent_search": "candidates/integration/cp21-equivalent-defect-search.md (dispatcher-controlled inputs; duplicated rules; stale/replayed inputs)"
+  },
+  {
+   "id": "CP21-01",
+   "severity": "P0",
+   "parents": [
+    "CP20-01",
+    "CP19-05"
+   ],
+   "title": "atomic, attributable approval decision and recovery",
+   "owners": [
+    "A",
+    "B",
+    "EXIT"
+   ],
+   "root_cause": "ApprovalService.grant/deny committed A01/A02 (and W01/W02) in one transaction and wrote the attribution (approver, decided_at) later through _decision_patch -> record_data. A crash between the two left GRANTED/DENIED with no reviewer; on restart _apply refused the original signed decision as a contradiction ('already GRANTED') and reconciliation re-asked instead of recovering.",
+   "builder_status": "CORRECTED",
+   "correction": "asmh/core/transitions.py: Command.data_patch is merged into the primary entity's after-state in the same event and transaction (write-once; counted in request_digest only when non-empty). asmh/policy/approvals.py: grant/deny(decision=) commit the attribution and decision_binding (signed decision digest, item, verdict, signer) through data_patch behind the K5 precheck; decision_binding() checks signer == approver and the verdict; recover_attribution() serves old-format stores only from the committed decision event (actor exactly the approver, verdict matching; never rewrites). asmh/evals/test_review_packet.py: every grant/deny carries its signed-item binding; PartialBatch when a later item fails after earlier commits (decision file kept, not marked applied; the same packet finishes exactly once); replayed or concurrent identical commits are not double-counted; an approval without reviewer but bound in `answered` is recovered, not replaced. Equivalent defects fixed in asmh/verify/judged_review.py (HumanJudgedReview.decide) and asmh/evals/source_review.py (_unfinished). Commits fc28521, 11a507a (merged 994584e).",
+   "code": [
+    "asmh/core/transitions.py",
+    "asmh/policy/approvals.py",
+    "asmh/evals/test_review_packet.py",
+    "asmh/verify/judged_review.py",
+    "asmh/evals/source_review.py"
+   ],
+   "commits": [
+    "fc28521",
+    "11a507a"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp22_approval_atomicity.py::test_a_crash_at_the_decision_commit_never_leaves_an_unattributed_decision",
+    "tests/dev/test_cp22_approval_atomicity.py::test_a_process_killed_at_the_decision_commit_restarts_attributed",
+    "tests/dev/test_cp22_approval_atomicity.py::test_concurrent_processes_deciding_the_same_signed_item_commit_it_once",
+    "tests/dev/test_cp22_approval_atomicity.py::test_unauthorised_decisions_and_bindings_commit_nothing",
+    "tests/dev/test_cp22_approval_atomicity.py::test_a_transition_data_patch_cannot_overwrite_what_the_record_holds",
+    "tests/dev/test_cp22_approval_atomicity.py::test_recovery_attributes_only_the_committed_transitions_own_actor",
+    "tests/dev/test_cp22_approval_atomicity.py::test_concurrent_recoverers_write_the_attribution_once",
+    "tests/dev/test_cp22_approval_atomicity.py::test_a_batch_lost_at_every_durable_write_finishes_exactly_once_on_restart",
+    "tests/dev/test_cp22_approval_atomicity.py::test_a_later_items_guard_failure_after_an_earlier_decision_is_a_partial_batch",
+    "tests/dev/test_cp22_approval_atomicity.py::test_partial_batch_through_decide_is_never_reported_complete",
+    "tests/dev/test_cp22_approval_atomicity.py::test_an_expired_later_item_refuses_the_rest_and_keeps_the_committed_decisions",
+    "tests/dev/test_cp22_approval_atomicity.py::test_a_decision_spent_in_another_generation_is_never_applied_again",
+    "tests/dev/test_cp22_approval_atomicity.py::test_a_half_decided_source_review_is_never_finished_by_another_person_or_verdict"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp22_approval_atomicity.py::test_a_pre_fix_unattributed_decision_is_recovered_from_its_signed_binding_not_replaced",
+    "tests/dev/test_cp22_approval_atomicity.py::test_concurrent_packet_batches_on_one_store_decide_each_item_once",
+    "tests/dev/test_cp22_approval_atomicity.py::test_a_source_review_lost_between_its_verdict_record_and_its_approval_decision_is_finished_once",
+    "tests/dev/test_cp22_approval_atomicity.py::test_a_source_review_lost_inside_its_grant_commit_is_attributed"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp22_approval_atomicity.py::test_composed_trial_lost_inside_the_first_grant_commit_finishes_attributed_on_restart",
+     "note": "persistent store; process lost inside the first grant commit; restart on the same packet -> DONE with exact attribution (TEST_DOUBLE model, development reviewer key)"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp22_approval_atomicity.py::test_composed_trial_lost_inside_a_deny_commit_and_restarted_on_a_stale_basis",
+     "note": "lost inside a deny commit; restart; foreign signer and stale basis refused (TEST_DOUBLE model, development reviewer key)"
+    }
+   ],
+   "pre_fix_evidence": "On 6d28b6e 26 of 31 unit/process tests failed, e.g. test_a_crash_at_the_decision_commit_never_leaves_an_unattributed_decision[grant-after_decision_commit-unbound]: 'apr_... is GRANTED without its attribution'; the expiry test: 't1: already GRANTED, the decision says APPROVE'; both composed tests failed at assert_attributed. Tests of the new API failed with TypeError/AttributeError (not behavioural).",
+   "limitations": [
+    "A pre-fix store approval without a reviewer whose signed decision file is gone stays fail-closed (revoked and re-asked), never attributed by inference.",
+    "QualificationTestReview.step's recovery trigger has no direct unit test (exercised through the composed tests).",
+    "The judged review records no signed-item digest; its binding is the DECIDED record.",
+    "Development reviewer keys only; not run on KVM or with a real model.",
+    "Builder-corrected candidate awaiting independent review; exact-candidate CI/KVM of the checkpoint 22 head is recorded in candidates/integration/checkpoint-2026-12-18-22.md, not here."
+   ],
+   "equivalent_search": "Every grant/deny caller: ApprovalService.grant/deny and W01/W02 (fixed at the transition), QualificationTestReview.decide/step (fixed), HumanJudgedReview.decide (fixed), source_review._unfinished (fixed); batch, expiry, replacement, spent, duplicate, foreign, stale and concurrent recovery covered by the tests named. Worker report: cp22/worker-reports.md (CP21-01).",
+   "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-22-correction-prompt.md (the verbatim checkpoint-21-re-review-result.md is not available to the builder). Builder evidence: /mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp22/worker-reports.md."
+  },
+  {
+   "id": "CP21-02",
+   "severity": "P0 before qualification / P1 development",
+   "parents": [
+    "CP19-03",
+    "CP20-03"
+   ],
+   "title": "verification route must cover all required needs",
+   "owners": [
+    "A",
+    "D"
+   ],
+   "root_cause": "_choose chose BLACK_BOX_TEST if ANY named interface was HTTP; route_needs never checked the other named interfaces, the trigger ref's target, the trigger kind against the route or the tier against the channel; register_limit looked for concurrency/dependency words as substrings in preconditions, sequence and fixtures only, never in the criterion text.",
+   "builder_status": "CORRECTED",
+   "correction": "asmh/verify/capabilities.py coverage_problem (reached from route_needs by every caller): every named interface must resolve (else UNRESOLVED, the SR-01 path) and be reachable by the route (hardware/event/protocol/job never); tier 2 only on a controller-observed route; the trigger kind must be performed by the route and its ref resolve (id/name/operation/argv/HTTP path) to a listed reachable interface; register_limit reads steps, effects, cleanup and the covered criterion text as whole words (concurrency, dependency services, published events, latency); criteria texts supplied but a covered criterion without one fails closed. asmh/verify/proposals.py protected_test_submit refuses when the design is gone or the obligation absent and routes the design's own copy of the obligation. Commit 30a93c3 (merged 5b3788e).",
+   "code": [
+    "asmh/verify/capabilities.py",
+    "asmh/verify/proposals.py"
+   ],
+   "commits": [
+    "30a93c3"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp22_route_all_needs.py::test_every_unsupported_need_leaves_the_obligation_without_a_route",
+    "tests/dev/test_cp22_route_all_needs.py::test_no_route_meets_an_unsupported_need_when_asked_directly",
+    "tests/dev/test_cp22_route_all_needs.py::test_a_partially_unresolved_interface_list_is_a_design_defect_not_a_route",
+    "tests/dev/test_cp22_route_all_needs.py::test_the_test_refusal_names_the_missing_need",
+    "tests/dev/test_cp22_route_all_needs.py::test_the_cr0024_analysis_refuses_an_unsupported_route_and_passes_a_supported_one",
+    "tests/dev/test_cp22_route_all_needs.py::test_the_protected_store_analysis_refuses_the_mixed_hardware_obligation",
+    "tests/dev/test_cp22_route_all_needs.py::test_the_submit_committer_refuses_a_test_for_every_unsupported_need",
+    "tests/dev/test_cp22_route_all_needs.py::test_the_submit_committer_fails_closed_when_the_design_it_routes_against_is_gone_or_other",
+    "tests/dev/test_cp22_route_all_needs.py::test_capability_gaps_escalate_every_unsupported_need_of_the_composed_design",
+    "tests/dev/test_cp22_route_all_needs.py::test_p07_refuses_and_the_design_stage_escalates_the_gap",
+    "tests/dev/test_cp22_route_all_needs.py::test_qualification_keeps_the_supported_route_and_never_qualifies_a_hardware_need",
+    "tests/dev/test_cp22_route_all_needs.py::test_qualification_never_qualifies_a_criterion_only_concurrency_need"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp22_route_all_needs.py::test_supported_obligations_keep_their_route",
+    "tests/dev/test_cp22_route_all_needs.py::test_absent_criteria_texts_derive_no_text_need_but_keep_every_contract_need",
+    "tests/dev/test_cp22_route_all_needs.py::test_design_routes_and_unroutable_keep_every_obligation_and_its_contract",
+    "tests/dev/test_cp22_route_all_needs.py::test_p07_has_no_gap_for_the_same_design_without_the_unsupported_need"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp22_route_all_needs.py::test_p07_refuses_and_the_design_stage_escalates_the_gap",
+     "note": "schema-valid composed design (validate_design_compilation) through P07 and the design stage escalation"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp22_route_all_needs.py::test_qualification_never_qualifies_a_criterion_only_concurrency_need",
+     "note": "product_qualification composed: a criterion-only concurrency need never qualifies"
+    }
+   ],
+   "pre_fix_evidence": "On 6d28b6e 44 of 52 failed, 8 passed (positive controls): mixed HTTP + hardware was routed BLACK_BOX_TEST; the submit committer did not refuse; criterion-only concurrency passed P07; qualifying was True for the hardware and criterion-only concurrency cases (test lines 390, 408).",
+   "limitations": [
+    "Text needs are heuristic whole-word rules; negated phrases fail closed. Structured declarations would need a K5 CR (not raised).",
+    "New latency/event rules may escalate designs accepted before.",
+    "An unresolvable trigger ref escalates as a capability gap, not as design rework.",
+    "The committer skips routing if compilation_of is not composed (production always composes it).",
+    "Fixture changes: test_cr0024_test_analysis._ob given a K5 trigger; test_cp19_03 kind LIBRARY_FUNCTION -> LIBRARY_API (schema-valid). No assertion weakened.",
+    "Builder-corrected candidate awaiting independent review; exact-candidate CI/KVM of the checkpoint 22 head is recorded in candidates/integration/checkpoint-2026-12-18-22.md, not here."
+   ],
+   "equivalent_search": "Every production routing call site: obligation_route, route_needs, design_routes, unroutable, route_problem_for_test, analyse, analyse_test, capability_gaps (P07 and escalation), the submit committer and its fallbacks, product_qualification. Worker report: cp22/worker-reports.md (CP21-02).",
+   "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-22-correction-prompt.md (the verbatim checkpoint-21-re-review-result.md is not available to the builder). Builder evidence: /mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp22/worker-reports.md."
+  },
+  {
+   "id": "CP21-03",
+   "severity": "P1",
+   "parents": [
+    "CP19-04",
+    "CP20-04"
+   ],
+   "title": "authenticated run archive inventory and replay completeness",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "Replay judged only the run-* directories present; nothing durable outside the archive tree recorded which archives had been committed, so deleting an archive or the whole root gave ok/vacuous and tools/replay_checks.py exit 0 (NO_ARCHIVE).",
+   "builder_status": "CORRECTED",
+   "correction": "asmh/evals/run_archive.py keeps a runner inventory run-archive-inventory.json beside the seal key (MAC with the seal key, hash chain, contiguous sequence and head, atomic under flock); the archive root holds a MACed inventory-head.json (rollback witness). write_archive goes staging -> sealed -> prepare -> install -> commit with recovery; replay needs a BOOTSTRAP or VALID inventory for ok; a committed archive is never retirable by reseal; a lost key is rekeyed traceably. tools/replay_checks.py: a missing root is ROOT_LOST unless a true bootstrap; --record-inventory, --retire-archive RUN [--reason]; prints the inventory head. Commit 44f0d5a (merged 4f9f79c).",
+   "code": [
+    "asmh/evals/run_archive.py",
+    "tools/replay_checks.py"
+   ],
+   "commits": [
+    "44f0d5a"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp22_archive_inventory.py::test_deleting_a_committed_archive_fails_closed_never_vacuous",
+    "tests/dev/test_cp22_archive_inventory.py::test_losing_the_whole_archive_root_fails_closed",
+    "tests/dev/test_cp22_archive_inventory.py::test_a_renamed_archive_fails_closed",
+    "tests/dev/test_cp22_archive_inventory.py::test_a_sealed_archive_the_inventory_never_committed_is_refused",
+    "tests/dev/test_cp22_archive_inventory.py::test_an_older_sealed_copy_of_a_committed_archive_is_refused",
+    "tests/dev/test_cp22_archive_inventory.py::test_partial_files_of_a_committed_archive_fail_closed",
+    "tests/dev/test_cp22_archive_inventory.py::test_a_rewritten_omitted_or_self_declared_empty_inventory_fails_closed",
+    "tests/dev/test_cp22_archive_inventory.py::test_an_inventory_rolled_back_to_an_earlier_valid_version_fails_closed",
+    "tests/dev/test_cp22_archive_inventory.py::test_an_altered_or_foreign_head_copy_fails_closed_and_a_missing_one_is_rewritten",
+    "tests/dev/test_cp22_archive_inventory.py::test_key_loss_or_a_different_key_fails_closed",
+    "tests/dev/test_cp22_archive_inventory.py::test_a_committed_archive_resealed_under_another_key_is_never_retirable",
+    "tests/dev/test_cp22_archive_inventory.py::test_a_crash_before_the_inventory_prepare_leaves_an_uncommitted_stage",
+    "tests/dev/test_cp22_archive_inventory.py::test_a_key_without_an_inventory_is_lost_until_the_owner_baselines_it"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp22_archive_inventory.py::test_a_crash_after_the_inventory_prepare_is_settled_by_recovery",
+    "tests/dev/test_cp22_archive_inventory.py::test_concurrent_archive_writers_are_serialized_by_the_inventory_lock",
+    "tests/dev/test_cp22_archive_inventory.py::test_a_first_bootstrap_is_permitted_and_reported_vacuous",
+    "tests/dev/test_cp22_archive_inventory.py::test_a_lost_key_is_retired_traceably_and_recreates_no_authority",
+    "tests/dev/test_cp22_archive_inventory.py::test_an_explicit_retirement_is_traceable_and_a_retired_copy_never_returns",
+    "tests/dev/test_cp22_archive_inventory.py::test_a_missing_committed_archive_can_be_retired_only_explicitly"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp22_archive_inventory.py::test_composed_trial_format4_pass_is_inventory_bound_and_a_replay_regression_is_refused",
+     "note": "zero-cost composed development run writes controller-bound format-4 PASS evidence; exact binding validated; a replay regression is refused (development signatures, TEST_DOUBLE model; not qualified authority)"
+    }
+   ],
+   "pre_fix_evidence": "On 6d28b6e: deleting a committed archive failed at `assert not r[\"ok\"]` (test line 162); losing the whole root returned rc 0 NO_ARCHIVE (line 175); renamed (192), never committed (209) and older sealed copy (226) also failed behaviourally. The other 14 failed pre-fix only from the missing API.",
+   "limitations": [
+    "Wiping both the runner config dir and the archive root looks like a first bootstrap (reported VACUOUS; the head printed in job logs allows comparison).",
+    "Config-dir write access equals key access (outside the trust model).",
+    "--record-inventory and --retire-* are unsigned owner steps.",
+    "Runs 45 and 46 stay legacy UNCONFIRMED; they are not reinterpreted as verified positive archives or supported resumes.",
+    "Test edits: reseal helpers re-commit to the inventory; legacy models never committed; two root-listing asserts include the head file; the owner-retire test retires a tampered archive and asserts NOT RETIRABLE.",
+    "Builder-corrected candidate awaiting independent review; exact-candidate CI/KVM of the checkpoint 22 head is recorded in candidates/integration/checkpoint-2026-12-18-22.md, not here."
+   ],
+   "equivalent_search": "Every archive reader and writer: write_archive, recover, replay, archive_problems, sealed_history, retire_key/_retirable, public_summary, tools/replay_checks.py. Worker report: cp22/worker-reports.md (CP21-03).",
+   "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-22-correction-prompt.md (the verbatim checkpoint-21-re-review-result.md is not available to the builder). Builder evidence: /mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp22/worker-reports.md."
+  },
+  {
+   "id": "CP21-04",
+   "severity": "P1",
+   "parents": [
+    "CP20-05"
+   ],
+   "title": "persistent execution identity includes actual executable inputs",
+   "owners": [
+    "A",
+    "EXIT"
+   ],
+   "root_cause": "Trial identity was commit, tree and `git status --untracked-files=no`: it never saw untracked or ignored files, planted bytecode, the venv or loaded modules; --assume-unchanged could hide tracked changes; the paid driver measured identity after its imports.",
+   "builder_status": "CORRECTED",
+   "correction": "asmh/evals/execution_identity.py: checkout_identity (commit object hash, tree recomputed from the working files, whole-checkout walk, untracked/ignored inputs flagged, bytecode allowed only if equal to its tracked source, code-free permitted output dirs) and interpreter_identity (executable, venv and stdlib digests, foreign sys.path, out-of-identity modules, mismatched bytecode, loader env vars); require_trusted, isolate_bytecode. trial_resume: begin/resume/generation_allowance refuse before anything loads; a reconciliation cannot accept an untrusted identity. kvm_real_model_trial: paid-mode gate first at import; pi_smoke checks before reading the key; production.harness_candidate and qualify_slice.candidate accept only a clean checkout; tools/execution_gate.py for the workflows. Integration follow-up: uv's in-checkout .venv bound by its environment digest (2d7696b, regression 4dd870a). Governance 77a7b2f (protected): real-model-trial, pi-smoke and qualify-slice run the USD 0 gate (python -I, fresh pycache prefix) after uv sync and again before the paid step. Commits 9005e9b, e5588cf, 05b8fbe, 2d7696b, 4dd870a, governance 77a7b2f.",
+   "code": [
+    "asmh/evals/execution_identity.py",
+    "asmh/evals/trial_resume.py",
+    "asmh/evals/production.py",
+    "tests/dev/kvm_real_model_trial.py",
+    "tools/pi_smoke.py",
+    "tools/qualify_slice.py",
+    "tools/execution_gate.py",
+    ".github/workflows/real-model-trial.yml",
+    ".github/workflows/pi-smoke.yml",
+    ".github/workflows/qualify-slice.yml"
+   ],
+   "commits": [
+    "9005e9b",
+    "e5588cf",
+    "05b8fbe",
+    "2d7696b",
+    "4dd870a",
+    "77a7b2f"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp22_execution_identity.py::test_reviewer_probe_an_untracked_python_file_is_refused_at_resume",
+    "tests/dev/test_cp22_execution_identity.py::test_an_untracked_importable_source_is_refused_at_start",
+    "tests/dev/test_cp22_execution_identity.py::test_a_tracked_modification_is_refused_at_start_and_at_resume",
+    "tests/dev/test_cp22_execution_identity.py::test_an_index_trick_cannot_hide_a_tracked_modification",
+    "tests/dev/test_cp22_execution_identity.py::test_an_ignored_or_hidden_executable_input_is_refused",
+    "tests/dev/test_cp22_execution_identity.py::test_planted_bytecode_for_a_tracked_source_is_refused",
+    "tests/dev/test_cp22_execution_identity.py::test_the_paid_module_refuses_planted_bytecode_before_it_is_ever_imported",
+    "tests/dev/test_cp22_execution_identity.py::test_unexpected_config_in_the_checkout_is_refused",
+    "tests/dev/test_cp22_execution_identity.py::test_a_loader_variable_is_refused",
+    "tests/dev/test_cp22_execution_identity.py::test_sys_path_loaded_modules_and_output_locations_are_checked",
+    "tests/dev/test_cp22_execution_identity.py::test_a_null_runtime_identity_is_refused_at_start",
+    "tests/dev/test_cp22_execution_identity.py::test_a_changed_interpreter_environment_is_refused_at_restore",
+    "tests/dev/test_cp22_execution_identity.py::test_another_interpreter_is_refused_at_restore",
+    "tests/dev/test_cp22_execution_identity.py::test_an_invalid_or_missing_identity_never_begins",
+    "tests/dev/test_cp22_execution_identity.py::test_a_kept_record_without_a_trustworthy_identity_is_never_resumed",
+    "tests/dev/test_cp22_execution_identity.py::test_a_reconciliation_cannot_accept_an_untrusted_identity",
+    "tests/dev/test_cp22_execution_identity.py::test_the_paid_module_refuses_at_import_before_it_takes_the_trial_or_reads_any_key",
+    "tests/dev/test_cp22_execution_identity.py::test_the_pi_smoke_refuses_before_it_reads_the_key_or_composes_a_gateway",
+    "tests/dev/test_cp22_execution_identity.py::test_the_qualified_harness_candidate_refuses_untracked_and_ignored_inputs",
+    "tests/dev/test_cp22_execution_identity.py::test_the_qualification_producer_binds_only_a_clean_immutable_checkout"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp22_execution_identity.py::test_a_clean_exact_tree_continuation_keeps_one_trustworthy_identity",
+    "tests/dev/test_cp22_execution_identity.py::test_genuine_permitted_output_is_accepted_and_code_in_it_is_refused",
+    "tests/dev/test_cp22_execution_identity.py::test_the_usd0_gate_tool_passes_a_clean_checkout_and_refuses_an_injected_input",
+    "tests/dev/test_cp22_execution_identity.py::test_the_gate_accepts_uvs_venv_inside_the_checkout_and_still_refuses_an_injected_input"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp22_execution_identity.py::test_the_real_driver_continues_on_the_exact_tree_and_refuses_an_injected_input_before_any_model",
+     "note": "the real trial driver with a zero-network mock: exact-tree continuation, injected input refused before any model dispatch"
+    }
+   ],
+   "pre_fix_evidence": "On 6d28b6e all 38 then-existing tests failed: the reviewer probe 'the trial resumed on an untrusted identity' (line 186); planted bytecode for the Pi adapter ran during collection (SystemExit: planted bytecode ran); harness_candidate DID NOT RAISE. The uv-venv regression test fails on pre-2d7696b code with the 'not a tracked directory' refusal.",
+   "limitations": [
+    "In-process checks run after pytest/conftest start; the workflow gate (tools/execution_gate.py, python -I) covers before.",
+    "A resume needs a byte-identical venv from uv sync, else it is refused until the owner reconciles (no OWNER_APPROVER key exists yet).",
+    "The workflows' paid steps cannot be exercised end to end at USD 0; the gate was run after a real `uv sync` in a clean checkout (rc 0, no unexpected inputs).",
+    "Test helper updates in test_cp20_trial_identity env()/harness(), one value in test_cp21_trial_reconciliation, the drill identity.",
+    "Builder-corrected candidate awaiting independent review; exact-candidate CI/KVM of the checkpoint 22 head is recorded in candidates/integration/checkpoint-2026-12-18-22.md, not here."
+   ],
+   "equivalent_search": "Every paid driver and entry point: tests/dev/kvm_real_model_trial.py, tools/pi_smoke.py, production.harness_candidate, qualify_slice.candidate, trial_resume begin/resume/generation_allowance/reconciliation, and the real-model-trial, pi-smoke and qualify-slice workflows. Worker report: cp22/worker-reports.md (CP21-04).",
+   "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-22-correction-prompt.md (the verbatim checkpoint-21-re-review-result.md is not available to the builder). Builder evidence: /mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp22/worker-reports.md."
+  },
+  {
+   "id": "CP21-05",
+   "severity": "P0",
+   "parents": [
+    "CP20-06"
+   ],
+   "title": "aggregate budget authority across gateway instances",
+   "owners": [
+    "B",
+    "EXIT"
+   ],
+   "root_cause": "The reservation limit was enforced only through a Budget object per ModelGateway (or shared by the caller's choice), so each new RoutedGateway, route, builder or arm session brought a fresh full allowance (reviewer probe: two gateways on one USD 0.05 reservation both accepted USD 0.030003, 20.012% over).",
+   "builder_status": "CORRECTED",
+   "correction": "reservation_rules.allowance() and tools/model_budget.py `allowance`; asmh/security/reservation_registry.py: the claim holds the reservation's one durable account: reserve (maximum cost before forwarding; [AGGREGATE] refusal when settled + in-flight + call > limit; the limit is set by the first call and can only be lowered), settle (once; [SETTLEMENT] on repeat/unknown), account, Authority; one registry file per reservation per process ([REGISTRY]); no release/reset. gateway.ModelGateway.handle(authority=) holds the worst case and settles the same charge; transport errors book the full maximum; an unwritable settlement leaves the maximum; a bare PinnedHTTPS gateway without an account is refused [AUTHORITY]. model_routes.RoutedGateway ties every paid call to the account (limit from the same ledger read as reservation_cover). Commit 5f5f3c7 (merged f7314ea).",
+   "code": [
+    "asmh/security/reservation_registry.py",
+    "asmh/security/reservation_rules.py",
+    "asmh/security/gateway.py",
+    "asmh/security/model_routes.py",
+    "asmh/security/api.py",
+    "asmh/sched/composition.py",
+    "tools/model_budget.py",
+    "tests/dev/kvm_real_model_trial.py"
+   ],
+   "commits": [
+    "5f5f3c7"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp22_aggregate_budget.py::test_the_two_gateway_probe_the_second_dispatch_is_denied_before_the_provider",
+    "tests/dev/test_cp22_aggregate_budget.py::test_the_gateways_own_budget_never_gives_more_than_the_reservation",
+    "tests/dev/test_cp22_aggregate_budget.py::test_multiple_routes_and_models_share_the_one_reservation",
+    "tests/dev/test_cp22_aggregate_budget.py::test_independent_clients_the_arm_runner_the_bench_tool_and_a_direct_gateway_share_one_account",
+    "tests/dev/test_cp22_aggregate_budget.py::test_the_arm_runner_sessions_cannot_each_spend_the_batch_reservation",
+    "tests/dev/test_cp22_aggregate_budget.py::test_concurrent_threads_on_many_gateways_never_exceed_the_reservation",
+    "tests/dev/test_cp22_aggregate_budget.py::test_an_in_flight_call_counts_at_its_maximum_until_it_settles",
+    "tests/dev/test_cp22_aggregate_budget.py::test_a_transport_error_books_the_whole_maximum",
+    "tests/dev/test_cp22_aggregate_budget.py::test_a_lost_settlement_keeps_the_call_at_its_maximum",
+    "tests/dev/test_cp22_aggregate_budget.py::test_a_ticket_settles_once_and_a_duplicate_claim_is_the_same_account",
+    "tests/dev/test_cp22_aggregate_budget.py::test_a_second_process_gets_no_allowance_on_the_same_reservation",
+    "tests/dev/test_cp22_aggregate_budget.py::test_a_crashed_process_leaves_its_in_flight_call_counted_and_no_one_reuses_it",
+    "tests/dev/test_cp22_aggregate_budget.py::test_a_redispatch_in_this_process_gets_no_fresh_allowance",
+    "tests/dev/test_cp22_aggregate_budget.py::test_a_reservation_lowered_in_the_ledger_lowers_the_account_and_never_raises_it",
+    "tests/dev/test_cp22_aggregate_budget.py::test_a_reservation_serves_one_purpose_in_one_account",
+    "tests/dev/test_cp22_aggregate_budget.py::test_a_raw_model_gateway_to_the_provider_is_refused_without_the_reservation_authority"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp22_aggregate_budget.py::test_a_continuation_has_its_own_account_of_what_the_trial_has_left",
+    "tests/dev/test_cp22_aggregate_budget.py::test_every_purpose_has_one_account",
+    "tests/dev/test_cp22_aggregate_budget.py::test_the_rules_allowance_is_exactly_what_the_gate_admits",
+    "tests/dev/test_cp22_aggregate_budget.py::test_the_account_follows_one_registry_per_reservation_in_a_process",
+    "tests/dev/test_cp22_aggregate_budget.py::test_the_raw_gateway_still_serves_its_declared_test_doubles"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp22_aggregate_budget.py::test_the_composition_fallback_and_a_second_builder_share_the_reservation",
+     "note": "the production composition fallback and a second builder on one reservation account (zero-network provider-shaped transport)"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp22_aggregate_budget.py::test_the_real_model_trials_in_flight_watcher_keeps_the_account_binding",
+     "note": "the real-model trial driver's in-flight watcher keeps the account binding (no provider call)"
+    }
+   ],
+   "pre_fix_evidence": "On 6d28b6e 37 failed, 1 passed (control). The exact reviewer probe failed at test line 120 `assert status == 429` (the second gateway returned 200 and the provider was called).",
+   "limitations": [
+    "A bare ModelGateway with an undeclared non-PinnedHTTPS transport is not tied to an account (test doubles; static test guards).",
+    "Cross-process protection depends on the one registry on the asmh-paid runner (runner label exclusivity is an operational control).",
+    "The spend report does not show the account yet.",
+    "Genuine owner reconciliation stays unavailable until an OWNER_APPROVER key exists.",
+    "Builder-corrected candidate awaiting independent review; exact-candidate CI/KVM of the checkpoint 22 head is recorded in candidates/integration/checkpoint-2026-12-18-22.md, not here."
+   ],
+   "equivalent_search": "Every gateway constructor and paid route: RoutedGateway, ModelGateway (bare PinnedHTTPS refused), composition fallback, arm runner sessions, bench_env.benchmark_gateway, tools/model_budget.py, the trial driver's watcher, every purpose (trial, smoke, benchmark) and continuations. Worker report: cp22/worker-reports.md (CP21-05).",
+   "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-22-correction-prompt.md (the verbatim checkpoint-21-re-review-result.md is not available to the builder). Builder evidence: /mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp22/worker-reports.md."
+  },
+  {
+   "id": "CP21-06",
+   "severity": "P2",
+   "parents": [],
+   "title": "factual report: composed multi-task qualification narrative",
+   "owners": [
+    "A",
+    "EXIT"
+   ],
+   "root_cause": "The checkpoint 21 note and the CP20-01/CP20-02 register notes (287f294, 2026-12-17 22:04 UTC) described the first version of the composed multi-task test (3f397db, which fired P11 by hand after a reviewed product to show a generation 2). f8da054 (18:29 UTC) had already changed the test to P11 from its production source with no generation for the failing product, generation 1 after the repair and DONE; the narrative was not re-read against the test.",
+   "builder_status": "CORRECTED",
+   "correction": "Narrative corrected (no test changed): candidates/integration/checkpoint-2026-12-17-21.md (CP20-02 paragraph, with a dated correction marker), the CP20-01 and CP20-02 composed-evidence notes in findings/ws-exit.json and a CP21-06 limitation on both. The checkpoint 21 internal review register and equivalent-defect search were searched and do not repeat the claim. Exact assertions: test_cp21_composed_multi_task_qualification.py lines 275 (FAIL on the merged product), 282 (P11 by its production source), 288 (repair PASS), 295 (generation 1, not the failing candidate), 315-316 (DONE, still generation 1). Supersession: test_cp20_qualification_recovery.py lines 180, 411, 431; test_cp21_product_qualification_packet.py lines 253, 291.",
+   "code": [
+    "candidates/integration/checkpoint-2026-12-17-21.md",
+    "candidates/integration/findings/ws-exit.json"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp21_composed_multi_task_qualification.py::test_the_composed_multi_task_product_fails_system_verification_is_repaired_through_p11_and_qualified_as_one",
+    "tests/dev/test_cp20_qualification_recovery.py::test_a_new_generation_keeps_committed_reviews_and_refuses_stale_foreign_and_contradicting_decisions",
+    "tests/dev/test_cp20_qualification_recovery.py::test_a_test_denied_in_an_earlier_generation_is_asked_again_once_by_concurrent_processes"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp21_product_qualification_packet.py::test_a_later_repair_needs_a_new_generation_and_earlier_grants_stop_qualifying",
+    "tests/dev/test_cp21_product_qualification_packet.py::test_changed_merge_tree_evidence_makes_a_new_generation_and_earlier_grants_stop_qualifying"
+   ],
+   "production_evidence": [
+    {
+     "kind": "DOCUMENT",
+     "ref": "candidates/integration/checkpoint-2026-12-17-21.md",
+     "note": "corrected CP20-02 paragraph"
+    }
+   ],
+   "pre_fix_evidence": "Not a code defect: the tests already asserted the correct behaviour at a0a88b7 (the three test files are byte-identical at a0a88b7 and at the checkpoint 22 head); only the narrative was wrong.",
+   "limitations": [
+    "No composed trial shows a generation 2 for a genuinely moved product: the cp20 supersession tests shift the basis with a stand-in (Rebased/Shiftable); the real product change is shown only in the hand-built test_cp21_product_qualification_packet.py.",
+    "The CP20-02 closure by the checkpoint 21 review covers the original scope defect only; it is not phase acceptance."
+   ],
+   "equivalent_search": "grep of candidates/integration/ and governance/handoffs/ for 'generation 2', 'P11 repair', 'repair, generation': only the checkpoint 21 note and the two ws-exit.json notes (and the generated register) carried the claim.",
+   "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-22-correction-prompt.md (the verbatim checkpoint-21-re-review-result.md is not available to the builder). Builder evidence: /mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp22/worker-reports.md."
   }
  ]
 }

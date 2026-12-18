@@ -29,8 +29,8 @@ import pytest
 from asmh.evals import trial_resume as TR
 from asmh.evals.reviewers import (INDEPENDENT_VERIFIER, OWNER_APPROVER, REGISTER_FORMAT, RELEVANCE_REVIEWER,
                                   ReviewerRegister, ReviewerTrust, _provision_ssh, load_credential, provision)
-from tests.dev.test_cp20_trial_identity import (OWNER, PRJ, RES, _reconciliation, carry_bytes, env, next_id, refused,
-                                                reseal, resume, sign_raw, suspended)
+from tests.dev.test_cp20_trial_identity import (OWNER, PRJ, RES, _reconciliation, carry_bytes, env, harness, next_id,
+                                                refused, reseal, resume, sign_raw, suspended)
 from tests.dev.test_cp20_trial_identity import owner_key, runner_key_file  # noqa: F401 (autouse fixtures)
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -167,7 +167,7 @@ def test_a_signed_reconciliation_applies_once_and_is_never_replayed(tmp_path):
 def test_the_reconcile_command_shows_the_change_and_signs_it_for_the_resume(tmp_path, capsys):
     d = tmp_path / "s"
     rec = suspended(d)
-    new_harness = {"commit": "c" * 40, "tree": "e" * 40, "dirty": False}
+    new_harness = harness("c" * 40, "e" * 40)
     new = env(harness=new_harness)
     refused(d, "different environment", env=new)                      # leaves the change for the command
     req = json.loads((d / TR.RECONCILIATION_REQUEST).read_text())

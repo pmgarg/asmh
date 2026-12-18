@@ -1,0 +1,162 @@
+diff --git a/.github/workflows/kvm-bench-env.yml b/.github/workflows/kvm-bench-env.yml
+index a5ac64d..567d4b0 100644
+--- a/.github/workflows/kvm-bench-env.yml
++++ b/.github/workflows/kvm-bench-env.yml
+@@ -1,5 +1,8 @@
+-# S0.3.7 on the owner's self-hosted KVM runner (WSL2, label `kvm`). Runs ONLY on pushes to phase0/s0.3.7* branches of
+-# this repository or a manual dispatch; never on pull_request, so code from forks never reaches the owner's machine.
++# S0.3.7 on the owner's self-hosted KVM runner (WSL2, label `kvm`). Runs ONLY on a manual dispatch; never on push or
++# pull_request. Checkpoint 22 full review FEVALS-04: the push trigger (phase0/s0.3.7*) is removed: a push ran the pushed
++# branch's code on the asmh-paid runner, next to the provider key, the trial-state, archive-seal and reservation
++# registries, with no owner dispatch, and its key check read the provider key on every push. The key check runs only
++# on a dispatch too (defence in depth if a push trigger is ever added back).
+ # Rootless: build the trial rootfs (docker), fetch the pinned Firecracker + kernel (hash-checked), boot one microVM
+ # with NO network and run the in-guest isolation probe (MICROVM_NO_NETWORK); then boot one with a single tap whose
+ # only reachable peer is the model gateway (MICROVM_GATEWAY_ONLY). The tap and firewall come from the root-owned
+@@ -17,8 +20,6 @@
+ # paid steps run in isolated mode with a fresh bytecode cache and check the identity themselves before any key is read.
+ name: kvm-bench-env
+ on:
+-  push:
+-    branches: ["phase0/s0.3.7", "phase0/s0.3.7-*"]
+   workflow_dispatch:
+     inputs:
+       ledger_run:
+@@ -92,6 +93,7 @@ jobs:
+           mkfs.ext4 -V 2>&1 | head -1
+           command -v debugfs
+       - name: Gateway key on this host is private and accepted (free GET /v1/models; key never printed)
++        if: github.event_name == 'workflow_dispatch'
+         run: uv run --frozen python -I -X pycache_prefix="$RUNNER_TEMP/pyc-key-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/bench_env.py check-key
+       - name: Pinned Firecracker and guest kernel (SHA-256 checked)
+         run: uv run --frozen python tools/bench_env.py fetch "$HOME/.cache/asmh-bench"
+diff --git a/.github/workflows/kvm-dep-mediation.yml b/.github/workflows/kvm-dep-mediation.yml
+index 0c3703c..cf71d3a 100644
+--- a/.github/workflows/kvm-dep-mediation.yml
++++ b/.github/workflows/kvm-dep-mediation.yml
+@@ -20,7 +20,10 @@ env:
+ jobs:
+   dep-mediation:
+     if: github.repository == 'pmgarg/asmh'
+-    runs-on: [self-hosted, linux, kvm]
++    # checkpoint 22 FEVALS-04: never on the asmh-paid runner (its provider key, trial-state, seal and reservation
++    # registries): `asmh-free` is carried only by the other KVM runner (owner step: add the label there, never
++    # on the asmh-paid runner); without it this job waits in the queue instead of landing on the paid runner
++    runs-on: [self-hosted, linux, kvm, asmh-free]
+     timeout-minutes: 150
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+diff --git a/.github/workflows/kvm-eval-trial.yml b/.github/workflows/kvm-eval-trial.yml
+index 0b382ac..0c8fa5b 100644
+--- a/.github/workflows/kvm-eval-trial.yml
++++ b/.github/workflows/kvm-eval-trial.yml
+@@ -23,7 +23,10 @@ env:
+ jobs:
+   eval-trial:
+     if: github.repository == 'pmgarg/asmh'
+-    runs-on: [self-hosted, linux, kvm]
++    # checkpoint 22 FEVALS-04: never on the asmh-paid runner (its provider key, trial-state, seal and reservation
++    # registries): `asmh-free` is carried only by the other KVM runner (owner step: add the label there, never
++    # on the asmh-paid runner); without it this job waits in the queue instead of landing on the paid runner
++    runs-on: [self-hosted, linux, kvm, asmh-free]
+     timeout-minutes: 150
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+diff --git a/.github/workflows/kvm-role-sandbox.yml b/.github/workflows/kvm-role-sandbox.yml
+index e7b2cf9..2dac4cf 100644
+--- a/.github/workflows/kvm-role-sandbox.yml
++++ b/.github/workflows/kvm-role-sandbox.yml
+@@ -19,7 +19,10 @@ env:
+ jobs:
+   role-sandbox:
+     if: github.repository == 'pmgarg/asmh'
+-    runs-on: [self-hosted, linux, kvm]
++    # checkpoint 22 FEVALS-04: never on the asmh-paid runner (its provider key, trial-state, seal and reservation
++    # registries): `asmh-free` is carried only by the other KVM runner (owner step: add the label there, never
++    # on the asmh-paid runner); without it this job waits in the queue instead of landing on the paid runner
++    runs-on: [self-hosted, linux, kvm, asmh-free]
+     timeout-minutes: 120
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+diff --git a/.github/workflows/kvm-verify-executor.yml b/.github/workflows/kvm-verify-executor.yml
+index 079e8b2..1586ed5 100644
+--- a/.github/workflows/kvm-verify-executor.yml
++++ b/.github/workflows/kvm-verify-executor.yml
+@@ -22,7 +22,10 @@ env:
+ jobs:
+   verify-executor:
+     if: github.repository == 'pmgarg/asmh'
+-    runs-on: [self-hosted, linux, kvm]
++    # checkpoint 22 FEVALS-04: never on the asmh-paid runner (its provider key, trial-state, seal and reservation
++    # registries): `asmh-free` is carried only by the other KVM runner (owner step: add the label there, never
++    # on the asmh-paid runner); without it this job waits in the queue instead of landing on the paid runner
++    runs-on: [self-hosted, linux, kvm, asmh-free]
+     timeout-minutes: 120
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+diff --git a/tests/dev/test_cp22_full_evals_workflows.py b/tests/dev/test_cp22_full_evals_workflows.py
+new file mode 100644
+index 0000000..d89b487
+--- /dev/null
++++ b/tests/dev/test_cp22_full_evals_workflows.py
+@@ -0,0 +1,60 @@
++"""Checkpoint 22 full review FEVALS-04 (regression; lands with the protected workflow patch
++cp22/FEVALS-04-workflows.patch): no job that a push (or any trigger other than the owner's manual dispatch) starts can be
++scheduled on the asmh-paid runner, and no step that reads the provider key runs on anything but a dispatch.
++
++GitHub runs a job on ANY runner whose labels include all of the job's runs-on labels, so a self-hosted job must carry
++a label the paid runner does not have (`asmh-free`, owner step: carried only by the other KVM runner) unless it is a
++dispatch-only `asmh-paid` job. Static, USD 0."""
++from pathlib import Path
++
++import yaml
++
++WF = Path(__file__).resolve().parents[2] / ".github" / "workflows"
++PAID, FREE = "asmh-paid", "asmh-free"
++KEY_MARKERS = ("check-key", "anthropic-api-key")
++
++
++def _load(p):
++    d = yaml.safe_load(p.read_text())
++    on = d.get(True, d.get("on"))
++    triggers = {on} if isinstance(on, str) else set(on or ())
++    return d, triggers
++
++
++def _labels(job):
++    r = job.get("runs-on")
++    return {r} if isinstance(r, str) else set(r or ())
++
++
++def test_no_push_triggered_job_can_land_on_the_paid_runner():
++    bad = []
++    for p in sorted(WF.glob("*.yml")):
++        d, triggers = _load(p)
++        dispatch_only = triggers == {"workflow_dispatch"}
++        for name, job in (d.get("jobs") or {}).items():
++            labels = _labels(job)
++            if "self-hosted" not in labels:
++                continue
++            if PAID in labels:
++                if not dispatch_only or FREE in labels:
++                    bad.append((p.name, name, "asmh-paid job not dispatch-only", sorted(triggers)))
++            elif FREE not in labels:
++                bad.append((p.name, name, "self-hosted job without asmh-free may land on the paid runner",
++                            sorted(labels)))
++    assert bad == []
++
++
++def test_no_key_reading_step_runs_without_an_owner_dispatch():
++    bad = []
++    for p in sorted(WF.glob("*.yml")):
++        d, triggers = _load(p)
++        for name, job in (d.get("jobs") or {}).items():
++            for step in job.get("steps") or ():
++                text = " ".join(str(step.get(k) or "") for k in ("run", "name"))
++                if not any(m in text for m in KEY_MARKERS):
++                    continue
++                gated = "github.event_name == 'workflow_dispatch'" in str(step.get("if") or "") \
++                    or triggers == {"workflow_dispatch"}
++                if not gated or PAID not in _labels(job):
++                    bad.append((p.name, name, step.get("name")))
++    assert bad == []

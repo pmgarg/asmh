@@ -95,6 +95,16 @@ def main(argv=None) -> int:
     if a.model not in PRICES:
         print(f"no pinned price for {a.model}", file=sys.stderr)
         return 2
+    # checkpoint 21 re-review CP21-04: before the key is looked at or anything paid is composed, this process's
+    # execution identity must be trustworthy (a clean immutable checkout and an interpreter loading nothing outside
+    # it, asmh.evals.execution_identity); then no __pycache__ file is read again. The report names the identity.
+    from asmh.evals.execution_identity import ExecutionIdentityError, isolate_bytecode, require_trusted
+    try:
+        harness, interpreter = require_trusted(ROOT)
+    except ExecutionIdentityError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
+    isolate_bytecode()
     key_file = Path(a.key_file)
     if not key_file.is_file():
         print("model key file missing: the smoke runs only on the self-hosted runner", file=sys.stderr)
@@ -115,7 +125,8 @@ def main(argv=None) -> int:
                                                   a.budget_usd, lambda: key_file.read_text().strip()),
                        frozenset({"SOURCE_CODE", "SPEC", "PROMPT_TRACE", "TEST_DATA", "PROJECT_MEMORY"}), "US", True, 30)
     clock, store = Clock(), None
-    report: dict = {"model": a.model, "budget_usd": a.budget_usd, "ledger_run": ledger_run}
+    report: dict = {"model": a.model, "budget_usd": a.budget_usd, "ledger_run": ledger_run, "harness": harness,
+                    "interpreter": {k: v for k, v in interpreter.items() if k != "unexpected"}}
     with tempfile.TemporaryDirectory(prefix="asmh-pi-smoke-") as tmp:
         store = InMemoryStateStore(clock=clock.dt)
         # the gateway re-checks the smoke's exact reservation (SMOKE purpose) in the ledger file before every call

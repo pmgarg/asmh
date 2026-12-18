@@ -14,7 +14,12 @@ synthetic-key fixtures; the protected body never leaves protected-tests.json.
 Checkpoint 21 cold review P2-5: archives are sealed with a runner key (here a per-test key file under tmp_path). The
 tests below that edit an archive to reach one classification re-seal it with that key afterwards (as the runner could),
 so they test the classification and not the seal; an archive of an earlier format has its seal removed (archives of
-those formats were never sealed). The seal itself is tested in test_cp21_replay_seal.py."""
+those formats were never sealed). The seal itself is tested in test_cp21_replay_seal.py.
+
+Checkpoint 21 review CP21-03: the runner also commits every archive it writes to its authenticated archive inventory.
+A re-sealed archive is committed again (as the runner could, :func:`recommit`); an archive turned into one of an
+earlier format is modelled as never committed (:func:`forget`: an owner-style ``retire`` entry), since archives of
+those formats predate the inventory. The inventory itself is tested in test_cp22_archive_inventory.py."""
 from __future__ import annotations
 
 import json
@@ -69,12 +74,31 @@ def seal_key(tmp_path):
         os.environ[RA.SEAL_KEY_ENV] = old
 
 
+def recommit(d, op="commit", **extra):
+    """Append an inventory entry for archive ``d`` with this runner's key (as the runner could): ``commit`` its present
+    digest, or ``retire`` it (CP21-03; the inventory lies before the classification under test)."""
+    key, why = RA._seal_key(create=False)
+    assert key is not None, why
+    inv = RA._read_inventory(key)
+    assert inv["status"] == "VALID", inv["problems"]
+    inv = RA._append(key, inv, {"op": op, "root": RA._root_id(d.parent), "run": d.name[len("run-"):],
+                                "digest": RA._content_digest(d), **extra})
+    RA._write_head(d.parent, key, inv["head"])
+
+
+def forget(d):
+    """An archive of an earlier format was never committed in the runner's inventory (it predates it)."""
+    recommit(d, "retire", reason="test model: an archive of an earlier format predates the inventory")
+
+
 def reseal(d):
-    """Seal an edited archive again with this runner's key (the classification under test lies past the seal)."""
+    """Seal an edited archive again with this runner's key (the classification under test lies past the seal), and
+    commit it again in the runner's inventory (CP21-03), as the runner could."""
     key, why = RA._seal_key(create=False)
     assert key is not None, why
     (d / RA.SEAL).unlink()
     RA._seal(d, json.loads((d / "archive.json").read_text())["run"], key)
+    recommit(d)
 
 
 def unseal(d):
@@ -89,6 +113,7 @@ def legacy(d):
     again here (the classification under test lies past the manifest, tested in test_cp21_replay_seal.py)."""
     (d.parent / RA.LEGACY_MANIFEST).unlink(missing_ok=True)
     assert d.name in RA.record_legacy(d.parent, write=True)["archives"]
+    forget(d)
 
 
 # ------------------------------------------------------------------ synthetic run: engine store and protected store

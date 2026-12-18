@@ -23,6 +23,28 @@ def _runner_reservation_registry(request, monkeypatch, tmp_path_factory):
         return
     monkeypatch.setenv("ASMH_RESERVATION_REGISTRY",
                        str(tmp_path_factory.mktemp("reservation-registry") / "consumed-reservations.json"))
+    # checkpoint 22 CP21-05: in one process a reservation lives in one registry file; each test has its own registry,
+    # so each test starts with this process's binding table empty (restored after the test)
+    from asmh.security import reservation_registry
+    monkeypatch.setattr(reservation_registry, "_BOUND", {})
+    # cold review 1 C1-01: the claims' witnesses live where no environment variable moves them (the runner account's
+    # home); each test gets its own witness root, in process (a test child process sets it from
+    # CP22_TEST_WITNESS_ROOT itself: production code reads no variable for it)
+    witness = tmp_path_factory.mktemp("reservation-witness")
+    monkeypatch.setattr(reservation_registry, "WITNESS_ROOT", witness)
+    monkeypatch.setenv("CP22_TEST_WITNESS_ROOT", str(witness))
+
+
+@pytest.fixture(autouse=True)
+def _runner_archive_witness(request, monkeypatch, tmp_path_factory):
+    """Checkpoint 22 cold review C1-05: the run-archive inventory's second witness lives in the runner's state
+    directory (outside its config directory and every archive root). Every builder test gets its own (a test's archives
+    never leave a witness in the real state directory or in another test's runner). The real-model development runs
+    (tests/dev/kvm_real_*.py, kvm_rm_*.py) keep the runner's own."""
+    if request.node.path.name.startswith(("kvm_real_", "kvm_rm_")):
+        return
+    monkeypatch.setenv("ASMH_RUN_ARCHIVE_WITNESS",
+                       str(tmp_path_factory.mktemp("runner-state") / "asmh" / "run-archive-witness.json"))
 
 
 @pytest.fixture(autouse=True)

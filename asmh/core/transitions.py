@@ -77,12 +77,19 @@ class Command:
     payload: Mapping[str, Any] = field(default_factory=dict)
     fencing_token: int | None = None
     correlation_id: str | None = None
+    # CP21-01: controller-owned data written into the PRIMARY entity's after-state by the transition itself (one event,
+    # one transaction), e.g. an approval decision's attribution (approver, decided_at, the signed decision item). It
+    # only adds keys the entity does not hold (or holds with the same value): it never rewrites what is recorded.
+    data_patch: Mapping[str, Any] = field(default_factory=dict)
 
     def request_digest(self) -> str:
-        return record_digest({"machine": self.machine, "subject": self.subject_id, "transition": self.transition_id,
-                              "expected_version": self.expected_version, "project": self.project_id,
-                              "guard_inputs": thaw(self.guard_inputs), "payload": thaw(self.payload),
-                              "fencing_token": self.fencing_token})
+        body = {"machine": self.machine, "subject": self.subject_id, "transition": self.transition_id,
+                "expected_version": self.expected_version, "project": self.project_id,
+                "guard_inputs": thaw(self.guard_inputs), "payload": thaw(self.payload),
+                "fencing_token": self.fencing_token}
+        if self.data_patch:          # only when present: the digests of commands without one are unchanged
+            body["data_patch"] = thaw(self.data_patch)
+        return record_digest(body)
 
 
 @dataclass(frozen=True)
@@ -264,15 +271,25 @@ class TransitionEngine:
         return TransitionResult(False, freeze(resp))
 
     def create_many(self, items: list[tuple[str, str, Mapping[str, Any]]], *, project_id: str,
-                    actor: Mapping[str, str], idempotency_key: str, scope_id: str) -> TransitionResult:
+                    actor: Mapping[str, str], idempotency_key: str, scope_id: str,
+                    request_digest: str | None = None, check: Callable[[Any], None] | None = None
+                    ) -> TransitionResult:
         """Create several entities (machine, id, data) in their initial states in ONE transaction: all or none
-        (an accepted proposal that commits a task graph). Idempotent on (scope_id, idempotency_key)."""
-        req = record_digest({"create_many": [[m, e, thaw(d)] for m, e, d in items], "project": project_id})
+        (an accepted proposal that commits a task graph). Idempotent on (scope_id, idempotency_key).
+
+        `request_digest`: the digest of the caller's REQUEST the key is bound to (default: of the items), for a
+        caller whose items carry ids minted per attempt (FR-SM-09: the same request replays, checkpoint 22 Fcore-04).
+        `check(unit_of_work)`: runs in the committing transaction before anything is written and raises to refuse
+        (FR-CP-15: the lease and fencing check in the same step as the commit, Fcore-05)."""
+        req = request_digest or record_digest({"create_many": [[m, e, thaw(d)] for m, e, d in items],
+                                               "project": project_id})
         key = f"{scope_id}:{idempotency_key}"
         with self.store.transaction() as u:
             prior = u.idempotency.get(IDEMPOTENCY_SCOPE, key)
             if prior is not None:
                 return self._replay(prior, req)
+            if check is not None:
+                check(u)
             events = []
             for machine, entity_id, data in items:
                 m = self.k2.machine(machine)
@@ -323,12 +340,17 @@ class TransitionEngine:
             return p
 
     def record_data(self, machine: str, entity_id: str, patch: Mapping[str, Any], *, expected_version: int,
-                    project_id: str, actor: Mapping[str, str], note: str) -> Projection:
-        """Controller-owned data change without a state change (receipts, links); recorded as an event."""
+                    project_id: str, actor: Mapping[str, str], note: str,
+                    check: Callable[[Projection], Mapping[str, Any] | None] | None = None) -> Projection:
+        """Controller-owned data change without a state change (receipts, links); recorded as an event. `check(cur)`
+        runs in the committing transaction on the entity as it is there: it raises to refuse, and what it returns is
+        added to the patch (a value that must be computed at commit time, e.g. a renewed lease expiry, Fcore-05)."""
         with self.store.transaction() as u:
             cur = u.projections.get(machine, entity_id)
             if cur is None:
                 raise NotFound(f"no {machine} {entity_id}")
+            if check is not None:
+                patch = {**thaw(patch), **thaw(check(cur) or {})}
             cmd = Command(machine, entity_id, "", expected_version, actor, "", project_id)
             return self._write_entity(u, cmd, machine, entity_id, cur.state, {**thaw(cur.data), **thaw(patch)},
                                       expected_version, causation_id=None, note=note)[0]
@@ -502,6 +524,15 @@ class TransitionEngine:
     def _apply(self, u, cmd: Command, machine: str, cur: Projection, tr: Transition, causation: str | None
                ) -> tuple[Projection, str]:
         data = thaw(cur.data)
+        if cmd.data_patch and machine == cmd.machine and cur.entity_id == cmd.subject_id \
+                and tr.id == cmd.transition_id:
+            # CP21-01: the primary transition's controller-owned data (a decision's attribution) is part of THIS
+            # after-state and event: the transition and what it records commit together or not at all
+            clash = sorted(k for k, v in thaw(cmd.data_patch).items() if k in data and data[k] != v)
+            if clash:
+                raise ValidationError(f"{tr.id}: the transition's data patch would rewrite recorded {clash}",
+                                      transition_id=tr.id)
+            data.update(thaw(cmd.data_patch))
         if machine == "task" and tr.id == "T07":
             data["suspended_from"] = cur.state
             reason = (cmd.payload or {}).get("reason") if cmd.transition_id == "T07" else None
@@ -512,6 +543,16 @@ class TransitionEngine:
                 need = (cmd.payload or {}).get("need")
                 if isinstance(need, Mapping) and need:
                     data["suspension_need"] = dict(need)
+                con = (cmd.payload or {}).get("consultation")
+                if reason == "CONSULTATION" and isinstance(con, Mapping) and isinstance(con.get("id"), str):
+                    # cp22 F-runtime-04: the blocking consultation is recorded by the suspension itself (one event),
+                    # so no crash after T07 can leave a task suspended for a question nobody can see
+                    cons = dict(data.get("consultations") or {})
+                    if cons.get(con["id"], con) != con:
+                        raise ValidationError(f"T07: consultation {con['id']} is already recorded differently",
+                                              transition_id=tr.id)
+                    cons[con["id"]] = thaw(con)
+                    data["consultations"] = cons
         if any(_split(call)[0] == "escalation.create" for call in tr.effects):
             # Mid-phase review A03: every escalation of an entity gets its own generation, stamped BEFORE the
             # escalation.create effect runs, so the approval it creates binds to this escalation and to no earlier
@@ -609,25 +650,62 @@ class RecoveryReport:
     stale_projections: int
     rebuilt: bool
     projections_digest: str | None
+    reason: str | None = None                 # why the store is read-only (None: writable)
+    ahead: tuple[str, ...] = ()               # projections the log does not explain (truncation / rewrite evidence)
+
+
+@dataclass(frozen=True)
+class ProjectionDivergence:
+    """Live projections against the after-states of the log, from ONE read snapshot. `behind`: the log holds a later
+    after-state (or the projection is missing): a rebuild repairs it. `ahead`: a live projection the log does not
+    explain (no event carries it, or its seq/version is beyond the latest event that does). Events and projections
+    commit in one transaction (LLD C02.2), so `ahead` never happens in operation: it is evidence that events were
+    removed (tail truncation) or rewritten, and a rebuild would silently adopt the shortened history (checkpoint 22
+    full review Fcore-01)."""
+    behind: int
+    ahead: tuple[str, ...]
+    log_head: int
+
+
+def projection_divergence(store: StateStore) -> ProjectionDivergence:
+    latest: dict[tuple[str, str], tuple[int, Mapping[str, Any]]] = {}
+    with store.read() as u:
+        events = u.events.since(0)
+        live = {(p.entity_type, p.entity_id): p for p in u.projections.list()}
+    head = 0
+    for ev in events:
+        head = max(head, ev.seq)
+        after = ev.payload.get("projection")
+        if after is not None:
+            latest[(after["entity_type"], after["entity_id"])] = (ev.seq, after)
+    behind = 0
+    ahead: list[str] = []
+    for k, (seq, after) in latest.items():
+        p = live.get(k)
+        if p is None or p.last_seq < seq or p.version < after["version"]:
+            behind += 1
+        elif p.last_seq > seq or p.version > after["version"]:
+            ahead.append(f"{k[0]}/{k[1]}")
+    ahead += [f"{k[0]}/{k[1]}" for k in live if k not in latest]
+    return ProjectionDivergence(behind, tuple(sorted(ahead)), head)
+
+
+AHEAD_OF_LOG = "projections ahead of the event log: events were truncated or rewritten (human restore required)"
 
 
 def recover(store: StateStore, *, checkpoints=(), checkpoint_key: bytes | None = None) -> RecoveryReport:
     """LLD C02.7 steps 1-2: verify the chain (read-only on failure), then rebuild projections if any is behind the
-    log. Steps 3-7 (leases, outbox re-dispatch, intents) belong to the scheduler, dispatcher and executor."""
+    log. A projection AHEAD of the log (Fcore-01) is divergence, never staleness: the store enters read-only and
+    nothing is rebuilt (a rebuild would delete committed state and report the chain as fine). Steps 3-7 (leases,
+    outbox re-dispatch, intents) belong to the scheduler, dispatcher and executor."""
     report = store.verify_or_read_only(checkpoints=checkpoints, checkpoint_key=checkpoint_key)
     if not report.ok:
-        return RecoveryReport(False, True, 0, False, None)
-    latest: dict[tuple[str, str], tuple[int, Mapping[str, Any]]] = {}
-    for ev in store.iter_events():
-        after = ev.payload.get("projection")
-        if after is not None:
-            latest[(after["entity_type"], after["entity_id"])] = (ev.seq, after)
-    with store.read() as u:
-        live = {(p.entity_type, p.entity_id): p for p in u.projections.list()}
-    stale = sum(1 for k, (seq, after) in latest.items()
-                if k not in live or live[k].last_seq != seq or live[k].version != after["version"])
-    stale += sum(1 for k in live if k not in latest)
-    if stale:
-        return RecoveryReport(True, False, stale, True, rebuild(store))
+        return RecoveryReport(False, True, 0, False, None, reason=store.read_only_reason)
+    d = projection_divergence(store)
+    if d.ahead:
+        store.enter_read_only(AHEAD_OF_LOG)
+        return RecoveryReport(True, True, d.behind + len(d.ahead), False, None, reason=AHEAD_OF_LOG, ahead=d.ahead)
+    if d.behind:
+        return RecoveryReport(True, False, d.behind, True, rebuild(store))
     with store.read() as u:
         return RecoveryReport(True, False, 0, False, u.projections.digest())

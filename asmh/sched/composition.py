@@ -46,12 +46,14 @@ from asmh.arch.api import CapabilityRegister, design_binds
 from asmh.context.api import IncrementStart, VerifiedBaseline, start_increment
 from asmh.core.api import (Command, budget_account, Reconciler, SideEffectExecutor, intent_binds, intent_guards, AsmhError, Checkpoints, Conflict, OutboxDispatcher, PolicyDenied, ReadView, StateStore, TransitionEngine,
                            NotFound, PreconditionFailed, Unavailable, ValidationError,
-                           evaluation_of, k2, new_id, record_digest, thaw)
+                           evaluation_of, k2, new_id, record_digest, thaw,
+                           AHEAD_OF_LOG, projection_divergence)
 
 from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mark
 from asmh.adapters.api import (run_checkpointer, IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
                                RunEndpoints, TrajectoryRecorder, register_runtime_effects)
 from asmh.policy.api import EngineBundleHighWater, PolicyBundleRegistry
+from asmh.policy.api import ASK_SUBJECT, policy_scope_binds
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, PolicyEnforcementPoint, compose_binds,
                              dispatch_by_machine, make_effects, run_permission_decider)
 from asmh.req.api import (REQUIREMENT_GUARDS, RESOLUTION_RECORD, RESOLUTION_SUBJECT, RequirementsService,
@@ -66,17 +68,17 @@ from asmh.sched.convergence import ProjectCapabilities
 from asmh.sched.design_stage import (DesignStageController, DesignStagePredicates, approved_criteria,
                                     approved_criterion_texts, artifact_binds, compilation_of)
 from asmh.arch.api import current_design_record
-from asmh.sched.proposals import ProposalPipeline, design_committers, planner_committers
+from asmh.sched.proposals import ProposalPipeline, committed_profiles, design_committers, planner_committers
 from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
 from asmh.sched.predicates import ControlPredicates
 from asmh.sched.project import CONTROL_PLANE, EXCLUSION_RECORD, ProjectLifecycle, system_failure_routed
-from asmh.sched.replanner import Replanner
+from asmh.sched.replanner import TASK_LIVE, Replanner
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER, criterion_requirement
 from asmh.sched.task_effects import TaskRunEffects, task_binds
 from asmh.sched.budget import BudgetControl
 from asmh.sched.turns import SANDBOX_WORKER, sandbox_worker, vacuity_run
-from asmh.sched.recovery import RecoveryManager
+from asmh.sched.recovery import RecoveryManager, RecoveryOutcome
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.security.api import (DependencyController, EngineRunLeases, IsolationRecorder, RoutedGateway, RunCredentials,
                                Budget, SandboxManager, WorkloadIdentityIssuer, api_token_verifier, broker_effects,
@@ -157,6 +159,29 @@ def _first_binds(*providers: Callable) -> Callable:
                 return b
         return None
     return binds
+
+
+POLICY_NODE_ID = "policy_bundle"     # a project's POLICY dependency node (FR-SM-07); its version is the bundle digest
+_APPROVAL_LIVE = (("approval", ("GRANTED", "REQUESTED")), ("waiver", ("REQUESTED", "ACTIVE")))
+
+
+def _policy_dependents(view: Any, digest: str) -> set[str]:
+    """Projects where something depends on a policy bundle other than `digest`: a live approval or waiver binding
+    another bundle digest, or a live task whose POLICY dependency_ref names another version (cp22 Fpolicy-02)."""
+    out: set[str] = set()
+    for machine, live in _APPROVAL_LIVE:
+        for p in view.projections(machine):
+            b = p.data.get("binds")
+            pd = b.get("policy_bundle_digest") if isinstance(b, Mapping) else None
+            if p.state in live and isinstance(pd, str) and pd != digest and isinstance(p.data.get("project_id"), str):
+                out.add(p.data["project_id"])
+    for t in view.projections("task"):
+        refs = t.data.get("dependency_refs") or []
+        if t.state in TASK_LIVE and isinstance(t.data.get("project_id"), str) and any(
+                isinstance(r, Mapping) and r.get("type") == "POLICY" and r.get("version") not in (None, digest)
+                for r in refs):
+            out.add(t.data["project_id"])
+    return out
 
 
 class ApprovalsPort:
@@ -536,7 +561,9 @@ class ControlPlane:
     evidence_store_of: Callable[[str], Any] | None = None          # project -> B's EvidenceStore (T12, capabilities)
     current_versions_of: Callable[[str, Mapping], Any] | None = None   # (project, task data) -> CurrentVersions
     criterion_results: Callable | None = None                      # capability register evidence per criterion
-    profiles_of: Callable[[str], Any] = lambda _pid: ()            # project -> active profiles (threat model rule)
+    # project -> active profiles (threat model rule, K6 project.profile). None (default): the project's committed
+    # profile_ids, read from the same view as the decision (cp22 Fe2e-05: never "no profile" by default)
+    profiles_of: Callable[[str], Any] | None = None
     trace_impact: Callable | None = None                           # replanner impact; default B's trace_impact
     revoked_evidence: Callable[[], Any] | None = None              # signed revocations over the project stores (A11)
     waiver_authority: Any = None                                   # B WaiverAuthority (signed owner authorization)
@@ -578,8 +605,17 @@ class ControlPlane:
     policy_engine: Any = None
     # cold review 4 N4-06: the debug lock-order checker (PlaneLock.check_order; the test suite turns it on)
     lock_order_check: bool = field(default_factory=lambda: os.environ.get(LOCK_ORDER_ENV) == "1")
+    # checkpoint 22 Fcore-01 (LLD C02.1/C02.3, NFR-AU-01): asmh.core.api LogAnchor, the control plane's signed
+    # (project, seq, hash) checkpoints of the event log in a file outside the store and every sandbox. start()
+    # verifies the chain against them; the maintenance job anchors the verified heads. None = truncation of an
+    # unanchored tail is detectable only by projection divergence, and a qualified trial refuses the plane
+    log_anchor: Any = None
 
     def __post_init__(self):
+        self._started = None                    # Fcore-02: this plane object's C02.7 recovery outcome (start())
+        self._start_lock = threading.Lock()
+        self._placement_checked = False         # Fcore-07: the state store's placement was audited
+        self._require_store_placement()
         # CP19-01 pi-runtime drill: the ONE process-wide lock every control-plane mutation of a channel request
         # thread and every conductor turn runs under (PlaneLock)
         self.mutations = PlaneLock(check_order=self.lock_order_check)
@@ -597,8 +633,7 @@ class ControlPlane:
         self.subject_binds = {"project": project_binds, "artifact": _first_binds(design_binds, artifact_binds),
                               "task": task_binds,
                               "side_effect_intent": intent_binds,       # I06/I09 ESCALATION, I07 resolution
-                              "requirement": compose_binds(requirement_binds,
-                                                           threat_model.spec_binds_provider(self.profiles_of)),
+                              "requirement": compose_binds(requirement_binds, self._spec_binds),
                               "protected_test": protected_test_binds(                   # D: TEST_REVIEW (FR-VR-06)
                                   lambda pid: self.protected_store_of(pid) if self.protected_store_of else None),
                               # D/B: the human TEST_REVIEW after EXIT's qualification packet (CR-0024 C7/C8): the
@@ -607,6 +642,10 @@ class ControlPlane:
                                   lambda pid: self.protected_store_of(pid) if self.protected_store_of else None),
                               "judged_review": judged_review_binds,     # D: human judged review (CR-0017 part 2)
                               RESOLUTION_SUBJECT: request_resolution_binds,   # C: owner resolution (CR-0021)
+                              # B: policy ASK approvals (PEP run path, dep.add, the dependency view review) bind the
+                              # active signed bundle (cp22 Fpolicy-01: without it no policy ASK could be granted)
+                              **({ASK_SUBJECT: policy_scope_binds(self.policy_engine.registry)}
+                                 if self.policy_engine is not None else {}),
                               **dict(self.binds)}
         self.leases = LeaseManager(None, clock=self.clock.ts, ttl=self.lease_ttl)
         self.lifecycle = ProjectLifecycle()
@@ -708,6 +747,87 @@ class ControlPlane:
         self._dependencies: dict[str, DependencyController] = {}
         self.dispatcher.register("gate.evaluate", "C14.evaluator", self._gate_evaluate)
         self.dispatcher.register("checkpoint.tag_last_good", "C02.checkpoints", self.checkpoints.handle_tag_last_good)
+        self._data_protection: Any = None                  # compose_data_protection (cp22 Fpolicy-05)
+        # cp22 Fpolicy-02 (FR-SM-07/FR-GT-05): every activation of a new signed bundle is announced as a new POLICY
+        # version (Replanner.new_version) to the projects that depend on a bundle, in the fan-out's transaction
+        observe = getattr(getattr(self.policy_engine, "registry", None), "observe", None)
+        if callable(observe):
+            observe(lambda _loaded: self.announce_policy_bundle())
+
+    # ------------------------------------------------------------------- FR-GT-05 version announcements
+    def announce_policy_bundle(self) -> dict[str, dict[str, list[str]]]:
+        """Announce the active policy bundle as a new POLICY dependency version (Replanner.new_version: approvals ->
+        A04, waivers -> W05, tasks with a POLICY dependency_ref -> T20, replanning) to every project where something
+        depends on a policy bundle: a live approval or waiver that binds a policy bundle digest other than the active
+        one, or a task naming a POLICY dependency. Idempotent per (project, bundle digest): one announcement record per
+        version; the activation hook calls it and the `policy_version` maintenance job repeats it (an activation whose
+        announcement did not commit is announced at the next run). Returns project -> moved ids."""
+        active = self.policy_engine.registry.active() if self.policy_engine is not None else None
+        if active is None:
+            return {}
+        digest = active[0].ref()["digest"]
+        with self.store.read() as u:
+            view = ReadView(u)
+            projects = sorted(_policy_dependents(view, digest))
+        out = {}
+        for pid in projects:
+            out[pid] = self.replanner.new_version(
+                self.engine, project_id=pid, node={"type": "POLICY", "id": POLICY_NODE_ID, "version": digest},
+                actor={"id": CONTROL_PLANE, "kind": "service"}, idempotency_key=f"policy-version:{digest}")
+        return out
+
+    def compose_data_protection(self, *, data_root: Any, signer: Any, operations_project: str,
+                                backups_root: Any = None, drills_root: Any = None,
+                                other_stores: Mapping[str, Any] | None = None,
+                                retention_days: Mapping[tuple[str, str], int] | None = None,
+                                kms_backup_window_s: float = 7 * 86400.0) -> Any:
+        """S1.13.1/S1.13.2/S1.13.4 (NFR-PR-01/02/03/07) on this plane (cp22 Fpolicy-05): B's per-project encrypted,
+        data-classed ProtectedStore with its KMS under `data_root` (0700), the LifecycleJob (retention, legal holds,
+        crypto-shredding, signed deletion proofs by `signer` as asmh-lifecycle-manager, recorded on the plane), and,
+        with `backups_root`, the BackupSchedule over the plane's durable state store, the protected data store and
+        `other_stores` (e.g. {"evidence": path}). The KMS is NOT copied into data backups (crypto-shredding reaches
+        every backup); the drill proves the restored data decrypts with the KMS's keys. `maintenance(operations_project)`
+        then runs: data_lifecycle and kms_backup daily, backup daily, restore_drill monthly. Composed once."""
+        from pathlib import Path
+        from types import SimpleNamespace
+        from asmh.security.api import BackupSchedule, Kms, LifecycleJob, ProtectedStore, restored_sample_problems
+        if self._data_protection is not None:
+            raise Conflict("data protection is already composed on this control plane")
+        root = Path(data_root)
+        root.mkdir(parents=True, exist_ok=True)
+        os.chmod(root, 0o700)
+        kms = Kms(root / "kms.sqlite", clock=self.clock.ts, backup_window_s=kms_backup_window_s)
+        store = ProtectedStore(root / "protected.sqlite", kms, clock=self.clock.ts, retention_days=retention_days,
+                               log=lambda e: logging.getLogger("asmh.lifecycle").info("%s", dict(e)))
+        backups = None
+        if backups_root is not None:
+            backups = BackupSchedule(
+                self.engine, operations_project, stores={"data": store.path, **dict(other_stores or {})},
+                backups_root=backups_root, drills_root=drills_root or Path(backups_root).with_name("drills"),
+                clock=self.clock.ts,
+                verify_restored=lambda clean, m: restored_sample_problems(kms, clean / m["stores"]["data"]["file"],
+                                                                         live=store),
+                notes={"kms": "not in data backups: the KMS keeps its own wrapped-key snapshots (Kms.backup, rotated "
+                              f"after {kms_backup_window_s:.0f} s) so a destroyed data key leaves every backup"})
+        self._data_protection = SimpleNamespace(kms=kms, store=store, project=operations_project, backups=backups,
+                                                lifecycle=LifecycleJob(store, signer=signer, engine=self.engine))
+        return self._data_protection
+
+    def restale_approvals(self, project_id: str) -> list[str]:
+        """FR-GT-05 for every subject type (decisions, commits, test bodies, artifacts, evidence, policy bundles): the
+        project's live approvals and waivers whose subject's CURRENT binds digest is no longer the recorded one are
+        offered A04 / W05 (B's guard decides again). The maintenance sweep for versions that change outside a
+        Replanner announcement; use-time checks (approval_current, find_grant) stay the authority meanwhile."""
+        with self.store.read() as u:
+            due = self.approval_guards.stale_candidates(ReadView(u), project_id)
+        moved = []
+        for machine, rid in due:
+            try:
+                self.approvals.mark_stale(rid, machine=machine)
+                moved.append(rid)
+            except AsmhError:
+                pass                                        # decided again by the guard: not stale after all
+        return moved
 
     def _standin_parts(self) -> tuple[Mapping[str, Callable], Mapping[str, Callable]]:
         """Production: none. Only the test-only CheckpointControlPlane (tests/dev/test_integration_flow.py) overrides
@@ -934,6 +1054,80 @@ class ControlPlane:
         return RecoveryManager(self.engine, leases=self.leases, dispatcher=self.dispatcher, relaunch=relaunch,
                                checkpoints=checkpoints, checkpoint_key=checkpoint_key, alert=alert)
 
+    def start(self, *, relaunch: Callable[[], list[str]] | None = None,
+              alert: Callable[[str], None] | None = None) -> RecoveryOutcome:
+        """Checkpoint 22 Fcore-02 (FR-CP-05, S1.3.2, C02.7): the recovery a control-plane process runs before it
+        accepts commands, ONCE per plane object (this process's composition of the store): chain verification against
+        the signed log checkpoints (`log_anchor`), projection divergence (ahead of the log: read-only), rebuild, the
+        lease reaper, the outbox re-dispatch, EXECUTING intents to UNKNOWN and every orphaned budget reservation
+        settled at its reserved maximum. A later call returns the same outcome (a second run in the same process would
+        settle the reservations of this process's own calls in flight). On a verified chain the heads are anchored.
+        Raises Unavailable when the store is read-only (nothing else runs; human restore)."""
+        with self._start_lock:
+            if self._started is None:
+                anchor = self.log_anchor
+                if anchor is not None and not anchor.exists() and next(iter(self.store.iter_events()), None) is not None:
+                    # second pass N-01: the anchor file is written at the first verified start, so a store with
+                    # events and no file is a deleted anchor (a cut log could otherwise re-anchor itself)
+                    self.store.enter_read_only("the signed event-log anchor file is missing for a store that already "
+                                               "has events (deleted, or never adopted): human restore or "
+                                               "LogAnchor.adopt")
+                    raise Unavailable(f"the control plane's store is read-only: {self.store.read_only_reason}")
+                cps = anchor.checkpoints() if anchor is not None else ()
+                with self.mutations:
+                    out = self.recovery(relaunch=relaunch, checkpoints=cps,
+                                        checkpoint_key=anchor.key if anchor is not None else None, alert=alert).start()
+                if anchor is not None and not out.read_only:
+                    anchor.anchor(self.store)
+                self._started = out
+            out = self._started
+        if out.read_only:
+            raise Unavailable(f"the control plane's store is read-only after recovery: "
+                              f"{getattr(self.store, 'read_only_reason', None) or 'chain verification failed'}")
+        return out
+
+    def recovery_problems(self) -> list[str]:
+        """Why this plane may not run a qualified trial yet (Fcore-01/02/07): recovery not run in this process, its
+        store read-only, no signed log anchor composed, or its store's placement never audited."""
+        out = []
+        if self._started is None:
+            out.append("the control plane's C02.7 recovery has not run in this process (ControlPlane.start)")
+        elif self._started.read_only or getattr(self.store, "read_only", False):
+            out.append("the control plane's store is read-only (chain or projection divergence)")
+        if self.log_anchor is None:
+            out.append("no signed event-log anchor is composed (LLD C02.1: log truncation undetectable)")
+        if not self._placement_checked:
+            out.append("the state store's placement outside every sandbox root was not audited (FR-CP-03)")
+        return out
+
+    def _require_store_placement(self) -> None:
+        """Fcore-07 (FR-CP-03, S1.1.4): a SQLite state store composed with the sandbox roots is audited here (inside
+        or containing a sandbox root, group/world writable, owned by a sandbox identity: refused). Without roots the
+        audit cannot run; recovery_problems() then names it and a qualified trial refuses the plane."""
+        path = getattr(self.store, "path", None)
+        if path is None or not self.sandbox_roots:
+            return
+        from asmh.core.api import is_under_any, require_safe_store
+        roots = (self.sandbox_roots,) if isinstance(self.sandbox_roots, (str, os.PathLike)) else self.sandbox_roots
+        require_safe_store(path, sandbox_roots=tuple(roots))
+        anchor = getattr(self.log_anchor, "path", None)
+        if anchor is not None:                    # the anchor file is the control plane's too (LLD C02.1)
+            if is_under_any(anchor, tuple(roots)):
+                raise PolicyDenied("the event-log anchor file is inside (or contains) a sandbox or workspace root "
+                                   "(FR-CP-03)")
+            if os.path.isdir(os.path.dirname(os.path.abspath(anchor))):
+                require_safe_store(anchor, sandbox_roots=tuple(roots))
+        self._placement_checked = True
+
+    def _projection_consistency(self) -> int:
+        """C02.3 consistency job: the live projections against the log's after-states in one read snapshot. Events
+        and projections commit together, so any divergence in operation is tampering or truncation: read-only."""
+        d = projection_divergence(self.store)
+        if d.ahead or d.behind:
+            self.store.enter_read_only(AHEAD_OF_LOG if d.ahead else "projections behind the event log in operation")
+            raise Unavailable(f"projection divergence: {len(d.ahead)} ahead, {d.behind} behind the event log")
+        return 0
+
     # ------------------------------------------------------------------------------------------- model path (B+C)
     def model_gateway_for(self, *, ledger_run: str, ledger: Mapping[str, Any], routes, transports: Mapping[str, Any],
                           requirements_of: Callable[[Mapping], Any], inventory: Any = None, risk_class: str = "LOW",
@@ -955,7 +1149,13 @@ class ControlPlane:
         process, total = its allowance, the dispatch budget on a first generation), shared by every gateway the
         caller composes in that process, through every builder; its total may not exceed any route's budget (the
         amount the gateway checks against the reservation). Without it, the gateways of a PAID route share one Budget
-        per route, of that route's budget; an injected (scripted) transport keeps a per-run budget."""
+        per route, of that route's budget; an injected (scripted) transport keeps a per-run budget.
+
+        Checkpoint 22 CP21-05: these Budgets are a generation's own (stricter) cap, not the reservation's authority. The
+        aggregate limit is enforced below this builder, in B's RoutedGateway: every paid call of every gateway, builder,
+        fallback composition, arm session or tool on the reservation holds its maximum in the reservation's ONE account
+        in the runner registry before it is forwarded (asmh.security.reservation_registry), so a second builder, a
+        fresh `process_budget` or the per-route fallback below never adds allowance."""
         routes = tuple(routes)
         if process_budget is not None:
             if not isinstance(process_budget, Budget):
@@ -971,8 +1171,11 @@ class ControlPlane:
             {"inventory": inventory is not None, "suppliers": getattr(inventory, "suppliers", None) is not None})
 
         def build(start_request: Mapping) -> RoutedGateway:
-            g = RoutedGateway(ledger_run, requirements_of(start_request), routes, ledger, dict(transports),
-                              inventory=inventory, risk_class=risk_class, observed_version=observed_version,
+            # cp22 Fpolicy-07: the run's committed terms are a floor under the caller's: the project's risk class
+            # (the stricter one wins) and the task's recorded data classes (added to the run's requirements)
+            req, risk = self._run_model_terms(start_request.get("run_id"), requirements_of(start_request), risk_class)
+            g = RoutedGateway(ledger_run, req, routes, ledger, dict(transports),
+                              inventory=inventory, risk_class=risk, observed_version=observed_version,
                               run_budget=self.budget, run_id=start_request["run_id"], ledger_path=ledger_path,
                               reservation_purpose=reservation_purpose)
             cap = process_budget
@@ -983,6 +1186,30 @@ class ControlPlane:
                 g.gateway.budget = cap
             return g
         return build
+
+    def _run_model_terms(self, run_id: Any, req: Any, risk_class: str) -> tuple[Any, str]:
+        """(requirements, risk class) for a run's model gateway, never weaker than committed state: the run's
+        project's `risk_class` when stricter than the caller's, and the run's task's `data_classes` added to the
+        requirements' (a route must then allow them). A run not in state keeps the caller's terms (its calls are
+        refused by the run budget, which reserves only for a committed run)."""
+        from dataclasses import replace as _replace
+        from asmh.sched.admission import RISK_ORDER
+        with self.store.read() as u:
+            run = u.projections.get("execution_run", run_id) if isinstance(run_id, str) else None
+            pid = run.data.get("project_id") if run is not None else None
+            project = u.projections.get("project", pid) if isinstance(pid, str) else None
+            task = u.projections.get("task", run.data.get("task_id")) if run is not None else None
+        if run is None:
+            return req, risk_class
+        committed_risk = (project.data.get("risk_class") if project is not None else None)
+        if committed_risk not in RISK_ORDER:
+            raise PolicyDenied(f"run {run_id}: its project has no committed risk class (the model route is refused)")
+        risk = max(risk_class, committed_risk, key=RISK_ORDER.index) if risk_class in RISK_ORDER else committed_risk
+        classes = frozenset(c for c in (task.data.get("data_classes") or ()) if isinstance(c, str)) \
+            if task is not None else frozenset()
+        if classes - frozenset(req.data_classes):
+            req = _replace(req, data_classes=frozenset(req.data_classes) | classes)
+        return req, risk
 
     def model_inventory_problems(self) -> list[str]:
         """Why this plane's model path does not enforce the model inventory (S1.17.3, FR-POL-12) and the supplier
@@ -1185,6 +1412,20 @@ class ControlPlane:
             return None
         return {"subject": subject, **part, "data_classes": [], "history": {"prior_denials_same_params": 0}}
 
+    def _profiles(self, view: Any, pid: str) -> tuple[str, ...]:
+        """Fe2e-05: the project's active profiles: the composed port when given, else its committed profile_ids (an
+        unknown project or a malformed list is refused: PolicyDenied)."""
+        if self.profiles_of is not None:
+            return tuple(self.profiles_of(pid) or ())
+        prj = view.projection("project", pid)
+        if prj is None:
+            raise PolicyDenied(f"project {pid} is unknown: its profile is unknown (fail closed)")
+        return committed_profiles(thaw(prj.data))
+
+    def _spec_binds(self, view: Any, requirement_id: str) -> Any:
+        """D's SPEC threat-model binds (FR-VR-28 / S1.17.4) over the project's active profiles in the same view."""
+        return threat_model.spec_binds_provider(lambda pid: self._profiles(view, pid))(view, requirement_id)
+
     def _project_decision_part(self, view: Any, pid: str) -> dict[str, Any] | None:
         """The K6 input parts the plane knows about a project (project, budget, context.time), from committed state."""
         prj = view.projection("project", pid)
@@ -1193,7 +1434,7 @@ class ControlPlane:
         acc = budget_account(view, "project", pid) or {}
         lim, spent = acc.get("limits") or {}, acc.get("spent") or {}
         remaining = float(lim.get("cost_usd", 0)) - float(spent.get("cost_usd", 0)) if "cost_usd" in lim else 0.0
-        return {"project": {"id": pid, "profile": list(self.profiles_of(pid) or ()),
+        return {"project": {"id": pid, "profile": list(self._profiles(view, pid)),
                             "risk_class": prj.data.get("risk_class") or "MEDIUM", "lifecycle_state": prj.state},
                 "budget": {"remaining_usd": max(0.0, remaining)}, "context": {"time": self.clock.iso()}}
 
@@ -1402,12 +1643,30 @@ class ControlPlane:
         # T10 once the lease runs out, instead of RUNNING forever (real-model run 9)
         jobs.register("lease_reap", HEARTBEAT, lambda: self.leases.reap(project_id))
         jobs.register("approval_expiry", 60.0, self.approvals.expire_due)
+        jobs.register("approval_restale", 60.0, lambda: self.restale_approvals(project_id))   # cp22 Fpolicy-02
+        if self.policy_engine is not None:
+            jobs.register("policy_version", 60.0, self.announce_policy_bundle)               # cp22 Fpolicy-02
+        # cp22 F-runtime-04: a consultation whose T07 committed but whose ASK was never requested (a crash between
+        # them) gets its ASK, so the SUSPENDED task can be resumed by the owner's answer
+        jobs.register("consultation_ask", HEARTBEAT, lambda: self.requirements.ensure_consultation_asks(project_id))
         if self._reconciler is not None:          # S1.16.2: UNKNOWN intents are observed again until decided
             jobs.register("intent_reconcile", 60.0, self._reconciler.reconcile_pending)
         if project_id in self._gates:
             self._gates[project_id].register_jobs(jobs)
+        dp = self._data_protection
+        if dp is not None and project_id == dp.project:       # cp22 Fpolicy-05: the composed data protection jobs
+            jobs.register("data_lifecycle", 86400.0, dp.lifecycle.run)
+            jobs.register("kms_backup", 86400.0, dp.kms.backup)
+            if dp.backups is not None:
+                jobs.register("backup", 86400.0, dp.backups.backup)
+                if restore is None:
+                    restore = dp.backups.drill
         if restore is not None:
             jobs.register("restore_drill", restore_every_s, restore)
+        # Fcore-01 (LLD C02.1 nightly chain verification + signed checkpoint, C02.3 weekly consistency check)
+        if self.log_anchor is not None:
+            jobs.register("log_anchor", 86400.0, lambda: len(self.log_anchor.anchor(self.store)))
+        jobs.register("projection_consistency", 7 * 86400.0, self._projection_consistency)
         return jobs
 
     def external_operations(self, adapters: Mapping[str, Any]) -> Reconciler:

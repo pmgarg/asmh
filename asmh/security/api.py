@@ -41,11 +41,11 @@ from asmh.security.harness_release import deploy_harness, verify_harness_build  
 
 __all__ += ["deploy_harness", "verify_harness_build"]
 from asmh.security.privacy import (Kms, LifecycleJob, ProtectedStore, probe_tls,  # noqa: F401,E402
-                                   tls13_server_context)
+                                   restored_sample_problems, tls13_server_context)
 from asmh.security.restore import BackupSchedule, DrillFailed, backup_all, restore_drill  # noqa: F401,E402
 
 __all__ += ["Kms", "LifecycleJob", "ProtectedStore", "probe_tls", "tls13_server_context", "backup_all", "restore_drill",
-            "BackupSchedule", "DrillFailed"]
+            "BackupSchedule", "DrillFailed", "restored_sample_problems"]
 from asmh.security.ai_governance import ModelInventory, validate_profile  # noqa: F401,E402
 
 __all__ += ["ModelInventory", "validate_profile"]
@@ -64,8 +64,11 @@ __all__ += ["Budget", "GatewayConfig", "ModelGateway", "PinnedHTTPS", "Price", "
             "redact_request", "reservation_cover", "transport_paid"]
 # cold review 2 N2-10: the runner-local consumed-reservation registry (runtime single use, every purpose)
 from asmh.security.reservation_registry import claim as claim_reservation  # noqa: F401,E402
+# checkpoint 22 CP21-05: the reservation's one aggregate account (read-only view) and the rules' aggregate allowance
+from asmh.security.reservation_registry import account as reservation_account  # noqa: F401,E402
+from asmh.security.reservation_rules import allowance as reservation_allowance  # noqa: F401,E402
 
-__all__ += ["claim_reservation"]
+__all__ += ["claim_reservation", "reservation_account", "reservation_allowance"]
 # cold review cp21 P1-2: the one implementation of the reservation rules (tool and gateway), purposes per composition
 from asmh.security.reservation_rules import (BENCHMARK as RESERVATION_BENCHMARK,  # noqa: F401,E402
                                              SMOKE as RESERVATION_SMOKE, TRIAL as RESERVATION_TRIAL,

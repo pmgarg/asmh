@@ -8,6 +8,19 @@ TEST_REVIEW binding use the same function, so a test needing an unavailable capa
 the builder's attempts. Pure and deterministic: data in, (route, None) or (None, reason) out. Nothing is weakened: a
 mandatory obligation without a route is a stop, never a pass.
 
+CP21-02 (checkpoint 22): a route must cover ALL of an obligation's needs, not the first one it can serve. Every
+interface it names must resolve and be one the route can exercise or observe (a HARDWARE_INTERFACE, EVENT_MESSAGE,
+PROTOCOL_MESSAGE or JOB interface never is, whatever binding it declares; an HTTP operation beside it does not hide
+it); the trigger's kind must be one the route performs and its ref must name an interface of the obligation the route
+can trigger; concurrency, dependency services, published events and latency bounds are read from every step, effect
+and covered criterion text as whole words. Anything else fails closed with the reason (UNVERIFIABLE path).
+
+CP22 cold review 1 (C1-04, C1-08): needs written in text are recognised by CLASS (any time bound, any simultaneity or
+several actors, any named infrastructure or external product the design does not define), not by a word list, and a
+false refusal (escalation to the owner) is preferred to a false PASS; every routing reason carries a structured code
+(Reason.code, ROUTE_REASON_KINDS) and the decisions (route_problem_for_test, design_stage.capability_gaps) read the code,
+never the wording, which may embed design-authored text.
+
 Routes (the integration code as of CR-0020):
 
 * ``BLACK_BOX_TEST`` (C13.1 candidate_blackbox, CONTROLLER_OBSERVED, tier 1 or 2): a protected pytest file in the
@@ -25,11 +38,13 @@ Routes (the integration code as of CR-0020):
 """
 from __future__ import annotations
 
+import builtins
 import re
 from typing import Any, Mapping
 
 from asmh.verify.disk import side_effect_problems, side_effects
-from asmh.verify.obligations import cli_only_criteria, served_over_network
+from asmh.verify.reason import Reason
+from asmh.verify.obligations import HTTP_VERBS, _path_of, cli_only_criteria, http_paths, served_over_network
 
 BLACK_BOX_TEST, IN_PROCESS_TEST, PRODUCT_JOURNEY, HUMAN_REVIEW = (
     "BLACK_BOX_TEST", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "HUMAN_REVIEW")
@@ -91,43 +106,381 @@ MISSING_FOR_TRIGGER = {
 RESTART_WORDS = ("restart", "reboot", "after a crash", "survives", "persist")
 
 
-UNRESOLVED = "names no interface of the design"
+UNRESOLVED = "names no interface of the design"        # the reason TEXT of a design defect; decisions read its CODE
+
+
+# CP22 cold review C1-08: every routing reason is a Reason (asmh.verify.reason, as the integration controller's
+# REASON_KINDS, cold review 4 N4-03): its text plus a stable code that decisions read. Reasons embed design-authored
+# text (a trigger ref, an interface id), so wording never decides anything: a ref quoting "names no interface of the
+# design" stays a capability gap.
+
+DESIGN_DEFECT, CAPABILITY_GAP = "DESIGN_DEFECT", "CAPABILITY_GAP"
+ROUTE_UNRESOLVED = "ROUTE_UNRESOLVED"       # an interface the obligation names is not in the design (SR-01's to refuse)
+# every code a routing reason carries -> what it is. Only ROUTE_UNRESOLVED is a design defect the design checks refuse;
+# every other code, a code not named here and a reason without a code are capability gaps (fail closed: escalated to
+# the owner, a test for the obligation refused, never admitted)
+ROUTE_REASON_KINDS: Mapping[str, str] = {
+    ROUTE_UNRESOLVED: DESIGN_DEFECT,
+    **{c: CAPABILITY_GAP for c in (
+        "NEED_CRITERION_TEXT", "NEED_TRIGGER", "NEED_JOURNEY", "NEED_OPERATOR", "NEED_EVENTS", "NEED_OBSERVATION",
+        "NEED_SIDE_EFFECT", "NEED_DISK_VIEW", "NEED_RESTART", "NEED_LEVEL", "NEED_TIMING", "NEED_CONCURRENCY",
+        "NEED_DEPENDENCY", "NEED_LANGUAGE", "NEED_CONTROLLER_OBSERVATION", "NEED_NETWORK_INTERFACE", "NEED_INTERFACE",
+        "NEED_TRIGGER_KIND", "NEED_TRIGGER_TARGET")},
+}
+
+
+def route_reason_kind(reason: Any) -> str:
+    """DESIGN_DEFECT or CAPABILITY_GAP, by the reason's CODE (ROUTE_REASON_KINDS), never by its wording; a reason
+    without a code (a plain string) is a CAPABILITY_GAP."""
+    return ROUTE_REASON_KINDS.get(getattr(reason, "code", None) or "", CAPABILITY_GAP)
+
+
+def design_defect(reason: Any) -> bool:
+    """True only for a reason coded ROUTE_UNRESOLVED (an obligation naming an interface the design does not have)."""
+    return route_reason_kind(reason) == DESIGN_DEFECT
+
+
+def _r(code: str, text: str) -> Reason:
+    assert code in ROUTE_REASON_KINDS, code
+    return Reason(code, text)
 
 # A's capability inventory G4 (2026-12-17): the register's own limits, enforced by the router (a test route that cannot
 # honour them is never chosen; the obligation escalates as a verifier capability gap)
 UNSUPPORTED_LEVELS = {"PROTOCOL_CONFORMANCE": "a protocol conformance harness",
                       "HIL_SIMULATION": "a hardware-in-the-loop simulator"}
-CONCURRENCY_WORDS = ("concurrent", "in parallel", "parallel requests", "simultaneous", "at the same time",
-                     "race condition")
-DEPENDENCY_WORDS = ("postgres", "mysql", "mariadb", "mongodb", "redis", "memcached", "kafka", "rabbitmq", "nats",
-                    "elasticsearch", "message bus", "message queue", "database server", "external service",
-                    "external api", "third-party service", "third party service", "smtp", "s3 bucket")
+CONCURRENCY_WORDS = ("concurrent", "concurrently", "concurrency", "in parallel", "parallel requests", "simultaneous",
+                     "simultaneously", "at the same time", "race condition")
+DEPENDENCY_WORDS = ("postgres", "postgresql", "mysql", "mariadb", "mongodb", "redis", "memcached", "kafka", "rabbitmq",
+                    "nats", "elasticsearch", "message bus", "message queue", "database server", "external service",
+                    "external api", "third-party service", "third party service", "smtp", "s3 bucket", "dynamodb",
+                    "sqs", "sns", "kinesis", "cassandra", "opensearch", "solr", "zookeeper", "etcd", "consul",
+                    "minio", "firestore", "firebase", "bigquery", "snowflake", "stripe", "twilio", "sendgrid",
+                    "mailgun", "pubsub", "pub/sub", "celery", "sidekiq")
 
 
-def register_limit(obligation: Mapping, compilation: Mapping, route: str) -> str | None:
+def _phrases(words) -> re.Pattern:
+    """CP21-02: whole words or phrases (an optional plural s), so "redistribute" is not Redis and "kafkaesque" not
+    Kafka, while REDIS_URL or kafka.topic still are; whitespace inside a phrase is any whitespace."""
+    alt = "|".join(r"\s+".join(map(re.escape, w.split())) for w in sorted(words, key=len, reverse=True))
+    return re.compile(rf"(?<![a-z0-9-])(?:{alt})s?(?![a-z0-9-])")
+
+
+_CONCURRENCY_RE = _phrases(CONCURRENCY_WORDS)
+_DEPENDENCY_RE = _phrases(DEPENDENCY_WORDS)
+# CP21-02: an event or message the product publishes (the register: events False on every route)
+_EVENT_RE = re.compile(r"(?<![\w-])(?:publish(?:es|ed|ing)?|emit(?:s|ted|ting)?|broadcast(?:s|ed|ing)?)(?![\w-])"
+                       r"(?:\W+[\w.-]+){0,3}?\W+(?:events?|messages?|notifications?|topics?|queues?|channels?|"
+                       r"subscribers?|listeners?)(?![\w-])|"
+                       r"(?<![\w-])(?:events?|messages?|notifications?)\W+(?:is|are|gets?|was|were|be)\W+"
+                       r"(?:published|emitted|broadcast)(?![\w-])|(?<![\w-])(?:event|message) (?:bus|broker)(?![\w-])")
+# CP21-02: a latency bound written in a step or criterion (the contract's own `timing` is checked as before)
+_TIMING_RE = re.compile(r"(?<![\w-])(?:within|under|in (?:less|no more) than|at most|no more than|faster than|"
+                        r"less than)\s+\d+(?:\.\d+)?\s*(?:ms|milliseconds?|s|secs?|seconds?)(?![\w-])|"
+                        r"(?<![\w-])(?:latency|p9[59]|p99\.9|response time)(?![\w-])")
+
+# ---------------------------------------------------------------------------------------------------------------------
+# CP22 cold review C1-04: needs written in text are recognised by CLASS, not by the word lists above (which stay as a
+# floor). A word list always misses a phrasing ("at once", "a DynamoDB table", "within two seconds" ...), and a missed
+# need is a route that PASSes what it cannot observe. So, for a route without the capability, ANY of these is the need
+# and the obligation has no route (UNVERIFIABLE: P07 escalates it to the owner, submit and CR-0024 refuse its test);
+# a false refusal (the owner decides) is preferred to a false PASS:
+#   timing      any number (digits or words) with a time unit; a bound or rate word with a time unit ("within seconds",
+#               "under a second", "per minute", "older than 30 days"); latency/timeout/throughput/rate limit/expiry/
+#               schedule/real-time/"quickly"-style words.
+#   concurrency any simultaneity word ("at once", "at the same time", "in parallel", "in flight", "overlapping
+#               requests", "race", "contention", "under load", "meanwhile" ...); several actors (N >= 2, "both",
+#               "multiple" ... clients/callers/sessions/threads/workers/writers/connections, or users doing something);
+#               "while another request ..." / "while ... is still being processed".
+#   dependency  an infrastructure noun (database, queue, bucket, broker, cache, webhook, upstream, SMTP/SMS/payment/
+#               identity provider ...); an external/third-party/remote/vendor service, API or system; a URL to any host
+#               but the candidate's loopback; a message verb (enqueue, notify, send an email/SMS/notification, emails
+#               the ...); and a product-like name the design does not itself define (its interfaces' ids, names,
+#               operations and signatures are the route's own vocabulary): an UpperCamelCase name with a product
+#               ending ("DynamoDB", "ScyllaDB", "RabbitMQ"), or an UpperCamelCase, ACRONYM or Capitalised name in an
+#               infrastructure position (before table/queue/topic/stream/bucket/cluster/service/API/server/...; an
+#               UpperCamelCase or acronym name after in/to/from/via/using/...; a Capitalised name after "stored in",
+#               "sent to", "fetched from" ...). Format, protocol, unit, currency, hash and Python names the tests speak
+#               (JSON, HTTP, UUID, EUR, Celsius, SHA256, ValueError ...) are benign.
+# The remaining limit, stated plainly: this is still a heuristic over free text. A need written with none of these
+# shapes (a lower-case unknown product in a non-infrastructure position, "immediately" as a latency bound, simultaneity
+# phrased as an ordinary sequence) is not recognised; the CR-0024 analysis, TEST_REVIEW and the owner's review of the
+# design remain the backstop, and the declared-needs alternative (a per-criterion `needs` field) is a schema change for
+# the owner, outside the frozen design.
+# ---------------------------------------------------------------------------------------------------------------------
+_NUMWORD = (r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|"
+            r"sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|"
+            r"thousands?|millions?|dozens?|half|quarter|several|few|couple|a|an)")
+_NUM = rf"(?:\d+(?:[.,]\d+)?|{_NUMWORD})"
+_NUMS = rf"{_NUM}(?:(?:[\s-]+|\s+(?:and|of)\s+){_NUM})*"
+_NUMS1 = rf"(?:\d+(?:[.,]\d+)?|(?!(?:a|an)(?![\w-])){_NUMWORD})(?:(?:[\s-]+|\s+(?:and|of)\s+){_NUM})*"  # not "a second"
+# "second" is also an ordinal ("a second client"): the singular unit only before an end, a stop or a function word
+_SECOND = (r"(?:seconds|second(?=\s*(?:$|[^\w\s]|(?:later|ago|of|and|or|then|after|before|the|a|an|to|in|for|from|is|"
+           r"are|was|were|it|its|each|every|per|max|maximum|at|on|when|while|since|until)(?![\w-]))))")
+_UNIT = rf"(?:nanoseconds?|microseconds?|milliseconds?|msecs?|secs?|{_SECOND}|minutes?|mins|hours?|hrs)"
+_UNIT_DAY = r"(?:days?|nights?|weeks?|months?|years?)"
+_BOUND = (r"(?:within|under|in\s+under|in\s+less\s+than|less\s+than|no\s+later\s+than|no\s+more\s+than|not\s+more\s+"
+          r"than|at\s+most|at\s+least|faster\s+than|quicker\s+than|slower\s+than|longer\s+than|shorter\s+than|more\s+"
+          r"than|after|before|every|per|older\s+than|newer\s+than|up\s+to|inside(?:\s+of)?|last|past|next|previous)")
+_TIMING_CLASS_RE = re.compile(
+    rf"(?<![\w-]){_NUMS1}(?:\s+of)?[\s-]*{_UNIT}(?![\w-])|"
+    rf"(?<![\w-]){_BOUND}\s+(?:{_NUMS}(?:\s+of)?[\s-]*)?(?:{_UNIT}|{_UNIT_DAY})(?![\w-])|"
+    r"(?<![\w.-])\d+(?:\.\d+)?\s?(?:ns|µs|us|ms|s|h|hr|min)(?![\w-])|"
+    r"(?<![\w-])(?:latenc(?:y|ies)|response[- ]times?|time[- ]?outs?|times?\s+out|timed\s+out|p\d{2}(?:\.\d+)?|"
+    r"percentiles?|throughput|rps|qps|real[- ]?time|quickly|promptly|instantly|without\s+(?:any\s+|noticeable\s+)?"
+    r"delay|debounc\w*|throttl\w*|rate[- ]limit\w*|expir(?:e|es|ed|ing|y|ation)|ttl|cron|periodic(?:ally)?|"
+    r"scheduled?\s+(?:jobs?|tasks?|runs?)|eventually|asynchronous(?:ly)?|in\s+the\s+background|"
+    r"wait(?:s|ed|ing)?\s+(?:for|until)|fast(?:er|est)?|slow(?:ly|er|est)?|nightly|hourly|"
+    r"(?:background|scheduled|cron|batch|nightly|periodic|recurring)\s+(?:jobs?|tasks?|runs?|workers?)|"
+    r"(?:runs?|ran|executes?|executed|fires?|fired|repeats?|repeated|happens?|occurs?)\s+(?:[\w-]+\s+)?"
+    r"(?:daily|weekly|monthly|nightly|hourly|at\s+\d{1,2}(?::\d{2})?|every))(?![\w-])")
+_NUMS2 = (r"(?:[2-9]|[1-9]\d+|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|"
+          r"hundreds?|thousands?|dozens?|a\s+(?:few|couple\s+of|dozen|hundred|thousand)|few|both|many|multiple|several|"
+          r"numerous|concurrent|parallel|simultaneous)(?:[\s-]+(?:hundred|thousand))?")
+_ACTORS = r"(?:clients|callers|sessions|threads|processes|workers|connections|requesters|writers|browsers|tabs)"
+_JOBS = (r"(?:requests?|calls?|clients?|users?|writes?|uploads?|submissions?|operations?|transactions?|jobs?|"
+         r"updates?|edits?)")
+_CONCURRENCY_CLASS_RE = re.compile(
+    r"(?<![\w-])(?:concurren\w*|simultaneous\w*|in\s+parallel|parallel(?:ly|ism|ized|ised)?|at\s+the\s+same\s+"
+    r"(?:time|moment|instant)|at\s+once|at\s+one\s+time|same\s+(?:instant|moment)|in[- ]flight|races?|raced|racing|"
+    r"contention|contend\w*|interleav\w*|multi[- ]?thread\w*|thread[- ]?safe\w*|under\s+(?:heavy\s+|high\s+)?load|"
+    r"load[- ]test\w*|stress[- ]test\w*|bursts?|meanwhile|in\s+the\s+meantime|lost\s+updates?|deadlock\w*|"
+    r"mutual(?:ly)?\s+exclusi\w*)(?![\w-])|"
+    rf"(?<![\w-])overlap\w*\s+(?:\S+\s+){{0,3}}?{_JOBS}(?![\w-])|(?<![\w-]){_JOBS}\s+(?:\S+\s+){{0,2}}?overlap\w*|"
+    rf"(?<![\w-]){_NUMS2}\s+(?:[\w-]+\s+)?{_ACTORS}(?![\w-])|"
+    rf"(?<![\w-]){_NUMS2}\s+(?:[\w-]+\s+)?users?\s+(?:\S+\s+){{0,2}}?(?:send|submit|post|put|call|request|access|edit|"
+    r"updat|writ|upload|tr(?:y|ies)|attempt|hit|open|log|sign|connect|make|perform|creat|delet|register|book|buy|"
+    r"order|approv|claim|reserv|modif|chang|sav)\w*|"
+    rf"(?<![\w-])while\s+(?:another|a\s+second|the\s+other|an\s+earlier|a\s+previous|the\s+first|other)\s+"
+    rf"(?:[\w-]+\s+)?{_JOBS}(?![\w-])|"
+    r"(?<![\w-])while\s+(?:\S+\s+){1,6}?(?:is|are)\s+(?:still\s+)?(?:in\s+progress|running|pending|being\s+"
+    r"(?:processed|handled|written|uploaded|saved))(?![\w-])")
+_SVC_STRICT = (r"(?:services?|apis?|systems?|servers?|providers?|endpoints?|hosts?|platforms?|backends?|databases?|"
+               r"microservices?|vendors?|suppliers?|integrations?|gateways?)")
+_SVC_NOUNS = rf"(?:{_SVC_STRICT[3:-1]}|apps?|applications?|partners?|accounts?|stores?|storage|feeds?)"
+_DEPENDENCY_CLASS_RE = re.compile(
+    r"(?<![a-z0-9-])(?:databases?|dbs?|datastores?|data\s+stores?|data\s+warehouses?|data\s+lakes?|sql\s+server|nosql|"
+    r"key[- ]value\s+stores?|object\s+stor(?:e|es|age)|blob\s+stor(?:e|es|age)|buckets?|queues?|brokers?|"
+    r"message\s+bus|event\s+bus|service\s+bus|webhooks?|web\s+hooks?|callback\s+urls?|upstream|smtp|imap|pop3|"
+    r"mail\s+servers?|(?:e-?mail|mail|sms|push|payment|identity|oauth|auth|sso|storage|cloud|hosting|dns|cdn)\s+"
+    r"(?:servers?|providers?|gateways?|services?|processors?)|oauth2?|openid|ldap|saml|single\s+sign[- ]on|"
+    r"load\s+balancers?|caches|(?:the|a|an|its|shared|distributed|external|remote)\s+cache|cache\s+(?:servers?|"
+    r"clusters?|layer))(?![a-z0-9-])|"
+    rf"(?<![\w-])(?:external|third[- ]party|3rd[- ]party|remote|upstream)\s+(?:[\w-]+\s+){{0,2}}?{_SVC_NOUNS}"
+    r"(?![\w-])|"
+    rf"(?<![\w-])(?:partner|vendor|outside|cloud|hosted|managed|downstream|another|other|separate)\s+{_SVC_STRICT}"
+    r"(?![\w-])|"
+    r"(?<![\w-])(?:https?|wss?|s?ftp|amqps?|mqtts?|redis|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|kafka|s3|gs)://"
+    r"(?!(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1\])(?:[:/\s]|$))\S+|"
+    r"(?<![\w-])(?:enqueu\w*|dequeu\w*|notif(?:y|ies|ied|ying)|subscrib(?:e|es|ed|ing)\s+to)(?![\w-])|"
+    r"(?<![\w-])(?:sends?|sent|sending|texts?|texted|pages?|paged|alerts?|alerted|push(?:es|ed)?|delivers?|delivered|"
+    r"dispatch(?:es|ed)?)\s+(?:\S+\s+){0,3}?(?:e-?mails?|mails?|sms|text\s+messages?|push(?:\s+notifications?)?|"
+    r"notifications?|webhooks?|slack\s+messages?|alerts?)(?![\w-])|"
+    r"(?<![\w-])(?:is|are|was|were|be|gets?|got)\s+(?:e-?mailed|texted|paged|alerted)(?![\w-])|"
+    r"(?<![\w-])(?:emails|e-mails|emailed|e-mailed)\s+(?:the|to|a|an|them|him|her|it)(?![\w-])|"
+    # a message channel the candidate would deliver over (e-mail, SMS, push, chat), however the sentence runs
+    r"(?<![\w-])(?:receives?|received|receiving|gets?|got)\s+(?:an?\s+|the\s+|[\w-]+\s+)?(?:e-?mails?|sms|"
+    r"text\s+messages?|push\s+notifications?|notifications?|slack\s+messages?|letters?)(?![\w-])|"
+    r"(?<![\w-])(?:by|via|through|over)\s+(?:e-?mail|sms|text\s+message|slack|push(?:\s+notification)?|"
+    r"webhooks?)(?![\w-])|"
+    r"(?<![\w-])(?:e-?mails?|mails?|sms|text\s+messages?|newsletters?|notifications?)\s+(?:is|are|was|were|gets?|"
+    r"goes?|went)\s+(?:[\w-]+\s+)?(?:sent|delivered|dispatched|posted|pushed|out)(?![\w-])|"
+    # infrastructure the candidate would hand data to: replication, a pipeline, a topic, a chat channel
+    r"(?<![\w-])(?:replicat\w*|standby|fail[- ]?over|replicas?)(?![\w-])|"
+    r"(?<![\w-])(?:produced|consumed|streamed|relayed|shipped)\s+(?:on\s*)?(?:to|from|on|onto|into)\s|"
+    r"(?<![\w-])(?:sent|forwarded|posted|pushed|delivered|published|exported|uploaded|streamed|written|synced|"
+    r"mirrored|logged)\s+(?:on\s*)?(?:to|into|onto)\s+(?:the\s+|an?\s+)?(?:[\w-]+\s+)?(?:pipelines?|topics?|"
+    r"channels?|warehouse|lake|sinks?|analytics|crm|erp|siem|monitoring|metrics|telemetry|#[\w-]+)(?![\w-])|"
+    # an identity provider: signing in with something other than the user's own credentials
+    r"(?<![\w-])(?:sign|log)(?:s|ged|ing)?[- ]?(?:in|on|up)\s+(?:with|using|via|through)\s+(?!(?:(?:a|an|the|their|"
+    r"his|her|its|my|your|valid|correct|wrong|invalid|same|new|old)\s+)*(?:password|passphrase|passcode|username|"
+    r"user\s*name|e-?mail|credentials?|tokens?|keys?|pin|otp|code|account|secret)(?![\w-]))[a-z]")
+
+# a store inside the candidate's own process or working directory (an SQLite file, an in-memory cache) is not a
+# dependency service: such phrases are set aside before the dependency classes are read
+_LOCAL_STORE_RE = re.compile(
+    r"(?<![\w-])(?:sqlite3?|in[- ]memory|in[- ]process|embedded|local|on[- ]disk|file[- ]based)\s+(?:[\w-]+\s+)?"
+    r"(?:databases?|dbs?|stores?|caches?|queues?|tables?)(?![\w-])|(?<![\w-])(?:databases?|dbs?)\s+files?(?![\w-])")
+
+# the names a black-box or in-process test speaks or reads as data: formats, protocols, encodings, units, currencies,
+# time zones, hashes (upper-cased; a trailing plural s is ignored for acronyms)
+BENIGN_NAMES = frozenset((
+    "GET POST PUT PATCH DELETE HEAD OPTIONS HTTP HTTPS URL URI URN API REST RPC JSON NDJSON JSONL XML CSV TSV YAML YML "
+    "TOML INI HTML CSS SVG PDF PNG JPEG JPG GIF WEBP TXT MD UTF UTF8 UTF16 ASCII UNICODE UTC GMT ISO RFC ID UUID ULID "
+    "GUID OK CLI CRUD NULL NONE TRUE FALSE NAN AND OR NOT NA EOF MIME TCP IP IPV4 IPV6 CORS ETAG CSRF XSS ACL RBAC PII "
+    "SKU VAT PIN FAQ KB MB GB TB KIB MIB GIB MD5 SHA SHA1 SHA256 SHA512 HMAC AES RSA BASE64 JWT CRC CRC32 GZIP ZIP TAR "
+    "EUR USD GBP JPY CHF CAD AUD CNY INR SEK NOK DKK PLN BRL MXN NZD ZAR SGD HKD KRW "
+    "PYTHON PYTEST ASMH TARGET ENV PATH HOME LANG STDIN STDOUT STDERR CELSIUS FAHRENHEIT KELVIN "
+    "MONDAY TUESDAY WEDNESDAY THURSDAY FRIDAY SATURDAY SUNDAY JANUARY FEBRUARY MARCH APRIL MAY JUNE JULY AUGUST "
+    "SEPTEMBER OCTOBER NOVEMBER DECEMBER JAVASCRIPT TYPESCRIPT OPENAPI GRAPHQL WEBSOCKET WEBSOCKETS MARKDOWN SQLITE "
+    "SQLITE3").split())
+_INFRA_NOUNS = frozenset((
+    "table tables queue queues topic topics bucket buckets cache caches database databases db cluster clusters "
+    "instance instances broker brokers bus stream streams index indexes indices collection collections service "
+    "services api apis server servers endpoint endpoints account accounts function functions webhook webhooks "
+    "channel channels store stores storage container containers blob blobs vault vaults registry repo repos "
+    "repository repositories feed feeds integration integrations gateway gateways provider providers backend "
+    "backends sink sinks lake lakes warehouse warehouses pipeline pipelines lambda lambdas workspace workspaces "
+    "mailbox mailboxes inbox inboxes keyspace keyspaces sdk client clients grid grids bot bots app message messages "
+    "notification notifications dataset datasets alert alerts email emails mail sms drive").split())
+_PREPS = frozenset("in into on onto to from via through using behind inside at over across against".split())
+_DETERMINERS = frozenset("the a an its their our your this that each every some".split())
+_STORE_VERBS = re.compile(
+    r"(?:stor|sav|writ|written|wrote|persist|kept|keep|cach|index|logg|log|publish|sen[dt]|forward|upload|push|post|"
+    r"replicat|sync|export|stream|queu|deliver|fetch|load|read|retriev|pull|download|import|quer|look|call|mirror|"
+    r"back|archiv|append|insert|put|emit|dispatch|notif|report)\w*")
+_TOKEN = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9]*")
+_CAMEL = re.compile(r"[A-Z][a-z0-9]+(?:[A-Z][A-Za-z0-9]*)+|[A-Z]{2,}[a-z][A-Za-z0-9]*")
+_ACRONYM = re.compile(r"[A-Z][A-Z0-9]{1,7}")
+_TITLED = re.compile(r"[A-Z][a-z]{2,}")
+
+
+def _strings(value: Any) -> list[str]:
+    """Every string in a value (keys and leaves, nested), case kept: one segment each."""
+    if isinstance(value, Mapping):
+        return [s for k, v in value.items() for s in (str(k), *_strings(v))]
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [s for v in value for s in _strings(v)]
+    return [str(value)] if value is not None else []
+
+
+def _need_segments(obligation: Mapping, criteria_texts: Mapping | None) -> list[str]:
+    """C1-04: the texts _need_text reads, one segment per string and case kept (a segment starts a sentence)."""
+    contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
+    steps = ("preconditions", "fixtures", "sequence", "expected", "cleanup")
+    segs = _strings([obligation.get("scenario_step")] + [contract.get(k) for k in steps])
+    for c in obligation.get("criteria") or () if criteria_texts else ():
+        t = criteria_texts.get(c)
+        if isinstance(t, Mapping):
+            segs += [str(t.get(k) or "") for k in ("given", "when", "then", "text")]
+        elif t is not None:
+            segs.append(str(t))
+    return [" ".join(s.split()) for s in segs if s and s.strip()]
+
+
+def design_vocabulary(compilation: Mapping) -> frozenset[str]:
+    """C1-04: the names the design itself defines (lower-cased words of every interface's id, name, kind, location,
+    signature and semantics.operation, and of its declared startup setting names): what the routes exercise, never an
+    external product. Semantic prose
+    (postconditions, effects) is not vocabulary: a design saying "writes to DynamoDB" does not make DynamoDB its own."""
+    out: set[str] = set()
+    for c in compilation.get("configuration") or ():       # CR-0020: the design's declared startup settings
+        if isinstance(c, Mapping):
+            out.update(t.lower() for t in _TOKEN.findall(str(c.get("name") or "")))
+    for i in compilation.get("interfaces") or ():
+        if not isinstance(i, Mapping):
+            continue
+        sem = i.get("semantics") if isinstance(i.get("semantics"), Mapping) else {}
+        for s in _strings([i.get("id"), i.get("name"), i.get("kind"), i.get("location"), i.get("signature"),
+                           sem.get("operation")]):
+            out.update(t.lower() for t in _TOKEN.findall(s))
+    return frozenset(out)
+
+
+# Python's own capitalised names (ValueError, KeyError, True, None ...) are what an in-process test observes
+_PY_NAMES = frozenset(n.upper() for n in dir(builtins) if n[:1].isupper())
+# an UpperCamelCase name with one of these endings is a product wherever it stands (DynamoDB, RabbitMQ, PostgreSQL)
+_PRODUCT_SUFFIX = re.compile(r".*(?:DB|Db|MQ|SQL|Sql|Cache|Queue|Bus|Store|Search|Base|Cloud|Grid|Lake|Stream|Hub|Mail|"
+                             r"Storage|Bucket|Kafka|Redis|Broker|Pay|SMS|Auth|Identity|Analytics|Insights|Watch)s?")
+_STOP = frozenset("the a an each every any this that its our their your no all some given when then only one another "
+                  "other both if after before and or but while once as on in at for with by to from".split())
+
+
+def _in_vocabulary(word: str, vocabulary: frozenset[str]) -> bool:
+    w = word.lower()
+    return w in vocabulary or f"{w}s" in vocabulary or (w.endswith("s") and w[:-1] in vocabulary)
+
+
+def _benign_name(tok: str, vocabulary: frozenset[str]) -> bool:
+    bare = tok[:-1] if len(tok) > 2 and tok.endswith("s") and tok[:-1].isupper() else tok
+    return (bare.upper() in BENIGN_NAMES or tok.upper() in _PY_NAMES or _in_vocabulary(tok, vocabulary)
+            or _in_vocabulary(bare, vocabulary)
+            or re.fullmatch(r"(?:RFC|ISO|UTF|SHA|CRC|HTTP|TLS|IPV)\d*", bare.upper()) is not None)
+
+
+def _product_dependency(segments: list[str], vocabulary: frozenset[str]) -> str | None:
+    """C1-04: a product-like name in an infrastructure position the design does not define (see the comment above)."""
+    for seg in segments:
+        toks = [(m.group(0), m.start(), m.end()) for m in _TOKEN.finditer(seg)]
+        for n, (tok, start, end) in enumerate(toks):
+            if _benign_name(tok, vocabulary) or seg[max(0, start - 2):start].endswith(("$", "${", "%")):
+                continue                        # a format, unit or design name, or a launch setting ($PORT, ${PORT})
+            camel = _CAMEL.fullmatch(tok) is not None
+            bare = tok[:-1] if len(tok) > 2 and tok.endswith("s") and tok[:-1].isupper() else tok
+            acronym = not camel and _ACRONYM.fullmatch(bare) is not None
+            before = seg[:start].rstrip()
+            sentence_start = not before or before[-1] in ".!?:;"
+            titled = (not camel and not acronym and _TITLED.fullmatch(tok) is not None
+                      and not (sentence_start and tok.lower() in _STOP))
+            if not (camel or acronym or titled):
+                continue
+            if camel and _PRODUCT_SUFFIX.fullmatch(tok):
+                return tok
+            after = [t.lower() for t, *_ in toks[n + 1:n + 3]]
+            if after and (after[0] in _INFRA_NOUNS or (len(after) > 1 and after[1] in _INFRA_NOUNS
+                                                       and not _benign_name(toks[n + 1][0], frozenset()))):
+                return f"{tok} {after[0]}"
+            prev = [w.lower() for w in re.findall(r"[A-Za-z][\w'-]*", before)[-4:]]
+            while prev and prev[-1] in _DETERMINERS:
+                prev.pop()
+            if prev and prev[-1] in _PREPS and (acronym or camel or (len(prev) > 1
+                                                                   and _STORE_VERBS.fullmatch(prev[-2]))):
+                return f"{prev[-1]} {tok}"
+    return None
+
+
+def _need_text(obligation: Mapping, criteria_texts: Mapping | None) -> str:
+    """CP21-02: every place a need can be written: the obligation's scenario step, the contract's preconditions,
+    fixtures, sequence, expected effects (outputs, state changes, events, side effects, errors) and cleanup, and the
+    given/when/then of every criterion the obligation covers. Inputs and assertion values are data, not needs."""
+    return " ".join(" ".join(_need_segments(obligation, criteria_texts)).lower().split())
+
+
+def register_limit(obligation: Mapping, compilation: Mapping, route: str, *,
+                   criteria_texts: Mapping | None = None) -> str | None:
     """Why ``route`` cannot honour this obligation under its register entry (None: it can): a timing bound, concurrent
-    requests, dependency services, a non-Python interface binding, or a test level no executor runs."""
+    requests, dependency services, published events, a non-Python interface binding, or a test level no executor runs.
+    CP21-02: the needs are read from every step, effect and covered criterion text (``criteria_texts``), as whole
+    words, not only from the preconditions, sequence and fixtures. CP22 C1-04: by CLASS (any time bound, any
+    simultaneity or several actors, any named infrastructure or product the design does not define), not a word list."""
     oid = obligation.get("id")
     cap = CAPABILITIES[route]
     contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
     level = obligation.get("level")
     if level in UNSUPPORTED_LEVELS:
-        return f"{oid}: level {level} needs {UNSUPPORTED_LEVELS[level]}"
+        return _r("NEED_LEVEL", f"{oid}: level {level} needs {UNSUPPORTED_LEVELS[level]}")
     if isinstance(contract.get("timing"), Mapping) and contract["timing"]:
-        return (f"{oid}: a timing bound ({dict(contract['timing'])}) needs a latency-qualified harness; the verifier's "
-                "test traffic crosses a container network or vsock relay whose timing is not calibrated")
-    text = " ".join(str(x) for k in ("preconditions", "sequence", "fixtures")
-                    for x in (contract.get(k) or ())).lower()
-    if not cap.get("concurrency") and any(w in text for w in CONCURRENCY_WORDS):
-        return f"{oid}: concurrent requests need a concurrency harness the {route} route does not have"
-    if not cap.get("dependency_services") and any(w in text for w in DEPENDENCY_WORDS):
-        return (f"{oid}: its fixtures or preconditions need a dependency service (database, cache, bus or external "
-                f"service), which the {route} route never starts")
+        return _r("NEED_TIMING", f"{oid}: a timing bound ({dict(contract['timing'])}) needs a latency-qualified "
+                                 "harness; the verifier's test traffic crosses a container network or vsock relay "
+                                 "whose timing is not calibrated")
+    segments = _need_segments(obligation, criteria_texts)
+    text = " ".join(" ".join(segments).lower().split())
+    if not cap.get("concurrency") and (m := _CONCURRENCY_RE.search(text) or _CONCURRENCY_CLASS_RE.search(text)):
+        return _r("NEED_CONCURRENCY", f"{oid}: concurrent requests ({m.group(0)!r} in its steps, effects or criterion "
+                                      f"text) need a concurrency harness the {route} route does not have")
+    if not cap.get("dependency_services"):
+        local = _LOCAL_STORE_RE.sub(" local-store ", text)
+        m = _DEPENDENCY_RE.search(text) or _DEPENDENCY_CLASS_RE.search(local)
+        # the design's own names, and the ids of the criteria and requirements a text may cite ("as in AC2")
+        ids = [*(obligation.get("criteria") or ()), *(criteria_texts or {})]
+        vocabulary = design_vocabulary(compilation) | {t.lower() for i in ids for t in _TOKEN.findall(str(i))}
+        found = m.group(0) if m else _product_dependency(segments, vocabulary)
+        if found:
+            return _r("NEED_DEPENDENCY", f"{oid}: its steps, effects or criterion text need a dependency service "
+                                         f"({found!r}: database, cache, queue, bus, message or notification channel, "
+                                         f"or external service), which the {route} route never starts")
+    if not cap.get("events") and (m := _EVENT_RE.search(text)):
+        return _r("NEED_EVENTS", f"{oid}: a published event or message ({m.group(0)!r} in its steps, effects or "
+                                 "criterion text) needs an event/message bus the verifier can observe")
+    if (m := _TIMING_RE.search(text) or _TIMING_CLASS_RE.search(text)):
+        return _r("NEED_TIMING", f"{oid}: a timing bound ({m.group(0)!r} in its steps, effects or criterion text) "
+                                 "needs a latency-qualified harness; the verifier's test traffic timing is not "
+                                 "calibrated")
     langs = {str((i.get("binding") or {}).get("language")) for i in _interfaces(obligation, compilation)
              if isinstance(i.get("binding"), Mapping) and (i.get("binding") or {}).get("language")}
     other = sorted(l for l in langs if l.lower() not in cap.get("runtime_languages", frozenset()))
     if other:
-        return f"{oid}: interfaces bound to {other} need an executor for that language (phase 1 runs Python only)"
+        return _r("NEED_LANGUAGE", f"{oid}: interfaces bound to {other} need an executor for that language (phase 1 "
+                                   "runs Python only)")
     return None
 
 
@@ -136,6 +489,151 @@ def _interfaces(obligation: Mapping, compilation: Mapping) -> list[Mapping]:
     want = set(obligation.get("interfaces") or ())
     return [i for i in compilation.get("interfaces") or () if isinstance(i, Mapping)
             and (i.get("id") in want or i.get("name") in want)]
+
+
+# CP21-02: interface kinds whose behaviour needs a capability no phase 1 route has (a device or simulator, an event or
+# message bus, a protocol harness, the candidate's clock), whatever binding they declare: an HTTP binding on them is
+# not the hardware, the bus or the schedule an obligation naming them needs
+INTRINSIC_KINDS = frozenset({"HARDWARE_INTERFACE", "EVENT_MESSAGE", "PROTOCOL_MESSAGE", "JOB"})
+
+
+def _norm(text: Any) -> str:
+    """A reference as written (case of an HTTP verb ignored, whitespace collapsed)."""
+    w = str(text or "").split()
+    if w and w[0].upper() in HTTP_VERBS:
+        w[0] = w[0].upper()
+    return " ".join(w)
+
+
+def _verbs(interface: Mapping) -> set[str]:
+    sig = interface.get("signature") if isinstance(interface.get("signature"), Mapping) else {}
+    sem = interface.get("semantics") if isinstance(interface.get("semantics"), Mapping) else {}
+    out = {str(sig.get("method") or "").upper()} - {""}
+    for op in (sig.get("operation"), sem.get("operation"), interface.get("name")):
+        w = str(op or "").split()
+        if w and w[0].upper() in HTTP_VERBS:
+            out.add(w[0].upper())
+    return out
+
+
+def _ref_names(interface: Mapping) -> set[str]:
+    """Every way a trigger ref may name a design interface: its id and name, the operation of its signature and
+    semantics, its function, command or argv (whole and first word), and "VERB /path" of its HTTP binding."""
+    sig = interface.get("signature") if isinstance(interface.get("signature"), Mapping) else {}
+    sem = interface.get("semantics") if isinstance(interface.get("semantics"), Mapping) else {}
+    names = [interface.get("id"), interface.get("name"), sig.get("operation"), sem.get("operation"),
+             sig.get("function"), sig.get("command"), sig.get("name")]
+    argv = sig.get("argv")
+    argv = " ".join(map(str, argv)) if isinstance(argv, (list, tuple)) else argv
+    if isinstance(argv, str) and argv.split():
+        names += [argv, *(w for w in argv.split()[:2] if not w.startswith("-"))]
+    paths = http_paths(interface) if served_over_network(interface) else []
+    names += [f"{v} {p}" for v in _verbs(interface) for p in paths]
+    return {_norm(n) for n in names if isinstance(n, str) and n.strip()}
+
+
+def _ref_matches(ref: str, interface: Mapping) -> bool:
+    if _norm(ref) in _ref_names(interface):
+        return True
+    path = _path_of(ref)                       # "/readings", "POST /readings/{id}" or a URL: by its fixed HTTP path
+    if path is None or not served_over_network(interface) or path not in http_paths(interface):
+        return False
+    w = str(ref).split()
+    verb = w[0].upper() if len(w) >= 2 and w[0].upper() in HTTP_VERBS else None
+    return verb is None or not _verbs(interface) or verb in _verbs(interface)
+
+
+def _trigger_targets(ref: Any, obligation: Mapping, compilation: Mapping) -> tuple[list[Mapping], list[Mapping]]:
+    """(the obligation's own interfaces the trigger ref names, the other design interfaces it names)."""
+    if not isinstance(ref, str) or not ref.strip():
+        return [], []
+    own = _interfaces(obligation, compilation)
+    mine = [i for i in own if _ref_matches(ref, i)]
+    if mine:
+        return mine, []
+    ids = {id(i) for i in own}
+    return [], [i for i in compilation.get("interfaces") or () if isinstance(i, Mapping) and id(i) not in ids
+                and _ref_matches(ref, i)]
+
+
+def _reaches(route: str, interface: Mapping) -> bool:
+    """Whether ``route`` can exercise or observe this interface (the register's interface kinds; a BLACK_BOX test also
+    reaches any interface the candidate serves over its network interface, whatever kind it is labelled, CR-0018)."""
+    kind = interface.get("kind")
+    if kind in INTRINSIC_KINDS:
+        return False
+    if route == BLACK_BOX_TEST and served_over_network(interface):
+        return True
+    return kind in CAPABILITIES[route].get("interface_kinds", frozenset())
+
+
+def _can_trigger(route: str, interface: Mapping) -> str | None:
+    """Why the trigger of ``route`` cannot be aimed at this interface (None: it can)."""
+    kind = interface.get("kind")
+    if kind in INTRINSIC_KINDS:
+        return f"it is a {kind} interface, which needs {MISSING_FOR_KIND.get(kind)}"
+    if route == BLACK_BOX_TEST and not served_over_network(interface):
+        return (f"it is a {kind} interface not served over the candidate's network interface, so a controller-observed "
+                "test cannot call it")
+    if route == PRODUCT_JOURNEY and kind != "CLI_COMMAND":
+        return f"it is a {kind} interface, and a product-validation journey triggers only CLI_COMMAND interfaces"
+    if route == IN_PROCESS_TEST and kind not in CAPABILITIES[route]["interface_kinds"]:
+        return f"it is a {kind} interface, which an in-process test cannot call"
+    return None
+
+
+def coverage_problem(route: str, obligation: Mapping, compilation: Mapping) -> str | None:
+    """CP21-02: why ``route`` does not cover every interface and the trigger of this obligation (None: it does). Every
+    interface the obligation names must resolve in the design (else the obligation is a design defect, UNRESOLVED) and
+    be one the route can exercise or observe; a supported interface never hides an unsupported one. The trigger's kind
+    must be one the route has, and its ref must name exactly the interface(s) of the obligation the route triggers:
+    a ref naming nothing, or naming only interfaces the obligation does not list, is refused (fail closed)."""
+    oid = obligation.get("id")
+    cap = CAPABILITIES[route]
+    if obligation.get("tier") == 2 and cap.get("channel") != "CONTROLLER_OBSERVED":
+        return _r("NEED_CONTROLLER_OBSERVATION", f"{oid}: a tier-2 obligation needs controller observation; the "
+                                                 f"{route} route's results are {cap.get('channel')}")
+    refs = list(obligation.get("interfaces") or ())
+    design = [i for i in compilation.get("interfaces") or () if isinstance(i, Mapping)]
+    missing = [r for r in refs if not any(i.get("id") == r or i.get("name") == r for i in design)]
+    ifs = _interfaces(obligation, compilation)
+    if missing or not ifs:
+        return _r(ROUTE_UNRESOLVED, f"{oid}: {UNRESOLVED} ({missing or refs})")
+    if cap.get("requires_network_interface") and not any(served_over_network(i) for i in ifs):
+        return _r("NEED_NETWORK_INTERFACE", f"{oid}: no interface it names is served over the candidate's network "
+                                            "interface, so no controller-observed test can reach it")
+    unreached = [i for i in ifs if not _reaches(route, i)]
+    if unreached:
+        needs = sorted({MISSING_FOR_KIND.get(i.get("kind"), f"an observation route for {i.get('kind')} interfaces")
+                        for i in unreached})
+        named = [f"{i.get('id')} ({i.get('kind')})" for i in unreached]
+        return _r("NEED_INTERFACE", f"{oid}: the {route} route cannot exercise or observe interface(s) {named} it "
+                                    f"names; needs {needs}")
+    contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
+    trigger = contract.get("trigger") if isinstance(contract.get("trigger"), Mapping) else {}
+    kind, ref = trigger.get("kind"), trigger.get("ref")
+    if kind not in cap.get("trigger_kinds", frozenset()):
+        how = {BLACK_BOX_TEST: "calls the candidate over its network interface (CALL)",
+               IN_PROCESS_TEST: "calls the candidate's code in its process (CALL)",
+               PRODUCT_JOURNEY: "runs CLI commands (CLI)"}.get(route, "has no trigger")
+        return _r("NEED_TRIGGER_KIND", f"{oid}: trigger {kind or 'missing'} cannot be performed by the {route} "
+                                       f"route, which only {how}; write the trigger as the route performs it, or the "
+                                       "obligation needs another verification route")
+    mine, foreign = _trigger_targets(ref, obligation, compilation)
+    if not mine:
+        if foreign:
+            return _r("NEED_TRIGGER_TARGET", f"{oid}: trigger ref {ref!r} names interface(s) "
+                                             f"{sorted(str(i.get('id')) for i in foreign)}, which the obligation does "
+                                             "not list; an obligation lists every interface it exercises")
+        # C1-08: the ref is design-authored text inside the reason; the CODE says this is a capability gap
+        return _r("NEED_TRIGGER_TARGET", f"{oid}: trigger ref {ref!r} names no interface of the obligation (by id, "
+                                         f"name, operation or HTTP path); name the interface the {kind} trigger acts "
+                                         f"on, one of {[str(i.get('id')) for i in ifs]}")
+    bad = [(i, why) for i in mine if (why := _can_trigger(route, i))]
+    if bad:
+        return _r("NEED_TRIGGER_TARGET", f"{oid}: trigger {kind} {ref!r} acts on " +
+                  "; ".join(f"{i.get('id')}: {why}" for i, why in bad))
+    return None
 
 
 RESTART_NEEDS = ("restart", "reboot", "after a crash", "relaunch", "re-launch", "power cycle", "power-cycle",
@@ -212,47 +710,59 @@ def route_needs(route: str, obligation: Mapping, compilation: Mapping, *, criter
     state changes, events, errors), each declared side effect, a restart of the candidate, and the register's own
     limits. A supported interface type never hides an unsupported observation. ``criteria_texts`` (required, cold
     review 4 N4-04): the approved criteria's given/when/then (asmh.verify.api.criteria_texts); an empty mapping says
-    there are none, None is refused."""
+    there are none, None is refused. CP21-02: also every interface the obligation names, the trigger's kind and the
+    interface its ref names (coverage_problem), the needs written in any step, effect or covered criterion text
+    (register_limit), and a covered criterion with no approved text when texts are given (its needs are unknown)."""
     _require_texts(criteria_texts)
     oid = obligation.get("id")
     cap = CAPABILITIES[route]
     contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
+    # CP21-02: with approved texts given, a covered criterion without one has needs nobody can derive (fail closed)
+    untexted = sorted(str(c) for c in obligation.get("criteria") or () if criteria_texts and c not in criteria_texts)
+    if untexted:
+        return _r("NEED_CRITERION_TEXT", f"{oid}: criterion {', '.join(untexted)} has no approved text "
+                                         "(given/when/then) among the approved criteria, so its verification needs "
+                                         "cannot be derived; the obligation must cover APPROVED, current criteria only")
     trig = (contract.get("trigger") or {}).get("kind") if isinstance(contract.get("trigger"), Mapping) else None
     if trig in MISSING_FOR_TRIGGER:
-        return f"{oid}: trigger {trig} needs {MISSING_FOR_TRIGGER[trig]}"
+        return _r("NEED_TRIGGER", f"{oid}: trigger {trig} needs {MISSING_FOR_TRIGGER[trig]}")
     if trig == "CLI" and route == BLACK_BOX_TEST:
-        return (f"{oid}: a CLI-triggered obligation is verified by a product-validation journey only when every "
-                "criterion it covers is realised only by CLI_COMMAND interfaces (CR-0018)")
+        return _r("NEED_JOURNEY", f"{oid}: a CLI-triggered obligation is verified by a product-validation journey "
+                                  "only when every criterion it covers is realised only by CLI_COMMAND interfaces "
+                                  "(CR-0018)")
     ops = {a.get("operator") for a in contract.get("assertions") or () if isinstance(a, Mapping)} - {None}
     bad_ops = sorted(ops - cap["operators"])
     if bad_ops:
         where = {BLACK_BOX_TEST: "over the network interface", IN_PROCESS_TEST: "by an in-process test",
                  PRODUCT_JOURNEY: "by a product-validation journey (CLI exit status and written files)"}[route]
-        return f"{oid}: assertion operators {bad_ops} cannot be observed {where}"
+        return _r("NEED_OPERATOR", f"{oid}: assertion operators {bad_ops} cannot be observed {where}")
     expected = contract.get("expected") if isinstance(contract.get("expected"), Mapping) else {}
     if expected.get("events_emitted"):
-        return f"{oid}: expected events_emitted needs an event bus the verifier can observe"
+        return _r("NEED_EVENTS", f"{oid}: expected events_emitted needs an event bus the verifier can observe")
     unseen = sorted(k for k in ("outputs", "state_changes", "errors", "side_effects")
                     if expected.get(k) and k not in OBSERVES[route])
     if unseen:
-        return f"{oid}: the {route} route cannot observe the expected {unseen}"
+        return _r("NEED_OBSERVATION", f"{oid}: the {route} route cannot observe the expected {unseen}")
     se = side_effect_problems(obligation)
     if se:
-        return f"{oid}: " + "; ".join(se)
+        return _r("NEED_SIDE_EFFECT", f"{oid}: " + "; ".join(se))
     if route == PRODUCT_JOURNEY:
         gone = [e for e in side_effects(obligation) if removal_effect(e)]
         if gone:
-            return (f"{oid}: side effects {[e[:80] for e in gone]} need the controller's before/after view of the "
-                    "working directory; a journey only checks that named files exist with the expected content")
+            return _r("NEED_DISK_VIEW", f"{oid}: side effects {[e[:80] for e in gone]} need the controller's "
+                                        "before/after view of the working directory; a journey only checks that "
+                                        "named files exist with the expected content")
     # cold review P2-4/N2-13: a restart need anywhere in the contract (steps, fixtures, expected results, assertions,
     # inputs) or in the text of a criterion the obligation covers
     if not cap.get("restart"):
         if restart_need(_all_text(contract)):
-            return f"{oid}: the contract needs a restart of the candidate, which the {route} route cannot request"
+            return _r("NEED_RESTART", f"{oid}: the contract needs a restart of the candidate, which the {route} "
+                                      "route cannot request")
         if restart_need(_criteria_text(obligation, criteria_texts)):
-            return (f"{oid}: a criterion it covers needs a restart of the candidate, which the {route} route cannot "
-                    "request")
-    return register_limit(obligation, compilation, route)
+            return _r("NEED_RESTART", f"{oid}: a criterion it covers needs a restart of the candidate, which the "
+                                      f"{route} route cannot request")
+    return (register_limit(obligation, compilation, route, criteria_texts=criteria_texts)
+            or coverage_problem(route, obligation, compilation))
 
 
 def _choose(obligation: Mapping, compilation: Mapping) -> tuple[str | None, str | None]:
@@ -266,21 +776,23 @@ def _choose(obligation: Mapping, compilation: Mapping) -> tuple[str | None, str 
         return PRODUCT_JOURNEY, None                                     # CR-0018
     if tier == 1 and side_effects(obligation):
         if not any(served_over_network(i) for i in ifs):
-            return None, (f"{oid}: its side effects are observed only by the controller's disk view of a BLACK_BOX "
-                          "test, and no interface it names is served over the candidate's network interface")
+            return None, _r("NEED_NETWORK_INTERFACE", f"{oid}: its side effects are observed only by the controller's "
+                                                      "disk view of a BLACK_BOX test, and no interface it names is "
+                                                      "served over the candidate's network interface")
         return BLACK_BOX_TEST, None                                      # an in-process test cannot observe the disk
     if tier == 1:
         return IN_PROCESS_TEST, None
     contract = obligation.get("contract") if isinstance(obligation.get("contract"), Mapping) else {}
     trig = (contract.get("trigger") or {}).get("kind") if isinstance(contract.get("trigger"), Mapping) else None
     if trig in MISSING_FOR_TRIGGER:
-        return None, f"{oid}: trigger {trig} needs {MISSING_FOR_TRIGGER[trig]}"
+        return None, _r("NEED_TRIGGER", f"{oid}: trigger {trig} needs {MISSING_FOR_TRIGGER[trig]}")
     if not ifs:
-        return None, f"{oid}: {UNRESOLVED} ({list(obligation.get('interfaces') or ())})"
+        return None, _r(ROUTE_UNRESOLVED, f"{oid}: {UNRESOLVED} ({list(obligation.get('interfaces') or ())})")
     if not any(served_over_network(i) for i in ifs):
         missing = sorted({MISSING_FOR_KIND.get(k, f"an observation route for {k} interfaces") for k in kinds - {None}})
-        return None, (f"{oid}: no interface it names is served over the candidate's network interface, so no "
-                      f"controller-observed test can reach it; needs {missing or ['an HTTP/TCP interface']}")
+        return None, _r("NEED_NETWORK_INTERFACE", f"{oid}: no interface it names is served over the candidate's "
+                                                  "network interface, so no controller-observed test can reach it; "
+                                                  f"needs {missing or ['an HTTP/TCP interface']}")
     return BLACK_BOX_TEST, None
 
 
@@ -314,8 +826,10 @@ def route_problem_for_test(test: Mapping, obligation: Mapping, compilation: Mapp
     """For protected_test.submit and the TEST_REVIEW binding: why this test cannot be the obligation's verification
     (None: it can). A BLACK_BOX test for an obligation routed elsewhere, or for one no route verifies, is refused."""
     route, why = obligation_route(obligation, compilation, criteria_texts=criteria_texts)
-    if route is None and UNRESOLVED in (why or ""):
-        return None                  # a design defect, refused by the design checks; the test is judged by its mode
+    if route is None and design_defect(why):
+        # a design defect (by the reason's CODE, C1-08: never its wording), refused by the design checks; the test is
+        # judged by its mode
+        return None
     if route is None:
         return f"no verification route can observe obligation {obligation.get('id')}: {why}"
     mode = test.get("mode")
@@ -336,6 +850,7 @@ def register() -> dict[str, dict[str, Any]]:
             for r, c in CAPABILITIES.items()}
 
 
-__all__ = ["UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "MISSING_FOR_KIND",
-           "MISSING_FOR_TRIGGER", "PRODUCT_JOURNEY", "design_routes", "obligation_route", "register",
+__all__ = ["CAPABILITY_GAP", "DESIGN_DEFECT", "ROUTE_REASON_KINDS", "ROUTE_UNRESOLVED", "Reason", "design_defect",
+           "design_vocabulary", "route_reason_kind", "UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW",
+           "IN_PROCESS_TEST", "MISSING_FOR_KIND", "MISSING_FOR_TRIGGER", "PRODUCT_JOURNEY", "coverage_problem", "design_routes", "obligation_route", "register",
            "register_limit", "removal_effect", "restart_need", "route_needs", "route_problem_for_test", "unroutable"]

@@ -37,6 +37,33 @@ never PASS, and only while unchanged:
   python tools/replay_checks.py --retire-key [ARCHIVE_ROOT]             (lists what it would retire; writes nothing)
   python tools/replay_checks.py --retire-key --yes [ARCHIVE_ROOT]       (records that list)
 
+Checkpoint 21 review CP21-03: per-archive seals detected partial corruption, but deleting a whole committed run-*
+directory, or the whole archive root, left a replay that passed (vacuously). The runner now keeps an authenticated,
+append-only inventory of every committed format 4 archive (run, root, digest) beside its seal key, outside the archive
+tree: MACed with the seal key, hash-chained with a monotonic sequence, written atomically, and mirrored by a MACed head
+copy in the archive root (a rolled-back inventory is behind it). A committed archive that is missing (or its whole
+root), renamed, replaced by an older copy, or a sealed archive the inventory does not name, a lost / altered / rolled
+back inventory, or a key without its inventory FAILS. Checkpoint 22 cold review C1-05: a runner with no key, no
+inventory, no archive authority witness and no sealed history is BOOTSTRAP_UNCONFIRMED and FAILS too (a runner whose
+config directory and archive root were lost looks the same): a first bootstrap is never inferred from absence. The
+owner confirms a genuinely new runner explicitly (the real-model workflow's first_bootstrap dispatch input):
+
+  python tools/replay_checks.py --first-bootstrap [ARCHIVE_ROOT]
+      (only while BOOTSTRAP_UNCONFIRMED: creates the seal key, the inventory genesis by the owner, its witness
+       outside the config directory, and the legacy manifest of unsealed runs already there; then replays, VACUOUS;
+       refused, writing nothing, on a runner with any prior or lost authority)
+
+The witness of the inventory head kept outside the config directory and the archive root survives a loss of both:
+such a runner is KEY_LOST (refused as a bootstrap); the owner restores the key and inventory, or, only if they are
+lost for good, recreates the empty root and runs the lost-key retirement (--retire-key, then --yes), whose rekey entry
+names the lost witness. The owner's other traceable steps (dry run first, then --yes):
+
+  python tools/replay_checks.py --record-inventory [--yes] [ARCHIVE_ROOT]
+      (a runner that held a key before the inventory, or whose inventory is lost for good: records the archives
+       sealed with its key; never an unsealed legacy archive such as runs 45/46, which stay UNCONFIRMED)
+  python tools/replay_checks.py --retire-archive RUN [--yes] [--reason TEXT] [ARCHIVE_ROOT]
+      (retires one committed archive: recorded in the inventory, its directory moved under retired/)
+
   python tools/replay_checks.py [ARCHIVE_ROOT] [--invalidations PATH]
       (defaults: ~/asmh-run-archive, evals/replay/invalidated.json)
 """
@@ -92,6 +119,12 @@ def _retire_key(root: Path, yes: bool) -> int:
         return 2
     for name, a in r["archives"].items():
         print(f"RETIRE: {name} {a['kind']} key_id {a['key_id']} {a['digest']}")
+    for name in r.get("refused") or ():
+        print(f"RETIRE: NOT RETIRABLE {name}: committed under this runner's key in its archive inventory; its seal "
+              "was replaced or removed (blocking; inspect it as tampering)")
+    for name in r.get("lost") or ():
+        print(f"RETIRE: LOST {name}: committed in the lost key's archive inventory and missing; recorded as lost "
+              "with the new key, never authority again")
     n = len(r["archives"])
     if r["new_key"]:
         print("RETIRE: the runner's seal key is missing: "
@@ -106,9 +139,97 @@ def _retire_key(root: Path, yes: bool) -> int:
     return 0
 
 
+def _record_inventory(root: Path, yes: bool) -> int:
+    """The owner's baseline of a runner's archive inventory (names and digests only)."""
+    from asmh.evals.run_archive import InventoryError, record_inventory
+    try:
+        r = record_inventory(root, write=yes)
+    except InventoryError as e:
+        print(f"INVENTORY: REFUSED: {e}")
+        return 2
+    for name, digest in r["archives"].items():
+        print(f"INVENTORY: {name} {digest}")
+    for name, status in r["skipped"].items():
+        print(f"INVENTORY: NOT RECORDED {name} ({status}: never a committed archive; replayed UNCONFIRMED or blocked)")
+    if r["replaces_lost_inventory"]:
+        print(f"INVENTORY: WARNING: this archive root carries the head of a lost inventory (entry "
+              f"{r['replaces_lost_inventory'].get('seq')}): any archive it committed that is not listed above is "
+              "forgotten by this baseline; restore the inventory from the runner's backup if you can")
+    n = len(r["archives"])
+    print(f"INVENTORY: RECORDED {n} sealed archive(s) as the baseline (traceable, owner)" if yes
+          else f"INVENTORY: DRY RUN: {n} sealed archive(s) would be recorded; inspect them, then run again with --yes")
+    return 0
+
+
+def _retire_archive(root: Path, run: str, yes: bool, reason: str) -> int:
+    """The owner's retirement of one committed archive (name, digest, inventory entry only)."""
+    from asmh.evals.run_archive import InventoryError, retire_archive
+    try:
+        r = retire_archive(root, run, reason=reason, write=yes)
+    except (InventoryError, ValueError) as e:
+        print(f"RETIRE-ARCHIVE: REFUSED: {e}")
+        return 2
+    state = "present" if r["present"] else "MISSING"
+    print(f"RETIRE-ARCHIVE: {r['archive']} {r['digest']} committed at inventory entry {r['seq']} ({state}"
+          + (", digest matches" if r["matches"] else ", digest differs" if r["present"] else "") + ")")
+    print(f"RETIRE-ARCHIVE: RETIRED at inventory entry {r['inventory_seq']}; moved to {r['moved_to'] or 'nothing'}"
+          if yes else "RETIRE-ARCHIVE: DRY RUN: run again with --yes to retire it (recorded, never authority again)")
+    return 0
+
+
+def _first_bootstrap(root: Path) -> int | None:
+    """C1-05: the owner's explicit first bootstrap; None when recorded (the replay follows), 2 when refused."""
+    from asmh.evals.run_archive import InventoryError, SealKeyError, first_bootstrap
+    try:
+        r = first_bootstrap(root)
+    except (InventoryError, SealKeyError) as e:
+        print(f"REPLAY: FIRST_BOOTSTRAP REFUSED: {e}")
+        return 2
+    print(f"REPLAY: FIRST_BOOTSTRAP recorded by the owner's explicit step (--first-bootstrap): inventory genesis entry "
+          f"{r['head']['seq']} head {str(r['head']['hash'])[:23]}; {len(r['legacy'])} unsealed pre-seal archive(s) "
+          "recorded as legacy (UNCONFIRMED, never PASS)")
+    return None
+
+
+def _bootstrap_unconfirmed(root: Path, inv: dict) -> int:
+    print(f"REPLAY: {BOOTSTRAP_UNCONFIRMED_LINE} (blocking): " + "; ".join(inv["problems"]))
+    print(f"REPLAY: FAIL (archive inventory {BOOTSTRAP_UNCONFIRMED_LINE}: a first bootstrap is never inferred from "
+          f"absence; nothing was written at {root.name})")
+    return 1
+
+
+BOOTSTRAP_UNCONFIRMED_LINE = "BOOTSTRAP_UNCONFIRMED"
+
+
+def _inventory_line(inv: dict) -> str:
+    head = inv.get("head") or {}
+    return (f"REPLAY INVENTORY: {inv.get('status')} entry {head.get('seq', '-')} head "
+            f"{str(head.get('hash') or '-')[:23]}; {inv.get('committed', 0)} committed archive(s) in this root, "
+            f"{inv.get('retired', 0)} retired")
+
+
 def main(argv=None) -> int:
-    from asmh.evals.run_archive import KEY_LOST, VACUOUS, public_summary, replay, write_private_report
+    from asmh.evals.run_archive import INVENTORY_OK, KEY_LOST, VACUOUS, public_summary, replay, write_private_report
     args = list(sys.argv[1:] if argv is None else argv)
+    if "--record-inventory" in args:
+        args.remove("--record-inventory")
+        yes = "--yes" in args
+        if yes:
+            args.remove("--yes")
+        return _record_inventory(Path(args[0]) if args else Path.home() / "asmh-run-archive", yes)
+    if "--retire-archive" in args:
+        i = args.index("--retire-archive")
+        run = args[i + 1] if i + 1 < len(args) else ""
+        del args[i:i + 2]
+        yes = "--yes" in args
+        if yes:
+            args.remove("--yes")
+        reason = ""
+        if "--reason" in args:
+            j = args.index("--reason")
+            reason = args[j + 1] if j + 1 < len(args) else ""
+            del args[j:j + 2]
+        return _retire_archive(Path(args[0]) if args else Path.home() / "asmh-run-archive", run, yes, reason)
     if "--record-legacy" in args:
         args.remove("--record-legacy")
         yes = "--yes" in args
@@ -126,9 +247,31 @@ def main(argv=None) -> int:
         i = args.index("--invalidations")
         inv = Path(args[i + 1])
         del args[i:i + 2]
+    bootstrap = "--first-bootstrap" in args
+    if bootstrap:
+        args.remove("--first-bootstrap")
     root = Path(args[0]) if args else Path.home() / "asmh-run-archive"
+    if bootstrap:
+        refused = _first_bootstrap(root)          # C1-05: the owner's explicit act, then the ordinary replay
+        if refused is not None:
+            return refused
     if not root.is_dir():
-        print(f"REPLAY: NO_ARCHIVE: no run archive at {root.name} yet (nothing to replay)")
+        # CP21-03: a missing root is a first bootstrap only while nothing says this runner committed archives there
+        # (or anywhere else it keeps archives): the same replay, over an empty root, decides it. C1-05: and even then
+        # only through the owner's explicit --first-bootstrap (BOOTSTRAP_UNCONFIRMED otherwise)
+        r = replay(root, invalidations=inv)
+        if r["inventory"]["bootstrap"]:
+            return _bootstrap_unconfirmed(root, r["inventory"])
+        if not r["ok"]:
+            st = r["inventory"]
+            print(f"REPLAY: ROOT_LOST: no run archive at {root.name}, but the archive inventory is {st['status']}"
+                  + "".join(f"; {p}" for p in st["problems"])
+                  + "".join(f"; {x['root']}/{x['archive']}: {' '.join(x['problems'])}" for x in r["missing"])
+                  + " (prior archive authority is never read as a first bootstrap)")
+            print("REPLAY: FAIL (archive root lost)")
+            return 1
+        print(f"REPLAY: NO_ARCHIVE: no run archive at {root.name} yet (nothing to replay; inventory "
+              f"{r['inventory']['status']})")
         print(f"{VACUOUS} (no archive)")
         return 0
     r = replay(root, invalidations=inv)
@@ -143,6 +286,17 @@ def main(argv=None) -> int:
               + "; ".join(f"{q['archive']}: {q['reason']}" for q in r["quarantined"]))
     if r["restored"]:
         print(f"REPLAY: RESTORED {len(r['restored'])} archive(s) an interrupted replace had moved aside")
+    print(_inventory_line(r["inventory"]))
+    if r["inventory"]["bootstrap"]:                # C1-05: never ok without the owner's explicit first bootstrap
+        if r["vacuous"]:
+            print(f"{VACUOUS} (no archive authority on this runner)")
+        return _bootstrap_unconfirmed(root, r["inventory"])
+    for x in r["inventory"]["resolved"]:
+        print(f"REPLAY: RECOVERED interrupted write of {x['archive']}: {x['resolution']} (inventory entry {x['seq']})")
+    if r["inventory"]["status"] not in INVENTORY_OK:
+        print(f"REPLAY: {r['inventory']['status']} (blocking): {'; '.join(r['inventory']['problems'])}")
+    for x in r["missing"]:
+        print(f"REPLAY: ARCHIVE_LOST (blocking): {x['root']}/{x['archive']}: {'; '.join(x['problems'])}")
     if r["key"]["status"] == KEY_LOST:
         print(f"REPLAY: KEY_LOST (blocking): {'; '.join(r['key']['problems'])}. Never UNCONFIRMED: {KEY_LOST_STEPS}")
     foreign = [x["archive"] for x in r["incomplete"] if "FOREIGN_KEY" in " ".join(x["problems"])]
@@ -163,6 +317,10 @@ def main(argv=None) -> int:
         why.append(f"{len(r['incomplete'])} incomplete archive(s)")
     if r["key"]["status"] == KEY_LOST:
         why.append("seal key KEY_LOST")
+    if r["inventory"]["status"] not in INVENTORY_OK:
+        why.append(f"archive inventory {r['inventory']['status']}")
+    if r["missing"]:
+        why.append(f"{len(r['missing'])} committed archive(s) lost")
     print("REPLAY: FAIL (" + ", ".join(why) + ")")
     return 1
 

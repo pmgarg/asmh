@@ -234,17 +234,16 @@ def test_n4_02_a_heartbeat_is_answered_while_the_source_review_exports_the_commi
     from asmh.evals.conductor import Conductor, TrialRecord
     from tests.dev.test_cp21_source_review_files import World
     w = World(tmp_path)
-    real = SR.subprocess.run
+    real = SR.tree_archive        # checkpoint 22 FEVALS-01: the export is tree_archive (was `git archive`)
     seen = {}
 
-    def run(argv, *a, **kw):
-        if "archive" in argv:
-            seen["plane_lock_held"] = w.p.cp.mutations.held()
-            t, out = _timed(lambda: _heartbeat(w.p.cp.mutations))
-            t.join(JOIN_S)
-            seen["heartbeat"] = out[0][0] if out else None
-        return real(argv, *a, **kw)
-    monkeypatch.setattr(SR.subprocess, "run", run)
+    def export(*a, **kw):
+        seen["plane_lock_held"] = w.p.cp.mutations.held()
+        t, out = _timed(lambda: _heartbeat(w.p.cp.mutations))
+        t.join(JOIN_S)
+        seen["heartbeat"] = out[0][0] if out else None
+        return real(*a, **kw)
+    monkeypatch.setattr(SR, "tree_archive", export)
     c = Conductor(w.p.cp, w.p.prj, human=w.reviewer(), wait=lambda s: None)
     c._turn(TrialRecord(w.p.prj), "human", lambda: [str(c.human.decide(w.ask))])
     assert seen["plane_lock_held"] is False

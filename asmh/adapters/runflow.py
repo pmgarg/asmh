@@ -36,7 +36,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
-from asmh.core.api import Command, Conflict, NotFound, PreconditionFailed, ReadView, StateStore, TransitionEngine, thaw
+from asmh.core.api import (Command, Conflict, EventDraft, NotFound, PreconditionFailed, ReadView, StateStore,
+                           TransitionEngine, thaw)
 from asmh.core.interfaces import PolicyDenied, ValidationError, new_id
 from asmh.adapters.conformance import ProbeLedger, effective_capabilities
 from asmh.adapters.endpoints import RunView
@@ -571,10 +572,45 @@ class EngineRunSink:
     def result(self, uow, run, result):
         raise ValidationError("EngineRunSink records results in prepare(); the endpoint must call it first")
 
+    def fail_output(self, run: RunView, endpoint: str, body: Mapping[str, Any], issues: list) -> None:
+        """FR-RT-08 (cp22 F-runtime-03): malformed run output from the run's CURRENT lease holder (a result that fails
+        runtime/run-result, or one naming another task) marks the run FAILED with failure class OUTPUT_INVALID: R13,
+        whose coupled T09/T10 decide the task. Runs before the endpoint's own transaction (an engine write opens its
+        own), keyed by the request's idempotency key; the schema error is in the R13 event's payload. A run that is
+        no longer in an R13 source state is left alone (its refusal is logged by the engine)."""
+        if endpoint != "result":
+            return
+        with self.engine.store.read() as u:
+            cur = u.projections.get("execution_run", run.run_id)
+        if cur is None or cur.state not in RESULT_FROM["R13"]:
+            return
+        failure = {"class": "OUTPUT_INVALID", "detail": f"run result rejected: {len(issues)} schema issue(s)"}
+        try:
+            self.engine.transition(Command("execution_run", run.run_id, "R13", cur.version, SINK_ACTOR,
+                                           f"output_invalid:{body.get('idempotency_key')}", run.project_id,
+                                           guard_inputs={"failure_class": "OUTPUT_INVALID"},
+                                           payload={"trigger": "runtime.result", "status": "FAILED",
+                                                    "failure": failure, "issues": [dict(i) for i in issues]},
+                                           fencing_token=run.fencing_token))
+        except (PreconditionFailed, Conflict) as e:      # logged by the engine (request.rejected)
+            self._log({"run_id": run.run_id, "transition": "R13", "refused": str(e)})
+
+    @staticmethod
+    def _rejected(uow, run: RunView, endpoint: str, detail: Mapping[str, Any]) -> None:
+        """LLD C03.3 / LLD section 0: every rejected request that came from an agent is logged as an event, in the
+        endpoint's own transaction."""
+        uow.events.append(EventDraft(run.project_id, "request.rejected", "execution_run", run.run_id, SINK_ACTOR,
+                                     {"endpoint": endpoint, **thaw(dict(detail))}))
+
     def output_invalid(self, uow, run, endpoint, issues) -> None:
-        self._log({"run_id": run.run_id, "endpoint": endpoint, "failure_class": "OUTPUT_INVALID", "issues": issues})
+        rec = {"run_id": run.run_id, "endpoint": endpoint, "failure_class": "OUTPUT_INVALID",
+               "issues": [dict(i) for i in issues]}
+        self._rejected(uow, run, endpoint, {"status": 400, "reason": "OUTPUT_INVALID", "failure_class": "OUTPUT_INVALID",
+                                            "issues": rec["issues"]})
+        self._log(rec)
 
     def stale_request(self, uow, run, endpoint, presented, reason) -> None:
+        self._rejected(uow, run, endpoint, {"status": 409, "reason": reason, "presented": dict(presented)})
         self._log({"run_id": run.run_id, "endpoint": endpoint, "stale": reason, "presented": dict(presented)})
 
 

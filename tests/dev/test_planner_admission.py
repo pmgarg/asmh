@@ -222,12 +222,17 @@ def test_removal_only_of_unstarted_tasks_nothing_depends_on(w):
 
 
 def test_idempotent_replay_and_key_reuse(w):
+    """FR-SM-09 (checkpoint 22 full review Fcore-04: this test asserted the defect before, a retry of the SAME proposal
+    under its key refused because admission minted fresh task ids): the same key and request replays the original
+    answer, creating nothing; the same key for a different graph is refused."""
     add = [w.item("a")]
     first = w.submit(add, key="same")
     n = len(w.tasks())
-    with pytest.raises(Conflict):                       # the same key for a different graph (new ids) is refused
-        w.submit(add, key="same")
+    assert w.submit(add, key="same") == first           # the same delivery, retried: the original tasks
     assert len(w.tasks()) == n and first
+    with pytest.raises(Conflict):                       # the same key for a different graph is refused
+        w.submit([w.item("b")], key="same")
+    assert len(w.tasks()) == n
 
 
 @settings(max_examples=200, deadline=None)

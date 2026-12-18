@@ -40,12 +40,24 @@ import pickle
 
 from asmh.core.api import SqliteStateStore, thaw
 from asmh.evals import trial_resume as TR
-from tests.dev import test_integration_flow as F
-from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
-from tests.dev.test_integration_flow import Evidence
-from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
 
 ROOT = Path(__file__).resolve().parents[2]
+
+# Checkpoint 21 re-review CP21-04: the paid run's FIRST act, before the trial's lock, its owner check, its keys, the
+# rest of this module's imports, any fixture or model route: the process's execution identity must be trustworthy (a
+# clean immutable checkout: content hashed to the commit's tree, no untracked or ignored input, no planted bytecode,
+# no code in an output location; an interpreter whose sys.path, loaded modules, bytecode and loader variables are all
+# inside that identity; asmh.evals.execution_identity), else the collection fails and nothing runs. Then every later
+# import reads and writes bytecode only in a fresh private cache, so no __pycache__ file is read from here on.
+EXECUTION = None
+if os.environ.get("ASMH_LEDGER_RUN"):
+    EXECUTION = TR.require_trusted_execution(ROOT)
+    TR.isolate_bytecode()
+
+from tests.dev import test_integration_flow as F  # noqa: E402
+from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401,E402 (B's synthetic-key fixtures)
+from tests.dev.test_integration_flow import Evidence  # noqa: E402
+from tests.dev.test_pi_composed import pi_image  # noqa: F401,E402 (fixture)
 
 # The models a dispatch may name (workflow input `model`), with their list prices in USD per million tokens
 # (input, output[, long-prompt input, long-prompt output, long-prompt threshold]). An unknown model is refused.
@@ -106,7 +118,7 @@ def _watch_inflight(gw) -> None:
         return
     inner = gw.handle
 
-    def handle(path, headers, body):
+    def handle(path, headers, body, **kw):      # kw: B's aggregate reservation account (checkpoint 22 CP21-05)
         key = object()
         try:
             mt = json.loads(body).get("max_tokens")
@@ -114,7 +126,7 @@ def _watch_inflight(gw) -> None:
             mt = None
         INFLIGHT[id(key)] = {"started": time.time(), "max_tokens": mt, "path": str(path)}
         try:
-            return inner(path, headers, body)
+            return inner(path, headers, body, **kw)
         finally:
             INFLIGHT.pop(id(key), None)
     gw.handle = handle
@@ -509,22 +521,41 @@ TRIAL_ROUNDS = 1500
 CONDUCTOR_OPTS = {"durable_limits": True}
 
 
+def _pi_image_id(name: str) -> str | None:
+    """The content id of the Pi runtime image `name` (None when Docker does not have it: a null runtime identity,
+    which no trial begins or resumes on)."""
+    pi = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", name], capture_output=True, text=True,
+                        timeout=120)
+    return (pi.stdout.strip() or None) if pi.returncode == 0 else None
+
+
+def execution_environment(*, model_id: str, runtime: dict, config: dict) -> TR.Environment:
+    """CP21-04: the environment with the harness and interpreter identity MEASURED from this checkout and this
+    process (TR.measure_execution): the checkout as it is on disk and the interpreter that runs it; a trial begins
+    and resumes only when both are trustworthy (TR.begin/TR.resume, before anything kept is loaded)."""
+    harness, interpreter = TR.measure_execution(ROOT)
+    return TR.Environment(harness=harness, model_id=model_id, runtime={**runtime, "interpreter": interpreter},
+                          config=config)
+
+
 def _environment(variant: str, artefacts: Path, rootfs: Path, pi_image: str) -> TR.Environment:
     """CP20-05: what this process runs the trial under, compared with the trial's identity record on a resume: the
     harness commit and tree, the model, the runtime images and the verification environment (pinned Firecracker,
-    guest kernel, D's trial rootfs and the image it was made from), and the trial's configuration and limits."""
-    pi = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", pi_image], capture_output=True,
-                        text=True, timeout=120)
+    guest kernel, D's trial rootfs and the image it was made from), and the trial's configuration and limits.
+    CP21-04: the harness identity covers every input in the checkout and the runtime the interpreter
+    (execution_environment); a null runtime value (an image Docker does not have, a rootfs with no image id) is not
+    an identity: refused."""
     image_id = rootfs.parent / "image-id.txt"
-    runtime = {"pi_image": {"name": pi_image, "id": pi.stdout.strip() if pi.returncode == 0 else None},
+    runtime = {"pi_image": {"name": pi_image, "id": _pi_image_id(pi_image)},
                "firecracker": TR.file_sha256(artefacts / "firecracker"), "guest_kernel": TR.file_sha256(artefacts / "vmlinux"),
                "trial_rootfs": TR.file_sha256(rootfs),
                "trial_rootfs_image": image_id.read_text().strip() if image_id.is_file() else None,
                "python": platform.python_version()}
-    return TR.Environment(harness=TR.harness_identity(ROOT), model_id=MODEL_ID, runtime=runtime,
-                          config={"request_variant": variant, "rounds": TRIAL_ROUNDS, "conductor_opts": CONDUCTOR_OPTS,
-                                  "price": list(PRICES[MODEL_ID]), "cache_read": CACHE_READ.get(MODEL_ID),
-                                  "dev_qa": True, "pi": True, "merges": True, "persistent": True})
+    return execution_environment(model_id=MODEL_ID, runtime=runtime,
+                                 config={"request_variant": variant, "rounds": TRIAL_ROUNDS,
+                                         "conductor_opts": CONDUCTOR_OPTS, "price": list(PRICES[MODEL_ID]),
+                                         "cache_read": CACHE_READ.get(MODEL_ID), "dev_qa": True, "pi": True,
+                                         "merges": True, "persistent": True})
 
 
 def _reconciliation(state: Path) -> tuple[dict | None, Path | None]:
@@ -799,6 +830,15 @@ def _spend_report(report: dict, gateways: list) -> None:
                                    "path": c["path"]} for c in list(INFLIGHT.values())])
     report.update(inflight_reserved_usd=round(inflight, 6),
                   charged_upper_usd=round(sum(r.charged_usd for r in recs) + inflight, 6))
+    # cold review 1 C1-09: the reservation's ONE aggregate account as the runner registry holds it (calls, settled,
+    # in flight, and any overrun that closed it, for the owner's reconciliation)
+    try:
+        from asmh.security import reservation_registry as RR
+        run = os.environ.get("ASMH_LEDGER_RUN", "")
+        acct = RR.account(run) if run else {}
+    except Exception as e:                      # noqa: BLE001 - reported, never hidden
+        acct = {"error": f"{type(e).__name__}: {e}"[:300]}
+    report.update(reservation_account=acct)
     report.update(model_calls=len(recs), charged_usd=round(sum(r.charged_usd for r in recs), 6),
                   statuses=sorted({str(r.status) for r in recs}),
                   calls=[{"s": round(r.at - t0), "status": r.status, "in": r.input_tokens,

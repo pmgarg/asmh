@@ -340,7 +340,9 @@ class DependencyController:
                                         binds_digest(binds))
         if gid:
             return gid, gid
-        prior = self.approvals.scope_outcome(self.project_id, ADMIT_SCOPE[0], ADMIT_SCOPE[1], view_digest)
+        # cp22 Fpolicy-02: a review asked under a superseded bundle is STALE, never "waiting" or a refusal now
+        prior = self.approvals.scope_outcome(self.project_id, ADMIT_SCOPE[0], ADMIT_SCOPE[1], view_digest,
+                                             binds_digest(binds))
         if prior and prior[1] in ("DENIED", "EXPIRED"):
             raise InstallRefused(f"the review of this exact dependency view was {prior[1].lower()} "
                                  "(expiry counts as deny)")

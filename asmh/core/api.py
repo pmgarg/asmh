@@ -20,7 +20,8 @@ from asmh.core.enablement import (DISABLED, OPERATIONS_RUN_STATES, RELEASE_INTEN
 from asmh.core.evaluation import (EVALUATION_KEYS, TRIAL_RUNNER, evaluation_of,  # noqa: F401
                                   evaluation_refusal, evaluation_shape_problems)
 from asmh.core.transitions import (Command, EffectContext, GuardContext, ReadView, RecoveryReport,  # noqa: F401
-                                   TransitionEngine, TransitionResult, pair_consistent, rebuild, recover)
+                                   TransitionEngine, TransitionResult, pair_consistent, rebuild, recover,
+                                   AHEAD_OF_LOG, IDEMPOTENCY_SCOPE, ProjectionDivergence, projection_divergence)
 from asmh.core.outbox import DispatchReport, OutboxDispatcher  # noqa: F401
 from asmh.core.budget import DIMENSIONS as BUDGET_DIMENSIONS  # noqa: F401
 from asmh.core.budget import BudgetExhausted, BudgetLedger  # noqa: F401
@@ -31,6 +32,7 @@ from asmh.core.statemachines import K2Model, k2  # noqa: F401
 from asmh.core.intents import (INTENT_GUARDS, IntentOwner, OutcomeUnknown, Reconciler,  # noqa: F401
                                SideEffectExecutor, TargetAdapter, intent_binds, intent_guards, operations,
                                recover_intents, resolve_mismatch, submit_intent)
+from asmh.core.log_anchor import ANCHOR_FORMAT, LogAnchor  # noqa: F401
 from asmh.core.storage_guard import (AccessFinding, audit_store_access, is_under_any,  # noqa: F401
                                      prepare_state_dir, require_safe_store)
 
@@ -47,7 +49,9 @@ __all__ = list(_if_all) + ["EVALUATION_KEYS", "TRIAL_RUNNER", "evaluation_of", "
                            "budget_headroom", "budget_resume_headroom", "Checkpoints", "LAST_GOOD", "checkpoint_id", "last_good_ref", "shadow_ref",
                            "Command", "EffectContext", "GuardContext", "ReadView",
                            "RecoveryReport", "TransitionEngine", "TransitionResult", "pair_consistent", "rebuild",
-                           "recover", "DispatchReport", "OutboxDispatcher", "INTENT_GUARDS", "IntentOwner",
+                           "recover", "AHEAD_OF_LOG", "IDEMPOTENCY_SCOPE", "ProjectionDivergence", "projection_divergence", "DispatchReport", "OutboxDispatcher", "INTENT_GUARDS", "IntentOwner",
                            "OutcomeUnknown", "Reconciler", "SideEffectExecutor", "TargetAdapter", "recover_intents",
                            "submit_intent", "intent_binds", "intent_guards", "operations", "resolve_mismatch", "AccessFinding", "audit_store_access", "is_under_any",
-                           "prepare_state_dir", "require_safe_store", "K2Model", "k2"]
+                           "prepare_state_dir", "require_safe_store", "K2Model", "k2", "ANCHOR_FORMAT", "LogAnchor"]
+from asmh.core.gittree import GITLINK_PAX, tar_tree_id, tree_archive, tree_id_of  # noqa: F401,E402  (FEVALS-01)
+__all__ += ["GITLINK_PAX", "tar_tree_id", "tree_archive", "tree_id_of"]

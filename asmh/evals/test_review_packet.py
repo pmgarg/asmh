@@ -48,6 +48,18 @@ class NothingToReview(ValidationError):
     """Every current critical protected test already has a qualifying review (or there is none): no packet."""
 
 
+class PartialBatch(Exception):
+    """CP21-01 partial-batch semantics: a signed decision whose later test could not be decided after earlier tests
+    of it were committed (a guard that fails now, an expiry, a concurrent writer). ``done`` is what THIS call committed
+    (test -> GRANTED/DENIED), ``reason`` why the rest was not. The batch is NOT accepted: the decision file stays, it
+    is not recorded as applied, and the next ask with the same signed decision decides only the rest (each test exactly
+    once, through the request its answer is bound to) or refuses it if the rest can no longer be decided."""
+
+    def __init__(self, done: Mapping[str, str], reason: str):
+        super().__init__(reason)
+        self.done, self.reason = dict(done), str(reason)
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -179,9 +191,15 @@ def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate:
     # stale or revoked (CP19-05). The suite is checked again first (a vacuity run above may not change it; P2-9).
     _suite_problem(store, product)
     for t in tests:
-        store.record_qualification_evidence(controller, t["handle"], t["evidence_ids"], candidate=str(candidate),
-                                            evidence_problems=evidence_problems_of(t["obligation_id"]),
-                                            purpose=PURPOSE)
+        # checkpoint 22 full review Fe2e-02 (N4-06 lock order: plane lock -> state store -> protected store): the
+        # evidence check reads committed state (D's product qualification) and B's evidence store, so it is decided
+        # BEFORE the protected store call; the store is handed a pure answer over that verdict, never a callback
+        # that takes the state store's lock inside its own
+        ids, cand = sorted({str(i) for i in t["evidence_ids"]}), str(candidate)
+        check = evidence_problems_of(t["obligation_id"])
+        verdict = list(check(list(ids), cand) or []) if callable(check) else None
+        store.record_qualification_evidence(controller, t["handle"], t["evidence_ids"], candidate=cand,
+                                            evidence_problems=_decided(ids, cand, verdict), purpose=PURPOSE)
     out = {"format": PACKET_FORMAT, "project_id": str(project_id), "candidate": str(candidate),
            "suite_digest": store.suite_digest(), "tests": tests,
            "checklist": [{"item": t["handle"], "critical": True} for t in tests],
@@ -191,6 +209,21 @@ def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate:
         out["product_digest"] = str(product["digest"])
         out["product"] = _product_summary(product, rows)
     return out
+
+
+def _decided(ids: list[str], candidate: str, verdict: list[str] | None) -> Callable[[list[str], str], list[str]] | None:
+    """Fe2e-02: the evidence check's verdict, decided before the protected store call, as the pure ``evidence_problems``
+    the store calls: the same answer for exactly the ids and candidate it was decided for, a problem otherwise (fail
+    closed). None (no check composed) stays None, which the store refuses."""
+    if verdict is None:
+        return None
+
+    def problems(asked: list[str], asked_candidate: str) -> list[str]:
+        if sorted({str(i) for i in asked}) != ids or asked_candidate != candidate:
+            return [f"the evidence check was decided for {ids} of candidate {candidate}, not for what the store asked "
+                    f"(fail closed)"]
+        return list(verdict)
+    return problems
 
 
 def _suite_problem(store: Any, product: Mapping[str, Any] | None) -> None:
@@ -533,7 +566,40 @@ class QualificationTestReview:
         return a is not None and (a.data.get("subject") or {}).get("id") == handle \
             and a.data.get("binds_digest") == t["binds_digest"]
 
-    def _still_answers(self, view: Any, project_id: str, handle: str, t: Mapping[str, Any], a: Any) -> bool:
+    @staticmethod
+    def _unattributed(a: Any) -> bool:
+        """CP21-01: a decided qualification approval without its reviewer (only a store written before decisions and
+        their attribution were one write can hold one)."""
+        return a is not None and a.state in ("GRANTED", "DENIED") and not (a.data.get("approver") or {}).get("id")
+
+    def _awaiting_recovery(self, project_id: str, gen: Mapping[str, Any] | None, handle: str, a: Any) -> bool:
+        """An unattributed decision the generation bound to a signed decision BEFORE it was committed (``answered``:
+        decision, test, this approval, this verdict) while that signed decision can still recover it: the person's
+        answer, whose attribution is recovered from that signed decision (:meth:`_apply`), never replaced by a new
+        request. Checkpoint 22 cold review C1-11: only while the generation's decision file still holds that signed
+        decision (the digest of its signed body). Once it is gone (refused, moved aside or replaced by a fresh
+        decision) nothing can recover it: the decision stays unattributed (no reviewer is ever inferred) and the test
+        is asked again through the normal reconciliation (:meth:`_reconcile`, reason recorded)."""
+        if not self._unattributed(a):
+            return False
+        bound = {str(e.get("decision")) for e in (gen or {}).get("answered") or ()
+                 if str(e.get("approval")) == a.entity_id and str(e.get("handle")) == handle
+                 and e.get("verdict") == a.state}
+        return bool(bound) and self._decision_held(project_id, gen) in bound
+
+    def _decision_held(self, project_id: str, gen: Mapping[str, Any] | None) -> str | None:
+        """C1-11: the digest of the signed body the generation's decision file holds now (None: no readable file)."""
+        import json
+        if not gen:
+            return None
+        try:
+            signed = json.loads((self._gen_dir(project_id, gen) / DECISION_FILE).read_bytes().decode("utf-8"))
+            return record_digest(dict(signed["body"]))
+        except (OSError, ValueError, UnicodeDecodeError, KeyError, TypeError, AttributeError):
+            return None
+
+    def _still_answers(self, view: Any, project_id: str, handle: str, t: Mapping[str, Any], a: Any,
+                       gen: Mapping[str, Any] | None = None) -> bool:
         """Cold review CP21 P1-4/P2-9: whether the approval the generation records for one of its tests still answers
         it, so nothing is requested: REQUESTED and unexpired (the person may answer it), DENIED (the person's answer
         in THIS generation; a denial of an earlier generation is never recorded here, so a new generation asks again),
@@ -541,6 +607,10 @@ class QualificationTestReview:
         bound. STALE, EXPIRED or REVOKED, a grant that stopped qualifying (e.g. expired) or none: asked again."""
         if not self._answers(a, handle, t):
             return False
+        if self._unattributed(a):
+            # CP21-01: recovered from its bound signed decision, never asked again; C1-11: while that decision can
+            # still recover it (otherwise asked again: an unattributed decision never answers the test by itself)
+            return self._awaiting_recovery(project_id, gen, handle, a)
         if a.state == "REQUESTED":
             return not self._expired(a)
         if a.state == "DENIED":
@@ -745,9 +815,12 @@ class QualificationTestReview:
             with self.cp.store.read() as u:
                 view = ReadView(u)
                 need = [h for h, t in sorted(tests.items())
-                        if not self._still_answers(view, project_id, h, t, by_id.get(reqs.get(h)))]
+                        if not self._still_answers(view, project_id, h, t, by_id.get(reqs.get(h)), gen)]
             if not need:
                 break
+            # C1-11: a test whose recorded decision is unattributed and unrecoverable is asked again; why is recorded
+            gone = [self._unrecoverable(h, by_id[reqs[h]], gen) for h in need
+                    if reqs.get(h) in by_id and self._unattributed(by_id[reqs[h]])]
             taken = set(reqs.values())
             for h in need:
                 spare = self._spares(approvals, h, tests[h], taken)
@@ -758,12 +831,27 @@ class QualificationTestReview:
                     made.append(rid)
                 reqs[h] = rid
                 taken.add(rid)
-            self._put_generation(project_id, gen, "requests", requests=reqs)
+            extra = {"unattributed": [*(gen.get("unattributed") or ()),
+                                      *(g for g in gone if g not in (gen.get("unattributed") or ()))]} if gone else {}
+            if self._put_generation(project_id, gen, "requests", requests=reqs, **extra):
+                for g in gone:
+                    self.log(f"qualification test review of {project_id}: {g['handle']} asked again: {g['reason']}")
             gen = self.generation(project_id)
             if gen is None or gen["generation"] != n:
                 return made                                 # a newer generation reconciles itself
         self._sweep(project_id, gen)
         return made
+
+    def _unrecoverable(self, handle: str, a: Any, gen: Mapping[str, Any]) -> dict:
+        """C1-11: the record of an unattributed decision that is asked again (it stays as it is: never attributed)."""
+        bound = sorted({str(e.get("decision")) for e in gen.get("answered") or ()
+                        if str(e.get("approval")) == a.entity_id and str(e.get("handle")) == handle})
+        return {"handle": handle, "approval": a.entity_id, "state": a.state,
+                "decision": bound[0] if len(bound) == 1 else (bound or None),
+                "reason": f"{a.entity_id} was decided {a.state} with no reviewer (a pre-correction store) and "
+                          + ("the signed decision bound to it is no longer in the decision file" if bound
+                             else "no signed decision is bound to it")
+                          + ": nothing can attribute it, so the test is asked again (no reviewer is inferred; C1-11)"}
 
     def _sweep(self, project_id: str, gen: Mapping[str, Any]) -> None:
         """A REQUESTED qualification approval with binds no test of the generation holds is superseded: STALE (B's
@@ -853,7 +941,12 @@ class QualificationTestReview:
             if gen.get("packet_digest"):
                 self._give_packet(project_id, gen)
             made = self._reconcile(project_id, gen)
-        self._announce(project_id, self.generation(project_id) or gen)
+        gen = self.generation(project_id) or gen
+        if any(self._awaiting_recovery(project_id, gen, h, a) for h, a in self._recorded(project_id, gen).items()):
+            # CP21-01: a decision committed without its reviewer (pre-correction store) is recovered from the person's
+            # signed decision, read and verified as any decision is, even when no request of the project is open
+            self.decide({"kind": "TEST_REVIEW", "subject": {"type": QUALIFICATION_SUBJECT}, "project_id": project_id})
+        self._announce(project_id, gen)
         return [f"requested {a}" for a in made]
 
     def _announce(self, project_id: str, gen: Mapping[str, Any]) -> None:
@@ -870,6 +963,11 @@ class QualificationTestReview:
         self.log(f"QUALIFICATION TEST REVIEW NEEDED: {d} (generation {gen['generation']}, packet "
                  f"{gen['packet_digest']}, {len(gen['tests'])} tests); sign with tools/reviewer_cli.py "
                  f"test-review --packet {d / PACKET_FILE} --credential-file <your key> --out {d / DECISION_FILE}")
+
+    def _recorded(self, project_id: str, gen: Mapping[str, Any]) -> dict:
+        """test -> the approval the generation records as its request (when it exists)."""
+        by_id = {a.entity_id: a for a in self._approvals(project_id)}
+        return {h: by_id[r] for h, r in dict(gen.get("requests") or {}).items() if r in by_id}
 
     def waiting(self, project_id: str) -> list[str]:
         return sorted(a.entity_id for a in self._approvals(project_id, ("REQUESTED",)))
@@ -931,14 +1029,28 @@ class QualificationTestReview:
             # can carry unsigned extra keys), so a copy wrapped differently is the same decision
             mine = record_digest(dict(body))
             applied, complete = self._apply(pid, gen, body, who, mine)
+        except PartialBatch as part:
+            # CP21-01: some tests of the batch were committed, the rest could not be decided now. Never reported as
+            # accepted: the file stays, the decision is not recorded as applied, the next ask finishes it exactly once
+            # (or refuses it, when the rest can no longer be decided with it)
+            if part.done:
+                self.decided.append({"project": pid, "generation": gen["generation"], "reviewer": who["id"],
+                                     "items": dict(body["items"]), "applied": part.done, "complete": False,
+                                     "pending": part.reason})
+            key = ("partial", pid, int(gen["generation"]), mine, part.reason)
+            if key not in self._announced:
+                self._announced.add(key)
+                self.log(f"qualification test review of {pid}: generation {gen['generation']} decision by {who['id']} "
+                         f"PARTLY applied {part.done}; not accepted yet: {part.reason}")
+            return None
         except (PolicyDenied, ValidationError, KeyError, TypeError) as exc:
             self._refuse(pid, gen, f, raw, f"{type(exc).__name__}: {exc}")
             return None
         if applied:
             self.decided.append({"project": pid, "generation": gen["generation"], "reviewer": who["id"],
-                                 "items": dict(body["items"]), "applied": applied})
+                                 "items": dict(body["items"]), "applied": applied, "complete": bool(complete)})
             self.log(f"qualification test review of {pid}: generation {gen['generation']} decided by {who['id']} "
-                     f"{applied}")
+                     f"{applied}" + ("" if complete else " (the rest stays open)"))
         if complete:
             self._settle(pid, gen, f, raw, mine)
         return None
@@ -991,6 +1103,7 @@ class QualificationTestReview:
         decision can no longer be completed: it is refused with nothing more decided and moved aside (durable unique
         name, :meth:`_refuse`), so the person signs a fresh decision. Returns (what this call did, whether every test
         is decided by it)."""
+        from asmh.core.api import Conflict, NotFound, PreconditionFailed
         n = gen["generation"]
         tests = dict(gen.get("tests") or {})
         for _ in range(8):
@@ -1020,6 +1133,18 @@ class QualificationTestReview:
                                  f"{x.entity_id if x is not None else 'no request'}")
                     continue
                 if not self._answers(x, h, t):
+                    left.append(h)
+                    continue
+                if self._unattributed(x) and x.state == want and x.entity_id in mine_h:
+                    # CP21-01: committed by a pre-correction process lost before it recorded the attribution. This
+                    # signed decision was bound to exactly this request before it was decided; the attribution is
+                    # recovered from the committed transition, for this verified signer only (B refuses any other)
+                    self.cp.approvals.recover_attribution(x.entity_id, who, self._binding(gen, mine, h, want, who))
+                    x = next(a for a in self._approvals(pid) if a.entity_id == x.entity_id)
+                if self._unattributed(x) and x.entity_id not in mine_h:
+                    # C1-11: decided without its reviewer and bound to another signed decision (or none): this
+                    # decision never recovers nor contradicts it; the test is asked again by the next reconciliation
+                    # and this decision then answers that request (the file stays until it is complete)
                     left.append(h)
                     continue
                 if x.state == want and (x.data.get("approver") or {}).get("id") == who["id"]:
@@ -1061,13 +1186,32 @@ class QualificationTestReview:
                 continue                                        # another process wrote the record: check again
             done: dict[str, str] = {}
             for h, x, want in plan:
-                if want == "GRANTED":
-                    self.cp.approvals.grant(x.entity_id, who, str(x.data.get("binds_digest")))
-                else:
-                    self.cp.approvals.deny(x.entity_id, who)
+                # CP21-01: each decision commits WITH its attribution and the exact signed item it answers (one write)
+                item = self._binding(gen, mine, h, want, who)
+                try:
+                    if want == "GRANTED":
+                        res = self.cp.approvals.grant(x.entity_id, who, str(x.data.get("binds_digest")), decision=item)
+                    else:
+                        res = self.cp.approvals.deny(x.entity_id, who, decision=item)
+                except (Conflict, NotFound, PreconditionFailed, PolicyDenied) as exc:
+                    now = next((a for a in self._approvals(pid) if a.entity_id == x.entity_id), None)
+                    if now is not None and now.state == want and \
+                            thaw((now.data.get("decision_binding") or {})).get("decision") == mine:
+                        continue                            # a concurrent process committed this very answer
+                    raise PartialBatch(done, f"{h} ({x.entity_id}) not decided: {type(exc).__name__}: {exc}") \
+                        from None
+                if getattr(res, "replayed", False):
+                    continue                                # the identical command committed by a concurrent process
                 done[h] = want
             return done, not left
         return {}, False                                        # contended: the next ask applies it
+
+    @staticmethod
+    def _binding(gen: Mapping[str, Any], mine: str, handle: str, want: str, who: Mapping[str, str]) -> dict:
+        """CP21-01: the exact signed decision item a qualification approval's decision answers (recorded with it)."""
+        return {"format": DECISION_FORMAT, "decision": mine, "item": handle,
+                "verdict": "APPROVE" if want == "GRANTED" else "DENY", "signer": str(who["id"]),
+                "generation": int(gen["generation"]), "packet_digest": gen.get("packet_digest")}
 
     def problems(self, project_id: str) -> list[str]:
         """The qualification gate: empty only when the product qualifies (D), the generation in force is for exactly
@@ -1104,7 +1248,8 @@ class QualificationTestReview:
         return out
 
 
-__all__ = ["DECISION_FORMAT", "GENERATION_RECORD", "NothingToReview", "PACKET_FORMAT", "QUALIFICATION_SUBJECT",
+__all__ = ["DECISION_FORMAT", "GENERATION_RECORD", "NothingToReview", "PACKET_FORMAT", "PartialBatch",
+           "QUALIFICATION_SUBJECT",
            "QualificationTestReview", "VERDICTS",
            "approval_binds", "build_packet", "confirmation_phrase", "decision_body", "evidence_check", "packet_digest",
            "product_evidence_check", "sign_decision", "verify_decision"]

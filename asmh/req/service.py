@@ -152,7 +152,22 @@ class RequirementsService:
             return None
         return d["review"]
 
-    def submit_attached_spec(self, req_id: str, *, actor: Mapping[str, str], idempotency_key: str) -> str:
+    def linked_report(self, req_id: str) -> dict[str, Any] | None:
+        """The elicitation report the requirement links (`elicitation_report` {artifact_id, digest}), resolved from
+        the recorded `record:elicitation_report` and checked against the link's digest; None when nothing is linked.
+        A link that does not resolve to the recorded report is refused (never read as "no ambiguity")."""
+        link = thaw(self.get("requirement", req_id).data).get("elicitation_report") or None
+        if not link:
+            return None
+        with self.engine.store.read() as u:
+            r = u.projections.get("record:elicitation_report", link.get("artifact_id", ""))
+        if r is None or r.data.get("digest") != link.get("digest"):
+            raise ValidationError(f"the elicitation report {link.get('artifact_id')} linked from {req_id} is not "
+                                  f"the recorded one")
+        return thaw(r.data)["report"]
+
+    def submit_attached_spec(self, req_id: str, *, actor: Mapping[str, str], idempotency_key: str,
+                             version: int | None = None, report_ref: Mapping[str, Any] | None = None) -> str:
         """The owner's spec submit (Q01) on the attached automated review of the current content, as the spec/submit
         API and the evaluation operator (CR-0012 amendment 1) do it. The linked elicitation report is resolved by its
         reference. A human actor was authorised by the API (B's ApiAuthorizer); a service actor only where
@@ -164,20 +179,21 @@ class RequirementsService:
         if kind != "human" and not (kind == "service" and self.operator_allowed(pid)):
             raise PolicyDenied(f"{(actor or {}).get('id')!r} may not submit a SPEC on project {pid}: only the owner "
                                f"(or the evaluation operator on an evaluation project)")
+        if version is not None and p.data.get("version") != version:
+            raise Conflict(f"requirement {req_id} is at version {p.data.get('version')}, not {version}")
+        if report_ref is not None:
+            # K4 spec/submit names the elicitation report by reference (artifactRef): it must be the report this
+            # requirement links, never a stand-in for it (cp22 F-runtime-01)
+            link = thaw(p.data).get("elicitation_report") or None
+            named = {"artifact_id": report_ref.get("artifact_id"), "digest": report_ref.get("digest")}
+            if not link or named != {"artifact_id": link.get("artifact_id"), "digest": link.get("digest")}:
+                raise ValidationError(f"the elicitation report {named['artifact_id']} named in the submit is not the "
+                                      f"one linked from {req_id}")
         review = self.attached_review(req_id)
         if review is None:
             raise ValidationError(f"requirement {req_id} has no automated review attached to its current version")
-        link = thaw(p.data).get("elicitation_report") or None
-        report = None
-        if link:
-            with self.engine.store.read() as u:
-                r = u.projections.get("record:elicitation_report", link.get("artifact_id", ""))
-            if r is None or r.data.get("digest") != link.get("digest"):
-                raise ValidationError(f"the elicitation report {link.get('artifact_id')} linked from {req_id} is not "
-                                      f"the recorded one")
-            report = thaw(r.data)["report"]
-        return self.submit_spec(req_id, review=review, elicitation_report=report, idempotency_key=idempotency_key,
-                                submitted_by=dict(actor))
+        return self.submit_spec(req_id, review=review, elicitation_report=self.linked_report(req_id),
+                                idempotency_key=idempotency_key, submitted_by=dict(actor), version=version)
 
     def submit_spec(self, req_id: str, *, review: Mapping[str, Any], elicitation_report: Mapping[str, Any] | None,
                     idempotency_key: str, assumptions: Mapping[str, Mapping[str, Any]] | None = None,
@@ -196,6 +212,13 @@ class RequirementsService:
         p = self.get("requirement", req_id)
         if version is not None and p.data.get("version") != version:
             raise Conflict(f"requirement {req_id} is at version {p.data.get('version')}, not {version}")
+        linked = self.linked_report(req_id)
+        if linked is not None:
+            # cp22 F-runtime-01: the BLOCKING-ambiguity check reads the RECORDED linked report; a caller-supplied
+            # report is accepted only when it is that report
+            if elicitation_report is not None and thaw(elicitation_report) != linked:
+                raise ValidationError(f"the elicitation report supplied for {req_id} is not the linked, recorded one")
+            elicitation_report = linked
         errs = records.spec_submit_problems(p.data, p.state, review, elicitation_report)
         if errs:
             raise ValidationError("; ".join(errs))
@@ -207,6 +230,8 @@ class RequirementsService:
         asm = assumptions if assumptions is not None else records.report_assumptions(
             [elicitation_report] if elicitation_report else [])
         p = self.get("requirement", req_id)
+        # for a requirement that links its report, `elicitation_report` is now that RECORDED report (above), so a
+        # caller can never lower the BLOCKING-ambiguity flag with a report of its own (cp22 F-runtime-01)
         patch = {"review": own, "review_binding": records.spec_binding(p.data),
                  "blocking_ambiguity": bool(records.blocking_open(elicitation_report))}
         if submitted_by:
@@ -245,32 +270,75 @@ class RequirementsService:
     # ------------------------------------------------------------------------------------------- consultation
     def consult(self, task: Mapping[str, Any], run_id: str | None, body: Mapping[str, Any], *,
                 idempotency_key: str, consultation_id: str | None = None) -> str:
-        """Record the consultation on the task, request the owner's ASK approval and, when blocking, suspend the run
-        (T07 coupled with R05, reason CONSULTATION)."""
+        """Record the consultation on the task, suspend the run when blocking (T07 coupled with R05, reason
+        CONSULTATION) and request the owner's ASK approval.
+
+        cp22 F-runtime-04: a blocking consultation is recorded BY T07 (its payload carries the record, which the
+        engine writes into the task's `consultations` in the same event), so no crash or error after T07 can leave a
+        task SUSPENDED for a consultation nobody can see, and a refused T07 records nothing. The ASK is requested
+        after T07 (T07's escalation.create stamps the escalation generation the task's binds carry); a crash in
+        between leaves the recorded consultation without `approval`, which a redelivered proposal or
+        `ensure_consultation_asks` (a maintenance job of the composed plane) completes."""
         ref = body.get("requirement_ref")
         req = self.get("requirement", ref["id"]) if ref else None
         cid = consultation_id or new_id("evd")
         t0 = thaw(self.get("task", task["id"]).data).get("consultations") or {}
-        if cid in t0:                                 # redelivered proposal: already recorded
-            return cid
-        rec = intake.consultation_record(consultation_id=cid, task=task, run_id=run_id, body=body,
-                                         requirement=thaw(req.data) if req else None,
-                                         requirement_state=req.state if req else None)
-        if rec["blocking"]:                       # suspend first: the run's checkpoint is current for the task as
-            t = self.get("task", task["id"])      # it is now (recording the consultation would put it behind)
-            if run_id and self.checkpoint is not None and thaw(t.data).get("current_run_id") == run_id:
-                self.checkpoint(run_id)           # checkpoint_current (T07): taken now, at these versions
-                t = self.get("task", task["id"])
-            self.engine.transition(Command("task", task["id"], "T07", t.version, ACTOR, idempotency_key,
-                                           task["project_id"], payload={"reason": "CONSULTATION",
-                                                                        "consultation_id": cid}))
-        rec["approval"] = self.approvals.request("ASK", {"type": "task", "id": task["id"]},
-                                                 binds_digest=record_digest(rec), requested_by=task["id"])
-        t = self.get("task", task["id"])
-        cons = thaw(t.data).get("consultations") or {}
-        cons[cid] = rec
-        self._put("task", task["id"], {"consultations": cons}, "consultation requested")
+        rec = t0.get(cid)
+        if rec is None:
+            rec = intake.consultation_record(consultation_id=cid, task=task, run_id=run_id, body=body,
+                                             requirement=thaw(req.data) if req else None,
+                                             requirement_state=req.state if req else None)
+            if rec["blocking"]:                   # suspend: the run's checkpoint is current for the task as it is
+                t = self.get("task", task["id"])  # now, and T07 itself records the consultation
+                if run_id and self.checkpoint is not None and thaw(t.data).get("current_run_id") == run_id:
+                    self.checkpoint(run_id)       # checkpoint_current (T07): taken now, at these versions
+                    t = self.get("task", task["id"])
+                self.engine.transition(Command("task", task["id"], "T07", t.version, ACTOR, idempotency_key,
+                                               task["project_id"], payload={"reason": "CONSULTATION",
+                                                                            "consultation_id": cid,
+                                                                            "consultation": rec}))
+            else:
+                self._put("task", task["id"], {"consultations": {**t0, cid: rec}}, "consultation requested")
+        if not rec.get("approval"):
+            self._request_ask(task["id"], cid)
         return cid
+
+    def _request_ask(self, task_id: str, cid: str) -> str:
+        """The owner's ASK for one recorded consultation, bound to the record as it was proposed (without its
+        `approval`). An ASK already requested for exactly that record (a crash before it was written back) is
+        reused, so the owner is never asked twice."""
+        t = self.get("task", task_id)
+        cons = thaw(t.data).get("consultations") or {}
+        rec = cons[cid]
+        if rec.get("approval"):
+            return rec["approval"]
+        digest = record_digest({k: v for k, v in rec.items() if k != "approval"})
+        with self.engine.store.read() as u:
+            prior = sorted(a.entity_id for a in u.projections.list("approval")
+                           if a.data.get("kind") == "ASK" and a.state in ("REQUESTED", "GRANTED")
+                           and thaw(a.data.get("subject") or {}) == {"type": "task", "id": task_id}
+                           and digest in list((a.data.get("binds") or {}).get("artifact_digests") or ()))
+        aid = prior[0] if prior else self.approvals.request("ASK", {"type": "task", "id": task_id},
+                                                            binds_digest=digest, requested_by=task_id)
+        t = self.get("task", task_id)
+        cons = thaw(t.data).get("consultations") or {}
+        cons[cid] = {**cons[cid], "approval": aid}
+        self._put("task", task_id, {"consultations": cons}, "consultation ASK recorded")
+        return aid
+
+    def ensure_consultation_asks(self, project_id: str) -> list[str]:
+        """Maintenance (cp22 F-runtime-04): request the ASK of every OPEN consultation of the project's tasks that has
+        none (a crash between T07, or the record, and the request). Returns the consultation ids it completed."""
+        with self.engine.store.read() as u:
+            tasks = [p for p in u.projections.list("task")
+                     if p.data.get("project_id") == project_id and p.data.get("consultations")]
+        done = []
+        for p in tasks:
+            for cid, rec in sorted((thaw(p.data).get("consultations") or {}).items()):
+                if rec.get("status") == "OPEN" and not rec.get("approval"):
+                    self._request_ask(p.entity_id, cid)
+                    done.append(cid)
+        return done
 
     def answer(self, task_id: str, consultation_id: str, *, choice: str, principal: Mapping[str, str],
                changes_scope: bool = False) -> dict[str, Any]:

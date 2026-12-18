@@ -29,7 +29,7 @@ import tempfile
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from asmh.core.api import ValidationError, bytes_digest, record_digest
 from asmh.policy.pdp import OpaServer, PdpError, opa_run
@@ -383,6 +383,20 @@ class PolicyBundleRegistry:
         self._active: tuple[LoadedBundle, OpaServer] | None = None
         self._mandatory: frozenset[str] = frozenset()
         self.history: list[dict[str, Any]] = []
+        self._observers: list[Callable[["LoadedBundle"], Any]] = []
+
+    def observe(self, fn: Callable[["LoadedBundle"], Any]) -> None:
+        """`fn(loaded)` runs after every activation of a NEW bundle, outside the registry lock (the control plane
+        announces the new POLICY version, FR-SM-07; cp22 Fpolicy-02). A failing observer never undoes the activation
+        (it is recorded in `history`); the control plane's `policy_version` maintenance job repeats the announcement."""
+        self._observers.append(fn)
+
+    def _notify(self, loaded: "LoadedBundle") -> None:
+        for fn in list(self._observers):
+            try:
+                fn(loaded)
+            except Exception as e:  # noqa: BLE001 - the bundle is active; the announcement is retried by maintenance
+                self.history.append({"result": "OBSERVER_FAILED", "digest": loaded.digest, "reason": repr(e)[:300]})
 
     def active(self) -> tuple[LoadedBundle, OpaServer] | None:
         return self._active
@@ -391,6 +405,13 @@ class PolicyBundleRegistry:
         return self._mandatory | frozenset((hw or {}).get("mandatory") or ())
 
     def load(self, path: Path) -> LoadedBundle:
+        before = self._active
+        loaded = self._load_locked(path)
+        if before is None or before[0].digest != loaded.digest:
+            self._notify(loaded)
+        return loaded
+
+    def _load_locked(self, path: Path) -> LoadedBundle:
         with self._lock:
             work = Path(tempfile.mkdtemp(prefix="bundle-", dir=self._root))
             try:

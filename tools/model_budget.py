@@ -11,6 +11,12 @@
                                                workflow's own). --ledger is REQUIRED here: the authoritative ledger is
                                                the protected governance ref's copy the workflow fetched
                                                (ASMH_MODEL_LEDGER), never the dispatched checkout's file
+  model_budget.py allowance --reservation RUN --ledger PATH [--purpose trial|smoke|benchmark]
+                                               print the aggregate amount the reservation authorises (the largest
+                                               --usd `check --reservation` admits; reservation_rules.allowance). B's
+                                               gateway makes it the limit of the reservation's one runtime account,
+                                               shared by every route, client and gateway of the claiming process
+                                               (checkpoint 22 CP21-05)
   model_budget.py lint                         ledger well-formed (used in CI)
   --ledger PATH                                read another ledger; status/lint/unbound check default to
                                                governance/budget/model-spend.json in this checkout
@@ -59,19 +65,22 @@ def check_reservation(d: dict, run: str, usd: float, purpose: str | R.Purpose = 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["status", "check", "lint"])
+    ap.add_argument("cmd", choices=["status", "check", "lint", "allowance"])
     ap.add_argument("--usd", type=float)
     ap.add_argument("--reservation", help="check: the OPEN ledger reservation (its run field) this run spends under")
     ap.add_argument("--purpose", choices=sorted(R.PURPOSES), default=None,
                     help="check --reservation: the kind of paid run (default trial)")
     ap.add_argument("--ledger", default=None, help="ledger file (required with --reservation)")
     a = ap.parse_args(argv)
+    if a.cmd == "allowance" and a.reservation is None:
+        print("AGGREGATE BUDGET REFUSED: allowance needs --reservation")
+        return 1
     if a.reservation is not None and not a.ledger:
         print("AGGREGATE BUDGET REFUSED: [LEDGER] check --reservation needs --ledger: the governance ref's ledger "
               "(ASMH_MODEL_LEDGER), never the dispatched checkout's copy")
         return 1
     if a.purpose is not None and a.reservation is None:
-        print("AGGREGATE BUDGET REFUSED: --purpose applies only to check --reservation")
+        print("AGGREGATE BUDGET REFUSED: --purpose applies only to check/allowance --reservation")
         return 1
     try:
         d = load(Path(a.ledger) if a.ledger else LEDGER)
@@ -88,6 +97,11 @@ def main(argv=None) -> int:
         print(json.dumps({"cap_usd": d["cap_usd"], "committed_usd": committed(d),
                           "remaining_usd": round(d["cap_usd"] - committed(d), 6), "entries": len(d["entries"])}))
         return 0
+    if a.cmd == "allowance":
+        v, amount = R.allowance(d, a.reservation, R.PURPOSES[a.purpose or "trial"])
+        print(f"AGGREGATE ALLOWANCE OK: {a.reservation} {amount!r}" if v.ok
+              else f"AGGREGATE BUDGET REFUSED: [{v.code}] {v.reason}")
+        return 0 if v.ok else 1
     if a.reservation is not None:
         ok, msg = check_reservation(d, a.reservation, a.usd if a.usd is not None else 0.0, a.purpose or "trial")
     else:

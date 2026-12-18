@@ -21,7 +21,7 @@ from asmh.verify.service import (CheckResult, DockerExecutor, Executor, Executor
                                  RegressionSelection, VerificationPlan, VerificationRun, VerifierService,
                                  check_separation, freeze, select_levels, select_regression, snapshot_problems)
 from asmh.verify.integration import (IntegrationVerification, Reason, Reconciliation, integration_current,
-                                     integration_status, reconcile,
+                                     integration_status, j03_undecided, reconcile,
                                      verify_merge_tree)
 from asmh.verify.service import CONTROLLER
 from asmh.verify.recovery import (ACTION_TRANSITION, RECOVERY_GUARDS, RULE_FAILURE_LABELS, AccuracyReport,
@@ -60,7 +60,7 @@ __all__ = ["ObligationDerivation", "VerificationOutcome", "build_obligation_set"
            "repair_allowed", "route", "rule_labels",
            "CheckResult", "DockerExecutor", "Executor", "ExecutorUnavailable", "FrozenCandidate", "RegressionSelection",
            "VerificationPlan", "VerificationRun", "VerifierService", "check_separation", "freeze", "select_levels",
-           "select_regression", "snapshot_problems", "IntegrationVerification", "Reason", "Reconciliation", "integration_current", "integration_status", "reconcile",
+           "select_regression", "snapshot_problems", "IntegrationVerification", "Reason", "Reconciliation", "integration_current", "integration_status", "j03_undecided", "reconcile",
            "verify_merge_tree", "CONTROLLER",
            "oracles", "RegisteredManifest", "RequirementsView", "RuntimeManifestRegistry", "obligation_digest", "require_active",
            "runtime_manifest_current", "BROWSER_IMAGE", "ProductSandbox", "ServiceSpec", "compare_sessions", "run_lifecycle", "runtime_verdict",
@@ -196,10 +196,11 @@ __all__ += ["DEFAULT_LAUNCH", "OVERLAY_KEYS", "RESERVED_LAUNCH_MARKERS", "RESERV
 
 # verifier capability register (A's capability-gap review): obligation -> route or the missing capability
 from asmh.verify.capabilities import (BLACK_BOX_TEST, CAPABILITIES, HUMAN_REVIEW, IN_PROCESS_TEST,  # noqa: E402
-                                      PRODUCT_JOURNEY, UNRESOLVED, design_routes, obligation_route, register,
-                                      route_problem_for_test, unroutable)
+                                      PRODUCT_JOURNEY, ROUTE_UNRESOLVED, UNRESOLVED, design_defect, design_routes,
+                                      obligation_route, register, route_problem_for_test, route_reason_kind,
+                                      unroutable)
 
-__all__ += ["UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "design_routes",
+__all__ += ["ROUTE_UNRESOLVED", "design_defect", "route_reason_kind", "UNRESOLVED", "BLACK_BOX_TEST", "CAPABILITIES", "HUMAN_REVIEW", "IN_PROCESS_TEST", "PRODUCT_JOURNEY", "design_routes",
             "obligation_route", "register", "route_problem_for_test", "unroutable"]
 
 # CR-0022: controller view of the candidate's disk (protected-test `disk` expectation)

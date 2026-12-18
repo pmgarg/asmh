@@ -17,7 +17,7 @@ from tests.dev.test_integration_flow import to_implementation
 from tests.dev.test_pi_adapter import ROUTE
 from tests.dev.test_pi_composed import BUDGET, pi_image, wait_for  # noqa: F401 (fixture)
 from tests.dev.test_runflow import MODEL, AllowAll
-from tests.dev.test_scripted_agent import _debug, _trial
+from tests.dev.test_scripted_agent import PROFILE_DOC, _debug, _trial
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE_REF = "art_01JF0000000000000000000001"
@@ -27,7 +27,10 @@ def profile_doc(model_id=MODEL["model_id"]):
     """A K5 model profile for the scripted route's model, priced from that route's gateway price."""
     d = json.loads((ROOT / "asmh/schemas/examples/artifacts/model-profile/valid-min.json").read_text())
     d.update({k: MODEL[k] for k in ("provider", "model_id", "model_version")}, model_id=model_id,
-             pricing=gateway_pricing(ROUTE.gateway.prices[MODEL["model_id"]]))
+             pricing=gateway_pricing(ROUTE.gateway.prices[MODEL["model_id"]]),
+             # checkpoint 22 F-runtime-07: the bundle is built against this routed profile, so it permits the data
+             # classes the trial's bind-time profile does (tests.dev.test_scripted_agent.PROFILE_DOC)
+             data_class_permissions=list(PROFILE_DOC["data_class_permissions"]))
     validate_profile(d)
     return d
 

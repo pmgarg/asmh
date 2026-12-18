@@ -88,6 +88,24 @@ def record_context_scan(engine: Any, run: Mapping[str, Any], scan: Mapping[str, 
                              expected_version=0 if p is None else p.version)
 
 
+def context_model_port(model: Callable[[Mapping[str, Any]], Any], profiles: Any,
+                       profile_document: Mapping[str, Any]) -> Callable[[Mapping[str, Any]], tuple[Any, Any]]:
+    """TaskContext's `model_of` (cp22 F-runtime-07; FR-MR-04, S1.6.8): the routed model with the profile it is pinned
+    to in the model-profile store (the one RoutedModels checked), so the bundle is built against that model's data-
+    class permissions. Without a profile store (a fixed model port) the bind-time profile document is the profile. A
+    routed profile the store does not hold is refused (fail closed), never replaced by another model's document."""
+    def model_of(task: Mapping[str, Any]) -> tuple[Any, Any]:
+        routed, ref = model(task)
+        if profiles is None:
+            return routed, profile_document
+        doc = profiles(ref) if ref else None
+        if doc is None:
+            raise ValidationError(f"the routed model's profile {ref!r} is not in the model-profile store: no context "
+                                  "bundle is built (fail closed)")
+        return routed, doc
+    return model_of
+
+
 def _delivered_reports():
     """D's reader of the defect reports delivered to a task (ws-d-cp31, asmh.verify.api.delivered_reports). Absent on
     a branch without D's failure route: then no task has delivered reports, and none are shown."""
@@ -118,7 +136,9 @@ class PiTrial:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.clock = clock or (lambda: datetime.now(timezone.utc))
-        self.bundles = BundleStore()
+        # cp22 F-runtime-05: bundles are kept under the trial root, so a RESTART from a durable RUN checkpoint
+        # still finds its context bundle after a control-plane process restart
+        self.bundles = BundleStore(directory=self.root / "context-bundles")
         self._manifests: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
         self.cp: Any = None
@@ -322,7 +342,7 @@ class PiTrial:
         self.adapter.model_profile_of = lambda req: (
             profiles(req.get("model_profile")) if profiles is not None and req.get("model_profile") else
             None if profiles is not None else profile_document)
-        self.context = TaskContext(cp.store, bundles=self.bundles, model_of=lambda t: (model(t)[0], profile_document),
+        self.context = TaskContext(cp.store, bundles=self.bundles, model_of=context_model_port(model, profiles, profile_document),
                                    gateway_allows=gateway_allows, proposal_kinds_of=lambda role, kind: kinds_for(role, kind, composed),
                                    protected_of=protected_of,      # C4: D's protected bodies, reference criteria
                                    scan_evidence=lambda run, scan: record_context_scan(cp.engine, run, scan),
