@@ -58,6 +58,9 @@ class World:
         self.started = 0
         self.cp = ComposedPlane(engine=self.eng, store=self.eng.store,
                                 model_inventory_problems=lambda: [],   # its gateways enforce the inventory
+                                # cp22d Fpolicy-05: its data protection holds (composed for real and checked in
+                                # tests/dev/test_cp22d_data_protection.py)
+                                data_protection_problems=lambda: [],
                                 # Fcore-02: the plane's C02.7 start-up recovery (ControlPlane.start, composed for real
                                 # in tests/dev/test_cp22_full_core.py); it ran and left nothing to refuse
                                 start=self._start, recovery_problems=lambda: [])

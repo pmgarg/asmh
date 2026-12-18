@@ -780,38 +780,119 @@ class ControlPlane:
                                 backups_root: Any = None, drills_root: Any = None,
                                 other_stores: Mapping[str, Any] | None = None,
                                 retention_days: Mapping[tuple[str, str], int] | None = None,
-                                kms_backup_window_s: float = 7 * 86400.0) -> Any:
+                                kms_backup_window_s: float = 7 * 86400.0,
+                                kms_custody_root: Any = None, kms_custodian_key: bytes | None = None,
+                                evidence_root: Any = None, artifacts_root: Any = None, temp_dir: Any = None,
+                                logs_dir: Any = None) -> Any:
         """S1.13.1/S1.13.2/S1.13.4 (NFR-PR-01/02/03/07) on this plane (cp22 Fpolicy-05): B's per-project encrypted,
         data-classed ProtectedStore with its KMS under `data_root` (0700), the LifecycleJob (retention, legal holds,
         crypto-shredding, signed deletion proofs by `signer` as asmh-lifecycle-manager, recorded on the plane), and,
         with `backups_root`, the BackupSchedule over the plane's durable state store, the protected data store and
         `other_stores` (e.g. {"evidence": path}). The KMS is NOT copied into data backups (crypto-shredding reaches
         every backup); the drill proves the restored data decrypts with the KMS's keys. `maintenance(operations_project)`
-        then runs: data_lifecycle and kms_backup daily, backup daily, restore_drill monthly. Composed once."""
+        then runs: data_lifecycle and kms_backup daily, backup daily, restore_drill monthly. Composed once.
+
+        cp22d (owner decision 2026-12-18, Modified Option A): the plane's state store rejects every unclassified write
+        from here on (`asmh.security.data_protection.classify_write`; every event carries its data class); with
+        `kms_custody_root` and `kms_custodian_key` the KMS's key backup goes to that SEPARATE custodian target under
+        the custodian's own key with every data backup, the drill decrypts the restored data with a KMS restored from
+        it, and the lifecycle job rotates it within the KMS backup window (crypto-shredding preserved). The data-
+        protection boundary (state store, log anchor, data root, evidence, artifacts, temporary files, logs, backups,
+        drills, KMS custody) is checked by `data_protection_problems()`: every path must be on verified encrypted
+        storage before a qualified trial runs."""
+        import tempfile
         from pathlib import Path
         from types import SimpleNamespace
-        from asmh.security.api import BackupSchedule, Kms, LifecycleJob, ProtectedStore, restored_sample_problems
+        from asmh.security.api import (BackupSchedule, Kms, KmsCustody, LifecycleJob, ProtectedStore, classify_write,
+                                       restored_sample_problems)
         if self._data_protection is not None:
             raise Conflict("data protection is already composed on this control plane")
         root = Path(data_root)
+        custody = None
+        if (kms_custody_root is None) != (kms_custodian_key is None):
+            raise ValidationError("the KMS custodian target needs both its root and the custodian's key")
+        if kms_custody_root is not None:
+            c_root = Path(os.path.abspath(kms_custody_root))
+            for other in (root, backups_root, drills_root):
+                if other is None:
+                    continue
+                o = Path(os.path.abspath(other))
+                if c_root == o or o in c_root.parents or c_root in o.parents:
+                    raise PolicyDenied(f"the KMS custodian target {c_root} must be separate from {o} (it holds the "
+                                       f"keys of what is backed up there)")
         root.mkdir(parents=True, exist_ok=True)
         os.chmod(root, 0o700)
         kms = Kms(root / "kms.sqlite", clock=self.clock.ts, backup_window_s=kms_backup_window_s)
+        if kms_custody_root is not None:
+            custody = KmsCustody(kms_custody_root, kms_custodian_key, clock=self.clock.ts)
+            kms.custody = custody
         store = ProtectedStore(root / "protected.sqlite", kms, clock=self.clock.ts, retention_days=retention_days,
                                log=lambda e: logging.getLogger("asmh.lifecycle").info("%s", dict(e)))
+
+        def verify_restored(clean: Any, m: Mapping[str, Any]) -> list[str]:
+            data_file = clean / m["stores"]["data"]["file"]
+            if custody is None:
+                return restored_sample_problems(kms, data_file, live=store)
+            if not m.get("kms_custody"):
+                return ["no KMS custodian backup to restore the data keys from"]
+            restored = custody.restore(m["kms_custody"], clean / "kms-restored.sqlite")   # never the live KMS
+            return restored_sample_problems(restored, data_file, live=store)
         backups = None
         if backups_root is not None:
             backups = BackupSchedule(
                 self.engine, operations_project, stores={"data": store.path, **dict(other_stores or {})},
                 backups_root=backups_root, drills_root=drills_root or Path(backups_root).with_name("drills"),
-                clock=self.clock.ts,
-                verify_restored=lambda clean, m: restored_sample_problems(kms, clean / m["stores"]["data"]["file"],
-                                                                         live=store),
-                notes={"kms": "not in data backups: the KMS keeps its own wrapped-key snapshots (Kms.backup, rotated "
-                              f"after {kms_backup_window_s:.0f} s) so a destroyed data key leaves every backup"})
+                clock=self.clock.ts, verify_restored=verify_restored,
+                kms_custody=(lambda: custody.export(kms)) if custody is not None else None,
+                notes={"kms": "not in data backups: the KMS's keys are backed up only at the separate custodian "
+                              "target under the custodian's key (KmsCustody) and in its own snapshots (Kms.backup), "
+                              f"both rotated after {kms_backup_window_s:.0f} s, so a destroyed data key leaves every "
+                              "backup"})
+        self.store.write_classifier = classify_write       # NFR-PR-01: unclassified writes are refused from here on
+        boundary = {"state store": getattr(self.store, "path", None), "data root (KMS, protected store)": root,
+                    "evidence": evidence_root, "artifacts": artifacts_root,
+                    "temporary files": temp_dir if temp_dir is not None else tempfile.gettempdir(),
+                    "logs": logs_dir, "backups": backups_root,
+                    "restore drills": (drills_root or Path(backups_root).with_name("drills"))
+                    if backups_root is not None else None,
+                    "KMS custody": kms_custody_root}
+        anchor = getattr(self.log_anchor, "path", None)
+        if anchor is not None:
+            boundary["event-log anchor"] = anchor
+        for name, path in sorted(dict(other_stores or {}).items()):
+            boundary[f"store {name}"] = path
         self._data_protection = SimpleNamespace(kms=kms, store=store, project=operations_project, backups=backups,
-                                                lifecycle=LifecycleJob(store, signer=signer, engine=self.engine))
+                                                lifecycle=LifecycleJob(store, signer=signer, engine=self.engine),
+                                                custody=custody, boundary=boundary)
         return self._data_protection
+
+    def data_protection_problems(self, *, encryption_status: Callable[..., Any] | None = None) -> list[str]:
+        """cp22d Fpolicy-05 (owner decision 2026-12-18; S1.13.1/S1.13.4, NFR-PR-01/02/04/07): why this plane may not
+        hold project data under the phase 1 data-protection constraint. Empty = data protection composed, every state
+        store write data-classed, backups with the KMS's key backup at a separate custodian target, and EVERY path of
+        the boundary (state store, log anchor, data root, evidence, artifacts, temporary files, logs, backups, drills,
+        KMS custody, other stores) verified on an encrypted (dm-crypt) volume by reading the kernel's mount table: a
+        configuration flag never counts. A qualified trial refuses the plane while this is non-empty
+        (asmh.evals.production); a development run reports it and continues on synthetic or public data only.
+        `encryption_status` is the check port (default asmh.security.data_protection.encryption_status)."""
+        from asmh.security.api import unencrypted_paths
+        dp = self._data_protection
+        if dp is None:
+            return ["data protection is not composed on this plane (ControlPlane.compose_data_protection: data "
+                    "classes, KMS, retention, backups; S1.13.1, S1.13.4)"]
+        out = []
+        if getattr(self.store, "write_classifier", None) is None:
+            out.append("the state store does not reject unclassified writes (NFR-PR-01)")
+        if getattr(self.store, "path", None) is None:
+            out.append("the state store is not a durable file store (it cannot be backed up or checked at rest)")
+        if dp.backups is None:
+            out.append("no backup schedule is composed (NFR-PR-07)")
+        if dp.custody is None:
+            out.append("the KMS's key backup has no separate custodian target (Fpolicy-08: a lost KMS loses every "
+                       "backup)")
+        kw = {} if encryption_status is None else {"status": encryption_status}
+        out += unencrypted_paths(dp.boundary, **kw)
+        return out
 
     def restale_approvals(self, project_id: str) -> list[str]:
         """FR-GT-05 for every subject type (decisions, commits, test bodies, artifacts, evidence, policy bundles): the

@@ -66,6 +66,7 @@ class Kms:
     def __init__(self, path: str | os.PathLike, *, clock: Callable[[], float] = time.time,
                  backup_window_s: float = 7 * 86400):
         self.path, self.clock, self.backup_window_s = Path(path), clock, backup_window_s
+        self.custody: "KmsCustody | None" = None         # cp22d Fpolicy-05/08: the separate custodian backup target
         new = not self.path.exists()
         if not new:
             _leave_wal(self.path)                          # a KMS file from before cp22: fold its WAL in first
@@ -122,13 +123,94 @@ class Kms:
             self._c.execute("INSERT INTO backups VALUES (?, ?)", (self.clock(), snap))
 
     def rotate_backups(self) -> int:
+        """Drop the KMS's own snapshots older than backup_window_s, and the custodian's backups too (cp22d): after the
+        window no copy of a destroyed data key exists anywhere, so crypto-shredding reaches every backup."""
         with self._lock:
-            return self._c.execute("DELETE FROM backups WHERE taken_at < ?",
-                                   (self.clock() - self.backup_window_s,)).rowcount
+            n = self._c.execute("DELETE FROM backups WHERE taken_at < ?",
+                                (self.clock() - self.backup_window_s,)).rowcount
+        if self.custody is not None:
+            n += self.custody.rotate(self.backup_window_s)
+        return n
+
+    def export_state(self) -> dict[str, Any]:
+        """Every project key and wrapped data key (for the custodian's encrypted backup only)."""
+        with self._lock:
+            return {"kek": [[p, k.hex()] for p, k in self._c.execute("SELECT project, key FROM kek ORDER BY project")],
+                    "dek": [[r, p, w.hex()] for r, p, w in
+                            self._c.execute("SELECT record, project, wrapped FROM dek ORDER BY record")]}
+
+    def import_state(self, state: Mapping[str, Any]) -> None:
+        with self._lock:
+            if self._c.execute("SELECT 1 FROM kek").fetchone() or self._c.execute("SELECT 1 FROM dek").fetchone():
+                raise PolicyDenied("a KMS is restored only into an empty key store")
+            self._c.executemany("INSERT INTO kek VALUES (?, ?)", [(p, bytes.fromhex(k)) for p, k in state["kek"]])
+            self._c.executemany("INSERT INTO dek VALUES (?, ?, ?)",
+                                [(r, p, bytes.fromhex(w)) for r, p, w in state["dek"]])
 
     def backups_containing(self, record: str) -> int:
         return sum(1 for (snap,) in self._c.execute("SELECT snapshot FROM backups")
                    if any(e[0] == record for e in json.loads(snap)))
+
+
+CUSTODY_AAD = b"asmh-kms-custody-v1"
+
+
+class KmsCustody:
+    """cp22d Fpolicy-05/Fpolicy-08 (owner decision 2026-12-18): the KMS's key backup at a SEPARATE custodian target.
+    `export(kms)` writes every project key and wrapped data key, AES-256-GCM encrypted with the CUSTODIAN's own key
+    (never a KMS key, never stored beside the data, the data backups or the KMS), to `root` (0700, files 0600);
+    `restore(name, dest)` rebuilds a KMS from one backup into a new file (recovery from a lost KMS, and the restore
+    drill's proof that a data backup decrypts without the live KMS); `rotate(window_s)` deletes custodian backups
+    older than the KMS backup window, so a crypto-shredded data key is gone from every custodian copy within it."""
+
+    def __init__(self, root: str | os.PathLike, key: bytes, *, clock: Callable[[], float] = time.time):
+        if not isinstance(key, (bytes, bytearray)) or len(key) != 32:
+            raise ValidationError("the KMS custodian key is a 32-byte AES-256 key")
+        self.root, self._key, self.clock = Path(root), bytes(key), clock
+        self.root.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.root, 0o700)
+
+    def export(self, kms: "Kms") -> str:
+        now = self.clock()
+        body = canonical_json({"taken_at": now, **kms.export_state()})
+        nonce = os.urandom(12)
+        name = f"kms-custody-{int(now * 1000):015d}-{new_id('art')[-6:]}.bin"
+        fd = os.open(self.root / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(nonce + AESGCM(self._key).encrypt(nonce, body, CUSTODY_AAD))
+            f.flush()
+            os.fsync(f.fileno())
+        return name
+
+    def _open(self, name: str) -> dict[str, Any]:
+        if not name or "/" in name or not name.startswith("kms-custody-"):
+            raise ValidationError(f"not a KMS custodian backup name: {name!r}")
+        raw = (self.root / name).read_bytes()
+        try:
+            return json.loads(AESGCM(self._key).decrypt(raw[:12], raw[12:], CUSTODY_AAD))
+        except Exception as e:  # noqa: BLE001 - wrong key or tampered backup: refuse
+            raise PolicyDenied(f"KMS custodian backup {name} does not decrypt with the custodian key") from e
+
+    def backups(self) -> list[str]:
+        return sorted(p.name for p in self.root.glob("kms-custody-*.bin"))
+
+    def restore(self, name: str, dest: str | os.PathLike) -> "Kms":
+        if Path(dest).exists():
+            raise ValidationError("a KMS is restored into a new file only")
+        kms = Kms(dest, clock=self.clock)
+        kms.import_state(self._open(name))
+        return kms
+
+    def rotate(self, window_s: float) -> int:
+        n, cutoff = 0, self.clock() - window_s
+        for name in self.backups():
+            if self._open(name)["taken_at"] < cutoff:
+                (self.root / name).unlink()
+                n += 1
+        return n
+
+    def backups_containing(self, record: str) -> int:
+        return sum(1 for name in self.backups() if any(e[0] == record for e in self._open(name)["dek"]))
 
 
 @dataclass(frozen=True)

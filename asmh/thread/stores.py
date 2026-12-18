@@ -31,7 +31,25 @@ from asmh.core.api import Conflict, NotFound, PolicyDenied, ValidationError, can
 _HEX = set("0123456789abcdef")
 
 
+# K5 data classes a plane store may hold (SECRET lives only in the vault). Mirrors common.schema.json#/$defs/dataClass
+STORE_DATA_CLASSES = frozenset({"SOURCE_CODE", "SPEC", "PROMPT_TRACE", "PROJECT_MEMORY", "TEST_DATA", "CUSTOMER_DATA",
+                                "EVIDENCE_AUDIT"})
+
+
+def _require_tag(tag: Any, what: str) -> str:
+    """cp22d Fpolicy-05 (NFR-PR-01): a write without a valid K5 data-class tag is refused (fail closed)."""
+    if tag == "SECRET":
+        raise PolicyDenied(f"{what} refused: SECRET is stored only in the vault")
+    if not isinstance(tag, str) or tag not in STORE_DATA_CLASSES:
+        raise ValidationError(f"{what} refused: data-class tag {tag!r} is not a K5 data class (NFR-PR-01)")
+    return tag
+
+
 class ArtifactStore:
+    """cp22d Fpolicy-05: every object carries its K5 data class (`put(data, data_class=...)`, kept beside the object as
+    `<digest>.class`, read-only); an untagged put is refused, and the same bytes stored again under another class are
+    refused (one object, one class: its retention and model exposure follow it)."""
+
     def __init__(self, root: str | os.PathLike):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
@@ -44,17 +62,30 @@ class ArtifactStore:
         h = digest[7:]
         return self.root / h[:2] / h
 
-    def put(self, data: bytes) -> str:
+    def put(self, data: bytes, *, data_class: str | None = None) -> str:
+        tag = _require_tag(data_class, "artifact write")
         if not isinstance(data, (bytes, bytearray)):
             raise ValidationError("artifacts are stored as bytes")
         digest = "sha256:" + hashlib.sha256(data).hexdigest()
         p = self._path(digest)
         p.parent.mkdir(exist_ok=True)
+        tag_path = p.with_name(p.name + ".class")
         try:
             fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
         except FileExistsError:
             self.get(digest)                    # existing object must still match its digest
+            if self.data_class(digest) != tag:
+                raise Conflict(f"artifact {digest} is stored as {self.data_class(digest)}, not {tag}")
             return digest
+        try:
+            tag_path.unlink(missing_ok=True)          # a tag left by an interrupted put of these same bytes
+            tfd = os.open(tag_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+            with os.fdopen(tfd, "w") as f:
+                f.write(tag)
+        except BaseException:
+            os.close(fd)
+            os.unlink(p)
+            raise
         try:
             with os.fdopen(fd, "wb") as f:
                 f.write(data)
@@ -62,6 +93,7 @@ class ArtifactStore:
                 os.fsync(f.fileno())
         except BaseException:
             os.unlink(p)
+            tag_path.unlink(missing_ok=True)
             raise
         return digest
 
@@ -80,6 +112,14 @@ class ArtifactStore:
 
     def exists(self, digest: str) -> bool:
         return self._path(digest).exists()
+
+    def data_class(self, digest: str) -> str:
+        """The object's K5 data class. An object without its tag (stored before cp22d) is refused, not guessed."""
+        p = self._path(digest)
+        try:
+            return _require_tag(p.with_name(p.name + ".class").read_text().strip(), f"artifact {digest}")
+        except FileNotFoundError:
+            raise PolicyDenied(f"artifact {digest} carries no data-class tag (NFR-PR-01)") from None
 
     def overwrite(self, digest: str, data: bytes) -> None:
         """There is no overwrite: every attempt is refused (FR-DT-03)."""
@@ -160,6 +200,7 @@ class EvidenceStore:
         rec = v.record
         if rec["project_id"] != self.project_id:
             raise PolicyDenied(f"evidence of project {rec['project_id']} refused by the store of {self.project_id}")
+        _require_tag(rec.get("data_class"), f"evidence {rec.get('id')}")      # cp22d Fpolicy-05 (NFR-PR-01)
         env_text = canonical_json(envelope).decode("utf-8")
         self._insert((rec["id"], "EVIDENCE", rec["id"], subject_key(rec), rec["result"]["outcome"],
                       v.signer_identity, v.payload_digest, env_text))

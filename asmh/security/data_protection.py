@@ -1,0 +1,185 @@
+"""Data-class tagging at the write boundary of the control plane's stores and the at-rest encryption check
+(cp22d Fpolicy-05, owner decision 2026-12-18 "Modified Option A"; S1.13.1, NFR-PR-01/NFR-PR-04).
+
+* `classify_write(entity_type, data)`: the K5 data class of one state-store write. An explicit `data_class` in the
+  record must be a K5 class (SECRET is never stored in a plane store: it lives in the vault); otherwise the class comes
+  from the registered class of the record's type (a K2 machine or a `record:<type>`). A write whose type has no
+  registered class and that carries no tag is REFUSED (unclassified writes are rejected, fail closed). The control
+  plane installs it as its state store's `write_classifier`: every event then carries its class in its payload
+  (`data_class`, inside the hash chain) and every projection write is checked.
+* `encryption_status(path)`: whether `path` is ACTUALLY on an encrypted block device. On Linux the mount holding the
+  path is found in /proc/self/mountinfo (longest mount point prefix of its real path) and its block device, or a
+  device below it (LVM on LUKS), must be a device-mapper crypt target (/sys/dev/block/<maj:min>/dm/uuid starting
+  "CRYPT-", as cryptsetup names LUKS and plain dm-crypt mappings). A configuration flag, an environment variable or a
+  deployment note never counts: a path whose mount cannot be resolved to a dm-crypt device is NOT encrypted.
+
+Phase 1 limitation (owner decision 2026-12-18): the plane stores rely on ONE encrypted volume per deployment for
+controlled development with synthetic or public data; per-project keys are applied to ProtectedStore content only
+(AES-256-GCM, KMS data keys). S1.13.1 and AT-NFR-PR-01/02/04/07 stay OPEN until per-project encryption is shown.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any, Mapping
+
+from asmh.core.api import PolicyDenied, ValidationError
+from asmh.security.privacy import DATA_CLASSES
+
+# K2 machines (design/baseline/05-contracts/state-machines.yaml)
+MACHINE_CLASSES: Mapping[str, str] = {
+    "project": "SPEC", "task": "SPEC", "requirement": "SPEC", "execution_run": "PROMPT_TRACE",
+    "gate": "EVIDENCE_AUDIT", "approval": "EVIDENCE_AUDIT", "waiver": "EVIDENCE_AUDIT",
+    "side_effect_intent": "EVIDENCE_AUDIT", "release": "EVIDENCE_AUDIT", "effect_registry": "EVIDENCE_AUDIT"}
+
+_SPEC = ("architecture_comparison", "architecture_decision", "adr_acceptance", "architecture_checks", "change_request",
+         "constraint", "design_compilation", "elicitation_report", "increment_exclusion", "interface_contract",
+         "project_request", "refused_constraint", "request_resolution", "research_plan", "threat_model",
+         "stage_rework", "context_scan", "risk", "supplier", "config_baseline")
+_PROMPT_TRACE = ("run_context", "run_context_strategy", "run_isolation", "run_model", "run_result", "run_route",
+                 "run_trajectory", "arm_session", "arm_session_history", "arm_trial", "loop_warning", "model_routing",
+                 "usage_record")
+_PROJECT_MEMORY = ("memory_entry", "note")
+_TEST_DATA = ("test_dispute", "test_rework", "verification_environment", "protected_inputs", "calibration_item_set")
+_EVIDENCE_AUDIT = (
+    "ai_model", "backup", "budget_account", "budget_reservation", "capability_register", "checkpoint", "claim_ledger",
+    "credential_revocation", "defect_ticket", "deletion_proof", "dependency_admission",
+    "dependency_admission_revocation", "dependency_proposal", "dependency_version", "gate_status",
+    "increment_workspace", "integration_return", "integration_verification", "judge_calibration", "judge_revocation",
+    "judged_review", "last_good", "maintenance_job", "merge_request", "obligation_attestation", "operator_decision",
+    "policy_bundle_high_water", "product_validation_session", "proposal_ack", "qualification_review",
+    "restore_drill", "kms_custody_backup", "rubric_score", "runtime_manifest", "sandbox", "source_provenance",
+    "system_verification", "trace_link", "trial_authorization", "trial_execution", "trial_limits",
+    "verification_attempt", "verification_request", "verified_baseline", "verifier_capability_gap")
+RECORD_CLASSES: Mapping[str, str] = {
+    **{n: "SPEC" for n in _SPEC}, **{n: "PROMPT_TRACE" for n in _PROMPT_TRACE},
+    **{n: "PROJECT_MEMORY" for n in _PROJECT_MEMORY}, **{n: "TEST_DATA" for n in _TEST_DATA},
+    **{n: "EVIDENCE_AUDIT" for n in _EVIDENCE_AUDIT}}
+
+
+def require_data_class(tag: Any, *, what: str = "write") -> str:
+    """A K5 data-class tag that a plane store may hold: a K5 class other than SECRET. Anything else is refused."""
+    if not isinstance(tag, str) or tag not in DATA_CLASSES:
+        raise ValidationError(f"{what} refused: data-class tag {tag!r} is not a K5 data class (NFR-PR-01)")
+    if tag == "SECRET":
+        raise PolicyDenied(f"{what} refused: SECRET is stored only in the vault, never in a control-plane store")
+    return tag
+
+
+def classify_write(entity_type: str, data: Mapping[str, Any] | None) -> str:
+    """The data class of a write of `entity_type` holding `data` (see the module doc). Raises when unclassified."""
+    explicit = data.get("data_class") if isinstance(data, Mapping) else None
+    if explicit is not None:
+        return require_data_class(explicit, what=f"{entity_type} write")
+    if entity_type in MACHINE_CLASSES:
+        return MACHINE_CLASSES[entity_type]
+    if isinstance(entity_type, str) and entity_type.startswith("record:") and entity_type[7:] in RECORD_CLASSES:
+        return RECORD_CLASSES[entity_type[7:]]
+    raise ValidationError(f"unclassified write refused: {entity_type!r} has no registered data class and the record "
+                          f"carries no data_class tag (NFR-PR-01, fail closed)")
+
+
+# ------------------------------------------------------------------------------------------- at-rest encryption
+def _unescape(field: str) -> str:
+    """mountinfo octal escapes (\\040 space, \\011 tab, \\012 newline, \\134 backslash)."""
+    out, i = [], 0
+    while i < len(field):
+        if field[i] == "\\" and len(field[i + 1:i + 4]) == 3 and field[i + 1:i + 4].isdigit():
+            out.append(chr(int(field[i + 1:i + 4], 8)))
+            i += 4
+        else:
+            out.append(field[i])
+            i += 1
+    return "".join(out)
+
+
+def _mounts(mountinfo: str) -> list[tuple[str, str, str, str]]:
+    """[(mount point, maj:min, fs type, source)] from a mountinfo file."""
+    out = []
+    for line in Path(mountinfo).read_text().splitlines():
+        left, sep, right = line.partition(" - ")
+        f = left.split()
+        if not sep or len(f) < 5:
+            continue
+        r = right.split()
+        out.append((_unescape(f[4]), f[2], r[0] if r else "", r[1] if len(r) > 1 else ""))
+    return out
+
+
+def _existing(path: Path) -> Path:
+    p = Path(os.path.abspath(path))
+    while not p.exists() and p != p.parent:
+        p = p.parent
+    return p.resolve()
+
+
+def _crypt_below(sys_root: Path, majmin: str, seen: set[str]) -> str | None:
+    """The CRYPT- dm uuid of `majmin` or of a device below it (LVM/RAID on dm-crypt), else None."""
+    if majmin in seen:
+        return None
+    seen.add(majmin)
+    dev = sys_root / "dev" / "block" / majmin
+    try:
+        uuid = (dev / "dm" / "uuid").read_text().strip()
+    except OSError:
+        uuid = ""
+    if uuid.startswith("CRYPT-"):
+        return uuid
+    try:
+        slaves = sorted(os.listdir(dev / "slaves"))
+    except OSError:
+        slaves = []
+    for s in slaves:
+        try:
+            below = (dev / "slaves" / s / "dev").read_text().strip()
+        except OSError:
+            continue
+        found = _crypt_below(sys_root, below, seen)
+        if found:
+            return found
+    return None
+
+
+def encryption_status(path: str | os.PathLike, *, mountinfo: str = "/proc/self/mountinfo",
+                      sys_root: str = "/sys") -> dict[str, Any]:
+    """{"path", "mount", "device", "fstype", "encrypted", "mechanism", "reason"} of the mount holding `path`."""
+    real = _existing(Path(path))
+    out: dict[str, Any] = {"path": os.fspath(path), "mount": None, "device": None, "fstype": None,
+                           "encrypted": False, "mechanism": None, "reason": None}
+    try:
+        mounts = _mounts(mountinfo)
+    except OSError as e:
+        out["reason"] = f"mount table unreadable ({e.__class__.__name__}): encryption cannot be verified"
+        return out
+    best = None
+    for mp, majmin, fstype, source in mounts:          # the LAST longest match is the visible (top) mount
+        mpp = Path(mp)
+        if real == mpp or mpp in real.parents:
+            if best is None or len(mp) >= len(best[0]):
+                best = (mp, majmin, fstype, source)
+    if best is None:
+        out["reason"] = "no mount holds this path"
+        return out
+    out["mount"], out["device"], out["fstype"] = best[0], best[1], best[2]
+    uuid = _crypt_below(Path(sys_root), best[1], set())
+    if uuid:
+        out.update(encrypted=True, mechanism=f"dm-crypt ({uuid.split('-')[1] if '-' in uuid else 'crypt'})")
+    else:
+        out["reason"] = (f"mount {best[0]} ({best[2]} on device {best[1]}, source {best[3] or '-'}) is not on a "
+                         f"dm-crypt device")
+    return out
+
+
+def unencrypted_paths(paths: Mapping[str, Any], *, status: Any = None, **kw) -> list[str]:
+    """Problems for every (role -> path) of the data-protection boundary that is not declared or not encrypted.
+    `status` is the check port (default `encryption_status`)."""
+    check = status or encryption_status
+    out = []
+    for role, p in sorted(paths.items()):
+        if p is None:
+            out.append(f"{role}: no path declared in the data-protection boundary")
+            continue
+        st = check(p, **kw)
+        if not st["encrypted"]:
+            out.append(f"{role} ({os.fspath(p)}): storage encryption not verified: {st['reason']}")
+    return out

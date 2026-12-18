@@ -42,6 +42,7 @@ are graded only on admitted hidden tests by the trial runner (runner.py) and exi
 evidence (exit_report.py)."""
 from __future__ import annotations
 
+import logging
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -253,6 +254,7 @@ class Conductor:
     def run(self) -> TrialRecord:
         rec = TrialRecord(self.project_id)
         started = self.monotonic()
+        self._report_data_protection(rec)
         self._eligible_to_start()
         self._declare_protected_inputs()
         self._authorize()
@@ -367,6 +369,18 @@ class Conductor:
         if self.authority is not None:              # an extra composed check may add problems, never remove them
             out += list(self.authority())
         return out
+
+    def _report_data_protection(self, rec: TrialRecord) -> None:
+        """cp22d Fpolicy-05 (owner decision 2026-12-18): a development trial runs on a plane whose data protection may
+        be incomplete (synthetic or public data only); what is missing is reported on the record and logged, and the
+        trial continues. A qualified trial never gets here on such a plane: QualifiedTrialRunner.run refuses it."""
+        check = getattr(self.cp, "data_protection_problems", None)
+        problems = list(check()) if callable(check) else ["the plane reports no data-protection check (S1.13.1)"]
+        if problems:
+            rec.labels["data_protection"] = {"problems": problems,
+                                             "mode": "development only: synthetic or public test data"}
+            logging.getLogger("asmh.evals.conductor").warning("data protection incomplete (development run, synthetic "
+                                                              "or public data only): %s", "; ".join(problems))
 
     def _eligible_to_start(self) -> None:
         """CP17-06, before anything of a registered trial is declared, committed or spent: its authority recheck is
@@ -573,8 +587,10 @@ class Conductor:
         else:
             self._save(rec)
         rec.completion = self.completion()
+        dp = rec.labels.get("data_protection")
         rec.labels = {"isolation": "UNDECLARED", "model": "UNDECLARED",
-                      **(dict(self.provenance(self.project_id)) if self.provenance else {})}
+                      **(dict(self.provenance(self.project_id)) if self.provenance else {}),
+                      **({"data_protection": dp} if dp else {})}
         return rec
 
     @staticmethod
