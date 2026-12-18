@@ -53,10 +53,13 @@ STORE_ENV = "ASMH_WHEEL_STORE"
 GENERATED_METADATA = frozenset({"INSTALLER", "REQUESTED", "direct_url.json", "RECORD"})
 EDITABLE_METADATA = frozenset({"METADATA", "WHEEL", "RECORD", "INSTALLER", "REQUESTED", "direct_url.json",
                                "entry_points.txt", "uv_build.json", "uv_cache.json", "top_level.txt"})
+# uv >= 0.14 also writes `python-version` and `bin/activate.xsh` (GitHub CI's uv 0.14.0, 2026-12-18): inert metadata
+# read by uv / a shell activation script, never by the interpreter's startup (site reads home and
+# include-system-site-packages only)
 PYVENV_KEYS = frozenset({"home", "implementation", "uv", "version_info", "version", "include-system-site-packages",
-                         "prompt", "executable", "command", "virtualenv"})
+                         "prompt", "executable", "command", "virtualenv", "python-version"})
 ACTIVATION_FILES = frozenset({"activate", "activate.bat", "activate.csh", "activate.fish", "activate.nu",
-                              "activate.ps1", "Activate.ps1", "activate_this.py", "deactivate.bat", "pydoc.bat"})
+                              "activate.xsh", "activate.ps1", "Activate.ps1", "activate_this.py", "deactivate.bat", "pydoc.bat"})
 VENV_DATA_FILES = frozenset({".gitignore", ".lock", "CACHEDIR.TAG"})
 _SMALL = 4096
 _CHUNK = 1 << 20
