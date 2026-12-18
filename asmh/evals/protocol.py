@@ -28,8 +28,12 @@ from asmh.core.api import AsmhError, FrozenDict, PolicyDenied, ValidationError, 
 from asmh.evals.capabilities import CapabilityRegistry
 from asmh.evals.trials import HUMAN_COST_PARTS, QA_PREPARATION_METHOD, REQUIRED_LABELS as RUN_LABELS, require_parts
 from asmh.evals.stats import (ACCEPTANCE_MIN_TASKS, DEFAULT_MMI, MIN_TRIALS, bootstrap_mean_interval,
-                              compare_paired)
+                              compare_family)
 
+# FR-EV-13 / LLD C17.3 (checkpoint 22 FEVALS-02): ONE pre-registered family of comparisons: F against each baseline
+# (analysis.comparisons) and F against each registered F- ablation of every slice; Holm and the Bonferroni intervals
+# are taken over all of them, whichever slices one analysis reads
+CORRECTION_FAMILY = ("comparisons", "ablations")
 REQUIRED_ARMS = {"A": "STANDALONE", "B": "SPEC_DRIVEN", "C": "BEST_OF_N", "D": "REFINEMENT", "E": "MINIMAL_HOH",
                  "F": "ASMH"}
 REQUIRED_ENDPOINTS = ("complete_product_success", "mandatory_criteria", "missing_requirements",
@@ -55,6 +59,15 @@ def load_protocol() -> FrozenDict:
 
 def protocol_digest(protocol: Mapping[str, Any]) -> str:
     return record_digest(thaw(protocol))
+
+
+def correction_family_size(p: Mapping[str, Any]) -> int:
+    """How many comparisons the pre-registered family holds (analysis.correction_family, FEVALS-02): the main
+    comparisons plus every registered F- ablation of every slice of the protocol."""
+    if list(p["analysis"].get("correction_family") or []) != list(CORRECTION_FAMILY):
+        raise ValidationError(f"analysis.correction_family must be {list(CORRECTION_FAMILY)}: no analysis without the "
+                              "pre-registered comparison family")
+    return len(p["analysis"]["comparisons"]) + sum(len(s.get("ablations") or ()) for s in p["slices"])
 
 
 def check_protocol(p: Mapping[str, Any], registry: CapabilityRegistry | None = None) -> list[str]:
@@ -134,6 +147,9 @@ def check_protocol(p: Mapping[str, Any], registry: CapabilityRegistry | None = N
         out.append("exactly the primary endpoint has PAIRED analysis")
     if a.get("ablation_comparisons") is not True:
         out.append("analysis.ablation_comparisons must be true (F against each F- arm)")
+    if list(a.get("correction_family") or []) != list(CORRECTION_FAMILY):
+        out.append(f"analysis.correction_family must be {list(CORRECTION_FAMILY)} (FR-EV-13: the main comparisons and "
+                   "every registered F- ablation are corrected as one family; checkpoint 22 FEVALS-02)")
     if not set(a.get("pipeline_arms") or []) <= {"E", "F"} or "F" not in (a.get("pipeline_arms") or []):
         out.append("analysis.pipeline_arms must include F and only arms with a validation pipeline")
     if len(eps) != len(set(eps)):
@@ -1109,16 +1125,17 @@ def analyse(p: Mapping[str, Any], scores: Mapping[str, Mapping[str, Sequence[flo
     if labels and qual == "ACCEPTANCE":
         qual, why = "DESCRIPTIVE", (f"{len(labels)} provenance problems (E11/C6, N02, N04), e.g. {labels[0]}")
     means = {x: _task_means(p, x, scores[x], tasks) for x in arms}
-    main = compare_paired(a["candidate"], means[a["candidate"]], {x: means[x] for x in a["comparisons"]},
-                          mmi=a["mmi"], qualification=qual)
-    ablations = []
+    groups = [(a["candidate"], means[a["candidate"]], {x: means[x] for x in a["comparisons"]}, qual)]
     for ab_id, s in abl.items():
         st = list(s["tasks"])
         q, _ = _qualification(p, review, [s["id"]], len(st), quals, clearance)
         q = "DESCRIPTIVE" if resolved is None or labels or bind else q
         cand = {t: means[a["candidate"]][t] for t in st}
-        ablations += compare_paired(a["candidate"], cand, {ab_id: _task_means(p, ab_id, scores[ab_id], st)},
-                                    mmi=a["mmi"], qualification=q)
+        groups.append((a["candidate"], cand, {ab_id: _task_means(p, ab_id, scores[ab_id], st)}, q))
+    # FEVALS-02 (FR-EV-13, LLD C17.3): one family, the main comparisons and every REGISTERED ablation of the protocol
+    # (an ablation of a slice not analysed here counts as never rejected), never one uncorrected family per ablation
+    family = compare_family(groups, mmi=a["mmi"], family_size=correction_family_size(p))
+    main, ablations = family[0], [c for g in family[1:] for c in g]
     return {"qualification": qual, "qualification_reason": why, "protocol_digest": protocol_digest(p),
             "endpoint": a["primary_endpoint"], "comparisons": main, "ablations": ablations,
             # M03: the primary endpoint is binary per trial; the share of criteria passed is reported apart, DESCRIPTIVE

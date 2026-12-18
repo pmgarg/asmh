@@ -155,27 +155,49 @@ def qualified_verdict(mean_diff: float, ci: Interval, mmi: float, p_holm: float,
 
 def compare_paired(candidate: str, cand_scores: dict[str, float], baselines: dict[str, dict[str, float]],
                    mmi: float = DEFAULT_MMI, level: float = 0.95, seed: int = DEFAULT_SEED,
-                   qualification: str = "DESCRIPTIVE") -> list[PairedComparison]:
-    """Candidate against each baseline on the same tasks (per-task mean scores)."""
-    if qualification not in ("ACCEPTANCE", "DESCRIPTIVE"):
-        raise ValidationError("qualification must be ACCEPTANCE or DESCRIPTIVE")
+                   qualification: str = "DESCRIPTIVE", family_size: int | None = None) -> list[PairedComparison]:
+    """Candidate against each baseline on the same tasks (per-task mean scores), corrected as one family of
+    `family_size` comparisons (default: these baselines). See :func:`compare_family`."""
+    return compare_family([(candidate, cand_scores, baselines, qualification)], mmi=mmi, level=level, seed=seed,
+                          family_size=family_size)[0]
+
+
+def compare_family(groups: Sequence[tuple[str, dict[str, float], dict[str, dict[str, float]], str]], *,
+                   mmi: float = DEFAULT_MMI, level: float = 0.95, seed: int = DEFAULT_SEED,
+                   family_size: int | None = None) -> list[list[PairedComparison]]:
+    """FR-EV-13 / LLD C17.3 over ONE family of comparisons made in several groups (checkpoint 22 FEVALS-02: the main
+    comparisons and the ablations, each group paired over its own tasks). Every interval is Bonferroni-corrected to
+    1 - (1 - level) / m and the p-values are Holm-adjusted together, m = `family_size` (default: the comparisons
+    given). A pre-registered family larger than the comparisons given (e.g. ablations of slices not analysed here)
+    counts the missing ones as never rejected (p = 1): Holm stays valid and the correction never shrinks with the
+    choice of what is analysed. A family smaller than the comparisons given is refused."""
     if not (isinstance(mmi, (int, float)) and math.isfinite(mmi)) or mmi < 0:
         raise ValidationError("minimum meaningful improvement must be a finite number >= 0")
-    if not baselines:
-        raise ValidationError("a comparison needs at least one baseline")
-    tasks = sorted(cand_scores)
-    m = len(baselines)
+    given = 0
+    for _c, _cs, baselines, qualification in groups:
+        if qualification not in ("ACCEPTANCE", "DESCRIPTIVE"):
+            raise ValidationError("qualification must be ACCEPTANCE or DESCRIPTIVE")
+        if not baselines:
+            raise ValidationError("a comparison needs at least one baseline")
+        given += len(baselines)
+    m = given if family_size is None else family_size
+    if isinstance(m, bool) or not isinstance(m, int) or m < given:
+        raise ValidationError(f"the comparison family ({family_size!r}) must count at least the {given} comparisons "
+                              "made")
     raw = []
-    for name, sc in sorted(baselines.items()):
-        if set(sc) != set(tasks):
-            raise ValidationError(f"baseline {name} was not run on the same tasks as {candidate} (unpaired)")
-        diffs = [cand_scores[t] - sc[t] for t in tasks]
-        corrected = bootstrap_mean_interval(diffs, level=1 - (1 - level) / m, seed=seed)
-        raw.append((name, diffs, Interval(corrected.low, corrected.high, level), sign_flip_p(diffs, seed)))
-    adj = holm([r[3] for r in raw])
-    out = []
-    for (name, diffs, ci, p), ph in zip(raw, adj):
+    for gi, (candidate, cand_scores, baselines, qualification) in enumerate(groups):
+        tasks = sorted(cand_scores)
+        for name, sc in sorted(baselines.items()):
+            if set(sc) != set(tasks):
+                raise ValidationError(f"baseline {name} was not run on the same tasks as {candidate} (unpaired)")
+            diffs = [cand_scores[t] - sc[t] for t in tasks]
+            corrected = bootstrap_mean_interval(diffs, level=1 - (1 - level) / m, seed=seed)
+            raw.append((gi, candidate, name, len(tasks), diffs, Interval(corrected.low, corrected.high, level),
+                        sign_flip_p(diffs, seed), qualification))
+    adj = holm([r[6] for r in raw] + [1.0] * (m - given))[:given]
+    out: list[list[PairedComparison]] = [[] for _ in groups]
+    for (gi, candidate, name, n, diffs, ci, p, qualification), ph in zip(raw, adj):
         md = fmean(diffs)
-        out.append(PairedComparison(candidate, name, len(tasks), md, ci, p, ph, mmi, qualification,
-                                    qualified_verdict(md, ci, mmi, ph, len(tasks), qualification)))
+        out[gi].append(PairedComparison(candidate, name, n, md, ci, p, ph, mmi, qualification,
+                                        qualified_verdict(md, ci, mmi, ph, n, qualification)))
     return out

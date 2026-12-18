@@ -350,11 +350,58 @@ class StateLock:
         self.release()
 
 
+def _own_dir(d: Path, what: str) -> os.stat_result | None:
+    """The stat of `d` when it is a real directory (not a link) owned by this process's effective user and writable
+    by nobody else; None when it does not exist. Anything else is refused (TrialStateError)."""
+    try:
+        st = os.lstat(d)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(st.st_mode):
+        raise TrialStateError(f"the {what} {d} is a link: trial state is kept only in the runner user's own "
+                              "directory; nothing adopted")
+    if not stat.S_ISDIR(st.st_mode):
+        raise TrialStateError(f"the {what} {d} is not a directory; nothing adopted")
+    if st.st_uid != os.geteuid():
+        raise TrialStateError(f"the {what} {d} is owned by uid {st.st_uid}, not by this runner user "
+                              f"(uid {os.geteuid()}): it may hold planted state or keys; nothing adopted")
+    if st.st_mode & 0o022:
+        raise TrialStateError(f"the {what} {d} is group- or world-writable (mode {oct(stat.S_IMODE(st.st_mode))}): "
+                              "anyone could have planted or replaced its entries; nothing adopted")
+    return st
+
+
+def check_state_dirs(state_dir: Path, *, create: bool = False) -> None:
+    """Checkpoint 22 FEVALS-03: the trial state root (state_dir's parent, default /var/tmp/asmh-rs under a
+    world-writable /var/tmp) and the state directory must be real directories owned by the runner user and writable by
+    nobody else, before anything kept there (identity record, carried state, the synthetic keys) is adopted. With
+    `create`, missing ones are made (mode 0700) and an own state directory readable by others is tightened to 0700."""
+    state_dir = Path(state_dir)
+    root = state_dir.parent
+    if _own_dir(root, "trial state root") is None:
+        if not create:
+            return
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _own_dir(root, "trial state root")
+    st = _own_dir(state_dir, "trial state directory")
+    if st is None:
+        if not create:
+            return
+        try:
+            state_dir.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+        st = _own_dir(state_dir, "trial state directory")
+    if create and st is not None and st.st_mode & 0o077:
+        os.chmod(state_dir, 0o700, follow_symlinks=False)
+
+
 def lock_state(state_dir: Path) -> StateLock:
     """Take the trial's exclusive lock for this process, without waiting: another process holding it (a concurrent
-    begin or resume of the same trial) is refused with TrialStateError and nothing is read or written."""
+    begin or resume of the same trial) is refused with TrialStateError and nothing is read or written. The state root
+    and directory must be the runner user's own (check_state_dirs, FEVALS-03) before the lock is taken there."""
     state_dir = Path(state_dir)
-    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    check_state_dirs(state_dir, create=True)
     path = os.path.realpath(state_dir / LOCK_FILE)
     if path in _HELD:
         _HELD[path][1] += 1
@@ -937,6 +984,7 @@ def generation_allowance(state_dir: Path | str, *, reservation_id: str, dispatch
     only lower the lost process's charge (resume then gives exactly this amount) and the trial store's own count can
     only raise the cumulative spend (resume then gives less)."""
     state_dir = Path(state_dir)
+    check_state_dirs(state_dir)                      # FEVALS-03: only the runner user's own state counts (no writes)
     dispatch = _amount(dispatch_budget_usd, "dispatch budget")
     if dispatch <= _EPS:
         raise TrialStateError("a trial needs a budget > 0")

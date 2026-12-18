@@ -53,3 +53,5 @@ __all__ = list(_if_all) + ["EVALUATION_KEYS", "TRIAL_RUNNER", "evaluation_of", "
                            "OutcomeUnknown", "Reconciler", "SideEffectExecutor", "TargetAdapter", "recover_intents",
                            "submit_intent", "intent_binds", "intent_guards", "operations", "resolve_mismatch", "AccessFinding", "audit_store_access", "is_under_any",
                            "prepare_state_dir", "require_safe_store", "K2Model", "k2", "ANCHOR_FORMAT", "LogAnchor"]
+from asmh.core.gittree import GITLINK_PAX, tar_tree_id, tree_archive, tree_id_of  # noqa: F401,E402  (FEVALS-01)
+__all__ += ["GITLINK_PAX", "tar_tree_id", "tree_archive", "tree_id_of"]

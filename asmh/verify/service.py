@@ -2,7 +2,7 @@
 C13.5, C08.3; FR-VR-01, FR-VR-05, FR-VR-07, FR-VR-14, FR-VR-15; S1.9.1).
 
 The controller part (this module) never executes candidate code and never imports it: it freezes the candidate as
-data (git archive of the exact commit, per-file digests), hands copies of the snapshot to an isolated executor,
+data (the exact tree of the commit, per-file digests), hands copies of the snapshot to an isolated executor,
 parses the executor's structured output strictly (JUnit XML) and computes outcomes itself.
 
 * `freeze` - read-only snapshot of one commit with file digests; `snapshot_problems` re-hashes it after verification
@@ -44,7 +44,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
-from asmh.core.api import Conflict, PolicyDenied, ValidationError, bytes_digest, record_digest
+from asmh.core.api import Conflict, PolicyDenied, ValidationError, bytes_digest, record_digest, tree_archive
 from asmh.schemas import k5
 from asmh.verify import disk as DISK
 from asmh.verify import isolation as ISO
@@ -131,7 +131,12 @@ def freeze(repo: Path, commit: str, dest: Path) -> FrozenCandidate:
     if _git(repo, "cat-file", "-t", commit) != "commit":
         raise ValidationError(f"{commit} is not a commit")
     tree = _git(repo, "rev-parse", f"{commit}^{{tree}}")
-    data = _git(repo, "archive", "--format=tar", commit, binary=True)
+    # checkpoint 22 FEVALS-01: the exact tree (ls-tree and hashed blobs), never `git archive`, which obeys the
+    # candidate's own .gitattributes (export-ignore hides files from the rebuild, the tests and the judged review;
+    # export-subst and eol rewrite them)
+    data, got, _paths = tree_archive(repo, commit)
+    if got != tree:
+        raise ValidationError(f"{commit}: exported tree {got} is not its tree {tree}")
     dest.mkdir(parents=True, exist_ok=False)
     with tarfile.open(fileobj=io.BytesIO(data)) as tf:
         tf.extractall(dest, filter="data")

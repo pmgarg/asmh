@@ -124,12 +124,23 @@ def test_the_cli_signs_a_packet_with_the_persons_verdicts(tmp_path, owner_key):
     import tools.reviewer_cli as cli
     d = tmp_path / "rev" / "run-1" / "art_1"
     d.mkdir(parents=True)
-    (d / "packet.json").write_text(json.dumps(_packet()))
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "server.py").write_text("print('hello')\n")
     (tmp_path / "src" / "packet.json").write_text("{}")         # a product file named like a packet is not one
-    subprocess.run(["tar", "-cf", str(d / "source.tar"), "-C", str(tmp_path / "src"), "server.py", "packet.json"],
-                   check=True)
+    # checkpoint 22 FEVALS-01: the CLI shows only a source.tar that is the packet's archive AND the packet's exact
+    # tree, so the packet names the real commit and tree of this source (as RunnerSourceReviewer makes it)
+    import hashlib
+    from asmh.core.api import tree_archive
+    src = tmp_path / "src"
+    for a in (["init", "-q"], ["add", "-A"], ["-c", "user.email=a@b", "-c", "user.name=n", "commit", "-qm", "c"]):
+        subprocess.run(["git", "-C", str(src), *a], check=True, capture_output=True)
+    data, tree, _ = tree_archive(src, "HEAD")
+    commit = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"], check=True, capture_output=True,
+                            text=True).stdout.strip()
+    (d / "source.tar").write_bytes(data)
+    packet = make_packet("prj_1", "art_1", {**RECORD, "commit": commit, "tree": tree}, "apr_1",
+                         hashlib.sha256(data).hexdigest())
+    (d / "packet.json").write_text(json.dumps(packet))
     pf = cli.await_packet(tmp_path / "rev", sleep=lambda s: None)
     assert pf == d / "packet.json" and (d / "source" / "server.py").is_file()
     assert cli.await_packet(tmp_path / "rev", sleep=lambda s: None) == pf      # the unpacked source is not a packet
@@ -140,7 +151,7 @@ def test_the_cli_signs_a_packet_with_the_persons_verdicts(tmp_path, owner_key):
                   confirm=lambda s: (seen.append(s), s.rsplit("Type exactly: ", 1)[1].strip())[1])
     assert rc == 0 and ITEMS[0] in seen[0]
     out = json.loads((d / "decision.json").read_text())
-    assert verify_decision(out, _packet(), trust)["notes"] == "read it"
+    assert verify_decision(out, packet, trust)["notes"] == "read it"
     assert not (d / "decision.json.partial").exists()
     # after the run (owner card 2026-12-16 19:51 UTC): anyone can check the signed review against the register
     reg = tmp_path / "register.json"
