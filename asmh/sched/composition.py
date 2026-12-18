@@ -52,6 +52,7 @@ from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mar
 from asmh.adapters.api import (run_checkpointer, IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
                                RunEndpoints, TrajectoryRecorder, register_runtime_effects)
 from asmh.policy.api import EngineBundleHighWater, PolicyBundleRegistry
+from asmh.policy.api import ASK_SUBJECT, policy_scope_binds
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, PolicyEnforcementPoint, compose_binds,
                              dispatch_by_machine, make_effects, run_permission_decider)
 from asmh.req.api import (REQUIREMENT_GUARDS, RESOLUTION_RECORD, RESOLUTION_SUBJECT, RequirementsService,
@@ -71,7 +72,7 @@ from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
 from asmh.sched.predicates import ControlPredicates
 from asmh.sched.project import CONTROL_PLANE, EXCLUSION_RECORD, ProjectLifecycle, system_failure_routed
-from asmh.sched.replanner import Replanner
+from asmh.sched.replanner import TASK_LIVE, Replanner
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, VERIFICATION_CONTROLLER, criterion_requirement
 from asmh.sched.task_effects import TaskRunEffects, task_binds
 from asmh.sched.budget import BudgetControl
@@ -157,6 +158,29 @@ def _first_binds(*providers: Callable) -> Callable:
                 return b
         return None
     return binds
+
+
+POLICY_NODE_ID = "policy_bundle"     # a project's POLICY dependency node (FR-SM-07); its version is the bundle digest
+_APPROVAL_LIVE = (("approval", ("GRANTED", "REQUESTED")), ("waiver", ("REQUESTED", "ACTIVE")))
+
+
+def _policy_dependents(view: Any, digest: str) -> set[str]:
+    """Projects where something depends on a policy bundle other than `digest`: a live approval or waiver binding
+    another bundle digest, or a live task whose POLICY dependency_ref names another version (cp22 Fpolicy-02)."""
+    out: set[str] = set()
+    for machine, live in _APPROVAL_LIVE:
+        for p in view.projections(machine):
+            b = p.data.get("binds")
+            pd = b.get("policy_bundle_digest") if isinstance(b, Mapping) else None
+            if p.state in live and isinstance(pd, str) and pd != digest and isinstance(p.data.get("project_id"), str):
+                out.add(p.data["project_id"])
+    for t in view.projections("task"):
+        refs = t.data.get("dependency_refs") or []
+        if t.state in TASK_LIVE and isinstance(t.data.get("project_id"), str) and any(
+                isinstance(r, Mapping) and r.get("type") == "POLICY" and r.get("version") not in (None, digest)
+                for r in refs):
+            out.add(t.data["project_id"])
+    return out
 
 
 class ApprovalsPort:
@@ -607,6 +631,10 @@ class ControlPlane:
                                   lambda pid: self.protected_store_of(pid) if self.protected_store_of else None),
                               "judged_review": judged_review_binds,     # D: human judged review (CR-0017 part 2)
                               RESOLUTION_SUBJECT: request_resolution_binds,   # C: owner resolution (CR-0021)
+                              # B: policy ASK approvals (PEP run path, dep.add, the dependency view review) bind the
+                              # active signed bundle (cp22 Fpolicy-01: without it no policy ASK could be granted)
+                              **({ASK_SUBJECT: policy_scope_binds(self.policy_engine.registry)}
+                                 if self.policy_engine is not None else {}),
                               **dict(self.binds)}
         self.leases = LeaseManager(None, clock=self.clock.ts, ttl=self.lease_ttl)
         self.lifecycle = ProjectLifecycle()
@@ -708,6 +736,49 @@ class ControlPlane:
         self._dependencies: dict[str, DependencyController] = {}
         self.dispatcher.register("gate.evaluate", "C14.evaluator", self._gate_evaluate)
         self.dispatcher.register("checkpoint.tag_last_good", "C02.checkpoints", self.checkpoints.handle_tag_last_good)
+        # cp22 Fpolicy-02 (FR-SM-07/FR-GT-05): every activation of a new signed bundle is announced as a new POLICY
+        # version (Replanner.new_version) to the projects that depend on a bundle, in the fan-out's transaction
+        observe = getattr(getattr(self.policy_engine, "registry", None), "observe", None)
+        if callable(observe):
+            observe(lambda _loaded: self.announce_policy_bundle())
+
+    # ------------------------------------------------------------------- FR-GT-05 version announcements
+    def announce_policy_bundle(self) -> dict[str, dict[str, list[str]]]:
+        """Announce the active policy bundle as a new POLICY dependency version (Replanner.new_version: approvals ->
+        A04, waivers -> W05, tasks with a POLICY dependency_ref -> T20, replanning) to every project where something
+        depends on a policy bundle: a live approval or waiver that binds a policy bundle digest other than the active
+        one, or a task naming a POLICY dependency. Idempotent per (project, bundle digest): one announcement record per
+        version; the activation hook calls it and the `policy_version` maintenance job repeats it (an activation whose
+        announcement did not commit is announced at the next run). Returns project -> moved ids."""
+        active = self.policy_engine.registry.active() if self.policy_engine is not None else None
+        if active is None:
+            return {}
+        digest = active[0].ref()["digest"]
+        with self.store.read() as u:
+            view = ReadView(u)
+            projects = sorted(_policy_dependents(view, digest))
+        out = {}
+        for pid in projects:
+            out[pid] = self.replanner.new_version(
+                self.engine, project_id=pid, node={"type": "POLICY", "id": POLICY_NODE_ID, "version": digest},
+                actor={"id": CONTROL_PLANE, "kind": "service"}, idempotency_key=f"policy-version:{digest}")
+        return out
+
+    def restale_approvals(self, project_id: str) -> list[str]:
+        """FR-GT-05 for every subject type (decisions, commits, test bodies, artifacts, evidence, policy bundles): the
+        project's live approvals and waivers whose subject's CURRENT binds digest is no longer the recorded one are
+        offered A04 / W05 (B's guard decides again). The maintenance sweep for versions that change outside a
+        Replanner announcement; use-time checks (approval_current, find_grant) stay the authority meanwhile."""
+        with self.store.read() as u:
+            due = self.approval_guards.stale_candidates(ReadView(u), project_id)
+        moved = []
+        for machine, rid in due:
+            try:
+                self.approvals.mark_stale(rid, machine=machine)
+                moved.append(rid)
+            except AsmhError:
+                pass                                        # decided again by the guard: not stale after all
+        return moved
 
     def _standin_parts(self) -> tuple[Mapping[str, Callable], Mapping[str, Callable]]:
         """Production: none. Only the test-only CheckpointControlPlane (tests/dev/test_integration_flow.py) overrides
@@ -1408,6 +1479,9 @@ class ControlPlane:
         # T10 once the lease runs out, instead of RUNNING forever (real-model run 9)
         jobs.register("lease_reap", HEARTBEAT, lambda: self.leases.reap(project_id))
         jobs.register("approval_expiry", 60.0, self.approvals.expire_due)
+        jobs.register("approval_restale", 60.0, lambda: self.restale_approvals(project_id))   # cp22 Fpolicy-02
+        if self.policy_engine is not None:
+            jobs.register("policy_version", 60.0, self.announce_policy_bundle)               # cp22 Fpolicy-02
         if self._reconciler is not None:          # S1.16.2: UNKNOWN intents are observed again until decided
             jobs.register("intent_reconcile", 60.0, self._reconciler.reconcile_pending)
         if project_id in self._gates:
