@@ -5,14 +5,26 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from asmh.core.api import InMemoryStateStore
+import pytest
+
+from asmh.core.api import InMemoryStateStore, ValidationError, new_id
+from asmh.policy.api import SupplierRegister
+from asmh.security.api import ModelInventory
+from tests.dev.test_ai_governance import PROFILE
 from tests.dev.test_integration_flow import Platform
 from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, ROUTE
 
 
 def _gateway(p, inventory):
     return p.cp.model_gateway_for(ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,), transports={},
-                                  requirements_of=lambda s: None, inventory=inventory)
+                                  requirements_of=lambda s: None, inventory=inventory,
+                                  observed_version=lambda m: "v1")
+
+
+def _inventory(p, suppliers=True):
+    prj = new_id("prj")
+    return ModelInventory(p.cp.engine, PROFILE, project_id=prj,
+                          suppliers=SupplierRegister(p.cp.engine, project_id=prj) if suppliers else None)
 
 
 def test_a_plane_without_any_model_gateway_reports_it(tmp_path):
@@ -22,11 +34,15 @@ def test_a_plane_without_any_model_gateway_reports_it(tmp_path):
 
 def test_every_composed_gateway_must_enforce_the_inventory_and_its_supplier_register(tmp_path):
     p = Platform(InMemoryStateStore())
-    _gateway(p, SimpleNamespace(suppliers=object()))
+    _gateway(p, _inventory(p))
     assert p.cp.model_inventory_problems() == []
     _gateway(p, None)                                               # a second gateway without the gate
     assert p.cp.model_inventory_problems() == [
         "a model gateway is composed without the model inventory gate (S1.17.3, FR-POL-12)"]
     q = Platform(InMemoryStateStore())
-    _gateway(q, SimpleNamespace(suppliers=None))
+    _gateway(q, _inventory(q, suppliers=False))
     assert q.cp.model_inventory_problems() == ["a model inventory is composed without the supplier register (S1.17.5)"]
+    # checkpoint 24: a stand-in object claiming a supplier register is no inventory gate (refused at composition)
+    for fake in (SimpleNamespace(suppliers=object()), SimpleNamespace(suppliers=None)):
+        with pytest.raises(ValidationError, match="this plane's engine"):
+            _gateway(Platform(InMemoryStateStore()), fake)

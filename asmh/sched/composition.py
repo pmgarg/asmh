@@ -650,6 +650,12 @@ class ControlPlane:
     # files ingested by the `signed_requirement_review` maintenance job. None = no file channel on this plane (a
     # runner composes the same step as a conductor worker)
     requirement_review_dir: Any = None
+    # checkpoint 24 (S1.17.3, FR-POL-12; S1.17.5): the AI governance profile (B's asmh.security.api validate_profile:
+    # every element with a named human owner). With it, every model gateway this plane builds (model_gateway_for)
+    # gates each call through B's ModelInventory over THIS plane's engine and the run's project's supplier register
+    # (model_inventory), unless the caller composes its own inventory over the same engine. None = the plane composes
+    # no inventory gate: model_inventory_problems names it and a qualified trial refuses the plane.
+    ai_governance: Mapping[str, Any] | None = None
 
     def __post_init__(self):
         self._started = None                    # Fcore-02: this plane object's C02.7 recovery outcome (start())
@@ -1902,7 +1908,12 @@ class ControlPlane:
         aggregate limit is enforced below this builder, in B's RoutedGateway: every paid call of every gateway, builder,
         fallback composition, arm session or tool on the reservation holds its maximum in the reservation's ONE account
         in the runner registry before it is forwarded (asmh.security.reservation_registry), so a second builder, a
-        fresh `process_budget` or the per-route fallback below never adds allowance."""
+        fresh `process_budget` or the per-route fallback below never adds allowance.
+
+        Checkpoint 24 (S1.17.3, FR-POL-12): with the plane's `ai_governance` profile and no caller `inventory`, every
+        gateway gates each call through `model_inventory(<the run's committed project>)` (B's ModelInventory over this
+        engine with that project's SupplierRegister); `observed_version(model)` is the served-version port the gate
+        needs to see a model change (without it every call of a qualified model is refused)."""
         routes = tuple(routes)
         if process_budget is not None:
             if not isinstance(process_budget, Budget):
@@ -1913,16 +1924,30 @@ class ControlPlane:
                                       f"{over}: the reservation covers only the route budget (N2-02)")
         shared: dict[str, Budget] = {}
         shared_lock = threading.Lock()
+        # checkpoint 24 (S1.17.3): the inventory gate is the plane's own (ai_governance: B's ModelInventory over this
+        # engine, per run project) unless the caller composes one; a caller's must be B's ModelInventory over THIS
+        # plane's engine with a supplier register over the same engine (never a stand-in object whose records live
+        # elsewhere or nowhere: checkpoint 19 accepted any object with a `suppliers` attribute)
+        plane_inventory = inventory is None and self.ai_governance is not None
+        if plane_inventory:
+            from asmh.security.api import validate_profile
+            validate_profile(self.ai_governance)          # refused at composition, never at the first call
+        if inventory is not None:
+            self._require_plane_inventory(inventory)
         # CP19-07 (S1.17.3/S1.17.5): what each composed gateway enforces, read by model_inventory_problems()
         self.__dict__.setdefault("_model_gateways", []).append(
-            {"inventory": inventory is not None, "suppliers": getattr(inventory, "suppliers", None) is not None})
+            {"inventory": inventory is not None or plane_inventory,
+             "suppliers": plane_inventory or getattr(inventory, "suppliers", None) is not None,
+             "observed": callable(observed_version)})
 
         def build(start_request: Mapping) -> RoutedGateway:
             # cp22 Fpolicy-07: the run's committed terms are a floor under the caller's: the project's risk class
             # (the stricter one wins) and the task's recorded data classes (added to the run's requirements)
             req, risk = self._run_model_terms(start_request.get("run_id"), requirements_of(start_request), risk_class)
+            gate = self.model_inventory(self._run_project(start_request.get("run_id"))) if plane_inventory \
+                else inventory
             g = RoutedGateway(ledger_run, req, routes, ledger, dict(transports),
-                              inventory=inventory, risk_class=risk, observed_version=observed_version,
+                              inventory=gate, risk_class=risk, observed_version=observed_version,
                               run_budget=self.budget, run_id=start_request["run_id"], ledger_path=ledger_path,
                               reservation_purpose=reservation_purpose)
             cap = process_budget
@@ -1933,6 +1958,38 @@ class ControlPlane:
                 g.gateway.budget = cap
             return g
         return build
+
+    def model_inventory(self, project_id: str) -> Any:
+        """S1.17.3 (FR-POL-12) + S1.17.5 (FR-POL-13): B's ModelInventory over this plane's engine under the plane's AI
+        governance profile, with `project_id`'s SupplierRegister (also over this engine). Inventory entries are keyed
+        by (provider, model id) only, so one human qualification serves every project of the plane; supplier
+        qualification is per project. Refused when the plane composes no governance profile."""
+        from asmh.policy.api import SupplierRegister
+        from asmh.security.api import ModelInventory
+        if self.ai_governance is None:
+            raise PolicyDenied("this plane composes no AI governance profile: no model inventory (FR-POL-12)")
+        if not (isinstance(project_id, str) and project_id.startswith("prj_")):
+            raise PolicyDenied("a model inventory gate needs the run's committed project (fail closed)")
+        return ModelInventory(self.engine, self.ai_governance, project_id=project_id,
+                              suppliers=SupplierRegister(self.engine, project_id=project_id))
+
+    def _require_plane_inventory(self, inventory: Any) -> None:
+        from asmh.policy.api import SupplierRegister
+        from asmh.security.api import ModelInventory
+        if not isinstance(inventory, ModelInventory) or inventory.engine is not self.engine:
+            raise ValidationError("a model gateway's inventory must be B's ModelInventory over this plane's engine "
+                                  "(S1.17.3): its entries and qualifications are this plane's records")
+        sup = inventory.suppliers
+        if sup is not None and (not isinstance(sup, SupplierRegister) or sup.engine is not self.engine):
+            raise ValidationError("a model inventory's supplier register must be B's SupplierRegister over this "
+                                  "plane's engine (S1.17.5)")
+
+    def _run_project(self, run_id: Any) -> str | None:
+        """The committed project of a run (never the caller's word): its execution_run record's project_id."""
+        with self.store.read() as u:
+            run = u.projections.get("execution_run", run_id) if isinstance(run_id, str) else None
+        pid = run.data.get("project_id") if run is not None else None
+        return pid if isinstance(pid, str) else None
 
     def _run_model_terms(self, run_id: Any, req: Any, risk_class: str) -> tuple[Any, str]:
         """(requirements, risk class) for a run's model gateway, never weaker than committed state: the run's
@@ -1971,6 +2028,11 @@ class ControlPlane:
             out.append("a model gateway is composed without the model inventory gate (S1.17.3, FR-POL-12)")
         if not all(g["suppliers"] for g in gws if g["inventory"]):
             out.append("a model inventory is composed without the supplier register (S1.17.5)")
+        if not all(g.get("observed") for g in gws if g["inventory"]):
+            # RoutedGateway refuses every call of a QUALIFIED model whose served version it cannot observe: the gate
+            # is there, but no call could ever be forwarded and no model change could be seen
+            out.append("a model inventory gate is composed without the served-version observation port "
+                       "(observed_version; FR-POL-12 requalification on model change)")
         return out
 
     # ------------------------------------------------------------------------------------------- per project
