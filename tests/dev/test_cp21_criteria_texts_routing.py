@@ -173,7 +173,8 @@ def test_composed_trial_the_same_design_without_the_restart_text_passes_design_a
 
 
 # ------------------------------------------------------------------------------------------------ structural
-ROUTING = {"design_routes", "unroutable", "route_problem_for_test", "obligation_route", "capability_gaps"}
+ROUTING = {"design_routes", "unroutable", "route_problem_for_test", "obligation_route", "capability_gaps",
+           "route_needs", "analyse_test"}
 
 
 def _production_files() -> list[Path]:
@@ -201,8 +202,20 @@ def test_no_production_caller_of_capability_routing_omits_criteria_texts():
     found = {(f, n) for f, cs in calls.items() for _, n, _ in cs}
     # not vacuous: the callers A wired are seen by the scan
     assert {("asmh/sched/design_stage.py", "capability_gaps"), ("asmh/sched/design_stage.py", "design_routes"),
-            ("asmh/sched/composition.py", "route_problem_for_test"),
+            ("asmh/sched/composition.py", "analyse_test"),
             ("tests/dev/kvm_real_model_trial.py", "design_routes")} <= found, found
+
+
+def test_ds_submit_committer_and_the_replay_analysis_get_the_criteria_texts():
+    """Cold review 4 N4-04: D's protected_test.submit committer routes with the texts from A's `criteria_texts_of`
+    port (A's own duplicate submit wrapper is gone), and the replay gate's CR-0024 analysis passes them too."""
+    comp = (ROOT / "asmh/sched/composition.py").read_text()
+    assert '"criteria_texts_of": self._criteria_texts' in comp
+    assert "_criteria_route_check" not in comp
+    tree = ast.parse((ROOT / "asmh/evals/run_archive.py").read_text())
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+             and n.func.id == "analyse"]
+    assert calls and all(any(k.arg == "criteria_texts" for k in c.keywords) for c in calls)
 
 
 def test_capability_gaps_requires_criteria_texts():
