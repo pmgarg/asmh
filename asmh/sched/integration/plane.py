@@ -136,8 +136,12 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     verifier = VerifierService(executor, store, work / "verify",
                                **({"dependencies": dependencies} if dependencies is not None else {}),
                                semantic_review=semantic, identity_of=env.verification_identity)
+    # FR-POL-04: with a policy engine on the plane, every record binds the signed bundle in force when it is made (a
+    # later activation is bound by later records); `policy` is used only by a plane without a policy engine
+    in_force = getattr(cp, "policy_bundle_in_force", None) if getattr(cp, "policy_engine", None) is not None else None
+    bundle_of = in_force if callable(in_force) else (lambda: {"version": policy["version"], "digest": policy["digest"]})
     publisher = EvidencePublisher(evidence_producer, evidence_store_of(project_id), project_id, cp.clock.iso,
-                                  {"version": policy["version"], "digest": policy["digest"]}, harness_version)
+                                  bundle_of, harness_version)
     vc = controller if controller is not None else cp.verification(verifier, publisher)
     if getattr(vc, "checkpoint", None) is None and getattr(cp, "checkpoints", None) is not None:
         vc.checkpoint = cp.checkpoints.write          # S1.3.1: VERIFICATION checkpoints of verifying tasks
@@ -157,7 +161,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     system.on_limitation = getattr(cp, "route_system_limitation", None)
     system.waits = getattr(cp, "waits", None)
     system_job = system_jobs(cp.engine, repo_of=system_repo_of, product_of=product_of, protected_store_of=store_of)
-    policy_digest_of = (lambda _pid: policy["digest"])
+    policy_digest_of = (lambda _pid: (bundle_of() or {}).get("digest"))   # the bundle in force, as the records bind
     env_of = env.current_digest              # Fverify-07: the live, pinned environment, never the record's own
     plane = VerificationPlane(project_id, verifier, publisher, vc, build_job, system, system_job,
                               composed={"format": PLANE_FORMAT, "merges": bool(merges)}, environment=env)
@@ -197,7 +201,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     versions = plane.versions
     plane.checks = merge_checks(cp.engine, evidence_store_of=evidence_store_of, evidence_status=evidence_status,
                                 current_versions_of=lambda pid, d: versions(pid, d), policy_allows=policy_allows,
-                                policy_version=lambda: policy["version"], protected_store_of=store_of,
+                                policy_version=lambda: (bundle_of() or {}).get("version"), protected_store_of=store_of,
                                 host_of=lambda _pid: host, product_validation_of=pv.merge_check,
                                 # run 39 (CR-0017): prohibitions are decided by the human judged source review
                                 **({"constraint_graph_of": pv.prohibition_review} | dict(merge_ports or {})))

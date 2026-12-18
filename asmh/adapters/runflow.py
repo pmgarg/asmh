@@ -360,6 +360,16 @@ class RunLauncher:
 
 
 # ----------------------------------------------------------------------------------------------- B2 on the engine
+def run_policy_bundle(run_data: Mapping[str, Any], port: Callable[[Any], Mapping[str, str]], arg: Any) -> dict:
+    """FR-POL-04: the policy bundle of a run is the one its committed execution_run record names (written by the
+    control plane from the bundle in force when the run was created); the caller's `policy_bundle` port is used only
+    for a run created by a plane without a policy engine, which records none."""
+    b = run_data.get("policy_bundle") if isinstance(run_data, Mapping) else None
+    if isinstance(b, Mapping) and b.get("version") and b.get("digest"):
+        return {"version": b["version"], "digest": b["digest"]}
+    return dict(port(arg))
+
+
 class EngineRunDirectory:
     """RunDirectory on committed state: the lease is the task's CURRENT lease, never what the run reports."""
 
@@ -384,7 +394,7 @@ class EngineRunDirectory:
                    else self._clock() - timedelta(seconds=1))
         return RunView(run_id=run_id, task_id=task.entity_id, project_id=run.data.get("project_id"),
                        lease_id=str(task.data.get("lease_id") or ""), fencing_token=tok if isinstance(tok, int) else -1,
-                       expires_at=expires, revoked=not live, policy_bundle=dict(self._bundle(run)))
+                       expires_at=expires, revoked=not live, policy_bundle=run_policy_bundle(run.data, self._bundle, run))
 
 
 class ProposalPipeline(Protocol):
@@ -770,7 +780,8 @@ class RequestBuilder:
             start = {"task_id": task.entity_id, "run_id": run_id, "idempotency_key": idempotency_key,
                     "mode": mode, "lease": lease, "role": t.get("role"), "task_kind": t.get("kind"),
                     "context_bundle": bundle, "credentials_handle": self._cred(r),
-                    "tool_allowlist": list(self._tools(t)), "policy_bundle": dict(self._bundle(r)), "model": model,
+                    "tool_allowlist": list(self._tools(t)), "policy_bundle": run_policy_bundle(r, self._bundle, r),
+                    "model": model,
                     "model_profile": profile, "budget": dict(t.get("budget") or {}),
                     "workspace": dict(self._ws({**t, "id": task.entity_id})),
                     "limits": dict(self._limits)}

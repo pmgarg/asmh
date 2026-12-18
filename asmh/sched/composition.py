@@ -694,7 +694,9 @@ class ControlPlane:
                               **dict(self.binds)}
         self.leases = LeaseManager(None, clock=self.clock.ts, ttl=self.lease_ttl)
         self.lifecycle = ProjectLifecycle()
-        self.task_effects = TaskRunEffects(runtime_for=self.runtime_for, profile_for=_run_profile)
+        self.task_effects = TaskRunEffects(runtime_for=self.runtime_for, profile_for=_run_profile,
+                                           policy_bundle_of=(self.policy_bundle_in_force
+                                                             if self.policy_engine is not None else None))
         self.replanner = Replanner(impact=self.trace_impact or trace_impact, marks=(stale_mark,))   # D: gates STALE
         self.capabilities = ProjectCapabilities(None, criterion_results=self.criterion_results
                                                 or self._store_criterion_results,
@@ -814,6 +816,16 @@ class ControlPlane:
         observe = getattr(getattr(self.policy_engine, "registry", None), "observe", None)
         if callable(observe):
             observe(lambda _loaded: self.announce_policy_bundle())
+
+    def policy_bundle_in_force(self) -> dict[str, str] | None:
+        """FR-POL-04: {version, digest} of the signed bundle this plane's policy engine decides with now (the registry
+        activates only signed and reviewed bundles), or None (no policy engine, or no verified bundle active). Every
+        new run records it (TaskRunEffects) and the composed evidence publisher binds it (verification_plane)."""
+        active = self.policy_engine.registry.active() if self.policy_engine is not None else None
+        if active is None:
+            return None
+        ref = active[0].ref()
+        return {"version": ref["version"], "digest": ref["digest"]}
 
     # ------------------------------------------------------------------- FR-GT-05 version announcements
     def announce_policy_bundle(self) -> dict[str, dict[str, list[str]]]:
