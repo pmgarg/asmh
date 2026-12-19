@@ -63,6 +63,12 @@ class Merge:
         IF.manual_design(b.p, comp, review=False)
         (act,) = b.vc.work(b.p.prj, build_job=b.jobs())
         assert act["action"] == "T12" and b.p.state("task", b.task) == "SUCCEEDED", act
+        # checkpoint 24 round 4 (S1.17.5): the production plane (asmh.sched.integration.plane) pins the verification
+        # environment at the first verification; this hand-composed merge path pins the Build fixture's verifier the
+        # same way, so the configuration baseline of the merge can name its environment (it is refused without one)
+        from asmh.verify.api import EnvironmentCurrency
+        EnvironmentCurrency(b.p.eng, b.p.prj, None).ensure_pinned({"executor": "DockerExecutor (Build fixture)",
+                                                                   "policy": POLICY["version"]})
         self.checks = merge_checks(b.p.eng, evidence_store_of=b.evidence.store, evidence_status=evidence_status,
                                    current_versions_of=b.versions, policy_allows=IF.MergePolicy(),
                                    policy_version=lambda: POLICY["version"], protected_store_of=lambda pid: b.store,

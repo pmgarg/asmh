@@ -167,7 +167,7 @@ class QualifiedTrialRunner:
                  costs_of: Callable[[str], Mapping[str, float]], human_minutes_of: Callable[[str], Mapping[str, float]],
                  human: Any, protected_roots_of: Callable[[], Mapping[str, Any]],
                  test_review: Any = None, verification_plane_of: Callable[[str], Any] | None = None, clock: Callable[[], datetime] | None = None,
-                 requirement_review: Any = None, **conductor_kw: Any):
+                 requirement_review: Any = None, qa_signers: Any = None, **conductor_kw: Any):
         if not getattr(runtime, "evaluation", False) or not getattr(runtime, "require_qualification", False):
             raise PolicyDenied("a registered trial runs only on an evaluation runtime that requires its composed "
                                "qualification (CP15-01, C1)")
@@ -202,6 +202,14 @@ class QualifiedTrialRunner:
             raise PolicyDenied(f"workers {shadow} belong to the trial's verification plane; a caller may not supply "
                                f"them (CP19-07)")
         self.verification_plane_of = verification_plane_of
+        # checkpoint 24 round 4 (S1.18.1, FR-VR-32/36, K07): the trial's product validation reads the PROTECTED QA
+        # signer register (asmh.evals.deployment.ProtectedQaSigners over the governance ref's qa-signers.json, re-read
+        # at every use); the plane composed for each trial project must use exactly this port (_plane_workers)
+        from asmh.evals.deployment import ProtectedQaSigners
+        if not isinstance(qa_signers, ProtectedQaSigners):
+            raise PolicyDenied("a registered trial runs only with the protected QA signer register composed "
+                               "(asmh.evals.deployment.ProtectedQaSigners; S1.18.1)")
+        self.qa_signers = qa_signers
         self.cp, self.runtime, self.register = cp, runtime, register
         self.review, self.qualifications, self.pre = review, dict(qualifications), preregistration
         self.protocol_of, self.trust_of = protocol_of, trust_of
@@ -278,6 +286,10 @@ class QualifiedTrialRunner:
             "the plane reports no data-protection check (S1.13.1)"])())
         if dp_problems:
             raise PolicyDenied(f"trial {trial_id}: data protection: " + "; ".join(dp_problems), issues=dp_problems)
+        # checkpoint 24 round 4 (S1.18.1): no QA key, no qualified product validation: refused before the start line
+        qa_problems = list(self.qa_signers.problems())
+        if qa_problems:
+            raise PolicyDenied(f"trial {trial_id}: QA signer register: " + "; ".join(qa_problems), issues=qa_problems)
         self._recovered(trial_id)
         with self._trial_lock(trial_id):
             entry = self.register.entries.get(trial_id)
@@ -297,11 +309,15 @@ class QualifiedTrialRunner:
                 self.test_review.inner = self.human                       # every other approval: the runner's human
                 self._development_reviews(trial_id, pid)
                 kw.pop("signed_requirement_reviews", None)               # P3-RV-08: never switched off by a caller
+                kw.pop("jobs", None)                                     # checkpoint 24 round 4: never a caller's
                 workers = {**dict(kw.pop("workers", None) or {}), **self._plane_workers(pid),
                            "qualification test review": self.test_review.step,
                            "requirement review": self.requirement_review.step}
+                # checkpoint 24 round 4 (S1.13.1/S1.13.4, NFR-PR-02/07): the trial project's maintenance AND the
+                # operations project's data-protection jobs (daily backup, monthly restore drill, lifecycle, KMS backup)
+                from asmh.evals.deployment import trial_maintenance
                 conductor = Conductor(self.cp, pid, human=self.test_review, launcher=self.runtime,
-                                      signed_requirement_reviews=True,
+                                      jobs=trial_maintenance(self.cp, pid), signed_requirement_reviews=True,
                                       protected_sources=self.protected_sources(pid), authorization=a,
                                       protocol_of=self.protocol_of, trust_of=self.trust_of, execution_of=execution_of,
                                       workers=workers, qualification=self._qualification,
@@ -377,6 +393,11 @@ class QualifiedTrialRunner:
         if missing:
             raise PolicyDenied(f"the verification plane of {pid} lacks workers {missing}: a registered trial needs "
                                f"verification, system verification and merges composed (CP19-07)")
+        # checkpoint 24 round 4 (S1.18.1): its product validation verifies QA attestations against the runner's
+        # protected QA signer register, never another register (a caller's, the checkout's, none)
+        if getattr(getattr(plane, "product", None), "qa_signers", None) is not self.qa_signers:
+            raise PolicyDenied(f"the verification plane of {pid} does not verify QA attestations against the "
+                               f"protected QA signer register (S1.18.1)")
         # checkpoint 20 review CP20-02: the qualification review is of the complete product, as D's
         # product_qualification composed on this plane's own ports reads it (never a caller-supplied stand-in)
         pq = getattr(plane, "product_qualification", None)

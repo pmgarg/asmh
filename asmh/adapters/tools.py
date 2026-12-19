@@ -417,6 +417,12 @@ def definition_digest(name: str) -> str:
     return record_digest(dict(REGISTERED_DEFINITIONS[name]))
 
 
+def registered_definition_digests() -> dict[str, str]:
+    """{registered tool name: canonical definition digest} of every tool this runtime exposes (S1.17.5: the tool
+    versions a configuration baseline binds)."""
+    return {n: definition_digest(n) for n in sorted(REGISTERED_DEFINITIONS)}
+
+
 def admit_tools(registry, offered) -> dict[str, str]:
     """Admit, against `registry` (ToolRegistry: admit(name, observed_digest) raises PolicyDenied), the registered
     definition behind every offered Pi tool. Returns {registered name: digest}. A Pi tool with no registered

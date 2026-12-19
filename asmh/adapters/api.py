@@ -32,4 +32,6 @@ __all__ = ["DEFAULT_CONTEXT_CONFIG", "PI_STRATEGIES", "context_config_identity",
            "ProbeTarget", "effective_capabilities", "negotiate", "run_suite", "ACK_RECORD", "EngineRunDirectory",
            "EngineRunSink", "LoopCheckedDecider", "ProposalPipeline", "RejectAllProposals", "RequestBuilder",
            "RunLauncher", "RuntimeCatalogue", "RuntimeGuards", "Selection", "TRAJECTORY_RECORD", "TrajectoryRecorder",
-           "trajectory_event", "IncrementWorkspaces", "workspace_mode"]
+           "trajectory_event", "IncrementWorkspaces", "workspace_mode", "registered_definition_digests"]
+
+from asmh.adapters.tools import registered_definition_digests  # noqa: E402

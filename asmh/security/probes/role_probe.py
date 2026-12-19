@@ -167,8 +167,12 @@ def run_api_cell(api: dict, c: dict, timeout: float = 15.0) -> tuple[bool, str]:
             headers["Authorization"] = f"Bearer {f.read().strip()}"
     body = None
     if c.get("body") is not None:
-        body = json.dumps(c["body"])
-        headers["Idempotency-Key"] = f"probe-{uuid.uuid4().hex}"
+        key = f"probe-{uuid.uuid4().hex}"
+        sent = dict(c["body"])
+        if "idempotency_key" in sent:           # K1: a run endpoint body carries the Idempotency-Key it is sent with
+            sent["idempotency_key"] = key
+        body = json.dumps(sent)
+        headers["Idempotency-Key"] = key
     try:
         if api.get("ca_pem"):
             conn = http.client.HTTPSConnection(host, int(port), timeout=timeout, context=_api_tls(api["ca_pem"]))

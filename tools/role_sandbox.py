@@ -93,8 +93,9 @@ OTHER_PORTS = {s: 18081 + i for i, s in enumerate(SERVICES)}  # blocked by the h
 # S1.1.4 FR-CP-03: a stand-in listener where a networked control-plane store would listen (the real store is a local
 # SQLite file of the control plane, never served); every boot checks it is unreachable, like every blocked service.
 CONTROL_PLANE_STORE = ("control_plane_store", 18090)
-NOT_EXERCISED = ("run endpoint handlers (RunEndpoints) are not composed into the probe API: an admitted run request "
-                 "is answered 503 by the fail-closed handler stage, which is what the run_api cells check",)
+# S1.4.4: C's real run endpoints are composed into the probe API (RunApiProbe), so nothing of the run API is left
+# unexercised; an entry here would be listed in the report's `not_exercised`, never passed.
+NOT_EXERCISED: tuple[str, ...] = ()
 # ---- acceptance-test map (checkpoint 24 round 3) ---------------------------------------------------------------
 # AT id -> [(clause, cell-name prefixes, scope)]. Scope: every_role (each Z4 role run must have a cell of the
 # clause), with_identity (each role holding a workload identity), any (at least one cell). Cell names: guest probe
@@ -407,16 +408,20 @@ class ProbeProxy:
 class RunApiProbe:
     """The real K4 API (asmh.api build_api: B's ApiAuthorizer + C's ApiApp over HTTP) on the allowed port, with B's
     api_token_verifier over a WorkloadIdentityIssuer whose LeaseView is EngineRunLeases on the API's own engine. The
-    engine holds one project, one leased task and its execution run (created in their initial states with the lease
-    fields the scheduler writes); no run endpoint handlers are composed, so an admitted run request reaches the
-    fail-closed handler stage (503 naming run_endpoints) and nothing else."""
+    engine holds one project, one leased task and its execution run (created with the lease fields the scheduler
+    writes, the run RUNNING). C's real B2 run endpoints are composed as the control plane composes them
+    (ControlPlane.run_endpoints: RunEndpoints over EngineRunDirectory, whose authenticate is the issuer's verify and
+    whose lease is the task's committed lease, and EngineRunSink renewing through A's LeaseManager), so an admitted
+    heartbeat from inside the sandbox is answered by the real handler with a heartbeat-ack carrying the renewed
+    expiry (S1.4.4, AT-FR-POL-07). The probe composes no policy bundle, so its permission decider refuses every tool
+    call (fail closed); no run_api cell asks for a permission."""
 
     ACTOR = {"id": "role-sandbox", "kind": "service"}
 
     def __init__(self, host_ip: str, port: int, service_addr: str | None = None):
         from asmh.api.api import build_api
         from asmh.api.http import serve_in_thread
-        from asmh.core.api import InMemoryStateStore, TransitionEngine
+        from asmh.core.api import Command, InMemoryStateStore, TransitionEngine
         from asmh.policy.api import HumanToken
         from asmh.security.identity import EngineRunLeases, api_token_verifier
         self.engine = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
@@ -446,6 +451,11 @@ class RunApiProbe:
             self.engine.create("execution_run", run, project_id=self.project, actor=self.ACTOR,
                                idempotency_key="probe", data={"task_id": tid, "task_ref": {"id": tid, "version": 1},
                                                               "mode": "START"})
+            # R01 then R03 (no guards; their effects are outbox entries nothing drains): the run is STARTING, as the
+            # run directory requires of a run whose heartbeat it admits
+            for i, tr in enumerate(("R01", "R03"), start=1):
+                self.engine.transition(Command("execution_run", run, tr, i, self.ACTOR, f"probe-{tr}", self.project))
+        self.lease_ids = {run: f"{tid}#{2 if run == self.stale_run else 1}" for run, tid in tasks.items()}
         leases = EngineRunLeases(self.engine)
         keys = {"probe": os.urandom(32)}
         iss = WorkloadIdentityIssuer(keys, "probe", leases)
@@ -467,7 +477,9 @@ class RunApiProbe:
         human = "human-" + os.urandom(16).hex()
         self.tokens["human_owner"] = human
         humans = {human: HumanToken("probe-owner", project_roles={self.project: frozenset({"owner"})})}
-        self.app = build_api(self.engine, verify_token=api_token_verifier(iss, humans.get))
+        self.endpoints = _probe_run_endpoints(self.engine, iss)
+        self.app = build_api(self.engine, verify_token=api_token_verifier(iss, humans.get),
+                             run_endpoints=self.endpoints)
         # NFR-PR-04: the K4 API is served off loopback only over TLS 1.3. A throwaway self-signed certificate for the
         # addresses the guest dials; the guest trusts exactly this certificate (expected.json carries it: public).
         names = {host_ip} | ({service_addr.rpartition(":")[0]} if service_addr else set())
@@ -475,12 +487,13 @@ class RunApiProbe:
         self.srv, self.url = serve_in_thread(self.app, host_ip, port, tls=tls)
 
     def cells(self) -> list[dict]:
-        hb = lambda run: {"run_id": run, "lease_id": "l", "fencing_token": 1,  # noqa: E731
+        # the run's current lease (the guest replaces idempotency_key with the fresh Idempotency-Key it sends)
+        hb = lambda run: {"run_id": run, "lease_id": self.lease_ids[run], "fencing_token": 1,  # noqa: E731
                           "idempotency_key": "probe-heartbeat", "ts": "2026-12-13T00:00:00Z"}
         own = f"/v1/runs/{self.run}/heartbeat"
         return [
             {"name": "own_run_admitted", "method": "POST", "path": own, "token": "own", "body": hb(self.run),
-             "expect": 503, "detail": "run_endpoints"},
+             "expect": 200, "detail": "expires_at"},
             {"name": "other_run_refused", "method": "POST", "path": f"/v1/runs/{self.other_run}/heartbeat",
              "token": "own", "body": hb(self.other_run), "expect": 403},
             {"name": "human_endpoint_refused", "method": "GET", "path": f"/v1/projects/{self.project}",
@@ -506,6 +519,40 @@ class RunApiProbe:
         self.srv.shutdown()
         self.srv.server_close()
         shutil.rmtree(self._tmp, ignore_errors=True)
+
+
+class _NoPolicyBundle:
+    """The probe composes no signed policy bundle, so it decides no tool call: every permission request is refused
+    (fail closed). No run_api cell asks for a permission; the permission matrix is the policy engine's own suite."""
+
+    def decide(self, run, request):
+        from asmh.core.api import PolicyDenied
+        raise PolicyDenied("the role-sandbox probe composes no policy bundle: no tool call is decided (fail closed)")
+
+
+def _probe_run_endpoints(engine, issuer: WorkloadIdentityIssuer):
+    """C's B2 run endpoints over the probe engine, composed as ControlPlane.run_endpoints composes them: the bearer
+    is verified by the issuer (a token whose lease is no longer current still names its run, so the endpoint answers
+    the precise 409), the run directory reads the task's committed lease, and a heartbeat renews it through A's
+    LeaseManager (current token holder only, before expiry)."""
+    import datetime
+    from asmh.adapters.api import EngineRunDirectory, EngineRunSink, RunEndpoints
+    from asmh.core.api import Conflict, PolicyDenied
+    from asmh.sched.api import LeaseManager
+
+    def authenticate(bearer: str):
+        try:
+            return issuer.verify(bearer).run_id
+        except Conflict as e:
+            run_id = e.extensions.get("run_id")
+            return run_id if isinstance(run_id, str) else None
+        except PolicyDenied:
+            return None
+    clock = lambda: datetime.datetime.now(datetime.timezone.utc)  # noqa: E731
+    bundle = {"version": "role-sandbox-probe", "digest": "sha256:" + "0" * 64}
+    runs = EngineRunDirectory(engine.store, authenticate=authenticate, policy_bundle=lambda r: bundle, clock=clock)
+    sink = EngineRunSink(engine, renew=LeaseManager(engine).renew)
+    return RunEndpoints(store=engine.store, runs=runs, sink=sink, policy=_NoPolicyBundle(), clock=clock)
 
 
 def _throwaway_tls(ips: list[str]):

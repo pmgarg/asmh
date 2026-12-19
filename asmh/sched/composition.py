@@ -1410,6 +1410,12 @@ class ControlPlane:
                 kids.append(kid)
         return out
 
+    @property
+    def data_protection(self) -> Any:
+        """The composed data protection (compose_data_protection), or None: kms, store, project (the operations
+        project), backups, lifecycle, custody, boundary (read-only view for the deployment root)."""
+        return self._data_protection
+
     def data_protection_problems(self, *, encryption_status: Callable[..., Any] | None = None) -> list[str]:
         """cp22d Fpolicy-05 (owner decision 2026-12-18; S1.13.1/S1.13.4, NFR-PR-01/02/04/07): why this plane may not
         hold project data under the phase 1 data-protection constraint. Empty = data protection composed, every state
@@ -2324,6 +2330,37 @@ class ControlPlane:
         return record_digest({k: d.get(k) for k in ("project_id", "owner", "risk_class", "budget", "evaluation",
                                                        "request_accepted")})
 
+    def configuration_baseline(self, project_id: str, commit: str, binding: Mapping[str, Any]) -> dict[str, Any]:
+        """Checkpoint 24 round 4 (S1.17.5, FR-POL-13 "baseline code, requirements, dependencies, policies, environments
+        and tools together"): B's ConfigurationBaselines record of the project at a reconciled merge, as the
+        integration controller: the merge commit, the APPROVED requirement versions, the current design compilation
+        record, the project's admitted dependency set, the policy bundle version the merge was authorised under, the
+        pinned verification environment and the tool versions (the runtime's registered tool definitions and the
+        verifier's configuration). Read from committed state only; a missing item (no design, no pinned verification
+        environment, no policy version) raises (fail closed). A change of any item records a new baseline superseding
+        the previous one; ConfigurationBaselines.is_current says whether a digest is still the project's."""
+        from asmh.adapters.api import registered_definition_digests
+        from asmh.arch.api import design_record_digest
+        from asmh.policy.api import ConfigurationBaselines
+        from asmh.verify.api import pinned
+        with self.store.read() as u:
+            view = ReadView(u)
+            reqs = {r.entity_id: r.version for r in u.projections.list("requirement")
+                    if r.data.get("project_id") == project_id and r.state == "APPROVED"}
+            rec = current_design_record(view, project_id)
+            deps = sorted((p.entity_id, record_digest(thaw(p.data))) for p in
+                          u.projections.list("record:dependency_admission") if p.data.get("project_id") == project_id)
+        pin = pinned(self.engine, project_id)[0]
+        items = {"code_commit": commit, "requirement_versions": reqs,
+                 "compilation": design_record_digest(rec.data) if rec is not None else None,
+                 "dependency_lock": {"admitted": record_digest([list(d) for d in deps]), "count": len(deps)},
+                 "policy_bundle_version": (binding or {}).get("policy_version"),
+                 "environment_definitions": {"verification": pin["digest"]} if pin else None,
+                 "tool_versions": {"agent_tools": registered_definition_digests(),
+                                   "verification_config": (pin or {}).get("identity", {}).get("verification_config")}
+                 if pin else None}
+        return ConfigurationBaselines(self.engine, project_id=project_id).record(items, actor=INTEGRATION_CONTROLLER)
+
     def build_artifacts(self, task_id: str, commit: str) -> dict[str, str]:
         """BaselineSources port: the verified candidate's build artifacts {ref: digest}, from the verification job the
         controller recorded on the task (the frozen candidate archive), only for the commit that job verified."""
@@ -2487,7 +2524,8 @@ class ControlPlane:
                                 hold_reason=f"{inc.get('kind')}: {inc.get('target_branch')}")
         ctl = IntegrationController(host, checks, engine=self.engine, project_id=project_id, open_incident=incident,
                                     baseline=BaselineSources(self.config_digest, self.capability_register_digest,
-                                                             self.build_artifacts))
+                                                             self.build_artifacts,
+                                                             configuration=self.configuration_baseline))
         self._integration[project_id] = ctl
         return ctl
 
