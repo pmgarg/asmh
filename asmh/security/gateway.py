@@ -12,10 +12,12 @@ gateway (for example `ANTHROPIC_BASE_URL=http://<gateway>:<port>`); the gateway
 * strips every client credential and non-allow-listed header, injects the credential from the host-side secret
   source (never logged, never returned), resolves the upstream name, refuses any resolved address on the deny floor
   (egress.decide_resolved) and connects to the checked address with TLS verification for the original name;
-* settles the reservation with the usage the provider reports (JSON or SSE) ONLY when the answer is
-  protocol-complete and every billing field is present and valid (assess_usage, checkpoint 23 CP22-01); any other
-  answer (incomplete, cut, invalid, contradictory, an error, an unsupported format, a transport failure) books the
-  full reservation, and appends one usage record per call (no prompts, no headers, no secrets).
+* settles the reservation with the usage the provider reports (JSON or SSE) ONLY when the answer follows the
+  PINNED provider protocol (PROTOCOL: Anthropic Messages, anthropic-version 2023-06-01; checkpoint 24 CP23-03) and
+  every billing field is present and valid (assess_usage, checkpoint 23 CP22-01); any other answer (incomplete, cut,
+  invalid, contradictory, out of order, an unknown event / block / stop reason / billable field, an error, an
+  unsupported format, a transport failure) books the full reservation, and appends one usage record per call (no
+  prompts, no headers, no secrets). A request for another protocol version is refused before anything is reserved.
 
 Not implemented here (documented limits): request redaction and data-class routing (phase 1 C19.2), multiple
 providers.
@@ -117,6 +119,13 @@ class UsageRecord:
     usage_status: str = ""
     usage_problem: str = ""
     uncertain_usd: float = 0.0
+    # checkpoint 24 CP23-03: `basis` MEASURED (complete usage under the pinned protocol) or MAXIMUM (booked at the
+    # reserved maximum or above); `usage_protocol` the pinned protocol version the answer was assessed against;
+    # `settlement_problem` why the reservation's aggregate account could not record the settlement (the call then
+    # stays held there at its maximum: never released, never counted twice)
+    basis: str = ""
+    usage_protocol: str = ""
+    settlement_problem: str = ""
 
 
 class Budget:
@@ -243,22 +252,82 @@ def _content_blocks(req: dict):
 
 
 # --------------------------------------------------------------------- usage completeness (checkpoint 23 CP22-01)
-# The pinned provider is the Anthropic Messages API. A forwarded call settles BELOW its reserved maximum only when
-# its answer is protocol-complete and every billing field is present and valid; anything else books the maximum.
-#  * non-streaming: HTTP 200, application/json, an object of `type: "message"` with a non-empty `stop_reason` and a
-#    `usage` object holding input_tokens, output_tokens, cache_creation_input_tokens and cache_read_input_tokens;
-#  * streaming: HTTP 200, text/event-stream, every event terminated by a blank line; exactly one `message_start`
-#    first (its message.usage), content events, one or more `message_delta` (cumulative usage, output_tokens
-#    required; the last one carries the final non-empty stop_reason), exactly one `message_stop` as the last event;
-#    `ping` anywhere after message_start; an `error` event makes the call an error;
-#  * the four counts are non-negative integers (never bool, float, string or null; a missing field is never taken as
-#    zero); the optional `cache_creation` TTL split (ephemeral_5m_input_tokens / ephemeral_1h_input_tokens) holds
-#    the same kind of counts and never more than cache_creation_input_tokens; cumulative figures never go down.
+# Checkpoint 24 CP23-03: the provider protocol is PINNED here, never guessed. A forwarded call settles BELOW its
+# reserved maximum only when its answer follows the pinned protocol (PROTOCOL) exactly and every billing field is
+# present and valid; anything else books the maximum (or more, when valid partial figures already show more). The
+# table is versioned: a provider evolution (a new event, content block, delta, stop reason or billable usage field)
+# is UNSUPPORTED - booked at the maximum - until it is added to the table with a fixture and its rationale.
+#
+# Normative source: Anthropic Messages API, `anthropic-version: 2023-06-01` (the "Messages" and "Streaming Messages"
+# reference); the gateway forwards no other version (check_protocol_headers) and no beta header.
+#  * non-streaming: HTTP 200, application/json, an object of `type: "message"`; `role` "assistant" and `content` a
+#    list of blocks of the pinned block types (each checked when present: neither carries the bill); `stop_reason` in
+#    the pinned set; `stop_sequence` null or a string; `usage` holding input_tokens, output_tokens,
+#    cache_creation_input_tokens and cache_read_input_tokens;
+#  * streaming: HTTP 200, text/event-stream, every event named (`event:` equal to its data's `type`) and terminated
+#    by a blank line, in the order
+#        message_start                 exactly once, first: message.usage holds input_tokens,
+#                                      cache_creation_input_tokens and cache_read_input_tokens (output_tokens when
+#                                      present starts the cumulative output count); content empty, stop_reason null
+#        ( content_block_start i       i = 0, 1, 2 ... in order, one block open at a time, of a pinned block type
+#          content_block_delta i *     zero or more, each of a delta type its block admits
+#          content_block_stop i ) *
+#        message_delta +               usage.output_tokens (cumulative); delta.stop_reason null or pinned, once set
+#                                      never changed or withdrawn, set on the last one
+#        message_stop                  exactly once, the last event
+#    `ping` anywhere before message_stop; an `error` event makes the call an ERROR; any other event type is
+#    UNSUPPORTED (the provider documents that new event types may appear: they are not silently accepted here);
+#    a delta or stop for an index that is not the open block (never opened, already closed: an orphan), a second or
+#    out-of-order start, a block left open, content after message_delta, any frame after message_stop is INVALID;
+#  * counts are non-negative integers (never bool, float, string or null; a missing field is never taken as zero);
+#    cumulative figures never go down (message_start's figures included); the optional `cache_creation` TTL split
+#    (ephemeral_5m_input_tokens / ephemeral_1h_input_tokens) never exceeds cache_creation_input_tokens;
+#  * a usage figure the price table does not price - server tool use, a service tier other than standard, any other
+#    non-zero count, any other cache_creation count - is UNSUPPORTED (check_request refuses the requests that cause
+#    them, so an answer reporting them is not the call this gateway bounded);
+#  * plausibility: the generated content the answer itself carries (text, thinking, tool input JSON; not the opaque
+#    signature or redacted thinking) is at most `output_bytes_per_token` UTF-8 bytes per reported output token. A
+#    deliberately generous BOUND (natural text and code average about 4 bytes a token), never an estimate: it can
+#    only make an answer INVALID (booked at its maximum), never lower a charge.
+# Stop reasons (rationale): end_turn, max_tokens, stop_sequence, tool_use, pause_turn, refusal and
+# model_context_window_exceeded are the provider's documented terminal reasons; each ends a turn whose usage is
+# final. The repository itself produces or reads end_turn, tool_use and max_tokens (adapters/scripted_agent.py,
+# adapters/pi/channel.py). Any other value - invented, misspelled, or a newer one - is UNSUPPORTED.
 USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 SPLIT_FIELDS = ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
 COMPLETE, INCOMPLETE, INVALID, ERROR, UNSUPPORTED, TRANSPORT_ERROR = (
     "COMPLETE", "INCOMPLETE", "INVALID", "ERROR", "UNSUPPORTED", "TRANSPORT_ERROR")
 MEASURED, MAXIMUM = "MEASURED", "MAXIMUM"           # what a settlement rests on (the registry records it)
+
+
+@dataclass(frozen=True)
+class ProviderProtocol:
+    """The provider protocol a measured settlement requires (see the rules above). Changing it is a reviewed code
+    change with its fixture; nothing at run time (a header, a response, a configuration file) extends it."""
+    version: str
+    anthropic_version: str
+    stream_events: frozenset
+    block_deltas: Mapping[str, frozenset]           # content block type -> the delta types it admits
+    stop_reasons: frozenset
+    service_tiers: frozenset                        # usage.service_tier values the price table prices (None: absent)
+    output_bytes_per_token: int
+
+
+PROTOCOL = ProviderProtocol(
+    version="anthropic-messages/2023-06-01/asmh-cp24",
+    anthropic_version="2023-06-01",
+    stream_events=frozenset({"message_start", "content_block_start", "content_block_delta", "content_block_stop",
+                             "message_delta", "message_stop", "ping", "error"}),
+    block_deltas=types.MappingProxyType({
+        "text": frozenset({"text_delta"}),            # citations_delta needs document/search blocks: refused
+        "tool_use": frozenset({"input_json_delta"}),
+        "thinking": frozenset({"thinking_delta", "signature_delta"}),
+        "redacted_thinking": frozenset()}),
+    stop_reasons=frozenset({"end_turn", "max_tokens", "stop_sequence", "tool_use", "pause_turn", "refusal",
+                            "model_context_window_exceeded"}),
+    service_tiers=frozenset({None, "standard"}),
+    output_bytes_per_token=64)
+_DELTA_TYPES = frozenset().union(*PROTOCOL.block_deltas.values())
 
 
 @dataclass(frozen=True)
@@ -280,6 +349,13 @@ def _count(x: Any) -> bool:
     return isinstance(x, int) and not isinstance(x, bool) and x >= 0
 
 
+def _zero(x: Any) -> bool:
+    """An unpriced usage figure that costs nothing: null, a numeric zero, or an object of such."""
+    if x is None or (isinstance(x, (int, float)) and not isinstance(x, bool) and x == 0):
+        return True
+    return isinstance(x, dict) and all(_zero(v) for v in x.values())
+
+
 class _Bad(Exception):
     def __init__(self, status: str, reason: str):
         super().__init__(reason)
@@ -287,7 +363,8 @@ class _Bad(Exception):
 
 
 def _take(u: Any, where: str, partial: dict, required: tuple[str, ...] = ()) -> dict:
-    """The billing counts of one usage object (validated); invalid -> _Bad(INVALID); missing required -> INCOMPLETE."""
+    """The billing counts of one usage object (validated); invalid -> _Bad(INVALID); missing required -> INCOMPLETE;
+    a figure the pinned price table does not price -> UNSUPPORTED."""
     if not isinstance(u, dict):
         raise _Bad(INCOMPLETE if u is None else INVALID,
                    f"{where}: usage is {'absent' if u is None else 'not an object'}")
@@ -307,6 +384,20 @@ def _take(u: Any, where: str, partial: dict, required: tuple[str, ...] = ()) -> 
                 if not _count(cc[k]):
                     raise _Bad(INVALID, f"{where}: usage.cache_creation.{k} is {cc[k]!r}, not a non-negative integer")
                 out[k] = cc[k]
+        for k, v in cc.items():
+            if k not in SPLIT_FIELDS and not _zero(v):
+                raise _Bad(UNSUPPORTED, f"{where}: usage.cache_creation.{k} = {v!r} is not priced by the pinned "
+                                        f"protocol {PROTOCOL.version}")
+    for k, v in u.items():
+        if k in USAGE_FIELDS or k == "cache_creation":
+            continue
+        if k == "service_tier":
+            if not (v is None or isinstance(v, str)) or v not in PROTOCOL.service_tiers:
+                raise _Bad(UNSUPPORTED, f"{where}: usage.service_tier {v!r} is not priced by the pinned protocol "
+                                        f"{PROTOCOL.version}")
+        elif not _zero(v):
+            raise _Bad(UNSUPPORTED, f"{where}: usage.{k} = {v!r} is not priced by the pinned protocol "
+                                    f"{PROTOCOL.version} (unpriced spend: never settled below the maximum)")
     missing = [k for k in required if k not in out]
     if missing:
         raise _Bad(INCOMPLETE, f"{where}: usage lacks {', '.join(missing)} (never taken as zero)")
@@ -322,6 +413,71 @@ def _final(u: dict, where: str) -> dict:
         raise _Bad(INVALID, f"{where}: the cache_creation TTL split exceeds cache_creation_input_tokens "
                             f"(contradictory usage)")
     return dict(u)
+
+
+def _stop_reason(v: Any, where: str) -> str | None:
+    """A pinned stop reason, or None (not set yet); anything else is not a final answer of the pinned protocol."""
+    if v is None:
+        return None
+    if not isinstance(v, str):
+        raise _Bad(INVALID, f"{where}: stop_reason {v!r} is not a string")
+    if not v:
+        raise _Bad(INCOMPLETE, f"{where}: stop_reason is empty")
+    if v not in PROTOCOL.stop_reasons:
+        raise _Bad(UNSUPPORTED, f"{where}: stop_reason {v[:80]!r} is not a terminal reason of the pinned protocol "
+                                f"{PROTOCOL.version}")
+    return v
+
+
+def _stop_sequence(v: Any, where: str) -> None:
+    if v is not None and not isinstance(v, str):
+        raise _Bad(INVALID, f"{where}: stop_sequence {v!r} is neither null nor a string")
+
+
+def _text_bytes(obj: dict, key: str, where: str) -> int:
+    v = obj.get(key, "")
+    if not isinstance(v, str):
+        raise _Bad(INVALID, f"{where}: {key} is {type(v).__name__}, not a string")
+    return len(v.encode("utf-8"))
+
+
+def _block(b: Any, where: str) -> int:
+    """A content block of a pinned type; the generated bytes it carries."""
+    if not isinstance(b, dict) or not isinstance(b.get("type"), str):
+        raise _Bad(INVALID, f"{where}: a content block is not a typed object")
+    kind = b["type"]
+    if kind not in PROTOCOL.block_deltas:
+        raise _Bad(UNSUPPORTED, f"{where}: content block type {kind[:80]!r} is not in the pinned protocol "
+                                f"{PROTOCOL.version}")
+    if kind == "text":
+        return _text_bytes(b, "text", where)
+    if kind == "thinking":
+        return _text_bytes(b, "thinking", where)
+    if kind == "tool_use":
+        return len(json.dumps(b.get("input", {}), separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+    return 0                                          # redacted_thinking: opaque, not generated text
+
+
+def _delta(d: Any, kind: str, where: str) -> int:
+    """A content delta its open block admits; the generated bytes it carries."""
+    if not isinstance(d, dict) or not isinstance(d.get("type"), str):
+        raise _Bad(INVALID, f"{where}: the delta is not a typed object")
+    dt = d["type"]
+    if dt not in _DELTA_TYPES:
+        raise _Bad(UNSUPPORTED, f"{where}: delta type {dt[:80]!r} is not in the pinned protocol {PROTOCOL.version}")
+    if dt not in PROTOCOL.block_deltas[kind]:
+        raise _Bad(INVALID, f"{where}: a {dt} for a {kind} block (contradictory frame)")
+    key = {"text_delta": "text", "input_json_delta": "partial_json", "thinking_delta": "thinking",
+           "signature_delta": "signature"}[dt]
+    n = _text_bytes(d, key, where)
+    return 0 if dt == "signature_delta" else n
+
+
+def _plausible(u: dict, generated: int, where: str) -> None:
+    if generated > u["output_tokens"] * PROTOCOL.output_bytes_per_token:
+        raise _Bad(INVALID, f"{where}: reported output_tokens {u['output_tokens']} is below what the answer carries "
+                            f"({generated} bytes of generated content > {PROTOCOL.output_bytes_per_token} bytes a "
+                            f"token: low reported usage)")
 
 
 def _sse_events(text: str) -> tuple[list[tuple[str | None, str]], bool]:
@@ -351,11 +507,25 @@ def _sse_events(text: str) -> tuple[list[tuple[str | None, str]], bool]:
     return events, not (pending or open_event)
 
 
+def _start_message(msg: dict) -> None:
+    """message_start's message: an assistant message with no content and no stop reason yet."""
+    if "type" in msg and msg["type"] != "message":
+        raise _Bad(INVALID, f"message_start carries a {msg['type']!r}, not a message")
+    if "role" in msg and msg["role"] != "assistant":
+        raise _Bad(INVALID, f"message_start carries role {msg['role']!r}, not assistant")
+    if "content" in msg and msg["content"] != []:
+        raise _Bad(INVALID, "message_start carries content (content arrives in content blocks)")
+    if msg.get("stop_reason") is not None:
+        raise _Bad(INVALID, "message_start already carries a stop_reason (contradictory frame)")
+
+
 def _assess_sse(text: str, partial: dict) -> dict:
     events, terminated = _sse_events(text)
     started = stopped = False
     start_u: dict | None = None
-    deltas: list[tuple[dict, Any]] = []
+    deltas: list[dict] = []
+    stop: str | None = None
+    blocks, open_i, open_kind, generated = 0, None, "", 0
     for name, raw in events:
         try:
             ev = json.loads(raw)
@@ -364,40 +534,75 @@ def _assess_sse(text: str, partial: dict) -> dict:
         if not isinstance(ev, dict) or not isinstance(ev.get("type"), str):
             raise _Bad(INVALID, "a stream event's data is not an event object")
         t = ev["type"]
-        if name is not None and name != t:
-            raise _Bad(INVALID, f"stream event named {name!r} carries a {t!r} event (contradictory frame)")
+        if name is None:
+            raise _Bad(INVALID, f"a {t[:80]!r} event without its event name (unnamed frame)")
+        if name != t:
+            raise _Bad(INVALID, f"stream event named {name[:80]!r} carries a {t[:80]!r} event (contradictory frame)")
         if stopped:
-            raise _Bad(INVALID, f"a {t!r} event after message_stop (duplicate or stale frame)")
+            raise _Bad(INVALID, f"a {t[:80]!r} event after message_stop (duplicate or stale frame)")
         if t == "error":
             raise _Bad(ERROR, "the stream carries an error event")
+        if t not in PROTOCOL.stream_events:
+            raise _Bad(UNSUPPORTED, f"event type {t[:80]!r} is not in the pinned protocol {PROTOCOL.version}")
+        if t == "ping":
+            continue
         if t == "message_start":
             if started:
                 raise _Bad(INVALID, "a second message_start (duplicate or stale frame)")
             msg = ev.get("message")
             started = True
+            if isinstance(msg, dict):
+                _start_message(msg)
             start_u = _take(msg.get("usage") if isinstance(msg, dict) else None, "message_start", partial,
                             required=("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
             continue
         if not started:
-            if t == "ping":
-                continue
             raise _Bad(INVALID, f"a {t!r} event before message_start")
-        if t == "ping":
-            continue
-        if t.startswith("content_block_"):
-            if deltas:
-                raise _Bad(INVALID, f"a {t!r} event after message_delta (out of order)")
-            continue
-        if t == "message_delta":
-            u = _take(ev.get("usage"), "message_delta", partial, required=("output_tokens",))
-            d = ev.get("delta")
-            deltas.append((u, d.get("stop_reason") if isinstance(d, dict) else None))
-            continue
         if t == "message_stop":
+            if open_i is not None:
+                raise _Bad(INVALID, f"message_stop while content block {open_i} is open")
             stopped = True
             continue
-        if "usage" in ev:
-            raise _Bad(INVALID, f"an unrecognised {t!r} event carries usage")
+        if t == "message_delta":
+            if open_i is not None:
+                raise _Bad(INVALID, f"message_delta while content block {open_i} is open (out of order)")
+            d = ev.get("delta")
+            if not isinstance(d, dict):
+                raise _Bad(INVALID, "a message_delta without its delta object")
+            u = _take(ev.get("usage"), "message_delta", partial, required=("output_tokens",))
+            sr = _stop_reason(d.get("stop_reason"), "message_delta")
+            _stop_sequence(d.get("stop_sequence"), "message_delta")
+            if stop is not None and sr != stop:
+                raise _Bad(INVALID, f"message_delta stop_reason {sr!r} conflicts with {stop!r} reported earlier "
+                                    f"(contradictory frame)")
+            stop = sr
+            deltas.append(u)
+            continue
+        # content_block_start / content_block_delta / content_block_stop
+        if deltas:
+            raise _Bad(INVALID, f"a {t!r} event after message_delta (out of order)")
+        i = ev.get("index")
+        if not isinstance(i, int) or isinstance(i, bool):
+            raise _Bad(INVALID, f"a {t!r} event without an integer index")
+        if t == "content_block_start":
+            if open_i is not None:
+                raise _Bad(INVALID, f"content block {i} starts while block {open_i} is open (interleaved or "
+                                    f"duplicate frame)")
+            if i != blocks:
+                raise _Bad(INVALID, f"content_block_start for index {i} where index {blocks} is next (blocks start "
+                                    f"in order 0, 1, 2 ...: a duplicate, skipped or reordered frame)")
+            cb = ev.get("content_block")
+            generated += _block(cb, f"content_block_start {i}")
+            open_i, open_kind, blocks = i, cb["type"], blocks + 1
+        elif t == "content_block_delta":
+            if i != open_i:
+                raise _Bad(INVALID, f"content_block_delta for index {i}, which is not the open block (never "
+                                    f"opened or already closed: an orphan frame)")
+            generated += _delta(ev.get("delta"), open_kind, f"content_block_delta {i}")
+        else:
+            if i != open_i:
+                raise _Bad(INVALID, f"content_block_stop for index {i}, which is not the open block")
+            open_i, open_kind = None, ""
     if not started:
         raise _Bad(INCOMPLETE, "the stream has no message_start")
     if not deltas:
@@ -407,16 +612,17 @@ def _assess_sse(text: str, partial: dict) -> dict:
     if not terminated:
         raise _Bad(INCOMPLETE, "the stream ends inside an event (cut)")
     final = dict(start_u or {})
-    for u, _ in deltas:                                   # cumulative: never below what an earlier frame reported
+    for u in deltas:                                      # cumulative: never below what an earlier frame reported
         for k, v in u.items():
             if k in USAGE_FIELDS and v < final.get(k, 0):
                 raise _Bad(INVALID, f"message_delta usage.{k} {v} is below the {final[k]} reported earlier "
                                     f"(stale or contradictory frame)")
             final[k] = v
-    stop = deltas[-1][1]
-    if not isinstance(stop, str) or not stop:
+    if stop is None:
         raise _Bad(INCOMPLETE, "the last message_delta has no stop_reason")
-    return _final(final, "stream")
+    out = _final(final, "stream")
+    _plausible(out, generated, "stream")
+    return out
 
 
 def _assess_json(body: bytes, partial: dict) -> dict:
@@ -431,15 +637,36 @@ def _assess_json(body: bytes, partial: dict) -> dict:
     u = _take(doc.get("usage"), "message", partial)
     if doc.get("type") != "message":
         raise _Bad(UNSUPPORTED, f"the JSON answer is not a message (type {doc.get('type')!r})")
-    stop = doc.get("stop_reason")
-    if not isinstance(stop, str) or not stop:
+    if "role" in doc and doc["role"] != "assistant":
+        raise _Bad(INVALID, f"the message's role is {doc['role']!r}, not assistant")
+    generated = 0
+    if "content" in doc:
+        if not isinstance(doc["content"], list):
+            raise _Bad(INVALID, "the message's content is not a list of blocks")
+        for n, b in enumerate(doc["content"]):
+            generated += _block(b, f"message content[{n}]")
+    stop = _stop_reason(doc.get("stop_reason"), "message")
+    if stop is None:
         raise _Bad(INCOMPLETE, "the message has no stop_reason (not a final message)")
-    return _final(u, "message")
+    _stop_sequence(doc.get("stop_sequence"), "message")
+    out = _final(u, "message")
+    _plausible(out, generated, "message")
+    return out
+
+
+def check_protocol_headers(headers: Mapping[str, str]) -> None:
+    """The request asks for the pinned protocol version (anthropic-version absent: the gateway sets it), else
+    PolicyDenied: an answer in another version's protocol could not be assessed against PROTOCOL."""
+    for k, v in headers.items():
+        if k.lower() == "anthropic-version" and v != PROTOCOL.anthropic_version:
+            raise PolicyDenied(f"anthropic-version {str(v)[:80]!r} is not the pinned provider protocol "
+                               f"{PROTOCOL.anthropic_version} ({PROTOCOL.version})")
 
 
 def assess_usage(status: int, content_type: str, body: bytes) -> UsageVerdict:
-    """Checkpoint 23 CP22-01: whether a provider answer proves the call's cost (see the rules above). Only a COMPLETE
-    verdict may settle a call below its reserved maximum."""
+    """Checkpoint 23 CP22-01 / checkpoint 24 CP23-03: whether a provider answer proves the call's cost under the
+    pinned protocol (PROTOCOL; the rules above). Only a COMPLETE verdict may settle a call below its reserved
+    maximum."""
     partial: dict[str, int] = {}
     ctype = (content_type or "").split(";")[0].strip().lower()
     try:
@@ -746,6 +973,7 @@ class ModelGateway:
             return 403, "application/json", json.dumps({"error": {"type": "gateway_refused",
                                                                   "message": why}}).encode()
         try:
+            check_protocol_headers(headers)              # CP23-03: only the pinned protocol version is forwarded
             model, max_tokens = check_request(self.cfg, path, body)
         except (PolicyDenied, ValidationError) as e:
             self._log(UsageRecord(time.time(), path, "", 403, 0.0, 0.0, refused=str(e)), sink)
@@ -781,11 +1009,12 @@ class ModelGateway:
                 status, ctype, rbody = self.transport(path, fwd, body)
         except Exception as e:                       # noqa: BLE001 - outcome unknown: keep the full reservation
             charged = self.budget.settle(reserve, float("nan"))
-            self._settle_authority(authority, ticket, charged, MAXIMUM)
+            problem = self._settle_authority(authority, ticket, charged, MAXIMUM)
             self._log(UsageRecord(time.time(), path, model, 502, reserve, charged,
                                   refused=f"upstream: {type(e).__name__}",
                                   usage_status=TRANSPORT_ERROR, usage_problem=f"transport: {type(e).__name__}",
-                                  uncertain_usd=charged), sink)
+                                  uncertain_usd=charged, basis=MAXIMUM, usage_protocol=PROTOCOL.version,
+                                  settlement_problem=problem), sink)
             return 502, "application/json", json.dumps({"error": {"type": "gateway_upstream_error",
                                                                   "message": type(e).__name__}}).encode()
         # checkpoint 23 CP22-01: below the maximum only on COMPLETE usage; otherwise the maximum (or the valid
@@ -799,26 +1028,32 @@ class ModelGateway:
             shown = actual_usd(verdict.partial, price, unsplit_write_factor=CACHE_WRITE_FACTOR)
             charged = self.budget.settle(reserve, max(reserve, shown))
             basis, uncertain = MAXIMUM, max(charged - shown, 0.0)
-        self._settle_authority(authority, ticket, charged, basis)
+        problem = self._settle_authority(authority, ticket, charged, basis)
         figures = {k: v for k, v in (verdict.usage or verdict.partial).items()
                    if k in USAGE_FIELDS or k in SPLIT_FIELDS}
         self._log(UsageRecord(time.time(), path, model, status, reserve, charged, usage_reported=verdict.complete,
                               over_reservation=charged > reserve + 1e-12, usage_status=verdict.status,
-                              usage_problem=verdict.reason, uncertain_usd=round(uncertain, 12), **figures), sink)
+                              usage_problem=verdict.reason, uncertain_usd=round(uncertain, 12), basis=basis,
+                              usage_protocol=PROTOCOL.version, settlement_problem=problem, **figures), sink)
         return status, ctype, rbody
 
     def _settle_authority(self, authority: "Authority | None", ticket: str | None, charged: float,
-                          basis: str) -> None:
+                          basis: str) -> str:
         """Settle the aggregate account with this gateway's charge, once per ticket, with what it rests on (`basis`
         MEASURED: complete usage; MAXIMUM: booked at the maximum, usage unproven). A settlement that cannot be
-        recorded (registry unwritable) leaves the call held at its maximum there (never released, never counted
-        twice); the provider's answer is still returned, since the call happened."""
+        recorded (registry refused or unwritable, an I/O error: checkpoint 24 CP23-03, any failure, not only a
+        refusal) leaves the call held at its maximum there (never released, never counted twice, never retried with
+        a lower figure) and is returned as the record's `settlement_problem`; the provider's answer is still
+        returned, since the call happened."""
         if authority is None or ticket is None:
-            return
+            return ""
         try:
             authority.settle(ticket, charged, basis=basis)
-        except PolicyDenied:
+        except Exception as e:                       # noqa: BLE001 - the maximum stays held in the account
             self.unsettled += 1
+            return (f"aggregate settlement not recorded ({type(e).__name__}: {str(e)[:300]}); the call stays held "
+                    f"at its maximum in the reservation's account")
+        return ""
 
     def serve(self, host: str, port: int) -> ThreadingHTTPServer:
         gw = self
