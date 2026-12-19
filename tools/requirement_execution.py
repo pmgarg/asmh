@@ -41,7 +41,7 @@ PROPS = ("asmh.commit", "asmh.tree", "asmh.dirty")
 
 def git(root: Path, *args: str) -> str | None:
     r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
-    return r.stdout.strip() if r.returncode == 0 else None
+    return r.stdout.rstrip() if r.returncode == 0 else None     # rstrip: porcelain lines start with a space
 
 
 def is_output(path: str) -> bool:
@@ -57,10 +57,10 @@ def dirty_paths(root: Path) -> list[str]:
 
 def provenance(root: Path = ROOT) -> dict[str, str]:
     """The commit and tree a test run is about to execute, and whether the work tree differs from them (any change
-    outside the evidence directory makes the run's tree unknown)."""
+    outside the checklist outputs and the evidence directory makes the run's tree unknown)."""
     commit = git(root, "rev-parse", "HEAD") or ""
     tree = git(root, "rev-parse", "HEAD^{tree}") or ""
-    dirty = [p for p in dirty_paths(root) if not p.startswith(EVIDENCE_DIR + "/")]
+    dirty = [p for p in dirty_paths(root) if not is_output(p)]     # the evidence and checklist outputs are not code
     out = {"asmh.commit": commit, "asmh.tree": tree, "asmh.dirty": "true" if dirty or not commit else "false"}
     for k in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA", "GITHUB_REPOSITORY", "GITHUB_WORKFLOW"):
         if os.environ.get(k):

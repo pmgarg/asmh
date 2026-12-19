@@ -219,9 +219,19 @@ def test_positive_exact_mapped_executed_test_is_validated_and_counted_done(repo)
 
 
 def test_evidence_recorded_before_the_outputs_commit_still_binds_the_candidate(repo):
+    import requirement_execution as RE
+    out = repo.root / "candidates/integration/phase1-requirement-checklist.md"
+    out.write_text("v1\n", encoding="utf-8")
+    repo.commit("an earlier checklist output")
+    out.write_text("v2\n", encoding="utf-8")            # a modified TRACKED output (first porcelain line " M ...")
+    assert RE.provenance(repo.root)["asmh.dirty"] == "false"
     repo.ingest(repo.junit(BOTH))
+    assert RE.provenance(repo.root)["asmh.dirty"] == "false"   # the record written by ingest is an output too
+    assert repo.rows()["FR-XX-01"]["status"] == "VALIDATED"
     repo.commit("checklist outputs only")             # only the evidence/output files change: same code tree
     assert repo.rows()["FR-XX-01"]["status"] == "VALIDATED"
+    (repo.root / "asmh/x.py").write_text("X = 5\n", encoding="utf-8")
+    assert RE.provenance(repo.root)["asmh.dirty"] == "true"    # a code change is not an output
 
 
 # ------------------------------------------------------------------------------------------------ fail-closed cases
