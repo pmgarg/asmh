@@ -833,6 +833,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         p, rec, op, agents = F.trial(store, evidence=evidence, rounds=rounds, work=work / "w", merges=True,
                                      policy_bundle=policy_bundle, dev_qa=True, source_review=port, persistent=True,
                                      resume=carry, conductor_opts=dict(conductor_opts),
+                                     data_protection=lambda plane: _data_protection(report, plane, producer),
                                      log_anchor=TR.log_anchor_of(state, reservation), requirement_review=channel,
                                      **plane(allowance, trial_budget, gateways))
     except BaseException as exc:         # run 39: a crash inside the trial still reports the spend and the error
@@ -872,6 +873,18 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                         pass
             report_path.parent.mkdir(parents=True, exist_ok=True)
             report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+
+
+def _data_protection(report: dict, plane, producer):
+    """Checkpoint 24 round 4 (S1.13.1/S1.13.4): the production root's data protection in DEVELOPMENT mode, from the
+    runner's data-protection deployment file ($ASMH_DATA_PROTECTION_CONFIG; asmh.evals.deployment). Composed when the
+    owner's file, volumes and custodian key are there; otherwise every missing piece is recorded in the report (never
+    silently): this development run then holds synthetic or public data only."""
+    from asmh.evals import deployment as D
+    st = D.compose_data_protection(plane.cp, os.environ.get(D.DATA_PROTECTION_ENV), qualified=False, checkout=ROOT,
+                                   signer=getattr(producer, "signer", None))
+    report["data_protection"] = st.as_report()
+    return st
 
 
 def _spend_report(report: dict, gateways: list) -> None:

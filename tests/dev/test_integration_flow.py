@@ -3259,7 +3259,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
           policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None,
-          log_anchor=None, requirement_review=None):
+          log_anchor=None, requirement_review=None, data_protection=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3299,6 +3299,9 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     first agent run (cp.dependency_controller, so an agent's dependency.add reaches it through the proposal pipeline),
     the verifier installs admitted closures through it (VerifierService(dependencies=ctl.install), on the microVM
     executor too) and the merge checks recheck the merge tree's admissions (dependency_check_of). Needs a policy engine.
+    `data_protection` (checkpoint 24 round 4): fn(platform) called on the new plane before anything is written: the
+    production root's data-protection composition (asmh.evals.deployment.compose_data_protection), whose status a
+    development run records in its report (tests/dev/kvm_real_model_trial.py).
     `evidence` may be a ProjectEvidencePath (B's deployed signer path: evidence_path_from_client per project).
     `test_review`: fn(p, inner human port) -> asmh.evals.test_review_packet.QualificationTestReview (CP19-05): the
     human TEST_REVIEW qualification path composed as on the production runner (its worker requests the reviews of
@@ -3350,6 +3353,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
                      "requirement_review_dir": requirement_review.review_dir}
                     if requirement_review is not None else {}))
     p.requirement_review = requirement_review
+    if data_protection is not None:        # the production root's data protection, before the plane's first write
+        p.data_protection = data_protection(p)
     store._clock = p.clock.dt              # one clock for the store's outbox stamps and the plane (both wall time live)
     if log_anchor is not None and not resume:
         p.recovery = p.cp.start()          # F-core-02: the anchor's first bootstrap binds the empty trial store

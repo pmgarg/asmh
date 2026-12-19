@@ -1,0 +1,289 @@
+"""The production composition root of a qualified-trial deployment (checkpoint 24 round 4; S1.13.1, S1.13.2, S1.13.4,
+S1.18.1): what the deployment's own configuration composes onto the control plane before
+``asmh.evals.production.QualifiedTrialRunner`` runs a trial, and what a development run reports when the owner's
+pieces are not there.
+
+Data protection (NFR-PR-01/02/03/04/07). ``compose_data_protection(cp, config_path, ...)`` reads the deployment's
+data-protection file (``$ASMH_DATA_PROTECTION_CONFIG``, format ``asmh-data-protection-deployment/1``) and calls
+``ControlPlane.compose_data_protection`` with it: per-project KMS and protected store under ``data_root``, retention and
+legal holds (LifecycleJob), the BackupSchedule over the state store and the protected data, the KMS key backup at the
+SEPARATE custodian target under the custodian's key, and the evidence, artifact, log and temporary roots of the
+boundary. ``trial_maintenance(cp, project_id)`` gives the conductor the trial project's maintenance jobs AND the
+operations project's (``data_lifecycle``, ``kms_backup``, ``backup``, ``restore_drill``, ``data_protection_check``),
+so the production runner itself runs the daily backup and the monthly restore drill.
+
+QA signer register (FR-VR-32/36, K07). ``ProtectedQaSigners(path, checkout=...)`` is the ``qa_signers`` port of D's
+ProductValidation: the owner-provisioned ``governance/reviewers/qa-signers.json`` as the workflow fetched it from the
+PROTECTED governance ref to the runner's temp directory (``$ASMH_QA_SIGNER_REGISTER``), re-read at every use. The
+dispatched checkout's copy is never the trust anchor. ``production_verification_plane_of`` composes D's verification
+plane with it, and refuses while the register has no ACTIVE entry of the required use.
+
+Owner-provided pieces (never created here): the dm-crypt volume(s) holding every path of the data-protection file;
+the KMS custodian key file (32 random bytes, mode 0600, outside the checkout, on another volume than the data); the
+custodian target directory on a volume separate from the data, backups and drills; the QA signer register entry (the
+QA person's OpenSSH Ed25519 public key, use QUALIFIED, added by the owner through the key ceremony).
+
+Fail closed. A QUALIFIED composition (``qualified=True``) raises PolicyDenied naming the exact missing configuration;
+a DEVELOPMENT composition returns the same problems in its status (and logs them as a warning), so a development run
+records the gap explicitly in its report and continues on synthetic or public data only.
+
+Trust anchors: the data-protection file and the custodian key are the deployment's (runner service user, outside the
+checkout); the encryption check reads the kernel's mount table and the dm device tree (never a flag); the QA register
+is the protected governance ref's copy. Probes (tests/dev/test_at_production_root.py): ABSENT (no file, no key, no
+register), EMPTY (an empty register, an empty key file), OLDER COPY / ALTERNATE PATH (a register or key inside the
+dispatched checkout), ALTERED (a register entry whose key id is not its key's fingerprint; a key file readable by
+others).
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import stat
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from asmh.core.api import PolicyDenied
+
+DATA_PROTECTION_ENV = "ASMH_DATA_PROTECTION_CONFIG"
+QA_REGISTER_ENV = "ASMH_QA_SIGNER_REGISTER"
+DATA_PROTECTION_FORMAT = "asmh-data-protection-deployment/1"
+CUSTODIAN_KEY_BYTES = 32
+# the boundary paths of the data-protection file, each with the owner action that provides it
+PATH_KEYS: Mapping[str, str] = {
+    "data_root": "the KMS and protected data store directory, on the owner's dm-crypt volume",
+    "backups_root": "the daily backup target, on the owner's dm-crypt volume",
+    "drills_root": "the restore-drill scratch directory, on the owner's dm-crypt volume",
+    "evidence_root": "the evidence stores, on the owner's dm-crypt volume",
+    "artifacts_root": "the artifact stores, on the owner's dm-crypt volume",
+    "logs_dir": "the sealed plane logs, on the owner's dm-crypt volume",
+    "temp_dir": "the plane's temporary files (TMPDIR of the runner service), on the owner's dm-crypt volume",
+    "kms_custody_root": "the KMS custodian target, on a dm-crypt volume SEPARATE from data, backups and drills",
+}
+KEY_FILE = "kms_custodian_key_file"
+OPERATIONS_PROJECT = "operations_project"
+# the operations project's jobs a qualified trial needs from the production root (NFR-PR-02/07, Fpolicy-05)
+DATA_PROTECTION_JOBS = ("backup", "data_lifecycle", "data_protection_check", "kms_backup", "restore_drill")
+
+log = logging.getLogger("asmh.deployment")
+
+
+def _inside(path: Path, checkout: Path | str | None) -> bool:
+    if checkout is None:
+        return False
+    try:
+        return path.resolve().is_relative_to(Path(checkout).resolve())
+    except OSError:
+        return True
+
+
+@dataclass
+class DataProtectionStatus:
+    """What the production root composed: ``composed`` (ControlPlane.compose_data_protection ran), ``problems`` (empty:
+    data protection holds), ``config`` (the file it read) and the operations project. A development run puts
+    ``as_report()`` in its report (the gap recorded explicitly)."""
+    qualified: bool
+    composed: bool = False
+    problems: list[str] = field(default_factory=list)
+    config: str | None = None
+    operations_project: str | None = None
+
+    def as_report(self) -> dict[str, Any]:
+        return {"qualified": self.qualified, "composed": self.composed, "problems": list(self.problems),
+                "config": self.config, "operations_project": self.operations_project,
+                "holds": self.composed and not self.problems}
+
+
+def data_protection_config_problems(config_path: str | os.PathLike | None, *,
+                                    checkout: Path | str | None) -> tuple[dict[str, Any] | None, list[str]]:
+    """(the parsed data-protection file or None, its problems). Every problem names the exact configuration missing
+    and the owner's action that provides it."""
+    if not config_path or not str(config_path).strip():
+        return None, [f"OWNER: no data-protection deployment file (${DATA_PROTECTION_ENV}, format "
+                      f"{DATA_PROTECTION_FORMAT}: {OPERATIONS_PROJECT}, {', '.join(PATH_KEYS)}, {KEY_FILE})"]
+    p = Path(config_path).expanduser()
+    if _inside(p, checkout):
+        return None, [f"${DATA_PROTECTION_ENV} names a file inside the dispatched checkout ({p}): the deployment's "
+                      "file lives outside it (the runner service's configuration)"]
+    if not p.is_file():
+        return None, [f"OWNER: the data-protection deployment file {p} does not exist"]
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return None, [f"the data-protection deployment file {p} is not readable JSON ({type(e).__name__})"]
+    if not isinstance(doc, dict) or doc.get("format") != DATA_PROTECTION_FORMAT:
+        return None, [f"the data-protection deployment file {p} is not {DATA_PROTECTION_FORMAT}"]
+    out = []
+    if not isinstance(doc.get(OPERATIONS_PROJECT), str) or not doc[OPERATIONS_PROJECT].startswith("prj_"):
+        out.append(f"OWNER: {OPERATIONS_PROJECT} (the project id the lifecycle, backup and drill records are kept in)")
+    for k, what in PATH_KEYS.items():
+        v = doc.get(k)
+        if not isinstance(v, str) or not os.path.isabs(v):
+            out.append(f"OWNER: {k}: {what} (an absolute path)")
+        elif _inside(Path(v), checkout):
+            out.append(f"{k} ({v}) lies inside the dispatched checkout")
+    out += _key_file_problems(doc.get(KEY_FILE), checkout)
+    return doc, out
+
+
+def _key_file_problems(path: Any, checkout: Path | str | None) -> list[str]:
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return [f"OWNER: {KEY_FILE}: the KMS custodian key file ({CUSTODIAN_KEY_BYTES} random bytes, mode 0600, "
+                "outside the checkout, on another volume than the data)"]
+    p = Path(path)
+    if _inside(p, checkout):
+        return [f"{KEY_FILE} ({path}) lies inside the dispatched checkout: never a custodian key"]
+    try:
+        st = p.stat()
+    except OSError:
+        return [f"OWNER: {KEY_FILE} ({path}) does not exist (the custodian key ceremony has not provided it)"]
+    if not stat.S_ISREG(st.st_mode):
+        return [f"{KEY_FILE} ({path}) is not a regular file"]
+    if st.st_mode & 0o077:
+        return [f"{KEY_FILE} ({path}) is readable or writable by others (mode {oct(st.st_mode & 0o777)}): 0600 only"]
+    if st.st_size != CUSTODIAN_KEY_BYTES:
+        return [f"{KEY_FILE} ({path}) holds {st.st_size} bytes, not a {CUSTODIAN_KEY_BYTES}-byte custodian key"]
+    return []
+
+
+def compose_data_protection(cp: Any, config_path: str | os.PathLike | None, *, signer: Any, qualified: bool,
+                            checkout: Path | str | None, owner_authorizer: Callable[..., Any] | None = None,
+                            encryption_status: Callable[..., Any] | None = None,
+                            retention_days: Mapping[tuple[str, str], int] | None = None) -> DataProtectionStatus:
+    """Compose the deployment's data protection onto `cp` from its data-protection file (module doc). `signer`: the
+    lifecycle manager's signing service (deletion proofs); `owner_authorizer`: the owner's key-operation verifier;
+    `encryption_status`: the composed encryption check port (default: the kernel mount table,
+    asmh.security.data_protection.encryption_status). Qualified: PolicyDenied while anything is missing or
+    data_protection_problems() is non-empty. Development: the status carries the problems (logged, never silent)."""
+    status = DataProtectionStatus(qualified=bool(qualified), config=None if not config_path else os.fspath(config_path))
+    doc, problems = data_protection_config_problems(config_path, checkout=checkout)
+    if signer is None:
+        problems.append("no lifecycle manager signing service is composed (its signed deletion proofs, NFR-PR-02)")
+    if not problems:
+        key = Path(doc[KEY_FILE]).read_bytes()
+        status.operations_project = doc[OPERATIONS_PROJECT]
+        cp.compose_data_protection(
+            data_root=doc["data_root"], signer=signer, operations_project=doc[OPERATIONS_PROJECT],
+            backups_root=doc["backups_root"], drills_root=doc["drills_root"],
+            kms_custody_root=doc["kms_custody_root"], kms_custodian_key=key, evidence_root=doc["evidence_root"],
+            artifacts_root=doc["artifacts_root"], temp_dir=doc["temp_dir"], logs_dir=doc["logs_dir"],
+            owner_authorizer=owner_authorizer, encryption_status=encryption_status, retention_days=retention_days,
+            **({"archive_root": doc["archive_root"]} if isinstance(doc.get("archive_root"), str) else {}))
+        status.composed = True
+        problems = list(cp.data_protection_problems())
+    status.problems = list(problems)
+    if problems:
+        if qualified:
+            raise PolicyDenied("a qualified deployment composes data protection from the owner's configuration: "
+                               + "; ".join(problems), issues=list(problems))
+        log.warning("DEVELOPMENT run without proven data protection (synthetic or public data only): %s",
+                    "; ".join(problems))
+    return status
+
+
+class OperationsJobs:
+    """The conductor's maintenance for a trial project on a plane with data protection: the trial project's jobs and
+    the operations project's data-protection jobs, run in one round (names of the latter prefixed "operations.")."""
+
+    def __init__(self, trial: Any, operations: Any):
+        self.trial, self.operations = trial, operations
+        self.jobs = {**dict(getattr(trial, "jobs", {}) or {}),
+                     **{f"operations.{k}": v for k, v in dict(getattr(operations, "jobs", {}) or {}).items()}}
+
+    def run_due(self) -> dict[str, str]:
+        out = dict(self.trial.run_due() or {})
+        out.update({f"operations.{k}": v for k, v in (self.operations.run_due() or {}).items()})
+        return out
+
+
+def trial_maintenance(cp: Any, project_id: str) -> Any:
+    """The conductor's `jobs` for a trial project on the production plane `cp`: its own maintenance and the operations
+    project's data-protection jobs (backup daily, restore drill monthly, lifecycle and KMS backup daily). PolicyDenied
+    when the plane composes no data protection or its operations jobs lack any of DATA_PROTECTION_JOBS. A plane that
+    composes no maintenance at all (a test's stand-in plane) yields None (the conductor then has no jobs)."""
+    maintenance = getattr(cp, "maintenance", None)
+    if not callable(maintenance):
+        return None
+    dp = getattr(cp, "data_protection", None)
+    if dp is None:
+        raise PolicyDenied(f"trial project {project_id}: the plane composes no data protection (S1.13.1, S1.13.4): no "
+                           "backup or restore drill would run")
+    trial = maintenance(project_id)
+    if project_id == dp.project:
+        ops = trial
+    else:
+        ops = maintenance(dp.project)
+    missing = [j for j in DATA_PROTECTION_JOBS if j not in getattr(ops, "jobs", {})]
+    if missing:
+        raise PolicyDenied(f"the operations project {dp.project} registers no {missing} job(s) (NFR-PR-02/07)")
+    return trial if ops is trial else OperationsJobs(trial, ops)
+
+
+# --------------------------------------------------------------------------------------------- QA signer register
+class ProtectedQaSigners:
+    """D's ProductValidation ``qa_signers`` port over the protected QA signer register (module doc). Called: the
+    register re-read now, or None when it has problems (no QA key: every pre-attestation is refused). ``problems()``:
+    why no attestation of ``require_use`` can verify (empty: at least one ACTIVE entry of that use)."""
+
+    def __init__(self, path: str | os.PathLike | None, *, checkout: Path | str | None,
+                 require_use: str | None = "QUALIFIED"):
+        self.path = None if not path or not str(path).strip() else Path(path).expanduser()
+        self.checkout, self.require_use = checkout, require_use
+
+    def _load(self) -> tuple[Any, list[str]]:
+        from asmh.core.api import AsmhError
+        from asmh.verify.api import QaSignerRegister
+        if self.path is None:
+            return None, [f"OWNER: no QA signer register from the protected governance ref (${QA_REGISTER_ENV}: "
+                          "governance/reviewers/qa-signers.json of governance/phase1-controls, fetched outside the "
+                          "checkout)"]
+        if _inside(self.path, self.checkout):
+            return None, [f"${QA_REGISTER_ENV} names a file inside the dispatched checkout ({self.path}): the trust "
+                          "anchor is the protected governance ref's register"]
+        if not self.path.is_file():
+            return None, [f"the QA signer register {self.path} is not a file"]
+        try:
+            reg = QaSignerRegister.load(self.path)
+        except (AsmhError, ValueError, OSError, KeyError, TypeError) as e:
+            return None, [f"the QA signer register {self.path} is not valid: {e}"]
+        active = [e for e in reg.entries if e["status"] == "ACTIVE"
+                  and (self.require_use is None or e["use"] == self.require_use)]
+        if not active:
+            use = f"{self.require_use} " if self.require_use else ""
+            return reg, [f"OWNER: the QA signer register {self.path} has no ACTIVE {use}QA entry (the QA key ceremony "
+                         "has not registered a key)"]
+        return reg, []
+
+    def problems(self) -> list[str]:
+        return self._load()[1]
+
+    def __call__(self) -> Any:
+        reg, problems = self._load()
+        return None if problems else reg
+
+
+def production_verification_plane_of(cp: Any, *, qa_signers: ProtectedQaSigners,
+                                     **ports: Any) -> Callable[[str], Any]:
+    """QualifiedTrialRunner's ``verification_plane_of``: D's verification and integration plane of a trial project
+    (asmh.sched.api.verification_plane) with merges, whose product validation reads the protected QA signer register.
+    PolicyDenied (fail closed) while the register has problems; `ports` are the plane's other trusted ports."""
+    if not isinstance(qa_signers, ProtectedQaSigners):
+        raise PolicyDenied("the production plane's QA signers are the protected register (ProtectedQaSigners) only")
+    if ports.get("merges", True) is not True:
+        raise PolicyDenied("a trial's production plane composes merges (its product is complete only once merged)")
+    ports.pop("merges", None)
+    from asmh.sched.api import verification_plane
+
+    def plane_of(project_id: str) -> Any:
+        why = qa_signers.problems()
+        if why:
+            raise PolicyDenied(f"trial project {project_id}: product validation has no QA signer: " + "; ".join(why),
+                               issues=why)
+        return verification_plane(cp, project_id, qa_signers=qa_signers, merges=True, **ports)
+    return plane_of
+
+
+__all__ = ["DATA_PROTECTION_ENV", "DATA_PROTECTION_FORMAT", "DATA_PROTECTION_JOBS", "DataProtectionStatus",
+           "OperationsJobs", "PATH_KEYS", "ProtectedQaSigners", "QA_REGISTER_ENV", "compose_data_protection",
+           "data_protection_config_problems", "production_verification_plane_of", "trial_maintenance"]

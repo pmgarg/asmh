@@ -47,3 +47,13 @@ def currency_problem(cp, plane):
 
 
 __all__ += ["currency_problem"]
+
+
+def verification_plane(cp, project_id, **ports):
+    """CP19-07: the production composition of the verification and integration plane of one project
+    (asmh.sched.integration.plane.verification_plane; the deployment root composes it, asmh.evals.deployment)."""
+    from asmh.sched.integration.plane import verification_plane as _plane
+    return _plane(cp, project_id, **ports)
+
+
+__all__ += ["verification_plane"]

@@ -1410,6 +1410,12 @@ class ControlPlane:
                 kids.append(kid)
         return out
 
+    @property
+    def data_protection(self) -> Any:
+        """The composed data protection (compose_data_protection), or None: kms, store, project (the operations
+        project), backups, lifecycle, custody, boundary (read-only view for the deployment root)."""
+        return self._data_protection
+
     def data_protection_problems(self, *, encryption_status: Callable[..., Any] | None = None) -> list[str]:
         """cp22d Fpolicy-05 (owner decision 2026-12-18; S1.13.1/S1.13.4, NFR-PR-01/02/04/07): why this plane may not
         hold project data under the phase 1 data-protection constraint. Empty = data protection composed, every state
