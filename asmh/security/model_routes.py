@@ -35,7 +35,10 @@ run with the run's data classes, taken from the task's context bundle:
   routes, clients, compositions and threads cannot each spend the reservation: no caller has to share a Budget object
   for the cap to hold. A call never settled stays at its maximum. Checkpoint 23 CP22-01: a call settles below its
   maximum only on protocol-complete, valid provider usage (asmh.security.gateway.assess_usage); incomplete, cut,
-  invalid, contradictory, error or unsupported answers book the maximum, here and in the run budget.
+  invalid, contradictory, error or unsupported answers book the maximum, here and in the run budget. Checkpoint 24
+  CP23-03: "protocol-complete" is the PINNED provider protocol (asmh.security.gateway.PROTOCOL: event lifecycle,
+  block and delta types, stop reasons, priced usage fields), the one assessment every route, client and the run
+  budget path below share (they all settle through ModelGateway.handle and its record).
 """
 from __future__ import annotations
 
