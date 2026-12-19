@@ -4,7 +4,7 @@
 Mandatory-control (MC = Yes) requirements: 94: DONE 43, PARTIAL 51, MISSING 0, DEFERRED 0.
 Requirements whose frozen acceptance test (AT id) no test names: 5. Each is at most PARTIAL until a test states which AT it proves.
 
-Not-DONE rows by what they are blocked on: CODE 44, CR 7, KVM 6, OWNER 8, PHASE 2. Only OWNER, CR and PHASE rows wait on someone else; CODE and KVM rows are builder work.
+Not-DONE rows by what they are blocked on: CODE 29, CR 8, KVM 6, OWNER 19, PHASE 4, REVIEW 1. Only OWNER, CR, PHASE and REVIEW rows wait on someone else; CODE and KVM rows are builder work.
 
 DONE means built, composed and tested on the candidate (builder claim awaiting independent review), never ACCEPTED. DEFERRED depends on the owner approving cp23-CR-DRAFT-phase1-scope.md.
 
@@ -13,10 +13,10 @@ DONE means built, composed and tested on the candidate (builder claim awaiting i
 | Requirement | MC | Blocked on | Stories (status) | Why not done |
 |---|---|---|---|---|
 | FR-CP-14 | Yes | PHASE | S1.16.2 DONE | per-AT pass: release-machine part belongs to phase 4; phase 1 part tested |
-| FR-SM-04 | No | CODE | S1.2.1 DONE, S1.9.5 PARTIAL | ledger status IN_PROGRESS; the note names an owner-controlled prerequisite, but implementation work is not recorded as finished (read the note) |
+| FR-SM-04 | No | OWNER | S1.2.1 DONE, S1.9.5 PARTIAL | per-AT pass: S1.9.5: human labels of real failures and the FR-VR-08 accuracy threshold (FR-SM-04 clauses themselves proven by test_at_recovery_cancel.py::test_at_fr_sm_04_*); ledger status IN_PROGRESS; the note names an owner-controlled prerequisite, but implementation work is not recorded as finished (read the note) |
 | FR-SM-07 | Yes | CODE | S1.2.5 PARTIAL | 1 open integration item(s); evidence scope unrecorded |
 | FR-SM-12 | Yes | PHASE | S1.16.1 DONE | per-AT pass: release-machine part belongs to phase 4; phase 1 part tested (gates stale_mark) |
-| FR-SM-16 | Yes | CODE | S1.17.14 PARTIAL | no CI run recorded for its candidate |
+| FR-SM-16 | Yes | REVIEW | S1.17.14 PARTIAL | per-AT pass: S1.17.14: the AT is a static check of the code registers (proven by tests); composed evidence cannot exist, so whether component evidence suffices is the independent reviewer's decision; no CI run recorded for its candidate |
 | FR-TG-12 | Yes | CODE | S1.17.1 PARTIAL | no CI run recorded for its candidate |
 | FR-POL-01 | Yes | CODE | S1.4.1 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
 | FR-POL-02 | Yes | CODE | S1.4.1 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
@@ -37,30 +37,30 @@ DONE means built, composed and tested on the candidate (builder claim awaiting i
 | FR-RQ-10 | No | CODE | S1.7.5 PARTIAL | no CI run recorded for its candidate |
 | FR-RQ-11 | Yes | CODE | S1.16.9 PARTIAL | no CI run recorded for its candidate |
 | FR-RQ-13 | No | OWNER | S1.17.7 PARTIAL | per-AT pass: independent human REQUIREMENT_REVIEW and stakeholder map need the owner key (owner decision 2026-12-18 item 2); 1 builder hold(s) pending the owner's ledger update; ledger status CANDIDATE_READY, reopened by a builder hold |
-| FR-VR-01 | Yes | CODE | S1.9.1 PARTIAL | no CI run recorded for its candidate |
+| FR-VR-01 | Yes | OWNER | S1.9.1 PARTIAL | per-AT pass: S1.9.1 stays IMPLEMENTED while FR-VR-05 and FR-VR-14 are owner-held; this AT's own clauses are proven by tests; no CI run recorded for its candidate |
 | FR-VR-02 | Yes | CODE | S1.9.2 PARTIAL | no CI run recorded for its candidate |
 | FR-VR-03 | Yes | CODE | S1.9.3 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
 | FR-VR-04 | Yes | CODE | S1.9.2 PARTIAL, S1.9.3 PARTIAL | 1 open integration item(s); evidence scope COMPONENT; no CI run recorded for its candidate |
 | FR-VR-05 | Yes | OWNER | S1.9.1 PARTIAL, S1.9.6 PARTIAL | per-AT pass: owner-held clause (human/owner input); ledger status IN_PROGRESS; depends on a phase 4 capability (read the note); no CI run recorded for its candidate |
 | FR-VR-06 | Yes | CODE | S1.9.2 PARTIAL | no CI run recorded for its candidate |
-| FR-VR-07 | Yes | CODE | S1.9.1 PARTIAL | no CI run recorded for its candidate |
+| FR-VR-07 | Yes | OWNER | S1.9.1 PARTIAL | per-AT pass: S1.9.1 stays IMPLEMENTED while FR-VR-05 and FR-VR-14 are owner-held; the AT is proven by test_at_verify_compose.py::test_at_fr_vr_07_*; no CI run recorded for its candidate |
 | FR-VR-08 | No | OWNER | S1.9.5 PARTIAL | per-AT pass: owner threshold not set; ledger status IN_PROGRESS; the note names an owner-controlled prerequisite, but implementation work is not recorded as finished (read the note) |
 | FR-VR-11 | Yes | OWNER | S1.10.1 DONE, S1.10.2 PARTIAL | per-AT pass: owner-held clause (human/owner input); 1 builder hold(s) pending the owner's ledger update; 1 open integration item(s) |
 | FR-VR-12 | Yes | CODE | S1.9.2 PARTIAL | no CI run recorded for its candidate |
 | FR-VR-14 | Yes | OWNER | S1.9.1 PARTIAL | per-AT pass: writable candidate mounts need an owner decision; acceptance test AT-FR-VR-14 is not mapped to any test; no CI run recorded for its candidate |
-| FR-VR-15 | Yes | CODE | S1.9.1 PARTIAL | no CI run recorded for its candidate |
+| FR-VR-15 | Yes | OWNER | S1.9.1 PARTIAL | per-AT pass: S1.9.1 stays IMPLEMENTED while FR-VR-05 and FR-VR-14 are owner-held; this AT's own clauses are proven by tests; no CI run recorded for its candidate |
 | FR-VR-16 | Yes | CODE | S1.9.7 PARTIAL | no CI run recorded for its candidate |
 | FR-VR-17 | Yes | OWNER | S1.9.8 PARTIAL | per-AT pass: composed (cp24 round 3, tests/dev/test_at_rubric_composed.py): per-project RubricScorer over StoreHeldEvidence (B's signed store), rubric_score.submit routed through ControlPlane.proposal_pipeline (scorer_of/judge_job_of), K4 verification-jobs/{id}:human-decision -> human_decide -> record_scope_review; the evidence-less score is refused by schema and a failed mandatory item fails the  |
 | FR-VR-19 | No | OWNER | S1.9.9 PARTIAL | per-AT pass: owner-held clause (human/owner input); ledger status IN_PROGRESS; the note names an owner-controlled prerequisite, but implementation work is not recorded as finished (read the note) |
 | FR-VR-21 | No | CR | S1.9.10 DONE | per-AT pass: K2 T16 change request (known item K2); acceptance test AT-FR-VR-21 is not mapped to any test |
 | FR-VR-22 | Yes | CODE | S1.16.3 PARTIAL | no CI run recorded for its candidate |
-| FR-VR-28 | Yes | CODE | S1.17.4 PARTIAL | 2 open integration item(s); evidence scope COMPONENT |
+| FR-VR-28 | Yes | CR | S1.17.4 PARTIAL | per-AT pass: S1.17.4: threat-model submit/review through the API needs a K4 CR (no operation in the frozen openapi.yaml); the SECURITY gate part is proven; 2 open integration item(s); evidence scope COMPONENT |
 | FR-VR-29 | No | CR | S1.17.6 PARTIAL | per-AT pass: phase 1 part composed and proven (test plan from risks, NFRs, active profile, reported environments in the release-scope system verification); the WEB-* gate-item clause is release-bound and waits on cp23-CR-DRAFT-D-release-bound-gate-items; 3 open integration item(s); evidence scope COMPONENT |
-| FR-VR-31 | Yes | CODE | S1.17.13 PARTIAL | evidence scope COMPONENT |
-| FR-VR-32 | Yes | CODE | S1.18.1 PARTIAL | no CI run recorded for its candidate |
+| FR-VR-31 | Yes | PHASE | S1.17.13 PARTIAL | per-AT pass: S1.17.13: no judge runs on any phase 1 path (calibrated judges are phase 4); evidence scope COMPONENT |
+| FR-VR-32 | Yes | OWNER | S1.18.1 PARTIAL | per-AT pass: S1.18.1: production wiring done and fail-closed (test_at_production_root.py); the QA key ceremony is the owner's; no CI run recorded for its candidate |
 | FR-VR-33 | Yes | CODE | S1.18.3 PARTIAL | no CI run recorded for its candidate |
 | FR-VR-35 | Yes | CODE | S1.18.3 PARTIAL | no CI run recorded for its candidate |
-| FR-VR-36 | Yes | CODE | S1.18.1 PARTIAL | no CI run recorded for its candidate |
+| FR-VR-36 | Yes | OWNER | S1.18.1 PARTIAL | per-AT pass: S1.18.1: production wiring done and fail-closed (test_at_production_root.py); the QA key ceremony is the owner's; no CI run recorded for its candidate |
 | FR-VR-37 | Yes | CR | S1.18.4 PARTIAL | per-AT pass: K-10 canary moves by the phase 1 scope CR (draft); no CI run recorded for its candidate |
 | FR-VR-39 | Yes | CODE | S1.18.2 PARTIAL | no CI run recorded for its candidate |
 | FR-GT-05 | Yes | CODE | S1.11.3 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
@@ -72,12 +72,12 @@ DONE means built, composed and tested on the candidate (builder claim awaiting i
 | NFR-SE-01 | Yes | KVM | S1.5.1 DONE, S1.5.2 PARTIAL | per-AT pass: needs the kvm-role-sandbox workflow run on the candidate (cells per AT in candidates/integration/cp24-kvm-cells.md); the clause 'on every release of the harness' has no release gate in phase 1 (owner/CR decision); 1 open integration item(s); evidence scope COMPONENT |
 | NFR-SE-03 | Yes | KVM | S1.5.2 PARTIAL, S1.5.3 DONE | per-AT pass: host-side filesystem, environment and memory-dump scans of live container sandboxes are composed into the conformance probe and proven (test_at_secrets.py); the microVM scan (scan_microvm: the VMM's memory with the guest's, environments, drive images, mounts) is built and composed into the adapter's secret_scan and live_scan (host-side tests in test_cp24_microvm_cancel_scan.py) and wa |
 | NFR-SE-04 | Yes | CODE | S1.5.5 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
-| NFR-SE-06 | Yes | CODE | S1.14.3 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
-| NFR-PR-01 | Yes | CODE | S1.13.1 PARTIAL | 1 builder hold(s) pending the owner's ledger update; ledger status CANDIDATE_READY, reopened by a builder hold |
-| NFR-PR-02 | Yes | CODE | S1.13.1 PARTIAL | 1 builder hold(s) pending the owner's ledger update; ledger status CANDIDATE_READY, reopened by a builder hold |
-| NFR-PR-03 | Yes | CODE | S1.13.2 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
-| NFR-PR-04 | Yes | CODE | S1.13.1 PARTIAL | 1 builder hold(s) pending the owner's ledger update; ledger status CANDIDATE_READY, reopened by a builder hold |
-| NFR-PR-07 | Yes | CODE | S1.13.4 PARTIAL | 1 builder hold(s) pending the owner's ledger update; ledger status CANDIDATE_READY, reopened by a builder hold |
+| NFR-SE-06 | Yes | PHASE | S1.14.3 PARTIAL | per-AT pass: S1.14.3: harness release records; release is phase 4; 1 open integration item(s); evidence scope COMPONENT |
+| NFR-PR-01 | Yes | OWNER | S1.13.1 PARTIAL | per-AT pass: S1.13.1: production root composes data protection and fails closed (test_at_production_root.py); the owner's encrypted volumes, KMS custody volume and custodian key are not provisioned; whole-state rollback needs the external-anchor CR; 1 builder hold(s) pending the owner's ledger update; ledger status CANDIDATE_READY, reopened by a builder hold |
+| NFR-PR-02 | Yes | OWNER | S1.13.1 PARTIAL | per-AT pass: S1.13.1: as NFR-PR-01; 1 builder hold(s) pending the owner's ledger update; ledger status CANDIDATE_READY, reopened by a builder hold |
+| NFR-PR-03 | Yes | OWNER | S1.13.2 PARTIAL | per-AT pass: S1.13.2: production root runs legal holds and deletion proofs (test_at_production_root.py); owner volumes/custodian not provisioned; 1 open integration item(s); evidence scope COMPONENT |
+| NFR-PR-04 | Yes | OWNER | S1.13.1 PARTIAL | per-AT pass: S1.13.1: TLS 1.3 proven on the composed API (test_at_data_protection_composed.py::test_at_nfr_pr_04_*); story waits on the owner's data-protection deployment; 1 builder hold(s) pending the owner's ledger update; ledger status CANDIDATE_READY, reopened by a builder hold |
+| NFR-PR-07 | Yes | OWNER | S1.13.4 PARTIAL | per-AT pass: S1.13.4: production root registers backups and the drill (test_at_production_root.py); owner custodian and volumes not provisioned; 1 builder hold(s) pending the owner's ledger update; ledger status CANDIDATE_READY, reopened by a builder hold |
 | NFR-PF-01 | No | CODE | S1.4.1 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
 
 ## DONE (85)

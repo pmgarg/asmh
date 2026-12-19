@@ -24,6 +24,7 @@ ALTERED WITH ITS OWN METADATA (a usage record whose cost is changed together wit
 reported for another task's run is re-stamped and cannot complete it)."""
 from __future__ import annotations
 
+import json
 import pytest
 
 from asmh.core.api import InMemoryStateStore, thaw
@@ -41,7 +42,16 @@ def test_at_eval_suite_clauses_hold_on_the_scripted_suite(evidence, base_registr
     stated in the module docstring) on the $0 eval suite run on the real runtime; then the probes."""
     p, rec, op, rt = F.trial(InMemoryStateStore(), evidence=evidence, rounds=400, work=tmp_path / "w", merges=True,
                              policy_registry=base_registry, pi=True)
-    assert rec.outcome == "DONE", (rec.outcome, rec.blockers)
+    if rec.outcome != "DONE":                        # diagnosis of a non-DONE suite: every task, run and pending effect
+        with p.store.read() as u:
+            diag = {"tasks": {t.entity_id: (t.data.get("kind"), t.state, t.data.get("current_run_id"))
+                              for t in u.projections.list("task") if t.data.get("project_id") == p.prj},
+                    "runs": {r.entity_id: (r.state, str(r.data.get("error") or r.data.get("failure") or "")[:300])
+                             for r in u.projections.list("execution_run") if r.data.get("project_id") == p.prj},
+                    "outbox": [(i.effect, i.state, i.attempts, (i.last_error or "")[:300])
+                               for i in u.outbox.items() if i.state != "DONE"][-20:]}
+        raise AssertionError(json.dumps({"outcome": rec.outcome, "blockers": rec.blockers, "errors": rec.errors[-10:],
+                                         **diag}, default=str)[:20000])
     a = rec.audit                                   # composed by default: the conductor audited the project at its end
     assert a is not None and a.get("error") is None, a
     with p.store.read() as u:

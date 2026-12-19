@@ -28,7 +28,7 @@ def test_a_row_the_per_at_pass_holds_is_never_done_and_says_what_blocks_it():
     assert held and set(held) <= set(rows)
     for rid, h in held.items():
         assert rows[rid]["status"] != "DONE", rid
-        assert rows[rid]["blocked_on"] == h["blocked_on"] in {"CODE", "KVM", "OWNER", "CR", "PHASE"}, rid
+        assert rows[rid]["blocked_on"] == h["blocked_on"] in {"CODE", "KVM", "OWNER", "CR", "PHASE", "REVIEW"}, rid
         assert any(x.startswith("per-AT pass:") for x in rows[rid]["open_reasons"]), rid
     for r in rows.values():
         assert (r["status"] == "DONE") == (r["blocked_on"] == ""), r["requirement"]
@@ -46,4 +46,5 @@ def test_an_at_named_only_outside_tests_does_not_count(monkeypatch):
 
 def test_the_report_never_says_complete():
     text = RC.render(RC.checklist("1"), "1")
-    assert "DONE" in text and "PARTIAL" in text and "complete" not in text.lower()
+    import re
+    assert "DONE" in text and "PARTIAL" in text and not re.search(r"(?<![a-z_])complete\b", text.lower())

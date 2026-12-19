@@ -1,5 +1,5 @@
 {
-  "purpose": "Requirements whose frozen acceptance test is NOT fully proven on the candidate, from the checkpoint 24 per-AT pass (workers w1-w5) and the builder. tools/requirement_checklist.py keeps every row listed here at most PARTIAL, even when a test names its AT id. blocked_on: CODE = builder work still to do; KVM = needs the KVM runner job; OWNER = needs an owner key, setting, threshold or decision; CR = needs an owner-approved change request; PHASE = the clause belongs to a later phase's component by the frozen plan.",
+  "purpose": "Requirements whose frozen acceptance test is NOT fully proven on the candidate, from the checkpoint 24 per-AT pass (workers w1-w5) and the builder. tools/requirement_checklist.py keeps every row listed here at most PARTIAL, even when a test names its AT id. blocked_on: CODE = builder work still to do; KVM = needs the KVM runner job; OWNER = needs an owner key, setting, threshold or decision; CR = needs an owner-approved change request; REVIEW = only the independent reviewer can decide whether the evidence kind suffices; PHASE = the clause belongs to a later phase's component by the frozen plan.",
   "rows": {
     "FR-RT-06": {
       "blocked_on": "KVM",
@@ -92,6 +92,66 @@
     "FR-VR-37": {
       "blocked_on": "CR",
       "reason": "K-10 canary moves by the phase 1 scope CR (draft)"
+    },
+    "FR-SM-04": {
+      "blocked_on": "OWNER",
+      "reason": "S1.9.5: human labels of real failures and the FR-VR-08 accuracy threshold (FR-SM-04 clauses themselves proven by test_at_recovery_cancel.py::test_at_fr_sm_04_*)"
+    },
+    "FR-SM-16": {
+      "blocked_on": "REVIEW",
+      "reason": "S1.17.14: the AT is a static check of the code registers (proven by tests); composed evidence cannot exist, so whether component evidence suffices is the independent reviewer's decision"
+    },
+    "FR-VR-01": {
+      "blocked_on": "OWNER",
+      "reason": "S1.9.1 stays IMPLEMENTED while FR-VR-05 and FR-VR-14 are owner-held; this AT's own clauses are proven by tests"
+    },
+    "FR-VR-07": {
+      "blocked_on": "OWNER",
+      "reason": "S1.9.1 stays IMPLEMENTED while FR-VR-05 and FR-VR-14 are owner-held; the AT is proven by test_at_verify_compose.py::test_at_fr_vr_07_*"
+    },
+    "FR-VR-15": {
+      "blocked_on": "OWNER",
+      "reason": "S1.9.1 stays IMPLEMENTED while FR-VR-05 and FR-VR-14 are owner-held; this AT's own clauses are proven by tests"
+    },
+    "FR-VR-28": {
+      "blocked_on": "CR",
+      "reason": "S1.17.4: threat-model submit/review through the API needs a K4 CR (no operation in the frozen openapi.yaml); the SECURITY gate part is proven"
+    },
+    "FR-VR-31": {
+      "blocked_on": "PHASE",
+      "reason": "S1.17.13: no judge runs on any phase 1 path (calibrated judges are phase 4)"
+    },
+    "FR-VR-32": {
+      "blocked_on": "OWNER",
+      "reason": "S1.18.1: production wiring done and fail-closed (test_at_production_root.py); the QA key ceremony is the owner's"
+    },
+    "FR-VR-36": {
+      "blocked_on": "OWNER",
+      "reason": "S1.18.1: production wiring done and fail-closed (test_at_production_root.py); the QA key ceremony is the owner's"
+    },
+    "NFR-SE-06": {
+      "blocked_on": "PHASE",
+      "reason": "S1.14.3: harness release records; release is phase 4"
+    },
+    "NFR-PR-01": {
+      "blocked_on": "OWNER",
+      "reason": "S1.13.1: production root composes data protection and fails closed (test_at_production_root.py); the owner's encrypted volumes, KMS custody volume and custodian key are not provisioned; whole-state rollback needs the external-anchor CR"
+    },
+    "NFR-PR-02": {
+      "blocked_on": "OWNER",
+      "reason": "S1.13.1: as NFR-PR-01"
+    },
+    "NFR-PR-03": {
+      "blocked_on": "OWNER",
+      "reason": "S1.13.2: production root runs legal holds and deletion proofs (test_at_production_root.py); owner volumes/custodian not provisioned"
+    },
+    "NFR-PR-04": {
+      "blocked_on": "OWNER",
+      "reason": "S1.13.1: TLS 1.3 proven on the composed API (test_at_data_protection_composed.py::test_at_nfr_pr_04_*); story waits on the owner's data-protection deployment"
+    },
+    "NFR-PR-07": {
+      "blocked_on": "OWNER",
+      "reason": "S1.13.4: production root registers backups and the drill (test_at_production_root.py); owner custodian and volumes not provisioned"
     }
   }
 }

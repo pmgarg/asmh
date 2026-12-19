@@ -13,7 +13,7 @@ Status of a requirement (BUILDER view; only the independent reviewer closes anyt
   MISSING  no phase story in the register, or none of its stories has code and tests
   An AT counts as mapped only when a file under tests/ names it (code comments and registers do not prove anything).
   A requirement listed in phase1-requirement-open.json (per-AT pass: AT named but not fully proven) is at most PARTIAL
-  and shows what it is blocked on (CODE, KVM, OWNER, CR, PHASE).
+  and shows what it is blocked on (CODE, KVM, OWNER, CR, PHASE, REVIEW).
   DEFERRED its only open stories are moved to milestone B1 by the phase 1 scope CR (draft until the owner approves it)
 
   python tools/requirement_checklist.py [--phase 1] [--out candidates/integration/phase1-requirement-checklist]
@@ -104,7 +104,7 @@ def render(rows: list[dict], phase: str) -> str:
              f"Requirements whose frozen acceptance test (AT id) no test names: {un}. Each is at most PARTIAL until a test "
              "states which AT it proves.", "",
              "Not-DONE rows by what they are blocked on: " + ", ".join(f"{k} {v}" for k, v in sorted(Counter(
-                 r["blocked_on"] for r in rows if r["status"] != "DONE").items())) + ". Only OWNER, CR and PHASE rows wait on "
+                 r["blocked_on"] for r in rows if r["status"] != "DONE").items())) + ". Only OWNER, CR, PHASE and REVIEW rows wait on "
              "someone else; CODE and KVM rows are builder work.", "",
              "DONE means built, composed and tested on the candidate (builder claim awaiting independent review), never "
              "ACCEPTED. DEFERRED depends on the owner approving cp23-CR-DRAFT-phase1-scope.md.", ""]
