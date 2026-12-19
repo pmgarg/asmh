@@ -191,7 +191,8 @@ def _busy_microvm_run(t, p, agent, shell="sleep 300", marker="sleep 300", before
     p.cp.dispatcher.drain()
     assert wait_for(lambda: any(marker in str(r) for r in agent.requests), timeout=900), "the run never got busy"
     time.sleep(5)
-    assert p.state("execution_run", run) == "RUNNING" and t.adapter.alive(run)
+    assert p.state("execution_run", run) == "RUNNING" and t.adapter.alive(run), \
+        json.dumps(_diagnostics(p, [_VMS[0]]), default=str)[:20000]
     assert t.adapter.rt.KIND == "microvm"
     return impl, run
 
