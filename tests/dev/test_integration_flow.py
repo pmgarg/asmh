@@ -3009,6 +3009,12 @@ class PiRuntime:
     PROJECT_BUDGET = {"tokens": 4000000, "cost_usd": 10.0, "wall_seconds": 36000}  # synthetic: no model is billed
 
     def __init__(self, work, clock, microvm=None, real_model=None):
+        if real_model is not None:
+            # checkpoint 23 CP23-06: the real-model trial's PAID composition re-checks the $0 replay gate itself
+            # (bound to this generation's reservation, run attempt, runner and the current governance), immediately
+            # before anything paid is composed, so no path that skips the launch script's check spends anything
+            from asmh.evals.replay_gate import require_gate_pass
+            require_gate_pass(repo=ROOT, reservation=real_model.get("ledger_run"))
         from asmh.adapters.api import PiTrial
         # `real_model` (KVM runner only, tests/dev/kvm_real_model_trial.py): {"route": a provider ModelRoute whose
         # key is read from the runner's key file, "ledger": the aggregate model-spend ledger, "ledger_run": its OPEN

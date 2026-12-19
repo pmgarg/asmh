@@ -2194,9 +2194,10 @@ def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = (), trust: Any
     (``evidence_authority`` EXCLUDED, as before); only an owner-signed record bound to the exact case and every check
     refusing it now RELEASES a blocking classification. ``gate_bound_positive``: the case is verified PASS evidence
     and no authenticated owner decision released it (the blocking classes need it)."""
-    from asmh.evals.replay_gate import invalidation_problems, selector
+    from asmh.evals.replay_gate import check_implementation, invalidation_problems, selector
     from asmh.req.api import criterion_facets
     from asmh.verify.api import analyse_test as analyse
+    impl = check_implementation(analyse)       # CP23-06: the checks that refuse now (an invalidation binds them)
     inv = list(invalidations)
     comp = _design(a["rows"])
     crits = _criteria(a["rows"], a.get("project_id"))
@@ -2220,7 +2221,7 @@ def replay_archive(a: Mapping, invalidations: Iterable[Mapping] = (), trust: Any
                 "test_digest": digest, "requirement": {"id": req.get("id"), "version": req.get("version")},
                 "candidate": v.get("candidate"), "evidence_ids": [sib] if sib else own,
                 "obligation_evidence_ids": own, "attempt": v.get("attempt"), "then": then.get("ok"),
-                "verified_obligation": ob_id in verified}
+                "verified_obligation": ob_id in verified, "check_implementation": dict(impl)}
         unbound, excluded = [], []
         if facts.get("body_digest") != digest:
             excluded.append("the archived body is not the body the controller recorded")
@@ -2567,6 +2568,7 @@ def replay(root: Path, *, invalidations: Path | None = None, recover_interrupted
     return {"archives": len(runs), "tests": len(cases),
             "ok": not false and not incomplete and key["status"] != KEY_LOST and st["status"] in INVENTORY_OK
             and not lost and not root_problems,    # C1-05: BOOTSTRAP is not ok; CP22-04: nor an unknown root
+            "archive_root": str(root),             # CP23-06: the root replayed (the gate pass binds it)
             "key": key, "inventory": inventory, "missing": lost, "root_problems": root_problems,
             "roots": per_root, "history": history,
             "bound_positives": authority["PASS"], "authority": authority, "vacuous": authority["PASS"] == 0,
