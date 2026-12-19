@@ -254,11 +254,14 @@ def run_local(nodes: list[str], root: Path = ROOT, batch: int = 8, python: str =
             args.append(f"--basetemp={basetemp}/{i // batch:03d}")
         sel = [n for f in group for n in by_file[f]]
         print(f"batch {i // batch}: {len(group)} files, {len(sel)} nodes", flush=True)
+        before = provenance(root)                  # a batch after a test dirtied the tree is recorded as dirty
         subprocess.run(args + sel, cwd=root)
         if not junit.is_file():
             print(f"batch {i // batch}: no junit written", flush=True)
             continue
-        embed(junit, prov)
+        if before["asmh.commit"] != prov["asmh.commit"]:
+            raise SystemExit("refusing: HEAD moved during the run")
+        embed(junit, before)
         recs.append(ingest(junit, root))
     return recs
 
