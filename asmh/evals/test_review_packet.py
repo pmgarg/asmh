@@ -980,8 +980,10 @@ class QualificationTestReview:
         self._announced.add(key)
         d = self._gen_dir(project_id, gen)
         self.log(f"QUALIFICATION TEST REVIEW NEEDED: {d} (generation {gen['generation']}, packet "
-                 f"{gen['packet_digest']}, {len(gen['tests'])} tests); sign with tools/reviewer_cli.py "
-                 f"test-review --packet {d / PACKET_FILE} --credential-file <your key> --out {d / DECISION_FILE}")
+                 f"{gen['packet_digest']}, {len(gen['tests'])} tests); copy {PACKET_FILE} to your own signing "
+                 f"machine (never put your key on this runner; checkpoint 24 CP23-05), sign there with "
+                 f"tools/reviewer_cli.py test-review --packet {PACKET_FILE} --credential-file <your key> --out "
+                 f"{DECISION_FILE}, then copy only {DECISION_FILE} back to {d}")
 
     def _recorded(self, project_id: str, gen: Mapping[str, Any]) -> dict:
         """test -> the approval the generation records as its request (when it exists)."""

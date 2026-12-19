@@ -335,9 +335,12 @@ class RunnerSourceReviewer:
         packet = make_packet(pid, rid, rec, approval, digest)
         write_json_atomic(pf, packet)
         self._packets[rid] = packet
-        self.log(f"SOURCE REVIEW NEEDED: {d} (packet {packet_digest(packet)}); review source.tar and sign with "
-                 f"tools/reviewer_cli.py source-review --packet {pf} --credential-file <your key> --out {d / DECISION_FILE} "
-                 "(during the run, or after it: tools/reviewer_cli.py source-review-verify checks the signed file)")
+        # checkpoint 24 / CP23-05: the reviewer's key never comes to this runner: the folder goes to their own machine
+        self.log(f"SOURCE REVIEW NEEDED: {d} (packet {packet_digest(packet)}); copy {pf.name} and source.tar to your "
+                 f"own signing machine (never put your key on this runner), there review source.tar and sign with "
+                 f"tools/reviewer_cli.py source-review --packet {pf.name} --credential-file <your key> --out "
+                 f"{DECISION_FILE}, then copy only {DECISION_FILE} back to {d} (during the run, or after it: "
+                 "tools/reviewer_cli.py source-review-verify checks the signed file)")
         return packet
 
 
