@@ -454,8 +454,9 @@ class ApiApp:
         return Response(202, svc.record(req.params["id"]))
 
     def h_post_v1_projects_projectid_verification_jobs_id_human_decision(self, req: Request) -> Response:
-        return Response(202, self._need("verification")(req.params["id"], req.body["verdict"], req.body["rationale"],
-                                                        req.actor))
+        decide = self._need("verification")                      # unwired: 503 (fail closed)
+        self._get("task", req.params["id"], req.project_id)     # the job of THIS project (404 otherwise)
+        return Response(202, decide(req.params["id"], req.body["verdict"], req.body["rationale"], req.actor))
 
     def h_post_v1_projects_projectid_intents_id_resolve(self, req: Request) -> Response:
         return Response(202, self._need("intents")(req.params["id"], dict(req.body), req.actor))

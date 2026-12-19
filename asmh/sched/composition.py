@@ -39,7 +39,7 @@ import subprocess
 import threading
 
 from collections import deque
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Callable, Iterable, Iterator, Mapping
@@ -63,6 +63,7 @@ from asmh.req.api import (REQUIREMENT_GUARDS, REQUIREMENT_RECORDERS, RESOLUTION_
                            compose_resolution_reader, request_resolution_binds, requirement_binds,
                            QUALITY_RECORD, QUALITY_SUBJECT, requirement_review_binds, spec_quality_problem)
 from asmh.req.api import proposal_committers as req_committers
+from asmh.req.api import spec_binding
 from asmh.sched.integration.controller import (BASELINE_RECORD, INTEGRATION_CONTROLLER, BaselineSources,
                                                IntegrationController, latest_verified_baseline)
 from asmh.sched.integration.githost import MergeAdapter, SourceTrack
@@ -96,6 +97,7 @@ from asmh.verify.api import proposal_committers as verify_committers
 from asmh.verify.api import judged_review_binds, persistent_protected_store, requirements_view, system_failure
 from asmh.verify.api import request_system_rerun, system_limitation
 from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds
+from asmh.verify.api import REVIEW_FAMILIES, HeldEvidence, JudgeJob, JudgeRegistry, RubricScorer, StoreHeldEvidence
 from asmh.thread.api import proposal_committers as thread_committers
 from asmh.verify.api import (task_verification_guards, DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
                              EVAL_OPERATOR, MonitorEnforcer, ProtectedTestJobs, ReviewJobService, VerificationController,
@@ -204,7 +206,13 @@ def _restale_subject_of(ctx: Any) -> None:
     (W05) of the record's project whose subject id is that record is offered the stale transition; B's guard
     (`dependency_new_version`: the subject's current binds digest differs from the recorded one) decides, so an
     unchanged binding stays as it is. The approval's own records are never their own subject."""
-    rid, pid = ctx.entity_id, ctx.command.project_id
+    _restale_subject(ctx, ctx.entity_id)
+
+
+def _restale_subject(ctx: Any, rid: str) -> None:
+    """Offer A04 / W05 (B's guard decides) to every live approval and waiver of the transaction's project whose subject
+    id is `rid`, inside the transaction of `ctx` (an EffectContext)."""
+    pid = ctx.command.project_id
     for machine, live in _APPROVAL_LIVE:
         trans = "A04" if machine == "approval" else "W05"
         for a in ctx.view.projections(machine):
@@ -530,19 +538,40 @@ class SerializedStore:
     ("state seal mismatch"). Attributes that are not methods pass through unchanged (reads and writes).
 
     With `operator` (OperatorDecision), the operator check is decided before the outermost call takes the lock
-    (N4-06: no state-store access from inside a protected store call)."""
+    (N4-06: no state-store access from inside a protected store call).
 
-    __slots__ = ("_store", "_lock", "_operator")
+    Checkpoint 24 round 3 (FR-GT-05): a call in ROUTED changes what an approval binds (the candidate evidence of a
+    qualification review packet). It is served only inside :meth:`routing`, which ControlPlane.record_qualification_evidence
+    opens in the put_record transaction that re-offers A04 to the approvals binding it; called any other way (the plane's
+    store handed out by ``protected_store_of``) it is refused, so no path changes the binding outside that transaction."""
+
+    __slots__ = ("_store", "_lock", "_operator", "_routed")
+    ROUTED = frozenset({"record_qualification_evidence"})
 
     def __init__(self, store: Any, *, operator: OperatorDecision | None = None) -> None:
         object.__setattr__(self, "_store", store)
         object.__setattr__(self, "_lock", threading.RLock())
         object.__setattr__(self, "_operator", operator)
+        object.__setattr__(self, "_routed", threading.local())
+
+    @contextmanager
+    def routing(self):
+        """The control plane's own route for a ROUTED call (this thread, for the duration of the block)."""
+        prior = getattr(self._routed, "on", False)
+        self._routed.on = True
+        try:
+            yield self
+        finally:
+            self._routed.on = prior
 
     def __getattr__(self, name: str) -> Any:
         value = getattr(self._store, name)
         if not callable(value) or getattr(value, "__self__", None) is not self._store:
             return value
+        if name in self.ROUTED and not getattr(self._routed, "on", False):
+            raise PolicyDenied(f"protected store {name} changes what approvals bind: only through the control plane "
+                               "(ControlPlane.record_qualification_evidence), whose transaction marks them STALE "
+                               "(FR-GT-05)")
         lock, operator = self._lock, self._operator
 
         def serialized(*a: Any, **kw: Any) -> Any:
@@ -638,6 +667,11 @@ class ControlPlane:
     # project's store is persistent_protected_store(root, ...) (SQLite, sealed, controller-only location; refused when
     # the root is inside or contains any of `sandbox_roots`, the roots every run sandbox and workspace lives under)
     protected_root: Any = None
+    # checkpoint 24 round 3 (FR-VR-17, S1.9.8). OWNER HOOK: (project_id, rubric family) -> the owner-approved K5
+    # verification-rubric the verification controller assigns to that family's judge jobs. The items of the
+    # derivation_scope rubric (and of every other family) are an OWNER decision, not code: no rubric composed (the
+    # default) refuses every rubric_score.submit of the family, naming that decision (fail closed).
+    rubric_of: Callable[[str, str], Mapping[str, Any] | None] | None = None
     sandbox_roots: tuple = ()
     protected_seal_key: bytes | None = None
     trace_extra: Callable[[str, str, str], Any] | None = None       # (project, node type, id) -> version: TEST, EVIDENCE
@@ -1530,6 +1564,44 @@ class ControlPlane:
                 out.append(f"KMS: project {rec['subject_project']} is recorded {rec['status']} in the log but the KMS "
                            f"says {have} (key file rolled back or swapped)")
         return out
+
+    def record_qualification_evidence(self, project_id: str, handle: str, evidence_ids: Iterable[str], *,
+                                      candidate: str, evidence_problems: Callable[[list[str], str], list[str]] | None,
+                                      purpose: str = "TEST_REVIEW qualification packet (CR-0024 C8)") -> list[str]:
+        """Checkpoint 24 round 3 (FR-GT-05, S1.11.3): the candidate evidence a qualification review of protected test
+        `handle` binds is changed (D's ProtectedTestStore.record_qualification_evidence, a new packet's evidence) in ONE
+        state-store transaction with its consequences: the change is a versioned ``record:qualification_evidence``
+        (id = the test's K5 reference; handle, evidence ids and candidate: an audit of the change, never read as the
+        binding) whose put_record `then` makes D's write and then offers A04 / W05 to every live approval and waiver
+        whose subject is the handle; B's dependency_new_version guard re-reads the binds from D's store (the
+        only authority) and moves an approval bound to other evidence to STALE in the same transaction. D's refusal
+        (unverified vacuity, foreign or stale evidence, empty set, non-critical test) rolls the whole transaction back.
+        The plane's persistent stores serve the write only on this route (SerializedStore.ROUTED)."""
+        store = self.protected_store_of(project_id) if self.protected_store_of else None
+        if store is None:
+            raise Unavailable(f"no protected test store for project {project_id} (fail closed)")
+        if isinstance(evidence_ids, (str, bytes)):
+            raise ValidationError("evidence_ids must be a collection of evidence ids, not one string")
+        ids = sorted({str(i) for i in evidence_ids or ()})
+        out: dict[str, list[str]] = {}
+        routing = getattr(store, "routing", None)
+        ref = store.reference(handle)               # the test's K5 id (record ids are K5 ids; NotFound: unknown test)
+
+        def write(ctx: Any) -> None:
+            with (routing() if callable(routing) else nullcontext()):
+                out["ids"] = list(store.record_qualification_evidence(
+                    PROTECTED_CONTROLLER, handle, ids, candidate=candidate, evidence_problems=evidence_problems,
+                    purpose=purpose))
+            _restale_subject(ctx, handle)           # approval subjects name the handle (B's guard decides)
+        with self.store.read() as u:
+            cur = u.projections.get("record:qualification_evidence", ref)
+        if cur is not None and cur.data.get("project_id") != project_id:
+            raise Conflict(f"protected test {handle} is recorded for another project")
+        self.engine.put_record("qualification_evidence", ref,
+                               {"handle": handle, "evidence_ids": ids, "candidate": str(candidate)},
+                               project_id=project_id, actor=dict(PROTECTED_CONTROLLER), idempotency_key=new_id("evt"),
+                               expected_version=0 if cur is None else cur.version, then=write)
+        return out["ids"]
 
     def restale_approvals(self, project_id: str) -> list[str]:
         """FR-GT-05 for every subject type (decisions, commits, test bodies, artifacts, evidence, policy bundles): the
@@ -2637,6 +2709,9 @@ class ControlPlane:
                  "compilation_of": self._compilation, "criteria_texts_of": self._criteria_texts,
                  **({"request_test_review": review_request_port(self.approvals, self.protected_store_of)}
                     if self.protected_store_of else {}),
+                 # checkpoint 24 round 3 (FR-VR-17, S1.9.8): rubric_score.submit -> the project's RubricScorer over
+                 # B's signed evidence store, for the judge job the controller ordered (judge_job_of)
+                 "scorer_of": self.rubric_scorer, "judge_job_of": self.judge_job_of,
                  **dict(verify_ports or {})}
         committers: dict[str, Callable] = {}
         offered: dict[str, str] = {}
@@ -2668,6 +2743,114 @@ class ControlPlane:
 
         return ProposalPipeline(self.store, committers=committers, decide=decide, clock=self.clock.dt,
                                 profiles_of=self.profiles_of, budget_of=budget_of)
+
+    # ------------------------------------------------------------------------------------------- D rubric scoring
+    def judge_registry(self, project_id: str) -> JudgeRegistry:
+        """D's judge calibration register of the project on this plane's store (records record:judge_*); before
+        phase 4 no judge configuration qualifies (S1.17.13), so every rubric score routes to a human."""
+        return JudgeRegistry(project_id, self.clock.iso, human_roles=self.directory.human_roles, engine=self.engine)
+
+    def rubric_scorer(self, project_id: str) -> RubricScorer | None:
+        """Checkpoint 24 round 3 (FR-VR-17, S1.9.8 open item "HeldEvidence filled from B's EvidenceStore"): the project's
+        RubricScorer, rebuilt from committed state at each use (its scores are record:rubric_score in this plane's store,
+        so a score submitted by a run in another process is the one a human decides here), whose citable
+        evidence is StoreHeldEvidence over B's signed evidence store of the project: an evd_ citation resolves only to
+        a record the store holds, re-verified on read, its status derived from the versions in force now (CURRENT, not
+        revoked), never an in-memory holder a caller could fill. Job inputs and trace links come only from the job the
+        controller built (judge_job_of). None (no evidence store composed for the project): every score is refused."""
+        store = self.evidence_store_of(project_id) if self.evidence_store_of else None
+        if store is None:
+            return None
+        held = StoreHeldEvidence(store, lambda: self._current_versions(project_id, {}), evidence_status,
+                                 held=HeldEvidence())
+        return RubricScorer(project_id, self.clock.iso, self.judge_registry(project_id), held,
+                            human_roles=self.directory.human_roles, engine=self.engine)
+
+    def judge_job_of(self, task: Mapping[str, Any]) -> tuple | None:
+        """(JudgeJob, rubric, rubric family, judge) for a rubric_score.submit of `task`, built from committed state only:
+        the VERIFICATION_JOB the verification controller ordered (created_by the controller, ASSURANCE_ORDER, its
+        review_order {subject, rubric_family}); the rubric is the owner-approved one of the family (OWNER HOOK
+        ``rubric_of``); the judge configuration is the rubric's; the candidate is the subject; the job inputs are the
+        digests the controller supplies (spec_binding of the subject requirement and of its parent); the involved
+        principals are the subject's author. None: not such a job (refused by the committer)."""
+        tid = (task or {}).get("id")
+        with self.store.read() as u:
+            t = u.projections.get("task", tid) if isinstance(tid, str) else None
+            if t is None:
+                return None
+            d = thaw(t.data)
+            order = d.get("review_order") or {}
+            subject = order.get("subject") or {}
+            subj = u.projections.get(str(subject.get("type")), str(subject.get("id"))) \
+                if subject.get("type") == "requirement" else None
+            sd = thaw(subj.data) if subj is not None else None
+            parent_id = ((sd or {}).get("derived_from") or {}).get("parent", {}).get("id")
+            parent = u.projections.get("requirement", parent_id) if isinstance(parent_id, str) else None
+        family = order.get("rubric_family")
+        basis = d.get("authorization_basis") or {}
+        if (d.get("kind") != "VERIFICATION_JOB" or dict(d.get("created_by") or {}) != dict(PROTECTED_CONTROLLER)
+                or basis.get("kind") != "ASSURANCE_ORDER" or family not in REVIEW_FAMILIES
+                or d.get("assurance_type") != REVIEW_FAMILIES[family]):
+            return None
+        pid = d.get("project_id")
+        if sd is None or sd.get("project_id") != pid:
+            raise NotFound(f"the subject of review job {tid} is not a requirement of project {pid} (fail closed)")
+        rubric = self.rubric_of(pid, family) if self.rubric_of is not None else None
+        if not isinstance(rubric, Mapping):
+            raise Unavailable(f"no owner-approved {family} rubric is composed for project {pid} (OWNER decision: the "
+                              f"rubric items of the {family} family); the score cannot be recomputed (fail closed)")
+        inputs = {subj.entity_id: spec_binding(sd)}
+        if parent is not None:
+            inputs[parent.entity_id] = spec_binding(thaw(parent.data))
+        criteria = [str(c) for c in sd.get("criteria") or ()]
+        for tr in (sd.get("derived_from") or {}).get("criterion_trace") or ():
+            criteria += [str(c) for c in tr.get("parent_criteria") or ()]
+        author = (sd.get("created_by") or {}).get("id")
+        job = JudgeJob(str(tid), str(family), subj.entity_id, str(d.get("risk_class") or "MEDIUM"),
+                       str(rubric.get("rubric_id")), tuple(sorted(set(criteria))), inputs,
+                       frozenset({str(author)} if author else ()))
+        return job, dict(rubric), str(family), dict(rubric.get("judge") or {})
+
+    def verification_decision(self, job_id: str, verdict: str, rationale: str, actor: Mapping[str, Any]) -> dict:
+        """K4 POST /v1/projects/{projectId}/verification-jobs/{id}:human-decision (the API's `verification` component;
+        G19/G21 HUMAN_REVIEW). The authenticated human decides the rubric score of the job that waits for a human:
+        D's RubricScorer.human_decide (B's role records: qa, reviewer or owner; separation of duties against the
+        subject's author; PASS only when the evidence-backed scores derive PASS and the citations still resolve now).
+        For a derivation_scope job the decision is then applied to the derived requirement through C's
+        record_scope_review (decided_by the human: PASS confirms the child within scope, Q06; FAIL routes it to Q01 and
+        a SPEC approval). A decided score whose application to the requirement did not commit (a crash between the two)
+        is applied by the next call of the same decision. Returns the K5 rubric-score."""
+        with self.store.read() as u:
+            t = u.projections.get("task", job_id)
+        if t is None or t.data.get("kind") != "VERIFICATION_JOB":
+            raise NotFound(f"verification job {job_id} not found")
+        pid = t.data.get("project_id")
+        scorer = self.rubric_scorer(pid)
+        found = self.judge_job_of({"id": job_id, "project_id": pid})
+        if scorer is None or not found:
+            raise NotFound(f"no rubric scorer or judge job for verification job {job_id} (fail closed)")
+        job, rubric, family, _judge = found
+        mine = scorer.scores_of(job_id)
+        waiting = [x for x in mine if x.status == "AWAITING_HUMAN"]
+        who = f"{actor.get('kind')}:{actor.get('id')}"
+        if waiting:
+            rec = scorer.human_decide(waiting[-1].id, verdict, dict(actor), job, rubric, rationale=rationale)
+        else:
+            done = [x for x in mine if x.status == "HUMAN_DECIDED" and x.decided_by == who
+                    and x.record.get("verdict") == verdict]
+            if not done:
+                raise PreconditionFailed(f"verification job {job_id} has no rubric score awaiting a human decision")
+            rec = done[-1]
+        subject = (thaw(t.data).get("review_order") or {}).get("subject") or {}
+        if family == "derivation_scope" and subject.get("type") == "requirement":
+            with self.store.read() as u:
+                r = u.projections.get("requirement", subject["id"])
+            applied = ((r.data.get("scope_review") or {}).get("review_ref") if r is not None else None)
+            if applied != rec.id:
+                self.requirements.record_scope_review(subject["id"], verdict=verdict, review_ref=rec.id,
+                                                      calibrated=False, decided_by=dict(actor),
+                                                      idempotency_key=f"scope-review:{rec.id}")
+        return thaw(rec.record)
 
     def _criteria_texts(self, project_id: str) -> dict[str, dict[str, Any]]:
         """given/when/then of every criterion of the project's APPROVED, non-stale requirements (committed records), for
@@ -3186,9 +3369,10 @@ class ControlPlane:
             if run_identity is None:
                 raise ValidationError("the API needs verify_token or run_identity (fail closed)")
             verify_token = api_token_verifier(run_identity, human_tokens)
+        # checkpoint 24 round 3 (FR-VR-17): verification-jobs/{id}:human-decision -> verification_decision
         return build_api(self.engine, verify_token=verify_token, lifecycle=self.lifecycle, approvals=self.approvals,
                          requirements=self.requirements, run_endpoints=run_endpoints, telemetry=telemetry,
-                         extra=extra)
+                         extra={"verification": self.verification_decision, **dict(extra or {})})
 
 
 __all__ = ["ADAPTER_EFFECTS", "ApprovalsPort", "Clock", "ControlPlane", "IN_TXN", "LOCK_ORDER", "LOCK_ORDER_ENV",

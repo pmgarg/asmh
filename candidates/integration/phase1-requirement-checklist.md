@@ -2,9 +2,9 @@
 
 152 phase 1 requirements in the frozen RTM: DONE 85, PARTIAL 67, MISSING 0, DEFERRED 0.
 Mandatory-control (MC = Yes) requirements: 94: DONE 43, PARTIAL 51, MISSING 0, DEFERRED 0.
-Requirements whose frozen acceptance test (AT id) no test names: 10. Each is at most PARTIAL until a test states which AT it proves.
+Requirements whose frozen acceptance test (AT id) no test names: 9. Each is at most PARTIAL until a test states which AT it proves.
 
-Not-DONE rows by what they are blocked on: CODE 45, CR 7, KVM 6, OWNER 7, PHASE 2. Only OWNER, CR and PHASE rows wait on someone else; CODE and KVM rows are builder work.
+Not-DONE rows by what they are blocked on: CODE 44, CR 7, KVM 6, OWNER 8, PHASE 2. Only OWNER, CR and PHASE rows wait on someone else; CODE and KVM rows are builder work.
 
 DONE means built, composed and tested on the candidate (builder claim awaiting independent review), never ACCEPTED. DEFERRED depends on the owner approving cp23-CR-DRAFT-phase1-scope.md.
 
@@ -50,7 +50,7 @@ DONE means built, composed and tested on the candidate (builder claim awaiting i
 | FR-VR-14 | Yes | OWNER | S1.9.1 PARTIAL | per-AT pass: writable candidate mounts need an owner decision; acceptance test AT-FR-VR-14 is not mapped to any test; no CI run recorded for its candidate |
 | FR-VR-15 | Yes | CODE | S1.9.1 PARTIAL | no CI run recorded for its candidate |
 | FR-VR-16 | Yes | CODE | S1.9.7 PARTIAL | no CI run recorded for its candidate |
-| FR-VR-17 | Yes | CODE | S1.9.8 PARTIAL | per-AT pass: per-project RubricScorer over StoreHeldEvidence, scorer_of/judge_job_of ports in proposal_pipeline and the API human-decision route are not built; derivation_scope rubric items need an owner decision; the gate clause is release-bound (CR draft); 2 open integration item(s); evidence scope COMPONENT |
+| FR-VR-17 | Yes | OWNER | S1.9.8 PARTIAL | per-AT pass: composed (cp24 round 3, tests/dev/test_at_rubric_composed.py): per-project RubricScorer over StoreHeldEvidence (B's signed store), rubric_score.submit routed through ControlPlane.proposal_pipeline (scorer_of/judge_job_of), K4 verification-jobs/{id}:human-decision -> human_decide -> record_scope_review; the evidence-less score is refused by schema and a failed mandatory item fails the  |
 | FR-VR-19 | No | OWNER | S1.9.9 PARTIAL | per-AT pass: owner-held clause (human/owner input); ledger status IN_PROGRESS; the note names an owner-controlled prerequisite, but implementation work is not recorded as finished (read the note) |
 | FR-VR-21 | No | CR | S1.9.10 DONE | per-AT pass: K2 T16 change request (known item K2); acceptance test AT-FR-VR-21 is not mapped to any test |
 | FR-VR-22 | Yes | CODE | S1.16.3 PARTIAL | no CI run recorded for its candidate |
@@ -63,7 +63,7 @@ DONE means built, composed and tested on the candidate (builder claim awaiting i
 | FR-VR-36 | Yes | CODE | S1.18.1 PARTIAL | no CI run recorded for its candidate |
 | FR-VR-37 | Yes | CR | S1.18.4 PARTIAL | per-AT pass: K-10 canary moves by the phase 1 scope CR (draft); no CI run recorded for its candidate |
 | FR-VR-39 | Yes | CODE | S1.18.2 PARTIAL | no CI run recorded for its candidate |
-| FR-GT-05 | Yes | CODE | S1.11.3 PARTIAL | per-AT pass: AT proven on the composed plane for requirement, policy-bundle and artifact versions (same transaction); evidence-id bindings kept in D's protected store (qualification review packets) go STALE only at use and by the restale sweep, not in the transaction of the evidence change; 1 open integration item(s); evidence scope COMPONENT |
+| FR-GT-05 | Yes | CODE | S1.11.3 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
 | FR-GT-06 | Yes | CODE | S1.11.3 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
 | FR-RL-05 | Yes | KVM | S1.5.6 DONE | per-AT pass: needs the kvm-role-sandbox workflow run on the candidate; acceptance test AT-FR-RL-05 is not mapped to any test |
 | FR-DT-01 | Yes | CR | S1.12.1 DONE | per-AT pass: every core-entity write is validated against its K5 schema (fail closed, logged, nothing committed) and StateStore.entity_history/entity_version return every prior version from the event log (tests/dev/test_at_fr_dt_01.py); two frozen-schema conflicts are exempted only pending the owner's decision on cp24/CR-DRAFT-DT-01.md: execution_run's runtime/model/policy_bundle/config_digest/con |

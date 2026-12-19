@@ -256,12 +256,13 @@ def test_a_later_repair_needs_a_new_generation_and_earlier_grants_stop_qualifyin
     for t in packet2["tests"]:
         assert t["evidence_ids"] == scope["evidence"][t["obligation_id"]]
         assert not set(t["evidence_ids"]) & set(gen1["evidence"][t["obligation_id"]])
-    # the earlier grants stay GRANTED but no longer qualify: they were not shown the repair's evidence
-    assert {a.entity_id for a in mt.approvals("GRANTED")} == granted1
+    # the earlier grants were bound to the earlier evidence: recording the repair's evidence for their tests marked them
+    # STALE in the same transaction (checkpoint 24 round 3, AT-FR-GT-05), so none of them qualifies
+    assert mt.approvals("GRANTED") == [] and {a.entity_id for a in mt.approvals("STALE")} >= granted1
     probs = mt.port.problems(mt.p.prj)
-    assert len(probs) == 2 and all("was not shown candidate evidence" in x or "superseded" in x for x in probs), probs
+    assert len(probs) == 2 and all("no qualifying human TEST_REVIEW" in x for x in probs), probs
     mt.decide(cred, packet2, gen2)
-    assert mt.port.problems(mt.p.prj) == [] and len(mt.approvals("GRANTED")) == 4
+    assert mt.port.problems(mt.p.prj) == [] and len(mt.approvals("GRANTED")) == 2
 
 
 @needs_grader
@@ -291,8 +292,9 @@ def test_changed_merge_tree_evidence_makes_a_new_generation_and_earlier_grants_s
     assert len(mt.port.step(mt.p.prj)) == 2
     gen2, packet2 = mt.packet()
     assert gen2["generation"] == 2 and gen2["basis"] == scope["digest"] and gen2["candidate"] == gen1["candidate"]
+    assert mt.approvals("GRANTED") == []          # AT-FR-GT-05: STALE with the new evidence, in its transaction
     probs = mt.port.problems(mt.p.prj)
-    assert len(probs) == 2 and all("was not shown candidate evidence" in x or "superseded" in x for x in probs), probs
+    assert len(probs) == 2 and all("no qualifying human TEST_REVIEW" in x for x in probs), probs
     mt.decide(cred, packet2, gen2)
     assert mt.port.problems(mt.p.prj) == []
 

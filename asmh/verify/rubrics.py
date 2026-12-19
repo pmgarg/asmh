@@ -181,6 +181,7 @@ class ScoreRecord:
     decided_by: str | None = None
     would_pass: bool = False          # the derivation a qualified judge would have reached (at scoring; rechecked at every use)
     context: Mapping | None = None    # {"job", "rubric", "judge"} the score was derived under: rechecked at decision and use
+    rationale: str | None = None      # the human reviewer's stated reason (K4 human-review-decision), with the decision
 
 
 @dataclass
@@ -203,14 +204,16 @@ class RubricScorer:
             for d in sorted((r for r in rows if r.get("project_id") == self.project_id), key=lambda r: r["seq"]):
                 self._n = d["seq"]
                 self._scores[d["id"]] = ScoreRecord(d["id"], d["record"], d["status"], d["job"], tuple(d["resets"]),
-                                                    d.get("decided_by"), bool(d.get("would_pass")), d.get("context"))
+                                                    d.get("decided_by"), bool(d.get("would_pass")), d.get("context"),
+                                                    d.get("rationale"))
 
     def _put(self, rec: ScoreRecord) -> ScoreRecord:
         self._n += 1
         if self.engine is not None:
             data = {"id": rec.id, "seq": self._n, "project_id": self.project_id, "record": rec.record, "status": rec.status,
                     "job": rec.job, "resets": list(rec.resets), "decided_by": rec.decided_by, "would_pass": rec.would_pass,
-                    "context": thaw(rec.context) if rec.context is not None else None}
+                    "context": thaw(rec.context) if rec.context is not None else None,
+                    **({"rationale": rec.rationale} if rec.rationale is not None else {})}
             self.engine.put_record("rubric_score", new_id("art"), data, project_id=self.project_id,
                                    actor=dict(self.controller), idempotency_key=f"rubric:{rec.id}:{self._n}")
         self._scores[rec.id] = rec
@@ -218,6 +221,10 @@ class RubricScorer:
 
     def get(self, score_id: str) -> ScoreRecord | None:
         return self._scores.get(score_id)
+
+    def scores_of(self, job_id: str) -> list[ScoreRecord]:
+        """The scores of one judge job, in the order they were recorded."""
+        return [s for s in self._scores.values() if s.job == job_id]
 
     # ------------------------------------------------------------------ rule 1: citations
     def _citation_problem(self, job: JudgeJob, item: Mapping, e: Mapping, score: int) -> str | None:
@@ -342,7 +349,7 @@ class RubricScorer:
 
     # ------------------------------------------------------------------ human review (G21)
     def human_decide(self, score_id: str, verdict: str, principal: Mapping, job: JudgeJob,
-                     rubric: Mapping | None = None) -> ScoreRecord:
+                     rubric: Mapping | None = None, *, rationale: str | None = None) -> ScoreRecord:
         s = self._scores.get(score_id)
         if s is None or s.status != "AWAITING_HUMAN":
             raise ValidationError("score is not awaiting a human decision")
@@ -367,7 +374,8 @@ class RubricScorer:
             if not ok:
                 raise PolicyDenied(f"the evidence or rubric no longer supports PASS: {why}")
         rec = dict(s.record, verdict=verdict)
-        return self._put(ScoreRecord(s.id, rec, "HUMAN_DECIDED", s.job, s.resets, who, s.would_pass, s.context))
+        return self._put(ScoreRecord(s.id, rec, "HUMAN_DECIDED", s.job, s.resets, who, s.would_pass, s.context,
+                                     rationale))
 
     # ------------------------------------------------------------------ gate input
     def outcome(self, score_id: str) -> str:
