@@ -110,6 +110,7 @@ def test_start_launches_a_real_runtime_and_acks(adapter, clock, runs):
 
 @pytest.mark.parametrize("field", sorted(k5().schema("runtime/start-request.schema.json")["required"]))
 def test_start_request_missing_any_field_is_refused(adapter, clock, runs, field):
+    """Proves AT-FR-RT-04: the production adapter SDK (AdapterBase.start, inherited unchanged by the Pi adapter) validates the StartRequest against its K5 schema and refuses a request missing ANY required field (parametrised over the schema's own required list) before anything launches."""
     v = runs.add()
     req = start_request(v.run_id, v.task_id, clock=clock)
     req.pop(field)
@@ -252,6 +253,7 @@ def _resume_req(v, clock, token_text=None, token=2):
 
 
 def test_resume_both_outcomes_through_the_manager(adapter, clock, runs):
+    """Proves AT-FR-RT-05 (first clause, both resume outcomes through the adapter manager): RESUMED and RESUME_IMPOSSIBLE (recorded with its reason); the RESTART that follows is tests/dev/test_at_policy_runtime.py::test_at_fr_rt_05_resume_impossible_and_lease_expiry_restart_from_the_checkpointed_workspace."""
     v = runs.add(token=2)
     adapter.start(start_request(v.run_id, v.task_id, clock=clock))
     mgr = AdapterManager(adapters={"proc": adapter}, runs=runs, sandbox=Sandbox())
@@ -394,6 +396,7 @@ def test_valid_result_is_accepted_once(clock, runs):
     lambda r: r.pop("usage"),
 ])
 def test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed(clock, runs, mutate):
+    """Proves AT-FR-RT-07: the production run endpoints validate every RunResult against its K5 schema; each invalid result is rejected (400 OUTPUT_INVALID), recorded as output_invalid and never committed."""
     v = runs.add()
     ep = endpoints(runs, clock)
     body = run_result(v)
@@ -420,7 +423,8 @@ _json = st.recursive(st.none() | st.booleans() | st.integers(-5, 5) | st.text(ma
                               "final_message", "claims", "usage", "failure", "task_id"]), value=_json)
 def test_fuzzed_results_are_never_committed(field, value):
     """AT-FR-RT-08: a result field replaced by arbitrary JSON either stays schema-valid or is rejected; no
-    schema-invalid result ever reaches the recording sink."""
+    schema-invalid result ever reaches the recording sink.
+    Proves AT-FR-RT-07 (fuzzed): no schema-invalid result reaches the recording sink."""
     clock = Clock()
     runs = Runs(clock)
     v = runs.add()

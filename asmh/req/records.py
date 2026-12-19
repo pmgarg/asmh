@@ -96,6 +96,20 @@ def blocking_open(report: Mapping[str, Any] | None) -> list[str]:
     return [a["id"] for a in report.get("ambiguities") or [] if a["severity"] == "BLOCKING" and a["status"] != "RESOLVED"]
 
 
+def project_blocking_open(view: Any, project_id: str) -> list[str]:
+    """FR-RQ-08 / AT-FR-RQ-08: BLOCKING ambiguities open in the project's RECORDED elicitation reports (controller
+    records `record:elicitation_report`, in submission order; the latest version of each ambiguity id counts, so a
+    later report can resolve it). Spec submit is refused while any is open, whether or not the requirement links the
+    report (a requirement drafted before the report was recorded links none)."""
+    reps = sorted((r for r in view.projections("record:elicitation_report") if r.data.get("project_id") == project_id),
+                  key=lambda r: (r.data.get("submitted_seq", 0), r.entity_id))
+    latest: dict[str, Mapping[str, Any]] = {}
+    for r in reps:
+        for a in (thaw(r.data).get("report") or {}).get("ambiguities") or []:
+            latest[a["id"]] = a
+    return sorted(i for i, a in latest.items() if a.get("severity") == "BLOCKING" and a.get("status") != "RESOLVED")
+
+
 def sourcing_problems(body: Mapping[str, Any], assumptions: Mapping[str, Mapping[str, Any]]) -> list[str]:
     """C06.5: every value must cite a source locator or an assumption record. A draft with neither is rejected, an
     assumption id must exist in the linked report, and a draft stating numbers needs at least one of them."""
@@ -225,6 +239,14 @@ def entity_problems(data: Mapping[str, Any], state: str, *, raise_: bool = False
     return issues
 
 
+def content_problems(data: Mapping[str, Any]) -> list[str]:
+    """FR-RQ-02 / AT-FR-RQ-02: what the requirement content lacks to be submitted for (or bound by) a SPEC approval:
+    the K5 requirement entity checked as content, whatever its state (a priority MANDATORY/PREFERRED/OPTIONAL, at
+    least one acceptance criterion, title, statement, kind, version). The state-only rule (an APPROVED requirement
+    names its approver) is not content and is left to the state machine."""
+    return entity_problems(data, "DRAFT")
+
+
 # ----------------------------------------------------------------------------------------- SPEC binding and sign-off
 
 def spec_binding(data: Mapping[str, Any]) -> str:
@@ -275,8 +297,8 @@ def requirement_binds(view: Any, requirement_id: str) -> dict[str, Any] | None:
     if p is None or p.state in NOT_CURRENT:
         return None
     d = thaw(p.data)
-    if review_binding_problem(d):
-        return None
+    if review_binding_problem(d) or content_problems(d):
+        return None                     # FR-RQ-02: no priority or no criteria binds nothing, on every Q01 path
     digests = [spec_binding(d), record_digest(d["review"])]
     if not d.get("derived_from"):
         # CR-0021 section 10: the request coverage report is bound by its own digest; a report that no longer
@@ -424,6 +446,9 @@ def spec_submit_problems(data: Mapping[str, Any], state: str, review: Mapping[st
     errs = []
     if state != "DRAFT":
         errs.append(f"requirement is {state}, not DRAFT")
+    content = content_problems(d)
+    if content:
+        errs.append(f"requirement content is not a valid K5 requirement (FR-RQ-02): {content[:3]}")
     if not d.get("criteria") or d.get("lint_errors"):
         errs.append(f"criteria missing or lint errors: {d.get('lint_errors')}")
     if not review:
@@ -504,7 +529,11 @@ def criteria_linted(ctx: GuardContext):
 
 
 def no_blocking_ambiguity(ctx: GuardContext):
-    return (not _data(ctx).get("blocking_ambiguity"), "blocking ambiguity open")
+    d = _data(ctx)
+    if d.get("blocking_ambiguity"):
+        return (False, "blocking ambiguity open")
+    open_ = project_blocking_open(ctx.view, d.get("project_id") or ctx.command.project_id)
+    return (not open_, f"blocking ambiguity open in the project's elicitation report: {open_}")
 
 
 def parent_approved_current(ctx: GuardContext):
@@ -537,3 +566,21 @@ REQUIREMENT_GUARDS = {"criteria_linted": criteria_linted, "no_blocking_ambiguity
                       "parent_approved_current": parent_approved_current,
                       "derivation_within_parent_scope": derivation_within_parent_scope,
                       "change_needed": change_needed}
+
+
+def derived_approver(view: Any, cmd: Any, cur: Any, data: Mapping[str, Any]) -> dict | None:
+    """FR-DT-01 (K5 requirement: an APPROVED requirement records its approver): the engine's state recorder of Q06. A
+    derived requirement settled within its parent's scope is approved under the parent's approval: its approver is the
+    human who confirmed the scope (scope_review.decided_by, kind human) or else the approver of the APPROVED parent
+    version it derives from (parent_approved_current checks that version). None: nothing recorded (K5 refuses)."""
+    d = thaw(data)
+    by = (d.get("scope_review") or {}).get("decided_by")
+    if isinstance(by, Mapping) and by.get("kind") == "human" and isinstance(by.get("id"), str):
+        return {"approver": {"id": by["id"], "kind": "human"}}
+    ref = (d.get("derived_from") or {}).get("parent") or {}
+    parent = view.projection("requirement", ref.get("id", "")) if isinstance(ref, Mapping) and ref else None
+    ap = None if parent is None or parent.state != "APPROVED" else thaw(parent.data).get("approver")
+    return {"approver": ap} if isinstance(ap, Mapping) else None
+
+
+REQUIREMENT_RECORDERS = {"Q06": derived_approver}

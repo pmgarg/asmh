@@ -35,12 +35,16 @@ run with the run's data classes, taken from the task's context bundle:
   routes, clients, compositions and threads cannot each spend the reservation: no caller has to share a Budget object
   for the cap to hold. A call never settled stays at its maximum. Checkpoint 23 CP22-01: a call settles below its
   maximum only on protocol-complete, valid provider usage (asmh.security.gateway.assess_usage); incomplete, cut,
-  invalid, contradictory, error or unsupported answers book the maximum, here and in the run budget.
+  invalid, contradictory, error or unsupported answers book the maximum, here and in the run budget. Checkpoint 24
+  CP23-03: "protocol-complete" is the PINNED provider protocol (asmh.security.gateway.PROTOCOL: event lifecycle,
+  block and delta types, stop reasons, priced usage fields), the one assessment every route, client and the run
+  budget path below share (they all settle through ModelGateway.handle and its record).
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 import re
 from dataclasses import dataclass, field
@@ -239,6 +243,10 @@ class RoutedGateway:
         if self.run_budget is not None and not (isinstance(self.run_id, str) and self.run_id.startswith("run_")):
             raise ValidationError("a run budget needs the run id it reserves for")
         self._calls = 0
+        # checkpoint 24: a reservation key unique to THIS gateway instance. The per-instance call counter alone made a
+        # second gateway of the same run (a new process resuming on the durable store, a rebuilt gateway) reuse the
+        # first one's keys, so an identical request was answered with the earlier, already SETTLED reservation
+        self._instance = os.urandom(8).hex()
         self.route = choose_route(self.routes, self.requirements)
         self.gateway = ModelGateway(self.route.gateway, transport=self.transports.get(self.route.name))
         self.redactions = 0
@@ -328,7 +336,7 @@ class RoutedGateway:
                    "cost_usd": worst_case_usd(body, max_tokens, cfg.prices[model]),
                    "wall_seconds": self.max_wall_seconds}
         self._calls += 1
-        key = f"model:{self.run_id}:{self._calls}:{hashlib.sha256(body).hexdigest()[:16]}"
+        key = f"model:{self.run_id}:{self._instance}:{self._calls}:{hashlib.sha256(body).hexdigest()[:16]}"
         try:
             rid = self.run_budget.reserve_or_suspend(self.run_id, maximum, purpose="model", idempotency_key=key)
         except BudgetExhausted as e:

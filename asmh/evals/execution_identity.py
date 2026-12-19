@@ -553,6 +553,7 @@ def _pth_problem(p: Path, rel: str, repo: Path, site: Path) -> str | None:
 
 def environment_problems(repo: str | os.PathLike, site_dirs: Iterable[str | os.PathLike] | None = None, *,
                          prefix: str | os.PathLike | None = None, wheel_store: str | os.PathLike | None = None,
+                         markers: Mapping[str, str] | None = None, selection: Mapping | None = None,
                          _cache: dict | None = None, _hashes: dict | None = None) -> list[str]:
     """Cold review 1 C1-07: why the environment's site directories (default: this interpreter's) are not exactly
     the installed distributions of the checkout's uv.lock: checked at START, against the lock (tracked, so bound by
@@ -570,7 +571,14 @@ def environment_problems(repo: str | os.PathLike, site_dirs: Iterable[str | os.P
     for byte, read from the content-addressed, verify-on-read wheel store (asmh.evals.trusted_manifest; default
     ``$ASMH_WHEEL_STORE`` or ``~/.cache/asmh-wheels``); a missing wheel file is refused, and (with `prefix`, default
     this interpreter's venv when `site_dirs` is None) every file of the venv outside the site directories must be
-    in the documented footprint or a verified distribution's generated script/data. The RECORD checks are kept."""
+    in the documented footprint or a verified distribution's generated script/data. The RECORD checks are kept.
+
+    Checkpoint 23 independent review CP23-02: only the distributions PRESENT were checked, so a whole distribution
+    deleted together with its dist-info (or an absent site directory) passed. The installation must now be exactly
+    the closure the tracked uv.lock selects for this interpreter's platform and `uv sync --frozen`'s groups/extras
+    (trusted_manifest.selected_closure; `markers`/`selection` name another platform or selection), derived from the
+    lock and pyproject.toml, never from installed metadata: every selected distribution installed at its locked
+    version, nothing else installed, every site directory present (inside the venv `prefix`, its own among them)."""
     from asmh.evals import trusted_manifest as TM
     repo = Path(repo).resolve()
     cache = {} if _cache is None else _cache
@@ -585,7 +593,8 @@ def environment_problems(repo: str | os.PathLike, site_dirs: Iterable[str | os.P
         if prefix is None and _real(sys.prefix) != _real(sys.base_prefix):
             prefix = sys.prefix
     sites = [Path(x) for x in site_dirs]
-    manifest_out, covered = TM.venv_problems(repo, sites, prefix=prefix, store=wheel_store, hashes={})
+    manifest_out, covered = TM.venv_problems(repo, sites, prefix=prefix, store=wheel_store, hashes={},
+                                             markers=markers, selection=selection)
     out += manifest_out
     for site in sites:
         if not site.is_dir():

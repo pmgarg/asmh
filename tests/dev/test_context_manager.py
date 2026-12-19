@@ -165,6 +165,7 @@ def _history():
 
 
 def test_staged_compaction_collapses_old_observations_and_keeps_verbatim_items():
+    """Proves AT-FR-RT-16 (middleware_hooks excursion): compaction guard (the task contract and the user's instruction survive compaction verbatim)."""
     c = compact(_history(), stage=1, full_stage=5)
     texts = [m.text for m in c.messages]
     assert "SPEC: AC-1 GET /health -> 200" in texts and "please also log requests" in texts

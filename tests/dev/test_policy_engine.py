@@ -128,6 +128,7 @@ def _allowed():
 
 
 def test_chaos_pdp_down(base_registry):
+    """Proves AT-FR-POL-03 (PDP down): a killed decision point answers DENY fail_closed and the logged decision carries that reason."""
     store = InMemoryStateStore()
     eng = PolicyEngine(base_registry, store)
     assert eng.decide(_allowed())["decision"] == "ALLOW"
@@ -166,6 +167,7 @@ class _Blackhole:
                                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"],
                          ids=["slow", "error", "corrupt", "no-result"])
 def test_chaos_pdp_slow_error_corrupt(base_registry, reply):
+    """Proves AT-FR-POL-03 (PDP slow, erroring, corrupt or empty answer): DENY fail_closed within the deadline and the logged decision carries that reason."""
     store = InMemoryStateStore()
     eng = PolicyEngine(base_registry, store)
     server = base_registry.active()[1]
@@ -180,6 +182,7 @@ def test_chaos_pdp_slow_error_corrupt(base_registry, reply):
 
 
 def test_chaos_corrupt_bundle_and_no_bundle(policy_trust, signed_base, tmp_path):
+    """Proves AT-FR-POL-03 (corrupt bundle, unverifiable signature, no bundle): the tampered bundle is refused at load and every decision is DENY fail_closed/no_verified_bundle, logged."""
     import shutil
     b = tmp_path / "b"
     shutil.copytree(signed_base, b)

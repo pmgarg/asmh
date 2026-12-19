@@ -30,6 +30,7 @@ from asmh.core.interfaces import AsmhError, Conflict, PreconditionFailed, new_id
 from asmh.core.statemachines import k2
 from asmh.core.store import InMemoryStateStore, SqliteStateStore
 from asmh.core.transitions import Command, TransitionEngine
+from tests.dev.k5_fixtures import k5_entity
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -66,6 +67,11 @@ class Twin:
         self.K, self.store = K, store
         self.eng = TransitionEngine(store, guards={p: self._guard(p) for p in PREDICATES},
                                     effects={e: (lambda ctx: None) for e in IN_TXN}, enabled_phase=8)
+        # FR-DT-01: Q02/Q06 record the K5 approver of the APPROVED requirement (stand-ins for B's spec_approver and
+        # C's derived_approver, whose grant/parent this fact-driven world does not model)
+        human = {"id": "olivia", "kind": "human"}
+        self.eng.state_recorders.update({q: (lambda view, cmd, cur, data: {"approver": dict(human)})
+                                         for q in ("Q02", "Q06")})
         self.prj = new_id("prj")
         self.ents = {"project": self.prj}
         self._both("project", self.prj, {}, {})
@@ -85,7 +91,7 @@ class Twin:
     def _both(self, m, i, kdata, edata):
         self.K.create(m, i, **kdata)
         self.eng.create(m, i, project_id=self.prj, actor=ACT, idempotency_key=f"c-{i}",
-                        data={"project_id": self.prj, **edata})
+                        data=k5_entity(m, {"project_id": self.prj, **edata}))
 
     def proj(self, m, i):
         with self.store.read() as u:
@@ -95,9 +101,12 @@ class Twin:
         self.K.db[m][i]["state"] = state
         self.K.db[m][i].update(extra or {})
         p = self.proj(m, i)
+        data = {**dict(p.data), **(extra or {})}
+        if data.get("suspended_from", "") is None:          # K5: a task not SUSPENDED records no suspended_from
+            del data["suspended_from"]
         with self.store.transaction() as u:                 # fixture write, never a transition
             self.eng._write_entity(u, Command(m, i, "", 0, ACT, "", self.prj), m, i, state,
-                                   {**dict(p.data), **(extra or {})}, p.version, causation_id=None, note="reseed")
+                                   k5_entity(m, data, state), p.version, causation_id=None, note="reseed")
 
     def reseed(self):
         K, rng = self.K, self.rng
@@ -151,7 +160,9 @@ class Twin:
         p = self.proj(m, i)
         try:
             self.eng.transition(Command(m, i, tid, p.version, ACT, new_id("evt"), self.prj,
-                                        guard_inputs={"failure_class": "TIMEOUT"}))
+                                        guard_inputs={"failure_class": "TIMEOUT"},
+                                        # FR-DT-01: a K5 SUSPENDED task records why it was suspended
+                                        payload={"reason": "LOOP_DETECTED"} if tid in ("T07", "R05") else {}))
             return ("COMMITTED",)
         except Conflict as e:
             return ("NOT_ENABLED",) if "not enabled" in str(e) else ("CONFLICT", str(e))

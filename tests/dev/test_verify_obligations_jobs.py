@@ -56,7 +56,8 @@ def test_frozen_obligations_are_never_dropped_or_weakened():
 
 
 def test_missing_evidence_variant_fails_verification():
-    """negatives.missing_evidence on the real code: TO-ADD-NEG has no evidence -> FAIL with the T12 guard false."""
+    """negatives.missing_evidence on the real code: TO-ADD-NEG has no evidence -> FAIL with the T12 guard false.
+    Proves AT-FR-VR-23: the missing_evidence variant fails verification (component; composed: test_at_gates_api.py)."""
     exp = expected_obligations(COMP, CRIT)
     r = verification_outcome(exp, [obs("TO-ADD", n=1), obs("TO-UNIT", n=2)], "IMPLEMENTATION")
     assert r.outcome == "FAIL" and r.guards["obligations_complete"] is False and "TO-ADD-NEG" in r.reasons[0]
@@ -115,6 +116,7 @@ _obs = st.lists(st.tuples(st.sampled_from(["A", "B", "C", "D", "E"]), st.sampled
 @settings(max_examples=1500, deadline=None, derandomize=True)
 @given(_exp, _obs)
 def test_obligations_property_matches_reference_kernel(e, o):
+    """Proves AT-FR-VR-23: the obligations property test holds for random obligation sets (1500 examples, reference kernel as oracle)."""
     expected = [{"id": i, "kind": "CRITERION", "ref": i, "mandatory": m, "requires_controller_observation": c}
                 for i, m, c in e]
     observed = [{"obligation_id": i, "evidence_id": f"evd_{k:026d}", "outcome": out, "current": cur, "channel": ch}
@@ -152,6 +154,7 @@ def test_job_ordered_by_anyone_else_is_refused(who):
 
 
 def test_planner_task_graph_update_adding_a_job_is_rejected():
+    """Proves AT-FR-VR-22: a job proposal from a planner (task-graph update) is rejected."""
     planner = {"id": "tsk_01J00000000000000000000009", "kind": "agent_role"}
     adds = [{"id": "x1", "kind": "VERIFICATION_JOB"}, {"id": "x2", "kind": "IMPLEMENTATION",
                                                        "authorization_basis": {"kind": "ASSURANCE_ORDER"}},
@@ -168,6 +171,7 @@ def test_test_author_profile_matches_trust_zones():
 @pytest.mark.parametrize("store", ["workspace", "scratch_workspace", "product_snapshot", "frozen_candidate",
                                    "protected_test_store", "expected_answers", "evidence_store", "context_bundle"])
 def test_test_author_cannot_mount_workspace_scratch_snapshot_or_more(store):
+    """Proves AT-FR-VR-22: ISO-5 on the code (the test author mounts no workspace, scratch workspace or product snapshot)."""
     p = check_mount_plan("TEST_AUTHORING", [Mount("assurance_inputs", "ro"), Mount(store, "ro")], "none_external",
                          "run-workload")
     assert p and store in p[0]

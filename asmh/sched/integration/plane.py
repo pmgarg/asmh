@@ -28,7 +28,7 @@ from asmh.sched.turns import sandbox_worker
 from asmh.sched.integration.worker import IntegrationWorker, merge_checks
 from asmh.verify.api import (EnvironmentCurrency, EvidencePublisher, HumanJudgedReview, ProductValidation,
                              SystemVerification, VerifierService, build_jobs, product_qualification, system_evidence,
-                             system_jobs, verification_versions)
+                             system_jobs, test_plan, verification_versions)
 
 PLANE_FORMAT = "asmh-verification-plane/1"
 
@@ -136,8 +136,12 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     verifier = VerifierService(executor, store, work / "verify",
                                **({"dependencies": dependencies} if dependencies is not None else {}),
                                semantic_review=semantic, identity_of=env.verification_identity)
+    # FR-POL-04: with a policy engine on the plane, every record binds the signed bundle in force when it is made (a
+    # later activation is bound by later records); `policy` is used only by a plane without a policy engine
+    in_force = getattr(cp, "policy_bundle_in_force", None) if getattr(cp, "policy_engine", None) is not None else None
+    bundle_of = in_force if callable(in_force) else (lambda: {"version": policy["version"], "digest": policy["digest"]})
     publisher = EvidencePublisher(evidence_producer, evidence_store_of(project_id), project_id, cp.clock.iso,
-                                  {"version": policy["version"], "digest": policy["digest"]}, harness_version)
+                                  bundle_of, harness_version)
     vc = controller if controller is not None else cp.verification(verifier, publisher)
     if getattr(vc, "checkpoint", None) is None and getattr(cp, "checkpoints", None) is not None:
         vc.checkpoint = cp.checkpoints.write          # S1.3.1: VERIFICATION checkpoints of verifying tasks
@@ -156,8 +160,16 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     # a request whose inputs stay missing is a bounded, durable wait
     system.on_limitation = getattr(cp, "route_system_limitation", None)
     system.waits = getattr(cp, "waits", None)
+    # checkpoint 24 (S1.17.6, FR-VR-29): the release-scope run applies the project's risk-based test plan (risks from B's
+    # RiskRegister, NFRs from asmh.req, the active executable domain profile read from committed project state) with the
+    # environments this plane's runner reports: a domain-mandatory check whose environment is unavailable FAILS it
+    profiles_of = getattr(cp, "active_profiles", None)
+    if not callable(profiles_of):
+        raise ValidationError("verification plane: the control plane offers no active_profiles reader (fail closed)")
+    system.test_plan_of = lambda view, pid: test_plan.project_test_plan(cp.engine, view, pid, profiles_of(view, pid))
+    system.environments_of = lambda: test_plan.runner_environments(executor)
     system_job = system_jobs(cp.engine, repo_of=system_repo_of, product_of=product_of, protected_store_of=store_of)
-    policy_digest_of = (lambda _pid: policy["digest"])
+    policy_digest_of = (lambda _pid: (bundle_of() or {}).get("digest"))   # the bundle in force, as the records bind
     env_of = env.current_digest              # Fverify-07: the live, pinned environment, never the record's own
     plane = VerificationPlane(project_id, verifier, publisher, vc, build_job, system, system_job,
                               composed={"format": PLANE_FORMAT, "merges": bool(merges)}, environment=env)
@@ -197,7 +209,7 @@ def verification_plane(cp: Any, project_id: str, *, executor: Any, workdir: Path
     versions = plane.versions
     plane.checks = merge_checks(cp.engine, evidence_store_of=evidence_store_of, evidence_status=evidence_status,
                                 current_versions_of=lambda pid, d: versions(pid, d), policy_allows=policy_allows,
-                                policy_version=lambda: policy["version"], protected_store_of=store_of,
+                                policy_version=lambda: (bundle_of() or {}).get("version"), protected_store_of=store_of,
                                 host_of=lambda _pid: host, product_validation_of=pv.merge_check,
                                 # run 39 (CR-0017): prohibitions are decided by the human judged source review
                                 **({"constraint_graph_of": pv.prohibition_review} | dict(merge_ports or {})))

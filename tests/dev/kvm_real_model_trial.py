@@ -598,7 +598,8 @@ def _reconciliation_trust(rec_doc: dict | None):
 def _source_review(report: dict):
     """CR-0017 part 2 (owner card 2026-12-16): the person reviews the source of a run with prohibitions on this runner.
     Packets go to $ASMH_SOURCE_REVIEW_DIR (default ~/asmh-source-reviews/<run>); the person signs with their own
-    registered key (tools/reviewer_cli.py source-review --wait). Cold review 3 N3-04: the register is the PROTECTED
+    registered key on their OWN machine from a copy of the packet folder and copies only decision.json back
+    (checkpoint 24 CP23-05: never `source-review --wait` with the key on this runner). Cold review 3 N3-04: the register is the PROTECTED
     governance ref's (_governance_register), never the dispatched checkout's."""
     from asmh.evals.reviewers import ReviewerTrust
     from asmh.evals.source_review import SourceReviewPort
@@ -632,6 +633,8 @@ def _requirement_review(report: dict, state: Path):
     review_dir = state / REQUIREMENT_REVIEW_DIR
     channel = RequirementReviewChannel(review_dir, ReviewerTrust(_governance_register()))
     review_dir.mkdir(mode=0o700, exist_ok=True)
+    from asmh.evals.requirement_review import LEDGER_DIR
+    (review_dir / LEDGER_DIR).mkdir(mode=0o700, exist_ok=True)       # CP23-05: owner decisions imported once
     report["requirement_review"] = {"dir": str(review_dir), "owners": sorted(channel.principals)}
     return channel
 
@@ -642,11 +645,21 @@ def _requirement_review_report(report: dict, channel, project: str | None, state
     steps = channel.owner_steps(project) if project else []
     report.setdefault("requirement_review", {}).update(owner_steps=steps)
     if steps:
-        lines = [f"The trial waits for the owner's requirement review ({len(steps)} step(s)): on this runner, from the "
-                 "checkout, export ASMH_REVIEWER_CREDENTIAL_FILE=<your own OWNER_APPROVER credential file>, run each "
-                 "command (it shows the packet, asks for every item and the confirmation phrase, and signs with your "
-                 "key), then dispatch the resume (<reservation>-resume-<N>) or let the waiting run take it:"]
-        lines += [f"  {s['command']}" for s in steps]
+        # checkpoint 24 / CP23-05: the owner's key never comes to this runner (or the builder machine)
+        lines = [f"The trial waits for the owner's requirement review ({len(steps)} step(s)). Your OWNER_APPROVER key "
+                 "stays on your own machine: never put it on this runner. For each step: (1) ON THIS RUNNER run the "
+                 "export command (no key) and note the request_digest it prints; (2) copy the request file to your own "
+                 "machine; there run verify-request and the sign-offline command with REQUEST_DIGEST set to that "
+                 "digest (it shows the packet, asks for every item and the confirmation phrase); (3) copy ONLY the "
+                 "signed decision back to the path shown and ON THIS RUNNER run the import command (register, scope, "
+                 "expiry and single-use checks); then dispatch the resume (<reservation>-resume-<N>) or let the "
+                 "waiting run take it:"]
+        for s in steps:
+            lines += [f"  [{s['step']}] on the runner:        {s['export']}",
+                      f"  [{s['step']}] transfer out:         {s['transfer_out']}",
+                      f"  [{s['step']}] on your own machine:  {s['sign_offline']}",
+                      f"  [{s['step']}] transfer back to:     {s['transfer_back']}",
+                      f"  [{s['step']}] on the runner:        {s['import']}"]
     else:
         lines = ["Nothing for the owner to sign in the requirement review now."]
     from asmh.evals.review_files import write_text_atomic
@@ -677,8 +690,10 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     # checkpoint 22 FEVALS-05 (owner 2026-12-18): a first generation AND every continuation (<base>-resume-<N>) of the
     # paid trial runs only after a fresh passing $0 replay of the current checks of this commit in this dispatch
     # (tools/replay_checks.py records it; asmh.evals.replay_gate), before the trial is opened or anything is spent
+    # checkpoint 23 CP23-06: bound to this generation's reservation, run attempt, runner and the current governance;
+    # the trial's paid composition (test_integration_flow.PiRuntime) checks it again before anything paid is composed
     from asmh.evals.replay_gate import require_gate_pass
-    require_gate_pass(repo=ROOT)
+    require_gate_pass(repo=ROOT, reservation=os.environ.get("ASMH_LEDGER_RUN"))
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])        # this dispatch's budget (a resume's is capped below)
     ledger_run = os.environ["ASMH_LEDGER_RUN"]
     assert 0 < budget <= 10.0, "a development run stays within the owner's USD 10 per-run approval (2026-12-15 14:02 UTC)"
@@ -833,6 +848,7 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
         p, rec, op, agents = F.trial(store, evidence=evidence, rounds=rounds, work=work / "w", merges=True,
                                      policy_bundle=policy_bundle, dev_qa=True, source_review=port, persistent=True,
                                      resume=carry, conductor_opts=dict(conductor_opts),
+                                     data_protection=lambda plane: _data_protection(report, plane, producer),
                                      log_anchor=TR.log_anchor_of(state, reservation), requirement_review=channel,
                                      **plane(allowance, trial_budget, gateways))
     except BaseException as exc:         # run 39: a crash inside the trial still reports the spend and the error
@@ -872,6 +888,18 @@ def _run_generation(g: dict, report: dict, *, ledger_run, reservation, state, re
                         pass
             report_path.parent.mkdir(parents=True, exist_ok=True)
             report_path.write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+
+
+def _data_protection(report: dict, plane, producer):
+    """Checkpoint 24 round 4 (S1.13.1/S1.13.4): the production root's data protection in DEVELOPMENT mode, from the
+    runner's data-protection deployment file ($ASMH_DATA_PROTECTION_CONFIG; asmh.evals.deployment). Composed when the
+    owner's file, volumes and custodian key are there; otherwise every missing piece is recorded in the report (never
+    silently): this development run then holds synthetic or public data only."""
+    from asmh.evals import deployment as D
+    st = D.compose_data_protection(plane.cp, os.environ.get(D.DATA_PROTECTION_ENV), qualified=False, checkout=ROOT,
+                                   signer=getattr(producer, "signer", None))
+    report["data_protection"] = st.as_report()
+    return st
 
 
 def _spend_report(report: dict, gateways: list) -> None:

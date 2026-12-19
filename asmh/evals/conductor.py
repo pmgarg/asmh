@@ -170,13 +170,17 @@ class TrialRecord:
     completion: dict = field(default_factory=dict)          # phase 1 completion facts at the end: fact -> problem
     progress: list[dict] = field(default_factory=list)      # {"round", "source", "token"}: durable changes seen
     labels: dict = field(default_factory=dict)              # how it ran (isolation, model provenance; E11/C6)
+    # checkpoint 24 round 2: the eval-suite audit of the trial project at its end (asmh.evals.suite_audit:
+    # ledger/billing reconciliation, trace completeness, control-plane overhead, digital-thread backward queries)
+    audit: dict | None = None
 
     def as_dict(self) -> dict:
         return {"project_id": self.project_id, "outcome": self.outcome, "final_state": self.final_state,
                 "rounds": self.rounds, "actions": list(self.actions), "blockers": list(self.blockers),
                 "errors": list(self.errors), "pending_human": list(self.pending_human),
                 "human_wait_s": self.human_wait_s, "human_decisions": self.human_decisions,
-                "completion": dict(self.completion), "progress": list(self.progress), "labels": dict(self.labels)}
+                "completion": dict(self.completion), "progress": list(self.progress), "labels": dict(self.labels),
+                "audit": self.audit}
 
 
 class Conductor:
@@ -206,7 +210,8 @@ class Conductor:
                  protocol_of: Callable[[], Mapping[str, Any]] | None = None, trust_of: Callable[[], Any] | None = None,
                  execution_of: Callable[[], Mapping[str, Any]] | None = None, idle_limit_s: float | None = None,
                  durable_limits: bool = False, qualification: Callable[[str], list[str]] | None = None,
-                 keep_ending_outcomes: bool = False, signed_requirement_reviews: bool = False):
+                 keep_ending_outcomes: bool = False, signed_requirement_reviews: bool = False,
+                 audit: Callable[[str], Mapping[str, Any]] | None = None):
         if jobs is None and callable(getattr(cp, "maintenance", None)):
             jobs = cp.maintenance(project_id)
         self.cp, self.project_id, self.human, self.launcher, self.jobs = cp, project_id, human, launcher, jobs
@@ -265,6 +270,14 @@ class Conductor:
         # observed candidate, environment, arm configuration, runtime qualification and budget cap) must stay eligible
         # under it (results.execution_eligibility_problems) at the same boundaries.
         self.authorization, self.authority = authorization, authority
+        # checkpoint 24 round 2 (AT-FR-CP-07, AT-FR-RT-09, AT-NFR-OB-01, AT-NFR-PF-02, AT-FR-DT-02 "across the eval
+        # suite"): at the trial's end its project is audited (asmh.evals.suite_audit.project_audit) over the plane's
+        # committed state and the telemetry the runtime's collector stored (PiTrial composes it by default); the
+        # batch's audits combine with suite_audit. Composed by default when the launcher carries a collector.
+        if audit is None and getattr(launcher, "telemetry", None) is not None and hasattr(cp, "trace_graph"):
+            from asmh.evals.suite_audit import project_audit
+            audit = (lambda pid: project_audit(cp, pid, spans=list(launcher.telemetry.spans)))
+        self.audit = audit
         self.protocol_of, self.trust_of, self.execution_of = protocol_of, trust_of, execution_of
 
     # ------------------------------------------------------------------------------------------------ the loop
@@ -604,6 +617,11 @@ class Conductor:
         else:
             self._save(rec)
         rec.completion = self.completion()
+        if self.audit is not None and rec.outcome in FINAL_OUTCOMES:
+            try:
+                rec.audit = thaw(self.audit(self.project_id))
+            except Exception as e:  # noqa: BLE001 - an audit that cannot be computed is a failed audit, never a pass
+                rec.audit = {"project_id": self.project_id, "ok": False, "error": f"{type(e).__name__}: {e}"[:500]}
         dp = rec.labels.get("data_protection")
         rec.labels = {"isolation": "UNDECLARED", "model": "UNDECLARED",
                       **(dict(self.provenance(self.project_id)) if self.provenance else {}),
@@ -776,7 +794,10 @@ class Conductor:
                     if a.state == "REQUESTED" and a.data.get("project_id") == self.project_id]
 
     def _answer_approvals(self) -> list[str]:
-        out = []
+        # CP23-04: a requirement review decision recorded but not (fully) settled (a crash, an error) is settled from
+        # C's store before anyone is asked: the same current ask never needs a second human decision
+        settle = getattr(getattr(self.cp, "requirements", None), "reconcile_quality_reviews", None)
+        out = list(settle(self.project_id)) if settle is not None else []
         # C06.7 (checkpoint 23 B2): the human REQUIREMENT_REVIEW of the set is asked first, and a SPEC approval is not
         # put to anyone while that review does not allow it (B's A01 would refuse the grant): it is asked once the
         # review is granted, never answered on the way there
@@ -858,7 +879,8 @@ class Conductor:
             else:
                 rid, apr = self.cp.requirements.record_quality_review(
                     a["project_id"], reviewer=who, verdicts=d.verdicts, review_id=str(subj.get("id")),
-                    notes=d.reason, idempotency_key=f"requirement-review-decide:{subj.get('id')}")
+                    notes=d.reason, idempotency_key=f"requirement-review-decide:{subj.get('id')}",
+                    grant=bool(d.grant))    # CP23-04: the human's grant intent is kept with the recorded decision
         except AsmhError as exc:
             return f"left open {a['id']}: requirement review decision by {who.get('id')} refused: {exc}"[:2000]
         if apr != a["id"]:

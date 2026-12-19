@@ -7,7 +7,10 @@ a deterministic greedy balance on tools/test_timings.json (seconds per file, ref
 with `--update-timings REPORT...`; a file without a timing weighs by its number of test functions). Every shard runs
 the same skip/xfail check, and the N shards together run every collected file exactly once (`--shard-plan N` prints
 the partition; tests/dev/test_run_tests_shards.py checks the cover). Whole files stay together, so module fixtures and
-in-file test order are unchanged."""
+in-file test order are unchanged.
+
+The JUnit report carries its provenance (testsuite properties asmh.commit, asmh.tree, asmh.dirty and, in GitHub Actions,
+the run id and sha), taken before the run; tools/requirement_execution.py binds per-node results to it (CP23-01)."""
 from __future__ import annotations
 
 import json
@@ -17,6 +20,9 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import requirement_execution as RE  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 TIMINGS = ROOT / "tools" / "test_timings.json"
@@ -97,8 +103,11 @@ def main(argv: list[str]) -> int:
             return 1
         print(f"shard {i}/{n}: {len(selected)} test files")
     junit = os.environ.get("ASMH_JUNIT", "test-results.xml")
+    prov = RE.provenance(ROOT)          # the commit/tree under test, taken before the run (CP23-01 execution evidence)
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={junit}",
                         *selected, *args])
+    if Path(junit).is_file():
+        RE.embed(Path(junit), prov)
     root = ET.parse(junit).getroot()
     suites = [root] if root.tag == "testsuite" else list(root)
     tests = sum(int(s.get("tests", 0)) for s in suites)

@@ -313,6 +313,8 @@ class ApiApp:
     # ------------------------------------------------------------------ projects
     def h_post_v1_projects(self, req: Request) -> Response:
         b, pid = dict(req.body), new_id("prj")
+        # K5 project (FR-DT-01): the request's owners are the identities of people (K5 principals of kind human)
+        b["owners"] = [{"id": str(o), "kind": "human"} for o in b.get("owners") or ()]
         data = {**b, "project_id": pid, "data_class": "SPEC", "created_by": req.actor, "on_hold": False}
         self.engine.create("project", pid, project_id=pid, actor=req.actor, idempotency_key=f"api:{req.idempotency_key}",
                            data=data)
@@ -452,8 +454,9 @@ class ApiApp:
         return Response(202, svc.record(req.params["id"]))
 
     def h_post_v1_projects_projectid_verification_jobs_id_human_decision(self, req: Request) -> Response:
-        return Response(202, self._need("verification")(req.params["id"], req.body["verdict"], req.body["rationale"],
-                                                        req.actor))
+        decide = self._need("verification")                      # unwired: 503 (fail closed)
+        self._get("task", req.params["id"], req.project_id)     # the job of THIS project (404 otherwise)
+        return Response(202, decide(req.params["id"], req.body["verdict"], req.body["rationale"], req.actor))
 
     def h_post_v1_projects_projectid_intents_id_resolve(self, req: Request) -> Response:
         return Response(202, self._need("intents")(req.params["id"], dict(req.body), req.actor))

@@ -34,6 +34,7 @@ class Job:
     fn: Callable[[], Any]
     retry_s: float
     timeout_s: float
+    due: Callable[[float], bool] | None = None      # work waiting now: due before `every_s` has passed
 
 
 class MaintenanceJobs:
@@ -42,15 +43,20 @@ class MaintenanceJobs:
         self.jobs: dict[str, Job] = {}
 
     def register(self, name: str, every_s: float, fn: Callable[[], Any], *, retry_s: float | None = None,
-                 timeout_s: float = 3600.0) -> None:
+                 timeout_s: float = 3600.0, due: Callable[[float], bool] | None = None) -> None:
+        """`every_s`: the job runs at least this often. `due(now)` (optional): True when work is waiting NOW, so the
+        job runs at the next round instead of waiting out `every_s` (NFR-RE-02: an expired lease is reaped within
+        10 s of its TTL, not at the next 30 s tick). A due job that is RUNNING elsewhere is not claimed again."""
         if not isinstance(name, str) or not _NAME.match(name):
             raise ValidationError("job name is a lower-case identifier")
         if name in self.jobs:
             raise ValidationError(f"job {name} is already registered")
         if not every_s > 0 or not timeout_s > 0 or (retry_s is not None and not retry_s > 0):
             raise ValidationError("every_s, retry_s and timeout_s must be positive")
+        if due is not None and not callable(due):
+            raise ValidationError("due is a callable of the plane time")
         self.jobs[name] = Job(name, float(every_s), fn, float(min(every_s, 300.0) if retry_s is None else retry_s),
-                              float(timeout_s))
+                              float(timeout_s), due)
 
     def record_id(self, name: str) -> str:
         """A stable K5 id per (project, job): every scheduler process addresses the same record."""
@@ -68,7 +74,9 @@ class MaintenanceJobs:
         if data.get("status") == "FAILED":
             return now - float(data["started_at"]) >= job.retry_s
         last_ok = data.get("last_ok_started_at")
-        return last_ok is None or now - float(last_ok) >= job.every_s
+        if last_ok is None or now - float(last_ok) >= job.every_s:
+            return True
+        return bool(job.due is not None and job.due(now))
 
     def run_due(self) -> dict[str, str]:
         """Run every due job once. Returns name -> RAN / FAILED: <error> / SKIPPED (another process claimed it)."""

@@ -5,6 +5,10 @@ owner's direction of 2026-12-18 13:56 UTC ("Functional core now, benchmarks via 
 text not yet approved). This is a plan, not a request and not an authorization. Nothing here is dispatched, reserved or
 signed. No paid trial is authorized today.
 
+**Status (checkpoint 24, CP23-05 revision): NOT DISPATCHED. No paid run is authorized. No model call, no reservation, no
+owner key generated, nothing signed by the builder.** Section 5.1 is replaced: the owner's key never comes to the
+builder machine or any runner (section 5.1, 5.2, 5.3).
+
 What this run is: one DEVELOPMENT run (CR-0024 labelling) of the full phase 1 SDLC with a real provider model, on the
 exact commit the independent checkpoint 23 re-review accepts, to produce CP17-01 / CP18-01 evidence. What it is not: not
 a qualified trial, not an A-E arm comparison, no comparative or superiority claim, not protocol v3 approval, not Phase 1
@@ -69,9 +73,11 @@ paid run and not readiness.
 1. Independent re-review of checkpoint 23 accepts the candidate; TB-1 and TB-2 (corrected on cp23-h) reviewed; the exact
    reviewed commit and tree are named (PR head and tree in `checkpoint-23-re-review-prompt.md`; code candidate 53f26c2) with green exact-head CI and KVM (https://github.com/pmgarg/asmh/actions/runs/50376639648,
    https://github.com/pmgarg/asmh/actions/runs/50376701794, https://github.com/pmgarg/asmh/actions/runs/50376639736). No later change.
-2. Owner governance steps done (checkpoint report section 6): OWNER_APPROVER key in the governance register; separate
-   OS identity and `$HOME` for the paid runner; `~/.asmh-free-runner` marker on pmgarg; interpreter pin entry for the
-   paid runner on the governance ref; branch protection on `main` and `governance/phase1-controls`.
+2. Owner governance steps done (checkpoint report section 6, and every item of section 5.2 below): OWNER_APPROVER key
+   (SSH-ED25519, made and kept on the owner's own signing machine) in the governance register; separate OS UID and
+   `$HOME` for the paid runner; `~/.asmh-free-runner` marker on the free runner's account; interpreter pin entry for
+   the paid runner on the governance ref; branch protection on `main` and `governance/phase1-controls`; the protected
+   workflow patches applied by the owner; the free-runner separation canary passing (section 5.3).
 3. Archive chain checkpoint: on the paid runner `tools/replay_checks.py --checkpoint-request <root>`, the owner signs it
    with `tools/reviewer_cli.py archive-checkpoint --generation N --reason ... --ref ...` (`max_tail` 0) and adds it to
    `governance/archive-chain-checkpoints.json` on the governance ref. Without it the replay gate fails closed.
@@ -120,48 +126,147 @@ remaining USD 9.357829, no open reservation. USD 6 fits; it is not authorized.
 
 | Gate | Channel | Signed with |
 |---|---|---|
-| Stakeholder map (C06.7, discovery) | packet staged by the run's `signed_requirement_review` job at `<state>/requirement-review/<project>/stakeholder-map-packet.json` | `tools/reviewer_cli.py stakeholder-map` (owner; exact command below) |
-| REQUIREMENT_REVIEW of the current set (8 C06.7 characteristics per requirement + set completeness/consistency) | packet for the open ask at `<state>/requirement-review/<project>/<review id>/packet.json` | `tools/reviewer_cli.py requirement-review` (owner; exact command below); optionally checked with `requirement-review-verify --register <governance ref copy>` |
+| Stakeholder map (C06.7, discovery) | packet staged by the run's `signed_requirement_review` job at `<state>/requirement-review/<project>/stakeholder-map-packet.json` | runner `export-request`; owner's own machine `verify-request` + `sign-offline` (stakeholder-map signing inside); runner `import-decision` (section 5.1) |
+| REQUIREMENT_REVIEW of the current set (8 C06.7 characteristics per requirement + set completeness/consistency) | packet for the open ask at `<state>/requirement-review/<project>/<review id>/packet.json` | same three steps (requirement-review signing inside `sign-offline`; section 5.1) |
 | SPEC approvals, design review, source review, TEST_REVIEW | existing human gates of the conductor | as in checkpoint 22 (source review port; signed decisions) |
 | Escalations (bounded waits, capability gaps, NFR) | owner ESCALATION approvals | owner decision; a DENY is durable |
 
 Each human wait ends the process orderly (SUSPENDED_AWAITING_HUMAN, state kept with its keyed identity); the next
 generation is a new dispatch on the next numbered continuation and passes every precondition of section 4 again.
 
-### 5.1 Owner steps for the requirement review (TB-2), exactly
+### 5.1 Owner decisions are signed OFF the runner (CP23-05; replaces the checkpoint 23 text)
 
-The owner's own OWNER_APPROVER key must be ACTIVE in the governance ref's `governance/reviewers/register.json` (the
-copy the workflow fetches as `$ASMH_REVIEWER_REGISTER`); a key anywhere else signs nothing. Two signing rounds are
-needed, because the review binds the set AND the recorded map: the map first, then the review of the set.
+Checkpoint 23 told the owner to run `reviewer_cli.py stakeholder-map|requirement-review` ON the paid runner, as the
+runner user, with `ASMH_REVIEWER_CREDENTIAL_FILE` pointing at the OWNER_APPROVER credential. That put the highest-trust
+key inside the account that controls the archive and gate state it signs (CP23-05, P0). Withdrawn. The rule now:
 
-1. Generation 0 reaches REQUIREMENTS (requirements drafted and submitted) and ends AWAITING_HUMAN. The "Trial report"
-   step of the job log shows `requirement_review.dir` (the runner path `<state>/requirement-review`, where `<state>` is
-   `asmh.evals.trial_resume.state_dir_of(<reservation>)`) and `requirement_review.owner_steps`, one entry with the
-   exact command, e.g.:
-   `python tools/reviewer_cli.py stakeholder-map --packet <state>/requirement-review/<project>/stakeholder-map-packet.json --out <state>/requirement-review/<project>/stakeholder-map.json --credential-file "$ASMH_REVIEWER_CREDENTIAL_FILE"`
-   The same lines are in `<state>/requirement-review/OWNER-STEPS.txt` on the runner.
-2. On the runner, as the runner user, from a checkout of the reviewed commit: `export
-   ASMH_REVIEWER_CREDENTIAL_FILE=<path of your own OWNER_APPROVER credential>` and run the printed command. Check the
-   map shown (proposed from the discovery report: every stakeholder class CONSULTED, SIMULATED or NOT_APPLICABLE with a
-   reason; correct the packet's `map` before signing if it is wrong: the signed map is what is recorded, and C refuses
-   a malformed one), type the confirmation phrase. The signed file is written atomically
-   next to the packet.
-3. Dispatch generation 1 on `<reservation>-resume-1` (all section 4 preconditions again). Its maintenance job verifies
-   the signature against the governance register and committed state, records the map as HUMAN (signer = you), opens
-   the REQUIREMENT_REVIEW and writes its packet; the run ends AWAITING_HUMAN again with one `requirement-review` step:
-   `python tools/reviewer_cli.py requirement-review --packet <state>/requirement-review/<project>/<review id>/packet.json --out <state>/requirement-review/<project>/<review id>/decision.json --credential-file "$ASMH_REVIEWER_CREDENTIAL_FILE"`
-4. Run it: for every item (each requirement x the eight 29148 characteristics, plus SET:complete and SET:consistent)
-   give PASS, FAIL or UNVERIFIABLE with evidence (or pass `--verdict ITEM=VERDICT:EVIDENCE` per item), type the
-   confirmation phrase. FAIL/UNVERIFIABLE sends the defective requirements back for revision (a new set, a new packet,
-   a new signing round).
-5. Dispatch generation 2 on `<reservation>-resume-2`. The job records the review as HUMAN, B grants the REVIEW, the
-   SPEC approvals follow and the project leaves REQUIREMENTS; both signed files are moved aside as `*.ingested-*`
-   (consumed once: an old copy answers no later ask).
+* The OWNER_APPROVER private key exists only on an **independently controlled owner signing machine/account** (not the
+  builder machine, not the paid runner, not the free runner, no CI secret). It is an SSH-ED25519 key: the register
+  holds only its public key, so the runner verifies with the register alone. `sign-offline` refuses an HMAC owner key
+  (an HMAC key would have to be on the runner to verify).
+* Only two files cross the boundary: the runner's exported REQUEST (out) and the owner's signed DECISION (back).
+  Nothing of the runner's state, no checkout state and no register is needed on the owner's machine beyond the CLI
+  (`tools/reviewer_cli.py` from a checkout of the reviewed commit, which the owner obtains independently, e.g. from
+  GitHub, not from the runner).
 
-If the owner signs while a generation is still waiting (within its human-wait limit), that generation's job takes
-the file at its next heartbeat without a new dispatch. A refused file is moved aside with `refused.txt` beside it
-(reason: bad or unregistered signature, another review or ask, stale set, malformed); nothing is recorded and the step
-stays open.
+**The request (exported on the runner, no key).** `python tools/reviewer_cli.py export-request --kind
+stakeholder-map|requirement-review --packet <packet> --runner "$RUNNER_NAME" --out <request>` writes an
+`asmh-owner-decision-request/1` with: `kind`; `request_id` (`odr-` + 128 random bits); `runner`; `packet` (the exact
+packet the trial wrote); `packet_digest` = sha256 over the RFC 8785 canonical JSON of the packet; `scope` (map:
+project id and map digest; review: project id, review id, set digest, binding, the open ask, digest of the checklist
+items); `issued_at`, `expires_at` (at most 24 h later). It prints `request_id`, `request_digest` (sha256 over the
+canonical JSON of the whole request) and `expires_at` into the job log / terminal. The runner KEEPS its copy: every
+import is checked against it, never against the transferred copy. The exact commands for each open packet are in the
+"Trial report" step (`requirement_review.owner_steps`: `export`, `transfer_out`, `sign_offline`, `transfer_back`,
+`import`) and in `<state>/requirement-review/OWNER-STEPS.txt`.
+
+**Transfer out.** The owner, from the owner machine, pulls the request file (e.g. `scp` as the paid runner's OS user
+with a login key that is NOT the signing key, or a workflow artifact the owner downloads), and separately notes the
+`request_digest` from the job log (a second channel). No key or credential travels to the runner.
+
+**Verify and sign on the owner machine (no runner state).**
+1. `python tools/reviewer_cli.py verify-request --request <request> --expect-digest <request_digest>`: standalone; needs
+   only the file and the CLI (no `$HOME` state, no `ASMH_*` variable, no register, no key). Refuses a changed packet
+   (packet digest), a scope not derived from the packet, a validity window over 24 h, an expired request, or any
+   request whose digest is not the one the runner printed (a packet altered together with its own digests and scope).
+2. `python tools/reviewer_cli.py sign-offline --request <request> --expect-digest <request_digest> --credential-file
+   <your SSH-ED25519 OWNER_APPROVER credential> --out <decision>`: runs the same verification, shows the request
+   (id, runner, scope, digests, validity) and then the packet exactly as before (the map, or every requirement and
+   item with PASS/FAIL/UNVERIFIABLE and evidence; `--verdict ITEM=VERDICT:EVIDENCE` per item is accepted), asks for the
+   confirmation phrase on the terminal, signs the per-kind decision (`asmh-stakeholder-map/1` /
+   `asmh-requirement-review/1`, unchanged code) and seals it in an `asmh-owner-decision/1` envelope signed with the
+   same key over: kind, request id, request digest, packet digest, runner, scope, expiry, the inner decision's digest,
+   signer, signing time. Map: OWNER_APPROVER only. Review: OWNER_APPROVER or INDEPENDENT_VERIFIER (as before).
+   Tested to run with a temporary empty `$HOME`, no `ASMH_*` environment and the runner's state unreachable
+   (`tests/dev/test_cp24_offline_signing.py`).
+
+**Transfer back.** Only `<decision>` goes back, to the `transfer_back` path on the runner.
+
+**Import on the runner (no key).** `python tools/reviewer_cli.py import-decision --request <the runner's own request>
+--decision <decision> --runner "$RUNNER_NAME" --register "$ASMH_REVIEWER_REGISTER" --ledger
+<state>/requirement-review/owner-decisions-used --out <decision path the channel reads>` applies it only when:
+the runner's own request is well formed and NOT expired (runner clock); it names this runner; every bound field of the
+envelope equals the runner's copy (request id, request digest, packet digest, kind, scope, expiry); the signer's role is
+allowed for the kind; the signature verifies against an ACTIVE entry (identity, role, key id) of the PROTECTED
+governance ref's register (`$ASMH_REVIEWER_REGISTER`; absent, empty or revoked -> refused); the enclosed decision is
+the one sealed (digest) and verifies with the per-kind verifier for exactly the runner's packet (same signer); and the
+request id is not yet in the single-use ledger (recorded with O_EXCL before the file is placed; a second decision for
+the same request, or the same decision again, is refused). The channel then ingests the placed file as before
+(verified again against the register and committed state, recorded HUMAN, moved aside as `*.ingested-*`).
+
+**Rounds.** Two rounds, as before: the map first (generation 0 ends AWAITING_HUMAN with a `stakeholder-map` step),
+dispatch `<reservation>-resume-1` (all section 4 preconditions again), which records the map and writes the review
+packet; then the review round, dispatch `<reservation>-resume-2`. A FAIL/UNVERIFIABLE item sends the set back for
+revision (new packet, new request, new round). If the owner imports while a generation is still waiting, it takes the
+file at its next heartbeat. A refused file is moved aside with `refused.txt`; an expired request needs a new export.
+
+**Same rule for every other owner signature.** `archive-checkpoint`, `archive-op` and `replay-invalidation` already
+sign on the owner's machine from a request/report file and the owner's own governance-ref copies (section 4 item 3);
+they must never be run on a runner. `reconcile` currently reads the runner's trial-state record with the runner's
+trial-state key, so it cannot yet be signed off the runner: until an export/import split exists for it, a
+reconciliation is NOT part of this plan (a refused resume stops the run; residual R-05-3). The `source-review` and
+`test-review` commands (packets on the runner) must likewise only be run on the owner machine against transferred
+copies; they have no request/expiry/single-use envelope yet (residual R-05-2).
+
+### 5.2 Owner-only steps before any paid trial (the builder cannot do these; none is done)
+
+1. **Owner signing machine/account**: create the SSH-ED25519 OWNER_APPROVER key there (`reviewer_cli.py provision
+   --algorithm SSH-ED25519` on that machine), add only the public entry to `governance/reviewers/register.json` on
+   `governance/phase1-controls`, and confirm no OWNER_APPROVER credential (HMAC or SSH) exists on the builder machine,
+   the paid runner or the free runner (revoke any that ever did).
+2. **Protected workflow/ref/environment/runner group**: paid workflows run only from the trusted workflow file on the
+   protected ref, in a GitHub environment with required reviewers (the owner) that authorizes the exact commit;
+   the paid runner is in a runner group restricted to those workflows on that ref. Labels and `main` branch
+   protection alone do not protect untrusted dispatch refs.
+3. **Separate OS UID and `$HOME` for the paid runner** (different from the free runner's UID; no shared groups), its
+   service started as that user.
+4. **State permissions**: the paid `$HOME`, `~/.config/asmh` (provider key, trial-state key, seal key, gate pass,
+   consumed reservations), the trial state root, every archive root and the witness owned by the paid UID, mode
+   0700/0600; the free runner's account has the `~/.asmh-free-runner` marker.
+5. **Interpreter pin** entry for the paid runner on the governance ref.
+6. **Archive witness** outside the config directory, under the paid UID (section 4 item 3 for the checkpoint).
+7. **Apply the protected workflow patches** (the builder does not edit `.github/`):
+   `phase1-ws-a/cp24/cp24-v7-free-runner-canary.patch` (this change), `phase1-ws-a/cp24/
+   cp24-v4-CP23-06-paid-step-governance-env.patch`, `phase1-ws-a/cp24/ci-bundle-digest-no-skip.patch`,
+   `phase1-ws-a/cp24/ci-browser-image.patch`, and the checkpoint 22 patches still outstanding in `phase1-ws-a/cp22/`
+   (`FEVALS-04-workflows.patch`, `c1-02-bench-identity-workflow.patch`, `c1-05-bootstrap-workflow.patch`,
+   `cp21-04-execution-identity-workflows.patch`) and in `phase1-ws-a/cp23/` (`cp23-all-workflows-v2.patch`,
+   `cp23-workflows-B-flag.patch` for section 4 item 3, `CP22-02-trusted-manifest-workflows.patch`,
+   `CP22-04-workflows.patch`, `F-EVALS-02-interpreter-pin.patch`), in the order and with the supersessions the
+   coordinator's patch list gives, after reviewing each against the current workflows. Which of these are already
+   applied is the owner's to confirm; the builder has applied none.
+8. **Set the protected variable `ASMH_PAID_STATE_PATHS`** (section 5.3) and **confirm the environment**: a free-runner
+   job with the canary step passes (exit 0), and the owner states in writing that items 1-7 are done.
+
+### 5.3 Free runner cannot read or write the paid state (canary)
+
+`tools/runner_separation_canary.py` (standard library only, `python3 -I`) takes the paid paths from
+`$ASMH_PAID_STATE_PATHS` and only attempts `lstat`, `scandir`, an `O_CREAT|O_EXCL` create of a random name (removed at
+once if it ever succeeds) and `open` for read and for write without truncation, expecting PermissionError or absence;
+it never reads or prints content. Exit 0 only when every path is denied/protected/absent, at least one existing path is
+proven, and no path belongs to the job's own UID; exit 1 when anything is reachable or owned by the job's UID; exit 3
+(fail closed) when no paths are set, when run as root, or when nothing could be checked. The protected patch
+`cp24-v7-free-runner-canary.patch` adds it as a step right after checkout in the four free-runner workflows
+(`kvm-dep-mediation`, `kvm-eval-trial`, `kvm-role-sandbox`, `kvm-verify-executor`).
+`tests/dev/test_cp24_runner_separation_canary.py` proves the canary with synthetic paths (another UID's 0700/0600 tree
+probed by a process dropped to UID 65534: protected; readable file, writable directory, same UID, symlink, root,
+nothing configured and all-absent: each refused; the synthetic secret never appears in output).
+
+**The canary proves nothing until the owner has separated the OS users (section 5.2 items 3-4).** Under one shared
+UID it fails by design (same owner); as root it refuses; and it is evidence only for a job that ran the protected
+workflow file from the trusted ref (a branch could change its own copy of the workflow or the script).
+
+**Residuals (CP23-05), named, not corrected:**
+- R-05-1: the single-use ledger and the runner's own request copy live in the paid state directory; whoever can write
+  as the paid UID can roll the ledger back. Bounded by the 24 h expiry and the channel's one-ask-once rule (a review
+  decision answers one ask; a recorded map is never asked again). Fixed only by the owner's UID separation (5.2).
+- R-05-2: `source-review` / `test-review` decisions have no request/expiry/single-use envelope yet (their packets bind
+  the candidate and run); the owner signs them only on the owner machine against transferred copies.
+- R-05-3: `reconcile` needs the runner's trial-state key to read the record it binds, so it cannot be signed off the
+  runner; excluded from this plan until an export/import split exists (CR need if the record format changes).
+- R-05-4: a rolled-back register copy on the runner (an older governance ref where a since-revoked key was ACTIVE) is
+  the governance ref's integrity problem (protected ref, workflow fetch), not checked by the import itself.
+- R-05-5: the canary step uses the runner's system `python3`; a free runner without it fails the step (fail closed).
 
 ## 6. Expected stages and how CP17-01 / CP18-01 would be observed
 

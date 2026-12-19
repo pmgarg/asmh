@@ -113,6 +113,19 @@ def _delivered_reports():
     return getattr(verify_api, "delivered_reports", None)
 
 
+def _profile_pricing(profiles: Any) -> Callable[[str], tuple[float, float, float, float] | None]:
+    """Collector pricing (USD per million tokens: input, output, cache read, cache write) of a model, from the routed
+    model's profile in the model-profile store (C05.2), as the usage records price it; unknown: None."""
+    def pricing(model_id: str):
+        found = profiles.for_model(model_id) if profiles is not None else None
+        p = (found[1].get("pricing") if found else None) or {}
+        keys = ("input_per_mtok", "output_per_mtok", "cached_input_per_mtok", "cache_write_per_mtok")
+        if not all(isinstance(p.get(k), (int, float)) and not isinstance(p.get(k), bool) for k in keys):
+            return None
+        return tuple(float(p[k]) for k in keys)
+    return pricing
+
+
 class PiTrial:
     def __init__(self, *, root: Path, model_profiles: Sequence[str], image: str = IMAGE, canaries: Sequence[str] = (),
                  run_timeout_s: int = 1800, clock: Callable[[], datetime] | None = None, probe: bool = True,
@@ -305,8 +318,20 @@ class PiTrial:
         if loop_monitor is None:
             loop_monitor = RunLoopMonitor(cp.engine, checkpoint=lambda run_id: self.checkpoint(run_id))
         self.loop_monitor = loop_monitor or None
+        # checkpoint 24 round 2 (FR-RT-09, NFR-OB-01, NFR-PF-02 "every run in the eval suite has a complete trace"):
+        # the S1.14.2 collector is composed by default on the run endpoints' telemetry hook, priced from the
+        # model-profile store (no profile: the span's cost is None and the completeness check reports it). Before,
+        # no production path passed telemetry=, so the eval suite's runs had no trace at all.
+        # `telemetry=False` is the only way to leave it out.
+        if telemetry is None:
+            from asmh.api.api import Collector
+            # priced by the model the host routed the run to (the adapter's launch provenance), not by the model
+            # name the provider's answer reports
+            telemetry = Collector(pricing=_profile_pricing(profiles),
+                                  model_of=lambda run_id: (self.adapter.provenance.get(run_id) or {}).get("model_id"))
+        self.telemetry = telemetry or None
         self.b2 = cp.run_endpoints(policy=policy, policy_bundle=policy_bundle, run_identity=run_identity,
-                                   telemetry=telemetry, pipeline=pipeline, loop_monitor=self.loop_monitor)
+                                   telemetry=self.telemetry, pipeline=pipeline, loop_monitor=self.loop_monitor)
         self.adapter.endpoints = self.b2
         # only kinds the bound pipeline commits are offered (run, prompt and context); no pipeline commits nothing
         committers = getattr(pipeline, "committers", None)
@@ -376,6 +401,9 @@ class PiTrial:
                 raise PolicyDenied("this control plane's runtime_path takes no model-profile store (S1.6.8): "
                                    "compose A's runtime_path(profiles=) first")
             path_extra["profiles"] = profiles
+        self.sandbox = sandbox
+        if getattr(cp, "run_sandbox", False) is None:
+            cp.run_sandbox = sandbox    # checkpoint 24 round 2 (FR-RT-06): the plane's cancel timeout destroys through it
         self.manager = cp.runtime_path(adapters=self.catalogue.adapters, probes=self.probes, sandbox=sandbox,
                                        request_builder=builder, **path_extra)
         # C1: start/resume refuse an unqualified runtime at the manager (set here until A's runtime_path takes it)

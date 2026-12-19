@@ -8,6 +8,7 @@ import json
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -274,16 +275,53 @@ def test_run_api_cells_against_the_real_api(tmp_path):
     try:
         for name, tok in api.tokens.items():
             (tmp_path / f"api-token.{name}").write_text(tok)
-        exp = {"addr": f"127.0.0.1:{api.srv.server_address[1]}", "token_dir": str(tmp_path), "cells": api.cells()}
+        exp = {"addr": f"127.0.0.1:{api.srv.server_address[1]}", "token_dir": str(tmp_path), "cells": api.cells(),
+               "ca_pem": api.ca_pem}
         rep = role_probe.run({"role": "builder", "run_api": exp})
     finally:
         api.close()
     seen = {c["cell"]: c["seen"] for c in rep["cells"]}
     assert rep["verdict"] == "PASS", rep
-    assert seen["run_api:own_run_admitted"] == "503" and seen["run_api:stale_fencing"] == "409"
+    # S1.4.4: the admitted heartbeat is answered by C's real run endpoint (heartbeat-ack, lease renewed), not 503
+    assert seen["run_api:own_run_admitted"] == "200" and seen["run_api:stale_fencing"] == "409"
+    assert rs.NOT_EXERCISED == ()
+    assert rep["cells"][-1]["cell"] == "run_api:plaintext_refused" and rep["cells"][-1]["pass"]
     assert {seen[f"run_api:{n}"] for n in ("no_token", "wrong_audience", "tampered", "foreign_issuer")} == {"401"}
     assert {seen[f"run_api:{n}"] for n in ("other_run_refused", "human_endpoint_refused",
                                            "human_token_on_run_endpoint", "human_other_project_refused")} == {"403"}
+
+
+def test_at_fr_pol_07_the_probe_api_answers_an_admitted_run_with_the_real_run_endpoints(tmp_path):
+    """Proves AT-FR-POL-07 (S1.4.4, the run-API cell of the matrix): the probe API the KVM boot serves composes C's
+    real B2 run endpoints, so the guest's own-run heartbeat renews the task's committed lease through A's
+    LeaseManager and the heartbeat-ack carries the renewed expiry; a heartbeat naming the lease the run does not hold
+    is refused 409 by the endpoint itself and renews nothing. Failing before: the admitted heartbeat got 503 naming
+    run_endpoints (no handler composed)."""
+    rs = _tool()
+    api = rs.RunApiProbe("127.0.0.1", 0)
+    try:
+        (tmp_path / "api-token.own").write_text(api.tokens["own"])
+        exp = {"addr": f"127.0.0.1:{api.srv.server_address[1]}", "token_dir": str(tmp_path), "ca_pem": api.ca_pem}
+        own = api.cells()[0]
+        assert own["name"] == "own_run_admitted"
+
+        def lease():
+            with api.engine.store.read() as u:
+                run = u.projections.get("execution_run", api.run)
+                return u.projections.get("task", run.data["task_id"]).data["lease_expires"]
+        from asmh.sched.api import LEASE_TTL
+        before = lease()
+        t0 = time.time()
+        assert role_probe.run_api_cell(exp, own) == (True, "200")
+        # the real handler renewed the committed lease: now + the policy TTL (the probe created it with 900 s)
+        assert lease() != before and t0 + LEASE_TTL <= lease() <= time.time() + LEASE_TTL
+        renewed = lease()
+        wrong = {**own, "body": {**own["body"], "lease_id": own["body"]["lease_id"] + "x"}, "expect": 409,
+                 "detail": "STALE_FENCING_TOKEN"}
+        assert role_probe.run_api_cell(exp, wrong) == (True, "409")
+        assert lease() == renewed                                    # a refused heartbeat renews nothing
+    finally:
+        api.close()
 
 
 def test_run_api_cell_fails_on_a_wrong_status(tmp_path):
@@ -291,12 +329,31 @@ def test_run_api_cell_fails_on_a_wrong_status(tmp_path):
     api = rs.RunApiProbe("127.0.0.1", 0)
     try:
         (tmp_path / "api-token.own").write_text(api.tokens["own"])
-        exp = {"addr": f"127.0.0.1:{api.srv.server_address[1]}", "token_dir": str(tmp_path)}
-        cell = {**api.cells()[0], "expect": 200}                    # an admitted run is never answered by a handler
+        exp = {"addr": f"127.0.0.1:{api.srv.server_address[1]}", "token_dir": str(tmp_path), "ca_pem": api.ca_pem}
+        cell = {**api.cells()[0], "expect": 503}                    # the real handler answers: never the 503 stage
         assert role_probe.run_api_cell(exp, cell)[0] is False
         assert role_probe.run_api_cell(exp, {**api.cells()[0], "detail": "no-such-detail"})[0] is False
     finally:
         api.close()
+
+
+def test_run_api_off_loopback_is_tls13_only_and_the_guest_trusts_only_its_certificate(tmp_path):
+    """NFR-PR-04 on the KVM boot's run API (the KVM job serves it on the slot's host address, never loopback): the
+    probe server always speaks TLS 1.3; plaintext gets no HTTP answer; a guest holding another certificate, or none,
+    cannot complete a request."""
+    rs = _tool()
+    api, other = rs.RunApiProbe("127.0.0.1", 0, "10.0.0.1:443"), rs.RunApiProbe("127.0.0.1", 0)
+    try:
+        (tmp_path / "api-token.own").write_text(api.tokens["own"])
+        addr = f"127.0.0.1:{api.srv.server_address[1]}"
+        good = {"addr": addr, "token_dir": str(tmp_path), "ca_pem": api.ca_pem}
+        assert role_probe.run_api_cell(good, api.cells()[0]) == (True, "200")
+        assert role_probe.run_api_plaintext_refused(good)[0] is True
+        assert role_probe.run_api_cell({**good, "ca_pem": other.ca_pem}, api.cells()[0])[0] is False
+        assert role_probe.run_api_cell({**good, "ca_pem": None}, api.cells()[0])[0] is False
+    finally:
+        api.close()
+        other.close()
 
 
 class _FakeFirecrackerVsock:
@@ -325,8 +382,8 @@ class _FakeFirecrackerVsock:
                     c.close()
                     continue
                 if self.ports[port] is None:
+                    self.done.set()                 # before the answer: the controller returns on reading it
                     c.sendall(b"OK 1073741824\n")
-                    self.done.set()
                     c.close()
                     continue
                 try:

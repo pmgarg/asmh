@@ -7,15 +7,16 @@ execution: ``NEW_CHECK_REFUSES_BOUND_POSITIVE`` is in ``run_archive.BLOCKING`` w
 refusals of tests without verified evidence (UNCONFIRMED legacy, unbound): listed, not blocking.
 
 Owner invalidation (this module). The block is released only by an authenticated owner decision under trusted
-governance: an ``asmh-replay-invalidation/2`` record
+governance: an ``asmh-replay-invalidation/3`` record
 
 * signed by an ACTIVE ``OWNER_APPROVER`` key of the reviewer register READ FROM THE PROTECTED GOVERNANCE REF (the copy
   the workflow fetches to the runner's temp directory, ``$ASMH_REVIEWER_REGISTER``; ``trial_resume.governance_register``
   refuses a path inside the dispatched checkout), after the owner typed the confirmation phrase shown with the case;
 * bound to exactly one replay case: the run (archive ``run-<run>``), handle, obligation, criterion, the digest of the
   archived test body, the verified candidate, the build attempt and the signed evidence ids, plus the reason, a
-  reference and the CHECK NAMES it answers. It releases a refusal only when every check refusing the test now is
-  named. ``defective_test: true`` makes the refusal a CORRECT_REJECTION (the new check is right); without it the
+  reference and the CHECK NAMES it answers, and (checkpoint 23 CP23-06) the IMPLEMENTATION of those checks
+  (:func:`check_implementation`: a same-named but materially changed check never inherits the decision). It releases
+  a refusal only when every check refusing the test now is named and the checks refusing it now are the ones signed. ``defective_test: true`` makes the refusal a CORRECT_REJECTION (the new check is right); without it the
   evidence is invalidated (never a positive again, the refusal is listed, not blocking).
 
 An unsigned entry (the plain JSON of ``evals/replay/invalidated.json`` written before this decision), a record signed
@@ -33,6 +34,16 @@ point (the real-model trial driver for a first generation and every continuation
 ``tools/qualify_slice.py``, ``tools/bench_env.py trial``, ``tools/pipeline_baseline.py calibrate|run``) calls
 :func:`require_gate_pass` before anything paid is composed and refuses without a fresh passing record of the same
 commit and run. No model credit is spent to discover a failure the replay could have detected.
+
+Checkpoint 23 CP23-06: the record (``asmh-replay-gate-pass/2``) also carries the CURRENT AUTHORITY the replay ran under
+(:func:`current_authority`): the run ATTEMPT, the dispatch's reservation and generation, the runner binding, the
+digests of the protected governance ref's reviewer register and archive chain checkpoint list, the check
+implementation, the replayed archive root with the verified inventory's roots and head, and the owner checkpoint
+re-derived against that governance. :func:`require_gate_pass` recomputes every field from its own source (never from
+the record) and refuses on any difference or current problem: a rerun attempt, another reservation or generation,
+another runner, a revoked or changed register or checkpoint set, a changed check, another archive path or root, or an
+older copy of the record never passes. The real-model trial's paid composition (``PiRuntime`` with a real model,
+tests/dev/test_integration_flow.py) calls it again immediately before anything paid is composed.
 """
 from __future__ import annotations
 
@@ -40,6 +51,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import stat
 import subprocess
 import time
@@ -47,11 +59,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-INVALIDATION_FORMAT = "asmh-replay-invalidation/2"           # one signed owner decision (FEVALS-05)
+INVALIDATION_FORMAT = "asmh-replay-invalidation/3"           # one signed owner decision (FEVALS-05; /3: CP23-06)
 INVALIDATION_SIGNER_ROLES = ("OWNER_APPROVER",)              # the owner's role only (asmh.evals.reviewers)
-# what a signed invalidation binds of its replay case (besides the evidence ids, the checks and the reason)
-INVALIDATION_BINDING = ("run", "handle", "obligation", "criterion", "test_digest", "candidate", "attempt")
-GATE_PASS_FORMAT = "asmh-replay-gate-pass/1"
+# what a signed invalidation binds of its replay case (besides the evidence ids, the checks and the reason);
+# checkpoint 23 CP23-06: and the implementation of the checks it answers (:func:`check_implementation`), so a
+# same-named but materially changed check never inherits it
+INVALIDATION_BINDING = ("run", "handle", "obligation", "criterion", "test_digest", "candidate", "attempt",
+                        "check_implementation")
+GATE_PASS_FORMAT = "asmh-replay-gate-pass/2"                 # /2: the current authority (CP23-06)
 GATE_PASS_FILE = "replay-gate-pass.json"
 GATE_PASS_MAX_AGE_S = 6 * 3600                               # longer than any paid workflow job (timeouts <= 300 min)
 
@@ -62,6 +77,67 @@ class ReplayGateError(RuntimeError):
 
 def _canonical(o: Any) -> bytes:
     return json.dumps(o, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+
+
+# ------------------------------------------------------------------- check implementation (checkpoint 23 CP23-06)
+def _stable(c: Any) -> Any:
+    """A process-independent description of a constant or captured value (no set order, no object address)."""
+    if hasattr(c, "co_code"):
+        return _code_digest(c)
+    if isinstance(c, (set, frozenset)):
+        return {"set": sorted(json.dumps(_stable(x), sort_keys=True) for x in c)}
+    if isinstance(c, (tuple, list)):
+        return [_stable(x) for x in c]
+    if isinstance(c, dict):
+        return {"dict": [[json.dumps(_stable(k), sort_keys=True), _stable(v)] for k, v in c.items()]}
+    if c is None or isinstance(c, (bool, int, float, str)):
+        return c
+    if isinstance(c, bytes):
+        return "bytes:" + hashlib.sha256(c).hexdigest()
+    return re.sub(r" at 0x[0-9a-fA-F]+", "", repr(c))
+
+
+def _code_digest(code: Any) -> Any:
+    """A digest-ready description of a code object: its bytecode, names and constants (nested code objects too)."""
+    return {"code": hashlib.sha256(code.co_code).hexdigest(), "names": list(code.co_names),
+            "vars": list(code.co_varnames), "free": list(code.co_freevars),
+            "consts": [_stable(c) for c in code.co_consts]}
+
+
+def check_implementation(fn: Callable | None = None) -> dict:
+    """{version, module, digest} of the analysis checks the replay runs now (default: ``asmh.verify.api.analyse_test``
+    as resolved at this call, the function the replay calls). ``digest`` covers the analysing function's own code
+    (bytecode, names, constants, defaults, closure values) and the bytes of the source file of the module defining it
+    (its helper checks live there), and the analysis version. A check whose name stays but whose implementation
+    changes has another digest. Module-granular on purpose (fail closed): any change of the analysis module voids the
+    owner invalidations signed before it; the owner signs again for the changed check."""
+    import inspect
+    from asmh.verify import api as VAPI
+    fn = VAPI.analyse_test if fn is None else fn
+    target = inspect.unwrap(fn)
+    code = getattr(target, "__code__", None)
+    try:
+        src = inspect.getsourcefile(target)
+        source = "sha256:" + hashlib.sha256(Path(src).read_bytes()).hexdigest() if src else None
+    except (OSError, TypeError):
+        source = None
+    cells = []
+    for c in getattr(target, "__closure__", None) or ():
+        try:
+            cells.append(_stable(c.cell_contents))
+        except ValueError:                                   # an empty cell
+            cells.append(None)
+    desc = {"version": VAPI.ANALYSIS_VERSION, "module": getattr(target, "__module__", None),
+            "qualname": getattr(target, "__qualname__", None), "source": source,
+            "code": _code_digest(code) if code is not None else _stable(target), "cells": cells,
+            "defaults": _stable(getattr(target, "__defaults__", None)),
+            "kwdefaults": _stable(getattr(target, "__kwdefaults__", None))}
+    return {"version": VAPI.ANALYSIS_VERSION, "module": desc["module"],
+            "digest": None if source is None else "sha256:" + hashlib.sha256(_canonical(desc)).hexdigest()}
+
+
+def _impl_ok(impl: Any) -> bool:
+    return isinstance(impl, Mapping) and isinstance(impl.get("digest"), str) and impl["digest"].startswith("sha256:")
 
 
 # ------------------------------------------------------------------------------------- signed owner invalidations
@@ -87,6 +163,9 @@ def invalidation_body(case: Mapping, *, checks: Iterable[str], reason: str, ref:
         raise ValueError("a replay invalidation needs a reason and a reference")
     if not case.get("evidence_ids") or not case.get("test_digest"):
         raise ValueError("only a case with a test digest and signed evidence ids can be invalidated")
+    if not _impl_ok(case.get("check_implementation")):
+        raise ValueError("only a case that names the check implementation refusing it now can be invalidated "
+                         "(CP23-06: replay it again with this version)")
     return {"format": INVALIDATION_FORMAT, **{k: case.get(k) for k in INVALIDATION_BINDING},
             "evidence_ids": sorted(case["evidence_ids"]), "checks": checks, "defective_test": bool(defective_test),
             "reason": reason.strip()[:2000], "ref": ref.strip()[:200],
@@ -105,7 +184,9 @@ def invalidation_summary(body: Mapping) -> str:
         f"{body.get('criterion')})",
         f"  test digest {body.get('test_digest')}; candidate {body.get('candidate')}; attempt {body.get('attempt')}",
         f"  evidence {', '.join(body.get('evidence_ids') or ())}",
-        f"  checks answered: {', '.join(body.get('checks') or ())}",
+        f"  checks answered: {', '.join(body.get('checks') or ())} (implementation "
+        f"{(body.get('check_implementation') or {}).get('digest')}, {(body.get('check_implementation') or {}).get('version')}"
+        "; a changed check implementation voids this decision)",
         "  decision: " + ("the TEST IS DEFECTIVE: the check is right to refuse it (CORRECT_REJECTION)"
                           if body.get("defective_test") else "the evidence is invalidated (never a positive again)"),
         "  If the test is valid and the check is wrong, do not sign: fix the check.",
@@ -141,7 +222,11 @@ def invalidation_problems(entry: Mapping, case: Mapping, refused_by: Iterable[st
     if body.get("format") != INVALIDATION_FORMAT:
         return [f"invalidation record format {body.get('format')!r} is not {INVALIDATION_FORMAT}"]
     for k in INVALIDATION_BINDING:
-        if body.get(k) != case.get(k):
+        if k == "check_implementation":
+            if not _impl_ok(case.get(k)) or body.get(k) != case.get(k):
+                probs.append("bound to another check implementation than the one refusing the case now (a same-named "
+                             "but changed check never inherits an owner decision: the owner decides again)")
+        elif body.get(k) != case.get(k):
             probs.append(f"bound to another {k} ({body.get(k)!r}, the case has {case.get(k)!r})")
     if not case.get("evidence_ids") or sorted(body.get("evidence_ids") or ()) != sorted(case.get("evidence_ids") or ()):
         probs.append("bound to other evidence than the case's signed evidence ids")
@@ -727,6 +812,11 @@ def _run_id() -> str | None:
     return os.environ.get("GITHUB_RUN_ID") or None
 
 
+def _env(name: str) -> str | None:
+    v = os.environ.get(name)
+    return v.strip() if isinstance(v, str) and v.strip() else None
+
+
 def clear_gate_pass() -> None:
     try:
         gate_pass_path().unlink()
@@ -734,10 +824,182 @@ def clear_gate_pass() -> None:
         pass
 
 
-def record_gate_pass(r: Mapping, *, commit: str | None, now: float | None = None) -> dict:
+# ------------------------------------------------------------- the current replay authority (checkpoint 23 CP23-06)
+# What a gate pass is bound to, each recomputed from its own current source by record_gate_pass AND require_gate_pass
+# (never read back from the record): see :func:`current_authority`.
+AUTHORITY_FIELDS = ("commit", "github_run", "github_run_attempt", "reservation", "runner", "governance", "checks",
+                    "archive", "checkpoint")
+ARCHIVE_ROOT_ENV = "ASMH_RUN_ARCHIVE"          # where a paid trial writes its run archive (kvm_real_model_trial)
+RESERVATION_ENV = "ASMH_LEDGER_RUN"            # the paid step's reservation (the dispatch's ledger_run input)
+DISPATCH_RESERVATION_INPUT = "ledger_run"      # the paid workflows' dispatch input naming the reservation
+
+
+def paid_archive_root() -> Path:
+    """The archive root a paid run writes to: ``$ASMH_RUN_ARCHIVE``, else ``~/asmh-run-archive`` (the trial driver's
+    and tools/replay_checks.py's default)."""
+    return Path(_env(ARCHIVE_ROOT_ENV) or Path.home() / "asmh-run-archive")
+
+
+def dispatch_reservation() -> tuple[str | None, list[str]]:
+    """(reservation, problems) of this dispatch: the paid step's ``$ASMH_LEDGER_RUN`` and the dispatch input
+    ``ledger_run`` in the Actions event payload (``$GITHUB_EVENT_PATH``, written by the runner for every step: the
+    replay step has no ``$ASMH_LEDGER_RUN``). Both, when both name one, must agree. None outside a dispatch."""
+    env, ev, probs = _env(RESERVATION_ENV), None, []
+    path = _env("GITHUB_EVENT_PATH")
+    if path:
+        try:
+            payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            payload = None
+            probs.append("the Actions event payload ($GITHUB_EVENT_PATH) is unreadable")
+        inputs = payload.get("inputs") if isinstance(payload, dict) else None
+        v = inputs.get(DISPATCH_RESERVATION_INPUT) if isinstance(inputs, dict) else None
+        ev = v.strip() if isinstance(v, str) and v.strip() else None
+    if env and ev and env != ev:
+        probs.append(f"reservation: ${RESERVATION_ENV} ({env!r}) is not the dispatch's {DISPATCH_RESERVATION_INPUT} "
+                     f"({ev!r})")
+    return env or ev, probs
+
+
+def _reservation(res: str | None) -> dict | None:
+    """{id, base, generation} of a reservation id (generation N of ``<base>-resume-<N>``; 0 for a base reservation),
+    by the reservation rules' own parse (asmh.security.api)."""
+    if res is None:
+        return None
+    from asmh.security.api import reservation_continuation_of
+    cont = reservation_continuation_of(res)
+    base, gen = (res, 0) if cont is None else cont
+    return {"id": res, "base": base, "generation": gen}
+
+
+def _bytes_digest(p: Path) -> str | None:
+    try:
+        return "sha256:" + hashlib.sha256(Path(p).expanduser().read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _governance(repo: Path | str) -> tuple[dict, Any, Any, list[str]]:
+    """({register, checkpoints} digests, trust, checkpoint records, problems) of the governance copies this step
+    names: the reviewer register ($ASMH_REVIEWER_REGISTER) and the owner's archive chain checkpoint list
+    ($ASMH_ARCHIVE_CHECKPOINTS), both fetched by the workflow from the PROTECTED governance ref to the runner's temp
+    directory; a copy inside the dispatched checkout, an absent, empty or unreadable one is refused (fail closed). The
+    digest is of the bytes before and after the parse (a file replaced while it is read is refused)."""
+    from asmh.evals.reviewers import ReviewerTrust
+    from asmh.evals.trial_resume import REVIEWER_REGISTER_ENV, TrialStateError, governance_register
+    probs: list[str] = []
+    out: dict = {"register": None, "checkpoints": None}
+    trust = None
+    rp = _env(REVIEWER_REGISTER_ENV)
+    before = _bytes_digest(Path(rp)) if rp else None
+    try:
+        trust = ReviewerTrust(governance_register(rp, checkout=repo))
+        out["register"] = before if before and before == _bytes_digest(Path(rp)) else None
+        if out["register"] is None:
+            probs.append("governance reviewer register: changed while it was read")
+    except TrialStateError as e:
+        probs.append(f"governance reviewer register: {e}")
+    cp = _env(CHECKPOINTS_ENV)
+    before = _bytes_digest(Path(cp)) if cp else None
+    recs, cprobs = governance_checkpoints(cp, checkout=repo)
+    probs += [f"governance checkpoint list: {p}" for p in cprobs]
+    if recs is not None:
+        out["checkpoints"] = before if before and before == _bytes_digest(Path(cp)) else None
+        if out["checkpoints"] is None:
+            probs.append("governance checkpoint list: changed while it was read")
+    return out, trust, recs, probs
+
+
+def current_authority(*, repo: Path | str, reservation: str | None = None, archive_root: Path | str | None = None,
+                      commit: str | None = None) -> tuple[dict, list[str]]:
+    """(authority, problems): what a paid step of this dispatch may rely on NOW, each field from its own current
+    source, never from a gate pass record (checkpoint 23 CP23-06):
+
+    * ``commit`` (the checkout's HEAD), ``github_run`` and ``github_run_attempt`` (the Actions run and its ATTEMPT: a
+      rerun never inherits an earlier attempt's pass);
+    * ``reservation`` {id, base, generation}: ``reservation`` (the paid caller's own) or the dispatch's
+      (:func:`dispatch_reservation`); a caller and a dispatch that disagree are a problem;
+    * ``runner`` (``run_archive.runner_binding``: seal-key and witness locations and host);
+    * ``governance`` {register, checkpoints}: digests of the protected governance ref's copies this step names;
+    * ``checks`` (:func:`check_implementation` of the analysis the replay runs);
+    * ``archive`` {root, roots, head, key_id}: the archive root (``archive_root``, default :func:`paid_archive_root`),
+      every root the runner's VERIFIED inventory names, its head and the seal key id;
+    * ``checkpoint`` {id, generation, head}: the owner's chain-head checkpoint re-derived now
+      (:func:`archive_checkpoint_status` over the governance list, the verified chain and the governance register);
+      the chain's owner-signed root of trust is verified again too (``run_archive.owner_authority``).
+
+    Any problem (no register or checkpoint list, a revoked or replaced key, an inventory not VALID, a root the
+    inventory never named, no current owner checkpoint, ...) refuses."""
+    from asmh.evals.run_archive import (INV_VALID, _has_history, _inventory_lock, _key_id, _known_roots,
+                                        _rid_digest, _seal_key, inventory_state, owner_authority, runner_binding)
+    probs: list[str] = []
+    res, rprobs = dispatch_reservation()
+    probs += rprobs
+    if reservation is not None:
+        if not isinstance(reservation, str) or not reservation.strip():
+            probs.append("reservation: the paid step names no reservation")
+        elif res is not None and reservation != res:
+            probs.append(f"reservation: the paid step spends {reservation!r}, the dispatch names {res!r}")
+        res = reservation
+    governance, trust, recs, gprobs = _governance(repo)
+    probs += gprobs
+    root = Path(archive_root) if archive_root is not None else paid_archive_root()
+    key, why = _seal_key(create=False)
+    archive: dict = {"root": None, "roots": [], "head": None, "key_id": _key_id(key) if key else None}
+    checkpoint: dict = {"id": None, "generation": None, "head": None}
+    if key is None:
+        probs.append(f"archive: {why}")
+    else:
+        with _inventory_lock():
+            st = inventory_state(root)
+        entries = st["_inv"]["entries"] if st["status"] == INV_VALID and "_inv" in st else []
+        known = _known_roots(entries)
+        archive.update(root=_rid_digest(st["root"]), roots=sorted(_rid_digest(r) for r in known), head=st["head"])
+        if st["status"] != INV_VALID:
+            probs.append(f"archive: the inventory for archive root {root.name} is {st['status']}: "
+                         + "; ".join(st["problems"]))
+        elif st["root"] not in known:
+            probs.append(f"archive: the runner's inventory never named archive root {root.name} (another path or "
+                         "root than the one replayed)")
+        cs = archive_checkpoint_status(recs, entries, runner=runner_binding(), root=archive["root"],
+                                       key_id=archive["key_id"], trust=trust)
+        checkpoint = {"id": cs["id"], "generation": cs["generation"], "head": cs["head"]}
+        probs += [f"checkpoint: {p}" for p in cs["problems"]]
+        if entries:
+            oa = owner_authority(entries, trust)
+            if not oa["authorized"]:
+                probs.append("archive: the inventory has no owner-signed root of trust verified against the current "
+                             "governance register (" + "; ".join(oa["problems"] or ["none"]) + ")")
+            elif not _has_history(entries) and not oa["root_of_trust_current"]:
+                probs.append("archive: no archive history and the owner's root of trust is not current")
+    auth = {"commit": commit, "github_run": _run_id(), "github_run_attempt": _env("GITHUB_RUN_ATTEMPT"),
+            "reservation": _reservation(res), "runner": runner_binding(), "governance": governance,
+            "checks": check_implementation(), "archive": json.loads(_canonical(archive)),
+            "checkpoint": json.loads(_canonical(checkpoint))}
+    return auth, probs
+
+
+def _authority_mismatch(recorded: Any, current: Mapping) -> list[str]:
+    rec = recorded if isinstance(recorded, Mapping) else {}
+    out = []
+    for k in AUTHORITY_FIELDS:
+        if rec.get(k) != current.get(k):
+            out.append(f"{k}: the passing replay was recorded for {json.dumps(rec.get(k), sort_keys=True)[:160]}, "
+                       f"this step has {json.dumps(current.get(k), sort_keys=True)[:160]}")
+    return out
+
+
+def record_gate_pass(r: Mapping, *, commit: str | None, now: float | None = None,
+                     repo: Path | str | None = None) -> dict:
     """Record a PASSING replay (``r`` from ``run_archive.replay``) for this commit and Actions run. ReplayGateError
-    (and any earlier record removed) when the replay did not pass or the runner holds no seal key."""
-    from asmh.evals.run_archive import HISTORY, _key_id, _mac, _seal_key, _write
+    (and any earlier record removed) when the replay did not pass or the runner holds no seal key.
+
+    Checkpoint 23 CP23-06: the record carries the CURRENT authority (:func:`current_authority`: run attempt, the
+    dispatch's reservation and generation, runner, governance digests, check implementation, the replayed archive
+    root and the verified inventory's roots and head, the re-derived owner checkpoint), computed here from those
+    sources for the root the replay covered (``r["archive_root"]``), and refused on any current problem or when the
+    re-derived checkpoint is not the one the replay checked."""
+    from asmh.evals.run_archive import _REPO, HISTORY, _key_id, _mac, _seal_key, _write
     clear_gate_pass()
     _require_private_state("no gate pass is recorded")
     if not r.get("ok") or r.get("false_refusals") or (r.get("inventory") or {}).get("bootstrap"):
@@ -768,9 +1030,19 @@ def record_gate_pass(r: Mapping, *, commit: str | None, now: float | None = None
                               + "): no gate pass is recorded")
     if not commit:
         raise ReplayGateError("the checkout commit is unknown: no gate pass is recorded")
+    if not r.get("archive_root"):
+        raise ReplayGateError("the replay names no archive root (CP23-06: a gate pass binds the root it replayed): "
+                              "no gate pass is recorded")
     key, why = _seal_key(create=False)
     if key is None:
         raise ReplayGateError(f"no gate pass is recorded: {why}")
+    authority, probs = current_authority(repo=_REPO if repo is None else repo, archive_root=r["archive_root"],
+                                         commit=commit)
+    if authority["checkpoint"]["id"] != cp["id"]:
+        probs.append("checkpoint: the owner checkpoint re-derived now is not the one the replay checked")
+    if probs:
+        raise ReplayGateError("the replay's authority is not current (" + "; ".join(probs) + "): no gate pass is "
+                              "recorded")
     body = {"format": GATE_PASS_FORMAT, "commit": commit, "github_run": _run_id(),
             "at": float(time.time() if now is None else now), "archives": int(r.get("archives") or 0),
             "tests": int(r.get("tests") or 0), "bound_positives": int(r.get("bound_positives") or 0),
@@ -778,15 +1050,26 @@ def record_gate_pass(r: Mapping, *, commit: str | None, now: float | None = None
             "roots": [{k: x.get(k) for k in ("root", "id", "committed", "archives", "tests", "bound_positives")}
                       for x in r.get("roots") or ()], "blocking": 0, "key_id": _key_id(key),
             "checkpoint": {"id": cp["id"], "generation": cp.get("generation"), "head": cp.get("head"),
-                           "tail": cp.get("tail")}}
+                           "tail": cp.get("tail")},
+            "authority": authority}
     rec = {**body, "mac": _mac(key, body)}
     _write(gate_pass_path(), json.dumps(rec, indent=1, sort_keys=True))
     return rec
 
 
-def require_gate_pass(*, repo: Path | str, now: float | None = None, max_age_s: float = GATE_PASS_MAX_AGE_S) -> dict:
+def require_gate_pass(*, repo: Path | str, reservation: str | None = None, archive_root: Path | str | None = None,
+                      now: float | None = None, max_age_s: float = GATE_PASS_MAX_AGE_S) -> dict:
     """The fresh passing replay gate record of this checkout's commit and this Actions run (``replay_checks.py`` in
-    the same dispatch). ReplayGateError otherwise: a paid entry point starts nothing paid."""
+    the same dispatch). ReplayGateError otherwise: a paid entry point starts nothing paid.
+
+    Checkpoint 23 CP23-06: the record's ``authority`` must equal the authority RECOMPUTED now
+    (:func:`current_authority`: this run ATTEMPT, ``reservation`` (the paid caller's own; default the dispatch's) and
+    its generation, this runner, the governance register and checkpoint list this step names, the check
+    implementation that runs, ``archive_root`` (default :func:`paid_archive_root`) with the verified inventory's
+    roots and head, and the owner checkpoint re-derived against the current governance), with no current problem.
+    Every paid entry point calls it; the real-model trial's paid composition calls it again
+    (tests/dev/test_integration_flow.PiRuntime). ``now`` is the record clock (its age); the governance windows are
+    checked at the real time."""
     from asmh.evals.run_archive import _key_id, _mac, _seal_key
     run_it = ("run `python tools/replay_checks.py` (the $0 replay of the current checks over archived real agent "
               "output) in this dispatch before any paid step; nothing was spent")
@@ -824,6 +1107,11 @@ def require_gate_pass(*, repo: Path | str, now: float | None = None, max_age_s: 
     if not 0 <= age <= max_age_s:
         raise ReplayGateError(f"refused: replay gate: the passing replay is not fresh ({int(age)} s old, at most "
                               f"{int(max_age_s)} s); {run_it}")
+    current, probs = current_authority(repo=repo, reservation=reservation, archive_root=archive_root, commit=commit)
+    probs += _authority_mismatch(rec.get("authority"), current)
+    if probs:
+        raise ReplayGateError("refused: replay gate: the passing replay's authority is not this step's current "
+                              "authority (CP23-06): " + "; ".join(probs) + f"; {run_it}")
     return rec
 
 
@@ -837,4 +1125,6 @@ __all__ = ["ARCHIVE_OPS", "ARCHIVE_OP_FORMAT", "ARCHIVE_OP_MAX_VALID_S", "ARCHIV
            "runner_state_problems", "CHECKPOINT_FORMAT", "CHECKPOINTS_FORMAT", "CHECKPOINTS_ENV",
            "CHECKPOINTS_GOVERNANCE_PATH", "CHECKPOINT_MAX_TAIL", "CHECKPOINT_MAX_VALID_S", "CHECKPOINT_SIGNER_ROLES",
            "archive_checkpoint_status", "checkpoint_body", "checkpoint_id", "checkpoint_phrase",
-           "checkpoint_signature_problems", "checkpoint_summary", "governance_checkpoints", "sign_checkpoint"]
+           "checkpoint_signature_problems", "checkpoint_summary", "governance_checkpoints", "sign_checkpoint",
+           "AUTHORITY_FIELDS", "ARCHIVE_ROOT_ENV", "check_implementation", "current_authority", "dispatch_reservation",
+           "paid_archive_root"]

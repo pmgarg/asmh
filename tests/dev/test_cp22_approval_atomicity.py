@@ -25,6 +25,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -334,8 +335,12 @@ def _legacy_decision(qw, rid, tid="A01"):
     p = qw.get(rid)
     gi = {"approver": "quinn", "expected_binds_digest": p.data["binds_digest"]} if tid == "A01" else \
         {"approver": "quinn", "session": True}
-    qw.engine.transition(Command("approval", rid, tid, p.version, WHO, f"{tid}:{p.version}", PRJ, guard_inputs=gi,
-                                 payload={"acknowledged_assumptions": []} if tid == "A01" else {}))
+    # that code also predates the FR-DT-01 K5 check on write (which refuses a decided approval with no approver):
+    # the legacy store is written with the check absent, as it was
+    with mock.patch("asmh.core.transitions.check_write", lambda *a, **k: None):
+        qw.engine.transition(Command("approval", rid, tid, p.version, WHO, f"{tid}:{p.version}", PRJ,
+                                     guard_inputs=gi,
+                                     payload={"acknowledged_assumptions": []} if tid == "A01" else {}))
     assert "approver" not in qw.get(rid).data
 
 

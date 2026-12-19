@@ -172,6 +172,11 @@ class EngineRunLeases:
         # cp22 Fpolicy-09: a task lends its lease only to the run it names as current (no default to the asked run)
         if task is None or task.data.get("current_run_id") != run_id:
             return None
+        # checkpoint 24 round 2 (FR-RT-06 "cancel ... releases the lease"): a CANCELLED run holds no lease. K2 T19
+        # (cancel confirmed) has no lease.release effect, so the task kept lease_id/lease_expires and the cancelled
+        # run's token (and broker injections bound to it) stayed valid until the lease expired, up to its TTL later.
+        if run is None or run.state == "CANCELLED" or task.state == "CANCELLED":
+            return None
         tok, lid, exp = task.data.get("lease_token"), task.data.get("lease_id"), task.data.get("lease_expires")
         if (lid is None or isinstance(tok, bool) or not isinstance(tok, int)
                 or isinstance(exp, bool) or not isinstance(exp, (int, float))):

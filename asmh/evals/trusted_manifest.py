@@ -23,6 +23,16 @@ computed from the wheel ARCHIVES whose SHA-256 the lock pins:
   ``pyproject.toml``'s scripts); a console script generated for an entry point of a verified distribution, exactly
   uv's template; or the documented venv FOOTPRINT (``VENV_FOOTPRINT``). Bytecode, the seeder, start-up hooks and
   ``.pth`` files are checked by ``execution_identity`` as before (this module only adds the manifest).
+* completeness (checkpoint 23 independent review CP23-02; ``selected_closure``): the checks above looked only at the
+  distributions PRESENT, so a whole distribution deleted with its dist-info, or an absent site directory, passed. The
+  EXPECTED installation is derived from the lock and the tracked ``pyproject.toml`` alone (installed metadata is never
+  the authority for what should exist): the closure ``uv sync --frozen`` installs (the project editable, its
+  dependencies, the default dependency groups, no extras), each environment marker evaluated for the running
+  interpreter (``marker_environment``; the interpreter itself is checked against the reviewed pin), an optional
+  dependency only when its extra is selected. Every distribution of it must be installed at its locked version and
+  nothing else; every site directory must exist (inside the venv, its own among them); the lock must admit this
+  interpreter (``requires-python``, ``supported-markers``) and match the pyproject.toml it was locked from (a stale
+  lock is refused); a marker, group or edge that cannot be evaluated is refused (fail closed).
 
 Allowed venv footprint (documented, CP22-02 "do not expand allowlists"): ``pyvenv.cfg`` (keys ``PYVENV_KEYS`` only,
 ``include-system-site-packages = false``, ``home`` the base interpreter's directory), the interpreter links
@@ -101,6 +111,420 @@ def read_lock(repo: Path) -> dict | None:
             if isinstance(url, str) and isinstance(h, str) and h.startswith("sha256:") and len(h) == 71:
                 wheels.setdefault((name, version), []).append((url.rsplit("/", 1)[-1], url, h[7:].lower()))
     return {"wheels": wheels, "editable": editable, "versions": versions}
+
+
+# ------------------------------------------------------------------------------------------------ the selected closure
+# Checkpoint 23 independent review CP23-02: the installation was checked distribution by distribution, only for the
+# distributions PRESENT; a whole distribution deleted with its dist-info (or an absent site directory) left nothing to
+# check. The EXPECTED installation is derived here from the lock alone (installed metadata is never the authority for
+# what should exist): the closure `uv sync --frozen` installs (every workflow syncs exactly so:
+# tests/dev/test_cp24_identity_closure.py) -- the checkout's own project (editable; a virtual project is not
+# installed), its dependencies, the default dependency group(s) of the tracked pyproject.toml (``[tool.uv]
+# default-groups``, uv's default ``dev``), no extra -- following the lock's dependency edges, each environment marker
+# evaluated for THIS interpreter's platform (verified against the reviewed interpreter pin), an optional dependency
+# only when an edge or the selection names its extra. Anything that cannot be evaluated is a problem (fail closed).
+SYNC_DEFAULT_GROUPS = ("dev",)
+MARKER_VARIABLES = frozenset({"implementation_name", "implementation_version", "os_name", "platform_machine",
+                              "platform_release", "platform_system", "platform_version", "python_full_version",
+                              "platform_python_implementation", "python_version", "sys_platform", "extra"})
+_MARKER_TOKEN = re.compile(r"""\s*(?:(?P<str>'[^']*'|"[^"]*")|(?P<op>===|==|!=|<=|>=|~=|<|>)|(?P<lp>\()|(?P<rp>\))"""
+                           r"""|(?P<word>[A-Za-z_][A-Za-z0-9_.]*))""")
+_VERSION = re.compile(r"^v?(\d+(?:\.\d+)*)(?:(a|b|rc)(\d+))?$")
+
+
+def _lock_data(repo: Path) -> dict | None:
+    try:
+        import tomllib
+        data = tomllib.loads((Path(repo) / "uv.lock").read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def marker_environment() -> dict[str, str]:
+    """PEP 508 environment marker values of the running interpreter (the one the identity pins and measures)."""
+    import platform
+    impl = sys.implementation
+    iv = f"{impl.version.major}.{impl.version.minor}.{impl.version.micro}"
+    if impl.version.releaselevel != "final":
+        iv += impl.version.releaselevel[0] + str(impl.version.serial)
+    return {"implementation_name": impl.name, "implementation_version": iv, "os_name": os.name,
+            "platform_machine": platform.machine(), "platform_release": platform.release(),
+            "platform_system": platform.system(), "platform_version": platform.version(),
+            "python_full_version": platform.python_version(),
+            "platform_python_implementation": platform.python_implementation(),
+            "python_version": ".".join(platform.python_version_tuple()[:2]), "sys_platform": sys.platform}
+
+
+def _parse_version(v: str) -> tuple[tuple[int, ...], tuple] | None:
+    m = _VERSION.match(v.strip())
+    if m is None:
+        return None
+    pre = (0, m.group(2), int(m.group(3))) if m.group(2) else (1,)          # a pre-release sorts before its final
+    return tuple(int(x) for x in m.group(1).split(".")), pre
+
+
+def _version_cmp(a: str, op: str, b: str) -> bool:
+    """`a op b` for versions (PEP 440 release segments, pre-releases a/b/rc; `==`/`!=` with a trailing `.*`).
+    ValueError when either side is not such a version."""
+    wildcard = b.endswith(".*") and op in ("==", "!=")
+    pa, pb = _parse_version(a), _parse_version(b[:-2] if wildcard else b)
+    if pa is None or pb is None:
+        raise ValueError(f"not a comparable version: {a!r} {op} {b!r}")
+    if wildcard:
+        n = len(pb[0])
+        eq = (pa[0] + (0,) * n)[:n] == pb[0]
+        return eq if op == "==" else not eq
+    width = max(len(pa[0]), len(pb[0]))
+    ka = ((pa[0] + (0,) * width)[:width], pa[1])
+    kb = ((pb[0] + (0,) * width)[:width], pb[1])
+    if op == "~=":
+        if len(pb[0]) < 2:
+            raise ValueError(f"~= needs at least two release segments: {b!r}")
+        n = len(pb[0]) - 1
+        return ka >= kb and (pa[0] + (0,) * n)[:n] == pb[0][:n]
+    return {"==": ka == kb, "!=": ka != kb, "<": ka < kb, "<=": ka <= kb, ">": ka > kb, ">=": ka >= kb}[op]
+
+
+def specifier_contains(spec: str, version: str) -> bool:
+    """Whether `version` satisfies the comma-separated version specifier `spec` (ValueError when unparseable)."""
+    clauses = [c.strip() for c in spec.split(",") if c.strip()]
+    if not clauses:
+        raise ValueError(f"empty version specifier {spec!r}")
+    ok = True
+    for c in clauses:
+        m = re.match(r"^(===|==|!=|<=|>=|~=|<|>)\s*(\S+)$", c)
+        if m is None:
+            raise ValueError(f"unparseable version specifier {c!r}")
+        op, v = m.groups()
+        r = version.strip() == v if op == "===" else _version_cmp(version, op, v)
+        ok = r and ok                                   # every clause evaluated: an unparseable one always raises
+    return ok
+
+
+def _marker_tokens(marker: str) -> list[tuple[str, str]]:
+    out, pos = [], 0
+    marker = marker.strip()
+    while pos < len(marker):
+        m = _MARKER_TOKEN.match(marker, pos)
+        if m is None or m.end() == pos:
+            raise ValueError(f"unparseable environment marker {marker!r} at {pos}")
+        kind = m.lastgroup or ""
+        out.append((kind, m.group(kind)))
+        pos = m.end()
+        while pos < len(marker) and marker[pos].isspace():
+            pos += 1
+    return out
+
+
+def evaluate_marker(marker: str, env: Mapping[str, str], *, extras: Iterable[str] = ()) -> bool:
+    """A PEP 508 environment marker evaluated for `env` (``extra`` against `extras`). ValueError when it cannot be
+    evaluated (syntax, an unknown variable, an ordering of values that are not versions): fail closed. Every clause is
+    evaluated (no short circuit), so an unevaluable clause is never hidden by another."""
+    toks = _marker_tokens(marker)
+    ext = {norm(e) for e in extras}
+    i = 0
+
+    def peek(kind: str, val: str | None = None) -> bool:
+        return i < len(toks) and toks[i][0] == kind and (val is None or toks[i][1] == val)
+
+    def take() -> tuple[str, str]:
+        nonlocal i
+        if i >= len(toks):
+            raise ValueError(f"environment marker {marker!r} ends early")
+        i += 1
+        return toks[i - 1]
+
+    def value() -> tuple[str, str]:
+        kind, v = take()
+        if kind == "str":
+            return "lit", v[1:-1]
+        if kind == "word" and v in MARKER_VARIABLES:
+            return "var", v
+        raise ValueError(f"environment marker {marker!r}: {v!r} is not a known marker variable or a quoted string")
+
+    def resolve(x: tuple[str, str]) -> str:
+        if x[0] == "lit":
+            return x[1]
+        if x[1] not in env:
+            raise ValueError(f"environment marker {marker!r}: no value for {x[1]}")
+        return str(env[x[1]])
+
+    def compare(lhs, op, rhs) -> bool:
+        if ("var", "extra") in (lhs, rhs):
+            other = rhs if lhs == ("var", "extra") else lhs
+            if other[0] != "lit" or op not in ("==", "!="):
+                raise ValueError(f"environment marker {marker!r}: unsupported comparison of extra")
+            return (norm(other[1]) in ext) == (op == "==")
+        a, b = resolve(lhs), resolve(rhs)
+        if op in ("in", "not in"):
+            return (a in b) == (op == "in")
+        try:
+            return _version_cmp(a, op, b)
+        except ValueError:
+            if op in ("==", "!=", "==="):
+                return (a == b) == (op != "!=")
+            raise
+
+    def atom() -> bool:
+        if peek("lp"):
+            take()
+            r = disj()
+            if not peek("rp"):
+                raise ValueError(f"environment marker {marker!r}: unbalanced parenthesis")
+            take()
+            return r
+        lhs = value()
+        if peek("op"):
+            op = take()[1]
+        elif peek("word", "in"):
+            take()
+            op = "in"
+        elif peek("word", "not"):
+            take()
+            if not peek("word", "in"):
+                raise ValueError(f"environment marker {marker!r}: 'not' without 'in'")
+            take()
+            op = "not in"
+        else:
+            raise ValueError(f"environment marker {marker!r}: no comparison operator")
+        return compare(lhs, op, value())
+
+    def conj() -> bool:
+        r = atom()
+        while peek("word", "and"):
+            take()
+            r = atom() and r
+        return r
+
+    def disj() -> bool:
+        r = conj()
+        while peek("word", "or"):
+            take()
+            r = conj() or r
+        return r
+
+    result = disj()
+    if i != len(toks):
+        raise ValueError(f"environment marker {marker!r}: unexpected {toks[i][1]!r}")
+    return result
+
+
+def _pyproject(repo: Path) -> dict | None:
+    try:
+        import tomllib
+        data = tomllib.loads((Path(repo) / "pyproject.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _declared_groups(py: Mapping) -> dict[str, list]:
+    groups = {norm(k): list(v) for k, v in (py.get("dependency-groups") or {}).items() if isinstance(v, list)}
+    legacy = ((py.get("tool") or {}).get("uv") or {}).get("dev-dependencies")
+    if isinstance(legacy, list):
+        groups.setdefault("dev", []).extend(legacy)
+    return groups
+
+
+def sync_selection(repo: str | os.PathLike) -> dict | None:
+    """What `uv sync --frozen` (every workflow's sync) selects in the checkout: {"groups": [...], "extras": []} from
+    the tracked pyproject.toml (``[tool.uv] default-groups``; absent: ``dev`` when the project declares it, uv's
+    default). None when the pyproject.toml is unreadable."""
+    py = _pyproject(Path(repo))
+    if py is None:
+        return None
+    declared = _declared_groups(py)
+    dg = ((py.get("tool") or {}).get("uv") or {}).get("default-groups", None)
+    if dg is None:
+        groups = [g for g in SYNC_DEFAULT_GROUPS if g in declared]
+    elif dg == "all":
+        groups = sorted(declared)
+    elif isinstance(dg, list) and all(isinstance(g, str) for g in dg):
+        groups = [norm(g) for g in dg]
+    else:
+        groups = [f"<unreadable default-groups {dg!r}>"]
+    return {"groups": groups, "extras": []}
+
+
+def _requirement(text: str) -> tuple | None:
+    m = re.match(r"^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*(?:\[([^\]]*)\])?\s*([^;@]*?)\s*(?:;\s*(.+?))?\s*$",
+                 text)
+    if m is None:
+        return None
+    extras = tuple(sorted(norm(e.strip()) for e in (m.group(2) or "").split(",") if e.strip()))
+    return norm(m.group(1)), extras, _norm_spec(m.group(3) or ""), _norm_marker(m.group(4) or "")
+
+
+def _norm_spec(s: str) -> str:
+    s = re.sub(r"\s+", "", s.strip().strip("()"))
+    return ",".join(sorted(c for c in s.split(",") if c))
+
+
+def _norm_marker(s: str) -> str:
+    return re.sub(r"\s+", " ", s.replace('"', "'")).strip()
+
+
+def _lock_requirement(d: Mapping) -> tuple:
+    return (norm(str(d.get("name"))), tuple(sorted(norm(e) for e in d.get("extras") or [])),
+            _norm_spec(str(d.get("specifier") or "")), _norm_marker(str(d.get("marker") or "")))
+
+
+def _lock_matches_pyproject(repo: Path, root: Mapping) -> list[str]:
+    """Why the lock's record of the project's requirements (``[package.metadata]``) is not the tracked
+    pyproject.toml's: `uv sync --frozen` installs the lock without checking (a STALE lock is not the reviewed set)."""
+    py = _pyproject(repo)
+    if py is None:
+        return ["the checkout has no readable pyproject.toml to check the uv.lock against"]
+    proj = py.get("project") or {}
+    want_dist, bad = set(), []
+    for text in proj.get("dependencies") or []:
+        want_dist.add(_requirement(text) if isinstance(text, str) else None)
+    for extra, reqs in (proj.get("optional-dependencies") or {}).items():
+        for text in reqs or []:
+            r = _requirement(text) if isinstance(text, str) else None
+            if r is not None:
+                tag = f"extra == '{norm(extra)}'"
+                r = r[:3] + (f"{r[3]} and {tag}" if r[3] else tag,)
+            want_dist.add(r)
+    declared = _declared_groups(py)
+    want_dev: dict[str, set] = {}
+    for g in declared:
+        seen: set[str] = set()
+
+        def expand(name: str) -> Iterable:
+            if name in seen:
+                return [None]
+            seen.add(name)
+            out = []
+            for e in declared.get(name, [None]):
+                if isinstance(e, str):
+                    out.append(_requirement(e))
+                elif isinstance(e, Mapping) and isinstance(e.get("include-group"), str):
+                    out += expand(norm(e["include-group"]))
+                else:
+                    out.append(None)
+            return out
+        want_dev[g] = set(expand(g))
+    if None in want_dist or any(None in v for v in want_dev.values()):
+        bad.append("pyproject.toml holds a requirement this check cannot read (a URL, a malformed entry, an "
+                   "include-group cycle): refused rather than compared partially")
+    meta = root.get("metadata") if isinstance(root.get("metadata"), Mapping) else {}
+    got_dist = {_lock_requirement(d) for d in meta.get("requires-dist") or [] if isinstance(d, Mapping)}
+    got_dev = {norm(g): {_lock_requirement(d) for d in v if isinstance(d, Mapping)}
+               for g, v in (meta.get("requires-dev") or {}).items() if isinstance(v, list)}
+    if want_dist - {None} != got_dist:
+        bad.append("the uv.lock is stale against the tracked pyproject.toml: its project requirements "
+                   f"{sorted(got_dist ^ (want_dist - {None}))[:6]} differ")
+    if {g: v - {None} for g, v in want_dev.items() if v - {None}} != {g: v for g, v in got_dev.items() if v}:
+        bad.append("the uv.lock is stale against the tracked pyproject.toml: its dependency groups differ "
+                   f"(pyproject {sorted(want_dev)}, uv.lock {sorted(got_dev)})")
+    return bad
+
+
+def selected_closure(repo: str | os.PathLike, *, markers: Mapping[str, str] | None = None,
+                     selection: Mapping | None = None) -> tuple[dict[str, str], list[str]]:
+    """({normalised name: locked version} that `uv sync --frozen` installs from the checkout's uv.lock on this
+    platform, problems). Derived from the tracked lock and pyproject.toml only. `markers` (default: this
+    interpreter's, marker_environment) and `selection` ({"groups", "extras"}; default sync_selection) name another
+    platform or selection. Problems: no lock, a lock that does not admit this interpreter (requires-python,
+    supported-markers), is stale against pyproject.toml, lacks a selected group or extra, has no single project
+    root, an ambiguous or dangling dependency edge, or a marker that cannot be evaluated."""
+    repo = Path(repo)
+    data = _lock_data(repo)
+    if data is None:
+        return {}, ["the checkout has no readable uv.lock to derive the expected installation from"]
+    env = dict(marker_environment() if markers is None else markers)
+    sel = sync_selection(repo) if selection is None else {"groups": [norm(g) for g in selection.get("groups") or []],
+                                                          "extras": [norm(e) for e in selection.get("extras") or []]}
+    if sel is None:
+        return {}, ["the checkout has no readable pyproject.toml (its sync selection is unknown)"]
+    probs: list[str] = []
+    rp = data.get("requires-python")
+    try:
+        if not isinstance(rp, str):
+            probs.append("the uv.lock names no requires-python (the platform it was locked for is unknown)")
+        elif not specifier_contains(rp, env.get("python_full_version", "")):
+            probs.append(f"the uv.lock's requires-python {rp!r} does not admit this interpreter "
+                         f"{env.get('python_full_version')!r} (the lock was resolved for another platform)")
+    except ValueError as exc:
+        probs.append(f"the uv.lock's requires-python cannot be evaluated ({exc})")
+    for key in ("supported-markers", "required-markers"):
+        ms = data.get(key)
+        if ms is None:
+            continue
+        try:
+            if not (isinstance(ms, list) and any(evaluate_marker(str(m), env) for m in ms)):
+                probs.append(f"the uv.lock's {key} {ms!r} do not include this platform")
+        except ValueError as exc:
+            probs.append(f"the uv.lock's {key} cannot be evaluated ({exc})")
+    pkgs = [p for p in data.get("package") or [] if isinstance(p, Mapping) and isinstance(p.get("name"), str)]
+    by_name: dict[str, list[Mapping]] = {}
+    for p in pkgs:
+        by_name.setdefault(norm(p["name"]), []).append(p)
+    roots = [p for p in pkgs if isinstance(p.get("source"), Mapping)
+             and (p["source"].get("editable") == "." or p["source"].get("virtual") == ".")]
+    if len(roots) != 1:
+        return {}, probs + [f"the uv.lock has {len(roots)} project roots (editable or virtual '.'), not one"]
+    root = roots[0]
+    probs += _lock_matches_pyproject(repo, root)
+    dev = root.get("dev-dependencies") if isinstance(root.get("dev-dependencies"), Mapping) else {}
+    dev = {norm(k): v for k, v in dev.items()}
+    for g in sel["groups"]:
+        if g not in dev:
+            probs.append(f"dependency group {g!r} is selected (pyproject.toml / uv sync) but the uv.lock's project "
+                         "has no such group (an inconsistent group selection)")
+    expected: dict[str, str] = {}
+    if root["source"].get("editable") == ".":
+        expected[norm(root["name"])] = str(root.get("version"))       # a virtual project is not installed
+
+    def edges(pkg: Mapping, extras: frozenset, is_root: bool) -> list:
+        out = list(pkg.get("dependencies") or [])
+        opt = pkg.get("optional-dependencies") if isinstance(pkg.get("optional-dependencies"), Mapping) else {}
+        opt = {norm(k): v for k, v in opt.items()}
+        for e in sorted(extras):
+            if e not in opt:
+                probs.append(f"extra {e!r} of {pkg['name']} is selected but the uv.lock records no such extra")
+                continue
+            out += list(opt[e] or [])
+        if is_root:
+            for g in sel["groups"]:
+                out += list(dev.get(g) or [])
+        return out
+
+    seen: set = set()
+    queue = [(root, frozenset(sel["extras"]), True)]
+    while queue:
+        pkg, extras, is_root = queue.pop()
+        for dep in edges(pkg, extras, is_root):
+            if not (isinstance(dep, Mapping) and isinstance(dep.get("name"), str)):
+                probs.append(f"{pkg['name']}: a dependency entry of the uv.lock is unreadable ({dep!r})")
+                continue
+            if dep.get("marker") is not None:
+                try:
+                    if not evaluate_marker(str(dep["marker"]), env, extras=extras):
+                        continue
+                except ValueError as exc:
+                    probs.append(f"{pkg['name']} -> {dep['name']}: {exc} (the closure cannot be derived)")
+                    continue
+            name = norm(dep["name"])
+            cands = [c for c in by_name.get(name, []) if dep.get("version") is None
+                     or str(c.get("version")) == str(dep["version"])]
+            if len(cands) != 1:
+                probs.append(f"{pkg['name']} -> {dep['name']}: {len(cands)} uv.lock packages match the edge "
+                             "(dangling or ambiguous)")
+                continue
+            t = cands[0]
+            v = str(t.get("version"))
+            if expected.get(name, v) != v:
+                probs.append(f"{name}: the closure selects two versions ({expected[name]}, {v})")
+                continue
+            expected[name] = v
+            key = (name, v, frozenset(norm(x) for x in dep.get("extra") or []))
+            if key not in seen:
+                seen.add(key)
+                queue.append((t, key[2], t is root))
+    return expected, sorted(set(probs))
 
 
 # ------------------------------------------------------------------------------------------------ the store
@@ -279,11 +703,17 @@ class _Dist:
 
 def venv_problems(repo: str | os.PathLike, site_dirs: Iterable[str | os.PathLike], *,
                   prefix: str | os.PathLike | None, store: str | os.PathLike | None = None,
-                  base_executable: str | os.PathLike | None = None, hashes: dict | None = None) -> tuple[list[str], set]:
+                  base_executable: str | os.PathLike | None = None, hashes: dict | None = None,
+                  markers: Mapping[str, str] | None = None, selection: Mapping | None = None) -> tuple[list[str], set]:
     """(problems, {(site dir, rel path) the manifest accounts for}) of the environment: every installed distribution
     a lock package installed byte for byte from one of its hash-pinned wheels (from `store`, verified), and (when
     `prefix` is a venv) every file of the prefix outside the site directories in the documented footprint, a
-    generated console script of a verified distribution's entry point, or a wheel's data/header/script file."""
+    generated console script of a verified distribution's entry point, or a wheel's data/header/script file.
+
+    CP23-02: and the installation COMPLETE and EXACT against the closure the lock selects (``selected_closure``:
+    this platform's markers, `uv sync --frozen`'s groups and extras, or `markers`/`selection`): every distribution of
+    it installed at its locked version, none outside it; every site directory present (with a venv `prefix`: inside
+    it, its own site-packages among them)."""
     repo = Path(repo).resolve()
     store = default_store() if store is None else Path(store)
     hashes = {} if hashes is None else hashes
@@ -292,7 +722,9 @@ def venv_problems(repo: str | os.PathLike, site_dirs: Iterable[str | os.PathLike
     lock = read_lock(repo)
     if lock is None:
         return ["environment: the checkout has no readable uv.lock (no hash-pinned artifacts to verify against)"], covered
-    sites = [Path(s) for s in site_dirs if Path(s).is_dir()]
+    given = [Path(s) for s in site_dirs]
+    out += _site_dir_problems(given, prefix)
+    sites = [s for s in given if s.is_dir() and not s.is_symlink()]
     dists: list[_Dist] = []
     seen: dict[str, str] = {}
     for site in sites:
@@ -377,9 +809,52 @@ def venv_problems(repo: str | os.PathLike, site_dirs: Iterable[str | os.PathLike
             out.append(f"environment {site.name}/{rel}: not a file of the hash-pinned wheel nor installer-generated "
                        "metadata")
             covered.add((str(site), rel))              # reported once, here
+    out += _closure_problems(repo, dists, markers, selection)
     if prefix is not None and Path(prefix).resolve() != Path(sys.base_prefix).resolve():
         out += _footprint_problems(Path(prefix), sites, dists, base_executable, hashes)
     return sorted(set(out)), covered
+
+
+def _site_dir_problems(given: list[Path], prefix) -> list[str]:
+    """CP23-02: an absent site directory was skipped (nothing in it to check). Every site directory named must be a
+    directory; with a venv `prefix`, inside it, and the venv's own site-packages one of them."""
+    if not given:
+        return ["environment: no site directory to verify (the installation cannot be measured: refused)"]
+    out = [f"environment site directory {s}: absent or not a directory (the installation it holds is missing)"
+           for s in given if s.is_symlink() or not s.is_dir()]
+    if prefix is not None and Path(prefix).resolve() != Path(sys.base_prefix).resolve():
+        pre = Path(os.path.realpath(prefix))
+        real = [Path(os.path.realpath(s)) for s in given]
+        out += [f"environment site directory {s}: not inside the environment prefix {pre} (another environment's)"
+                for s, r in zip(given, real) if pre not in r.parents]
+        own = pre / "lib" / f"python{sys.version_info[0]}.{sys.version_info[1]}" / "site-packages"
+        if own not in real:
+            out.append(f"environment site directory {own}: the environment's own site-packages is not among the "
+                       "site directories measured")
+    return out
+
+
+def _closure_problems(repo: Path, dists: list[_Dist], markers, selection) -> list[str]:
+    """CP23-02: the installed distributions against the closure derived from the lock (never from what is
+    installed): a selected distribution that is not installed (removed with its metadata), one at another version,
+    one the selection does not hold."""
+    closure, probs = selected_closure(repo, markers=markers, selection=selection)
+    out = [f"environment: {p}" for p in probs]
+    installed = {d.name: d for d in dists}
+    for name, ver in sorted(closure.items()):
+        d = installed.get(name)
+        if d is None:
+            out.append(f"environment: {name} {ver} of the uv.lock closure selected for this platform and `uv sync "
+                       "--frozen` is not installed (no distribution of it in the site directories: removed with its "
+                       "metadata, or never synced)")
+        elif d.version != ver:
+            out.append(f"environment {d.dir.parent.name}/{d.dir.name}: {name} {d.version} is installed where the "
+                       f"uv.lock closure selects {ver}")
+    for name, d in sorted(installed.items()):
+        if name not in closure:
+            out.append(f"environment {d.dir.parent.name}/{d.dir.name}: {name} {d.version} is not in the uv.lock "
+                       "closure selected for this platform and `uv sync --frozen` (an unexpected distribution)")
+    return out
 
 
 def _editable_problems(d: _Dist, repo: Path, label: str) -> list[str]:
@@ -494,9 +969,10 @@ def _footprint_file(p: Path, rel: str, base: Path, scripts, data, hashes) -> str
     return "not part of the documented venv footprint nor of a hash-pinned wheel"
 
 
-__all__ = ["ACTIVATION_FILES", "EDITABLE_METADATA", "GENERATED_METADATA", "PYVENV_KEYS", "STORE_ENV",
-           "VENV_DATA_FILES", "console_script", "default_store", "fetch", "read_lock", "venv_problems",
-           "verified_wheel", "wheel_manifest"]
+__all__ = ["ACTIVATION_FILES", "EDITABLE_METADATA", "GENERATED_METADATA", "MARKER_VARIABLES", "PYVENV_KEYS",
+           "STORE_ENV", "SYNC_DEFAULT_GROUPS", "VENV_DATA_FILES", "console_script", "default_store", "evaluate_marker",
+           "fetch", "marker_environment", "read_lock", "selected_closure", "specifier_contains", "sync_selection",
+           "venv_problems", "verified_wheel", "wheel_manifest"]
 
 
 def adopt_venv() -> Path | None:

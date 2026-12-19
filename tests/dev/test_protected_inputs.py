@@ -23,6 +23,7 @@ from tests.dev.test_integration_flow import (PROJECT_BUDGET, SVC, Platform, fire
 from tests.dev.test_runflow import MODEL
 from tests.dev.test_trial_results import authorization, prereg
 from tests.dev.test_vertical_slice_protocol import proto, trust
+from tests.dev.k5_fixtures import k5_project
 
 SLICE = "SLICE-1"
 CONDUCTOR = {"id": "asmh-trial-conductor", "kind": "service"}
@@ -52,10 +53,10 @@ class Fixture:
         self.auth = self.authorize(self.prereg)
         p.prj = new_id("prj")
         p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER, idempotency_key="c",
-                     data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                     data=k5_project(**{"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
                            "budget": PROJECT_BUDGET, "evaluation": {"protocol_digest": self.pd,
                                                                     "trial_id": self.trial, "arm": "F",
-                                                                    "slice": SLICE}})
+                                                                    "slice": SLICE}}))
         self.ps = ProtectedTestStore(p.prj, lambda: "2026-12-14T09:00:00Z")
 
     def preregistration(self, corpus):
@@ -141,8 +142,8 @@ def test_a_project_that_is_not_this_evaluation_is_refused(f):
     p = f.plat
     other = new_id("prj")
     p.eng.create("project", other, project_id=other, actor=SVC, idempotency_key="c2",
-                 data={"project_id": other, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": PROJECT_BUDGET})
+                 data=k5_project(**{"project_id": other, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": PROJECT_BUDGET}))
     with pytest.raises(PolicyDenied, match="not an evaluation project"):
         declare_protected_inputs_from_records(p.eng, other, actor=CONDUCTOR, **f.sources())
 
@@ -303,9 +304,9 @@ def test_two_authorized_batches_under_one_protocol_are_never_mixed(f):
     p = f.plat
     prj_b = new_id("prj")
     p.eng.create("project", prj_b, project_id=prj_b, actor=TRIAL_RUNNER, idempotency_key="cb",
-                 data={"project_id": prj_b, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                 data=k5_project(**{"project_id": prj_b, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
                        "budget": PROJECT_BUDGET, "evaluation": {"protocol_digest": f.pd, "trial_id": trial_b["trial_id"],
-                                                                "arm": "F", "slice": SLICE}})
+                                                                "arm": "F", "slice": SLICE}}))
     ps_b = ProtectedTestStore(prj_b, lambda: "2026-12-14T09:00:00Z")
 
     def declare_b(**over):

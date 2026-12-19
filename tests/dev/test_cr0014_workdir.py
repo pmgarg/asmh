@@ -36,6 +36,7 @@ from tests.dev.test_pi_composed import BUDGET, pi_image, wait_for  # noqa: F401 
 from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, PROFILE, ROUTE
 from tests.dev.test_runflow import MINE, MODEL, pinned_routing
 from tests.dev.test_scripted_agent import TrialPlatform, real_decider
+from tests.dev.k5_fixtures import k5_task
 
 PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"],
                "max_output_tokens": 128000, "context_window": 1000000}   # run 20: Pi limits come from it
@@ -230,7 +231,7 @@ def test_a_test_author_runs_in_its_read_only_inputs_and_sees_no_candidate(trial)
         completion_check="protected_test.submit accepted", requirement_refs=[{"id": rid, "version": 1}],
         risk_class="LOW", budget=dict(BUDGET), created_at="2026-12-13T12:00:00Z")
     p.eng.create("task", tid, project_id=p.prj, actor=CONTROLLER, idempotency_key="job-1",
-                 data={k: v for k, v in job.items() if k not in ("id", "version", "state")})
+                 data=k5_task(**({k: v for k, v in job.items() if k not in ("id", "version", "state")} or {})))
 
     def job_plan(kind, task_id):
         steps = plan(kind, task_id)

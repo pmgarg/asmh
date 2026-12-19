@@ -39,7 +39,7 @@ import subprocess
 import threading
 
 from collections import deque
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Callable, Iterable, Iterator, Mapping
@@ -56,13 +56,14 @@ from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mar
 from asmh.adapters.api import (run_checkpointer, IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
                                RunEndpoints, TrajectoryRecorder, register_runtime_effects)
 from asmh.policy.api import EngineBundleHighWater, PolicyBundleRegistry
-from asmh.policy.api import ASK_SUBJECT, policy_scope_binds
+from asmh.policy.api import ASK_SUBJECT, approval_operator_overlay, policy_scope_binds
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, PolicyEnforcementPoint, compose_binds,
                              dispatch_by_machine, make_effects, run_permission_decider)
-from asmh.req.api import (REQUIREMENT_GUARDS, RESOLUTION_RECORD, RESOLUTION_SUBJECT, RequirementsService,
+from asmh.req.api import (REQUIREMENT_GUARDS, REQUIREMENT_RECORDERS, RESOLUTION_RECORD, RESOLUTION_SUBJECT, RequirementsService,
                            compose_resolution_reader, request_resolution_binds, requirement_binds,
                            QUALITY_RECORD, QUALITY_SUBJECT, requirement_review_binds, spec_quality_problem)
 from asmh.req.api import proposal_committers as req_committers
+from asmh.req.api import spec_binding
 from asmh.sched.integration.controller import (BASELINE_RECORD, INTEGRATION_CONTROLLER, BaselineSources,
                                                IntegrationController, latest_verified_baseline)
 from asmh.sched.integration.githost import MergeAdapter, SourceTrack
@@ -96,6 +97,7 @@ from asmh.verify.api import proposal_committers as verify_committers
 from asmh.verify.api import judged_review_binds, persistent_protected_store, requirements_view, system_failure
 from asmh.verify.api import request_system_rerun, system_limitation
 from asmh.verify.api import QUALIFICATION_SUBJECT, qualification_test_binds
+from asmh.verify.api import REVIEW_FAMILIES, HeldEvidence, JudgeJob, JudgeRegistry, RubricScorer, StoreHeldEvidence
 from asmh.thread.api import proposal_committers as thread_committers
 from asmh.verify.api import (task_verification_guards, DEFECT_GUARDS, RECOVERY_GUARDS, DefectReportDesk, DiagnosisBook, FailureFacts,
                              EVAL_OPERATOR, MonitorEnforcer, ProtectedTestJobs, ReviewJobService, VerificationController,
@@ -197,6 +199,26 @@ def _policy_dependents(view: Any, digest: str) -> set[str]:
                 for r in refs):
             out.add(t.data["project_id"])
     return out
+
+
+def _restale_subject_of(ctx: Any) -> None:
+    """In the put_record transaction of `ctx.entity_id` (record observer, FR-GT-05): every live approval (A04) and waiver
+    (W05) of the record's project whose subject id is that record is offered the stale transition; B's guard
+    (`dependency_new_version`: the subject's current binds digest differs from the recorded one) decides, so an
+    unchanged binding stays as it is. The approval's own records are never their own subject."""
+    _restale_subject(ctx, ctx.entity_id)
+
+
+def _restale_subject(ctx: Any, rid: str) -> None:
+    """Offer A04 / W05 (B's guard decides) to every live approval and waiver of the transaction's project whose subject
+    id is `rid`, inside the transaction of `ctx` (an EffectContext)."""
+    pid = ctx.command.project_id
+    for machine, live in _APPROVAL_LIVE:
+        trans = "A04" if machine == "approval" else "W05"
+        for a in ctx.view.projections(machine):
+            s = a.data.get("subject")
+            if a.state in live and a.data.get("project_id") == pid and isinstance(s, Mapping) and s.get("id") == rid:
+                ctx.transition(machine, a.entity_id, trans, if_enabled=True)
 
 
 class ApprovalsPort:
@@ -516,19 +538,40 @@ class SerializedStore:
     ("state seal mismatch"). Attributes that are not methods pass through unchanged (reads and writes).
 
     With `operator` (OperatorDecision), the operator check is decided before the outermost call takes the lock
-    (N4-06: no state-store access from inside a protected store call)."""
+    (N4-06: no state-store access from inside a protected store call).
 
-    __slots__ = ("_store", "_lock", "_operator")
+    Checkpoint 24 round 3 (FR-GT-05): a call in ROUTED changes what an approval binds (the candidate evidence of a
+    qualification review packet). It is served only inside :meth:`routing`, which ControlPlane.record_qualification_evidence
+    opens in the put_record transaction that re-offers A04 to the approvals binding it; called any other way (the plane's
+    store handed out by ``protected_store_of``) it is refused, so no path changes the binding outside that transaction."""
+
+    __slots__ = ("_store", "_lock", "_operator", "_routed")
+    ROUTED = frozenset({"record_qualification_evidence"})
 
     def __init__(self, store: Any, *, operator: OperatorDecision | None = None) -> None:
         object.__setattr__(self, "_store", store)
         object.__setattr__(self, "_lock", threading.RLock())
         object.__setattr__(self, "_operator", operator)
+        object.__setattr__(self, "_routed", threading.local())
+
+    @contextmanager
+    def routing(self):
+        """The control plane's own route for a ROUTED call (this thread, for the duration of the block)."""
+        prior = getattr(self._routed, "on", False)
+        self._routed.on = True
+        try:
+            yield self
+        finally:
+            self._routed.on = prior
 
     def __getattr__(self, name: str) -> Any:
         value = getattr(self._store, name)
         if not callable(value) or getattr(value, "__self__", None) is not self._store:
             return value
+        if name in self.ROUTED and not getattr(self._routed, "on", False):
+            raise PolicyDenied(f"protected store {name} changes what approvals bind: only through the control plane "
+                               "(ControlPlane.record_qualification_evidence), whose transaction marks them STALE "
+                               "(FR-GT-05)")
         lock, operator = self._lock, self._operator
 
         def serialized(*a: Any, **kw: Any) -> Any:
@@ -624,6 +667,11 @@ class ControlPlane:
     # project's store is persistent_protected_store(root, ...) (SQLite, sealed, controller-only location; refused when
     # the root is inside or contains any of `sandbox_roots`, the roots every run sandbox and workspace lives under)
     protected_root: Any = None
+    # checkpoint 24 round 3 (FR-VR-17, S1.9.8). OWNER HOOK: (project_id, rubric family) -> the owner-approved K5
+    # verification-rubric the verification controller assigns to that family's judge jobs. The items of the
+    # derivation_scope rubric (and of every other family) are an OWNER decision, not code: no rubric composed (the
+    # default) refuses every rubric_score.submit of the family, naming that decision (fail closed).
+    rubric_of: Callable[[str, str], Mapping[str, Any] | None] | None = None
     sandbox_roots: tuple = ()
     protected_seal_key: bytes | None = None
     trace_extra: Callable[[str, str, str], Any] | None = None       # (project, node type, id) -> version: TEST, EVIDENCE
@@ -650,6 +698,12 @@ class ControlPlane:
     # files ingested by the `signed_requirement_review` maintenance job. None = no file channel on this plane (a
     # runner composes the same step as a conductor worker)
     requirement_review_dir: Any = None
+    # checkpoint 24 (S1.17.3, FR-POL-12; S1.17.5): the AI governance profile (B's asmh.security.api validate_profile:
+    # every element with a named human owner). With it, every model gateway this plane builds (model_gateway_for)
+    # gates each call through B's ModelInventory over THIS plane's engine and the run's project's supplier register
+    # (model_inventory), unless the caller composes its own inventory over the same engine. None = the plane composes
+    # no inventory gate: model_inventory_problems names it and a qualified trial refuses the plane.
+    ai_governance: Mapping[str, Any] | None = None
 
     def __post_init__(self):
         self._started = None                    # Fcore-02: this plane object's C02.7 recovery outcome (start())
@@ -694,7 +748,9 @@ class ControlPlane:
                               **dict(self.binds)}
         self.leases = LeaseManager(None, clock=self.clock.ts, ttl=self.lease_ttl)
         self.lifecycle = ProjectLifecycle()
-        self.task_effects = TaskRunEffects(runtime_for=self.runtime_for, profile_for=_run_profile)
+        self.task_effects = TaskRunEffects(runtime_for=self.runtime_for, profile_for=_run_profile,
+                                           policy_bundle_of=(self.policy_bundle_in_force
+                                                             if self.policy_engine is not None else None))
         self.replanner = Replanner(impact=self.trace_impact or trace_impact, marks=(stale_mark,))   # D: gates STALE
         self.capabilities = ProjectCapabilities(None, criterion_results=self.criterion_results
                                                 or self._store_criterion_results,
@@ -766,7 +822,17 @@ class ControlPlane:
         self.standins = tuple(sorted(set(standin_guards) | set(standin_effects)))
         guards.update(standin_guards)
         effects.update(standin_effects)
-        self.engine = TransitionEngine(self.store, guards=guards, effects=effects)
+        # FR-DT-01: every core-entity write is validated against its K5 schema (asmh.core.entities); B's CR-0012
+        # overlay decides an approval the evaluation operator decided; the requirement's approver is recorded at Q02
+        # (B: the current SPEC approval's) and Q06 (C: the derivation's)
+        self.engine = TransitionEngine(self.store, guards=guards, effects=effects,
+                                       entity_overlays={"approval": approval_operator_overlay,
+                                                        "waiver": approval_operator_overlay})
+        self.engine.state_recorders.update({"Q02": self.approval_guards.spec_approver, **REQUIREMENT_RECORDERS})
+        # checkpoint 24 (FR-GT-05, S1.11.3): a record versioned in place (a design compilation, research plan, ADR,
+        # interface contract, ...) re-offers A04 / W05 to the live approvals and waivers whose subject it is, IN THE
+        # SAME TRANSACTION as the new version (B's dependency_new_version guard decides: binds digest changed)
+        self.engine.record_observers.append(_restale_subject_of)
         self.leases.engine = self.lifecycle.engine = self.capabilities.engine = self.checkpoints.engine = self.engine
         self.approvals = ApprovalService(self.engine, clock=self.clock.dt)
         self.defects = DefectReportDesk(self.engine, self.clock.iso)   # D S1.9.3: the only defect-report path
@@ -774,6 +840,11 @@ class ControlPlane:
         # gateway/tool broker: reserve_or_suspend, settle, release. A budget suspension takes the run's checkpoint
         # through the plane's one run-checkpoint port, the same one the consultation suspension uses (run 9)
         self.run_checkpoint: Callable[[str], Any] | None = None
+        # checkpoint 24 round 2 (FR-RT-06, S1.2.6): the runtime's sandbox port (C19, the SandboxManager the adapter
+        # manager destroys sandboxes through), set by the runtime that composes it (PiTrial.bind); with it the plane's
+        # maintenance runs the cancellation controller, so an owner's cancel request ends the run (R09 -> adapter ->
+        # R11, or at the timeout: lease revoked, sandbox destroyed, cancel.timeout) without a caller ticking it
+        self.run_sandbox: Any = None
         self.budget = BudgetControl(self.engine, checkpoint=self._checkpoint_run, serial=self.mutations)
         self.triggers = TriggerRouter(self.engine)        # condition-triggered K2 transitions (advance after each step)
         # checkpoint 23 B7: bounded persistent waits; a deferred effect parked after its bounded retries (C02.8) is a
@@ -814,6 +885,16 @@ class ControlPlane:
         observe = getattr(getattr(self.policy_engine, "registry", None), "observe", None)
         if callable(observe):
             observe(lambda _loaded: self.announce_policy_bundle())
+
+    def policy_bundle_in_force(self) -> dict[str, str] | None:
+        """FR-POL-04: {version, digest} of the signed bundle this plane's policy engine decides with now (the registry
+        activates only signed and reviewed bundles), or None (no policy engine, or no verified bundle active). Every
+        new run records it (TaskRunEffects) and the composed evidence publisher binds it (verification_plane)."""
+        active = self.policy_engine.registry.active() if self.policy_engine is not None else None
+        if active is None:
+            return None
+        ref = active[0].ref()
+        return {"version": ref["version"], "digest": ref["digest"]}
 
     # ------------------------------------------------------------------- FR-GT-05 version announcements
     def announce_policy_bundle(self) -> dict[str, dict[str, list[str]]]:
@@ -1329,6 +1410,12 @@ class ControlPlane:
                 kids.append(kid)
         return out
 
+    @property
+    def data_protection(self) -> Any:
+        """The composed data protection (compose_data_protection), or None: kms, store, project (the operations
+        project), backups, lifecycle, custody, boundary (read-only view for the deployment root)."""
+        return self._data_protection
+
     def data_protection_problems(self, *, encryption_status: Callable[..., Any] | None = None) -> list[str]:
         """cp22d Fpolicy-05 (owner decision 2026-12-18; S1.13.1/S1.13.4, NFR-PR-01/02/04/07): why this plane may not
         hold project data under the phase 1 data-protection constraint. Empty = data protection composed, every state
@@ -1484,6 +1571,44 @@ class ControlPlane:
                            f"says {have} (key file rolled back or swapped)")
         return out
 
+    def record_qualification_evidence(self, project_id: str, handle: str, evidence_ids: Iterable[str], *,
+                                      candidate: str, evidence_problems: Callable[[list[str], str], list[str]] | None,
+                                      purpose: str = "TEST_REVIEW qualification packet (CR-0024 C8)") -> list[str]:
+        """Checkpoint 24 round 3 (FR-GT-05, S1.11.3): the candidate evidence a qualification review of protected test
+        `handle` binds is changed (D's ProtectedTestStore.record_qualification_evidence, a new packet's evidence) in ONE
+        state-store transaction with its consequences: the change is a versioned ``record:qualification_evidence``
+        (id = the test's K5 reference; handle, evidence ids and candidate: an audit of the change, never read as the
+        binding) whose put_record `then` makes D's write and then offers A04 / W05 to every live approval and waiver
+        whose subject is the handle; B's dependency_new_version guard re-reads the binds from D's store (the
+        only authority) and moves an approval bound to other evidence to STALE in the same transaction. D's refusal
+        (unverified vacuity, foreign or stale evidence, empty set, non-critical test) rolls the whole transaction back.
+        The plane's persistent stores serve the write only on this route (SerializedStore.ROUTED)."""
+        store = self.protected_store_of(project_id) if self.protected_store_of else None
+        if store is None:
+            raise Unavailable(f"no protected test store for project {project_id} (fail closed)")
+        if isinstance(evidence_ids, (str, bytes)):
+            raise ValidationError("evidence_ids must be a collection of evidence ids, not one string")
+        ids = sorted({str(i) for i in evidence_ids or ()})
+        out: dict[str, list[str]] = {}
+        routing = getattr(store, "routing", None)
+        ref = store.reference(handle)               # the test's K5 id (record ids are K5 ids; NotFound: unknown test)
+
+        def write(ctx: Any) -> None:
+            with (routing() if callable(routing) else nullcontext()):
+                out["ids"] = list(store.record_qualification_evidence(
+                    PROTECTED_CONTROLLER, handle, ids, candidate=candidate, evidence_problems=evidence_problems,
+                    purpose=purpose))
+            _restale_subject(ctx, handle)           # approval subjects name the handle (B's guard decides)
+        with self.store.read() as u:
+            cur = u.projections.get("record:qualification_evidence", ref)
+        if cur is not None and cur.data.get("project_id") != project_id:
+            raise Conflict(f"protected test {handle} is recorded for another project")
+        self.engine.put_record("qualification_evidence", ref,
+                               {"handle": handle, "evidence_ids": ids, "candidate": str(candidate)},
+                               project_id=project_id, actor=dict(PROTECTED_CONTROLLER), idempotency_key=new_id("evt"),
+                               expected_version=0 if cur is None else cur.version, then=write)
+        return out["ids"]
+
     def restale_approvals(self, project_id: str) -> list[str]:
         """FR-GT-05 for every subject type (decisions, commits, test bodies, artifacts, evidence, policy bundles): the
         project's live approvals and waivers whose subject's CURRENT binds digest is no longer the recorded one are
@@ -1511,6 +1636,26 @@ class ControlPlane:
         if project_id not in self._books:
             self._books[project_id] = DiagnosisBook(project_id=project_id, clock=self.clock.iso, engine=self.engine)
         return self._books[project_id]
+
+    @staticmethod
+    def _run_failure_class(ctx: Any, d: Mapping) -> str | None:
+        """Checkpoint 24 round 2 (AT-FR-SM-04): the K5 failure class of the task's CURRENT run when that run FAILED,
+        read in the guard's own transaction from the run's ACCEPTED K1 result (C's run_result_of: only a result the run
+        endpoints accepted, authenticated, fenced and K5-checked). T09 carries the class in its guard inputs only and
+        nothing records it on the task, so T16's replan_class read None and a run that reported a replan class
+        (REQUIREMENT_MISUNDERSTANDING, MISSING_INFORMATION, INCOMPATIBLE_DEPENDENCY, ARCHITECTURAL_LIMIT; LLD C03.5)
+        stayed FAILED_RETRYABLE for good. The current run only: a class of an earlier attempt never decides."""
+        if ctx.entity.state != "FAILED_RETRYABLE":
+            return None
+        run_id = d.get("current_run_id")
+        if not isinstance(run_id, str):
+            return None
+        from asmh.adapters.api import run_result_of
+        res = run_result_of(ctx.view, dict(d, id=ctx.entity.entity_id), run_id)
+        if not isinstance(res, Mapping) or res.get("status") != "FAILED" or not isinstance(res.get("failure"), Mapping):
+            return None
+        fc = res["failure"].get("class")
+        return fc if isinstance(fc, str) and fc else None
 
     def _verification_guards(self) -> dict[str, Callable]:
         def verified(key):
@@ -1542,7 +1687,7 @@ class ControlPlane:
                 if name == "recovery_allows_retry":
                     return RECOVERY_GUARDS[name](diag)
                 if name == "replan_class":
-                    return RECOVERY_GUARDS[name](diag, d.get("failure_class"))
+                    return RECOVERY_GUARDS[name](diag, d.get("failure_class") or self._run_failure_class(ctx, d))
                 return RECOVERY_GUARDS[name](diag, int(d.get("attempt", 0)),
                                             int(d.get("max_attempts", MAX_ATTEMPTS)))
             return guard
@@ -1613,6 +1758,16 @@ class ControlPlane:
             return None
         _, data = max(builds.values(), key=lambda b: b[0])
         return self._current_versions(project_id, data)
+
+    def trace_graph(self, project_id: str) -> Any:
+        """B's TraceGraph of a project read with the SAME node resolver the P10 guard and the trace maintainer use
+        (checkpoint 24 round 2: the eval-suite audit's backward queries, AT-FR-DT-02)."""
+        from asmh.thread.api import TraceGraph
+
+        def current(node_type: str, node_id: str):
+            with self.store.read() as u:
+                return self._trace_versions(ReadView(u), project_id)(node_type, node_id)
+        return TraceGraph(self.engine, current)
 
     def trace_maintainer(self) -> Any:
         """B's trace maintenance (P10 trace_report_complete): one step per conductor round derives realises links
@@ -1890,7 +2045,12 @@ class ControlPlane:
         aggregate limit is enforced below this builder, in B's RoutedGateway: every paid call of every gateway, builder,
         fallback composition, arm session or tool on the reservation holds its maximum in the reservation's ONE account
         in the runner registry before it is forwarded (asmh.security.reservation_registry), so a second builder, a
-        fresh `process_budget` or the per-route fallback below never adds allowance."""
+        fresh `process_budget` or the per-route fallback below never adds allowance.
+
+        Checkpoint 24 (S1.17.3, FR-POL-12): with the plane's `ai_governance` profile and no caller `inventory`, every
+        gateway gates each call through `model_inventory(<the run's committed project>)` (B's ModelInventory over this
+        engine with that project's SupplierRegister); `observed_version(model)` is the served-version port the gate
+        needs to see a model change (without it every call of a qualified model is refused)."""
         routes = tuple(routes)
         if process_budget is not None:
             if not isinstance(process_budget, Budget):
@@ -1901,16 +2061,30 @@ class ControlPlane:
                                       f"{over}: the reservation covers only the route budget (N2-02)")
         shared: dict[str, Budget] = {}
         shared_lock = threading.Lock()
+        # checkpoint 24 (S1.17.3): the inventory gate is the plane's own (ai_governance: B's ModelInventory over this
+        # engine, per run project) unless the caller composes one; a caller's must be B's ModelInventory over THIS
+        # plane's engine with a supplier register over the same engine (never a stand-in object whose records live
+        # elsewhere or nowhere: checkpoint 19 accepted any object with a `suppliers` attribute)
+        plane_inventory = inventory is None and self.ai_governance is not None
+        if plane_inventory:
+            from asmh.security.api import validate_profile
+            validate_profile(self.ai_governance)          # refused at composition, never at the first call
+        if inventory is not None:
+            self._require_plane_inventory(inventory)
         # CP19-07 (S1.17.3/S1.17.5): what each composed gateway enforces, read by model_inventory_problems()
         self.__dict__.setdefault("_model_gateways", []).append(
-            {"inventory": inventory is not None, "suppliers": getattr(inventory, "suppliers", None) is not None})
+            {"inventory": inventory is not None or plane_inventory,
+             "suppliers": plane_inventory or getattr(inventory, "suppliers", None) is not None,
+             "observed": callable(observed_version)})
 
         def build(start_request: Mapping) -> RoutedGateway:
             # cp22 Fpolicy-07: the run's committed terms are a floor under the caller's: the project's risk class
             # (the stricter one wins) and the task's recorded data classes (added to the run's requirements)
             req, risk = self._run_model_terms(start_request.get("run_id"), requirements_of(start_request), risk_class)
+            gate = self.model_inventory(self._run_project(start_request.get("run_id"))) if plane_inventory \
+                else inventory
             g = RoutedGateway(ledger_run, req, routes, ledger, dict(transports),
-                              inventory=inventory, risk_class=risk, observed_version=observed_version,
+                              inventory=gate, risk_class=risk, observed_version=observed_version,
                               run_budget=self.budget, run_id=start_request["run_id"], ledger_path=ledger_path,
                               reservation_purpose=reservation_purpose)
             cap = process_budget
@@ -1921,6 +2095,38 @@ class ControlPlane:
                 g.gateway.budget = cap
             return g
         return build
+
+    def model_inventory(self, project_id: str) -> Any:
+        """S1.17.3 (FR-POL-12) + S1.17.5 (FR-POL-13): B's ModelInventory over this plane's engine under the plane's AI
+        governance profile, with `project_id`'s SupplierRegister (also over this engine). Inventory entries are keyed
+        by (provider, model id) only, so one human qualification serves every project of the plane; supplier
+        qualification is per project. Refused when the plane composes no governance profile."""
+        from asmh.policy.api import SupplierRegister
+        from asmh.security.api import ModelInventory
+        if self.ai_governance is None:
+            raise PolicyDenied("this plane composes no AI governance profile: no model inventory (FR-POL-12)")
+        if not (isinstance(project_id, str) and project_id.startswith("prj_")):
+            raise PolicyDenied("a model inventory gate needs the run's committed project (fail closed)")
+        return ModelInventory(self.engine, self.ai_governance, project_id=project_id,
+                              suppliers=SupplierRegister(self.engine, project_id=project_id))
+
+    def _require_plane_inventory(self, inventory: Any) -> None:
+        from asmh.policy.api import SupplierRegister
+        from asmh.security.api import ModelInventory
+        if not isinstance(inventory, ModelInventory) or inventory.engine is not self.engine:
+            raise ValidationError("a model gateway's inventory must be B's ModelInventory over this plane's engine "
+                                  "(S1.17.3): its entries and qualifications are this plane's records")
+        sup = inventory.suppliers
+        if sup is not None and (not isinstance(sup, SupplierRegister) or sup.engine is not self.engine):
+            raise ValidationError("a model inventory's supplier register must be B's SupplierRegister over this "
+                                  "plane's engine (S1.17.5)")
+
+    def _run_project(self, run_id: Any) -> str | None:
+        """The committed project of a run (never the caller's word): its execution_run record's project_id."""
+        with self.store.read() as u:
+            run = u.projections.get("execution_run", run_id) if isinstance(run_id, str) else None
+        pid = run.data.get("project_id") if run is not None else None
+        return pid if isinstance(pid, str) else None
 
     def _run_model_terms(self, run_id: Any, req: Any, risk_class: str) -> tuple[Any, str]:
         """(requirements, risk class) for a run's model gateway, never weaker than committed state: the run's
@@ -1959,6 +2165,11 @@ class ControlPlane:
             out.append("a model gateway is composed without the model inventory gate (S1.17.3, FR-POL-12)")
         if not all(g["suppliers"] for g in gws if g["inventory"]):
             out.append("a model inventory is composed without the supplier register (S1.17.5)")
+        if not all(g.get("observed") for g in gws if g["inventory"]):
+            # RoutedGateway refuses every call of a QUALIFIED model whose served version it cannot observe: the gate
+            # is there, but no call could ever be forwarded and no model change could be seen
+            out.append("a model inventory gate is composed without the served-version observation port "
+                       "(observed_version; FR-POL-12 requalification on model change)")
         return out
 
     # ------------------------------------------------------------------------------------------- per project
@@ -2119,6 +2330,37 @@ class ControlPlane:
         return record_digest({k: d.get(k) for k in ("project_id", "owner", "risk_class", "budget", "evaluation",
                                                        "request_accepted")})
 
+    def configuration_baseline(self, project_id: str, commit: str, binding: Mapping[str, Any]) -> dict[str, Any]:
+        """Checkpoint 24 round 4 (S1.17.5, FR-POL-13 "baseline code, requirements, dependencies, policies, environments
+        and tools together"): B's ConfigurationBaselines record of the project at a reconciled merge, as the
+        integration controller: the merge commit, the APPROVED requirement versions, the current design compilation
+        record, the project's admitted dependency set, the policy bundle version the merge was authorised under, the
+        pinned verification environment and the tool versions (the runtime's registered tool definitions and the
+        verifier's configuration). Read from committed state only; a missing item (no design, no pinned verification
+        environment, no policy version) raises (fail closed). A change of any item records a new baseline superseding
+        the previous one; ConfigurationBaselines.is_current says whether a digest is still the project's."""
+        from asmh.adapters.api import registered_definition_digests
+        from asmh.arch.api import design_record_digest
+        from asmh.policy.api import ConfigurationBaselines
+        from asmh.verify.api import pinned
+        with self.store.read() as u:
+            view = ReadView(u)
+            reqs = {r.entity_id: r.version for r in u.projections.list("requirement")
+                    if r.data.get("project_id") == project_id and r.state == "APPROVED"}
+            rec = current_design_record(view, project_id)
+            deps = sorted((p.entity_id, record_digest(thaw(p.data))) for p in
+                          u.projections.list("record:dependency_admission") if p.data.get("project_id") == project_id)
+        pin = pinned(self.engine, project_id)[0]
+        items = {"code_commit": commit, "requirement_versions": reqs,
+                 "compilation": design_record_digest(rec.data) if rec is not None else None,
+                 "dependency_lock": {"admitted": record_digest([list(d) for d in deps]), "count": len(deps)},
+                 "policy_bundle_version": (binding or {}).get("policy_version"),
+                 "environment_definitions": {"verification": pin["digest"]} if pin else None,
+                 "tool_versions": {"agent_tools": registered_definition_digests(),
+                                   "verification_config": (pin or {}).get("identity", {}).get("verification_config")}
+                 if pin else None}
+        return ConfigurationBaselines(self.engine, project_id=project_id).record(items, actor=INTEGRATION_CONTROLLER)
+
     def build_artifacts(self, task_id: str, commit: str) -> dict[str, str]:
         """BaselineSources port: the verified candidate's build artifacts {ref: digest}, from the verification job the
         controller recorded on the task (the frozen candidate archive), only for the commit that job verified."""
@@ -2155,6 +2397,11 @@ class ControlPlane:
         if prj is None:
             raise PolicyDenied(f"project {pid} is unknown: its profile is unknown (fail closed)")
         return committed_profiles(thaw(prj.data))
+
+    def active_profiles(self, view: Any, pid: str) -> tuple[str, ...]:
+        """The project's active domain profiles in ``view`` (``_profiles``), for D's verification plane (checkpoint 24,
+        FR-VR-29: the executable profile of the project's test plan)."""
+        return self._profiles(view, pid)
 
     def _spec_binds(self, view: Any, requirement_id: str) -> Any:
         """D's SPEC threat-model binds (FR-VR-28 / S1.17.4) over the project's active profiles in the same view."""
@@ -2277,7 +2524,8 @@ class ControlPlane:
                                 hold_reason=f"{inc.get('kind')}: {inc.get('target_branch')}")
         ctl = IntegrationController(host, checks, engine=self.engine, project_id=project_id, open_incident=incident,
                                     baseline=BaselineSources(self.config_digest, self.capability_register_digest,
-                                                             self.build_artifacts))
+                                                             self.build_artifacts,
+                                                             configuration=self.configuration_baseline))
         self._integration[project_id] = ctl
         return ctl
 
@@ -2367,9 +2615,15 @@ class ControlPlane:
         parked and alerted: never dropped)."""
         if project_id in self._gates:
             raise ValidationError(f"project {project_id} already has its gate service")
-        svc = GateService(self.engine, catalogue or core_catalogue(), project_id, inputs=inputs,
+        base = catalogue or core_catalogue()
+        # checkpoint 24 (FR-VR-28, S1.17.4 open integration item): the SECURITY gate of a project whose active profile
+        # needs a threat model carries the obligations derived from its current reviewed model, read per evaluation
+        catalogue_of = None if catalogue is not None else (
+            lambda view: threat_model.security_catalogue(base, view, project_id, profiles=self._profiles(view, project_id)))
+        svc = GateService(self.engine, base, project_id, inputs=inputs,
                           evidence=StoreEvidence(evidence_store, evidence_status),
-                          current_binds=current_binds or self.approval_guards.current_digest, clock=self.clock.dt)
+                          current_binds=current_binds or self.approval_guards.current_digest, clock=self.clock.dt,
+                          catalogue_of=catalogue_of)
         svc.connect_revocations(evidence_store)          # B's on_revocation -> gates resting on it go STALE (A04)
         self._gates[project_id] = svc
         return svc
@@ -2384,6 +2638,13 @@ class ControlPlane:
             raise Unavailable(f"no gate service composed for project {pid}")
         svc.handle(item)
 
+    def _cancel_pending(self, project_id: str) -> bool:
+        """A task of the project with a cancel request that still holds its lease (the cancellation job is due)."""
+        with self.store.read() as u:
+            return any(t.data.get("cancel_requested") and t.data.get("project_id") == project_id
+                       and t.state not in ("CANCELLED", "SUCCEEDED", "FAILED_TERMINAL", "INVALIDATED")
+                       for t in u.projections.list("task"))
+
     def maintenance(self, project_id: str, *, restore: Callable[[], Any] | None = None,
                     restore_every_s: float = 30 * 86400.0) -> MaintenanceJobs:
         """Periodic jobs of a project: approval/waiver expiry (B), waiver expiry with gate re-evaluation (D, when the
@@ -2392,7 +2653,10 @@ class ControlPlane:
         # LLD C03.3 lease reaper, periodic (not only at startup recovery): a run that ends without an accepted result
         # (process gone, result refused, a budget refusal with nothing to checkpoint) leaves its task to R14 + T05/T08/
         # T10 once the lease runs out, instead of RUNNING forever (real-model run 9)
-        jobs.register("lease_reap", HEARTBEAT, lambda: self.leases.reap(project_id))
+        # NFR-RE-02 (checkpoint 24): due as soon as a lease of the project has run out (`expiry_due`), so the expiry is
+        # recorded at the next round (the conductor polls every 5 s), within 10 s of the TTL, not up to 30 s later
+        jobs.register("lease_reap", HEARTBEAT, lambda: self.leases.reap(project_id),
+                      due=lambda now: self.leases.expiry_due(project_id, now))
         jobs.register("approval_expiry", 60.0, self.approvals.expire_due)
         jobs.register("parked_effects", 60.0, lambda: self.escalate_parked_effects(project_id))    # checkpoint 23 B7
         jobs.register("approval_restale", 60.0, lambda: self.restale_approvals(project_id))   # cp22 Fpolicy-02
@@ -2411,6 +2675,10 @@ class ControlPlane:
             rr = SignedRequirementReview(self, self.requirement_review_dir,
                                          log=logging.getLogger("asmh.requirement_review").warning)
             jobs.register("signed_requirement_review", HEARTBEAT, lambda: rr.step(project_id))
+        if self.run_sandbox is not None:          # checkpoint 24 round 2 (FR-RT-06): cancel requests are acted on
+            jobs.register("cancellation", HEARTBEAT,
+                          lambda: self.cancellation(project_id, sandbox=self.run_sandbox).tick(),
+                          due=lambda now: self._cancel_pending(project_id))
         if self._reconciler is not None:          # S1.16.2: UNKNOWN intents are observed again until decided
             jobs.register("intent_reconcile", 60.0, self._reconciler.reconcile_pending)
         if project_id in self._gates:
@@ -2479,6 +2747,9 @@ class ControlPlane:
                  "compilation_of": self._compilation, "criteria_texts_of": self._criteria_texts,
                  **({"request_test_review": review_request_port(self.approvals, self.protected_store_of)}
                     if self.protected_store_of else {}),
+                 # checkpoint 24 round 3 (FR-VR-17, S1.9.8): rubric_score.submit -> the project's RubricScorer over
+                 # B's signed evidence store, for the judge job the controller ordered (judge_job_of)
+                 "scorer_of": self.rubric_scorer, "judge_job_of": self.judge_job_of,
                  **dict(verify_ports or {})}
         committers: dict[str, Callable] = {}
         offered: dict[str, str] = {}
@@ -2510,6 +2781,114 @@ class ControlPlane:
 
         return ProposalPipeline(self.store, committers=committers, decide=decide, clock=self.clock.dt,
                                 profiles_of=self.profiles_of, budget_of=budget_of)
+
+    # ------------------------------------------------------------------------------------------- D rubric scoring
+    def judge_registry(self, project_id: str) -> JudgeRegistry:
+        """D's judge calibration register of the project on this plane's store (records record:judge_*); before
+        phase 4 no judge configuration qualifies (S1.17.13), so every rubric score routes to a human."""
+        return JudgeRegistry(project_id, self.clock.iso, human_roles=self.directory.human_roles, engine=self.engine)
+
+    def rubric_scorer(self, project_id: str) -> RubricScorer | None:
+        """Checkpoint 24 round 3 (FR-VR-17, S1.9.8 open item "HeldEvidence filled from B's EvidenceStore"): the project's
+        RubricScorer, rebuilt from committed state at each use (its scores are record:rubric_score in this plane's store,
+        so a score submitted by a run in another process is the one a human decides here), whose citable
+        evidence is StoreHeldEvidence over B's signed evidence store of the project: an evd_ citation resolves only to
+        a record the store holds, re-verified on read, its status derived from the versions in force now (CURRENT, not
+        revoked), never an in-memory holder a caller could fill. Job inputs and trace links come only from the job the
+        controller built (judge_job_of). None (no evidence store composed for the project): every score is refused."""
+        store = self.evidence_store_of(project_id) if self.evidence_store_of else None
+        if store is None:
+            return None
+        held = StoreHeldEvidence(store, lambda: self._current_versions(project_id, {}), evidence_status,
+                                 held=HeldEvidence())
+        return RubricScorer(project_id, self.clock.iso, self.judge_registry(project_id), held,
+                            human_roles=self.directory.human_roles, engine=self.engine)
+
+    def judge_job_of(self, task: Mapping[str, Any]) -> tuple | None:
+        """(JudgeJob, rubric, rubric family, judge) for a rubric_score.submit of `task`, built from committed state only:
+        the VERIFICATION_JOB the verification controller ordered (created_by the controller, ASSURANCE_ORDER, its
+        review_order {subject, rubric_family}); the rubric is the owner-approved one of the family (OWNER HOOK
+        ``rubric_of``); the judge configuration is the rubric's; the candidate is the subject; the job inputs are the
+        digests the controller supplies (spec_binding of the subject requirement and of its parent); the involved
+        principals are the subject's author. None: not such a job (refused by the committer)."""
+        tid = (task or {}).get("id")
+        with self.store.read() as u:
+            t = u.projections.get("task", tid) if isinstance(tid, str) else None
+            if t is None:
+                return None
+            d = thaw(t.data)
+            order = d.get("review_order") or {}
+            subject = order.get("subject") or {}
+            subj = u.projections.get(str(subject.get("type")), str(subject.get("id"))) \
+                if subject.get("type") == "requirement" else None
+            sd = thaw(subj.data) if subj is not None else None
+            parent_id = ((sd or {}).get("derived_from") or {}).get("parent", {}).get("id")
+            parent = u.projections.get("requirement", parent_id) if isinstance(parent_id, str) else None
+        family = order.get("rubric_family")
+        basis = d.get("authorization_basis") or {}
+        if (d.get("kind") != "VERIFICATION_JOB" or dict(d.get("created_by") or {}) != dict(PROTECTED_CONTROLLER)
+                or basis.get("kind") != "ASSURANCE_ORDER" or family not in REVIEW_FAMILIES
+                or d.get("assurance_type") != REVIEW_FAMILIES[family]):
+            return None
+        pid = d.get("project_id")
+        if sd is None or sd.get("project_id") != pid:
+            raise NotFound(f"the subject of review job {tid} is not a requirement of project {pid} (fail closed)")
+        rubric = self.rubric_of(pid, family) if self.rubric_of is not None else None
+        if not isinstance(rubric, Mapping):
+            raise Unavailable(f"no owner-approved {family} rubric is composed for project {pid} (OWNER decision: the "
+                              f"rubric items of the {family} family); the score cannot be recomputed (fail closed)")
+        inputs = {subj.entity_id: spec_binding(sd)}
+        if parent is not None:
+            inputs[parent.entity_id] = spec_binding(thaw(parent.data))
+        criteria = [str(c) for c in sd.get("criteria") or ()]
+        for tr in (sd.get("derived_from") or {}).get("criterion_trace") or ():
+            criteria += [str(c) for c in tr.get("parent_criteria") or ()]
+        author = (sd.get("created_by") or {}).get("id")
+        job = JudgeJob(str(tid), str(family), subj.entity_id, str(d.get("risk_class") or "MEDIUM"),
+                       str(rubric.get("rubric_id")), tuple(sorted(set(criteria))), inputs,
+                       frozenset({str(author)} if author else ()))
+        return job, dict(rubric), str(family), dict(rubric.get("judge") or {})
+
+    def verification_decision(self, job_id: str, verdict: str, rationale: str, actor: Mapping[str, Any]) -> dict:
+        """K4 POST /v1/projects/{projectId}/verification-jobs/{id}:human-decision (the API's `verification` component;
+        G19/G21 HUMAN_REVIEW). The authenticated human decides the rubric score of the job that waits for a human:
+        D's RubricScorer.human_decide (B's role records: qa, reviewer or owner; separation of duties against the
+        subject's author; PASS only when the evidence-backed scores derive PASS and the citations still resolve now).
+        For a derivation_scope job the decision is then applied to the derived requirement through C's
+        record_scope_review (decided_by the human: PASS confirms the child within scope, Q06; FAIL routes it to Q01 and
+        a SPEC approval). A decided score whose application to the requirement did not commit (a crash between the two)
+        is applied by the next call of the same decision. Returns the K5 rubric-score."""
+        with self.store.read() as u:
+            t = u.projections.get("task", job_id)
+        if t is None or t.data.get("kind") != "VERIFICATION_JOB":
+            raise NotFound(f"verification job {job_id} not found")
+        pid = t.data.get("project_id")
+        scorer = self.rubric_scorer(pid)
+        found = self.judge_job_of({"id": job_id, "project_id": pid})
+        if scorer is None or not found:
+            raise NotFound(f"no rubric scorer or judge job for verification job {job_id} (fail closed)")
+        job, rubric, family, _judge = found
+        mine = scorer.scores_of(job_id)
+        waiting = [x for x in mine if x.status == "AWAITING_HUMAN"]
+        who = f"{actor.get('kind')}:{actor.get('id')}"
+        if waiting:
+            rec = scorer.human_decide(waiting[-1].id, verdict, dict(actor), job, rubric, rationale=rationale)
+        else:
+            done = [x for x in mine if x.status == "HUMAN_DECIDED" and x.decided_by == who
+                    and x.record.get("verdict") == verdict]
+            if not done:
+                raise PreconditionFailed(f"verification job {job_id} has no rubric score awaiting a human decision")
+            rec = done[-1]
+        subject = (thaw(t.data).get("review_order") or {}).get("subject") or {}
+        if family == "derivation_scope" and subject.get("type") == "requirement":
+            with self.store.read() as u:
+                r = u.projections.get("requirement", subject["id"])
+            applied = ((r.data.get("scope_review") or {}).get("review_ref") if r is not None else None)
+            if applied != rec.id:
+                self.requirements.record_scope_review(subject["id"], verdict=verdict, review_ref=rec.id,
+                                                      calibrated=False, decided_by=dict(actor),
+                                                      idempotency_key=f"scope-review:{rec.id}")
+        return thaw(rec.record)
 
     def _criteria_texts(self, project_id: str) -> dict[str, dict[str, Any]]:
         """given/when/then of every criterion of the project's APPROVED, non-stale requirements (committed records), for
@@ -3028,9 +3407,10 @@ class ControlPlane:
             if run_identity is None:
                 raise ValidationError("the API needs verify_token or run_identity (fail closed)")
             verify_token = api_token_verifier(run_identity, human_tokens)
+        # checkpoint 24 round 3 (FR-VR-17): verification-jobs/{id}:human-decision -> verification_decision
         return build_api(self.engine, verify_token=verify_token, lifecycle=self.lifecycle, approvals=self.approvals,
                          requirements=self.requirements, run_endpoints=run_endpoints, telemetry=telemetry,
-                         extra=extra)
+                         extra={"verification": self.verification_decision, **dict(extra or {})})
 
 
 __all__ = ["ADAPTER_EFFECTS", "ApprovalsPort", "Clock", "ControlPlane", "IN_TXN", "LOCK_ORDER", "LOCK_ORDER_ENV",

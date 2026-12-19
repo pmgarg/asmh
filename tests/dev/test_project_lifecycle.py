@@ -3,14 +3,18 @@ when their facts are absent; predicates of other components fail closed until re
 READY a task whose kind the project state does not allow and leases nothing while the project is on hold."""
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from asmh.core.api import (Command, InMemoryStateStore, PolicyDenied, PreconditionFailed, SqliteStateStore,
-                           TransitionEngine, new_id, thaw)
+                           TransitionEngine, freeze, new_id, thaw)
+from asmh.core.entities import EntitySchemaViolation
 from asmh.core.statemachines import k2
 from asmh.sched.leases import LeaseManager
 from asmh.sched.project import ProjectLifecycle, approved_requirement_refs, fire_project
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, allowed_task_kinds
+from tests.dev.k5_fixtures import REQUEST_REF, k5_entity, k5_project, k5_requirement
 
 
 @pytest.fixture(autouse=True)
@@ -32,7 +36,7 @@ P_IDS = sorted((t for t, v in K2.transitions.items() if v.machine == "project"),
 
 def create_run(ctx):
     r = new_id("run")
-    ctx.put_entity("execution_run", r, "REQUESTED", {"task_id": ctx.entity_id, "project_id": ctx.command.project_id}, 0)
+    ctx.put_entity("execution_run", r, "REQUESTED", k5_entity("execution_run", {"task_id": ctx.entity_id, "project_id": ctx.command.project_id}, "REQUESTED"), 0)
     ctx.patch(current_run_id=r)
 
 
@@ -53,7 +57,7 @@ class World:
         leases.engine = self.life.engine = self.eng
         self.prj = new_id("prj")
         self.eng.create("project", self.prj, project_id=self.prj, actor=SVC, idempotency_key="c",
-                        data={"request_accepted": True, "owner": "usr-owner", "risk_class": "LOW"})
+                        data=k5_project(**{"request_accepted": True, "owner": "usr-owner", "risk_class": "LOW"}))
         self.sched = Scheduler(self.eng, self.prj)
 
     def proj(self, machine, eid):
@@ -64,12 +68,12 @@ class World:
         p = self.proj(machine, eid)
         with self.store.transaction() as u:
             self.eng._write_entity(u, Command(machine, eid, "", 0, SVC, "", self.prj), machine, eid,
-                                   state or p.state, {**thaw(p.data), **data}, p.version, causation_id=None,
+                                   state or p.state, k5_entity(machine, {**thaw(p.data), **data}, state or p.state), p.version, causation_id=None,
                                    note="fixture")
 
     def new(self, machine, state, **data):
         eid = new_id({"requirement": "req", "task": "tsk", "release": "rel"}[machine])
-        self.eng.create(machine, eid, project_id=self.prj, actor=SVC, idempotency_key="c", data=data)
+        self.eng.create(machine, eid, project_id=self.prj, actor=SVC, idempotency_key="c", data=k5_entity(machine, data))
         self.set(machine, eid, state)
         return eid
 
@@ -107,7 +111,9 @@ def merge_request(w, task_id, commit, status="MERGED"):
 def facts_for(w, tid):
     """Make the C03-owned predicates of `tid` true with real projections (other owners' predicates are stubbed)."""
     pre = {p.split("(")[0] for p in K2.transition(tid).pre}
-    if "requirement_approved" in pre:
+    # FR-DT-01: the DESIGN task P05/P09 opens cites the project's approved requirements (K5 AUTH-2), as every project
+    # that reached RESEARCH or IMPLEMENTATION has them
+    if "requirement_approved" in pre or "planning_task.create(DESIGN)" in K2.transition(tid).effects:
         w.new("requirement", "APPROVED", version=1, criteria=[], stale=False)
     if "increment_tasks_succeeded" in pre:
         t = w.new("task", "SUCCEEDED", kind="IMPLEMENTATION", role="builder", verification_job={"candidate": CAND_A})
@@ -120,7 +126,9 @@ def facts_for(w, tid):
 
 @pytest.mark.parametrize("tid", P_IDS)
 def test_every_project_transition_fires_from_every_source_state_with_its_effects(store, tid):
-    """Contract test of the whole machine: RELEASE and OPERATIONS states need a later-phase engine (R31)."""
+    """Contract test of the whole machine: RELEASE and OPERATIONS states need a later-phase engine (R31).
+    Proves AT-FR-CP-12: every project transition P01 to P18 is exercised (fired from each of its source states).
+    """
     t = K2.transition(tid)
     for source in sorted(t.from_states):
         w = World(store, enabled_phase=6)
@@ -133,7 +141,7 @@ def test_every_project_transition_fires_from_every_source_state_with_its_effects
         kinds = sorted(e[len("planning_task.create("):-1] for e in t.effects if e.startswith("planning_task.create("))
         assert sorted(c.data["kind"] for c in created) == kinds, (tid, source)
         for c in created:
-            assert c.state == "PENDING" and c.data["created_by"] == "asmh-control-plane"
+            assert c.state == "PENDING" and thaw(c.data["created_by"]) == {"id": "asmh-control-plane", "kind": "service"}
             assert c.data["created_by_transition"] == tid
 
 
@@ -161,8 +169,17 @@ def test_created_planning_tasks_are_authorised_and_scheduled(store):
 def test_c03_predicates_refuse_without_their_facts(store, tid, missing):
     w = World(store, enabled_phase=6)
     w.set("project", w.prj, sorted(K2.transition(tid).from_states)[0])
-    if missing in ("owner", "risk_class"):
-        w.set("project", w.prj, **{missing: None})
+    if missing == "owner":
+        w.set("project", w.prj, owner=None)
+    elif missing == "risk_class":
+        # FR-DT-01: a K5 project always records its risk class; writing one without is refused, nothing committed
+        p = w.proj("project", w.prj)
+        with pytest.raises(EntitySchemaViolation, match="risk_class"):
+            w.set("project", w.prj, risk_class=None)
+        assert w.proj("project", w.prj) == p
+        with w.store.transaction() as u:                     # a project a store held before the K5 check
+            u.projections.put(dataclasses.replace(p, data=freeze({**thaw(p.data), "risk_class": None})),
+                              expected_version=p.version)
     elif missing == "request_accepted":
         w.set("project", w.prj, request_accepted="yes")       # only the boolean True counts
     elif missing == "requirement":
@@ -245,7 +262,7 @@ def test_other_projects_facts_do_not_count(store):
     other = new_id("prj")
     foreign = new_id("req")
     w.eng.create("requirement", foreign, project_id=other, actor=SVC, idempotency_key="c",
-                 data={"version": 1, "stale": False})
+                 data=k5_requirement(**{"version": 1, "stale": False}))
     w.set("requirement", foreign, "APPROVED")
     w.set("project", w.prj, "REQUIREMENTS")
     with w.store.read() as u:
@@ -288,6 +305,7 @@ def test_retirement_cancels_unfinished_tasks_and_creates_the_maintenance_task(st
 
 
 def test_scheduler_respects_the_kind_table_in_every_state(store):
+    """Proves AT-FR-CP-12: in every project state, T01 (make READY) is refused for each task kind the state does not allow."""
     w = World(store, enabled_phase=6)
     r = w.new("requirement", "APPROVED", version=1, criteria=[], stale=False)
     ref = [{"id": r, "version": 1}]
@@ -302,9 +320,12 @@ def test_scheduler_respects_the_kind_table_in_every_state(store):
                                requirement_refs=ref, acceptance_criteria_refs=[f"{r}.AC1"]),
         "REPAIR": dict(role="builder", workspace="rw", authorization_basis={"kind": "APPROVED_REQUIREMENTS"},
                        requirement_refs=ref, acceptance_criteria_refs=[f"{r}.AC1"]),
-        "OPERATIONS": dict(role="planner", authorization_basis={"kind": "INCIDENT", "ref": "inc"}, requirement_refs=ref),
+        "OPERATIONS": dict(role="planner", authorization_basis={"kind": "INCIDENT", "incident_id": new_id("inc")},
+                           requirement_refs=ref),
         "VERIFICATION_JOB": dict(role="verifier", created_by={"id": "asmh-verification-controller", "kind": "service"},
-                                 authorization_basis={"kind": "ASSURANCE_ORDER"}),
+                                 authorization_basis={"kind": "ASSURANCE_ORDER", "subject_ref": dict(REQUEST_REF),
+                                                      "ordered_by": {"id": "asmh-verification-controller",
+                                                                     "kind": "service"}}),
     }
     for state, allowed in allowed_task_kinds().items():
         w.set("project", w.prj, state)
@@ -317,6 +338,7 @@ def test_scheduler_respects_the_kind_table_in_every_state(store):
 
 
 def test_hold_is_an_attribute_that_stops_all_leasing(store):
+    """Proves AT-FR-CP-12: while the project is on hold the scheduler leases nothing (T03 empty, T01 refused)."""
     w = World(store)
     w.set("project", w.prj, "DISCOVERY")
     t = w.new("task", "PENDING", kind="PLANNING", role="planner", workspace="ro", depends_on=[],
@@ -358,7 +380,8 @@ def test_release_and_operations_paths_fail_closed_at_the_runtime_phase(store):
         w.eng.create("release", new_id("rel"), project_id=w.prj, actor=SVC, idempotency_key="r", data={})
     w.set("project", w.prj, "RETIRING")
     ops = w.new("task", "PENDING", kind="OPERATIONS", role="planner", workspace="ro", depends_on=[],
-                authorization_basis={"kind": "MAINTENANCE", "ref": "art"}, affected_components=[w.prj])
+                authorization_basis={"kind": "MAINTENANCE", "maintenance_item": new_id("art")},
+                affected_components=[w.prj])
     w.sched.tick()
     assert w.proj("task", ops).state == "BLOCKED"
     with pytest.raises(PolicyDenied, match="phase 6"):
@@ -370,10 +393,11 @@ _PL = {"tokens": 5, "cost_usd": 0.1, "wall_seconds": 30}
 
 
 @pytest.mark.parametrize("project_data,expected", [({"budget": _PB}, _PB), ({"budget": _PB, "planning_budget": _PL}, _PL),
-                                                   ({}, None)])
+                                                   ({}, {"tokens": 0, "cost_usd": 0, "wall_seconds": 0})])
 def test_planning_tasks_run_under_the_projects_planning_budget(store, project_data, expected):
-    """S1.3.4: a control-plane task carries a budget (planning_budget, else the project budget); without one the
-    T03 guard budget_reserved refuses its lease."""
+    """S1.3.4: a control-plane task carries a budget (planning_budget, else the project budget); without one it
+    carries the zero budget (FR-DT-01: K5 task.budget is required; nothing granted), which the T03 guard
+    budget_reserved refuses to lease (tests/dev/test_budget_ledger.py::test_no_budget_no_lease)."""
     w = World(store)
     if project_data:
         w.set("project", w.prj, **project_data)

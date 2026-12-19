@@ -37,7 +37,8 @@ _SPEC = ("architecture_comparison", "architecture_decision", "adr_acceptance", "
          "project_request", "refused_constraint", "request_resolution", "research_plan", "threat_model",
          "stage_rework", "context_scan", "risk", "supplier", "config_baseline",
          # checkpoint 23 fix Fcold-01: the C06.7 requirement review and its stakeholder map (cp23 B2)
-         "stakeholder_map", "requirement_review")
+         "stakeholder_map", "requirement_review",
+         "requirement_review_settlement")   # CP23-04: the recorded-not-yet-settled row of a review decision
 _PROMPT_TRACE = ("run_context", "run_context_strategy", "run_isolation", "run_model", "run_result", "run_route",
                  "run_trajectory", "arm_session", "arm_session_history", "arm_trial", "loop_warning", "model_routing",
                  "usage_record")
@@ -49,7 +50,8 @@ _EVIDENCE_AUDIT = (
     "dependency_admission_revocation", "dependency_proposal", "dependency_version", "gate_status",
     "increment_workspace", "integration_return", "integration_verification", "judge_calibration", "judge_revocation",
     "judged_review", "last_good", "maintenance_job", "merge_request", "obligation_attestation", "operator_decision",
-    "policy_bundle_high_water", "product_validation_session", "proposal_ack", "qualification_review",
+    "policy_bundle_high_water", "product_validation_session", "proposal_ack", "qualification_evidence",
+    "qualification_review",
     "restore_drill", "kms_custody_backup", "project_key_status", "rubric_score", "runtime_manifest", "sandbox", "source_provenance",
     "system_verification", "trace_link", "trial_authorization", "trial_execution", "trial_limits",
     "verification_attempt", "verification_request", "verified_baseline", "verifier_capability_gap",

@@ -18,6 +18,22 @@ def _sse(events: list[dict[str, Any]]) -> bytes:
     return b"".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode() for e in events)
 
 
+# Checkpoint 24 CP23-03: B's gateway settles a call below its maximum only when the reported output_tokens covers
+# the generated content the answer carries at no more than asmh.security.gateway.PROTOCOL.output_bytes_per_token
+# bytes a token (tests/dev/test_cp24_gateway_protocol.py checks the two stay equal). The scripted model reports 5
+# output tokens, or more when its content needs more, so its answers stay provider-plausible.
+OUTPUT_BYTES_PER_TOKEN = 64
+
+
+def output_tokens(events: list[dict[str, Any]]) -> int:
+    n = 0
+    for e in events:
+        d = e.get("delta") if e.get("type") == "content_block_delta" else None
+        if isinstance(d, dict):
+            n += len(str(d.get("text") or d.get("partial_json") or d.get("thinking") or "").encode("utf-8"))
+    return max(5, -(-n // OUTPUT_BYTES_PER_TOKEN))
+
+
 def turn_events(turn: dict[str, Any], n: int) -> list[dict[str, Any]]:
     ev = [{"type": "message_start", "message": {"id": f"msg_{n}", "type": "message", "role": "assistant",
                                                 "model": "scripted", "content": [], "stop_reason": None,
@@ -39,7 +55,7 @@ def turn_events(turn: dict[str, Any], n: int) -> list[dict[str, Any]]:
                {"type": "content_block_stop", "index": i}]
     stop = turn.get("stop") or ("tool_use" if turn.get("tools") else "end_turn")   # "stop": e.g. max_tokens
     ev += [{"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None},
-            "usage": {"output_tokens": 5}}, {"type": "message_stop"}]
+            "usage": {"output_tokens": output_tokens(ev)}}, {"type": "message_stop"}]
     return ev
 
 

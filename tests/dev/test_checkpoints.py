@@ -106,10 +106,10 @@ def test_suspension_needs_a_checkpoint_written_after_the_last_change(store, repo
     w.eng.record_data("task", t, {"note": "x"}, expected_version=w.get("task", t).version, project_id=w.get(
         "task", t).data["project_id"], actor={"id": "x", "kind": "service"}, note="later change")
     with pytest.raises(PreconditionFailed) as exc:
-        w.fire("task", t, "T07")                                                  # checkpoint behind the task
+        w.fire("task", t, "T07", payload={"reason": "BUDGET_EXHAUSTED"})                                                  # checkpoint behind the task
     assert any("behind" in f for f in exc.value.extensions["failed"])
     cps.write(run_id=r, context_bundle_digest=CTX)
-    w.fire("task", t, "T07")
+    w.fire("task", t, "T07", payload={"reason": "BUDGET_EXHAUSTED"})
     assert w.get("task", t).state == "SUSPENDED" and w.get("execution_run", r).state == "SUSPENDED"
 
 
@@ -117,13 +117,13 @@ def test_a_verifying_task_suspends_on_its_verification_checkpoint(store, repo):
     w, cps = world(store, repo)
     t = w.task("VERIFYING", "COMPLETED", lease_token=1)
     with pytest.raises(PreconditionFailed):
-        w.fire("task", t, "T07")
+        w.fire("task", t, "T07", payload={"reason": "BUDGET_EXHAUSTED"})
     with pytest.raises(ValidationError):
         cps.write(task_id=t, context_bundle_digest=CTX, verification={"completed_levels": [1]})
     cp = cps.write(task_id=t, context_bundle_digest=CTX,
                    verification={"completed_levels": [1, 2], "evidence_ids": ["evd_01JF0000000000000000000000"]})
     assert cp["scope"] == "VERIFICATION" and cp["verification"]["completed_levels"] == [1, 2]
-    w.fire("task", t, "T07")
+    w.fire("task", t, "T07", payload={"reason": "BUDGET_EXHAUSTED"})
     assert w.get("task", t).state == "SUSPENDED" and w.get("task", t).data["suspended_from"] == "VERIFYING"
 
 
@@ -209,6 +209,7 @@ def test_a_run_checkpoint_is_refused_at_and_after_lease_expiry(store, repo, at, 
 @pytest.mark.parametrize("patch, reason", [({"lease_id": None, "lease_expires": None}, "LEASE_REVOKED"),
                                            ({"lease_token": 2}, "STALE_FENCING_TOKEN")])
 def test_a_run_checkpoint_needs_the_current_lease_and_token(store, repo, patch, reason):
+    """Proves AT-FR-RT-16 (middleware_hooks excursion): stale-token checkpoint block (mw.checkpoint records only under the current lease and fencing token)."""
     w, cps = world(store, repo)
     t = w.task("RUNNING", "RUNNING", lease_token=1)
     r = w.get("task", t).data["current_run_id"]

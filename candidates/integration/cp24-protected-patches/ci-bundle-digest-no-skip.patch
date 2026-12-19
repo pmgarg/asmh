@@ -1,0 +1,11 @@
+--- a/.github/workflows/ci.yml	2026-12-18 21:35:12.524754548 +0000
++++ b/.github/workflows/ci.yml	2026-12-18 21:50:07.781629604 +0000
+@@ -64,7 +64,7 @@
+       - name: Aggregate model budget ledger (owner cap; review 2026-12-12 item 7)
+         run: python3 -I tools/model_budget.py lint
+       - name: Base policy bundle digest reproduced with plain POSIX tools equals the recorded digest (CP18 section 10)
+-        run: if [ -f tools/check_bundle_digest.sh ]; then PATH=/usr/bin:/bin sh tools/check_bundle_digest.sh asmh/policy/bundles/base; fi
++        run: PATH=/usr/bin:/bin sh tools/check_bundle_digest.sh asmh/policy/bundles/base
+       - name: Workstream lanes (a phase1/ws-* branch changes only its own packages; release and ops stay disabled)
+         if: github.event_name == 'pull_request'
+         env:

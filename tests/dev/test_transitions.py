@@ -14,6 +14,8 @@ from asmh.core.interfaces import Conflict, NotFound, PreconditionFailed, Unavail
 from asmh.core.statemachines import k2
 from asmh.core.store import InMemoryStateStore, SqliteStateStore
 from asmh.core.transitions import (Command, TransitionEngine, pair_consistent, rebuild, recover)
+from asmh.core.frozen import thaw
+from tests.dev.k5_fixtures import k5_approval, k5_decided, k5_requirement, k5_run, k5_task
 
 K2 = k2()
 ACTOR = {"id": "scheduler", "kind": "service"}
@@ -66,12 +68,14 @@ def events(store):
 def task_with_run(eng, task_state, run_state):
     """Create a task and its current run directly in the given states (fixture: creation events only)."""
     t, r = new_id("tsk"), new_id("run")
-    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c", data={"current_run_id": r})
-    eng.create("execution_run", r, project_id=PRJ, actor=ACTOR, idempotency_key="c", data={"task_id": t})
+    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c", data=k5_task(**{"current_run_id": r}))
+    eng.create("execution_run", r, project_id=PRJ, actor=ACTOR, idempotency_key="c", data=k5_run(t, **{"task_id": t}))
     with eng.store.transaction() as u:
         for machine, eid, st_ in (("task", t, task_state), ("execution_run", r, run_state)):
             cur = u.projections.get(machine, eid)
-            eng._write_entity(u, cmd(machine, eid, "", 0), machine, eid, st_, cur.data, cur.version,
+            data = {**thaw(cur.data), **({"suspended_from": "RUNNING", "suspension_reason": "fixture"}
+                                         if (machine, st_) == ("task", "SUSPENDED") else {})}
+            eng._write_entity(u, cmd(machine, eid, "", 0), machine, eid, st_, data, cur.version,
                               causation_id=None, note="fixture state")
     return t, r
 
@@ -81,7 +85,7 @@ def task_with_run(eng, task_state, run_state):
 def test_transition_appends_event_and_updates_projection_atomically(store):
     eng = engine(store)
     t = new_id("tsk")
-    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="create")
+    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="create", data=k5_task())
     res = eng.transition(cmd("task", t, "T01", 1))
     assert (res.state, res.version, res.replayed) == ("READY", 2, False)
     ev = events(store)[-1]
@@ -98,7 +102,7 @@ def test_transition_appends_event_and_updates_projection_atomically(store):
 def test_illegal_or_stale_transitions_are_rejected_and_logged(store, tid, version, exc, reason):
     eng = engine(store)
     t = new_id("tsk")
-    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="create")
+    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="create", data=k5_task())
     before = len(events(store))
     with pytest.raises(exc, match=reason):
         eng.transition(cmd("task", t, tid, version))
@@ -116,7 +120,7 @@ def test_unknown_entity_is_not_found(store):
 def test_failed_guard_blocks_and_unregistered_guard_fails_closed(store):
     t = new_id("tsk")
     eng = engine(store, guards=allow_all(deps_succeeded=lambda ctx: (False, "dependency tsk_x not SUCCEEDED")))
-    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="create")
+    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="create", data=k5_task())
     with pytest.raises(PreconditionFailed) as e:
         eng.transition(cmd("task", t, "T01", 1))
     assert any("dependency tsk_x" in f for f in e.value.extensions["failed"])
@@ -133,7 +137,7 @@ def test_guard_receives_the_argument_and_inputs(store):
     eng = engine(store, guards=allow_all(capability_available=lambda ctx: seen.append(
         (ctx.arg, ctx.command.guard_inputs["task_kind"], ctx.entity.state)) or True))
     t = new_id("tsk")
-    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c")
+    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c", data=k5_task())
     eng.transition(cmd("task", t, "T01", 1, guard_inputs={"task_kind": "IMPLEMENTATION"}))
     assert seen == [("task_kind", "IMPLEMENTATION", "PENDING")]
 
@@ -144,7 +148,7 @@ def test_guards_cannot_write(store):
         return True
     eng = engine(store, guards=allow_all(deps_succeeded=sneaky))
     t = new_id("tsk")
-    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c")
+    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c", data=k5_task())
     assert eng.transition(cmd("task", t, "T01", 1)).state == "READY"
 
 
@@ -153,16 +157,16 @@ def test_guards_cannot_write(store):
 def test_replay_returns_the_original_response_and_key_reuse_conflicts(store):
     eng = engine(store)
     t = new_id("tsk")
-    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="create")
+    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="create", data=k5_task())
     first = eng.transition(cmd("task", t, "T01", 1, key="cmd-1"))
     n = len(events(store))
     again = eng.transition(cmd("task", t, "T01", 1, key="cmd-1"))
     assert again.replayed and again.response == first.response and len(events(store)) == n
     with pytest.raises(Conflict, match="different request"):
         eng.transition(cmd("task", t, "T09", 2, key="cmd-1"))
-    assert eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="create").replayed
+    assert eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="create", data=k5_task()).replayed
     with pytest.raises(Conflict):
-        eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="other")
+        eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="other", data=k5_task())
 
 
 # ------------------------------------------------------------------------------------------------ coupling
@@ -211,7 +215,7 @@ def test_in_txn_effect_without_an_owner_refuses_to_commit(store):
     del eff["lease.grant"]
     eng = engine(store, effects=eff)
     t = new_id("tsk")
-    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c")
+    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c", data=k5_task())
     eng.transition(cmd("task", t, "T01", 1))
     with pytest.raises(Unavailable, match="lease.grant"):
         eng.transition(cmd("task", t, "T03", 2))
@@ -228,14 +232,14 @@ def test_effect_handlers_are_validated_against_the_registry(store):
 def create_run(ctx):
     """Test owner of run.create_or_resume: creates the REQUESTED run and links it to the task."""
     r = new_id("run")
-    ctx.put_entity("execution_run", r, "REQUESTED", {"task_id": ctx.entity_id}, 0)
+    ctx.put_entity("execution_run", r, "REQUESTED", k5_run(ctx.entity_id), 0)
     ctx.patch(current_run_id=r)
 
 
 def test_effects_create_entities_and_patch_the_subject_through_events(store):
     eng = engine(store, effects=noop_effects(**{"run.create_or_resume": create_run}))
     t = new_id("tsk")
-    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c")
+    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c", data=k5_task())
     eng.transition(cmd("task", t, "T01", 1))
     res = eng.transition(cmd("task", t, "T03", 2))
     with store.read() as u:
@@ -265,7 +269,7 @@ def test_fencing_token_must_match_the_current_lease(store):
 def test_recover_rebuilds_projections_behind_the_log(store):
     eng = engine(store, effects=noop_effects(**{"run.create_or_resume": create_run}))
     t = new_id("tsk")
-    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c")
+    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c", data=k5_task())
     eng.transition(cmd("task", t, "T01", 1))
     eng.transition(cmd("task", t, "T03", 2))
     with store.read() as u:
@@ -283,7 +287,7 @@ def test_recover_enters_read_only_on_a_broken_chain(tmp_path):
     s = SqliteStateStore(path)
     eng = engine(s)
     t = new_id("tsk")
-    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c")
+    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c", data=k5_task())
     eng.transition(cmd("task", t, "T01", 1))
     raw = sqlite3.connect(path)
     raw.executescript("DROP TRIGGER events_no_update; UPDATE events SET payload=replace(payload,'READY','SUCCEEDED');")
@@ -318,7 +322,7 @@ def test_crash_between_append_and_effects_is_recovered(tmp_path):
     s = SqliteStateStore(path)
     eng = engine(s)
     t = new_id("tsk")
-    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c")
+    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c", data=k5_task())
     eng.transition(cmd("task", t, "T01", 1))
     n = len(events(s))
     s.close()
@@ -347,7 +351,7 @@ def test_random_walk_keeps_inv_01_06_and_rebuild_equals_live(walk):
     eng = engine(s, effects=noop_effects(**{"run.create_or_resume": create_run,
                                             "run.create_restart": create_run}))
     t = new_id("tsk")
-    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c")
+    eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c", data=k5_task())
     for pick in walk:
         with s.read() as u:
             task = u.projections.get("task", t)
@@ -397,7 +401,8 @@ def test_a_run_is_fenced_by_the_current_lease_of_its_task(store):
         eng.transition(cmd("execution_run", r, "R03", v("execution_run", r), fencing_token=1))
     assert eng.transition(cmd("execution_run", r, "R03", v("execution_run", r), fencing_token=2)).state == "STARTING"
     orphan = new_id("run")
-    eng.create("execution_run", orphan, project_id=PRJ, actor=ACTOR, idempotency_key="c", data={})
+    eng.create("execution_run", orphan, project_id=PRJ, actor=ACTOR, idempotency_key="c",
+               data={"task_ref": {"id": new_id("tsk"), "version": 1}, "mode": "START"})     # names no task_id
     with store.transaction() as u:
         cur = u.projections.get("execution_run", orphan)
         eng._write_entity(u, cmd("execution_run", orphan, "", 0), "execution_run", orphan, "NEGOTIATING", cur.data,
@@ -463,11 +468,11 @@ def test_an_in_transaction_effect_sees_what_was_committed_after_a_snapshot(store
 # ------------------------------------------------------------------------------------- nested transitions (S1.2.5)
 def _approval(store, eng, state_="GRANTED"):
     a = new_id("apr")
-    eng.create("approval", a, project_id=PRJ, actor=ACTOR, idempotency_key="c", data={})
+    eng.create("approval", a, project_id=PRJ, actor=ACTOR, idempotency_key="c", data=k5_approval())
     with store.transaction() as u:
         p = u.projections.get("approval", a)
-        eng._write_entity(u, cmd("approval", a, "", 0), "approval", a, state_, {}, p.version, causation_id=None,
-                          note="fixture")
+        eng._write_entity(u, cmd("approval", a, "", 0), "approval", a, state_, {**thaw(p.data), **k5_decided()},
+                          p.version, causation_id=None, note="fixture")
     return a
 
 
@@ -478,7 +483,7 @@ def test_effect_fired_transition_commits_with_its_cause_and_carries_the_causatio
         "moved", ctx.transition("approval", holder["a"], "A04"))}))
     holder["a"] = _approval(store, eng)
     r = new_id("req")
-    eng.create("requirement", r, project_id=PRJ, actor=ACTOR, idempotency_key="c", data={})
+    eng.create("requirement", r, project_id=PRJ, actor=ACTOR, idempotency_key="c", data=k5_requirement(**{}))
     res = eng.transition(cmd("requirement", r, "Q05", 1))
     assert holder["moved"] is True and state(store, "approval", holder["a"])[0] == "STALE"
     with store.read() as u:
@@ -494,7 +499,7 @@ def test_effect_fired_transition_that_fails_its_guard_aborts_everything_unless_o
         "moved", ctx.transition("approval", holder["a"], "A04", if_enabled=holder["optional"]))}))
     holder["a"] = _approval(store, eng)
     r = new_id("req")
-    eng.create("requirement", r, project_id=PRJ, actor=ACTOR, idempotency_key="c", data={})
+    eng.create("requirement", r, project_id=PRJ, actor=ACTOR, idempotency_key="c", data=k5_requirement(**{}))
     with pytest.raises(PreconditionFailed):
         eng.transition(cmd("requirement", r, "Q05", 1, key="q1"))
     assert state(store, "requirement", r)[0] == "DRAFT" and state(store, "approval", holder["a"])[0] == "GRANTED"
@@ -509,11 +514,12 @@ def test_nested_transitions_are_bounded(store):
 
     def again(ctx):                                    # an effect that keeps firing transitions that fire it again
         r = new_id("req")
-        ctx.put_entity("requirement", r, "APPROVED", {"project_id": PRJ}, 0)
+        ctx.put_entity("requirement", r, "APPROVED", k5_requirement(project_id=PRJ,
+                                                                  approver={"id": "owner", "kind": "human"}), 0)
         ctx.transition("requirement", r, "Q05")
     eng.effects["invalidation.fan_out"] = again
     r = new_id("req")
-    eng.create("requirement", r, project_id=PRJ, actor=ACTOR, idempotency_key="c", data={})
+    eng.create("requirement", r, project_id=PRJ, actor=ACTOR, idempotency_key="c", data=k5_requirement(**{}))
     with pytest.raises(Conflict, match="deeper than"):
         eng.transition(cmd("requirement", r, "Q05", 1))
     assert state(store, "requirement", r)[0] == "DRAFT" and eng._nesting == 0

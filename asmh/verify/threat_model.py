@@ -176,6 +176,29 @@ def with_threat_model_items(cat: GateCatalogue, tm: Mapping) -> GateCatalogue:
     return GateCatalogue(cat.version, record_digest({"catalogue": cat.digest, "threat_model": dg}), cat.gates, tuple(items))
 
 
+MISSING_MODEL_ITEM = "SEC-TM-0"
+
+
+def security_catalogue(cat: GateCatalogue, view, project_id: str, *, profiles: Iterable[str] = (),
+                       extra_checks: Iterable[str] = ()) -> GateCatalogue:
+    """The gate catalogue in force for a project now (FR-VR-28, AT-FR-VR-28 clause 2): unchanged when no active profile
+    needs a threat model; with every obligation derived from the project's CURRENT reviewed threat model as a mandatory,
+    non-waivable SECURITY item otherwise; and while there is no current reviewed model (none, unreviewed, stale after a
+    requirement change, altered) with one mandatory, non-waivable item that no evidence names, so the SECURITY gate
+    cannot pass (fail closed). Read from committed records only."""
+    if not needs_threat_model(profiles, extra_checks):
+        return cat
+    r, why = ThreatModelRegistry.from_view(view, project_id).current(requirements_digest(view, project_id))
+    if r is not None:
+        return with_threat_model_items(cat, r.model)
+    if MISSING_MODEL_ITEM in cat.item_ids():
+        raise ValidationError(f"gate item {MISSING_MODEL_ITEM} already exists")
+    item = GateItem("SECURITY", MISSING_MODEL_ITEM, f"A current reviewed product threat model (FR-VR-28): {why}", True,
+                    False, None, "threat-model:missing")
+    return GateCatalogue(cat.version, record_digest({"catalogue": cat.digest, "threat_model": None, "why": why}),
+                         cat.gates, (*cat.items, item))
+
+
 @dataclass(frozen=True)
 class ThreatModelRecord:
     id: str

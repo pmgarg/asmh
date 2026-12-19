@@ -20,6 +20,7 @@ from asmh.security.signer import SigningService
 from asmh.security.tools import ToolRegistry, tool_list_digest
 from asmh.security.sandbox import trust_zones
 from tests.dev.test_evidence import TRUST  # noqa: E402
+from tests.dev.k5_fixtures import k5_run, k5_task
 
 ROOT = Path(__file__).resolve().parents[2]
 PRJ_A, PRJ_B = new_id("prj"), new_id("prj")
@@ -170,6 +171,7 @@ def test_packaged_registry_matches_its_generator_and_the_policy_bundle():
 
 
 def test_at_nfr_se_04_unregistered_or_changed_tools_denied():
+    """Proves AT-NFR-SE-04 (registry): unregistered, digest-mismatched, wrong-kind and revoked tools are refused at admission."""
     reg = ToolRegistry.packaged()
     e = reg.entries["read_file"]
     assert reg.admit("read_file", e.digest) is e
@@ -237,6 +239,7 @@ def test_mcp_entry_must_pin_its_tool_list():
 
 
 def test_at_nfr_se_08_signer_identities_and_isolation_check(identity_keys):
+    """Proves AT-NFR-SE-08: validate_contracts CHK-12 passes on the packaged trust zones (and catches a Z4 route to the signer); a signature request from a run identity is refused and the refusal is logged with its requester."""
     sys.path.insert(0, str(ROOT / "design/baseline/tools"))
     import validate_contracts as V
     M = V.load_model(str(ROOT / "design/baseline"))
@@ -263,8 +266,8 @@ def _engine_with_lease(fence=3, expires=None, current_run=None):
     actor = {"id": "t", "kind": "service"}
     data = {"lease_token": fence, "lease_id": f"{TSK}#{fence}", "lease_expires": expires or Clock.t + 600,
             "current_run_id": current_run or RUN}
-    eng.create("task", TSK, project_id=PRJ_A, actor=actor, idempotency_key="k", data=data)
-    eng.create("execution_run", RUN, project_id=PRJ_A, actor=actor, idempotency_key="k", data={"task_id": TSK})
+    eng.create("task", TSK, project_id=PRJ_A, actor=actor, idempotency_key="k", data=k5_task(**(data or {})))
+    eng.create("execution_run", RUN, project_id=PRJ_A, actor=actor, idempotency_key="k", data=k5_run(TSK, **{"task_id": TSK}))
     return eng
 
 

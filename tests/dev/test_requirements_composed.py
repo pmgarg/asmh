@@ -54,6 +54,7 @@ def design_task(p):
 
 
 def test_behaviour_adding_child_is_approved_only_through_bs_spec_approval(store):
+    """Proves AT-FR-RQ-11: a derived child with a new criterion stays unapproved until a SPEC approval (composed plane)."""
     p = Platform(store)
     parent, task = design_task(p)
     child = p.req.derive(task, body(parent, []), idempotency_key="derive-1")
@@ -77,6 +78,7 @@ def test_behaviour_adding_child_is_approved_only_through_bs_spec_approval(store)
 
 
 def test_child_within_scope_waits_for_the_independent_scope_review(store):
+    """Proves AT-FR-RQ-11: a derived child that appears within scope is approved only after the review job passes (Q06 refused before)."""
     p = Platform(store)
     parent, task = design_task(p)
     pc = thaw(p.proj("requirement", parent).data["criteria"])[0]

@@ -18,6 +18,7 @@ from tests.dev.test_dep_controller import ORG, Registry, publish
 from tests.dev.test_dependency_admission import DOC
 from tests.dev.test_integration_flow import DIRECTORY, Clock, Platform
 from tests.dev.test_run_permissions import CTX, ask_bundle, ask_world, request, run_view  # noqa: F401
+from tests.dev.k5_fixtures import k5_project
 
 SEC = {"id": "sam-sec", "kind": "human"}
 SEC_DIRECTORY = Directory({**DIRECTORY.principals, "sam-sec": {"kind": "human", "roles": ["security_approver"]}})
@@ -50,9 +51,9 @@ def test_composed_plane_grants_a_dependency_ask_end_to_end(base_registry, tmp_pa
     store, p = _plane(base_registry)
     pid = new_id("prj")
     p.eng.create("project", pid, project_id=pid, actor={"id": "asmh-scheduler", "kind": "service"},
-                 idempotency_key="c", data={"project_id": pid, "request_accepted": True, "owner": "olivia",
+                 idempotency_key="c", data=k5_project(**{"project_id": pid, "request_accepted": True, "owner": "olivia",
                                             "risk_class": "LOW", "budget": {"tokens": 1000, "cost_usd": 5.0,
-                                                                            "wall_seconds": 3600}})
+                                                                            "wall_seconds": 3600}}))
     reg = Registry(tmp_path / "registry")
     ctl = p.cp.dependency_controller(pid, registry=reg.pypi(clock=p.clock.dt), org=ORG, admission_policy=DOC,
                                      wheelhouse=tmp_path / "wheelhouse")
@@ -142,16 +143,17 @@ def test_expired_request_of_a_superseded_bundle_is_not_a_permanent_deny(policy_t
 def test_bundle_activation_on_the_plane_marks_bound_approvals_stale(policy_trust, policy_keys, ask_bundle, tmp_path):
     """Fpolicy-02 (composed): activating a new bundle announces a POLICY version (Replanner.new_version) and the
     plane's approvals bound to the old bundle go STALE in that transaction. Pre-fix: new_version had no production
-    caller; the approval stayed REQUESTED (and a GRANTED one stayed GRANTED)."""
+    caller; the approval stayed REQUESTED (and a GRANTED one stayed GRANTED).
+    Proves AT-FR-GT-05 (policy bundle version, composed plane): activating a new bundle marks the approvals bound to the old one STALE in the announcement's transaction."""
     b2 = _v2(ask_bundle, policy_keys, tmp_path)
     registry = PolicyBundleRegistry(policy_trust)
     registry.load(ask_bundle)
     store, p = _plane(registry)
     pid = new_id("prj")
     p.eng.create("project", pid, project_id=pid, actor={"id": "asmh-scheduler", "kind": "service"},
-                 idempotency_key="c", data={"project_id": pid, "request_accepted": True, "owner": "olivia",
+                 idempotency_key="c", data=k5_project(**{"project_id": pid, "request_accepted": True, "owner": "olivia",
                                             "risk_class": "LOW", "budget": {"tokens": 1000, "cost_usd": 5.0,
-                                                                            "wall_seconds": 3600}})
+                                                                            "wall_seconds": 3600}}))
     ctx = {**CTX, "project": {**CTX["project"], "id": pid}}
     dec = run_permission_decider(p.cp.policy_engine, context_of=lambda r: ctx, approvals=p.cp.approvals)
     view = run_view(project_id=pid)
@@ -313,8 +315,8 @@ def protected_plane(tmp_path, identity_keys):
     p = Platform(store, Clock())
     pid = new_id("prj")
     p.eng.create("project", pid, project_id=pid, actor=SVC, idempotency_key="c",
-                 data={"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}})
+                 data=k5_project(**{"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}}))
     signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST)
     dp = p.cp.compose_data_protection(data_root=tmp_path / "data", signer=signer, operations_project=pid,
                                       backups_root=tmp_path / "backups", drills_root=tmp_path / "drills",

@@ -99,6 +99,7 @@ def test_spec_approval_refused_without_the_review_and_granted_with_it(p):
 
 @pytest.mark.parametrize("bad", ["FAIL", "UNVERIFIABLE"])
 def test_a_fail_or_unverifiable_verdict_blocks_spec_approval(p, bad):
+    """Proves AT-FR-RQ-13 clause 1 (composed): FAIL/UNVERIFIABLE blocks SPEC."""
     _, (rid,), (apr,) = submitted(p)
     p.req.record_stakeholder_map(p.prj, smap(), recorded_by=OWNER, idempotency_key="map")
     rv, _ = p.req.record_quality_review(p.prj, reviewer=OWNER, verdicts=all_pass([rid], **{f"{rid}:verifiable": bad}),
@@ -289,6 +290,7 @@ def test_the_reviewed_set_records_every_member_and_its_binding(p):
 
 
 def test_a_simulated_stakeholder_is_refused_as_spec_approver(p):
+    """Proves AT-FR-RQ-13 clause 2: a simulated persona cannot grant SPEC."""
     from asmh.core.api import ReadView
     _, (rid,), _ = submitted(p)
     p.req.record_stakeholder_map(p.prj, smap(support={"status": "SIMULATED", "reason": "persona round",

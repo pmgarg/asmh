@@ -82,6 +82,7 @@ def test_controller_admits_and_reads():
 
 @pytest.mark.parametrize("who", AGENTS + [OTHER_SERVICE, MALLORY, ALICE])
 def test_only_controller_writes(who):
+    """Proves AT-FR-VR-22 (variant unauthorized_changes): a write to the protected test store by anyone but the controller is rejected and logged."""
     s = store()
     with pytest.raises(PolicyDenied):
         s.admit(who, ptest(), BODY, obligation=obligation(), approved_criteria=[CRIT], critical=False)
@@ -216,6 +217,7 @@ def test_schema_enforced():
 
 
 def test_append_only():
+    """Proves AT-FR-VR-22 (variant unauthorized_changes): an admitted protected test is never overwritten (append-only)."""
     s = store()
     admit(s)
     with pytest.raises(Conflict):

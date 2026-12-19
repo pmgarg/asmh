@@ -106,7 +106,8 @@ def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate:
                  vacuity_executor: Any = None, vacuity_port: int = 8080,
                  already_qualifying: Callable[[str, list[str]], bool] | None = None,
                  product: Mapping[str, Any] | None = None,
-                 unlocked: Callable[[], Any] | None = None) -> dict:
+                 unlocked: Callable[[], Any] | None = None,
+                 record_evidence: Callable[..., list[str]] | None = None) -> dict:
     """One packet for every current critical protected test of the project that has no HUMAN semantic review.
 
     Checkpoint 20 review CP20-01: with ``already_qualifying(handle, evidence_ids)`` the packet holds instead every
@@ -126,7 +127,11 @@ def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate:
 
     Checkpoint 20 review CP20-02: with ``product`` (D's product_qualification result) the packet is for exactly that
     product: it must be qualifying and name ``candidate``; the packet then carries its digest, tree, inventory and
-    per-obligation evidence (with the tests of each obligation), so the signed decision binds the whole product."""
+    per-obligation evidence (with the tests of each obligation), so the signed decision binds the whole product.
+
+    Checkpoint 24 round 3 (FR-GT-05): ``record_evidence(handle, ids, candidate=, evidence_problems=, purpose=)`` is the
+    control plane's route for D's write (ControlPlane.record_qualification_evidence: the approvals bound to the test's
+    earlier evidence go STALE in the same transaction); without it the store's own call is made (a bare store)."""
     from asmh.verify.api import vacuity_verdict
     if not candidate:
         raise ValidationError("a qualification packet names the candidate it is for")
@@ -198,8 +203,12 @@ def build_packet(store: Any, controller: Mapping, *, project_id: str, candidate:
         ids, cand = sorted({str(i) for i in t["evidence_ids"]}), str(candidate)
         check = evidence_problems_of(t["obligation_id"])
         verdict = list(check(list(ids), cand) or []) if callable(check) else None
-        store.record_qualification_evidence(controller, t["handle"], t["evidence_ids"], candidate=cand,
-                                            evidence_problems=_decided(ids, cand, verdict), purpose=PURPOSE)
+        if record_evidence is not None:
+            record_evidence(t["handle"], t["evidence_ids"], candidate=cand,
+                            evidence_problems=_decided(ids, cand, verdict), purpose=PURPOSE)
+        else:
+            store.record_qualification_evidence(controller, t["handle"], t["evidence_ids"], candidate=cand,
+                                                evidence_problems=_decided(ids, cand, verdict), purpose=PURPOSE)
     out = {"format": PACKET_FORMAT, "project_id": str(project_id), "candidate": str(candidate),
            "suite_digest": store.suite_digest(), "tests": tests,
            "checklist": [{"item": t["handle"], "critical": True} for t in tests],
@@ -649,6 +658,12 @@ class QualificationTestReview:
         ev_store = self.cp.evidence_store_of(project_id) if self.cp.evidence_store_of else None
         ev = dict(scope.get("evidence") or {})
         obligation = {r["handle"]: r["obligation_id"] for r in store.inventory(CONTROLLER, purpose=PURPOSE)}
+        # FR-GT-05: the plane's own store is written only through the plane's route (its transaction marks the
+        # approvals bound to the earlier evidence STALE); a store the plane does not hold is written directly
+        route = getattr(self.cp, "record_qualification_evidence", None)
+        plane_store_of = getattr(self.cp, "protected_store_of", None)
+        if route is not None and (not callable(plane_store_of) or plane_store_of(project_id) is not store):
+            route = None
 
         def qualifying(h: str, ids: list[str]) -> bool:
             with self.cp.store.read() as u:
@@ -661,7 +676,11 @@ class QualificationTestReview:
                                 ev_store, lambda: self.product(project_id), ob),
                             **({"vacuity_executor": vac[0], "vacuity_port": vac[1]} if vac is not None else {}),
                             already_qualifying=qualifying, product=scope,
-                            unlocked=getattr(getattr(self.cp, "mutations", None), "released", None))
+                            unlocked=getattr(getattr(self.cp, "mutations", None), "released", None),
+                            # FR-GT-05: the plane's route, so a new packet's evidence and the STALE of the approvals
+                            # bound to the earlier evidence commit together
+                            record_evidence=(None if route is None else
+                                             lambda h, ids, **kw: route(project_id, h, ids, **kw)))
 
     def _critical(self, project_id: str) -> dict[str, str]:
         """Every current (not stale) critical protected test of the project: handle -> obligation id."""
@@ -961,8 +980,10 @@ class QualificationTestReview:
         self._announced.add(key)
         d = self._gen_dir(project_id, gen)
         self.log(f"QUALIFICATION TEST REVIEW NEEDED: {d} (generation {gen['generation']}, packet "
-                 f"{gen['packet_digest']}, {len(gen['tests'])} tests); sign with tools/reviewer_cli.py "
-                 f"test-review --packet {d / PACKET_FILE} --credential-file <your key> --out {d / DECISION_FILE}")
+                 f"{gen['packet_digest']}, {len(gen['tests'])} tests); copy {PACKET_FILE} to your own signing "
+                 f"machine (never put your key on this runner; checkpoint 24 CP23-05), sign there with "
+                 f"tools/reviewer_cli.py test-review --packet {PACKET_FILE} --credential-file <your key> --out "
+                 f"{DECISION_FILE}, then copy only {DECISION_FILE} back to {d}")
 
     def _recorded(self, project_id: str, gen: Mapping[str, Any]) -> dict:
         """test -> the approval the generation records as its request (when it exists)."""

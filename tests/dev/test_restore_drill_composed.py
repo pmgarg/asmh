@@ -14,6 +14,7 @@ from asmh.core.api import InMemoryStateStore, SqliteStateStore, ValidationError,
 from asmh.security.api import BackupSchedule
 from asmh.security.restore import BACKUP_RECORD, DAY_S, DRILL_RECORD
 from tests.dev.test_integration_flow import SVC, Clock, Platform
+from tests.dev.k5_fixtures import k5_project
 
 
 @pytest.fixture
@@ -24,8 +25,8 @@ def plane(tmp_path):
     p = Platform(store, clock)
     pid = new_id("prj")
     p.eng.create("project", pid, project_id=pid, actor=SVC, idempotency_key="c",
-                 data={"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}})
+                 data=k5_project(**{"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}}))
     ev = tmp_path / "live" / "evidence.db"
     with sqlite3.connect(ev) as c:
         c.execute("CREATE TABLE evidence (id TEXT PRIMARY KEY, envelope TEXT)")
@@ -44,6 +45,10 @@ def records(p, kind):
 
 
 def test_the_planes_jobs_back_up_and_the_monthly_drill_restores_into_a_clean_directory(plane):
+    """Proves AT-NFR-PR-07: the plane's monthly restore_drill job restores the state store (with its event log) and the
+    evidence store from the daily backup into a clean directory and records the measured RPO and RTO against their
+    targets (the encrypted variant with the KMS restored from its separate custodian is
+    test_cp22d_data_protection.py::test_the_kms_key_backup_goes_to_the_separate_custodian_and_the_drill_restores_from_it)."""
     p, pid, sched, jobs, clock, tmp = plane
     out = jobs.run_due()
     assert out["backup"] == "RAN" and out["restore_drill"] == "RAN", out

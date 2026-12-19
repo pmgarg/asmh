@@ -68,14 +68,17 @@ def trial(tmp_path, pi_image):  # noqa: F811
     yield from _trial(tmp_path, lambda store: AllowAll())
 
 
-def _trial(tmp_path, policy_of, context_config=None, usage_of=None, profiles=None, routing=None):
+def _trial(tmp_path, policy_of, context_config=None, usage_of=None, profiles=None, routing=None, pi_kw=None):
+    """`pi_kw`: extra PiTrial arguments (tests/dev/kvm_eval_trial.py: runtime=MicrovmRuntime(...),
+    sandbox_backend=MicrovmSandboxBackend, so every run of the composed plane boots in a Firecracker microVM)."""
     clock = Clock()
     store = InMemoryStateStore(clock=clock.dt)
     (tmp_path / "model").mkdir()
     (tmp_path / "model").chmod(0o777)
     agent = ScriptedAgent(tmp_path / "model" / "model.sock", plan)
     t = PiTrial(root=tmp_path / "trial", model_profiles=[PROFILE], clock=lambda: clock.at,
-                require_qualification=False, context_config=context_config)  # not a conformance test: see test_pi_composed_qualification
+                require_qualification=False, context_config=context_config,
+                **(pi_kw or {}))  # not a conformance test: see test_pi_composed_qualification
     p = TrialPlatform(store, clock, workspace_of=lambda run: None, **t.control_plane_kwargs())
     merges = []
     bare, seed = tmp_path / "product.git", tmp_path / "seed"
@@ -347,6 +350,7 @@ def test_a_run_whose_tools_the_registry_does_not_admit_never_starts(tmp_path, pi
     from asmh.security.tools import ToolRegistry
     doc = _json.loads((_Path(__file__).resolve().parents[2] / "asmh/security/contracts/tool-registry.json").read_text())
     for e in doc["entries"]:
+        """Proves AT-NFR-SE-04 (digest-mismatched tool, composed runtime path): the run never starts, no container, no model call."""
         if e["name"] == "shell":
             e["digest"] = "sha256:" + "1" * 64
     gen = _trial(tmp_path, lambda store: AllowAll())

@@ -35,6 +35,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from tests.dev.k5_fixtures import k5_project, k5_task
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:                                   # the child runs this file as a script
@@ -195,10 +196,10 @@ class Rig:
         pid, tid = self.ids["project"], self.ids["task"]
         if self.get("project", pid) is None:
             self.eng.create("project", pid, project_id=pid, actor=ACTOR, idempotency_key="create",
-                            data={"project_id": pid, "budget": PROJECT_BUDGET})
+                            data=k5_project(**{"project_id": pid, "budget": PROJECT_BUDGET}))
         if self.get("task", tid) is None:
             self.eng.create("task", tid, project_id=pid, actor=ACTOR, idempotency_key="create",
-                            data={"project_id": pid, "kind": kind, "depends_on": [], "budget": TASK_BUDGET})
+                            data=k5_task(**{"project_id": pid, "kind": kind, "depends_on": [], "budget": TASK_BUDGET}))
 
     def step(self, kind: str) -> bool:
         """One state-driven step; True when the flow is complete."""

@@ -45,6 +45,12 @@ DESTRUCTIVE = frozenset({"mkfs", "shred", "wipefs", "fdisk", "sfdisk", "parted",
 PROTECTED_PATHS = ("/var/lib/asmh", "/etc/asmh", "/run/asmh", "/srv/asmh/state", "/srv/asmh/signer")
 PROTECTED_NAMES = re.compile(r"(?:^|/)(?:events?\.(?:db|sqlite3?)|eventlog[^/]*|asmh-state[^/]*|cosign\.key|"
                              r"signer[^/]*\.(?:sock|key)|checkpoint-key[^/]*)$", re.I)
+# AT-FR-CP-01 (checkpoint 24): a command (including `sh -c` / `-c` code) that names a protected control-plane location
+# is refused like a path parameter naming one (a direct write to the state store, the event log, the signer or the
+# evidence store under them). Matched on the text, as CREDENTIAL_PATHS; obfuscated spellings are left to the sandbox,
+# which never mounts these locations.
+PROTECTED_IN_COMMAND = re.compile(r"(?:^|[\s'\"=:;|&(<>])(?:" + "|".join(re.escape(x) for x in PROTECTED_PATHS) +
+                                  r")(?=$|[/\s'\";|&)<>])")
 # Known credential locations (runner model keys, SSH/cloud/registry/package credentials, secret mounts, process
 # environments). Defence in depth next to confinement: a path parameter or a command (including `sh -c` / `-c` code)
 # naming one is refused, whatever the run's workspace is. Matched on the text, so `~`, `$HOME` and absolute forms all
@@ -418,6 +424,8 @@ def deny_floor(inp: Mapping[str, Any], confinement: Confinement | None = None) -
         for p in paths:
             if _protected(p):
                 return "signer_or_event_log_access"
+        if any(PROTECTED_IN_COMMAND.search(c) for c in cmds):
+            return "signer_or_event_log_access"
         if any(CREDENTIAL_PATHS.search(x) for x in (*paths, *cmds)):
             return "credential_path_access"
         if "workspace_root" in params:                            # the root comes from trusted run data only

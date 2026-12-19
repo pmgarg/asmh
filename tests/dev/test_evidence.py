@@ -78,6 +78,7 @@ def test_produce_and_verify_round_trip(producer, verifier):
 
 
 def test_signer_refuses_and_logs_other_identities(signer, identity_keys):
+    """Proves AT-NFR-SE-08 (second clause): signature requests from a run identity and other non-signing identities are refused and each refusal is logged."""
     n = len(signer.log)
     for who in ("run-identity", "asmh-builder", "run_01J00000000000000000000000", ""):
         with pytest.raises(PolicyDenied):
@@ -113,6 +114,7 @@ def _forge(signer, identity, statement, *, canonical=True):
                                   "verifier_identity_mismatch", "unknown_predicate", "foreign_key",
                                   "tampered_payload", "no_signature"])
 def test_verifier_rejects(signer, verifier, identity_keys, case):
+    """Proves AT-FR-VR-16 (clause: evidence is signed only with the controller identity: any other identity, a foreign key or no signature is rejected)."""
     st_ = evidence_statement(record())
     if case == "build_service_signs_evidence":
         env = _forge(signer, "asmh-build-service", st_)

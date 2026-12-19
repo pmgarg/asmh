@@ -21,6 +21,7 @@ from tests.dev import test_verify_service as TVS
 from tests.dev.test_evidence import APPROVER, TRUST
 from tests.dev.test_verify_service import needs_grader
 from tests.dev import test_integration_flow as IF
+from tests.dev.k5_fixtures import k5_requirement
 
 PRJ = new_id("prj")
 POLICY = {"version": "1.0.0-phase1.1", "digest": "sha256:" + "5" * 64}
@@ -57,7 +58,7 @@ def test_review_job_project_from_the_subject_or_refused():
     rid = new_id("req")
     with pytest.raises(Unavailable):                      # subject not stored yet and no project given
         jobs.order_review({"type": "requirement", "id": rid}, rubric_family="derivation_scope")
-    e.create("requirement", rid, project_id=PRJ, actor=dict(CONTROLLER), idempotency_key="c")
+    e.create("requirement", rid, project_id=PRJ, actor=dict(CONTROLLER), idempotency_key="c", data=k5_requirement())
     tid = jobs.order_review({"type": "requirement", "id": rid}, rubric_family="derivation_scope")
     with e.store.read() as u:
         assert u.projections.get("task", tid).data["project_id"] == PRJ

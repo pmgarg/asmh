@@ -134,3 +134,6 @@ __all__ += ["ArmSession", "ArmSessionPolicy", "ArmSessions", "arm_session_permis
 from asmh.security.secrets import SECRET_LOCATIONS, secret_locations  # noqa: F401,E402
 
 __all__ += ["SECRET_LOCATIONS", "secret_locations"]
+from asmh.security.sandbox_scan import container_pids, scan_container, scan_microvm  # noqa: F401,E402
+
+__all__ += ["scan_container", "container_pids", "scan_microvm"]

@@ -196,7 +196,8 @@
     "D's own entry for its part (capabilities.py) is not in ws-d.json yet (D maintains that file); D's commits are named above.",
     "The corrections made after internal cold review 3 (N3-01..N3-07, N2-13) have not been re-read by any reviewer; exact-candidate CI of the checkpoint 21 commit is not recorded here (not pushed when this entry was written).",
     "Checkpoint 22 (2026-12-18, builder, not a closure): CORRECTED_CANDIDATE via CP21-02. See CP21-02. Residual: text rules remain heuristic; new latency/event rules may escalate designs accepted before; an unresolvable trigger ref escalates as a capability gap, not design rework.",
-    "Checkpoint 23 (2026-12-18, builder, not a closure): IN_PROGRESS via CP22-05 (reviewer: OPEN). See CP22-05; typed-needs K5 CR draft not decided."
+    "Checkpoint 23 (2026-12-18, builder, not a closure): IN_PROGRESS via CP22-05 (reviewer: OPEN). See CP22-05; typed-needs K5 CR draft not decided.",
+    "Checkpoint 24 (2026-12-19, builder, not a closure): PARTIAL via CP22-05 (no routing change since checkpoint 23; typed-needs CR not decided). See candidates/integration/cp24-finding-evidence-pack.md."
    ],
    "equivalent_search": "candidates/integration/cp21-equivalent-defect-search.md (early-return branches skipping checks; duplicated rules)"
   },
@@ -229,7 +230,8 @@
    "limitations": [
     "see CP20-03",
     "Checkpoint 22 (2026-12-18, builder, not a closure): CORRECTED_CANDIDATE via CP21-02. Every named interface, the trigger kind and ref, tier and criterion text must be covered by the route (asmh/verify/capabilities.py coverage_problem); tests/dev/test_cp22_route_all_needs.py. Residual: text needs are heuristic (negated phrases fail closed).",
-    "Checkpoint 23 (2026-12-18, builder, not a closure): IN_PROGRESS via CP22-05 (reviewer: OPEN). Route acceptance needs a complete, current criterion mapping and refuses unresolved timing, overlap and needs in inputs/payload/assertions at every gate; proof of absence needs the typed-needs K5 CR (draft, not decided)."
+    "Checkpoint 23 (2026-12-18, builder, not a closure): IN_PROGRESS via CP22-05 (reviewer: OPEN). Route acceptance needs a complete, current criterion mapping and refuses unresolved timing, overlap and needs in inputs/payload/assertions at every gate; proof of absence needs the typed-needs K5 CR (draft, not decided).",
+    "Checkpoint 24 (2026-12-19, builder, not a closure): PARTIAL via CP22-05 (no routing change since checkpoint 23; typed-needs CR not decided). See candidates/integration/cp24-finding-evidence-pack.md."
    ],
    "equivalent_search": "candidates/integration/cp21-equivalent-defect-search.md"
   }

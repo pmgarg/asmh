@@ -63,6 +63,12 @@ class Merge:
         IF.manual_design(b.p, comp, review=False)
         (act,) = b.vc.work(b.p.prj, build_job=b.jobs())
         assert act["action"] == "T12" and b.p.state("task", b.task) == "SUCCEEDED", act
+        # checkpoint 24 round 4 (S1.17.5): the production plane (asmh.sched.integration.plane) pins the verification
+        # environment at the first verification; this hand-composed merge path pins the Build fixture's verifier the
+        # same way, so the configuration baseline of the merge can name its environment (it is refused without one)
+        from asmh.verify.api import EnvironmentCurrency
+        EnvironmentCurrency(b.p.eng, b.p.prj, None).ensure_pinned({"executor": "DockerExecutor (Build fixture)",
+                                                                   "policy": POLICY["version"]})
         self.checks = merge_checks(b.p.eng, evidence_store_of=b.evidence.store, evidence_status=evidence_status,
                                    current_versions_of=b.versions, policy_allows=IF.MergePolicy(),
                                    policy_version=lambda: POLICY["version"], protected_store_of=lambda pid: b.store,
@@ -145,6 +151,8 @@ def test_the_exact_merge_tree_is_verified_merged_under_i01_and_reconciled_on_cur
 
 @needs_grader
 def test_evidence_revoked_between_authorisation_and_i01_aborts_the_merge(m):
+    """Proves AT-FR-TG-12: retired evidence refused (evidence revoked after the authorisation: the MERGE intent is
+    ABORTED at I01 on the composed plane, main unchanged, no baseline, never merged on the dead intent)."""
     assert m.round()[0]["action"] == "AUTHORISED"
     m.revoke_all()
     m.drain()
@@ -159,6 +167,8 @@ def test_evidence_revoked_between_authorisation_and_i01_aborts_the_merge(m):
 
 @needs_grader
 def test_a_target_moved_between_authorisation_and_i01_aborts_the_merge(m):
+    """Proves AT-FR-TG-12: moved head refused (main moved after the authorisation: the intent is ABORTED at I01 on
+    the composed plane; only a new integration on the moved head is authorised, under a new intent)."""
     (a,) = m.round()
     assert a["action"] == "AUTHORISED"
     first = a["intent"]

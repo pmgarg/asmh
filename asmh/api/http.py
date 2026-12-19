@@ -1,8 +1,15 @@
 """HTTP transport for the K4 API (S1.14.1): a thin adapter from HTTP/1.1 to `ApiApp.handle`. No routing, no
-authorization and no state here: everything is decided in `ApiApp`. Bodies are JSON; errors are problem+json."""
+authorization and no state here: everything is decided in `ApiApp`. Bodies are JSON; errors are problem+json.
+
+Encryption in transit (NFR-PR-04, AT-NFR-PR-04): with `tls` (an SSLContext whose minimum version is TLS 1.3, e.g.
+asmh.security tls13_server_context) the port speaks only TLS 1.3: plaintext and TLS 1.2 handshakes are refused. The
+handshake runs in the request's own thread, so a client that never completes one cannot stall the accept loop.
+Without `tls` the server binds only a loopback address (local development and tests): any other host is refused."""
 from __future__ import annotations
 
+import ipaddress
 import json
+import ssl
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -11,7 +18,38 @@ from urllib.parse import parse_qsl, urlsplit
 MAX_BODY = 4 * 1024 * 1024
 
 
-def make_server(app: Any, host: str = "127.0.0.1", port: int = 0) -> ThreadingHTTPServer:
+class _TLSServer(ThreadingHTTPServer):
+    def __init__(self, address, handler, context: ssl.SSLContext):
+        self.context = context
+        super().__init__(address, handler)
+
+    def get_request(self):
+        sock, addr = self.socket.accept()
+        return self.context.wrap_socket(sock, server_side=True, do_handshake_on_connect=False), addr
+
+    def finish_request(self, request, client_address) -> None:
+        request.settimeout(10.0)
+        try:
+            request.do_handshake()               # plaintext or a pre-1.3 hello fails here: nothing is served
+        except (ssl.SSLError, OSError):
+            return
+        super().finish_request(request, client_address)
+
+
+def _loopback(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
+
+
+def make_server(app: Any, host: str = "127.0.0.1", port: int = 0, *,
+                tls: ssl.SSLContext | None = None) -> ThreadingHTTPServer:
+    if tls is None and not _loopback(host):
+        raise ValueError(f"the K4 API serves {host} only over TLS 1.3 (NFR-PR-04): no TLS context given")
+    if tls is not None and tls.minimum_version < ssl.TLSVersion.TLSv1_3:
+        raise ValueError("the K4 API TLS context must refuse anything below TLS 1.3 (NFR-PR-04)")
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -46,10 +84,11 @@ def make_server(app: Any, host: str = "127.0.0.1", port: int = 0) -> ThreadingHT
 
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _go
 
-    return ThreadingHTTPServer((host, port), Handler)
+    return _TLSServer((host, port), Handler, tls) if tls is not None else ThreadingHTTPServer((host, port), Handler)
 
 
-def serve_in_thread(app: Any, host: str = "127.0.0.1", port: int = 0) -> tuple[ThreadingHTTPServer, str]:
-    srv = make_server(app, host, port)
+def serve_in_thread(app: Any, host: str = "127.0.0.1", port: int = 0, *,
+                    tls: ssl.SSLContext | None = None) -> tuple[ThreadingHTTPServer, str]:
+    srv = make_server(app, host, port, tls=tls)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv, f"http://{srv.server_address[0]}:{srv.server_address[1]}"
+    return srv, f"{'https' if tls is not None else 'http'}://{srv.server_address[0]}:{srv.server_address[1]}"

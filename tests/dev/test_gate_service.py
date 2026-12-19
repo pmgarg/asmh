@@ -19,6 +19,7 @@ from asmh.security.api import SignerKeyRegister, SigningService
 from asmh.thread.api import CurrentVersions, EvidenceProducer, EvidenceStore, EvidenceVerifier, evidence_status
 from tests.dev.test_approvals import PRJ, SVC, H, World
 from tests.dev.test_evidence import APPROVER, ART, COMMIT, ENV, POL, SUITE, TRUST
+from tests.dev.k5_fixtures import k5_requirement
 
 CAT = core_catalogue()
 CTX = ApplicabilityContext("MEDIUM", {"CODE"})
@@ -248,7 +249,7 @@ def test_stale_mark_runs_in_the_same_transaction_as_the_version_change(signing, 
     eng = TransitionEngine(store, guards={p: (lambda ctx: True) for p in preds}, effects=effects)
     req, other = new_id("req"), new_id("req")
     for r in (req, other):
-        eng.create("requirement", r, project_id=PRJ, actor=SVC, idempotency_key="c")
+        eng.create("requirement", r, project_id=PRJ, actor=SVC, idempotency_key="c", data=k5_requirement())
     ev_store = EvidenceStore(tmp_path / "e2.db", verifier, project_id=PRJ)
     inputs = {}
     svc = GateService(eng, CAT, PRJ, inputs=lambda sid: inputs[sid], evidence=StoreEvidence(ev_store, evidence_status),
@@ -268,7 +269,12 @@ def test_stale_mark_runs_in_the_same_transaction_as_the_version_change(signing, 
     with store.read() as u:          # the mark's event is caused by the withdrawal event (same transaction)
         evs = [e for e in u.events.since(0) if e.subject_id == s1]
         assert evs[-1].envelope.get("causation_id") in res.response["events"]
-    # re-evaluation after new evidence: STALE -> PASS by G04
+    # checkpoint 24 (AT-FR-SM-12, RX3-09): the evidence the gate rested on is spent; re-evaluating on it is no PASS
+    ev, moves = svc.record(s1, "ARCHITECTURE")
+    assert ev.state != "PASS" and svc.status(s1)["gates"]["ARCHITECTURE"]["state"] != "PASS"
+    # re-evaluation after new evidence: -> PASS by G04
+    for item in ("ARC-1", "ARC-2", "ARC-3"):
+        ev_store.append_evidence(producer.produce(evidence(item)))
     ev, moves = svc.record(s1, "ARCHITECTURE")
     assert moves == ("G04",) and svc.status(s1)["gates"]["ARCHITECTURE"]["state"] == "PASS"
     ev_store.close()

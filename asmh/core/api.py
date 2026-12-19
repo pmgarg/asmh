@@ -55,5 +55,8 @@ __all__ = list(_if_all) + ["EVALUATION_KEYS", "TRIAL_RUNNER", "evaluation_of", "
                            "submit_intent", "intent_binds", "intent_guards", "operations", "resolve_mismatch", "AccessFinding", "audit_store_access", "is_under_any",
                            "prepare_state_dir", "require_safe_store", "K2Model", "k2", "ANCHOR_FORMAT", "LogAnchor",
            "RECOVERY_CAPABILITY", "WITNESS_FORMAT", "AnchorState", "store_head", "genesis_identity_only"]
+from asmh.core.entities import (CORE_ENTITY_SCHEMAS, EntitySchemaViolation, EntityVersion,  # noqa: F401,E402
+                                 k5_record as entity_k5_record, problems as entity_problems)
+__all__ += ["CORE_ENTITY_SCHEMAS", "EntitySchemaViolation", "EntityVersion", "entity_k5_record", "entity_problems"]
 from asmh.core.gittree import GITLINK_PAX, tar_tree_id, tree_archive, tree_id_of  # noqa: F401,E402  (FEVALS-01)
 __all__ += ["GITLINK_PAX", "tar_tree_id", "tree_archive", "tree_id_of"]

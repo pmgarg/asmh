@@ -3,17 +3,21 @@ proposals are rejected and commit nothing; an accepted proposal commits all its 
 scheduler then authorises them on their own merits."""
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 from hypothesis import given, settings, strategies as st
 
 from asmh.core.api import (Command, Conflict, InMemoryStateStore, PolicyDenied, SqliteStateStore, TransitionEngine,
-                           new_id, thaw)
+                           freeze, new_id, thaw)
+from asmh.core.entities import EntitySchemaViolation
 from asmh.core.statemachines import k2
 from asmh.sched.admission import PlannerAdmission, Rejected, kahn_acyclic
 from asmh.sched.convergence import ProjectCapabilities
 from asmh.sched.leases import LeaseManager
 from asmh.sched.project import ProjectLifecycle
 from asmh.sched.scheduler import Scheduler, SchedulerGuards
+from tests.dev.k5_fixtures import k5_entity, k5_project, k5_task
 
 K2 = k2()
 SVC = {"id": "asmh-control-plane", "kind": "service"}
@@ -24,7 +28,7 @@ BUDGET = {"tokens": 1000, "cost_usd": 0.1, "wall_seconds": 600}
 
 def create_run(ctx):
     r = new_id("run")
-    ctx.put_entity("execution_run", r, "REQUESTED", {"task_id": ctx.entity_id, "project_id": ctx.command.project_id}, 0)
+    ctx.put_entity("execution_run", r, "REQUESTED", k5_entity("execution_run", {"task_id": ctx.entity_id, "project_id": ctx.command.project_id}, "REQUESTED"), 0)
     ctx.patch(current_run_id=r)
 
 
@@ -45,7 +49,7 @@ class World:
         self.leases.engine = life.engine = self.eng
         self.prj = new_id("prj")
         self.eng.create("project", self.prj, project_id=self.prj, actor=SVC, idempotency_key="c",
-                        data={"request_accepted": True, "owner": "usr-o", "risk_class": "LOW"})
+                        data=k5_project(**{"request_accepted": True, "owner": "usr-o", "risk_class": "LOW"}))
         self.set("project", self.prj, "DESIGN")
         self.req = self.new("requirement", "APPROVED", version=2, stale=False)
         self.set("requirement", self.req, criteria=[f"{self.req}.AC1", f"{self.req}.AC2"])
@@ -80,12 +84,12 @@ class World:
         p = self.proj(machine, eid)
         with self.store.transaction() as u:
             self.eng._write_entity(u, Command(machine, eid, "", 0, SVC, "", self.prj), machine, eid,
-                                   state or p.state, {**thaw(p.data), **data}, p.version, causation_id=None,
+                                   state or p.state, k5_entity(machine, {**thaw(p.data), **data}, state or p.state), p.version, causation_id=None,
                                    note="fixture")
 
     def new(self, machine, state, **data):
         eid = new_id({"requirement": "req", "task": "tsk"}[machine])
-        self.eng.create(machine, eid, project_id=self.prj, actor=SVC, idempotency_key="c", data=data)
+        self.eng.create(machine, eid, project_id=self.prj, actor=SVC, idempotency_key="c", data=k5_entity(machine, data))
         self.set(machine, eid, state)
         return eid
 
@@ -130,7 +134,7 @@ def test_accepted_graph_commits_all_tasks_and_they_are_scheduled(w):
                    objectives=["o1", "o2"])
     t = w.tasks()
     a, b, d = (t[i] for i in ids)
-    assert thaw(b.data["depends_on"]) == [a.entity_id] and a.data["created_by"] == w.planner
+    assert thaw(b.data["depends_on"]) == [a.entity_id] and thaw(a.data["created_by"]) == {"id": w.planner, "kind": "agent_role"}
     assert a.data["workspace"] == "rw" and d.data["workspace"] == "ro"
     assert a.data["authorization_basis"]["kind"] == "APPROVED_REQUIREMENTS"
     w.set("project", w.prj, "IMPLEMENTATION")
@@ -139,6 +143,7 @@ def test_accepted_graph_commits_all_tasks_and_they_are_scheduled(w):
 
 
 def test_cycles_including_existing_tasks_are_rejected(w):
+    """Proves AT-FR-TG-01: a proposal with a cycle is rejected with a validation error (Rejected), nothing committed."""
     assert "cycle" in rejected(w, [w.item("a", deps=["b"]), w.item("b", deps=["a"])])
     assert "cycle" in rejected(w, [w.item("a", deps=["a"])])
     (x,) = w.submit([w.item("x")])
@@ -147,12 +152,13 @@ def test_cycles_including_existing_tasks_are_rejected(w):
 
 
 def test_dangling_dependencies_are_rejected(w):
+    """Proves AT-FR-TG-01: dangling dependencies (unknown, ended, other project) are rejected with a validation error."""
     assert "dangling" in rejected(w, [w.item("a", deps=["nope"])])
     dead = w.new("task", "CANCELLED", kind="DESIGN", role="planner", depends_on=[])
     assert "dangling" in rejected(w, [w.item("a", deps=[dead])])
     other_project_task = new_id("tsk")
     w.eng.create("task", other_project_task, project_id=new_id("prj"), actor=SVC, idempotency_key="c",
-                 data={"kind": "DESIGN", "depends_on": []})
+                 data=k5_task(**{"kind": "DESIGN", "depends_on": []}))
     assert "dangling" in rejected(w, [w.item("a", deps=[other_project_task])])
 
 
@@ -171,6 +177,7 @@ def test_dangling_dependencies_are_rejected(w):
     ({"repairs_incident": "inc_01M9MRT67F3AF3YG7ZXSA47NTW"}, "R31"),
 ])
 def test_untraced_or_unauthorised_tasks_are_rejected(w, over, why):
+    """Proves AT-FR-TG-01: specification-bound tasks without approved requirement links are rejected with a validation error."""
     if over.get("acceptance_criteria_refs") == ["SELF.AC9"]:
         over = {"acceptance_criteria_refs": [f"{w.req}.AC9"]}           # the linked requirement has AC1, AC2 only
     assert why in rejected(w, [w.item("a", **over)])
@@ -183,6 +190,7 @@ def test_stale_or_old_requirement_versions_are_untraced(w):
 
 
 def test_pre_specification_tasks_need_the_accepted_request(w):
+    """Proves AT-FR-TG-01: a pre-specification task without the accepted project request is rejected with a validation error."""
     w.submit([w.item("e", kind="ELICITATION", requirement_refs=[])])
     w.set("project", w.prj, request_accepted=False)
     assert "accepted project request" in rejected(w, [w.item("e", kind="ELICITATION", requirement_refs=[])])
@@ -276,5 +284,12 @@ def test_a_planner_can_raise_a_task_risk_class_but_never_lower_it_below_the_proj
 
 
 def test_a_project_without_a_known_risk_class_admits_no_task(w):
-    w.set("project", w.prj, risk_class="UNASSESSED")
+    # FR-DT-01: a K5 project's risk class is LOW..CRITICAL; another is refused at write and nothing is committed
+    p = w.proj("project", w.prj)
+    with pytest.raises(EntitySchemaViolation, match="risk_class"):
+        w.set("project", w.prj, risk_class="UNASSESSED")
+    assert w.proj("project", w.prj) == p
+    with w.store.transaction() as u:                         # a project a store held before the K5 check
+        u.projections.put(dataclasses.replace(p, data=freeze({**thaw(p.data), "risk_class": "UNASSESSED"})),
+                          expected_version=p.version)
     assert "risk class" in rejected(w, [w.item("a")])

@@ -11,6 +11,7 @@ from asmh.core.statemachines import k2
 from asmh.core.transitions import Command, rebuild
 from asmh.sched.api import CONTROL_PLANE, ProjectLifecycle, Replanner, TaskRunEffects, task_dependencies
 from asmh.sched.leases import LeaseManager
+from tests.dev.k5_fixtures import k5_entity, k5_project, k5_requirement, k5_run, k5_task
 
 K2 = k2()
 SVC = {"id": "svc", "kind": "service"}
@@ -48,13 +49,13 @@ class World:
         self.eng = TransitionEngine(self.store, guards=guards, effects=effects)
         self.prj = new_id("prj")
         self.eng.create("project", self.prj, project_id=self.prj, actor=SVC, idempotency_key="c",
-                        data={"request_accepted": True, "on_hold": False})
+                        data=k5_project(**{"request_accepted": True, "on_hold": False}))
 
     def set(self, machine, eid, state=None, **data):
         p = self.get(machine, eid)
         with self.store.transaction() as u:
             self.eng._write_entity(u, Command(machine, eid, "", 0, SVC, "", self.prj), machine, eid,
-                                   state or p.state, {**thaw(p.data), **data}, p.version, causation_id=None,
+                                   state or p.state, k5_entity(machine, {**thaw(p.data), **data}, state or p.state), p.version, causation_id=None,
                                    note="fixture")
 
     def get(self, machine, eid):
@@ -64,15 +65,18 @@ class World:
     def requirement(self, version=1):
         r = new_id("req")
         self.eng.create("requirement", r, project_id=self.prj, actor=SVC, idempotency_key="c",
-                        data={"version": version, "criteria": [f"{r}.AC1"]})
+                        data=k5_requirement(**{"version": version, "criteria": [f"{r}.AC1"]}))
         self.set("requirement", r, "APPROVED")
         return r
 
     def task(self, state="PENDING", *, refs=(), deps=(), dependency_refs=(), **extra):
         t = new_id("tsk")
         self.eng.create("task", t, project_id=self.prj, actor=SVC, idempotency_key="c",
-                        data={"kind": "IMPLEMENTATION", "role": "builder", "requirement_refs": list(refs),
-                              "depends_on": list(deps), "dependency_refs": list(dependency_refs), **extra})
+                        # no refs given: the K5 fixture's own approved-requirement reference (FR-DT-01: a build task
+                        # always cites one), which no test here changes
+                        data=k5_task(**{"kind": "IMPLEMENTATION", "role": "builder",
+                                        **({"requirement_refs": list(refs)} if refs else {}),
+                                        "depends_on": list(deps), "dependency_refs": list(dependency_refs), **extra}))
         if state != "PENDING":
             self.set("task", t, state)
         return t
@@ -80,7 +84,7 @@ class World:
     def approval(self, binds_ids, state="GRANTED", machine="approval"):
         a = new_id("apr")                                         # waivers are approval records (K5)
         self.eng.create(machine, a, project_id=self.prj, actor=SVC, idempotency_key="c",
-                        data={"binds_ids": list(binds_ids)})
+                        data=k5_entity(machine, {"binds_ids": list(binds_ids)}))
         self.set(machine, a, state)
         return a
 
@@ -90,7 +94,7 @@ class World:
     def planning_tasks(self):
         with self.store.read() as u:
             return [t for t in u.projections.list("task") if t.data.get("project_id") == self.prj
-                    and t.data.get("kind") == "PLANNING" and t.data.get("created_by") == CONTROL_PLANE]
+                    and t.data.get("kind") == "PLANNING" and thaw(t.data.get("created_by")) == {"id": CONTROL_PLANE, "kind": "service"}]
 
     def supersede(self, req):
         return self.eng.transition(Command("requirement", req, "Q04", self.get("requirement", req).version, OWNER,
@@ -186,7 +190,7 @@ def test_a_live_run_is_stopped_in_the_same_transaction_and_the_lease_revoked():
     req = w.requirement()
     t = w.task("PENDING", refs=[REF(req)])
     run = new_id("run")
-    w.eng.create("execution_run", run, project_id=w.prj, actor=SVC, idempotency_key="c", data={"task_id": t})
+    w.eng.create("execution_run", run, project_id=w.prj, actor=SVC, idempotency_key="c", data=k5_run(t, **{"task_id": t}))
     w.set("execution_run", run, "RUNNING")
     w.set("task", t, "RUNNING", current_run_id=run, lease_token=4, lease_id=f"{t}#4", lease_expires=9e12)
     w.supersede(req)

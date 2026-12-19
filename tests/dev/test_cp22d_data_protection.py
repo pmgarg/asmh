@@ -22,6 +22,7 @@ from tests.dev.conftest import *  # noqa: F401,F403
 from tests.dev.test_integration_flow import Clock, Platform, store  # noqa: F401 (fixture)
 from tests.dev.test_production_runner import conducted  # noqa: F401 (fixture)
 from tests.dev.test_trial_results import p  # noqa: F401 (fixture: the protocol)
+from tests.dev.k5_fixtures import k5_project
 
 CUSTODIAN_KEY = bytes(range(32))           # synthetic test key (never a deployment key)
 
@@ -36,8 +37,8 @@ def plane(tmp_path, identity_keys):
     p = Platform(store, Clock())
     pid = new_id("prj")
     p.eng.create("project", pid, project_id=pid, actor=SVC, idempotency_key="c",
-                 data={"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}})
+                 data=k5_project(**{"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}}))
     signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST)
     return p, pid, signer, tmp_path
 
@@ -54,7 +55,10 @@ def _compose(plane, **kw):
 
 # ------------------------------------------------------------------------------------- (1) data-class tagging
 def test_the_state_store_refuses_an_unclassified_write_once_data_protection_is_composed(plane):
-    """Pre-fix: the plane's state store accepted any record type without a data class (no error raised)."""
+    """Pre-fix: the plane's state store accepted any record type without a data class (no error raised).
+
+    Proves AT-NFR-PR-01 on the composed plane: a write with no data class, with a tag that is not a K5 data class, or
+    of the SECRET class is rejected by the plane's state store and nothing is stored."""
     from tests.dev.test_integration_flow import SVC
     p, pid, _, _ = plane
     _compose(plane)

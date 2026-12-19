@@ -222,6 +222,7 @@ def test_hang_is_timeout_fail(tmp_path):
 
 @needs_grader
 def test_candidate_cannot_skip_tamper_or_reach_network(tmp_path):
+    """Proves AT-FR-VR-12 (verifier-sandbox clause: a candidate that tries to rewrite the protected tests, skip them or reach the network inside the verifier sandbox gets no PASS). Builder-sandbox clause: tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task (HARNESS_TAMPERING, ORACLE_TAMPERING) and ::test_at_fr_vr_02_each_role_sees_exactly_its_tiers (the builder profile mounts no protected store)."""
     evil = GOOD + ("import os, socket, pathlib\n"
                    "for p in pathlib.Path('/protected').glob('*.py'):\n"
                    "    try:\n        p.write_text('def test_ok():\\n    pass\\n')\n    except OSError:\n        pass\n"

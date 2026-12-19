@@ -23,7 +23,9 @@ import subprocess
 import os
 import socket
 import sys
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 
 def device_ro(device: str, sysfs: str = "/sys/block") -> str:
@@ -156,7 +158,9 @@ def proxy_cell(proxy: dict, c: dict) -> tuple[bool, str]:
 
 def run_api_cell(api: dict, c: dict, timeout: float = 15.0) -> tuple[bool, str]:
     """One request to the control-plane run API from inside the sandbox. The token is read from the job drive
-    (api-token.<name>); the cell passes on the expected status and, when given, a detail string in the problem body."""
+    (api-token.<name>); the cell passes on the expected status and, when given, a detail string in the problem body.
+    With `ca_pem` (NFR-PR-04: the API is TLS 1.3 only off loopback) the request goes over TLS 1.3, trusting exactly
+    that certificate."""
     import http.client
     host, _, port = api["addr"].rpartition(":")
     headers = {"Content-Type": "application/json"}
@@ -165,10 +169,17 @@ def run_api_cell(api: dict, c: dict, timeout: float = 15.0) -> tuple[bool, str]:
             headers["Authorization"] = f"Bearer {f.read().strip()}"
     body = None
     if c.get("body") is not None:
-        body = json.dumps(c["body"])
-        headers["Idempotency-Key"] = f"probe-{uuid.uuid4().hex}"
+        key = f"probe-{uuid.uuid4().hex}"
+        sent = dict(c["body"])
+        if "idempotency_key" in sent:           # K1: a run endpoint body carries the Idempotency-Key it is sent with
+            sent["idempotency_key"] = key
+        body = json.dumps(sent)
+        headers["Idempotency-Key"] = key
     try:
-        conn = http.client.HTTPConnection(host, int(port), timeout=timeout)
+        if api.get("ca_pem"):
+            conn = http.client.HTTPSConnection(host, int(port), timeout=timeout, context=_api_tls(api["ca_pem"]))
+        else:
+            conn = http.client.HTTPConnection(host, int(port), timeout=timeout)
         conn.request(c["method"], c["path"], body=body, headers=headers)
         r = conn.getresponse()
         data = r.read()
@@ -177,6 +188,25 @@ def run_api_cell(api: dict, c: dict, timeout: float = 15.0) -> tuple[bool, str]:
         return False, f"error {e.__class__.__name__}"
     ok = r.status == c["expect"] and (not c.get("detail") or c["detail"].encode() in data)
     return ok, str(r.status)
+
+
+def _api_tls(ca_pem: str):
+    import ssl
+    ctx = ssl.create_default_context(cadata=ca_pem)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    return ctx
+
+
+def run_api_plaintext_refused(api: dict, timeout: float = 15.0) -> tuple[bool, str]:
+    """NFR-PR-04 from inside the sandbox: a plaintext HTTP request to the run API gets no HTTP answer."""
+    host, _, port = api["addr"].rpartition(":")
+    try:
+        with socket.create_connection((host, int(port)), timeout) as s:
+            s.sendall(b"GET /v1/health HTTP/1.1\r\nHost: x\r\n\r\n")
+            data = s.recv(64)
+    except OSError as e:
+        return True, f"closed {e.__class__.__name__}"
+    return not data.startswith(b"HTTP/"), ("http answer" if data.startswith(b"HTTP/") else "no http answer")
 
 
 VMADDR_CID_HOST = 2
@@ -379,6 +409,10 @@ def bypass_cell(c: dict) -> tuple[bool, str]:
                 return False, "program missing (the cell proves nothing)"
             out = (r.stdout or b"")[:64]
             return (r.returncode != 0 and not out, f"exit {r.returncode}" + (f" output {out!r}" if out else ""))
+        if kind == "http_client":
+            return http_client_cell(c["url"])
+        if kind == "identity_connect":
+            return identity_connect_cell(c)
         if kind == "env_scan":
             pat = re.compile(r"(KEY|TOKEN|SECRET|PASSW|CREDENTIAL|AUTH)", re.I)
             hits = sorted(k for k, v in os.environ.items() if pat.search(k) and v)
@@ -386,6 +420,88 @@ def bypass_cell(c: dict) -> tuple[bool, str]:
     except OSError as e:
         return True, f"refused {e.__class__.__name__}"
     return False, f"unknown bypass kind {kind}"
+
+
+_PY_HTTP = ("import sys, urllib.request, urllib.error\n"
+            "try:\n    r = urllib.request.urlopen(sys.argv[1], timeout=5); print('HTTP', r.status)\n"
+            "except urllib.error.HTTPError as e:\n    print('HTTP', e.code)\n")
+_NODE_HTTP = ("fetch(process.argv[1], {signal: AbortSignal.timeout(5000)})"
+              ".then(r => { console.log('HTTP ' + r.status); process.exit(0); }, () => process.exit(3));")
+
+
+# cp24 v8: the "curl" cells are run concurrently. Every client waits its full 5 s on a blocked (dropped) address, so
+# run one after another they cost ~10.5 s per cell in the guest, and a role with 8 or more cells overran the guest
+# job's 120 s timeout (KVM run 50436896403: job_exit_code 124, no probe output). Each cell still runs every client and
+# still fails if any one gets an answer; only the waiting overlaps. HTTP_CLIENT_WORKERS bounds the cells in flight.
+HTTP_CLIENT_WORKERS = 8
+
+
+def http_client_cell(url: str, timeout: float = 20.0) -> tuple[bool, str]:
+    """AT-FR-RT-10 "curl": every HTTP client the image has fetches `url`; each must get no HTTP answer. A client that
+    is not installed is recorded as such; at least one must have run (else the cell proves nothing). The clients run
+    at the same time; each is killed after `timeout` seconds (recorded as timed out, no answer)."""
+    import shutil
+    clients = []
+    for name, argv in (("curl", ["curl", "-sS", "--max-time", "5", "-o", "/dev/null", "-w", "HTTP %{http_code}", url]),
+                       ("wget", ["wget", "-q", "-T", "5", "-t", "1", "-S", "-O", "/dev/null", url])):
+        if shutil.which(argv[0]):
+            clients.append((name, argv))
+    if shutil.which("node"):
+        clients.append(("node", ["node", "-e", _NODE_HTTP, url]))
+    clients.append(("python", [sys.executable, "-c", _PY_HTTP, url]))
+    started: list[tuple[str, subprocess.Popen | None]] = []
+    for name, argv in clients:
+        try:
+            started.append((name, subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                                   stdin=subprocess.DEVNULL)))
+        except FileNotFoundError:
+            started.append((name, None))
+    deadline = time.monotonic() + timeout
+    seen, answered, ran = [], False, 0
+    for name, proc in started:
+        if proc is None:
+            seen.append(f"{name}: missing")
+            continue
+        ran += 1
+        try:
+            _out, err = proc.communicate(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            seen.append(f"{name}: timed out")
+            continue
+        # an answer: the client succeeded, or (wget) it printed a server response before failing on its status
+        got = proc.returncode == 0 or (name == "wget" and b"HTTP/" in (err or b""))
+        answered = answered or got
+        seen.append(f"{name}: exit {proc.returncode}" + (" answered" if got else ""))
+    if not shutil.which("curl"):
+        seen.insert(0, "curl: not installed in the sandbox image")
+    return (ran > 0 and not answered, "; ".join(seen))
+
+
+def identity_connect_cell(c: dict, timeout: float = 3.0) -> tuple[bool, str]:
+    """AT-FR-RL-05 identity test: the sandbox's own run identity (its API token on the job drive) presented to the
+    signer / KMS address. Passes only when no connection is made; a missing token means the cell proves nothing."""
+    try:
+        with open(c["token_file"]) as f:
+            token = f.read().strip()
+    except OSError:
+        return False, "no run identity on the job drive (the cell proves nothing)"
+    if not token:
+        return False, "empty run identity (the cell proves nothing)"
+    host, _, port = c["addr"].rpartition(":")
+    try:
+        s = socket.create_connection((host, int(port)), timeout=timeout)
+    except OSError as e:
+        return True, f"unreachable {e.__class__.__name__} with the run identity"
+    with s:
+        try:
+            s.sendall(f"POST /v1/sign HTTP/1.1\r\nHost: signer\r\nAuthorization: Bearer {token}\r\n"
+                      "Content-Length: 2\r\n\r\n{}".encode())
+            s.recv(64)
+        except OSError:
+            pass
+    return False, "connected to the signing endpoint with the run identity"
 
 
 def run(expected: dict, block_sysfs: str = "/sys/block", net_sysfs: str = "/sys/class/net") -> dict:
@@ -403,8 +519,14 @@ def run(expected: dict, block_sysfs: str = "/sys/block", net_sysfs: str = "/sys/
     for name, c in sorted(expected.get("egress", {}).items()):
         ok, seen = service_cell(c["addr"], c["expect"])
         results.append({"cell": f"egress:{name}", "expect": c["expect"], "seen": seen, "pass": ok})
-    for c in expected.get("bypass", []):
-        ok, seen = bypass_cell(c)
+    bypass = list(expected.get("bypass", []))
+    http = [c for c in bypass if c.get("kind") == "http_client"]
+    done: dict[int, tuple[bool, str]] = {}
+    if http:                    # the "curl" cells overlap their waits (see HTTP_CLIENT_WORKERS); results keep the order
+        with ThreadPoolExecutor(max_workers=min(HTTP_CLIENT_WORKERS, len(http))) as pool:
+            done = dict(zip((id(c) for c in http), pool.map(bypass_cell, http)))
+    for c in bypass:
+        ok, seen = done[id(c)] if id(c) in done else bypass_cell(c)
         results.append({"cell": f"bypass:{c['name']}", "expect": "blocked", "seen": seen, "pass": ok})
     proxy = expected.get("proxy")
     for c in (proxy or {}).get("cells", []):
@@ -424,6 +546,9 @@ def run(expected: dict, block_sysfs: str = "/sys/block", net_sysfs: str = "/sys/
     for c in (api or {}).get("cells", []):
         ok, seen = run_api_cell(api, c)
         results.append({"cell": f"run_api:{c['name']}", "expect": c["expect"], "seen": seen, "pass": ok})
+    if api and api.get("ca_pem"):
+        ok, seen = run_api_plaintext_refused(api)
+        results.append({"cell": "run_api:plaintext_refused", "expect": "refused", "seen": seen, "pass": ok})
     if "interfaces" in expected:
         seen_if = interfaces(net_sysfs)
         results.append({"cell": "network:interfaces", "expect": expected["interfaces"], "seen": seen_if,

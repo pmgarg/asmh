@@ -17,10 +17,11 @@ from asmh.core.api import RELEASE_INTENTS
 from asmh.core.statemachines import k2
 from asmh.core.store import InMemoryStateStore, SqliteStateStore
 from asmh.core.transitions import Command, TransitionEngine, rebuild
-from asmh.policy.api import (APPROVER_ROLES, ApprovalGuards, ApprovalRequired, ApprovalService, Directory,
+from asmh.policy.api import (APPROVER_ROLES, ApprovalGuards, approval_operator_overlay, ApprovalRequired, ApprovalService, Directory,
                              PolicyEngine, PolicyEnforcementPoint, RejectionLimitReached, binds_digest,
                              canonical_binds, dispatch_by_machine, make_effects, non_waivable, policy_scope_binds)
 from tests.dev.policy_fixtures import HUMAN, PRJ, RUN, action_input
+from tests.dev.k5_fixtures import k5_entity, k5_requirement, k5_task
 
 K2 = k2()
 RELEASE_KINDS = ("RELEASE", "STAGING_DEPLOY")
@@ -136,7 +137,12 @@ class World:
             guards[name] = dispatch_by_machine(name, parts)
         effects = {e: (lambda ctx: None) for e in IN_TXN}
         effects.update(make_effects(providers, clock=self.clock))
-        self.engine = TransitionEngine(store, guards=guards, effects=effects)
+        # FR-DT-01: as the control plane composes it, approvals and waivers decided by the evaluation operator are
+        # validated against the owner-approved CR-0012 overlay, and Q02 records the approver of the current SPEC approval
+        self.engine = TransitionEngine(store, guards=guards, effects=effects,
+                                       entity_overlays={"approval": approval_operator_overlay,
+                                                        "waiver": approval_operator_overlay})
+        self.engine.state_recorders["Q02"] = self.g.spec_approver
         self.svc = ApprovalService(self.engine, clock=self.clock)
 
     def state(self, machine, eid):
@@ -146,7 +152,7 @@ class World:
     def requirement(self, version=1):
         rid = new_id("req")
         self.binds["requirement"][rid] = {"requirement_versions": [{"id": rid, "version": version}]}
-        self.engine.create("requirement", rid, project_id=PRJ, actor=SVC, idempotency_key="c")
+        self.engine.create("requirement", rid, project_id=PRJ, actor=SVC, idempotency_key="c", data=k5_requirement())
         return rid
 
     def ask(self, kind="SPEC", subject=None, requested_by=H("pat"), **kw):
@@ -272,7 +278,7 @@ def test_reviewer_rule_applies_to_release_records(w):
     p = w.state("approval", rid)
     with w.store.transaction() as u:
         w.engine._write_entity(u, Command("approval", rid, "", p.version, SVC, "", PRJ), "approval", rid, "REQUESTED",
-                               {**dict(p.data), "kind": "RELEASE", "required_role": "release_manager"}, p.version,
+                               k5_entity("approval", {**dict(p.data), "kind": "RELEASE", "required_role": "release_manager"}, "REQUESTED"), p.version,
                                causation_id=None, note="test fixture")
     with guard_fails("reviewed"):
         w.svc.grant(rid, H("rita"), w.svc.record(rid)["binds_digest"])
@@ -432,7 +438,7 @@ def test_effect_refuses_a_payload_that_disagrees(w, bad):
 
 def test_effect_without_a_binds_provider_refuses_the_whole_transition(w):
     req = new_id("req")
-    w.engine.create("requirement", req, project_id=PRJ, actor=SVC, idempotency_key="c")   # no binds registered
+    w.engine.create("requirement", req, project_id=PRJ, actor=SVC, idempotency_key="c", data=k5_requirement())   # no binds registered
     with pytest.raises(Unavailable, match="binds provider"):
         w.engine.transition(Command("requirement", req, "Q01", 1, SVC, "q01", PRJ))
     assert w.state("requirement", req).state == "DRAFT"
@@ -441,10 +447,10 @@ def test_effect_without_a_binds_provider_refuses_the_whole_transition(w):
 def test_escalation_create_then_owner_reopens_the_task(w):
     t = new_id("tsk")
     w.binds["task"][t] = {}
-    w.engine.create("task", t, project_id=PRJ, actor=SVC, idempotency_key="c")
+    w.engine.create("task", t, project_id=PRJ, actor=SVC, idempotency_key="c", data=k5_task())
     with w.store.transaction() as u:
         cur = u.projections.get("task", t)
-        w.engine._write_entity(u, Command("task", t, "", 1, SVC, "", PRJ), "task", t, "FAILED_RETRYABLE", cur.data,
+        w.engine._write_entity(u, Command("task", t, "", 1, SVC, "", PRJ), "task", t, "FAILED_RETRYABLE", k5_entity("task", cur.data, "FAILED_RETRYABLE"),
                                1, causation_id=None, note="fixture state")
     w.engine.transition(Command("task", t, "T15", 2, SVC, "t15", PRJ))
     p = w.state("task", t)
@@ -466,7 +472,7 @@ def test_escalation_on_an_indeterminate_side_effect_intent(w, tid):
     with w.store.transaction() as u:
         cur = u.projections.get("side_effect_intent", i)
         w.engine._write_entity(u, Command("side_effect_intent", i, "", 1, SVC, "", PRJ), "side_effect_intent", i,
-                               "UNKNOWN", cur.data, 1, causation_id=None, note="fixture state")
+                               "UNKNOWN", k5_entity("side_effect_intent", cur.data, "UNKNOWN"), 1, causation_id=None, note="fixture state")
     w.engine.transition(Command("side_effect_intent", i, tid, 2, SVC, "esc", PRJ))
     p = w.state("side_effect_intent", i)
     assert p.state == "MISMATCH"

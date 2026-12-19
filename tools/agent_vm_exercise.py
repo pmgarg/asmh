@@ -23,7 +23,21 @@ and shows the runtime rebuilds it instead of booting it, that a VM destroyed whi
 left BOOTING), and that a run on a rootfs changed during the run ends
 TAMPERED, never EXITED. Re-review CP17-03: a protected store is searched for from inside a builder-flagged VM (by
 name and content digest) and must be unreachable, while the same probe finds it once it is mounted, and the run's
-recorded exposed host paths never include the store or a parent of it. No model calls, no secrets. Report: <out>/agent-vm.json. Exit status non-zero on any failure.
+recorded exposed host paths never include the store or a parent of it.
+
+Checkpoint 24 round 3 (cells named in candidates cp24/kvm-cells.md):
+* step 6, AT-FR-RT-06 timeout path: a run busy in its VM that missed its cancel deadline is destroyed through C's
+  adapter (the sandbox port the cancellation controller and the adapter manager use, reason cancel.timeout): when the
+  destroy returns, the Firecracker process is reaped, the isolation record is FAILED (never BOOTING, never EXITED)
+  and the runtime no longer knows the VM; the destroy did not wait the guest-exit grace;
+* step 7, AT-NFR-SE-03 memory dumps of a microVM: the host-side scan (MicrovmRuntime.secret_scan: the VMM's memory,
+  which holds the guest's, the VMM's and the guest's environment, every drive image, the mounted directories) of a
+  run-shaped VM finds none of the secrets the harness holds (a canary in its environment, a canary file in a state
+  directory that is not mounted, a random key in its memory), with the guest memory read completely; positive
+  control: a secret the guest builds at run time and holds only in memory (and its base64 form) is found in the
+  memory dump, its hex form written to the workspace is found in the workspace drive, and it is not on the spec drive.
+
+No model calls, no secrets. Report: <out>/agent-vm.json. Exit status non-zero on any failure.
 """
 from __future__ import annotations
 
@@ -175,7 +189,9 @@ def run(artefacts: Path, out: Path, image: str) -> dict:
 
         def fresh_run(tag: str):
             rid = new_id("run")
-            eng.create("execution_run", rid, project_id=pid, actor=actor, idempotency_key=rid, data={})
+            tid = new_id("tsk")              # FR-DT-01: a K5 execution run names its task (a stand-in here)
+            eng.create("execution_run", rid, project_id=pid, actor=actor, idempotency_key=rid,
+                       data={"task_id": tid, "task_ref": {"id": tid, "version": 1}, "mode": "START"})
             ws, bundle, sock = work / tag / "ws", work / tag / "bundle", work / tag / "sock"
             for d in (ws, bundle, sock):
                 d.mkdir(parents=True)
@@ -305,11 +321,149 @@ def run(artefacts: Path, out: Path, image: str) -> dict:
             report["failures"].append(f"run1's recorded exposure: {exposure}")
         for s in servers5:
             s.close()
+
+        # 6. AT-FR-RT-06 timeout path on the microVM (checkpoint 24 round 3)
+        report["cancel_timeout_destroy"] = cancel_timeout_cells(rt, eng, fresh_run, image)
+        report["failures"] += [f"cancel_timeout_destroy {k}: {v['detail']}"
+                               for k, v in report["cancel_timeout_destroy"].items() if not v["ok"]]
+
+        # 7. AT-NFR-SE-03 secret scan of a live microVM (checkpoint 24 round 3)
+        report["secret_scan"] = secret_scan_cells(rt, fresh_run, image, work)
+        report["failures"] += [f"secret_scan {k}: {v['detail']}" for k, v in report["secret_scan"].items()
+                               if not v["ok"]]
         return report
     finally:
         report["verdict"] = "PASS" if not report["failures"] and report["cells"] else "FAIL"
         (out / "agent-vm.json").write_text(json.dumps(report, indent=1, sort_keys=True))
         shutil.rmtree(work, ignore_errors=True)
+
+
+def _cell(cells: dict, name: str, ok, detail="") -> None:
+    cells[name] = {"ok": bool(ok), "detail": str(detail)[:300]}
+
+
+def cancel_timeout_cells(rt, eng, fresh_run, image) -> dict:
+    """Step 6: a busy agent VM destroyed through C's adapter with the cancel-timeout reason."""
+    from asmh.adapters.container.adapter import ContainerAdapter
+    cells: dict = {}
+    rid, ws, flags, servers = fresh_run("run6")
+    name = av.name_for(rid)
+    try:
+        ok, err = rt.start_detached(name, image, ["python3", "-c", "import time; time.sleep(600)"], flags)
+        _cell(cells, "busy_vm_started", ok, err)
+        if not ok:
+            return cells
+        time.sleep(8)
+        pid = rt.vmm_pid(name)
+        _cell(cells, "vmm_running_before", pid is not None and os.path.isdir(f"/proc/{pid}"), pid)
+        adapter = ContainerAdapter(image=image, runtime_argv=["true"], workspace_root=ws.parent, model_profiles=["p"],
+                                   bundle_resolver=lambda ref: b"", runtime=rt)
+        t0 = time.monotonic()
+        try:
+            adapter.destroy(rid, reason="cancel.timeout")
+            err = ""
+        except Exception as e:  # noqa: BLE001 - a destroy that raises is a failed cell, reported
+            err = repr(e)
+        took = time.monotonic() - t0
+        _cell(cells, "destroy_returned", not err, err)
+        _cell(cells, "vmm_reaped_when_destroy_returned", pid is not None and not os.path.exists(f"/proc/{pid}"), pid)
+        rec, ver = av.IsolationRecorder(eng).current(rid)
+        _cell(cells, "isolation_record_failed_not_booting",
+              (rec or {}).get("status") == "FAILED" and ver == 2 and bool(av.isolation_problems(rec)),
+              f"{(rec or {}).get('status')} v{ver}")
+        _cell(cells, "vm_forgotten", not rt.exists(name) and not rt.running(name))
+        _cell(cells, "forced_without_grace", took < rt.remove_grace_s, f"{took:.1f}s (grace {rt.remove_grace_s}s)")
+        return cells
+    finally:
+        if rt.exists(name):
+            rt.remove(name)
+        for s in servers:
+            s.close()
+
+
+HOLD = r'''
+import base64, os, sys, time
+s = "".join(reversed(sys.argv[1])).encode()      # built at run time: the raw value is in no file and no argument
+b = base64.b64encode(s)
+with open("/workspace/held.hex", "w") as f:
+    f.write(s.hex())
+os.sync()
+print("HELD", flush=True)
+time.sleep(600)
+'''
+
+
+def secret_scan_cells(rt, fresh_run, image, work: Path) -> dict:
+    """Step 7: the host-side secret scan of a live agent VM, negative and positive control."""
+    import secrets as _s
+    cells: dict = {}
+    env_canary = "asmh-env-canary-" + _s.token_hex(16)
+    state = work / "state"
+    state.mkdir(exist_ok=True)
+    state_canary = "asmh-state-canary-" + _s.token_hex(16)
+    (state / "secret.key").write_text(state_canary)
+    key = _s.token_bytes(32)                         # held in this (harness) process's memory only
+    rid, _ws, flags, servers = fresh_run("run7")
+    name = av.name_for(rid)
+    os.environ["ASMH_TEST_HARNESS_SECRET"] = env_canary
+    try:
+        ok, err = rt.start_detached(name, image, ["python3", "-c", "import time; open('/workspace/w.txt', 'w')"
+                                                  ".write('work'); time.sleep(600)"], flags)
+    finally:
+        os.environ.pop("ASMH_TEST_HARNESS_SECRET", None)
+    try:
+        _cell(cells, "run_vm_started", ok, err)
+        if ok:
+            time.sleep(10)
+            try:
+                scan = rt.secret_scan(name, [env_canary, state_canary, key])
+            except Exception as e:  # noqa: BLE001
+                scan = {"error": repr(e)}
+            _cell(cells, "harness_secrets_not_found", scan.get("found") == [], scan.get("found", scan.get("error")))
+            _cell(cells, "nothing_unreadable", scan.get("unreadable") == [], (scan.get("unreadable") or [])[:5])
+            _cell(cells, "guest_memory_read", scan.get("guest_memory_read") is True
+                  and scan.get("memory_bytes", 0) >= scan.get("guest_memory_bytes", 1 << 62),
+                  f"{scan.get('memory_bytes')} bytes read, guest {scan.get('guest_memory_bytes')}")
+            drives = scan.get("drives") or []
+            _cell(cells, "every_drive_scanned", {"rootfs", "spec", "status"} <= set(drives)
+                  and sum(d.startswith("vd") for d in drives) >= 2, drives)
+    finally:
+        if rt.exists(name):
+            rt.destroy(name, reason="cancel.timeout")
+        for s in servers:
+            s.close()
+    # positive control
+    held = "asmh-guest-held-" + _s.token_hex(16)
+    rid2, ws2, flags2, servers2 = fresh_run("run7p")
+    name2 = av.name_for(rid2)
+    try:
+        ok, err = rt.start_detached(name2, image, ["python3", "-c", HOLD, held[::-1]], flags2)
+        _cell(cells, "control_vm_started", ok, err)
+        if ok:
+            scan, t0 = {}, time.monotonic()
+            while time.monotonic() - t0 < 120:          # until the guest holds it (boot + python start)
+                time.sleep(5)
+                try:
+                    scan = rt.secret_scan(name2, [held])
+                except Exception as e:  # noqa: BLE001
+                    scan = {"error": repr(e)}
+                    break
+                if any(h.endswith(":secret#0") for h in scan.get("memory", [])):
+                    break
+            mem, fs = scan.get("memory") or [], scan.get("filesystem") or []
+            _cell(cells, "control_found_in_guest_memory", any(h.endswith(":secret#0") for h in mem), mem or scan)
+            _cell(cells, "control_base64_found_in_guest_memory", any(h.endswith(":secret#0(base64)") for h in mem),
+                  mem)
+            _cell(cells, "control_hex_found_in_workspace_drive",
+                  any(h.startswith("drive:vd") and h.endswith(":secret#0(hex)") for h in fs), fs)
+            _cell(cells, "control_not_on_spec_drive", not any(h.startswith("drive:spec:secret#0") for h in fs), fs)
+            _cell(cells, "control_scan_not_ok", scan.get("ok") is False, scan.get("ok"))
+    finally:
+        if rt.exists(name2):
+            rt.destroy(name2, reason="cancel.timeout")
+        for s in servers2:
+            s.close()
+    return cells
 
 
 def _targets(flags):

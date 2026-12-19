@@ -33,6 +33,7 @@ from asmh.sched.proposals import ProposalPipeline, design_committers, planner_co
 from tests.dev.test_integration_flow import OWNER, REVIEW, quality_review, REVIEWER, ROOT, SVC, fire_project
 from tests.dev.test_pi_composed import BUDGET, PiPlatform, wait_for
 from tests.dev.test_runflow import MODEL
+from tests.dev.k5_fixtures import k5_project
 
 PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"],
                "max_output_tokens": 128000, "context_window": 1000000}   # run 20: Pi limits come from it
@@ -85,9 +86,9 @@ def start_project(p, request_text: str, *, title: str = "Greenfield product", bu
                                                          "status": "ACCEPTED", "title": title, "text": request_text},
                                 project_id=p.prj, actor=SVC, idempotency_key="req")
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
-                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                 data=k5_project(**{"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
                        "budget": dict(budget or BUDGET), "kind": "GREENFIELD",
-                       "request_ref": request_ref_of(accepted)})       # K5 artifactRef
+                       "request_ref": request_ref_of(accepted)}))       # K5 artifactRef
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     return rid

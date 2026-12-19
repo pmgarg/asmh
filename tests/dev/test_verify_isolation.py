@@ -135,6 +135,7 @@ def test_executor_refuses_before_docker_runs(monkeypatch, tmp_path):
 
 
 def test_chk12_contract_check_passes():
+    """Proves AT-FR-VR-16 (clause: validate_contracts CHK-12 passes)."""
     r = subprocess.run([sys.executable, "tools/run_contract_validator.py", "--checks", "CHK-12"], cwd=ROOT,
                        capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
@@ -256,7 +257,8 @@ def mul(a, b):
 
 @needs_grader
 def test_candidate_sees_only_its_own_criterion_subset(tmp_path):
-    """Positive control: the scan finds the marker in its own criterion's test (ISO-2 allows that subset), so the
+    """Proves AT-FR-VR-16 (clause: a candidate scanning its filesystem and process memory finds no protected test other than the in-process subset of the running criterion).
+    Positive control: the scan finds the marker in its own criterion's test (ISO-2 allows that subset), so the
     scan works; the same scan run for the other criterion never finds it (no other subset, no controller state)."""
     p1 = b"# asmh-MARKER-C1\nfrom calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n"
     st = _store([(C1, p1, "TO-ADD", "IN_PROCESS"), (C2, TVS.PROT2, "TO-MUL", "IN_PROCESS")])
@@ -356,6 +358,7 @@ def _docker(*a, check=False):
 
 @needs_grader
 def test_no_candidate_profile_reaches_the_signing_service(tmp_path):
+    """Proves AT-FR-VR-16 (clause: no candidate profile, in-process or black-box, can reach a signing service; positive control included)."""
     name = "asmh-test-vsigner-" + tmp_path.name[-8:].replace("_", "")
     _docker("run", "-d", "--name", name, SVC.RUNNER_IMAGE, "python", "-I", "-m", "http.server", "9000", check=True)
     try:

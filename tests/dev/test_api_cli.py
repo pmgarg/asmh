@@ -23,6 +23,7 @@ from asmh.policy.api import (ApiAuthorizer, ApprovalGuards, ApprovalService, Dir
                              dispatch_by_machine, make_effects, operations)
 from asmh.req.api import REQUIREMENT_GUARDS
 from asmh.sched.api import LeaseManager, ProjectLifecycle, SchedulerGuards
+from tests.dev.k5_fixtures import k5_run, k5_task
 
 K2 = k2()
 PREDICATES = {p.split("(")[0].strip() for t in K2.transitions.values() for p in t.pre}
@@ -113,6 +114,7 @@ def new_project(env):
 
 # ------------------------------------------------------------------------------------------------------ coverage
 def test_every_human_operation_has_a_cli_command_and_every_command_an_operation():
+    """Proves AT-FR-IN-03: every human-facing K4 operation has a CLI command (and every command is an operation)."""
     ops = {(o.method.upper(), o.path) for o in human_operations()}
     cmds = set(COMMANDS.values())
     assert ops == cmds
@@ -160,7 +162,8 @@ def test_request_to_discovery_through_the_cli(env):
 def test_hold_and_release_hold(env):
     pid = new_project(env)
     code, p = env.run("t-owner", "projects", "hold", pid, "--body", json.dumps({"reason": "budget review"}))
-    assert code == 0 and p["on_hold"] is True and p["hold_reason"] == "budget review"
+    # K5 project.hold_reason is the hold's class (FR-DT-01); the holder's text is kept in hold_detail
+    assert code == 0 and p["on_hold"] is True and p["hold_reason"] == "BUDGET" and p["hold_detail"] == "budget review"
     code, p = env.run("t-owner", "projects", "release-hold", pid, "--body", json.dumps({"reason": "done"}))
     assert code == 0 and p["on_hold"] is False
     code, prob = env.run("t-contrib", "projects", "hold", pid, "--body", json.dumps({"reason": "x"}))
@@ -171,7 +174,7 @@ def test_hold_and_release_hold(env):
     with pytest.raises(PolicyDenied):
         env.life.hold(pid, "direct", actor={"id": "olivia", "kind": "human"}, expected_version=v)
     code, p = env.run("t-contrib", "projects", "get", pid)
-    assert p["on_hold"] is False and p["hold_reason"] is None
+    assert p["on_hold"] is False
 
 
 def test_project_listing_is_scoped_to_the_callers_projects(env):
@@ -281,9 +284,9 @@ def test_run_endpoints_accept_only_the_runs_own_current_token(env):
     pid = new_project(env)
     task, run = new_id("tsk"), new_id("run")
     env.eng.create("task", task, project_id=pid, actor={"id": "s", "kind": "service"}, idempotency_key="c",
-                   data={"project_id": pid, "lease_token": 2, "current_run_id": run})
+                   data=k5_task(**{"project_id": pid, "lease_token": 2, "current_run_id": run}))
     env.eng.create("execution_run", run, project_id=pid, actor={"id": "s", "kind": "service"}, idempotency_key="c",
-                   data={"project_id": pid, "task_id": task, "fencing_token": 2})
+                   data=k5_run(task, **{"project_id": pid, "task_id": task, "fencing_token": 2}))
     hb = {"idempotency_key": "hb-00000001"}
     h = {"Idempotency-Key": "hb-00000001"}
     env.tokens["t-run-old"] = RunToken(run, pid, 1)

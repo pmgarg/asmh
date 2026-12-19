@@ -27,8 +27,9 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
 from asmh.core.enablement import RUNTIME_PHASE, refusal
+from asmh.core.entities import DEFAULT_DATA_CLASS, EntitySchemaViolation, Overlay, check_write, is_core_entity
 from asmh.core.evaluation import evaluation_refusal
-from asmh.core.eventlog import EventDraft
+from asmh.core.eventlog import EventDraft, utc_timestamp
 from asmh.core.frozen import FrozenDict, freeze, thaw
 from asmh.core.interfaces import (AsmhError, Conflict, NotFound, PolicyDenied, PreconditionFailed, Unavailable,
                                   ValidationError,
@@ -240,13 +241,27 @@ class TransitionEngine:
     def __init__(self, store: StateStore, *, guards: Mapping[str, GuardFn], effects: Mapping[str, EffectFn],
                  model: K2Model | None = None, partner_fields: Mapping[tuple[str, str], str] | None = None,
                  partner_resolvers: Mapping[tuple[str, str], Callable[[ReadView, Projection], str | None]] | None = None,
-                 enabled_phase: int = RUNTIME_PHASE):
+                 enabled_phase: int = RUNTIME_PHASE, entity_overlays: Mapping[str, Overlay] | None = None):
         self.store, self.k2 = store, model or k2()
+        # checkpoint 24 (FR-DT-01): every core-entity write is validated against its K5 schema before its event is
+        # appended (asmh.core.entities). `entity_overlays`: owner-approved schema overlays by entity type (CR-0012)
+        self.entity_overlays: dict[str, Overlay] = dict(entity_overlays or {})
+        # FR-DT-01: K5 fields a transition's after-state must record that only the owner of a fact knows, by K2
+        # transition id: fn(view, command, current projection, after-state data) -> keys to set (this transition's fact).
+        # The control plane registers the requirement's approver at Q02 (B: the current SPEC approval's approver) and
+        # Q06 (C: the derivation's approver). None registered: nothing is added and the K5 check decides.
+        self.state_recorders: dict[str, Callable[[ReadView, Command, Projection, Mapping[str, Any]],
+                                                 Mapping[str, Any] | None]] = {}
         self.enabled_phase = enabled_phase          # later phases only in contract tests (asmh.core.enablement)
         self.guards, self.effects = dict(guards), dict(effects)
         self.partner_fields = dict(PARTNER_FIELDS if partner_fields is None else partner_fields)
         self.partner_resolvers = {("project", "release"): promoting_release, **dict(partner_resolvers or {})}
         self._nesting = 0
+        # checkpoint 24 (FR-GT-05): observers run inside EVERY put_record transaction after the record (and the
+        # caller's `then`) is written, each with an EffectContext on the record (same rules as `then`: it may fire
+        # transitions and put entities, never patch the record). The control plane registers the approval re-check:
+        # a live approval or waiver whose subject is the record just versioned is offered A04 / W05 there.
+        self.record_observers: list[EffectFn] = []
         unknown = set(self.effects) - set(self.k2.effect_registry)
         if unknown:
             raise ValidationError(f"effect handlers for effects not in the K2 effect registry: {sorted(unknown)}")
@@ -255,9 +270,28 @@ class TransitionEngine:
             raise ValidationError(f"outbox effects cannot run in the transaction (INV-10): {sorted(outboxed)}")
 
     # ------------------------------------------------------------------------------------------- entities
+    # FR-DT-01: a core-entity write refused by its K5 schema commits nothing and is logged (request.rejected, in its
+    # own transaction after the rollback), on every write path: create, create_many, put_record, record_data, and
+    # transition (whose effects' writes are refused with the transition)
+    def _logged(self, fn: Callable[[], Any], *, actor: Mapping[str, str], project_id: str, what: str, key: str
+                ) -> Any:
+        try:
+            return fn()
+        except EntitySchemaViolation as exc:
+            ext = exc.extensions
+            self._record_rejection(Command(str(ext.get("entity_type", "")), str(ext.get("entity_id", "")), what, 0,
+                                           actor, key, project_id), exc)
+            raise
+
     def create(self, machine: str, entity_id: str, *, project_id: str, actor: Mapping[str, str],
                idempotency_key: str, data: Mapping[str, Any] | None = None) -> TransitionResult:
         """Create an entity in the initial state of its machine (version 1)."""
+        return self._logged(lambda: self._create(machine, entity_id, project_id=project_id, actor=actor,
+                                                 idempotency_key=idempotency_key, data=data),
+                            actor=actor, project_id=project_id, what="create", key=idempotency_key)
+
+    def _create(self, machine: str, entity_id: str, *, project_id: str, actor: Mapping[str, str],
+                idempotency_key: str, data: Mapping[str, Any] | None = None) -> TransitionResult:
         m = self.k2.machine(machine)
         req = record_digest({"create": machine, "entity": entity_id, "project": project_id, "data": thaw(data or {})})
         key = f"{entity_id}:{idempotency_key}"
@@ -279,6 +313,15 @@ class TransitionEngine:
                     actor: Mapping[str, str], idempotency_key: str, scope_id: str,
                     request_digest: str | None = None, check: Callable[[Any], None] | None = None
                     ) -> TransitionResult:
+        return self._logged(lambda: self._create_many(items, project_id=project_id, actor=actor,
+                                                      idempotency_key=idempotency_key, scope_id=scope_id,
+                                                      request_digest=request_digest, check=check),
+                            actor=actor, project_id=project_id, what="create_many", key=idempotency_key)
+
+    def _create_many(self, items: list[tuple[str, str, Mapping[str, Any]]], *, project_id: str,
+                     actor: Mapping[str, str], idempotency_key: str, scope_id: str,
+                     request_digest: str | None = None, check: Callable[[Any], None] | None = None
+                     ) -> TransitionResult:
         """Create several entities (machine, id, data) in their initial states in ONE transaction: all or none
         (an accepted proposal that commits a task graph). Idempotent on (scope_id, idempotency_key).
 
@@ -311,6 +354,14 @@ class TransitionEngine:
     def put_record(self, record_type: str, record_id: str, data: Mapping[str, Any], *, project_id: str,
                    actor: Mapping[str, str], idempotency_key: str, expected_version: int = 0,
                    then: EffectFn | None = None) -> Projection:
+        return self._logged(lambda: self._put_record(record_type, record_id, data, project_id=project_id, actor=actor,
+                                                     idempotency_key=idempotency_key,
+                                                     expected_version=expected_version, then=then),
+                            actor=actor, project_id=project_id, what=f"put_record:{record_type}", key=idempotency_key)
+
+    def _put_record(self, record_type: str, record_id: str, data: Mapping[str, Any], *, project_id: str,
+                    actor: Mapping[str, str], idempotency_key: str, expected_version: int = 0,
+                    then: EffectFn | None = None) -> Projection:
         """A controller-owned record with no K2 lifecycle (merge requests, integration records, ...): one
         hash-chained event carrying the full after-state and a versioned projection under entity_type
         `record:<record_type>` in state RECORDED. Optimistic concurrency on `expected_version` (0 creates);
@@ -335,9 +386,9 @@ class TransitionEngine:
             p, ev_id = self._write_entity(u, cmd, etype, record_id, "RECORDED", {**thaw(data), "project_id": project_id},
                                           expected_version, causation_id=None, note="record put",
                                           idempotency_key=idempotency_key)
-            if then is not None:
+            for fn in ([then] if then is not None else []) + list(self.record_observers):
                 ctx = EffectContext(self, u, cmd, etype, record_id, ev_id, f"record.{record_type}", None)
-                then(ctx)
+                fn(ctx)
                 if ctx._patch:
                     raise ValidationError("a record's `then` may not patch the record (put a new version instead)")
                 p = u.projections.get(etype, record_id)
@@ -347,6 +398,14 @@ class TransitionEngine:
     def record_data(self, machine: str, entity_id: str, patch: Mapping[str, Any], *, expected_version: int,
                     project_id: str, actor: Mapping[str, str], note: str,
                     check: Callable[[Projection], Mapping[str, Any] | None] | None = None) -> Projection:
+        return self._logged(lambda: self._record_data(machine, entity_id, patch, expected_version=expected_version,
+                                                      project_id=project_id, actor=actor, note=note, check=check),
+                            actor=actor, project_id=project_id, what=f"record_data:{note}",
+                            key=f"record_data:{entity_id}:{expected_version}")
+
+    def _record_data(self, machine: str, entity_id: str, patch: Mapping[str, Any], *, expected_version: int,
+                     project_id: str, actor: Mapping[str, str], note: str,
+                     check: Callable[[Projection], Mapping[str, Any] | None] | None = None) -> Projection:
         """Controller-owned data change without a state change (receipts, links); recorded as an event. `check(cur)`
         runs in the committing transaction on the entity as it is there: it raises to refuse, and what it returns is
         added to the patch (a value that must be computed at commit time, e.g. a renewed lease expiry, Fcore-05)."""
@@ -372,14 +431,37 @@ class TransitionEngine:
         if have != expected_version:
             raise Conflict("stale entity version", entity_type=entity_type, entity_id=entity_id,
                            expected_version=expected_version, actual_version=have)
+        data = thaw(data)
+        if cur is None and is_core_entity(entity_type) and not entity_type.startswith("record:"):
+            data = self._attributed(entity_type, data, cmd.actor, cmd.project_id)
         after = {"entity_type": entity_type, "entity_id": entity_id, "state": state, "version": have + 1,
-                 "data": thaw(data)}
+                 "data": data}
+        check_write(entity_type, entity_id, state, have + 1, after["data"], overlays=self.entity_overlays)
         ev = u.events.append(EventDraft(cmd.project_id, CREATED_TYPE, entity_type, entity_id, cmd.actor,
                                         {"projection": after, "note": note}, subject_version=have + 1,
                                         causation_id=causation_id, correlation_id=cmd.correlation_id,
                                         idempotency_key=idempotency_key))
         return u.projections.put(projection(entity_type, entity_id, state, have + 1, after["data"], ev.seq),
                                  expected_version=have), ev.id
+
+    def _attributed(self, entity_type: str, data: dict[str, Any], actor: Mapping[str, str], project_id: str
+                    ) -> dict[str, Any]:
+        """FR-DT-01 / K5: the controller-owned attribution of a NEW core entity (version 1), recorded by the engine
+        that commits it: its project (`project_id`, as `create` always recorded), `created_by` (the committing
+        command's principal), `created_at` (the store's clock) and
+        `data_class` (the plane's data-class policy when composed, else the entity type's K5 default). A value the
+        writer recorded is kept (and validated); nothing an agent proposed is rewritten."""
+        out = dict(data)
+        if "project_id" not in out and project_id:
+            out["project_id"] = project_id
+        if "created_by" not in out and isinstance(actor, Mapping):
+            out["created_by"] = {k: actor[k] for k in ("id", "kind") if k in actor}
+        if "created_at" not in out:
+            out["created_at"] = utc_timestamp(self.store._clock())
+        if "data_class" not in out:
+            tag = self.store._classify(entity_type, out) if self.store.write_classifier is not None else None
+            out["data_class"] = tag or DEFAULT_DATA_CLASS[entity_type]
+        return out
 
     # ------------------------------------------------------------------------------------------ transition
     def check(self, cmd: Command) -> list[str]:
@@ -408,7 +490,7 @@ class TransitionEngine:
     def transition(self, cmd: Command) -> TransitionResult:
         try:
             return self._transition(cmd)
-        except (Conflict, PreconditionFailed, NotFound, PolicyDenied) as exc:
+        except (Conflict, PreconditionFailed, NotFound, PolicyDenied, EntitySchemaViolation) as exc:
             self._record_rejection(cmd, exc)
             raise
 
@@ -540,7 +622,9 @@ class TransitionEngine:
             data.update(thaw(cmd.data_patch))
         if machine == "task" and tr.id == "T07":
             data["suspended_from"] = cur.state
-            reason = (cmd.payload or {}).get("reason") if cmd.transition_id == "T07" else None
+            # the suspension's reason (K5 suspension_reason, required of a SUSPENDED task) is named by the primary
+            # command: T07 itself, or the run's R05 that couples it (FR-DT-01)
+            reason = (cmd.payload or {}).get("reason") if cmd.transition_id in ("T07", "R05") else None
             data.pop("suspension_reason", None)        # S1.16.1: what resolves the suspension (T11/T22) is by reason
             data.pop("suspension_need", None)          # a budget suspension: the refused reservation (run 13)
             if isinstance(reason, str) and reason:
@@ -565,12 +649,18 @@ class TransitionEngine:
             prev = data.get("escalation") if isinstance(data.get("escalation"), Mapping) else {}
             data["escalation"] = {"generation": int(prev.get("generation", 0)) + 1, "transition": tr.id,
                                   "from": cur.state}
+        recorder = self.state_recorders.get(tr.id)
+        if recorder is not None:
+            # what the recorder answers is the fact of THIS transition (e.g. the approver of this approval of the
+            # current version): it replaces what an earlier transition recorded (a re-approval after a change)
+            data.update(thaw(recorder(ReadView(u), cmd, cur, data) or {}))
         why = refusal(machine, tr.to, data, cur.state, self.enabled_phase) or \
             evaluation_refusal(machine, cur.data, data, cmd.actor)
         if why:
             raise PolicyDenied(why, entity_type=machine, entity_id=cur.entity_id, transition_id=tr.id)
         after = {"entity_type": machine, "entity_id": cur.entity_id, "state": tr.to, "version": cur.version + 1,
                  "data": data}
+        check_write(machine, cur.entity_id, tr.to, cur.version + 1, data, overlays=self.entity_overlays)
         payload = {"projection": after, "from": cur.state, "to": tr.to, "trigger": tr.trigger,
                    "command": {"transition_id": cmd.transition_id, "subject_id": cmd.subject_id,
                                "payload": thaw(cmd.payload)}}

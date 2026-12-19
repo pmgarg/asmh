@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
-from asmh.core.api import AsmhError, ValidationError, bytes_digest, new_id, record_digest
+from asmh.core.api import AsmhError, Unavailable, ValidationError, bytes_digest, new_id, record_digest
 from asmh.verify.attempts import evidence_id_for
 from asmh.verify.disk import obligation_disk
 from asmh.verify.launch import DEFAULT_LAUNCH, run_launch
@@ -47,8 +47,17 @@ class EvidencePublisher:
     store: Any                                     # asmh.thread.api.EvidenceStore
     project_id: str
     clock: Callable[[], str]                       # -> RFC 3339 UTC time with milliseconds
-    policy_bundle: Mapping[str, str]               # {"version", "digest"} of the policy bundle in force
+    # {"version", "digest"} of the policy bundle in force, or a port returning it at each record (FR-POL-04: the
+    # composed plane passes ControlPlane.policy_bundle_in_force, so a record binds the bundle in force when it is made)
+    policy_bundle: Mapping[str, str] | Callable[[], Mapping[str, str] | None]
     verifier_version: str
+
+    def bundle_in_force(self) -> dict[str, str]:
+        """The {version, digest} every record made now binds; none in force: no record (fail closed)."""
+        b = self.policy_bundle() if callable(self.policy_bundle) else self.policy_bundle
+        if not isinstance(b, Mapping) or not b.get("version") or not str(b.get("digest", "")).startswith("sha256:"):
+            raise Unavailable("no verified policy bundle in force: no evidence record (fail closed)")
+        return {"version": b["version"], "digest": b["digest"]}
 
     def records(self, run: Any, *, requirement_versions: Mapping[str, int], suite: Mapping[str, str],
                 attempt_id: str | None = None, obligation_criteria: Mapping[str, Iterable[str]] | None = None
@@ -110,7 +119,7 @@ class EvidencePublisher:
                 "subject": {"requirement": {"id": req, "version": version, "criterion_id": crit},
                             "source_commit": run.candidate.commit, "artifact_digests": [run.candidate.digest]},
                 "test_suite": {"tier": 2, "suite_id": suite["suite_id"], "digest": suite["digest"]},
-                "environment_digest": env, "policy_bundle": dict(self.policy_bundle),
+                "environment_digest": env, "policy_bundle": self.bundle_in_force(),
                 "verifier": {"kind": "service", "identity": VERIFIER_ID, "version": self.verifier_version},
                 "execution_profile": profile, "level": 2,
                 "result": {"outcome": worst.outcome, "details": details or worst.outcome,
@@ -145,7 +154,7 @@ class EvidencePublisher:
             if (r["subject"]["source_commit"] == candidate and r["subject"]["artifact_digests"] == [candidate_digest]
                     and r["test_suite"] == {"tier": 2, **dict(suite)} and r["environment_digest"] == environment_digest
                     and r.get("obligation_id") == obligation_id and r["result"]["outcome"] == "PASS"
-                    and r["policy_bundle"] == dict(self.policy_bundle)
+                    and r["policy_bundle"] == self.bundle_in_force()
                     and r["verifier"]["version"] == self.verifier_version):
                 return r["id"]
         rec = {"id": new_id("evd"), "version": 1, "project_id": self.project_id, "data_class": "EVIDENCE_AUDIT",
@@ -153,7 +162,7 @@ class EvidencePublisher:
                "subject": {"requirement": dict(requirement), "source_commit": candidate,
                            "artifact_digests": [candidate_digest]},
                "test_suite": {"tier": 2, "suite_id": suite["suite_id"], "digest": suite["digest"]},
-               "environment_digest": environment_digest, "policy_bundle": dict(self.policy_bundle),
+               "environment_digest": environment_digest, "policy_bundle": self.bundle_in_force(),
                "verifier": {"kind": "service", "identity": VERIFIER_ID, "version": self.verifier_version},
                "execution_profile": "candidate_blackbox", "level": 2,
                "result": {"outcome": "PASS", "details": details[:2000], "logs_digest": logs_digest, "gaps": []},

@@ -47,6 +47,7 @@ from asmh.verify.obligations import CONTROLLER as CONTROLLER_OBSERVED
 from asmh.verify.recovery import FailureFacts, route
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_verify_service import needs_grader  # noqa: E402 (the real isolated executor: required in CI)
+from tests.dev.k5_fixtures import k5_project, k5_waiver
 
 ROOT = Path(__file__).resolve().parents[2]
 K2 = k2()
@@ -366,8 +367,8 @@ def to_requirements(p, evaluation=None):
     p.prj = new_id("prj")
     ref = accept_request(p.eng, p.prj)
     p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER if evaluation else SVC, idempotency_key="c",
-                 data={"project_id": p.prj, "request_accepted": True, "request_ref": ref, "owner": "olivia",
-                       "risk_class": "LOW", "budget": PROJECT_BUDGET, **({"evaluation": evaluation} if evaluation else {})})
+                 data=k5_project(**{"project_id": p.prj, "request_accepted": True, "request_ref": ref, "owner": "olivia",
+                       "risk_class": "LOW", "budget": PROJECT_BUDGET, **({"evaluation": evaluation} if evaluation else {})}))
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     disc = p.task_of("DISCOVERY")
@@ -664,6 +665,7 @@ def test_grant_after_expiry_is_refused_before_the_expiry_job_runs(store):
 
 
 def test_approval_bound_to_old_content_does_not_approve_the_new_content(store):
+    """Proves AT-FR-SM-12: an approval that goes stale between check and effect makes Q02 abort (stale_approval)."""
     p = Platform(store)
     elic = to_requirements(p)
     rid, apr = approved_requirement(p, elic)
@@ -964,7 +966,9 @@ def test_crash_recovery_resumes_from_disk(tmp_path):
 def test_composed_recovery_expires_a_crashed_lease_and_restarts_from_the_checkpoint(tmp_path):
     """S1.3.2 integrated: a control-plane crash with a running run. On restart the composed recovery manager keeps
     the live lease; one lease TTL later it expires it (R14 + T08) through every owner's real guards, and the next
-    lease RESTARTs from the run's checkpoint (never resumes it)."""
+    lease RESTARTs from the run's checkpoint (never resumes it).
+    Proves AT-FR-SM-11 (composed, control-plane crash): the expired run is restarted from its checkpoint, never resumed.
+    """
     path = tmp_path / "s.db"
     s, ws = SqliteStateStore(path), _workspace(tmp_path)
     p = Platform(s, workspace_of=lambda run: ws)
@@ -1028,8 +1032,8 @@ def test_production_composition_refuses_what_no_owner_implements(store):
     assert cp.standins == () and "runtime_negotiable" in cp.unowned_predicates and "budget_reserved" in cp.owners
     prj = new_id("prj")
     cp.engine.create("project", prj, project_id=prj, actor=SVC, idempotency_key="c",
-                     data={"project_id": prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": PROJECT_BUDGET})
+                     data=k5_project(**{"project_id": prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": PROJECT_BUDGET}))
     fire_project(cp.engine, prj, "P01", actor=SVC, key="p01")
     Scheduler(cp.engine, prj).tick()
     with cp.store.read() as u:
@@ -1087,7 +1091,7 @@ def test_gate_evaluation_without_a_gate_service_fails_closed(store):
     p = Platform(store)
     to_requirements(p)
     w = new_id("apr")
-    p.eng.create("waiver", w, project_id=p.prj, actor=SVC, idempotency_key="c", data={"project_id": p.prj})
+    p.eng.create("waiver", w, project_id=p.prj, actor=SVC, idempotency_key="c", data=k5_waiver(project_id=p.prj))
 
     class Item:
         args = {"machine": "waiver", "entity_id": w, "transition_id": "W03"}
@@ -1547,7 +1551,7 @@ def test_a_planner_run_commits_its_task_graph_only_through_the_composed_proposal
     assert r.body["status"] == "ACCEPTED", r.body
     (impl,) = p.tasks("IMPLEMENTATION")
     assert r.body["committed"] == {"entity": "task", "id": impl.entity_id, "version": impl.version}
-    assert impl.data["created_by"] == tid and [i["action"]["type"] for i in decide.inputs] == ["proposal.commit"]
+    assert thaw(impl.data["created_by"]) == {"id": tid, "kind": "agent_role"} and [i["action"]["type"] for i in decide.inputs] == ["proposal.commit"]
     p.tick()
     assert p.state("task", impl.entity_id) == "LEASED"
 
@@ -1561,8 +1565,8 @@ def test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_co
     p = Platform(store)
     p.prj = new_id("prj")
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
-                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": PROJECT_BUDGET, "request_ref": accept_request(p.eng, p.prj)})
+                 data=k5_project(**{"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": PROJECT_BUDGET, "request_ref": accept_request(p.eng, p.prj)}))
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     ids = p.cp.run_identity(RUN_KEYS, "k1")
@@ -1616,8 +1620,8 @@ def test_the_trigger_router_moves_the_project_from_discovery_to_implementation_w
     adv = lambda: [t for _, _, t in p.cp.triggers.advance(p.prj)]          # noqa: E731
     p.prj = new_id("prj")
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
-                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": PROJECT_BUDGET, "request_ref": accept_request(p.eng, p.prj)})
+                 data=k5_project(**{"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": PROJECT_BUDGET, "request_ref": accept_request(p.eng, p.prj)}))
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")                 # request.accepted: the intake act
     p.tick()
     assert adv() == []
@@ -1727,6 +1731,9 @@ def test_denied_stage_reviews_get_bounded_rework_then_escalate(store, monkeypatc
     elic = to_requirements(p)
     rid, spec = approved_requirement(p, elic)
     p.grant(spec, OWNER)
+    # FR-DT-01: a K5 DESIGN task cites the approved requirements it designs for, so the requirement is APPROVED (Q02)
+    # as it is in every project that reached DESIGN
+    p.fire("requirement", rid, "Q02")
     planner = {"id": "planner:run_01J00000000000000000000002", "kind": "agent_role"}
     did, outs = new_id("art"), []
     for i in range(DSM.MAX_REWORK + 1):
@@ -1756,8 +1763,8 @@ def test_a_denied_discovery_gets_bounded_rework_then_escalates(store, monkeypatc
     p = Platform(store)
     p.prj = new_id("prj")
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
-                 data={"project_id": p.prj, "request_accepted": True, "request_ref": accept_request(p.eng, p.prj),
-                       "owner": "olivia", "risk_class": "LOW", "budget": PROJECT_BUDGET})
+                 data=k5_project(**{"project_id": p.prj, "request_accepted": True, "request_ref": accept_request(p.eng, p.prj),
+                       "owner": "olivia", "risk_class": "LOW", "budget": PROJECT_BUDGET}))
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     outs = []
@@ -1921,8 +1928,8 @@ def _denied_discovery(p, i=0):
     if not getattr(p, "prj", None) or p.state("project", p.prj) is None:
         p.prj = new_id("prj")
         p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
-                     data={"project_id": p.prj, "request_accepted": True, "request_ref": accept_request(p.eng, p.prj),
-                           "owner": "olivia", "risk_class": "LOW", "budget": PROJECT_BUDGET})
+                     data=k5_project(**{"project_id": p.prj, "request_accepted": True, "request_ref": accept_request(p.eng, p.prj),
+                           "owner": "olivia", "risk_class": "LOW", "budget": PROJECT_BUDGET}))
         fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
         p.tick()
     disc = [t for t in p.tasks() if t.data["kind"] == "DISCOVERY"][-1]
@@ -2305,6 +2312,7 @@ NOT_YET_IMPLEMENTED = {
 
 
 def test_every_k2_guard_predicate_is_implemented_or_listed_with_a_reason(store):
+    """Proves AT-FR-SM-12 (phase 1 part of CHK-15 on the code): every guard K2 names resolves to an owner's predicate, except the gate-machine and release-machine predicates listed in NOT_YET_IMPLEMENTED."""
     import yaml
     from asmh.adapters.api import ProbeLedger, RuntimeCatalogue, RuntimeGuards
     reg = yaml.safe_load((ROOT / "asmh/core/contracts/guard-predicates.yaml").read_text())["predicates"]
@@ -2324,7 +2332,8 @@ def test_every_k2_guard_predicate_is_implemented_or_listed_with_a_reason(store):
 
 def test_owner_actions_need_an_authenticated_owner_on_the_composed_plane(store):
     """S1.16.1 owner_action (P17 abandon, Q05 withdraw) through the production guards: an agent, a service, a
-    non-owner human, or an owner without an authenticated session are refused; the authenticated owner passes."""
+    non-owner human, or an owner without an authenticated session are refused; the authenticated owner passes.
+    Proves AT-FR-SM-12: RX3-03 (P17 abandon and Q05 withdraw by a spoofed principal refused) and RX4-01's owner-action half (naming the owner without an authenticated session is refused)."""
     p = Platform(store)
     to_requirements(p)
     elic = p.task_of("ELICITATION")
@@ -2482,7 +2491,8 @@ def test_p10_trace_report_reads_node_versions_from_the_composed_plane(store):
 def test_variant_expired_lease_a_late_result_is_refused_and_the_task_returns_to_ready(store):
     """S1.16.1 acceptance, negative variant expired_lease (reference negatives.expired_lease) on the composed engine:
     a result reported after lease expiry is refused (R12 coupled with T06, lease_token_current), the reaper returns
-    the task to READY (T08 with R14), the next lease has a higher fencing token and the old token stays refused."""
+    the task to READY (T08 with R14), the next lease has a higher fencing token and the old token stays refused.
+    Proves AT-FR-SM-12: negative variant expired_lease (a lease that expires between check and effect aborts the transition)."""
     p = Platform(store)
     _, impl = to_implementation(p)
     p.tick()
@@ -2506,7 +2516,8 @@ def test_variant_stale_approval_a_superseded_requirement_cannot_be_leased(store)
     the release parts are runtime-disabled until phase 4): Q04 is refused until an APPROVED version supersedes the
     requirement; once it does, the READY build task bound to the old version is never leased (task_authorized is
     re-checked at T03; A's replanner invalidates it in the same transaction), and a SPEC grant bound to an older
-    digest is refused (test_approval_bound_to_old_content_does_not_approve_the_new_content)."""
+    digest is refused (test_approval_bound_to_old_content_does_not_approve_the_new_content).
+    Proves AT-FR-SM-12: negative variant stale_approval (phase 1 part) and RX3-03's Q04 half (supersede refused without an APPROVED successor)."""
     p = Platform(store)
     rid, impl = to_implementation(p)
     assert p.state("task", impl) in ("PENDING", "READY")                       # not leased yet
@@ -2998,6 +3009,12 @@ class PiRuntime:
     PROJECT_BUDGET = {"tokens": 4000000, "cost_usd": 10.0, "wall_seconds": 36000}  # synthetic: no model is billed
 
     def __init__(self, work, clock, microvm=None, real_model=None):
+        if real_model is not None:
+            # checkpoint 23 CP23-06: the real-model trial's PAID composition re-checks the $0 replay gate itself
+            # (bound to this generation's reservation, run attempt, runner and the current governance), immediately
+            # before anything paid is composed, so no path that skips the launch script's check spends anything
+            from asmh.evals.replay_gate import require_gate_pass
+            require_gate_pass(repo=ROOT, reservation=real_model.get("ledger_run"))
         from asmh.adapters.api import PiTrial
         # `real_model` (KVM runner only, tests/dev/kvm_real_model_trial.py): {"route": a provider ModelRoute whose
         # key is read from the runner's key file, "ledger": the aggregate model-spend ledger, "ledger_run": its OPEN
@@ -3104,6 +3121,11 @@ class PiRuntime:
                         launch_configuration=True)
 
     # ---------------------------------------------------------------- the conductor's launcher port
+    @property
+    def telemetry(self):
+        """The runtime's composed collector (PiTrial.bind default), as the production runner's launcher exposes it."""
+        return getattr(self.trial, "telemetry", None)
+
     def launch_all(self, pid):
         if self.real_model is not None:          # the provider answers: no scripted plans
             return self.trial.launch_all(pid)
@@ -3243,7 +3265,7 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
           merges=False, merge_ports=None, policy_registry=None, pi=None, resume=None, persistent=False,
           host_factory=None, world=None, registration=None, microvm=None, real_model=None, dev_qa=True,
           policy_bundle=None, source_review=None, conductor_opts=None, test_review=None, dependencies=None,
-          log_anchor=None, requirement_review=None):
+          log_anchor=None, requirement_review=None, data_protection=None):
     """An evaluation project on the composed plane driven by the conductor: scripted agents, the CR-0012 operator
     (or `human(op)`), D's verification worker and protected-test orders as composed workers.
 
@@ -3283,6 +3305,9 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
     first agent run (cp.dependency_controller, so an agent's dependency.add reaches it through the proposal pipeline),
     the verifier installs admitted closures through it (VerifierService(dependencies=ctl.install), on the microVM
     executor too) and the merge checks recheck the merge tree's admissions (dependency_check_of). Needs a policy engine.
+    `data_protection` (checkpoint 24 round 4): fn(platform) called on the new plane before anything is written: the
+    production root's data-protection composition (asmh.evals.deployment.compose_data_protection), whose status a
+    development run records in its report (tests/dev/kvm_real_model_trial.py).
     `evidence` may be a ProjectEvidencePath (B's deployed signer path: evidence_path_from_client per project).
     `test_review`: fn(p, inner human port) -> asmh.evals.test_review_packet.QualificationTestReview (CP19-05): the
     human TEST_REVIEW qualification path composed as on the production runner (its worker requests the reviews of
@@ -3334,6 +3359,8 @@ def trial(store, *, script=TRIAL_SCRIPT, rounds=40, evidence=None, human=None, w
                      "requirement_review_dir": requirement_review.review_dir}
                     if requirement_review is not None else {}))
     p.requirement_review = requirement_review
+    if data_protection is not None:        # the production root's data protection, before the plane's first write
+        p.data_protection = data_protection(p)
     store._clock = p.clock.dt              # one clock for the store's outbox stamps and the plane (both wall time live)
     if log_anchor is not None and not resume:
         p.recovery = p.cp.start()          # F-core-02: the anchor's first bootstrap binds the empty trial store
@@ -3536,7 +3563,7 @@ def _new_trial_project(p, proto, runtime):
     from asmh.evals.api import protocol_digest
     REQUEST_TEXT[p.prj] = TRIAL_REQUEST["text"]
     p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER, idempotency_key="c",
-                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                 data=k5_project(**{"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
                        "request_ref": accept_request(p.eng, p.prj),
                        # the trial product starts from an empty repository (one intake commit): GREENFIELD, so the
                        # discovery report needs no brownfield baseline (real-model run 3: refused as brownfield)
@@ -3545,7 +3572,7 @@ def _new_trial_project(p, proto, runtime):
                        **({"planning_budget": runtime.TASK_BUDGET} if runtime else {}),
                        "evaluation": {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F",
                                       "slice": "SLICE-1",
-                                      **({"registration": p.registration} if p.registration else {})}})
+                                      **({"registration": p.registration} if p.registration else {})}}))
     fire_project(p.eng, p.prj, "P01", actor=TRIAL_RUNNER, key="p01")
     if getattr(runtime, "real_model", None) is None and getattr(p, "requirement_review", None) is None:
         # checkpoint 23 B2 (C06.7): the stakeholder map is confirmed at discovery by the owner; in a SCRIPTED trial by
@@ -3677,8 +3704,9 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
             p.test_reviewer.bind_product_qualification(p.prj, plane.product_qualification)
         workers["qualification test review"] = p.test_reviewer.step
         qualification = {"qualification": p.test_reviewer.problems}
+    # conductor_opts override the defaults below (e.g. a scripted trial whose plane clock moves while it waits)
     p.conductor = Conductor(p.cp, p.prj, human=port, launcher=agents[0], workers=workers, **qualification,
-                            max_rounds=rounds, **(({"poll_s": 5.0, "wall_limit_s": REAL_MODEL_WALL_S + extra, "idle_limit_s": REAL_MODEL_IDLE_S, "human_wait_s": REAL_MODEL_HUMAN_WAIT_S + extra,
+                            max_rounds=rounds, **{**(({"poll_s": 5.0, "wall_limit_s": REAL_MODEL_WALL_S + extra, "idle_limit_s": REAL_MODEL_IDLE_S, "human_wait_s": REAL_MODEL_HUMAN_WAIT_S + extra,
                                                      # run 23: the plane's clock moves with the runner's while the
                                                      # conductor waits, so a retry backoff elapses (C03.5)
                                                      "wait": lambda s: (time.sleep(s), p.clock.advance(seconds=s))}
@@ -3690,7 +3718,7 @@ def _trial_rest(p, store, rule, template, pre, proto, runtime, ids, agents, evid
                                                          "wait": lambda s: (time.sleep(s), p.clock.advance(seconds=s))})
                                                    if runtime
                                                   else {"wait": lambda s: None}),
-                            **p.authority, **dict(conductor_opts or {}))
+                               **p.authority, **dict(conductor_opts or {})})
     if p.world is not None:
         p.world.append((p, agents[0]))
     try:
@@ -3834,7 +3862,8 @@ def test_trial_conductor_runs_the_whole_loop_to_a_verified_increment(store, evid
     assert base["verified_commit"] == impl.data["verification_job"]["candidate"]
     assert base["commit"] == mr.data["reconciliation"]["merge_commit"]
     edges = sorted({x.data["edge"] for x in p.listing("record:trace_link") if x.data["validation"]["status"] == "VALIDATED"})
-    assert edges == ["implements", "realises", "verifies"], edges
+    # checkpoint 24 round 2 (FR-DT-02): the loop also derives requirement -> criterion and approval -> requirement
+    assert edges == ["approves", "derives", "implements", "realises", "verifies"], edges
     (sv,) = p.listing("record:system_verification")
     assert sv.data["outcome"] == "PASS"
     assert p.conductor.verified_increment() is True
@@ -4480,7 +4509,7 @@ def _operator_world(store, *, evaluation=True, review_ok=True, rule=None):
         data["evaluation"] = {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F"}
     data["request_ref"] = accept_request(p.eng, p.prj)
     p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER if evaluation else SVC,
-                 idempotency_key="c", data=data)
+                 idempotency_key="c", data=k5_project(**(data or {})))
     return p, EvaluationOperator(store, rc, record=p.eng.put_record)
 
 

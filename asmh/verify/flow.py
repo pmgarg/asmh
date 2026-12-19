@@ -32,7 +32,8 @@ from typing import Any, Callable, Iterable, Mapping
 
 from asmh.core.api import (AsmhError, Command, Conflict, NotFound, PolicyDenied, PreconditionFailed, Unavailable,
                            ValidationError, new_id, record_digest, thaw)
-from asmh.verify.attempts import attempt_tests, executor_of, finish_attempt, recover_attempts, start_attempt
+from asmh.verify.attempts import (attempt_regression, attempt_tests, executor_of, finish_attempt, recover_attempts,
+                                   start_attempt)
 from asmh.verify.environments import record_environment
 from asmh.verify.jobs import CONTROLLER, order_verification_job
 from asmh.verify.obligations import BUILD_TASK_KINDS
@@ -322,7 +323,8 @@ class VerificationController:
             raise
         record_environment(self.engine, pid, dict(run.executor))     # N03/N04: resolvable isolation
         finish_attempt(self.engine, pid, aid, "EXECUTED", clock=self.clock, executor=dict(run.executor),
-                       evidence_ids=ids, outcome=run.outcome, tests=attempt_tests(run))
+                       evidence_ids=ids, outcome=run.outcome, tests=attempt_tests(run),
+                       regression=attempt_regression(run))             # checkpoint 24: FR-VR-07
         job_rec = dict(thaw(p.data.get("verification_job")) or {})
         if job_rec.get("run_id") == run_id and job_rec.get("by") == CONTROLLER["id"]:
             # what this run verified against (B's current_versions_of reads it back: verification_versions)

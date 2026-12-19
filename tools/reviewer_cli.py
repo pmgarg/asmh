@@ -50,6 +50,8 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         --wait DIR (the runner's review folder, default ~/asmh-source-reviews): start it when the run starts; it waits
         (up to 90 minutes) for the run's first undecided packet, unpacks source.tar into <packet dir>/source for you
         to read, then asks for the verdicts and writes <packet dir>/decision.json
+        Checkpoint 24 CP23-05: run it on your own signing machine against a COPY of the packet folder (packet.json
+        and source.tar), never on a runner: --wait only where that folder is synced to your machine.
         Checkpoint 22 FEVALS-01: source.tar must be the packet's archive (sha256) and hash to the packet's git tree
         (every tracked file, byte for byte) before it is unpacked, listed or signed for; otherwise refused.
   reviewer_cli.py source-review-verify --packet PACKET.json --decision DECISION.json [--register PATH]
@@ -126,7 +128,29 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         (CORRECT_REJECTION); without it the evidence is invalidated. If the test is valid and the check is wrong, do
         not sign: fix the check.
 
-The credential file path may also come from ASMH_REVIEWER_CREDENTIAL_FILE (a path, never a key).
+  reviewer_cli.py export-request --kind stakeholder-map|requirement-review --packet PACKET.json --runner NAME
+        [--ttl-hours H] --out REQUEST.json
+        Checkpoint 24 / CP23-05, ON THE RUNNER (no key): wrap the packet the trial wrote into an exact, digest-bound
+        owner decision REQUEST (kind, packet and its digest, scope, runner, fresh request id, expiry of at most 24 h).
+        The runner keeps REQUEST.json (imports are checked against this copy) and prints its digest for the job log
+  reviewer_cli.py verify-request --request REQUEST.json --expect-digest sha256:...
+        ON THE OWNER'S OWN MACHINE: the standalone check of a transferred request (needs only the file and this CLI,
+        no runner state, no register, no key): well formed, packet digest, scope, expiry, and the digest the runner
+        printed. Prints what it asks for; non-zero exit when it does not verify
+  reviewer_cli.py sign-offline --request REQUEST.json --expect-digest sha256:... --credential-file PATH
+        --out DECISION.json [--verdict ...] [--notes TEXT]
+        ON THE OWNER'S OWN MACHINE: verify-request, then the usual stakeholder-map / requirement-review signing of the
+        request's packet (shown, verdicts, confirmation phrase), sealed to exactly this request with the same key
+        (SSH-ED25519 only: the runner verifies with the register alone). Transfer ONLY DECISION.json back
+  reviewer_cli.py import-decision --request REQUEST.json --decision DECISION.json --runner NAME
+        --register "$ASMH_REVIEWER_REGISTER" --ledger DIR --out FILE
+        ON THE RUNNER (no key): check the signed decision against the runner's OWN request copy (exact scope, request
+        and packet digests, runner, expiry), the governance register (ACTIVE key, role) and the single-use ledger DIR,
+        then place the enclosed decision at FILE (the file the trial's channel ingests and verifies again)
+
+The credential file path may also come from ASMH_REVIEWER_CREDENTIAL_FILE (a path, never a key). Since
+checkpoint 24 (CP23-05) the owner's OWNER_APPROVER key is used only on the owner's own machine: never export it on a
+runner or the builder machine; the runner side of every owner decision is export-request / import-decision.
 """
 import argparse
 import json
@@ -161,6 +185,15 @@ def _write_new(path: str, body: dict) -> None:
     with open(path, "x", encoding="utf-8") as f:
         json.dump(body, f, indent=1, sort_keys=True)
         f.write("\n")
+
+
+def _read_json(path: str):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise
+    except (OSError, ValueError) as e:
+        raise ValidationError(f"{path}: unreadable or not JSON ({type(e).__name__})") from None
 
 
 def _now() -> str:
@@ -655,6 +688,23 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--generation", type=int, required=True)
     p.add_argument("--max-tail", type=int, default=0)
     p.add_argument("--reroot", action="store_true")
+    p = sub.add_parser("export-request")
+    p.add_argument("--kind", required=True, choices=("stakeholder-map", "requirement-review"))
+    for a in ("--packet", "--runner", "--out"):
+        p.add_argument(a, required=True)
+    p.add_argument("--ttl-hours", type=float, default=24.0)
+    p = sub.add_parser("verify-request")
+    p.add_argument("--request", required=True)
+    p.add_argument("--expect-digest", required=True)
+    p = sub.add_parser("sign-offline")
+    p.add_argument("--credential-file")
+    for a in ("--request", "--expect-digest", "--out"):
+        p.add_argument(a, required=True)
+    p.add_argument("--verdict", action="append", default=[])
+    p.add_argument("--notes", default="")
+    p = sub.add_parser("import-decision")
+    for a in ("--request", "--decision", "--runner", "--register", "--ledger", "--out"):
+        p.add_argument(a, required=True)
     args = ap.parse_args(argv)
     from asmh.evals.trial_resume import TrialStateError
     try:
@@ -717,6 +767,47 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             _write_new(args.out + ".partial", signed)       # the controller reads only the complete file
             os.rename(args.out + ".partial", args.out)
             print(f"signed {args.cmd} written to {args.out}")
+        elif args.cmd == "export-request":
+            from asmh.evals import owner_decision as OD
+            req = OD.build_request(args.kind, _read_json(args.packet), runner=args.runner,
+                                   ttl_s=int(args.ttl_hours * 3600))
+            _write_new(args.out, req)
+            s = OD.check_request(req, expect_digest=None)
+            print(json.dumps({"owner_decision_request": args.out, "request_id": s["request_id"],
+                              "request_digest": s["request_digest"], "expires_at": s["expires_at"]}, sort_keys=True))
+        elif args.cmd == "verify-request":
+            from asmh.evals import owner_decision as OD
+            s = OD.check_request(_read_json(args.request), expect_digest=args.expect_digest)
+            print("\n".join(OD.summary_lines(s)))
+            print(json.dumps({"verified": True, **s}, indent=1, sort_keys=True))
+        elif args.cmd == "sign-offline":
+            from asmh.evals import owner_decision as OD
+            req = _read_json(args.request)
+            s = OD.check_request(req, expect_digest=args.expect_digest)
+            cred = load_credential(_cred_path(args))
+            from asmh.evals.reviewers import SSH_ED25519
+            if cred.algorithm != SSH_ED25519:
+                raise PolicyDenied("offline owner decisions are signed with an SSH-ED25519 key: the runner verifies "
+                                   "with the public register alone (an HMAC key would have to be on the runner)")
+            ask = OD.confirm_with_request(s, confirm)
+            inner = (requirement_review(cred, req["packet"], verdicts=args.verdict, notes=args.notes, confirm=ask)
+                     if req["kind"] == OD.REQUIREMENT_REVIEW else stakeholder_map(cred, req["packet"], confirm=ask))
+            _write_new(args.out, OD.seal(req, inner, cred))
+            print(f"signed owner decision for request {s['request_id']} written to {args.out}: transfer only this "
+                  "file to the runner and run import-decision there")
+        elif args.cmd == "import-decision":
+            from asmh.evals import owner_decision as OD
+            reg = Path(args.register)
+            if not reg.is_file():
+                raise ValidationError(f"--register {reg}: no reviewer register (fail closed)")
+            inner = OD.import_decision(_read_json(args.request), _read_json(args.decision),
+                                       ReviewerTrust(ReviewerRegister.load(reg)), runner=args.runner,
+                                       ledger=args.ledger)
+            if Path(args.out).exists():
+                raise ValidationError(f"{args.out} exists: nothing written")
+            _write_new(args.out + ".partial", inner)       # the channel reads only the complete file
+            os.rename(args.out + ".partial", args.out)
+            print(f"owner decision imported (verified, used once) to {args.out}")
         elif args.cmd == "requirement-review-verify":
             from asmh.req.api import verify_review_decision
             packet = json.loads(Path(args.packet).read_text(encoding="utf-8"))

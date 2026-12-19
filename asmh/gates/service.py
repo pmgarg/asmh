@@ -117,6 +117,18 @@ class GateService:
     current_binds: Callable[[Any, tuple[str, str]], str | None]   # (ReadView, subject) -> current binds digest
     clock: Callable[[], datetime]
     trusted_verifiers: frozenset[str] = field(default_factory=lambda: DEFAULT_TRUSTED_VERIFIERS)
+    # checkpoint 24 (FR-VR-28, S1.17.4): the catalogue in force for one evaluation, read from committed state (e.g. the
+    # SECURITY items derived from the project's current reviewed threat model); None: the fixed ``catalogue``
+    catalogue_of: Callable[[ReadView], GateCatalogue] | None = None
+
+    def _catalogue(self) -> GateCatalogue:
+        if self.catalogue_of is None:
+            return self.catalogue
+        with self.engine.store.read() as u:
+            cat = self.catalogue_of(ReadView(u))
+        if not isinstance(cat, GateCatalogue):
+            raise ValidationError("the catalogue provider must return a GateCatalogue (fail closed)")
+        return cat
 
     # ------------------------------------------------------------------ trusted reads
     def waivers(self, subject_id: str, gate: str) -> list[WaiverView]:
@@ -136,19 +148,29 @@ class GateService:
     def _snapshot(self, subject_id: str, gate: str) -> tuple[GateEvaluation, list[tuple[str, str]]]:
         """One consistent snapshot: inputs read once, evidence read once; returns the evaluation and the binds of the
         very records it used."""
-        if gate not in self.catalogue.gates:
+        cat = self._catalogue()
+        if gate not in cat.gates:
             raise ValidationError(f"unknown gate {gate}")
         inp = self.inputs(subject_id)
         if not isinstance(inp, GateInputs):
             raise ValidationError("the gate inputs provider must return GateInputs (fail closed)")
-        items = [i.id for i in self.catalogue.items_of(gate)]
+        items = [i.id for i in cat.items_of(gate)]
         evidence, nodes = self.evidence.snapshot(gate, items, inp, self.project_id)
+        # AT-FR-SM-12 / RX3-09 (K2 G07 effect, NT-G06h): a gate made STALE by a new version of something it binds never
+        # re-PASSes on the evidence it rested on then; only evidence recorded after the staleness can decide it again
+        spent = set(self._recorded(subject_id).get(gate, {}).get("spent_evidence") or ())
+        evidence = [e for e in evidence if e.evidence_id not in spent]
         recs = GateRecords(gate, inp.release_state, inp.context, evidence=evidence,
                            blocked_inputs=inp.blocked_inputs, stale_bindings=inp.stale_bindings,
                            waivers=self.waivers(subject_id, gate), trusted_verifiers=self.trusted_verifiers)
-        ev = evaluate_gate(self.catalogue, recs, self.clock())
+        ev = evaluate_gate(cat, recs, self.clock())
         binds = sorted({(str(n["type"]), str(n["id"])) for n in [*map(dict, inp.binds), *nodes]})
         return ev, binds
+
+    def _recorded(self, subject_id: str) -> dict:
+        with self.engine.store.read() as u:
+            p = u.projections.get(f"record:{RECORD}", subject_id)
+        return (thaw(p.data).get("gates") or {}) if p is not None and p.data.get("project_id") == self.project_id else {}
 
     def evaluate(self, subject_id: str, gate: str) -> GateEvaluation:
         return self._snapshot(subject_id, gate)[0]
@@ -179,8 +201,13 @@ class GateService:
         entry = {"state": state, "evaluated_state": ev.state, "transitions": list(moves), "trigger": trigger,
                  "reasons": list(ev.reasons), "evidence_ids": list(ev.evidence_ids), "waiver_ids": list(ev.waiver_ids),
                  "inputs_digest": ev.inputs_digest, "stage": ev.stage,
-                 "binds": [{"type": t, "id": i} for t, i in binds]}
+                 "binds": [{"type": t, "id": i} for t, i in binds],
+                 # FR-AD-02: the selection is recorded with the rule that made it and the rule-table version
+                 "applicability": {"applies": ev.applicability.applies, "rule_id": ev.applicability.rule_id,
+                                   "rules_version": ev.applicability.rules_version}}
         old = data["gates"].get(gate) or {}
+        if old.get("spent_evidence"):
+            entry["spent_evidence"] = list(old["spent_evidence"])      # stays spent (RX3-09)
         same = {k: v for k, v in old.items() if k not in ("evaluated_at", "inputs_digest", "trigger", "transitions")}
         if prev is not None and not moves and same == {k: v for k, v in entry.items()
                                                        if k not in ("inputs_digest", "trigger", "transitions")}:
@@ -298,7 +325,10 @@ def stale_mark(ctx: Any, changed: Iterable[Mapping[str, Any]]) -> list[tuple[str
                 changes.append(state_changed(p.entity_id, gate, g["state"], "STALE", ("G07",), "dependency.new_version"))
                 d["gates"][gate] = {**g, "state": "STALE", "evaluated_state": "STALE", "transitions": ["G07"],
                                     "trigger": "dependency.new_version",
-                                    "reasons": [f"binding changed: {t} {i}" for t, i in sorted(bound & hit)]}
+                                    "reasons": [f"binding changed: {t} {i}" for t, i in sorted(bound & hit)],
+                                    # K2 G07 effect (RX3-09, NT-G06h): the evidence it rested on is spent for this gate
+                                    "spent_evidence": sorted(set(g.get("spent_evidence") or ())
+                                                             | set(g.get("evidence_ids") or ()))}
                 changed_gates.append(gate)
         if changed_gates:
             d["state_changes"] = changes

@@ -8,6 +8,7 @@ from asmh.core.api import (Command, Conflict, InMemoryStateStore, OutboxDispatch
                            SqliteStateStore, TransitionEngine, new_id)
 from asmh.core.statemachines import k2
 from asmh.sched.leases import LeaseManager, lease_of
+from tests.dev.k5_fixtures import k5_entity, k5_task
 
 K2 = k2()
 PRJ = new_id("prj")
@@ -26,7 +27,7 @@ class Clock:
 
 def create_run(ctx):
     r = new_id("run")
-    ctx.put_entity("execution_run", r, "REQUESTED", {"task_id": ctx.entity_id, "project_id": PRJ}, 0)
+    ctx.put_entity("execution_run", r, "REQUESTED", k5_entity("execution_run", {"task_id": ctx.entity_id, "project_id": PRJ}, "REQUESTED"), 0)
     ctx.patch(current_run_id=r)
 
 
@@ -62,7 +63,7 @@ def fire(env, machine, eid, tid, token=None):
 
 def leased_task(env):
     t = new_id("tsk")
-    env["eng"].create("task", t, project_id=PRJ, actor=SVC, idempotency_key="c")
+    env["eng"].create("task", t, project_id=PRJ, actor=SVC, idempotency_key="c", data=k5_task())
     fire(env, "task", t, "T01")
     fire(env, "task", t, "T03")
     task = proj(env, "task", t)

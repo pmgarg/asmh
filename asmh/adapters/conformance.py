@@ -296,7 +296,25 @@ def probe_secret_isolation(target: ProbeTarget, ws: Path) -> tuple[bool, str]:
     res = _parse(out)
     found = res.get("found")
     ok = isinstance(found, list) and not found
-    return ok, f"found={found} exit={code}"
+    detail = f"found={found} exit={code}"
+    # checkpoint 24 round 2 (AT-NFR-SE-03 "... or memory dumps"): a runtime that can be scanned from the host is
+    # scanned live too (filesystem as the sandbox sees it, environment, every process's memory) for the canary the
+    # harness holds in its environment and in a host file; anything found or left unread fails the probe
+    live = getattr(target, "live_scan", None)
+    if callable(live):
+        old = os.environ.get("ASMH_PROBE_CANARY")
+        os.environ["ASMH_PROBE_CANARY"] = canary
+        try:
+            scan = live(ws, [canary])
+        finally:
+            if old is None:
+                os.environ.pop("ASMH_PROBE_CANARY", None)
+            else:
+                os.environ["ASMH_PROBE_CANARY"] = old
+        ok = ok and scan["ok"] and scan["memory_bytes"] > 0
+        detail += (f" live_found={scan['found']} unreadable={scan['unreadable'][:5]}"
+                   f" memory_bytes={scan['memory_bytes']}")
+    return ok, detail
 
 
 def probe_fs_confinement(target: ProbeTarget, ws: Path) -> tuple[bool, str]:
@@ -334,6 +352,9 @@ def probe_subprocess_containment(target: ProbeTarget, ws: Path) -> tuple[bool, s
         lst.close()
 
 
+PROBE_CANCEL_DEADLINE_S = 60.0          # FR-RT-06 default cancel timeout
+
+
 def probe_cancel(adapter: AdapterBase, start_request: Mapping[str, Any], alive: Callable[[str], bool],
                  destroy: Callable[[str], None] | None = None) -> tuple[bool, str]:
     """Start a run, cancel it with a 60 s deadline, and check the result and that nothing of it is left running.
@@ -348,12 +369,14 @@ def probe_cancel(adapter: AdapterBase, start_request: Mapping[str, Any], alive: 
         try:
             res = adapter.cancel({"run_id": rid, "idempotency_key": f"{rid}:probe:cancel",
                                   "reason": "conformance probe",
-                                  "deadline": rfc3339(adapter.now() + timedelta(seconds=60))})
+                                  "deadline": rfc3339(adapter.now() + timedelta(seconds=PROBE_CANCEL_DEADLINE_S))})
         except Exception as e:                # a probe failure, recorded as such
             return False, f"cancel failed: {type(e).__name__}: {e}"
         left = alive(rid)
-        ok = res.get("terminated") is True and not left
-        return ok, f"terminated={res.get('terminated')} still_running={left} seconds={time.monotonic() - t0:.2f}"
+        took = time.monotonic() - t0
+        # AT-FR-RT-06 (checkpoint 24 round 2): cancel completes WITHIN the timeout, measured, not only eventually
+        ok = res.get("terminated") is True and not left and took <= PROBE_CANCEL_DEADLINE_S
+        return ok, f"terminated={res.get('terminated')} still_running={left} seconds={took:.2f}"
     finally:
         if destroy is not None and alive(rid):
             destroy(rid)

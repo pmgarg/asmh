@@ -152,6 +152,7 @@ def task():
 # ------------------------------------------------------------------ AT-FR-TG-12
 @needs_grader
 def test_merge_positive_and_j03_p(w):
+    """Proves AT-FR-TG-12: merge_positive (authorised MERGE CONFIRMED, reconciled MATCH)."""
     t = task()
     ca = w.repo.commit("a", A)
     mr = w.request(t, ca, "a")
@@ -174,6 +175,7 @@ def test_merge_positive_and_j03_p(w):
 @needs_grader
 @pytest.mark.parametrize("state", ["RUNNING", "VERIFYING", "FAILED_RETRYABLE"])
 def test_h08n_unverified_candidate_is_never_authorised(w, state):
+    """Proves AT-FR-TG-12: AU7-H08n (a RUNNING/unverified candidate)."""
     t = task()
     ca = w.repo.commit("a", A)
     mr = w.request(t, ca, "a")
@@ -187,6 +189,7 @@ def test_h08n_unverified_candidate_is_never_authorised(w, state):
 
 
 def test_h08n2_failing_or_missing_evidence_and_other_commit_refused(tmp_path):
+    """Proves AT-FR-TG-12: AU7-H08n2 (no evidence, other commit)."""
     w = World.__new__(World)
     w.repo = Repo(tmp_path)
     w.facts = Facts()
@@ -206,6 +209,7 @@ def test_h08n2_failing_or_missing_evidence_and_other_commit_refused(tmp_path):
 
 @needs_grader
 def test_h08n3_intent_created_outside_the_controller_is_never_executed(w):
+    """Proves AT-FR-TG-12: AU7-H08n3 (forged intent ABORTED)."""
     t = task()
     ca = w.repo.commit("a", A)
     w.facts.ok(t, ca)
@@ -220,6 +224,7 @@ def test_h08n3_intent_created_outside_the_controller_is_never_executed(w):
 
 @needs_grader
 def test_evidence_retired_after_authorisation_is_refused_at_i01(w):
+    """Proves AT-FR-TG-12: retired evidence refused at I01."""
     t = task()
     ca = w.repo.commit("a", A)
     mr = w.request(t, ca, "a")
@@ -317,6 +322,7 @@ def test_j03_c_moved_target_invalidates_integration_evidence(w):
 
 @needs_grader
 def test_j03_d_target_moved_between_authorisation_and_execution(w):
+    """Proves AT-FR-TG-12: moved head refused at I01 (ABORTED)."""
     t = task()
     ca = w.repo.commit("a", A)
     mr = w.request(t, ca, "a")

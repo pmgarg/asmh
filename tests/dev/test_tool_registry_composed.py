@@ -48,6 +48,7 @@ def decisions(p):
 
 
 def test_the_plane_allows_only_registered_tools_and_logs_every_decision(run):
+    """Proves AT-NFR-SE-04 (unregistered tools, composed plane): a run's calls to tools the registry does not list are DENY, each logged with the run id."""
     p, rid, bearer, b2 = run
     registered = ToolRegistry.packaged().policy_tool_names()
     assert {"read_file", "write_file", "shell"} <= set(registered)

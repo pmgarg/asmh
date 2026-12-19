@@ -34,6 +34,8 @@ BUILDER = ("CORRECTED", "IN_PROGRESS", "NOT_STARTED", "DEFERRED")
 PROGRESS = {"NOT_STARTED": 0, "IN_PROGRESS": 1, "DEFERRED": 2, "CORRECTED": 3}
 EVIDENCE_KINDS = ("COMPOSED_TEST", "CI", "KVM", "REAL_MODEL", "DOCUMENT")
 RUN = re.compile(r"^https://github\.com/pmgarg/asmh/actions/runs/\d+(/job/\d+)?$")
+CR_ID = re.compile(r"CR-[0-9]{4}")
+CR_STATUS = re.compile(r"\bStatus:\s*\**\s*([A-Z_]+)")
 
 
 def reviews(d: Path = DIR) -> list[dict]:
@@ -110,9 +112,43 @@ def entry_problems(e: dict, root: Path = ROOT) -> list[str]:
             out.append(f"{fid}: CORRECTED needs at least one negative test")
         if not e.get("production_evidence") and not e.get("limitations"):
             out.append(f"{fid}: CORRECTED needs production evidence or a limitation saying why there is none")
-    if e.get("builder_status") == "DEFERRED" and not e.get("carried_by"):
-        out.append(f"{fid}: DEFERRED needs carried_by (story or CR)")
+    if e.get("builder_status") == "DEFERRED":
+        out += deferral_problems(e, root)
     return out
+
+
+def approved_cr_problem(cr: str, fid: str, root: Path = ROOT) -> str | None:
+    """None when governance/change-requests/<cr>.md (owner-only path; read, never written here) is an APPROVED change
+    request that names the finding; else why not. A draft, a PROPOSED revision, a file elsewhere or a symlink fails."""
+    if not CR_ID.fullmatch(cr):
+        return f"{cr!r} is not a change-request id (CR-NNNN)"
+    cr_dir = root / "governance/change-requests"
+    p = cr_dir / f"{cr}.md"
+    if p.is_symlink() or not p.is_file() or not p.resolve().is_relative_to(cr_dir.resolve()):
+        return f"{cr}: no such change request in governance/change-requests"
+    lines = p.read_text(encoding="utf-8").splitlines()
+    if not lines or not lines[0].startswith(f"# {cr} ") or "DRAFT" in lines[0].upper():
+        return f"{cr}: not an approved change request (empty, wrong heading or draft)"
+    m = CR_STATUS.search("\n".join(lines[:15]))
+    if not m or m.group(1) != "APPROVED":
+        return f"{cr}: status is {m.group(1) if m else 'absent'}, not APPROVED (a draft never defers)"
+    if not re.search(rf"(?<![A-Za-z0-9-]){re.escape(fid)}(?![0-9])", "\n".join(lines)):
+        return f"{cr}: the approved text does not name {fid}"
+    return None
+
+
+def deferral_problems(e: dict, root: Path = ROOT) -> list[str]:
+    """DEFERRED needs at least one exact APPROVED change request in carried_by that names the finding."""
+    fid = e.get("id", "?")
+    refs = e.get("carried_by")
+    refs = [refs] if isinstance(refs, str) else refs if isinstance(refs, list) else []
+    crs = [r for r in refs if isinstance(r, str) and CR_ID.fullmatch(r.strip())]
+    if not crs:
+        return [f"{fid}: DEFERRED needs carried_by naming an APPROVED change request (CR-NNNN); got {refs!r}"]
+    why = [w for c in crs if (w := approved_cr_problem(c.strip(), fid, root))]
+    if len(why) == len(crs):
+        return [f"{fid}: DEFERRED refused: " + "; ".join(why)]
+    return []
 
 
 def merge_parts(parts: list[dict]) -> dict:

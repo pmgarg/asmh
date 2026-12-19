@@ -27,6 +27,7 @@ def _submit(p, rid, key):
 
 
 def test_a_web_saas_spec_approval_needs_a_current_reviewed_threat_model_on_the_composed_plane():
+    """Proves AT-FR-VR-28 clause 1: Web/SaaS SPEC refused without a reviewed model."""
     p = IF.Platform(InMemoryStateStore(), profiles_of=lambda pid: WEB)
     IF.to_requirements(p)
     rid = _draft(p)

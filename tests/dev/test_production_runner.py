@@ -22,6 +22,7 @@ from tests.dev.test_trial_results import (BATCH, CANDIDATE, CRITERIA, ENV, GRADE
                                           ComposedPlane, _sign, authority, mechanisms, p, prereg,  # noqa: F401
                                           trust)
 from tests.dev.test_vertical_slice_protocol import PROTECTED_ROOTS
+from tests.dev.k5_fixtures import k5_project
 
 
 
@@ -45,6 +46,34 @@ class Runtime:
     def launch_all(self, pid):
         self.launches += 1
         return []
+
+
+_QA_REGISTER: list = []
+
+
+def synthetic_qa_register(use="QUALIFIED", entries=1):
+    """A QA signer register file OUTSIDE the checkout holding `entries` synthetic Ed25519 public keys (random bytes:
+    no private key exists anywhere; never a real QA key), as the protected governance ref's copy would be fetched."""
+    import base64
+    import json
+    import os
+    import tempfile
+    from pathlib import Path
+    from asmh.verify.api import register_entry
+    d = Path(tempfile.mkdtemp(prefix="asmh-qa-register-"))
+    head = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
+    es = [register_entry("ssh-ed25519 " + base64.b64encode(head + os.urandom(32)).decode(), f"qa-person-{i}",
+                         use=use, registered_by="olivia", now="2026-12-19T00:00:00Z") for i in range(entries)]
+    (d / "qa-signers.json").write_text(json.dumps({"format": "asmh-qa-signer-register/1", "entries": es}))
+    return d / "qa-signers.json"
+
+
+def qa_signers():
+    """The runner's protected QA signer port over the synthetic register (one file per test session)."""
+    if not _QA_REGISTER:
+        from asmh.evals.deployment import ProtectedQaSigners
+        _QA_REGISTER.append(ProtectedQaSigners(synthetic_qa_register(), checkout=P.__file__.rsplit("/asmh/", 1)[0]))
+    return _QA_REGISTER[0]
 
 
 class World:
@@ -76,6 +105,7 @@ class World:
         # checkpoint 23 pass 2 P2-RV-01 setup: the runner requires the person's signed requirement-review channel on its
         # own plane (composed for real in tests/dev/test_cp23_fix2_review.py); a stand-in that records its turns here
         self.requirement_review = RequirementReviewStandIn(self.cp)
+        self.qa_signers = qa_signers()           # S1.18.1: the protected QA signer register (synthetic key)
         self.planes = []                          # (project, plane) the runner composed
         self.plane_of = self._plane
         self.runner = self._runner()
@@ -103,10 +133,10 @@ class World:
             service=SERVICE, costs_of=lambda pid: {"infra_usd": 0.25}, human_minutes_of=lambda pid: {
                 "approval_review": 1.0, "fallback_qa": 0.0}, human=None, protected_roots_of=lambda: self.roots,
             test_review=self.test_review, verification_plane_of=lambda pid: self.plane_of(pid), max_rounds=3,
-            requirement_review=self.requirement_review, wait=lambda s: None)
+            requirement_review=self.requirement_review, qa_signers=self.qa_signers, wait=lambda s: None)
 
     def _plane(self, pid):
-        plane = PlaneStandIn(pid, cp=self.cp)
+        plane = PlaneStandIn(pid, cp=self.cp, qa_signers=self.qa_signers)
         self.planes.append((pid, plane))
         return plane
 
@@ -117,9 +147,9 @@ class World:
     def create(self, a, registration, budget):
         pid = f"prj_{len(self.created):026d}"
         self.eng.create("project", pid, project_id=pid, actor=TRIAL_RUNNER, idempotency_key=pid,
-                        data={"owner": "olivia", "risk_class": "LOW", "budget": {"cost_usd": budget},
+                        data=k5_project(**{"owner": "olivia", "risk_class": "LOW", "budget": {"cost_usd": budget},
                               "evaluation": {"protocol_digest": a.protocol_digest, "trial_id": a.trial_id,
-                                             "arm": a.arm, "registration": registration}})
+                                             "arm": a.arm, "registration": registration}}))
         self.created.append(pid)
         return pid
 
@@ -135,8 +165,10 @@ class PlaneStandIn:
     its product qualification (CP20-02, D's product_qualification composed on the plane's ports) is a marker the
     runner must bind into the qualification test review."""
 
-    def __init__(self, pid, names=("verification", "system", "integration"), product=True, cp=None):
+    def __init__(self, pid, names=("verification", "system", "integration"), product=True, cp=None, qa_signers=None):
         self.project_id, self.names, self.ran = pid, names, []
+        # S1.18.1: its product validation's QA signer port (the runner requires its own protected register's)
+        self.product = SimpleNamespace(qa_signers=qa_signers)
         self.product_qualification = (lambda view, q: {"qualifying": False, "problems": ["stand-in"]}) \
             if product else None
         # checkpoint 23 Fverify-03 setup: a plane's currency readers are bound to its live environment and registered
@@ -851,7 +883,7 @@ def test_concurrent_trials_on_their_own_planes_are_each_qualified_on_their_own_p
     w.runner = w._runner()
 
     def plane(pid):                      # each project's plane: its product reader names the plane it belongs to
-        pl = PlaneStandIn(pid, cp=w.cp)
+        pl = PlaneStandIn(pid, cp=w.cp, qa_signers=w.qa_signers)
         pl.product_qualification = lambda view, q, mine=pid: {"plane": mine, "asked": q, "qualifying": False,
                                                               "problems": [f"read on the plane of {mine}"]}
         w.planes.append((pid, pl))
@@ -893,7 +925,12 @@ def test_concurrent_trials_on_their_own_planes_are_each_qualified_on_their_own_p
     (lambda pid: None, "not that project's"),
     (lambda pid: PlaneStandIn("prj_other"), "not that project's"),
     (lambda pid: PlaneStandIn(pid, names=("verification", "system")), "lacks workers \\['integration'\\]"),
-    (lambda pid: PlaneStandIn(pid, product=False), "composes no product qualification"),       # CP20-02
+    (lambda pid: PlaneStandIn(pid, product=False, qa_signers=qa_signers()), "composes no product qualification"),
+    # checkpoint 24 round 4 (S1.18.1): product validation without the runner's protected QA register (none, or another
+    # register object: a caller's or the checkout's copy)
+    (lambda pid: PlaneStandIn(pid), "does not verify QA attestations against the protected QA signer register"),
+    (lambda pid: PlaneStandIn(pid, qa_signers=__import__("asmh.evals.deployment", fromlist=["x"]).ProtectedQaSigners(
+        _QA_REGISTER[0].path, checkout=None)), "does not verify QA attestations"),
 ])
 def test_a_trial_without_its_own_complete_verification_plane_launches_nothing(p, conducted, bad, why):
     """Negative: a plane of another project, or one without merges composed, never runs a trial; nothing launches."""
@@ -922,7 +959,8 @@ def _kw(w):
                 create_project=w.create, protected_sources=dict, grader=w._grade, sign=lambda f, b: {},
                 service=SERVICE, costs_of=dict, human_minutes_of=dict, human=None,
                 protected_roots_of=lambda: w.roots, test_review=w.test_review,
-                verification_plane_of=lambda pid: PlaneStandIn(pid, cp=w.cp), requirement_review=w.requirement_review)
+                verification_plane_of=lambda pid: PlaneStandIn(pid, cp=w.cp, qa_signers=w.qa_signers),
+                requirement_review=w.requirement_review, qa_signers=w.qa_signers)
 
 
 @pytest.mark.parametrize("gaps", [

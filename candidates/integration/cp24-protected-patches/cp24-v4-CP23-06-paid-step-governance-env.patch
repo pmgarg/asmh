@@ -1,0 +1,62 @@
+diff --git a/.github/workflows/kvm-bench-env.yml b/.github/workflows/kvm-bench-env.yml
+index 3455fa5..f50b33c 100644
+--- a/.github/workflows/kvm-bench-env.yml
++++ b/.github/workflows/kvm-bench-env.yml
+@@ -176,6 +176,9 @@ jobs:
+           BUDGET: ${{ inputs.trial_budget_usd }}
+           ASMH_LEDGER_RUN: ${{ inputs.ledger_run }}
+           ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
++          # CP23-06: the replay gate re-derives the governance (register, owner checkpoint) the replay ran under
++          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
++          ASMH_ARCHIVE_CHECKPOINTS: ${{ runner.temp }}/archive-chain-checkpoints.json
+         run: |
+           .venv/bin/python -I -S -X pycache_prefix="$RUNNER_TEMP/pyc-trial-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/trusted_run.py --wheels "$HOME/.cache/asmh-wheels" tools/bench_env.py trial --artefacts "$HOME/.cache/asmh-bench" \
+             --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$RUNNER_TEMP/trial" --net-slot 1 --budget-usd "$BUDGET"
+@@ -239,6 +242,9 @@ jobs:
+           PAR: ${{ inputs.parallel }}
+           ASMH_LEDGER_RUN: ${{ inputs.ledger_run }}
+           ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
++          # CP23-06: the replay gate re-derives the governance (register, owner checkpoint) the replay ran under
++          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
++          ASMH_ARCHIVE_CHECKPOINTS: ${{ runner.temp }}/archive-chain-checkpoints.json
+         timeout-minutes: 1380
+         run: |
+           case "$MODE" in calibrate|run) ;; *) echo "baseline_mode must be calibrate or run"; exit 2;; esac
+diff --git a/.github/workflows/pi-smoke.yml b/.github/workflows/pi-smoke.yml
+index b531bbb..8220432 100644
+--- a/.github/workflows/pi-smoke.yml
++++ b/.github/workflows/pi-smoke.yml
+@@ -98,4 +98,7 @@ jobs:
+           BUDGET: ${{ inputs.budget_usd }}
+           LEDGER_RUN: ${{ inputs.ledger_run }}
+           ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
++          # CP23-06: the replay gate re-derives the governance (register, owner checkpoint) the replay ran under
++          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
++          ASMH_ARCHIVE_CHECKPOINTS: ${{ runner.temp }}/archive-chain-checkpoints.json
+         run: .venv/bin/python -I -S -X pycache_prefix="$RUNNER_TEMP/pyc-smoke-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/trusted_run.py --wheels "$HOME/.cache/asmh-wheels" tools/pi_smoke.py --budget-usd "$BUDGET" --ledger-run "$LEDGER_RUN" --ledger-file "$ASMH_MODEL_LEDGER"
+diff --git a/.github/workflows/qualify-slice.yml b/.github/workflows/qualify-slice.yml
+index 9532781..0ae4bee 100644
+--- a/.github/workflows/qualify-slice.yml
++++ b/.github/workflows/qualify-slice.yml
+@@ -91,6 +91,8 @@ jobs:
+           ITEM: ${{ inputs.item }}
+           PREREG: ${{ inputs.preregistration }}
+           ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
++          # CP23-06: the replay gate re-derives the owner's chain-head checkpoint before anything paid starts
++          ASMH_ARCHIVE_CHECKPOINTS: ${{ runner.temp }}/archive-chain-checkpoints.json
+         run: |
+           args=(--slice "$SLICE" --item "$ITEM" --artefacts "$HOME/.cache/asmh-bench"
+                 --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$RUNNER_TEMP/qualification"
+diff --git a/.github/workflows/real-model-trial.yml b/.github/workflows/real-model-trial.yml
+index ee3c746..c4c6aef 100644
+--- a/.github/workflows/real-model-trial.yml
++++ b/.github/workflows/real-model-trial.yml
+@@ -173,6 +173,8 @@ jobs:
+           ASMH_LEDGER_RUN: ${{ inputs.ledger_run }}
+           ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
+           ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
++          # CP23-06: the replay gate re-derives the owner's chain-head checkpoint before anything paid is composed
++          ASMH_ARCHIVE_CHECKPOINTS: ${{ runner.temp }}/archive-chain-checkpoints.json
+           ASMH_MODEL_ID: ${{ inputs.model }}
+           RUN_TEST: ${{ inputs.test }}
+         run: |

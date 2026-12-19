@@ -147,6 +147,15 @@ def _not_admitted() -> dict[str, tuple[str, str]]:
 CLAIM_CONTROLS.update({k: v for k, v in _not_admitted().items() if k not in CLAIM_CONTROLS})
 
 GRANTED_USES: dict[str, tuple[str, str]] = {
+    "asmh/sched/trace_nodes.py::trace_node_versions": (
+        "NON_AUTHORITY", "checkpoint 24 (FR-DT-02): trace node currency for queries and audits; an APPROVAL node is "
+        "current only while GRANTED in its project; no decision is authorised by a trace node"),
+    "asmh/sched/trace_nodes.py::current": (
+        "NON_AUTHORITY", "inner function of trace_node_versions (same use: node currency for trace queries only)"),
+    "asmh/thread/trace_maintainer.py::plan": (
+        "NON_AUTHORITY", "checkpoint 24 (FR-DT-02): writes an `approves` trace link for a GRANTED SPEC approval that "
+        "binds exactly the requirement version (approval_binds_version); the link serves backward queries and audits "
+        "(TraceGraph.requirements_for); every gate re-checks its approvals and their binds itself"),
     "asmh/req/records.py::spec_quality_problem": (
         "AUTHORITY", "cp22 F-runtime-02 (C06.7): the REVIEW approval of the human REQUIREMENT_REVIEW verdict record is "
         "GRANTED by the record's reviewer and binds exactly the record and the CURRENT requirement-set digest"),
@@ -168,9 +177,15 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/waits.py::dispose": (
         "NON_AUTHORITY", "checkpoint 23 pass 2 P3-RV-07: bookkeeping only: marks a wait whose OWN decided ask "
         "(GRANTED/DENIED, via _own_ask) its controller already used; nothing is authorised by it"),
-    "asmh/req/service.py::ensure_quality_review": (
+    "asmh/req/service.py::_ensure_quality_review": (
         "NON_AUTHORITY", "trigger only (checkpoint 23 B2): a review of the current set whose REVIEW approval is "
         "REQUESTED, GRANTED or DENIED is not opened again; nothing is authorised by it"),
+    "asmh/req/service.py::_apply_settlement": (
+        "AUTHORITY", "CP23-04: settles a recorded requirement review decision; before its first effect the ask must be "
+        "REQUESTED, unexpired, the newest ask of the CURRENT set's review, binding exactly the recorded binds_digest "
+        "and the record's review_binding, and the kept signed decision must re-verify for exactly that ask against the "
+        "reviewer register (ACTIVE key); an ask already GRANTED/DENIED only counts as this decision's own effect when "
+        "decided by exactly the record's reviewer the way the decision says (idempotent replay), never as authority"),
     "asmh/sched/waits.py::_release": (
         "AUTHORITY", "checkpoint 23 F-core-03 / Fverify-05: a persistent wait is RELEASED only by its OWN escalation "
                      "(WaitBounds._own_ask: kind ESCALATION, project, subject = the wait record, target, binds = the "
@@ -196,9 +211,10 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "NON_AUTHORITY", "dedupe only (cp22 F-runtime-04): an ASK already requested or granted for exactly this "
         "consultation record (binds digest) is linked to it instead of asking the owner twice; resume still needs "
         "approval_current"),
-    "asmh/policy/approvals.py::approval_current": (
-        "AUTHORITY", "B's approval_current(KIND) guard: GRANTED, unexpired, subject = the transitioning entity, "
-        "binds_digest == the entity's CURRENT binds digest, no revoked bound evidence"),
+    "asmh/policy/approvals.py::_current_grant": (
+        "AUTHORITY", "B's approval_current(KIND) guard (and the Q02 approver recorder, FR-DT-01, through it): GRANTED, "
+        "unexpired, subject = the transitioning entity, binds_digest == the entity's CURRENT binds digest, no revoked "
+        "bound evidence"),
     "asmh/policy/approvals.py::find_grant": (
         "AUTHORITY", "PEP ASK grant: scope exactly (action, target, params_digest) and binds_digest == current"),
     "asmh/policy/approvals.py::owner_resolution_current": (

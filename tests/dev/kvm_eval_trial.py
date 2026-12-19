@@ -8,19 +8,29 @@ ScriptedAgent behind the budgeted gateway is the only double), no secrets.
 
   ASMH_BENCH_ARTEFACTS=<bench_env fetch dir> ASMH_TRIAL_ROOTFS=<rootfs.ext4> ASMH_KVM_REPORT=<out.json> \\
     python -m pytest -q -p no:cacheprovider tests/dev/kvm_eval_trial.py
+
+Checkpoint 24 round 3: the same composed plane as tests/dev/test_at_recovery_cancel.py (AT-FR-RT-06) and
+tests/dev/test_at_secrets.py (AT-NFR-SE-03), with every agent run of the plane booted in B's Firecracker microVM
+(PiTrial(runtime=MicrovmRuntime, sandbox_backend=MicrovmSandboxBackend)): the four test_at_* tests below (cells listed
+in the checkpoint's kvm-cells.md). The file has 6 tests; the workflow's pytest summary must say "6 passed".
 """
 from __future__ import annotations
 
 import json
 import os
+import secrets as _secrets
+import shutil
 import tempfile
+import time
 from pathlib import Path
+
+import pytest
 
 from asmh.core.api import InMemoryStateStore, thaw
 from tests.dev import test_integration_flow as F
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_integration_flow import evidence  # noqa: F401 (fixture)
-from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
+from tests.dev.test_pi_composed import BUDGET, pi_image, wait_for  # noqa: F401 (fixture)
 
 
 def test_trial_agent_runs_and_verification_run_in_microvms_and_resolve_as_microvm(evidence, policy_trust, signed_base,  # noqa: F811
@@ -145,3 +155,187 @@ def _diagnostics(p, roots: list) -> dict:
     out["consoles"] = {str(c): c.read_bytes()[-3000:].decode(errors="replace")
                        for root in roots for c in sorted(Path(root).rglob("*console.log"))[-6:]}
     return out
+
+
+# ===================================================================== checkpoint 24 round 3: AT-FR-RT-06, AT-NFR-SE-03
+_VMS: list[str] = []
+
+
+@pytest.fixture
+def microvm_trial(pi_image):  # noqa: F811
+    """The composed plane of tests/dev/test_scripted_agent.py `trial` (PiTrial bound to the real ControlPlane, C's
+    ScriptedAgent behind the budgeted gateway) with every agent run booted in a Firecracker microVM. The VM runs root
+    is shared by the tests of this module (the agent image's rootfs is built once and re-checked by digest)."""
+    from asmh.security.api import MicrovmRuntime, MicrovmSandboxBackend
+    from tests.dev.test_runflow import AllowAll
+    from tests.dev.test_scripted_agent import _trial
+    if not _VMS:
+        _VMS.append(tempfile.mkdtemp(prefix="asmh-vms-"))       # short: vsock socket paths <= 107 bytes
+    base = Path(tempfile.mkdtemp(prefix="asmh-kc-"))
+    rt = MicrovmRuntime(Path(os.environ["ASMH_BENCH_ARTEFACTS"]), _VMS[0])
+    try:
+        yield from _trial(base, lambda store: AllowAll(), pi_kw={"runtime": rt,
+                                                                 "sandbox_backend": MicrovmSandboxBackend})
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def _busy_microvm_run(t, p, agent, shell="for i in $(seq 150); do echo busy; sleep 2; done", marker=None, before=()):
+    """A build task whose real Pi run, in its microVM, is busy in a long shell command. The scripted model only sees a
+    command in the request that carries its result, i.e. after the command ENDED; so a short marker command runs first
+    and the long one is asked for in answer to the marker's result: once the marker is seen, the long command runs.
+    The long command prints while it runs (the shim kills a command silent for 60 s)."""
+    from tests.dev.test_integration_flow import to_implementation
+    rid, impl = to_implementation(p, budget=BUDGET)
+    mark = "asmh-run-busy-" + _secrets.token_hex(6)
+    agent.plan = lambda kind, task_id: [] if kind != "IMPLEMENTATION" else [
+        *before, ("shell", f"echo {mark}"), ("shell", shell), ("text", "done")]
+    p.tick()
+    run = p.proj("task", impl).data["current_run_id"]
+    t.launcher.launch(run)                  # the first boot builds the image's rootfs (minutes on a cold cache)
+    p.cp.dispatcher.drain()
+    assert wait_for(lambda: any(mark in str(r) for r in agent.requests), timeout=900), "the run never got busy"
+    time.sleep(5)
+    assert p.state("execution_run", run) == "RUNNING" and t.adapter.alive(run), \
+        json.dumps(_diagnostics(p, [_VMS[0]]), default=str)[:20000]
+    assert t.adapter.rt.KIND == "microvm"
+    return impl, run
+
+
+def _request_cancel(p, tid):
+    from tests.dev.test_integration_flow import SVC
+    t = p.proj("task", tid)
+    p.eng.record_data("task", tid, {"cancel_requested": True, "cancel_reason": "owner request"},
+                      expected_version=t.version, project_id=p.prj, actor=SVC, note="owner cancel request")
+
+
+def _r11(p, run):
+    with p.store.read() as u:
+        return [e for e in u.events.since(0) if e.subject_id == run and e.transition_id == "R11"]
+
+
+def _records(p, run):
+    with p.store.read() as u:
+        iso = u.projections.get("record:run_isolation", run)
+        box = u.projections.get("record:sandbox", run)
+    return (thaw(iso.data) if iso else None, iso.version if iso else 0), (thaw(box.data) if box else None)
+
+
+def test_at_fr_rt_06_cancel_stops_the_microvm_run_within_the_timeout_and_releases_the_lease(microvm_trial):
+    """Proves AT-FR-RT-06 (first clause: "cancel completes within timeout") with the agent run in a Firecracker
+    microVM on the composed plane: the owner's cancel request is acted on by the plane's own maintenance job
+    (cancellation), R09 -> runtime.cancel -> C's manager -> the adapter stops the VM -> runtime.cancel_ack -> R11,
+    T19, all within CANCEL_TIMEOUT_S real seconds; the VMM process is gone, the run's isolation record has left
+    BOOTING, the lease is released and run and task are CANCELLED with terminated: true."""
+    from asmh.sched.api import CANCEL_TIMEOUT_S
+    from asmh.security.api import EngineRunLeases
+    t, p, agent, _ = microvm_trial
+    impl, run = _busy_microvm_run(t, p, agent)
+    name = t.adapter.rt.name_for(run)
+    pid = t.adapter.rt.vmm_pid(name)
+    assert pid and os.path.isdir(f"/proc/{pid}")
+    jobs = p.cp.maintenance(p.prj)
+    assert "cancellation" in jobs.jobs, sorted(jobs.jobs)
+    _request_cancel(p, impl)
+    t0 = time.monotonic()
+    ended = wait_for(lambda: (jobs.run_due() or True) and (p.cp.dispatcher.drain() or True)
+                     and p.state("task", impl) == "CANCELLED", timeout=CANCEL_TIMEOUT_S)
+    took = time.monotonic() - t0
+    assert ended and took < CANCEL_TIMEOUT_S, (p.state("task", impl), p.state("execution_run", run), took)
+    assert p.state("execution_run", run) == "CANCELLED"
+    assert wait_for(lambda: not os.path.exists(f"/proc/{pid}"), timeout=30), pid
+    assert not t.adapter.alive(run)
+    assert EngineRunLeases(p.eng).lease(run) is None
+    acks = _r11(p, run)
+    assert acks and acks[-1].payload["command"]["payload"]["trigger"] == "runtime.cancel_ack", acks
+    assert acks[-1].payload["command"]["payload"]["outcome"]["terminated"] is True
+    assert wait_for(lambda: (_records(p, run)[0][0] or {}).get("status") not in (None, "BOOTING"), timeout=120), \
+        _records(p, run)
+
+
+def test_at_fr_rt_06_a_missed_cancel_timeout_destroys_the_microvm_and_revokes_the_lease(microvm_trial):
+    """Proves AT-FR-RT-06 (timeout path: "timeout path destroys the microVM"; FR-RT-06 "the sandbox shall be destroyed
+    and the lease revoked") on the composed plane with the agent run in a Firecracker microVM: the adapter never
+    confirms the cancel (runtime.cancel is not delivered), so at the K1 deadline plus grace the plane's cancellation
+    controller revokes the lease, destroys the sandbox through B's SandboxManager -> MicrovmSandboxBackend -> C's
+    adapter -> MicrovmRuntime.destroy (forced: no guest-exit grace) and only then records R11 cancel.timeout; T19
+    cancels the task. When the tick returns the Firecracker process of the run is reaped, its isolation record is
+    FAILED (never BOOTING, never EXITED) and the sandbox record is DESTROYED with reason cancel.timeout. Before the
+    deadline nothing is forced and the VM keeps running."""
+    from asmh.sched.api import CANCEL_TIMEOUT_S
+    from asmh.security.api import EngineRunLeases
+    t, p, agent, _ = microvm_trial
+    impl, run = _busy_microvm_run(t, p, agent)
+    rt = t.adapter.rt
+    name = rt.name_for(run)
+    pid = rt.vmm_pid(name)
+    assert pid and os.path.isdir(f"/proc/{pid}")
+    assert _records(p, run)[0][0]["status"] == "BOOTING"
+    cc = p.cp.cancellation(p.prj, sandbox=p.cp.run_sandbox)
+    _request_cancel(p, impl)
+    assert cc.tick()["R09"] == [impl] and p.state("execution_run", run) == "CANCELLING"
+    p.clock.advance(seconds=CANCEL_TIMEOUT_S - 1)
+    assert cc.tick()["waiting"] == [impl] and t.adapter.alive(run) and rt.vmm_pid(name) == pid
+    p.clock.advance(seconds=2)
+    assert cc.tick()["forced"] == [impl]
+    assert not os.path.exists(f"/proc/{pid}"), pid                                   # the microVM is gone
+    (iso, ver), box = _records(p, run)
+    assert iso["status"] == "FAILED" and ver == 2 and iso["exit_code"] is None, iso
+    assert box["status"] == "DESTROYED" and box["destroy_reason"] == "cancel.timeout", box
+    assert not rt.exists(name) and not t.adapter.alive(run)
+    assert p.state("execution_run", run) == "CANCELLED" and p.state("task", impl) == "CANCELLED"
+    forced = _r11(p, run)
+    assert forced and forced[-1].payload["command"]["payload"]["trigger"] == "cancel.timeout", forced
+    assert EngineRunLeases(p.eng).lease(run) is None                                # the lease is revoked
+
+
+def test_at_nfr_se_03_no_secret_in_a_live_agent_microvm_drives_environment_or_guest_memory(microvm_trial, tmp_path):
+    """Proves AT-NFR-SE-03 on a real agent run of the composed plane in a Firecracker microVM: while the run is busy in
+    its VM, the host-side scan (C's adapter secret_scan -> MicrovmRuntime.secret_scan -> scan_microvm) finds none of
+    the secrets the harness holds (a random key in its memory, a canary in its environment when the run was launched,
+    a canary file in a control-plane state directory) in the VM's drive images (rootfs, spec, status, workspace,
+    bundle, config), the VMM's and the guest's configured environment, the mounted host directories, or the memory of
+    the VMM, which holds the guest's whole memory (read completely); while the decoy the agent itself wrote and holds
+    is found (positive control): in guest memory (its shell, the tmpfs copy) and in the workspace drive (synced)."""
+    t, p, agent, _ = microvm_trial
+    env_canary = "asmh-env-canary-" + _secrets.token_hex(16)
+    state_canary = "asmh-state-canary-" + _secrets.token_hex(16)
+    decoy = "asmh-decoy-" + _secrets.token_hex(16)
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(exist_ok=True)
+    (state_dir / "secret.key").write_text(state_canary)
+    os.environ["ASMH_TEST_HARNESS_SECRET"] = env_canary
+    try:
+        impl, run = _busy_microvm_run(
+            t, p, agent, before=[("write", "decoy.txt", decoy + "\n")],
+            shell=f"D={decoy}; cp decoy.txt /tmp/decoy-in-tmpfs; sync; for i in $(seq 60); do echo busy; sleep 5; done")
+        key = _secrets.token_bytes(32)
+        planted = [env_canary, state_canary, key]
+        scan = t.adapter.secret_scan(run, planted + [decoy])
+    finally:
+        os.environ.pop("ASMH_TEST_HARNESS_SECRET", None)
+    n = len(planted)
+    leaked = [h for h in scan["found"] if not h.endswith(f"secret#{n}") and f"secret#{n}(" not in h]
+    assert leaked == [], leaked
+    assert scan["unreadable"] == [], scan["unreadable"][:10]
+    assert scan["guest_memory_read"] and scan["memory_bytes"] >= scan["guest_memory_bytes"], scan
+    assert {"rootfs", "spec", "status"} <= set(scan["drives"]) and sum(d.startswith("vd") for d in scan["drives"]) >= 2
+    assert any(h.endswith(f"secret#{n}") for h in scan["memory"]), scan["memory"]           # positive control
+    assert any(h.startswith("drive:vd") and h.endswith(f"secret#{n}") for h in scan["filesystem"]), scan["filesystem"]
+    t.adapter.destroy(run, reason="test end")
+
+
+def test_at_nfr_se_03_the_conformance_secret_probe_scans_a_live_microvm_guest_memory_included(microvm_trial,
+                                                                                               tmp_path):
+    """Proves AT-NFR-SE-03 (security suite: the runtime conformance probe PiTrial.qualify runs) on the Pi runtime in
+    a Firecracker microVM: the secret_isolation probe's in-sandbox scan and its host-side live scan of a fresh VM of
+    the runtime (scan_microvm: drives, environments, the VMM's memory with the guest's) find nothing, read everything
+    and read memory. Failing before (fd58a89): the live scan called the container engine for the VM's name."""
+    from asmh.adapters.conformance import probe_secret_isolation
+    t, _p, _agent, _ = microvm_trial
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    ok, detail = probe_secret_isolation(t.adapter, ws)
+    assert ok, detail
+    assert "live_found=[]" in detail and "unreadable=[]" in detail, detail
+    assert int(detail.rsplit("memory_bytes=", 1)[1].split()[0]) >= 256 << 20, detail

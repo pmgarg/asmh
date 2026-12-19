@@ -296,7 +296,7 @@ def test_control_plane_currency_is_the_planes_env_bound_reader(store, evidence, 
     assert p.cp.versions_provider(p.prj) is plane.versions                     # T12/T22/P10 read the plane's
     assert currency_problem(p.cp, plane) is None
     good = p.cp.currency_ports[p.prj]
-    runner = SimpleNamespace(verification_plane_of=lambda pid: plane, cp=p.cp,
+    runner = SimpleNamespace(verification_plane_of=lambda pid: plane, cp=p.cp, qa_signers=None,
                              test_review=SimpleNamespace(bind_product_qualification=lambda *a: None))
     assert sorted(QualifiedTrialRunner._plane_workers(runner, p.prj)) == ["integration", "system", "verification"]
     # ALTERNATE ROUTE: a reader with no live environment, or bound to another environment, is refused
@@ -310,7 +310,7 @@ def test_control_plane_currency_is_the_planes_env_bound_reader(store, evidence, 
                                           environment_digest_of=None))):
         p.cp.currency_ports[p.prj] = bad
         assert currency_problem(p.cp, plane), bad
-        runner = SimpleNamespace(verification_plane_of=lambda pid: plane, cp=p.cp,
+        runner = SimpleNamespace(verification_plane_of=lambda pid: plane, cp=p.cp, qa_signers=None,
                                  test_review=SimpleNamespace(bind_product_qualification=lambda *a: None))
         with pytest.raises(PolicyDenied, match="currency"):
             QualifiedTrialRunner._plane_workers(runner, p.prj)

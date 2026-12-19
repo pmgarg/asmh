@@ -49,9 +49,11 @@ from tests.dev import test_integration_flow as IF
 from tests.dev.test_checkpoints import CTX, NOW, git, repo, world  # noqa: F401 (fixture)
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (fixtures)
 from tests.dev.test_integration_flow import RUNTIME, VERIFIER, Platform, evidence  # noqa: F401 (fixture)
+from tests.dev.k5_fixtures import k5_task
 from tests.dev.test_pi_composed import pi_image  # noqa: F401 (fixture)
 from tests.dev.test_pi_trial import trial  # noqa: F401 (fixture: PiTrial bound on a plane, real Pi image)
 from tests.dev.test_task_run_machines import store  # noqa: F401 (fixture)
+from tests.dev.k5_fixtures import k5_run
 
 CONTROLLER_ID = "asmh-verification-controller"
 SVC = {"id": "asmh-control-plane", "kind": "service"}
@@ -163,7 +165,10 @@ def test_alternate_path_regression_restart_from_an_untagged_last_good(store, rep
     w.put("task", t, "READY", diag)
     with store.read() as u:
         assert _last_good_after_regression(ReadView(u), u.projections.get("task", t)) is None
-    w.put("task", t, "READY", {"kind": "IMPLEMENTATION"})                              # forged: an untagged build task
+    impl = k5_task(kind="IMPLEMENTATION")                     # forged: an untagged build task (a K5 one: FR-DT-01)
+    w.put("task", t, "READY", {"kind": "IMPLEMENTATION", **{k: impl[k] for k in ("authorization_basis",
+                                                                              "requirement_refs",
+                                                                              "acceptance_criteria_refs")}})
     with store.read() as u, pytest.raises(Conflict, match="fail closed"):
         _last_good_after_regression(ReadView(u), u.projections.get("task", t))
 
@@ -229,7 +234,7 @@ def test_a_genuine_tagging_failure_still_parks_and_escalates(p):
     impl = p.task_of("IMPLEMENTATION")
     run = new_id("run")
     p.eng.create("execution_run", run, project_id=p.prj, actor=SVC, idempotency_key="r",
-                 data={"project_id": p.prj, "task_id": impl.entity_id})
+                 data=k5_run(impl.entity_id, **{"project_id": p.prj, "task_id": impl.entity_id}))
     _force(p, "execution_run", run, "COMPLETED")
     _force(p, "task", impl.entity_id, "SUCCEEDED", current_run_id=run,
            obligation_set=_settled(run, candidate=IF.C2, expected=[{"id": "OB-1"}]))

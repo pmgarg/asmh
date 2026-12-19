@@ -216,6 +216,9 @@ def run(tmp_path, producer, verifier, monkeypatch):  # noqa: F811
     """A synthetic run: one protected test of OB, one signed PASS record of it published by the build attempt, a
     current analysis that now refuses it with a check that passed then (the REGRESSION shape)."""
     monkeypatch.setattr(VAPI, "validate_design_compilation", lambda content: [])
+    # checkpoint 23 CP23-06: the paid step's archive root ($ASMH_RUN_ARCHIVE) is this synthetic run's (setup only: a
+    # gate pass is bound to the root it replayed, require_gate_pass recomputes the paid step's)
+    monkeypatch.setenv("ASMH_RUN_ARCHIVE", str(tmp_path / "archive"))
     monkeypatch.setattr(VAPI, "analyse_test", lambda rec, body, ob, comp, **kw: {
         "ok": False, "checks": {"operation": {"ok": False, "detail": "now refused"}}})
     ns = SimpleNamespace(ev=EvidenceStore(tmp_path / "evidence.sqlite", verifier, project_id=PRJ), producer=producer,
