@@ -12,7 +12,11 @@ test review:
     INDEPENDENT_VERIFIER or OWNER_APPROVER key (``tools/reviewer_cli.py requirement-review``), through C's
     ``record_signed_quality_review`` (register-verified; reviewer = signer; label HUMAN), then C settles the REVIEW
     approval through B as that reviewer (granted on PASS; on DEFECTS denied, with the defective requirements' SPEC
-    approvals, so they go back for revision).
+    approvals, so they go back for revision). CP23-04: the decision is committed with its settlement row before the
+    file is consumed, and every step settles each recorded-but-unsettled decision from C's store
+    (``reconcile_quality_reviews``: re-verified, applied idempotently, SETTLED only once every effect is applied), so
+    a crash or error between the record and its effects is completed, never left as a DECIDED review with an open
+    ask.
 * A refused file (bad signature, revoked key, another review or ask, a signer without the ask's role, malformed) is
   moved aside with the reason; nothing is recorded. A recorded decision file is consumed once (moved aside as
   ``ingested``): it answers exactly the ask named in its packet, never a later one (checkpoint 23 pass 2 P2-RV-03). A
@@ -27,6 +31,7 @@ files are untrusted input checked by C before anything is written.
 from __future__ import annotations
 
 import json
+import os
 import shlex
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -94,7 +99,8 @@ class SignedRequirementReview:
         try:
             packet = self.cp.requirements.quality_review_packet(project_id)
         except AsmhError:
-            return out                                   # no review due (no map, no submitted set)
+            # no review due (no map, no submitted set; or a DEFECTS settlement part-way, a member back in DRAFT)
+            return out + self._settle(project_id)
         d = self.dir / project_id / packet["review_id"]
         pf = d / PACKET_FILE
         old = self._read(pf) if pf.exists() else None
@@ -106,31 +112,47 @@ class SignedRequirementReview:
             out.append(f"requirement review packet written {pf}")
         df = d / DECISION_FILE
         got = self._read(df) if df.exists() else None
-        if got is None:
-            return out
-        signed, raw = got
-        try:
-            rid, apr = self.cp.requirements.record_signed_quality_review(
-                project_id, signed, idempotency_key=f"requirement-review-signed:{packet['review_id']}:"
-                                                    f"{packet.get('ask')}")
-        except AsmhError as exc:
-            # nothing was recorded: the file is refused (moved aside with the reason)
-            refuse_aside(df, raw, f"requirement review decision refused: {exc}", d / REFUSAL_FILE)
-            out.append(f"requirement review decision refused: {exc}"[:500])
-            return out
-        # P2-RV-02/03: recorded (or the same decision re-recorded); the file is consumed ONCE (moved to `ingested`),
-        # never left to answer a later ask, and never reported as refused
-        move_aside(df, raw, "ingested")
-        with self.cp.store.read() as u:
-            a = u.projections.get("approval", apr)
-        if a is not None and a.state == "REQUESTED":
+        if got is not None:
+            signed, raw = got
             try:
-                out += self.cp.requirements.settle_quality_review(rid, apr, a.data["binds_digest"], grant=True)
+                self.cp.requirements.record_signed_quality_review(
+                    project_id, signed, idempotency_key=f"requirement-review-signed:{packet['review_id']}:"
+                                                        f"{packet.get('ask')}")
             except AsmhError as exc:
-                note = f"requirement review {rid} recorded; its REVIEW approval {apr} was not settled: {exc}"
+                # nothing was recorded: the file is refused (moved aside with the reason)
+                refuse_aside(df, raw, f"requirement review decision refused: {exc}", d / REFUSAL_FILE)
+                out.append(f"requirement review decision refused: {exc}"[:500])
+                return out + self._settle(project_id, d)
+            # P2-RV-02/03: recorded (or the same decision re-recorded); the file is consumed ONCE (moved to
+            # `ingested`), never left to answer a later ask, and never reported as refused. CP23-04: the decision and
+            # its settlement row are committed in C's store first, so the file is no longer needed to settle it: a
+            # crash after this move is completed from the store by the next round (here, or the requirement_review job)
+            move_aside(df, raw, "ingested")
+        return out + self._settle(project_id, d)
+
+    def _settle(self, project_id: str, d: Path | None = None) -> list[str]:
+        """CP23-04: settle every recorded-but-unsettled decision of the project from C's store (re-verified there).
+        A decision VOIDed because its signature no longer verifies (a revoked key) while its ask is still open is no
+        answer any more: its ingested file is set aside as ``voided`` so ``owner_steps`` asks the reviewer to sign the
+        same ask again (with an ACTIVE key)."""
+        out = self.cp.requirements.reconcile_quality_reviews(project_id)
+        for note in out:
+            if "not settled" in note and d is not None:
                 write_text_atomic(d / "settle.txt", note + "\n")
-                out.append(note[:500])
-        return out
+        for ask in self.cp.requirements.resign_asks(project_id):
+            for f in sorted((self.dir / project_id).glob(f"*/{DECISION_FILE}.ingested-*")):
+                try:
+                    raw = f.read_bytes()
+                    body = json.loads(raw.decode("utf-8")).get("body") or {}
+                except (OSError, ValueError, UnicodeDecodeError, AttributeError):
+                    continue
+                if isinstance(body, dict) and body.get("ask") == ask:
+                    dest = f.with_name(f.name.replace(f"{DECISION_FILE}.ingested-", f"{DECISION_FILE}.voided-", 1))
+                    try:
+                        os.rename(f, dest)            # no longer an answer: owner_steps lists the ask again
+                    except OSError:
+                        continue
+        return [x[:500] for x in out]
 
 
 OWNER_ROLE = "owner"                 # the trusted directory's role that confirms a map and decides the REVIEW (C06.7)

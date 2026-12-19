@@ -8,6 +8,7 @@ the committing transaction (C06 registers REQUIREMENT_GUARDS; other predicates b
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Protocol
 
 from asmh.core.api import AsmhError, Command, Conflict, NotFound, PolicyDenied, TransitionEngine, ValidationError, new_id, record_digest, thaw
@@ -19,6 +20,20 @@ OPERATOR_ID = "asmh-eval-operator"            # CR-0012 evaluation operator: nev
 USES = ("HUMAN", "DEVELOPMENT")              # DEVELOPMENT: a scripted development stand-in, never qualified evidence
 MAP_WAIT = "stakeholder-map"                  # P2-RV-01: WaitBounds key of a submitted set waiting for its stakeholder map
 MAX_REVIEW_REASKS = 3                         # TBC (owner-tunable): re-asks of a decided review's lapsed REVIEW approval
+SETTLEMENT_RECORD = "requirement_review_settlement"   # CP23-04: one row per (review, ask): RECORDED -> SETTLED | VOID
+
+
+def settlement_id(review_id: str, ask: str) -> str:
+    """Deterministic id of the settlement row of the decision of ``review_id`` answering ``ask`` (every process and
+    restart finds the same row; one row per ask)."""
+    import hashlib
+    h = hashlib.sha256(f"requirement-review-settlement\x00{review_id}\x00{ask}".encode()).digest()
+    return new_id("art", ms=0, rand=h[:10])
+
+
+def _ts(value: Any):
+    from datetime import datetime
+    return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
 
 
 class ReviewRevoked(ValidationError):
@@ -525,6 +540,12 @@ class RequirementsService:
         REQUIREMENT_REVIEW of exactly that set is open with its REVIEW request. Called after every SPEC submit (Q01)
         and stakeholder map, and as a maintenance job (a clarification, a crash between Q01 and the request).
         Returns what it opened ([] when nothing was due)."""
+        # CP23-04: a recorded decision whose effects were not (all) applied (a crash, an error) is settled first, from
+        # the store, re-verified; before, a REQUESTED ask of a DECIDED review made this job return for ever
+        settled = self.reconcile_quality_reviews(project_id)
+        return self._ensure_quality_review(project_id) + settled
+
+    def _ensure_quality_review(self, project_id: str) -> list[str]:
         from asmh.req import review as RV
         entries, m, digest, members = self._review_state(project_id)
         states = {p.state for p in members.values()}
@@ -553,7 +574,7 @@ class RequirementsService:
 
     def record_quality_review(self, project_id: str, *, reviewer: Mapping[str, str], verdicts: Mapping[str, Any],
                               idempotency_key: str, review_id: str | None = None, use: str = "DEVELOPMENT",
-                              notes: str = "") -> tuple[str, str]:
+                              notes: str = "", grant: bool = True) -> tuple[str, str]:
         """The REQUIREMENT_REVIEW decided through an in-process port that names its own principal (C06.7, FR-RQ-13;
         checkpoint 23 B2): a verdict {verdict PASS|FAIL|UNVERIFIABLE, evidence} on EVERY item of the open review of the
         project's CURRENT set (`review_id`, when given, must be that review: a stale one is refused). The reviewer is
@@ -570,7 +591,8 @@ class RequirementsService:
                                "a caller-named principal is a DEVELOPMENT stand-in (Fruntime-01)")
         return self._decide_quality_review(project_id, reviewer, verdicts, idempotency_key=idempotency_key,
                                            review_id=review_id, use="DEVELOPMENT",
-                                           authentication={"path": "DEVELOPMENT_STAND_IN"}, notes=notes)
+                                           authentication={"path": "DEVELOPMENT_STAND_IN"}, notes=notes,
+                                           grant=grant)
 
     def quality_review_packet(self, project_id: str) -> dict:
         """The packet of the project's open REQUIREMENT_REVIEW (the current set), for the person who decides it
@@ -625,7 +647,8 @@ class RequirementsService:
 
     def _decide_quality_review(self, project_id: str, reviewer: Mapping[str, str], verdicts: Mapping[str, Any], *,
                                idempotency_key: str, review_id: str | None, use: str,
-                               authentication: Mapping[str, Any], notes: str) -> tuple[str, str]:
+                               authentication: Mapping[str, Any], notes: str,
+                               grant: bool = True) -> tuple[str, str]:
         from asmh.req import review as RV
         who = self._authenticated_human(reviewer, RV.REVIEWER_ROLES, "the REQUIREMENT_REVIEW")
         if use not in USES:
@@ -669,22 +692,80 @@ class RequirementsService:
             stored = p
         else:
             defects = RV.verdict_defects(items, got)
+            # CP23-04: the decision and its settlement row ('recorded, not yet settled') commit together, so a crash
+            # after this write is completed by the next maintenance round, never consumed with its ask left open
+            row = self._row_data(rid, apr, who=who, use=use, grant=grant, authentication=authentication,
+                                 outcome="DEFECTS" if defects else "PASS")
             stored = self.engine.put_record(RV.QUALITY_RECORD, rid, {
                 **{k: x for k, x in d.items() if k != "project_id"}, "status": "DECIDED", "verdicts": got,
                 "reviewer": who, "use": use, "authentication": thaw(dict(authentication)), "approval": apr,
                 "defects": defects, "outcome": "DEFECTS" if defects else "PASS", "notes": str(notes)[:2000],
                 "decided_at": self.now()},
-                project_id=project_id, actor=ACTOR, idempotency_key=idempotency_key, expected_version=p.version)
-        rec = thaw(stored.data)
+                project_id=project_id, actor=ACTOR, idempotency_key=idempotency_key, expected_version=p.version,
+                then=lambda ctx: self._settlement_row(ctx, project_id, row))
+        self._ensure_settlement_row(project_id, rid, apr, who=who, use=use, grant=grant,
+                                    authentication=authentication, outcome=thaw(stored.data).get("outcome"))
+        self._quality_pointers(project_id, rid)
+        return rid, apr
+
+    # ------------------------------------------------------------------------------- settlement (CP23-04)
+    # The decision and its settlement row commit in ONE transaction (``put_record(..., then=)``); the effects (quality
+    # pointers, the REVIEW grant/deny by the reviewer, every SPEC denial on DEFECTS) are applied idempotently and the
+    # row is marked SETTLED only once all of them are; every maintenance round reconciles RECORDED rows. K2 unchanged:
+    # the row is a controller record (no lifecycle), the effects are the existing A01/A02 decisions.
+    def _settlement_row(self, ctx: Any, project_id: str, row: Mapping[str, Any]) -> None:
+        """In the decision's own transaction: the durable 'recorded, not yet settled' row of (review, ask)."""
+        ctx.put_entity(f"record:{SETTLEMENT_RECORD}", settlement_id(row["review_id"], row["ask"]), "RECORDED",
+                       {**thaw(dict(row)), "project_id": project_id}, 0)
+
+    def _row_data(self, rid: str, apr: str, *, who: Mapping[str, str], use: str, grant: bool,
+                  authentication: Mapping[str, Any], outcome: str | None) -> dict:
+        with self.engine.store.read() as u:
+            a = u.projections.get("approval", apr)
+        return {"review_id": rid, "ask": apr, "binds_digest": a.data.get("binds_digest") if a is not None else None,
+                "reviewer": dict(who), "use": use, "grant": bool(grant), "outcome": outcome,
+                "authentication": thaw(dict(authentication)), "status": "RECORDED", "recorded_at": self.now()}
+
+    def _ensure_settlement_row(self, project_id: str, rid: str, apr: str, **kw: Any) -> None:
+        """The same decision recorded again for ``apr`` (a re-delivery, a re-ask answered by the same reviewer, a
+        re-signature with an ACTIVE key after a VOID row): its row is created when absent, and a VOID row of an ask
+        that is still REQUESTED is replaced by this freshly verified decision. A RECORDED or SETTLED row is kept."""
+        sid = settlement_id(rid, apr)
+        for _ in range(3):
+            with self.engine.store.read() as u:
+                cur = u.projections.get(f"record:{SETTLEMENT_RECORD}", sid)
+                a = u.projections.get("approval", apr)
+            if cur is not None and (cur.data.get("status") != "VOID" or a is None or a.state != "REQUESTED"):
+                return
+            data = self._row_data(rid, apr, **kw)
+            try:
+                self.engine.put_record(SETTLEMENT_RECORD, sid, data, project_id=project_id, actor=ACTOR,
+                                       idempotency_key=f"settlement:{record_digest(data)}",
+                                       expected_version=cur.version if cur is not None else 0)
+                return
+            except Conflict:
+                continue
+
+    def _quality_pointers(self, project_id: str, rid: str) -> None:
+        """Each member of the decided review's set (while it is the CURRENT set) names the record and its defects;
+        idempotent (an unchanged pointer writes nothing)."""
+        from asmh.req import review as RV
+        entries, _, digest, members = self._review_state(project_id)
+        with self.engine.store.read() as u:
+            p = u.projections.get(f"record:{RV.QUALITY_RECORD}", rid)
+        if p is None or p.data.get("status") != "DECIDED" or RV.review_id(project_id, digest) != rid:
+            return
+        rec = thaw(p.data)
         ptr = {"review_id": rid, "digest": record_digest(rec)}
         for e in entries:
             q = members[e["id"]]
             if q.state == "APPROVED":
                 continue                     # an approved version is never re-gated by a later review
             own = rec["defects"].get(e["id"], []) + [f"set {x}" for x in rec["defects"].get("SET", [])]
+            if thaw(q.data).get("quality_review") == ptr and list(q.data.get("quality_defects") or ()) == own:
+                continue
             self._put("requirement", e["id"], {"quality_review": ptr, "quality_defects": own},
                       "independent requirement-quality review recorded (C06.7)")
-        return rid, apr
 
     def settle_quality_review(self, review_id: str, approval_id: str, binds_digest: str, *, grant: bool,
                               decider: Mapping[str, str] | None = None) -> list[str]:
@@ -696,48 +777,283 @@ class RequirementsService:
         their approvals stopped being current once a sibling changed), by the same human (A02, then Q03: DRAFT); the
         requirements agent revises it through the existing CR-0016 SPEC_DENIED rework loop (bounded per stage kind
         and escalated to the owner when exhausted), the defects shown on the requirement; the revised set gets a new
-        review. Returns what was done."""
+        review. Returns what was done.
+
+        CP23-04: this applies the decision's durable settlement row (recorded with the decision) idempotently, through
+        the same reconciler every maintenance round runs; a crash or an error part-way is completed by the next round,
+        never left as a DECIDED review with a REQUESTED ask. ``grant=False`` (the human withholds the grant) is kept
+        on the row before anything is applied."""
         from asmh.req import review as RV
         with self.engine.store.read() as u:
             r = u.projections.get(f"record:{RV.QUALITY_RECORD}", review_id)
-            rec = thaw(r.data) if r is not None else {}
-            # Fruntime-02 (pass 2): every PROPOSED member this review gates goes back, not only the defective ones.
-            # The review is ONE decision on the set; a member left PROPOSED kept a SPEC approval whose binds (the set's
-            # automated review and request coverage) stop being current once a sibling is revised, so it could never
-            # be granted and nothing returned it (the composed trial stalled after a correct revision)
-            reqs = [q for q in u.projections.list("requirement")
-                    if q.data.get("project_id") == rec.get("project_id") and q.state == "PROPOSED"
-                    and isinstance(q.data.get("quality_review"), Mapping)
-                    and q.data["quality_review"].get("review_id") == review_id]
+        rec = thaw(r.data) if r is not None else {}
         if rec.get("status") != "DECIDED":
             raise ValidationError(f"requirement review {review_id} is not decided: nothing to settle")
-        who = dict(rec["reviewer"])
-        if decider is not None and dict(decider).get("id") != who.get("id"):
+        if decider is not None and dict(decider).get("id") != (rec.get("reviewer") or {}).get("id"):
             raise PolicyDenied("only the reviewer who decided the requirement review settles its REVIEW approval")
-        label = f" (requirement review {review_id}, {rec.get('use')})"
-        if grant and rec.get("outcome") == "PASS":
-            self.approvals.grant(approval_id, who, binds_digest)
-            return [f"granted {approval_id} by {who['id']}{label}"]
-        self.approvals.deny(approval_id, who)
-        out = [f"denied {approval_id} by {who['id']}{label}"]
-        if rec.get("outcome") == "DEFECTS":
+        pid = rec["project_id"]
+        sid = settlement_id(review_id, approval_id)
+        row = self._legacy_row(pid, review_id, approval_id) or self._row(sid)
+        if row is None:
+            raise ValidationError(f"no recorded decision of requirement review {review_id} answers {approval_id}")
+        if row.data.get("binds_digest") != binds_digest:
+            raise Conflict("binds_digest does not match the recorded decision's ask (something bound changed)")
+        if not grant and row.data.get("grant") and row.data.get("status") == "RECORDED":
+            try:
+                self.engine.put_record(SETTLEMENT_RECORD, sid, {**{k: x for k, x in thaw(row.data).items()
+                                                                   if k != "project_id"}, "grant": False},
+                                       project_id=pid, actor=ACTOR, idempotency_key=f"settlement-withhold:{sid}",
+                                       expected_version=row.version)
+            except Conflict:
+                pass                                      # settled meanwhile: the row as it is decides
+        return self._apply_settlement(pid, sid)
+
+    def reconcile_quality_reviews(self, project_id: str) -> list[str]:
+        """CP23-04: settle every recorded-but-unsettled requirement review decision of the project (the
+        ``requirement_review`` and ``signed_requirement_review`` maintenance jobs, the conductor before it asks a
+        person). Re-verifies each before its first effect; a lapsed, superseded or no longer authentic decision is
+        VOID and grants nothing. Returns what was done."""
+        from asmh.req import review as RV
+        out: list[str] = []
+        with self.engine.store.read() as u:
+            decided = [(p.entity_id, p.data.get("approval")) for p in u.projections.list(f"record:{RV.QUALITY_RECORD}")
+                       if p.data.get("project_id") == project_id and p.data.get("status") == "DECIDED"]
+        for rid, apr in decided:
+            if apr:
+                self._legacy_row(project_id, rid, apr)
+        with self.engine.store.read() as u:
+            rows = sorted((p.data.get("recorded_at") or "", p.entity_id)
+                          for p in u.projections.list(f"record:{SETTLEMENT_RECORD}")
+                          if p.data.get("project_id") == project_id and p.data.get("status") == "RECORDED")
+        for _, sid in rows:
+            out += self._apply_settlement(project_id, sid)
+        return out
+
+    def resign_asks(self, project_id: str) -> list[str]:
+        """The open REVIEW asks whose recorded decision was VOIDed because its signature no longer verifies (a revoked
+        key, an altered row): the reviewer signs the same ask again (the file channel lists it in owner_steps)."""
+        with self.engine.store.read() as u:
+            rows = [thaw(p.data) for p in u.projections.list(f"record:{SETTLEMENT_RECORD}")
+                    if p.data.get("project_id") == project_id and p.data.get("status") == "VOID"
+                    and p.data.get("void_kind") == "SIGNER"]
+            return sorted(r["ask"] for r in rows
+                          if (u.projections.get("approval", r.get("ask")) or SimpleNamespace(state=None)).state
+                          == "REQUESTED")
+
+    def _row(self, sid: str):
+        with self.engine.store.read() as u:
+            return u.projections.get(f"record:{SETTLEMENT_RECORD}", sid)
+
+    def _legacy_row(self, project_id: str, rid: str, apr: str):
+        """ABSENT row (a decision recorded before CP23-04, or whose row was lost): only a SIGNED decision whose ask is
+        the record's own ``approval`` and still REQUESTED gets a row, from the record's own kept signature (re-verified
+        before any effect like every row). A DEVELOPMENT record without a row carries no grant intent: nothing."""
+        from asmh.req import review as RV
+        from asmh.req import signed_review as SR
+        sid = settlement_id(rid, apr)
+        with self.engine.store.read() as u:
+            cur = u.projections.get(f"record:{SETTLEMENT_RECORD}", sid)
+            p = u.projections.get(f"record:{RV.QUALITY_RECORD}", rid)
+            a = u.projections.get("approval", apr)
+        if cur is not None or p is None or a is None or a.state != "REQUESTED":
+            return cur
+        rec = thaw(p.data)
+        auth = rec.get("authentication") or {}
+        if rec.get("status") != "DECIDED" or rec.get("approval") != apr or auth.get("path") != SR.SIGNED:
+            return None
+        data = self._row_data(rid, apr, who=rec["reviewer"], use=rec.get("use"), grant=True, authentication=auth,
+                              outcome=rec.get("outcome"))
+        try:
+            return self.engine.put_record(SETTLEMENT_RECORD, sid, {**data, "legacy": True}, project_id=project_id,
+                                          actor=ACTOR, idempotency_key=f"settlement-legacy:{sid}", expected_version=0)
+        except Conflict:
+            return self._row(sid)
+
+    def _settlement_problem(self, project_id: str, row: Mapping[str, Any], rec: Mapping[str, Any],
+                            a: Any) -> tuple[str, str] | None:
+        """Before the FIRST effect: why this recorded decision may not be applied now, as (kind, reason): VOID (a
+        lapsed or superseded ask, a row that is not what was recorded), SIGNER (the kept signature no longer verifies:
+        a revoked key, an altered row: VOID and the owner is told), WAIT (nothing to verify with: retried)."""
+        from asmh.req import review as RV
+        from asmh.req import signed_review as SR
+        rid, ask = row.get("review_id"), row.get("ask")
+        _, _, digest, _ = self._review_state(project_id)
+        if rec.get("status") != "DECIDED" or rec.get("project_id") != project_id:
+            return "VOID", f"requirement review {rid} is not a decided review of {project_id}"
+        if RV.review_id(project_id, digest) != rid or rec.get("set_digest") != digest:
+            return "VOID", (f"requirement review {rid} is superseded: the requirement set or the stakeholder map "
+                            "changed since it was decided (its ask is stale; the current set has its own review)")
+        ad = thaw(a.data)
+        if ad.get("kind") != "REVIEW" or ad.get("subject") != {"type": RV.QUALITY_SUBJECT, "id": rid} \
+                or ad.get("project_id") != project_id:
+            return "VOID", f"{ask} is not the REVIEW ask of requirement review {rid}"
+        if not row.get("binds_digest") or ad.get("binds_digest") != row.get("binds_digest") \
+                or RV.review_binding(rec) not in list((ad.get("binds") or {}).get("artifact_digests") or ()):
+            return "VOID", f"the ask {ask} binds another digest than the recorded decision of {rid}"
+        try:
+            expired = _ts(ad["expires_at"]) <= _ts(self.now())
+        except (KeyError, TypeError, ValueError):
+            expired = True
+        if expired:
+            return "VOID", f"the ask {ask} expired before the decision was settled (a new ask needs a new decision)"
+        newest = sorted((x.data.get("created_at", ""), x.entity_id) for x in self._review_approvals(rid)
+                        if x.state == "REQUESTED")
+        if not newest or newest[-1][1] != ask:
+            return "VOID", f"the ask {ask} is not the open ask of requirement review {rid} any more"
+        who = dict(rec.get("reviewer") or {})
+        if dict(row.get("reviewer") or {}) != who or row.get("outcome") != rec.get("outcome") \
+                or row.get("use") != rec.get("use"):
+            return "SIGNER", f"the settlement row of {ask} is not the recorded decision of {rid} (altered)"
+        try:
+            self._authenticated_human(who, RV.REVIEWER_ROLES, "settling the REQUIREMENT_REVIEW")
+        except PolicyDenied as exc:
+            return "SIGNER", str(exc)
+        if ad.get("required_role") not in frozenset(self.human_roles(who["id"]) or ()):
+            return "SIGNER", f"{who.get('id')} no longer holds the role {ad.get('required_role')!r} of {ask}"
+        auth = row.get("authentication") or {}
+        if rec.get("use") == SR.HUMAN or auth.get("path") == SR.SIGNED:
+            if self.reviewer_trust is None:
+                return "WAIT", "no reviewer register composed: a signed decision cannot be re-verified (fail closed)"
+            try:
+                if auth.get("path") != SR.SIGNED or not auth.get("signed"):
+                    raise PolicyDenied("the row holds no signed decision")
+                body = SR.verify_decision(auth["signed"], self.reviewer_trust, project_id=project_id, review_id=rid,
+                                          set_digest=digest, binding=RV.review_binding(rec),
+                                          items=list(rec["items"]), ask=ask)
+                got = {i: {"verdict": body["verdicts"][i]["verdict"],
+                           "evidence": str(body["verdicts"][i]["evidence"])[:2000]} for i in rec["items"]}
+                if got != rec.get("verdicts") or str(body["reviewer"]["identity"]) != who.get("id"):
+                    raise PolicyDenied("the signed decision is not what the record holds")
+            except (AsmhError, KeyError, TypeError) as exc:
+                return "SIGNER", f"the kept signed decision of {ask} does not verify now: {exc}"
+        elif auth.get("path") != "DEVELOPMENT_STAND_IN" or rec.get("use") != "DEVELOPMENT":
+            return "SIGNER", f"the settlement row of {ask} has no authentication of the recorded decision"
+        return None
+
+    def _put_row(self, project_id: str, sid: str, patch: Mapping[str, Any]) -> None:
+        for _ in range(3):
+            cur = self._row(sid)
+            if cur is None:
+                return
+            data = {**{k: x for k, x in thaw(cur.data).items() if k != "project_id"}, **thaw(dict(patch))}
+            try:
+                self.engine.put_record(SETTLEMENT_RECORD, sid, data, project_id=project_id, actor=ACTOR,
+                                       idempotency_key=f"settlement:{cur.version}:{record_digest(data)}",
+                                       expected_version=cur.version)
+                return
+            except Conflict:
+                continue
+
+    def _apply_settlement(self, project_id: str, sid: str) -> list[str]:
+        """Apply one recorded decision: (1) re-verify it, (2) the quality pointers, (3) the REVIEW grant/deny by the
+        reviewer, (4) on DEFECTS every gated SPEC denial; then SETTLED. Each step is skipped when already applied (an
+        ask decided by exactly this reviewer the way the decision says; a SPEC approval no longer REQUESTED), so a
+        replay never decides anything twice. An effect that fails is a bounded wait (WaitBounds: escalated to the
+        owner at the plane's bound), never a silent log line."""
+        from asmh.req import review as RV
+        row = self._row(sid)
+        if row is None:
+            return []
+        d = thaw(row.data)
+        if d.get("status") == "SETTLED":
+            return list(d.get("effects") or ())
+        if d.get("status") != "RECORDED":
+            return []
+        rid, ask = d.get("review_id"), d.get("ask")
+        key = f"requirement-review-settlement:{rid}"
+        if self.waits is not None and self.waits.held(project_id, key):
+            return [f"requirement review {rid}: settlement of {ask} escalated to the owner (held)"]
+        with self.engine.store.read() as u:
+            r = u.projections.get(f"record:{RV.QUALITY_RECORD}", rid)
+            a = u.projections.get("approval", ask)
+        rec = thaw(r.data) if r is not None else {}
+        who = dict(rec.get("reviewer") or {})
+        want = "GRANTED" if d.get("grant") and rec.get("outcome") == "PASS" else "DENIED"
+        label = f" (requirement review {rid}, {rec.get('use')})"
+        out: list[str] = []
+        if a is None:
+            return self._void(project_id, sid, d, "VOID", f"the ask {ask} does not exist")
+        if a.state == "REQUESTED":
+            why = self._settlement_problem(project_id, d, rec, a)
+            if why is not None:
+                if why[0] == "WAIT":
+                    return [f"requirement review {rid}: {ask} not settled yet: {why[1]}"]
+                return self._void(project_id, sid, d, *why)
+            self._quality_pointers(project_id, rid)
+            try:
+                if want == "GRANTED":
+                    self.approvals.grant(ask, who, a.data["binds_digest"])
+                else:
+                    self.approvals.deny(ask, who)
+            except AsmhError as exc:
+                if not self._decided_by(ask, want, who):
+                    return self._settle_failed(project_id, rid, key, [f"REVIEW {ask}: {exc}"])
+            out.append(f"{'granted' if want == 'GRANTED' else 'denied'} {ask} by {who.get('id')}{label}")
+        elif not self._decided_by(ask, want, who):
+            return self._void(project_id, sid, d, "VOID", f"the ask {ask} is {a.state} (not decided by this decision "
+                                                          "of its reviewer): the decision is not applied")
+        if want == "DENIED" and rec.get("outcome") == "DEFECTS":
+            failed: list[str] = []
+            with self.engine.store.read() as u:
+                reqs = [q for q in u.projections.list("requirement")
+                        if q.data.get("project_id") == project_id and q.state == "PROPOSED"
+                        and isinstance(q.data.get("quality_review"), Mapping)
+                        and q.data["quality_review"].get("review_id") == rid]
             for q in sorted(reqs, key=lambda q: q.entity_id):
                 spec = q.data.get("pending_spec_approval")
-                if not spec:
-                    continue
+                with self.engine.store.read() as u:
+                    sa = u.projections.get("approval", spec) if spec else None
+                if sa is None or sa.state != "REQUESTED":
+                    continue                       # denied before a crash (or no longer open): nothing to redo
                 own = list(q.data.get("quality_defects") or ())
                 try:
                     if not own:          # returned with its set: nothing of its own to revise (spec_denial skips it)
-                        self._put("requirement", q.entity_id, {"returned_with_set": review_id},
+                        self._put("requirement", q.entity_id, {"returned_with_set": rid},
                                   "returned with its requirement set (requirement review DEFECTS)")
                     self.approvals.deny(spec, who)
-                    out.append(f"denied SPEC {spec} of {q.entity_id} by {who['id']}: "
+                    out.append(f"denied SPEC {spec} of {q.entity_id} by {who.get('id')}: "
                                + (f"requirement-quality defects {own[:4]} (Q03: back to DRAFT for revision)" if own
                                   else "returned with its set (no defect of its own; resubmitted with the revised "
                                        "set)"))
                 except AsmhError as exc:
-                    out.append(f"SPEC {spec} of {q.entity_id} not denied: {exc}"[:500])
+                    if not self._decided_by(spec, "DENIED", who):
+                        failed.append(f"SPEC {spec} of {q.entity_id} not denied: {exc}"[:500])
+            if failed:
+                return out + self._settle_failed(project_id, rid, key, failed)
+        self._put_row(project_id, sid, {"status": "SETTLED", "settled_at": self.now(), "effects": out})
+        if self.waits is not None:
+            self.waits.clear(project_id, key)
         return out
+
+    def _decided_by(self, approval_id: str, state: str, who: Mapping[str, str]) -> bool:
+        with self.engine.store.read() as u:
+            a = u.projections.get("approval", approval_id)
+        return a is not None and a.state == state and (a.data.get("approver") or {}).get("id") == who.get("id")
+
+    def _void(self, project_id: str, sid: str, row: Mapping[str, Any], kind: str, reason: str) -> list[str]:
+        """The decision grants nothing. A decision whose ask stays open but whose authority no longer verifies
+        (SIGNER: a revoked key, an altered row) is told to the owner (an ask-only escalation); the reviewer re-signs
+        the same open ask with an ACTIVE key, or the set is revised. A lapsed or superseded ask needs nothing more:
+        the existing re-ask (bounded) or the new set's review asks again."""
+        self._put_row(project_id, sid, {"status": "VOID", "void_kind": kind, "reason": str(reason)[:1000],
+                                        "voided_at": self.now()})
+        note = f"requirement review {row.get('review_id')}: the recorded decision of {row.get('ask')} is VOID: {reason}"
+        if kind == "SIGNER":
+            if self.waits is None:
+                return [note[:1000] + "; no escalation (WaitBounds) port composed"]
+            self.waits.escalate(project_id, f"requirement-review-void:{row.get('review_id')}:{row.get('ask')}",
+                                note[:1000], details={"review_id": row.get("review_id"), "ask": row.get("ask")},
+                                hold=False)
+        return [note[:1000]]
+
+    def _settle_failed(self, project_id: str, rid: str, key: str, failed: list[str]) -> list[str]:
+        """An effect could not be applied this round: the row stays RECORDED (retried next round); a bounded wait,
+        escalated to the owner at the plane's bound (never only a log line)."""
+        note = f"requirement review {rid} not settled: " + "; ".join(failed)[:800]
+        if self.waits is None:
+            return [note + "; no escalation (WaitBounds) port composed"]
+        b = self.waits.observe(project_id, key, note)
+        return [f"{note} ({b.get('action')})"]
 
     def clarify(self, task: Mapping[str, Any], body: Mapping[str, Any]) -> str:
         req = self.get("requirement", body["requirement_ref"]["id"])
