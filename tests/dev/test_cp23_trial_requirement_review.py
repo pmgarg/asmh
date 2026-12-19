@@ -86,16 +86,45 @@ def _drill(state: Path, ledger_run: str, register: Path) -> dict:
     return json.loads((state.parent / f"result-{ledger_run}.json").read_text())
 
 
-def _run_command(step: dict, credential: Path, *, extra=()) -> None:
-    """Run the EXACT command the trial printed for the owner (its credential placeholder filled in), in process so the
-    confirmation phrase can be typed by the test."""
-    argv = shlex.split(step["command"])
-    assert argv[:2] == ["python", "tools/reviewer_cli.py"], argv
-    argv = argv[2:]
-    i = argv.index("--credential-file")
-    assert argv[i + 1] == "$ASMH_REVIEWER_CREDENTIAL_FILE", argv      # the owner's own credential, exported
-    argv[i + 1] = str(credential)
-    assert _cli().main(argv + list(extra), confirm=_confirm) == 0
+RUNNER = "asmh-paid-drill"
+
+
+def _run_command(step: dict, credential: Path, *, register: Path, owner_dir: Path, extra=()) -> None:
+    """Run the EXACT commands the trial printed for the owner (checkpoint 24 / CP23-05: export on the runner, sign
+    offline on the owner's machine from the transferred request only, import on the runner), in process so the
+    confirmation phrase can be typed by the test. Placeholders: the runner name, the governance register copy, the
+    digest export printed and the owner's own credential."""
+    import contextlib
+    import io
+    import shutil
+    cli = _cli()
+
+    def argv_of(cmd: str, fill: dict) -> list[str]:
+        argv = shlex.split(cmd)
+        assert argv[:2] == ["python", "tools/reviewer_cli.py"], argv
+        return [fill.get(a, a) for a in argv[2:]]
+
+    for k in ("export", "import"):
+        assert "--credential-file" not in step[k] and "$ASMH_REVIEWER_CREDENTIAL_FILE" not in step[k], step[k]
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert cli.main(argv_of(step["export"], {"$RUNNER_NAME": RUNNER})) == 0
+    digest = json.loads(buf.getvalue().strip().splitlines()[-1])["request_digest"]
+    owner_dir.mkdir(parents=True, exist_ok=True)
+    req = Path(step["transfer_out"])
+    shutil.copyfile(req, owner_dir / req.name)                      # transfer out: the request only
+    argv = argv_of(step["sign_offline"], {"$REQUEST_DIGEST": digest, "$ASMH_REVIEWER_CREDENTIAL_FILE": str(credential)})
+    assert str(req.parent) not in step["sign_offline"], step["sign_offline"]       # no runner path on the owner side
+    cwd = os.getcwd()
+    os.chdir(owner_dir)
+    try:
+        assert cli.main(argv + list(extra), confirm=_confirm) == 0
+        signed = owner_dir / argv[argv.index("--out") + 1]
+    finally:
+        os.chdir(cwd)
+    shutil.copyfile(signed, step["transfer_back"])                  # transfer back: the signed decision only
+    assert cli.main(argv_of(step["import"], {"$RUNNER_NAME": RUNNER, "$ASMH_REVIEWER_REGISTER": str(register)})) == 0
+    assert Path(step["out"]).is_file()
 
 
 def _store_view(state: Path):
@@ -133,16 +162,23 @@ def test_a_real_run_pauses_for_the_owners_signed_map_and_review_and_the_resumed_
     prj = rec["project_id"]
     assert step["step"] == "stakeholder-map"
     assert step["packet"] == str(state / "requirement-review" / prj / "stakeholder-map-packet.json")
-    assert shlex.split(step["command"]) == [
-        "python", "tools/reviewer_cli.py", "stakeholder-map", "--packet", step["packet"],
-        "--out", str(state / "requirement-review" / prj / "stakeholder-map.json"),
-        "--credential-file", "$ASMH_REVIEWER_CREDENTIAL_FILE"]
-    assert step["command"] in (state / "requirement-review" / "OWNER-STEPS.txt").read_text()
+    assert step["out"] == str(state / "requirement-review" / prj / "stakeholder-map.json")
+    assert shlex.split(step["export"]) == [
+        "python", "tools/reviewer_cli.py", "export-request", "--kind", "stakeholder-map", "--packet", step["packet"],
+        "--runner", "$RUNNER_NAME", "--out", step["transfer_out"]]
+    assert shlex.split(step["import"]) == [
+        "python", "tools/reviewer_cli.py", "import-decision", "--request", step["transfer_out"], "--decision",
+        step["transfer_back"], "--runner", "$RUNNER_NAME", "--register", "$ASMH_REVIEWER_REGISTER", "--ledger",
+        str(state / "requirement-review" / "owner-decisions-used"), "--out", step["out"]]
+    assert shlex.split(step["sign_offline"])[2:4] == ["sign-offline", "--request"]
+    steps_txt = (state / "requirement-review" / "OWNER-STEPS.txt").read_text()
+    assert all(step[k] in steps_txt for k in ("export", "sign_offline", "import"))
+    assert "never put it on this runner" in steps_txt
     v = _store_view(state)
     assert v["maps"] == [] and v["reviews"] == [] and {s for s, _ in v["requirements"]} == {"PROPOSED"}, v
 
-    # the owner signs the map on the runner with the printed command
-    _run_command(step, cred)
+    # the owner signs the map OFF the runner with the printed commands (export / sign offline / import)
+    _run_command(step, cred, register=register, owner_dir=tmp_path / "owner-machine" / "map")
     # generation 1: the job ingests the map (HUMAN, signer = owner), opens the review, writes its packet, waits again
     g1 = _drill(state, f"{BASE}-resume-1", register)
     assert g1["report"]["outcome"] == "AWAITING_HUMAN" and g1["final_state"] == "REQUIREMENTS", g1
@@ -158,7 +194,8 @@ def test_a_real_run_pauses_for_the_owners_signed_map_and_review_and_the_resumed_
     assert [r["status"] for r in v["reviews"]] == ["OPEN"], v["reviews"]
 
     # the owner reviews the set with the printed command (every item PASS with evidence)
-    _run_command(rstep, cred, extra=[a for i in packet["items"] for a in ("--verdict", f"{i}=PASS:read {i}")])
+    _run_command(rstep, cred, register=register, owner_dir=tmp_path / "owner-machine" / "review",
+                 extra=[a for i in packet["items"] for a in ("--verdict", f"{i}=PASS:read {i}")])
     # generation 2: the job ingests the signed review, B grants the REVIEW, the SPEC approvals follow: past REQUIREMENTS
     g2 = _drill(state, f"{BASE}-resume-2", register)
     assert g2["final_state"] not in ("DISCOVERY", "REQUIREMENTS"), g2

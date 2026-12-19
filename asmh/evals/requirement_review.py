@@ -190,21 +190,49 @@ class RequirementReviewChannel:
         return owner_steps(self.review_dir, project_id)
 
 
+LEDGER_DIR = "owner-decisions-used"            # CP23-05: <review dir>/<this>: request ids imported once (O_EXCL)
+REQUEST_SUFFIX, SIGNED_SUFFIX = ".owner-request.json", ".owner-decision.json"
+RUNNER_PLACEHOLDER = '"$RUNNER_NAME"'          # the runner's own name (GitHub sets it in every job)
+REGISTER_PLACEHOLDER = '"$ASMH_REVIEWER_REGISTER"'   # the PROTECTED governance ref's register copy on the runner
+DIGEST_PLACEHOLDER = '"$REQUEST_DIGEST"'       # the request_digest export-request printed on the runner
+
+
+def _offline_steps(cli: str, kind: str, packet: Path, out: Path, ledger: Path, credential: str) -> dict:
+    """Checkpoint 24 / CP23-05: the three commands of one owner decision. ``export`` and ``import`` run ON THE RUNNER
+    and take no key; ``sign_offline`` runs on the owner's own machine, on the transferred request file only (names
+    relative to the owner's working folder, never a runner path), with the owner's key."""
+    q = shlex.quote
+    req = packet.with_name(out.stem + REQUEST_SUFFIX)
+    signed = out.stem + SIGNED_SUFFIX
+    return {"export": f"python {cli} export-request --kind {kind} --packet {q(str(packet))} --runner "
+                      f"{RUNNER_PLACEHOLDER} --out {q(str(req))}",
+            "transfer_out": str(req),
+            "sign_offline": f"python {cli} sign-offline --request {q(req.name)} --expect-digest {DIGEST_PLACEHOLDER} "
+                            f"--credential-file {credential} --out {q(signed)}",
+            "transfer_back": str(packet.with_name(signed)),
+            "import": f"python {cli} import-decision --request {q(str(req))} --decision "
+                      f"{q(str(packet.with_name(signed)))} --runner {RUNNER_PLACEHOLDER} --register "
+                      f"{REGISTER_PLACEHOLDER} --ledger {q(str(ledger))} --out {q(str(out))}"}
+
+
 def owner_steps(review_dir: Any, project_id: str | None, *, cli: str = REVIEWER_CLI,
                 credential: str = CREDENTIAL_PLACEHOLDER) -> list[dict]:
     """What the owner must sign now, read from the packets the plane wrote: one entry per packet that has no signed
-    answer next to it yet, with the exact reviewer_cli command (the file names are the ones the maintenance job reads).
-    The packets name the files only; the decision is always checked by C against committed state and the register."""
+    answer next to it yet, with the exact commands (the file names are the ones the maintenance job reads).
+    Checkpoint 24 / CP23-05: the owner's key never comes to the runner. Each entry gives ``export`` (on the runner:
+    an exact digest-bound request), ``sign_offline`` (on the owner's own machine, on the transferred request only) and
+    ``import`` (on the runner: register, scope, expiry and single-use checks, then the decision file below). The
+    packets name the files only; the decision is always checked by C against committed state and the register."""
     if not project_id:
         return []
     root = Path(review_dir) / str(project_id)
+    ledger = Path(review_dir) / LEDGER_DIR
     out: list[dict] = []
     mp = root / MAP_PACKET_FILE
     if mp.is_file() and not (root / MAP_FILE).exists() and not any(root.glob(f"{MAP_FILE}.ingested-*")):
         # (a map recorded from a signed file is never asked again: the job proposes a map only while none exists)
         out.append({"step": "stakeholder-map", "packet": str(mp), "out": str(root / MAP_FILE),
-                    "command": f"python {cli} stakeholder-map --packet {shlex.quote(str(mp))} "
-                               f"--out {shlex.quote(str(root / MAP_FILE))} --credential-file {credential}"})
+                    **_offline_steps(cli, "stakeholder-map", mp, root / MAP_FILE, ledger, credential)})
     for pf in sorted(root.glob(f"*/{PACKET_FILE}")) if root.is_dir() else ():
         got = None
         try:
@@ -217,8 +245,7 @@ def owner_steps(review_dir: Any, project_id: str | None, *, cli: str = REVIEWER_
             continue                         # this ask was answered (its decision consumed once); a re-ask is new
         out.append({"step": "requirement-review", "review_id": got.get("review_id"), "ask": got.get("ask"),
                     "packet": str(pf), "out": str(pf.parent / DECISION_FILE),
-                    "command": f"python {cli} requirement-review --packet {shlex.quote(str(pf))} "
-                               f"--out {shlex.quote(str(pf.parent / DECISION_FILE))} --credential-file {credential}"})
+                    **_offline_steps(cli, "requirement-review", pf, pf.parent / DECISION_FILE, ledger, credential)})
     return out
 
 
@@ -236,5 +263,5 @@ def _answered_asks(d: Path) -> set:
     return out
 
 
-__all__ = ["DECISION_FILE", "MAP_FILE", "MAP_PACKET_FILE", "PACKET_FILE", "RequirementReviewChannel",
+__all__ = ["LEDGER_DIR", "DECISION_FILE", "MAP_FILE", "MAP_PACKET_FILE", "PACKET_FILE", "RequirementReviewChannel",
            "SignedRequirementReview", "owner_steps"]

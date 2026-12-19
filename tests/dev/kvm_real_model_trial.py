@@ -598,7 +598,8 @@ def _reconciliation_trust(rec_doc: dict | None):
 def _source_review(report: dict):
     """CR-0017 part 2 (owner card 2026-12-16): the person reviews the source of a run with prohibitions on this runner.
     Packets go to $ASMH_SOURCE_REVIEW_DIR (default ~/asmh-source-reviews/<run>); the person signs with their own
-    registered key (tools/reviewer_cli.py source-review --wait). Cold review 3 N3-04: the register is the PROTECTED
+    registered key on their OWN machine from a copy of the packet folder and copies only decision.json back
+    (checkpoint 24 CP23-05: never `source-review --wait` with the key on this runner). Cold review 3 N3-04: the register is the PROTECTED
     governance ref's (_governance_register), never the dispatched checkout's."""
     from asmh.evals.reviewers import ReviewerTrust
     from asmh.evals.source_review import SourceReviewPort
@@ -632,6 +633,8 @@ def _requirement_review(report: dict, state: Path):
     review_dir = state / REQUIREMENT_REVIEW_DIR
     channel = RequirementReviewChannel(review_dir, ReviewerTrust(_governance_register()))
     review_dir.mkdir(mode=0o700, exist_ok=True)
+    from asmh.evals.requirement_review import LEDGER_DIR
+    (review_dir / LEDGER_DIR).mkdir(mode=0o700, exist_ok=True)       # CP23-05: owner decisions imported once
     report["requirement_review"] = {"dir": str(review_dir), "owners": sorted(channel.principals)}
     return channel
 
@@ -642,11 +645,21 @@ def _requirement_review_report(report: dict, channel, project: str | None, state
     steps = channel.owner_steps(project) if project else []
     report.setdefault("requirement_review", {}).update(owner_steps=steps)
     if steps:
-        lines = [f"The trial waits for the owner's requirement review ({len(steps)} step(s)): on this runner, from the "
-                 "checkout, export ASMH_REVIEWER_CREDENTIAL_FILE=<your own OWNER_APPROVER credential file>, run each "
-                 "command (it shows the packet, asks for every item and the confirmation phrase, and signs with your "
-                 "key), then dispatch the resume (<reservation>-resume-<N>) or let the waiting run take it:"]
-        lines += [f"  {s['command']}" for s in steps]
+        # checkpoint 24 / CP23-05: the owner's key never comes to this runner (or the builder machine)
+        lines = [f"The trial waits for the owner's requirement review ({len(steps)} step(s)). Your OWNER_APPROVER key "
+                 "stays on your own machine: never put it on this runner. For each step: (1) ON THIS RUNNER run the "
+                 "export command (no key) and note the request_digest it prints; (2) copy the request file to your own "
+                 "machine; there run verify-request and the sign-offline command with REQUEST_DIGEST set to that "
+                 "digest (it shows the packet, asks for every item and the confirmation phrase); (3) copy ONLY the "
+                 "signed decision back to the path shown and ON THIS RUNNER run the import command (register, scope, "
+                 "expiry and single-use checks); then dispatch the resume (<reservation>-resume-<N>) or let the "
+                 "waiting run take it:"]
+        for s in steps:
+            lines += [f"  [{s['step']}] on the runner:        {s['export']}",
+                      f"  [{s['step']}] transfer out:         {s['transfer_out']}",
+                      f"  [{s['step']}] on your own machine:  {s['sign_offline']}",
+                      f"  [{s['step']}] transfer back to:     {s['transfer_back']}",
+                      f"  [{s['step']}] on the runner:        {s['import']}"]
     else:
         lines = ["Nothing for the owner to sign in the requirement review now."]
     from asmh.evals.review_files import write_text_atomic
