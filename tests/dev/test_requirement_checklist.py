@@ -1,50 +1,69 @@
-"""tools/requirement_checklist.py (owner standing rule 2026-12-18 19:04 UTC): every requirement of the phase is a row,
-the counts add up, and no row is DONE unless its stories are ready AND its frozen acceptance test is named by a test."""
+"""tools/requirement_checklist.py (owner standing rule 2026-12-18 19:04 UTC; rebuilt for CP23-01): every requirement of
+the phase is a row, the counts add up, and no row is DONE (= VALIDATED) unless every frozen acceptance test (AT) is
+explicitly mapped to test functions that passed on the candidate at the required level with a positive and a negative
+case and a builder verdict. Synthetic fail-closed cases: tests/dev/test_cp24_requirement_map.py."""
 import csv
+import json
+import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import requirement_checklist as RC  # noqa: E402
+import requirement_map as M  # noqa: E402
+
+LV = {lvl: i for i, lvl in enumerate(M.LEVELS)}
 
 
-def test_every_phase1_requirement_is_a_row_and_done_needs_a_mapped_acceptance_test():
+def test_every_phase1_requirement_is_a_row_and_done_needs_an_executed_mapped_acceptance_test():
     rows = RC.checklist("1")
     rtm = [r["req_id"] for r in csv.DictReader((ROOT / "design/baseline/07-rtm.csv").open()) if r["phase"].strip() == "1"]
     assert [r["requirement"] for r in rows] == rtm
-    assert {r["status"] for r in rows} <= {"DONE", "PARTIAL", "MISSING", "DEFERRED"}
+    assert {r["status"] for r in rows} <= set(RC.STATUSES) and "ACCEPTED" not in RC.STATUSES
+    c = RC.counts(rows)
+    assert sum(c["all"][s] for s in RC.STATUSES) == len(rows) == 152 and c["all"]["DONE"] == c["all"]["VALIDATED"]
+    assert c["mandatory"]["total"] == 94
     for r in rows:
-        if r["status"] == "DONE":
-            assert not r["unmapped_acceptance_tests"] and set(r["story_status"].values()) == {"DONE"}, r
-        if r["unmapped_acceptance_tests"]:
-            assert r["status"] != "DONE" and any("not mapped" in x for x in r["open_reasons"]), r
+        assert r["independent_verdict"] is None
+        if r["status"] == "VALIDATED":
+            assert r["reached"] == "VALIDATED" and r["blocked_on"] is None and r["acceptance_tests"], r
+            for a in r["acceptance_tests"]:
+                assert a["nodes"] and not a["unexecuted_nodes"] and a["builder_verdict"] == "PROVES", r
+                assert a["positive"] and a["negative"] and set(a["positive"] + a["negative"]) <= set(a["executed_nodes"])
+                assert LV[a["provided_level"]] >= LV[a["required_level"]], r
+                assert all(e["commit"] and len(e["junit_sha256"]) == 64 for e in a["execution"]), r
+        if any(not a["nodes"] for a in r["acceptance_tests"]) or not r["acceptance_tests"]:
+            assert r["status"] != "VALIDATED" and any("no executable test" in x or "mapping" in x for x in r["reasons"]), r
+        if r["status"] != "VALIDATED":
+            assert r["blocked_on"] in ("CODE", "KVM", "OWNER", "CR", "PHASE", "REVIEW") and r["reasons"], r
 
 
 def test_a_row_the_per_at_pass_holds_is_never_done_and_says_what_blocks_it():
-    import json
     held = json.loads(RC.OPEN.read_text())["rows"]
     rows = {r["requirement"]: r for r in RC.checklist("1")}
     assert held and set(held) <= set(rows)
     for rid, h in held.items():
-        assert rows[rid]["status"] != "DONE", rid
+        assert rows[rid]["status"] not in ("VALIDATED", "DEFERRED"), rid
         assert rows[rid]["blocked_on"] == h["blocked_on"] in {"CODE", "KVM", "OWNER", "CR", "PHASE", "REVIEW"}, rid
-        assert any(x.startswith("per-AT pass:") for x in rows[rid]["open_reasons"]), rid
+        assert any(x.startswith("builder hold (per-AT pass") for x in rows[rid]["reasons"]), rid
     for r in rows.values():
-        assert (r["status"] == "DONE") == (r["blocked_on"] == ""), r["requirement"]
+        assert (r["status"] == "VALIDATED") == (r["blocked_on"] is None), r["requirement"]
 
 
-def test_an_at_named_only_outside_tests_does_not_count(monkeypatch):
-    import subprocess
-    real = subprocess.run
-    def fake(cmd, **kw):
-        assert cmd[-1] == "tests" and "asmh" not in cmd, cmd
-        return real(cmd, **kw)
-    monkeypatch.setattr(RC.subprocess, "run", fake)
-    RC.mapped_acceptance_tests()
+def test_an_at_named_only_in_a_file_header_or_comment_maps_no_function():
+    """The real tree: tests/dev/test_identity_tools.py names the NFR-SE-02 AT in its header only; the previous checklist
+    counted that as mapped. No function references it, so only a hand-checked node with a reason can map it."""
+    at = "AT-NFR-" + "SE-02"                            # spelled apart: this function must not reference it itself
+    assert at in (ROOT / "tests/dev/test_identity_tools.py").read_text()
+    funcs = M.test_functions(ROOT)
+    assert not [n for n, f in funcs.items() if at in f["ats"]]
+    row = {r["requirement"]: r for r in M.load(M.MAP)["rows"]}["NFR-SE-02"]
+    assert all(n["basis"] == "HAND_CHECKED" and n["reason"] for n in row["acceptance_tests"][0]["nodes"])
+    src = (ROOT / "tools/requirement_checklist.py").read_text()
+    assert '"grep"' not in src and "DEFERRED_STORIES" not in src
 
 
 def test_the_report_never_says_complete():
     text = RC.render(RC.checklist("1"), "1")
-    import re
     assert "DONE" in text and "PARTIAL" in text and not re.search(r"(?<![a-z_])complete\b", text.lower())
