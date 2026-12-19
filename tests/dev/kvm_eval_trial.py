@@ -180,16 +180,21 @@ def microvm_trial(pi_image):  # noqa: F811
         shutil.rmtree(base, ignore_errors=True)
 
 
-def _busy_microvm_run(t, p, agent, shell="sleep 300", marker="sleep 300", before=()):
-    """A build task whose real Pi run, in its microVM, is busy in a long shell command."""
+def _busy_microvm_run(t, p, agent, shell="for i in $(seq 150); do echo busy; sleep 2; done", marker=None, before=()):
+    """A build task whose real Pi run, in its microVM, is busy in a long shell command. The scripted model only sees a
+    command in the request that carries its result, i.e. after the command ENDED; so a short marker command runs first
+    and the long one is asked for in answer to the marker's result: once the marker is seen, the long command runs.
+    The long command prints while it runs (the shim kills a command silent for 60 s)."""
     from tests.dev.test_integration_flow import to_implementation
     rid, impl = to_implementation(p, budget=BUDGET)
-    agent.plan = lambda kind, task_id: [] if kind != "IMPLEMENTATION" else [*before, ("shell", shell), ("text", "done")]
+    mark = "asmh-run-busy-" + _secrets.token_hex(6)
+    agent.plan = lambda kind, task_id: [] if kind != "IMPLEMENTATION" else [
+        *before, ("shell", f"echo {mark}"), ("shell", shell), ("text", "done")]
     p.tick()
     run = p.proj("task", impl).data["current_run_id"]
     t.launcher.launch(run)                  # the first boot builds the image's rootfs (minutes on a cold cache)
     p.cp.dispatcher.drain()
-    assert wait_for(lambda: any(marker in str(r) for r in agent.requests), timeout=900), "the run never got busy"
+    assert wait_for(lambda: any(mark in str(r) for r in agent.requests), timeout=900), "the run never got busy"
     time.sleep(5)
     assert p.state("execution_run", run) == "RUNNING" and t.adapter.alive(run), \
         json.dumps(_diagnostics(p, [_VMS[0]]), default=str)[:20000]
@@ -303,8 +308,7 @@ def test_at_nfr_se_03_no_secret_in_a_live_agent_microvm_drives_environment_or_gu
     try:
         impl, run = _busy_microvm_run(
             t, p, agent, before=[("write", "decoy.txt", decoy + "\n")],
-            shell=f"D={decoy}; cp decoy.txt /tmp/decoy-in-tmpfs; sync; for i in $(seq 60); do echo busy; sleep 5; done",
-            marker="seq 60")
+            shell=f"D={decoy}; cp decoy.txt /tmp/decoy-in-tmpfs; sync; for i in $(seq 60); do echo busy; sleep 5; done")
         key = _secrets.token_bytes(32)
         planted = [env_canary, state_canary, key]
         scan = t.adapter.secret_scan(run, planted + [decoy])

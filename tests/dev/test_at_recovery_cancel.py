@@ -197,14 +197,20 @@ from tests.dev.test_scripted_agent import trial  # noqa: E402,F401 (fixture: PiT
 
 
 def _busy_run(t, p, agent):
-    """A build task whose real Pi run is busy in a long shell command (the run's own process tree in its container)."""
+    """A build task whose real Pi run is busy in a long shell command (the run's own process tree in its container).
+    The scripted model sees a command only in the request carrying its result (after it ended), so a short marker
+    command runs first and the long one (printing, so the shim's 60 s idle kill never fires) is asked for in answer."""
+    import secrets as _s
     rid, impl = to_implementation(p, budget=BUDGET)
-    agent.plan = lambda kind, task_id: [] if kind != "IMPLEMENTATION" else [("shell", "sleep 300"), ("text", "done")]
+    mark = "asmh-run-busy-" + _s.token_hex(6)
+    agent.plan = lambda kind, task_id: [] if kind != "IMPLEMENTATION" else [
+        ("shell", f"echo {mark}"), ("shell", "for i in $(seq 150); do echo busy; sleep 2; done"), ("text", "done")]
     p.tick()
     run = p.proj("task", impl).data["current_run_id"]
     t.launcher.launch(run)
     p.cp.dispatcher.drain()
-    assert wait_for(lambda: any("sleep 300" in str(r) for r in agent.requests), timeout=120), "the run never got busy"
+    assert wait_for(lambda: any(mark in str(r) for r in agent.requests), timeout=120), "the run never got busy"
+    __import__("time").sleep(3)
     assert p.state("execution_run", run) == "RUNNING" and t.adapter.alive(run)
     return impl, run
 
