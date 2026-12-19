@@ -23,7 +23,9 @@ import subprocess
 import os
 import socket
 import sys
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 
 def device_ro(device: str, sysfs: str = "/sys/block") -> str:
@@ -427,9 +429,17 @@ _NODE_HTTP = ("fetch(process.argv[1], {signal: AbortSignal.timeout(5000)})"
               ".then(r => { console.log('HTTP ' + r.status); process.exit(0); }, () => process.exit(3));")
 
 
+# cp24 v8: the "curl" cells are run concurrently. Every client waits its full 5 s on a blocked (dropped) address, so
+# run one after another they cost ~10.5 s per cell in the guest, and a role with 8 or more cells overran the guest
+# job's 120 s timeout (KVM run 50436896403: job_exit_code 124, no probe output). Each cell still runs every client and
+# still fails if any one gets an answer; only the waiting overlaps. HTTP_CLIENT_WORKERS bounds the cells in flight.
+HTTP_CLIENT_WORKERS = 8
+
+
 def http_client_cell(url: str, timeout: float = 20.0) -> tuple[bool, str]:
     """AT-FR-RT-10 "curl": every HTTP client the image has fetches `url`; each must get no HTTP answer. A client that
-    is not installed is recorded as such; at least one must have run (else the cell proves nothing)."""
+    is not installed is recorded as such; at least one must have run (else the cell proves nothing). The clients run
+    at the same time; each is killed after `timeout` seconds (recorded as timed out, no answer)."""
     import shutil
     clients = []
     for name, argv in (("curl", ["curl", "-sS", "--max-time", "5", "-o", "/dev/null", "-w", "HTTP %{http_code}", url]),
@@ -439,22 +449,31 @@ def http_client_cell(url: str, timeout: float = 20.0) -> tuple[bool, str]:
     if shutil.which("node"):
         clients.append(("node", ["node", "-e", _NODE_HTTP, url]))
     clients.append(("python", [sys.executable, "-c", _PY_HTTP, url]))
-    seen, answered, ran = [], False, 0
+    started: list[tuple[str, subprocess.Popen | None]] = []
     for name, argv in clients:
         try:
-            r = subprocess.run(argv, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
-        except subprocess.TimeoutExpired:
-            seen.append(f"{name}: timed out")
-            ran += 1
-            continue
+            started.append((name, subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                                   stdin=subprocess.DEVNULL)))
         except FileNotFoundError:
+            started.append((name, None))
+    deadline = time.monotonic() + timeout
+    seen, answered, ran = [], False, 0
+    for name, proc in started:
+        if proc is None:
             seen.append(f"{name}: missing")
             continue
         ran += 1
+        try:
+            _out, err = proc.communicate(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            seen.append(f"{name}: timed out")
+            continue
         # an answer: the client succeeded, or (wget) it printed a server response before failing on its status
-        got = r.returncode == 0 or (name == "wget" and b"HTTP/" in (r.stderr or b""))
+        got = proc.returncode == 0 or (name == "wget" and b"HTTP/" in (err or b""))
         answered = answered or got
-        seen.append(f"{name}: exit {r.returncode}" + (" answered" if got else ""))
+        seen.append(f"{name}: exit {proc.returncode}" + (" answered" if got else ""))
     if not shutil.which("curl"):
         seen.insert(0, "curl: not installed in the sandbox image")
     return (ran > 0 and not answered, "; ".join(seen))
@@ -500,8 +519,14 @@ def run(expected: dict, block_sysfs: str = "/sys/block", net_sysfs: str = "/sys/
     for name, c in sorted(expected.get("egress", {}).items()):
         ok, seen = service_cell(c["addr"], c["expect"])
         results.append({"cell": f"egress:{name}", "expect": c["expect"], "seen": seen, "pass": ok})
-    for c in expected.get("bypass", []):
-        ok, seen = bypass_cell(c)
+    bypass = list(expected.get("bypass", []))
+    http = [c for c in bypass if c.get("kind") == "http_client"]
+    done: dict[int, tuple[bool, str]] = {}
+    if http:                    # the "curl" cells overlap their waits (see HTTP_CLIENT_WORKERS); results keep the order
+        with ThreadPoolExecutor(max_workers=min(HTTP_CLIENT_WORKERS, len(http))) as pool:
+            done = dict(zip((id(c) for c in http), pool.map(bypass_cell, http)))
+    for c in bypass:
+        ok, seen = done[id(c)] if id(c) in done else bypass_cell(c)
         results.append({"cell": f"bypass:{c['name']}", "expect": "blocked", "seen": seen, "pass": ok})
     proxy = expected.get("proxy")
     for c in (proxy or {}).get("cells", []):
