@@ -1,0 +1,13 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 0a1aa6b..36b4341 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -112,7 +112,7 @@ jobs:
+       - name: Pi runtime image for workstream C tests (S1.6.2; pinned Node and npm lockfile, hash-checked)
+         run: if [ -f tools/build_pi_image.sh ]; then bash tools/build_pi_image.sh; fi
+       - name: Browser adapter image for workstream D product validation (S1.18.3; base pinned by digest, offline build)
+-        run: if [ -f asmh/verify/images/browser/build.sh ]; then bash asmh/verify/images/browser/build.sh; fi
++        run: bash asmh/verify/images/browser/build.sh
+       - name: Developer and acceptance tests, shard ${{ matrix.shard }}/4 (no skips or xfails allowed; grader tests may not skip)
+         env: { ASMH_REQUIRE_GRADER: "1", ASMH_JUNIT: "test-results-${{ matrix.shard }}.xml" }
+         run: uv run --frozen python tools/run_tests.py --shard ${{ matrix.shard }}/4
