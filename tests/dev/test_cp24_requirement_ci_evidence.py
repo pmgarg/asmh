@@ -362,3 +362,23 @@ def test_ci_evidence_trust_anchor_probes(repo, tmp_path):
     r = repo.rows()["FR-XX-01"]
     _not_done(r)
     assert any("stale" in x for x in r["reasons"]), r["reasons"]
+
+
+def test_handoff_documents_are_prose_that_no_code_or_test_reads():
+    """The hand-off documents may change after the candidate's CI run only because nothing executable reads them."""
+    import subprocess
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    sys_path = root / "tools"
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("requirement_execution_h", sys_path / "requirement_execution.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    assert m.HANDOFF_DOCS and all(d.endswith(".md") and d.startswith("candidates/integration/") for d in m.HANDOFF_DOCS)
+    for d in m.HANDOFF_DOCS:
+        name = Path(d).name
+        r = subprocess.run(["git", "-C", str(root), "grep", "-l", "-F", name, "--", "asmh", "tools", "tests",
+                            ".github", "governance", "evals"], capture_output=True, text=True)
+        users = [f for f in r.stdout.split() if f not in ("tools/requirement_execution.py",
+                                                         "tests/dev/test_cp24_requirement_ci_evidence.py")]
+        assert users == [], (d, users)

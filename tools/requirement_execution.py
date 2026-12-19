@@ -58,8 +58,12 @@ ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE_DIR = "candidates/integration/phase1-execution"
 RECORD = "candidates/integration/phase1-requirement-execution.json"
 FORMAT = "asmh-requirement-execution/1"
+# Prose hand-off documents written after the candidate's CI run (they quote its run and the checklist counts). They
+# are read by people only: no code or test opens them (tests/dev/test_cp24_requirement_ci_evidence.py checks that).
+HANDOFF_DOCS = ("candidates/integration/checkpoint-2026-12-19-24.md",
+                "candidates/integration/cp24-owner-ledger-request.md")
 OUTPUT_PATHS = ("candidates/integration/phase1-requirement-checklist.json",
-                "candidates/integration/phase1-requirement-checklist.md", RECORD, EVIDENCE_DIR + "/")
+                "candidates/integration/phase1-requirement-checklist.md", RECORD, EVIDENCE_DIR + "/", *HANDOFF_DOCS)
 PROPS = ("asmh.commit", "asmh.tree", "asmh.dirty")
 CI_REPO = "pmgarg/asmh"
 CI_WORKFLOW = ".github/workflows/ci.yml"
