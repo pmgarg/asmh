@@ -11,6 +11,10 @@ from asmh.core.statemachines import k2
 from asmh.core.transitions import Command
 from asmh.sched.leases import LeaseManager
 from asmh.sched.scheduler import Scheduler, SchedulerGuards, allowed_task_kinds, critical_path
+import pytest
+
+from asmh.core.entities import EntitySchemaViolation
+from tests.dev.k5_fixtures import REQUEST_REF, k5_entity, k5_project, k5_requirement, k5_task
 
 K2 = k2()
 SVC = {"id": "planner-admission", "kind": "service"}
@@ -32,7 +36,7 @@ def AC(req_id, n):
 
 def create_run(ctx):
     r = new_id("run")
-    ctx.put_entity("execution_run", r, "REQUESTED", {"task_id": ctx.entity_id}, 0)
+    ctx.put_entity("execution_run", r, "REQUESTED", k5_entity("execution_run", {"task_id": ctx.entity_id}, "REQUESTED"), 0)
     ctx.patch(current_run_id=r)
 
 
@@ -50,7 +54,7 @@ class World:
         leases.engine = self.eng
         self.prj = new_id("prj")
         self.eng.create("project", self.prj, project_id=self.prj, actor=SVC, idempotency_key="c",
-                        data={"request_accepted": True, "on_hold": False})
+                        data=k5_project(**{"request_accepted": True, "on_hold": False}))
         self.sched = Scheduler(self.eng, self.prj)
 
     def set(self, machine, eid, state=None, **data):
@@ -58,13 +62,13 @@ class World:
             p = u.projections.get(machine, eid)
         with self.store.transaction() as u:
             self.eng._write_entity(u, Command(machine, eid, "", 0, SVC, "", self.prj), machine, eid,
-                                   state or p.state, {**thaw(p.data), **data}, p.version, causation_id=None,
+                                   state or p.state, k5_entity(machine, {**thaw(p.data), **data}, state or p.state), p.version, causation_id=None,
                                    note="fixture")
 
     def requirement(self, state="APPROVED", version=1, criteria=(1,), stale=False):
         r = new_id("req")
         self.eng.create("requirement", r, project_id=self.prj, actor=SVC, idempotency_key="c",
-                        data={"version": version, "criteria": [AC(r, n) for n in criteria], "stale": stale})
+                        data=k5_requirement(**{"version": version, "criteria": [AC(r, n) for n in criteria], "stale": stale}))
         self.set("requirement", r, state)
         return r
 
@@ -73,13 +77,14 @@ class World:
         role = role or {"IMPLEMENTATION": "builder", "REPAIR": "builder", "OPERATIONS": "builder",
                         "VERIFICATION_JOB": "verifier", "RESEARCH": "research"}.get(kind, "planner")
         basis = basis or ({"kind": "PROJECT_REQUEST"} if kind in ("DISCOVERY", "ELICITATION", "RESEARCH", "PLANNING")
-                          else {"kind": "ASSURANCE_ORDER"} if kind == "VERIFICATION_JOB"
-                          else {"kind": "APPROVED_REQUIREMENTS"})
+                          else {"kind": "ASSURANCE_ORDER", "ordered_by": dict(VC), "subject_ref": dict(REQUEST_REF)}
+                          if kind == "VERIFICATION_JOB" else {"kind": "APPROVED_REQUIREMENTS"})
         workspace = workspace or ("rw" if role == "builder" else "ro")
         self.eng.create("task", t, project_id=self.prj, actor=SVC, idempotency_key="c",
-                        data={"kind": kind, "role": role, "depends_on": list(deps), "requirement_refs": list(refs),
-                              "acceptance_criteria_refs": list(criteria), "authorization_basis": basis,
-                              "workspace": workspace, **extra})
+                        data=k5_task(**{"kind": kind, "role": role, "depends_on": list(deps),
+                              **({"requirement_refs": list(refs)} if refs else {}),
+                              **({"acceptance_criteria_refs": list(criteria)} if criteria else {}),
+                              "authorization_basis": basis, "workspace": workspace, **extra}))
         return t
 
     def state(self, machine, eid):
@@ -102,14 +107,17 @@ def test_specification_bound_task_needs_the_approved_current_version_and_its_cri
     other = w.requirement(version=1)
     ok = w.task("IMPLEMENTATION", refs=[REF(r, 2)], criteria=[AC(r, 1)])
     old_version = w.task("IMPLEMENTATION", refs=[REF(r, 1)], criteria=[AC(r, 1)], tree="other1")
-    no_criteria = w.task("IMPLEMENTATION", refs=[REF(r, 2)], tree="other2")
     missing_criterion = w.task("IMPLEMENTATION", refs=[REF(r, 2)], criteria=[AC(r, 9)], tree="other3")
     unreferenced_req = w.task("IMPLEMENTATION", refs=[REF(r, 2)], criteria=[AC(other, 1)], tree="other4")
-    legacy_ref_form = w.task("IMPLEMENTATION", refs=[f"{r}@2"], criteria=[AC(r, 1)], tree="other5")
+    # FR-DT-01: a build task with no criteria, or a requirement reference that is not a K5 versionRef, is not a K5
+    # task: refused at write, so no scheduler ever sees it
+    with pytest.raises(EntitySchemaViolation):
+        w.task("IMPLEMENTATION", refs=[REF(r, 2)], criteria=[], acceptance_criteria_refs=[], tree="other2")
+    with pytest.raises(EntitySchemaViolation):
+        w.task("IMPLEMENTATION", refs=[f"{r}@2"], criteria=[AC(r, 1)], tree="other5")
     w.sched.tick()
     assert w.state("task", ok) == "LEASED"
-    assert {w.state("task", t) for t in (old_version, no_criteria, missing_criterion, unreferenced_req,
-                                         legacy_ref_form)} == {"BLOCKED"}
+    assert {w.state("task", t) for t in (old_version, missing_criterion, unreferenced_req)} == {"BLOCKED"}
 
 
 def test_stale_or_unapproved_requirements_block_and_unblock():
@@ -180,22 +188,26 @@ def test_auth_rules_for_operations_verification_jobs_and_pre_specification():
     w = World(enabled_phase=6)                                    # OPERATIONS runs only once phase 6 enables it
     w.set("project", w.prj, "OPERATIONS")
     r = w.requirement()
-    ops_ok = w.task("OPERATIONS", basis={"kind": "INCIDENT", "ref": "inc-1"}, refs=[REF(r, 1)], tree="o1")
-    ops_bad = w.task("OPERATIONS", basis={"kind": "PROJECT_REQUEST"}, refs=[REF(r, 1)], tree="o2")
+    ops_ok = w.task("OPERATIONS", basis={"kind": "INCIDENT", "incident_id": new_id("inc")}, refs=[REF(r, 1)],
+                    tree="o1")
     job_ok = w.task("VERIFICATION_JOB", created_by=VC)
     job_bad = w.task("VERIFICATION_JOB", created_by=PLANNER_P)
-    job_bare_id = w.task("VERIFICATION_JOB", created_by="asmh-verification-controller", tree="b")   # not a principal
     job_human = w.task("VERIFICATION_JOB", created_by={"id": "asmh-verification-controller", "kind": "human"}, tree="h")
-    job_wrong_role = w.task("VERIFICATION_JOB", created_by=VC, role="builder", tree="v")
-    job_wrong_basis = w.task("VERIFICATION_JOB", created_by=VC,
-                             basis={"kind": "PROJECT_REQUEST"})
-    ops_item_only = w.task("OPERATIONS", basis={"kind": "MAINTENANCE", "ref": "mi-1"}, affected_components=[w.prj],
-                           tree="o3")
+    ops_item_only = w.task("OPERATIONS", basis={"kind": "MAINTENANCE", "maintenance_item": "mi-1"},
+                           affected_components=[w.prj], tree="o3")
     rw_planner = w.task("PLANNING", workspace="rw")
+    # FR-DT-01: a task the K5 task schema already rules out (AUTH-3/AUTH-4 shapes: an OPERATIONS task on the project
+    # request, a job whose principal is a bare id, a job with another role or basis) is refused at write, before any
+    # scheduler sees it
+    for kind, kw in (("OPERATIONS", dict(basis={"kind": "PROJECT_REQUEST"}, refs=[REF(r, 1)], tree="o2")),
+                     ("VERIFICATION_JOB", dict(created_by="asmh-verification-controller", tree="b")),
+                     ("VERIFICATION_JOB", dict(created_by=VC, role="builder", tree="v")),
+                     ("VERIFICATION_JOB", dict(created_by=VC, basis={"kind": "PROJECT_REQUEST"}))):
+        with pytest.raises(EntitySchemaViolation):
+            w.task(kind, **kw)
     w.sched.tick()
     assert {w.state("task", t) for t in (ops_ok, job_ok, ops_item_only)} == {"LEASED"}
-    assert {w.state("task", t) for t in (ops_bad, job_bad, job_bare_id, job_human, job_wrong_role,
-                                            job_wrong_basis, rw_planner)} == {"BLOCKED"}
+    assert {w.state("task", t) for t in (job_bad, job_human, rw_planner)} == {"BLOCKED"}
 
 
 # ------------------------------------------------------------------------------------- property: never lease
@@ -280,7 +292,8 @@ def test_property_scheduler_never_leases_a_guarded_task(start, req_init, specs, 
         crit = AC(reqs[rq], 1) if good_criterion else AC(reqs[(rq + 1) % 3] if kind == "REPAIR" else reqs[rq], 7)
         tasks.append(w.task(kind, deps=deps, refs=[ref], criteria=[crit],
                             tree=tree, created_by=VC if controller else PLANNER_P,
-                            basis={"kind": "INCIDENT", "ref": "i"} if kind == "OPERATIONS" and controller else None))
+                            basis=({"kind": "INCIDENT", "incident_id": new_id("inc")} if controller
+                                   else {"kind": "MAINTENANCE"}) if kind == "OPERATIONS" else None))
     intents = {}
     for s in steps:
         if s[0] == "tick":

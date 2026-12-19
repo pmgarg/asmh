@@ -7,6 +7,7 @@ import pytest
 
 from asmh.core.api import (TRIAL_RUNNER, Command, InMemoryStateStore, PolicyDenied, SqliteStateStore,
                            TransitionEngine, evaluation_of, evaluation_refusal, k2, new_id)
+from tests.dev.k5_fixtures import k5_project
 
 K2 = k2()
 ALL_PREDICATES = {p.split("(")[0].strip() for t in K2.transitions.values() for p in t.pre}
@@ -38,7 +39,7 @@ def create(eng, actor=TRIAL_RUNNER, evaluation=EVAL, **data):
     d = {"owner": "olivia", "risk_class": "LOW", **data}
     if evaluation is not None:
         d["evaluation"] = evaluation
-    eng.create("project", pid, project_id=pid, actor=actor, idempotency_key="c", data=d)
+    eng.create("project", pid, project_id=pid, actor=actor, idempotency_key="c", data=k5_project(**(d or {})))
     return pid
 
 

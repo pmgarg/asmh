@@ -16,6 +16,7 @@ from asmh.adapters.container.sandbox import ContainerSandboxBackend, plan_mount_
 from asmh.core.api import PolicyDenied, PreconditionFailed, thaw
 from tests.dev.test_integration_flow import to_implementation
 from tests.dev.test_runflow import plat  # noqa: F401 (fixture)
+from tests.dev.k5_fixtures import k5_project
 
 
 def _requested(p):
@@ -33,8 +34,8 @@ def test_an_unqualified_runtime_is_never_selected_so_t03_holds_the_task(plat):
     assert sel.runtime is None and "not qualified" in sel.reason
     plat.prj = new_id("prj")
     plat.eng.create("project", plat.prj, project_id=plat.prj, actor=SVC, idempotency_key="c",
-                    data={"project_id": plat.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                          "budget": PROJECT_BUDGET})
+                    data=k5_project(**{"project_id": plat.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                          "budget": PROJECT_BUDGET}))
     fire_project(plat.eng, plat.prj, "P01", actor=SVC, key="p01")
     plat.tick()
     disc = plat.task_of("DISCOVERY")

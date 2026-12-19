@@ -82,7 +82,8 @@ TEST_REVIEW_QUALIFICATION_SUBJECT = "protected_test_qualification"
 TEST_REVIEW_HUMAN, TEST_REVIEW_AUTOMATED = "HUMAN", "AUTOMATED_RULE"
 OPERATOR_SCHEMA_FILE = "approval.cr-0012.schema.json"   # byte copy of governance/change-requests/CR-0012.approval-operator.schema.json
 BIND_KEYS = ("requirement_versions", "artifact_digests", "evidence_ids", "policy_bundle_digest")
-INTERNAL_KEYS = ("subject", "authors", "reviewers", "required_acknowledgements", "origin_event", "decision_binding")
+INTERNAL_KEYS = ("subject", "authors", "reviewers", "required_acknowledgements", "origin_event", "decision_binding",
+                 "denial_rule")       # FR-DT-01: the rule of a W02 rule-branch denial (CR-DRAFT-DT-01 item 2)
 # CP21-01: the verdict each decision transition records, and the K2 transitions that decide a request
 DECISION_VERDICT = {"A01": "APPROVE", "W01": "APPROVE", "A02": "DENY", "W02": "DENY"}
 INTENT_ACTION = {"MERGE": "git.merge", "DEPLOY_STAGING": "deploy", "DEPLOY_CANARY": "deploy", "DEPLOY_FULL": "deploy",
@@ -234,6 +235,17 @@ def _check_k5(rec: Mapping[str, Any]) -> None:
     errors = sorted(e.message for e in validator.iter_errors(dict(rec)))
     if errors:
         raise ValidationError(f"approval record violates K5: {errors[:3]}")
+
+
+def operator_overlay(entity_type: str, rec: Mapping[str, Any]) -> list[str] | None:
+    """FR-DT-01: the engine's K5 overlay for approval and waiver records (CR-0012, owner-approved): an approval decided
+    by the evaluation operator is validated against the CR-0012 overlay schema; any other record is left to the frozen
+    K5 schema (None)."""
+    ap = rec.get("approver")
+    if not (isinstance(ap, Mapping) and ap.get("id") == EVAL_OPERATOR_ID):
+        return None
+    return sorted(f"/{'/'.join(map(str, e.absolute_path))}: {e.message}"
+                  for e in _operator_validator().iter_errors(dict(rec)))
 
 
 def _subject(data: Mapping[str, Any]) -> tuple[str, str] | None:
@@ -582,9 +594,19 @@ class ApprovalGuards:
             why = self.spec_quality_refusal(ctx.view, ctx.entity.entity_id)
             if why:
                 return False, why
+        found, revoked_hit = self._current_grant(ctx.view, kind, subject, current)
+        if found is not None:
+            return True, ""
+        if revoked_hit:
+            return False, f"the {kind} approval binds revoked or unverifiable evidence {sorted(set(revoked_hit))}"
+        return False, f"no GRANTED {kind} approval bound to the current digest"
+
+    def _current_grant(self, view: ReadView, kind: str, subject: tuple[str, str], current: str):
+        """(the GRANTED, unexpired `kind` approval of `subject` bound to `current` and to no revoked evidence, or
+        None; the revoked evidence ids that disqualified others)."""
         now = self.clock()
-        revoked_hit = []
-        for p in ctx.view.projections("approval"):
+        revoked_hit: list[str] = []
+        for p in view.projections("approval"):
             d = p.data
             if (p.state == "GRANTED" and d.get("kind") == kind and _subject(d) == subject
                     and d.get("binds_digest") == current and _parse(d["expires_at"]) > now):
@@ -592,10 +614,21 @@ class ApprovalGuards:
                 if bad:
                     revoked_hit.extend(bad)
                     continue
-                return True, ""
-        if revoked_hit:
-            return False, f"the {kind} approval binds revoked or unverifiable evidence {sorted(set(revoked_hit))}"
-        return False, f"no GRANTED {kind} approval bound to the current digest"
+                return p, revoked_hit
+        return None, revoked_hit
+
+    def spec_approver(self, view: ReadView, cmd: Any, cur: Projection, data: Mapping[str, Any]) -> dict | None:
+        """FR-DT-01 (K5 requirement: an APPROVED requirement records its approver): the engine's state recorder of
+        Q02. The approver of the SPEC approval that approval_current(SPEC) accepts for this transition (GRANTED,
+        unexpired, bound to the requirement's CURRENT binds, no revoked evidence). None: nothing is recorded, and the
+        K5 check refuses the APPROVED requirement (fail closed)."""
+        subject = ("requirement", cur.entity_id)
+        current = self.current_digest(view, subject)
+        if current is None:
+            return None
+        found, _ = self._current_grant(view, "SPEC", subject, current)
+        ap = None if found is None else found.data.get("approver")
+        return {"approver": thaw(ap)} if isinstance(ap, Mapping) else None
 
     def owner_resolution_current(self, view: ReadView, project_id: str, resolution_id: str) -> tuple[bool, str]:
         """CR-0021 reader for the coverage check: a GRANTED, unexpired owner ASK approval of
@@ -898,7 +931,10 @@ class ApprovalService:
         self.engine.create(machine, rid, project_id=project_id, actor=requested_by,
                            idempotency_key=idempotency_key or rid, data=data)
         if waiver is not None and non_waivable(waiver["gate"], waiver["items"]):
-            self._transition(machine, rid, "W02", CONTROL_PLANE, {}, {"rule": "non_waivable"})   # rule branch
+            # rule branch: no human decides it; the denial records when and by which rule (FR-DT-01: the K5
+            # approver of a rule denial is the open question of CR-DRAFT-DT-01 item 2)
+            self._transition(machine, rid, "W02", CONTROL_PLANE, {}, {"rule": "non_waivable"},
+                             data_patch={"decided_at": _ts(self.clock()), "denial_rule": "non_waivable"})
         return rid
 
     def _transition(self, machine: str, rid: str, tid: str, actor: Mapping[str, str], guard_inputs: Mapping[str, Any],

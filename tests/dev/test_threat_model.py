@@ -9,6 +9,7 @@ import pytest
 from asmh.core.api import PolicyDenied, SqliteStateStore, TransitionEngine, ValidationError, record_digest
 from asmh.gates.api import ApplicabilityContext, GateRecords, ItemEvidence, core_catalogue, evaluate_gate
 from asmh.verify import threat_model as TM
+from tests.dev.k5_fixtures import k5_requirement
 
 PID = "prj_01J00000000000000000000001"
 REQS = record_digest({"requirements": ["req_01J00000000000000000000001@1"]})
@@ -215,7 +216,7 @@ def test_spec_binds_provider_computes_the_project_requirements_digest_from_the_v
     rid = new_id("req")
     svc = {"id": "asmh-control-plane", "kind": "service"}
     eng.create("requirement", rid, project_id=PID, actor=svc, idempotency_key="c",
-               data={"id": rid, "version": 1, "statement": "an employee submits an expense claim", "criteria": []})
+               data=k5_requirement(**{"id": rid, "version": 1, "statement": "an employee submits an expense claim", "criteria": []}))
     web = TM.spec_binds_provider(lambda pid: WEB)
     plain = TM.spec_binds_provider(lambda pid: ())
 

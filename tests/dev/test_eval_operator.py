@@ -23,6 +23,7 @@ from pathlib import Path
 from asmh.policy.api import EVAL_OPERATOR_ACTOR, EVAL_OPERATOR_ID, Directory
 from tests.dev.policy_fixtures import PRJ
 from tests.dev.test_approvals import DIRECTORY, SVC, World
+from tests.dev.k5_fixtures import k5_project
 
 OP = dict(EVAL_OPERATOR_ACTOR)
 OTHER = new_id("prj")
@@ -54,7 +55,7 @@ def world(store, *, evaluation=EVAL, rule="default", directory=DIR):
     w.rule = r
     data = {"evaluation": dict(evaluation)} if evaluation is not None else {}
     creator = TRIAL_RUNNER if evaluation is not None else SVC       # the engine lets only the trial runner set it
-    w.engine.create("project", PRJ, project_id=PRJ, actor=creator, idempotency_key="p", data=data)
+    w.engine.create("project", PRJ, project_id=PRJ, actor=creator, idempotency_key="p", data=k5_project(**(data or {})))
     return w
 
 
@@ -106,8 +107,12 @@ def decide(w, a, tid="A01", actor=OP, bind=True):
     p = w.state("approval", a)
     gi = {"approver": EVAL_OPERATOR_ID, **({"expected_binds_digest": p.data["binds_digest"]} if tid == "A01"
                                            else {"session": True})}
+    # the decision's attribution is committed by the transition itself, as ApprovalService records it (CP21-01); a
+    # decided K5 approval names its approver (FR-DT-01)
+    who = {k: actor[k] for k in ("id", "kind") if k in actor}
     return w.engine.transition(Command("approval", a, tid, p.version, dict(actor), f"{tid}:{p.version}", PRJ,
-                                       guard_inputs=gi))
+                                       guard_inputs=gi, data_patch={"approver": who,
+                                                                    "decided_at": "2026-01-01T00:00:00Z"}))
 
 
 def grant(w, a):
@@ -312,7 +317,7 @@ def test_e01_stale_after_the_binds_change(store):
 
 def test_e01_no_rule_digest_port_refuses(store):
     w = World(store, directory=DIR, operator_rule_current=Rule())
-    w.engine.create("project", PRJ, project_id=PRJ, actor=TRIAL_RUNNER, idempotency_key="p", data={"evaluation": EVAL})
+    w.engine.create("project", PRJ, project_id=PRJ, actor=TRIAL_RUNNER, idempotency_key="p", data=k5_project(**{"evaluation": EVAL}))
     a = req(w)
     operator_decision(w, a)
     _refused(w, a)

@@ -28,8 +28,9 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterator, Mapping, Protocol
 
-from asmh.core.eventlog import (ChainProblem, ChainReport, Event, EventDraft, _no_nonfinite, build_event,
+from asmh.core.eventlog import (ChainProblem, ChainReport, Event, EventDraft, _no_nonfinite, build_event, event_hash,
                                 genesis_hash, is_sealed_payload, utc_timestamp, verify_chain)
+from asmh.core.entities import EntityVersion
 from asmh.core.frozen import FrozenDict, freeze, thaw
 from asmh.core.interfaces import (Conflict, NotFound, PolicyDenied, Unavailable, ValidationError, canonical_json,
                                   new_id, record_digest)
@@ -109,6 +110,7 @@ class EventRepository(Protocol):
     def head(self, project_id: str) -> tuple[int, str] | None: ...
     def last_seq(self) -> int: ...
     def since(self, after_seq: int = 0, *, project_id: str | None = None, limit: int | None = None) -> list[Event]: ...
+    def of_subject(self, subject_type: str, subject_id: str) -> list[Event]: ...
 
 
 class ProjectionRepository(Protocol):
@@ -311,6 +313,56 @@ class StateStore(ABC):
             return report
         return ChainReport(False, report.events, report.heads, tuple(report.problems) + tuple(bad[:100]))
 
+    # -- checkpoint 24 (FR-DT-01, LLD C18.1 get(id, version?) / history(id)): version history from the durable log
+    def entity_history(self, entity_type: str, entity_id: str) -> list[EntityVersion]:
+        """Every committed version of an entity, oldest first, read from the event log (each version's event carries
+        its full after-state) in ONE read snapshot with the live projection. Complete or refused: the versions must
+        run 1..n without a gap or a repeat and the last must be exactly the live projection (Conflict otherwise: a
+        log that lost or rewrote a version, or a projection the log does not explain); a project whose content is
+        withheld (key revoked or shredded) is refused (PolicyDenied); an entity never written is NotFound. Each event
+        returned must match its own hash (an edited payload is refused); a consistent rewrite of the whole chain suffix
+        is the signed log anchor's to detect (verify_chain with checkpoints, LogAnchor), not this query's."""
+        with self.read() as u:
+            events = u.events.of_subject(entity_type, entity_id)
+            live = u.projections.get(entity_type, entity_id)
+        out: list[EntityVersion] = []
+        for ev in events:
+            if not self.content_readable(ev.project_id):
+                raise PolicyDenied(f"{entity_type} {entity_id}: the content of project {ev.project_id} is withheld")
+            if event_hash(ev.envelope) != ev.envelope["hash"]:
+                raise Conflict(f"{entity_type} {entity_id}: event {ev.id} (seq {ev.seq}) does not match its hash: the "
+                               f"stored version was altered", event_id=ev.id)
+            after = ev.payload.get("projection")            # a refused (downgraded) payload raises here: fail closed
+            if after is None:
+                continue                                    # request.rejected and other events without an after-state
+            if (after.get("entity_type"), after.get("entity_id")) != (entity_type, entity_id):
+                raise Conflict(f"event {ev.id} of {entity_type} {entity_id} records another entity's after-state",
+                               event_id=ev.id)
+            v = after.get("version")
+            if v != len(out) + 1 or ev.envelope["subject"].get("version") != v:
+                raise Conflict(f"{entity_type} {entity_id}: the log does not hold every version in order (expected "
+                               f"v{len(out) + 1}, event {ev.id} carries v{v})", event_id=ev.id)
+            out.append(EntityVersion(entity_type, entity_id, v, after["state"], freeze(thaw(after["data"])), ev.seq,
+                                     ev.id, ev.type, ev.envelope["ts"], freeze(thaw(ev.envelope["actor"]))))
+        if live is None and not out:
+            raise NotFound(f"no {entity_type} {entity_id}")
+        last = out[-1] if out else None
+        if live is None or last is None or (live.version, live.state, live.last_seq) != (last.version, last.state,
+                                                                                         last.seq) \
+                or thaw(live.data) != thaw(last.data):
+            raise Conflict(f"{entity_type} {entity_id}: the live projection is not the last version the log holds "
+                           f"(live v{None if live is None else live.version}, log v{None if last is None else last.version})")
+        return out
+
+    def entity_version(self, entity_type: str, entity_id: str, version: int) -> EntityVersion:
+        """One committed version of an entity (LLD C18.1 get(id, version)), from its verified history."""
+        if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+            raise ValidationError("an entity version is a positive integer")
+        for v in self.entity_history(entity_type, entity_id):
+            if v.version == version:
+                return v
+        raise NotFound(f"{entity_type} {entity_id} has no version {version}")
+
     def verify_or_read_only(self, **kw) -> ChainReport:
         """LLD C02.7 step 1: verify the chain; on failure enter read-only mode."""
         report = self.verify_chain(**kw)
@@ -400,6 +452,10 @@ class _MemEvents:
     def since(self, after_seq: int = 0, *, project_id: str | None = None, limit: int | None = None) -> list[Event]:
         out = [e for e in self._u._r().events if e.seq > after_seq and (project_id is None or e.project_id == project_id)]
         return out[:limit] if limit is not None else out
+
+    def of_subject(self, subject_type: str, subject_id: str) -> list[Event]:
+        return [e for e in self._u._r().events
+                if e.envelope["subject"]["id"] == subject_id and e.envelope["subject"]["type"] == subject_type]
 
 
 class _MemProjections:
@@ -684,6 +740,10 @@ class _SqlEvents:
             sql += " LIMIT ?"
             params.append(int(limit))
         return [self._u._s._opened(_row_event(r)) for r in self._u._x(sql, params).fetchall()]
+
+    def of_subject(self, subject_type: str, subject_id: str) -> list[Event]:
+        sql = f"SELECT {', '.join(_EVENT_COLS)} FROM events WHERE subject_id = ? AND subject_type = ? ORDER BY seq"
+        return [self._u._s._opened(_row_event(r)) for r in self._u._x(sql, (subject_id, subject_type)).fetchall()]
 
 
 class _SqlProjections:

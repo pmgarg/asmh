@@ -10,11 +10,12 @@ from pathlib import Path
 import pytest
 
 from asmh.adapters.api import ROUTE_RECORD, ROUTING_RECORD, routing_gate
-from asmh.core.api import InMemoryStateStore, SqliteStateStore, thaw
+from asmh.core.api import InMemoryStateStore, SqliteStateStore, new_id, thaw
 from asmh.core.interfaces import PolicyDenied, ValidationError, record_digest
 from asmh.router.api import ModelProfiles, RoutedModels, table_digest
 from tests.dev.test_runflow import MODEL, PROFILE, RunPlatform, _workspace, started
 from tests.dev.test_integration_flow import Clock, to_implementation
+from tests.dev.k5_fixtures import k5_run
 
 ROOT = Path(__file__).resolve().parents[2]
 PDIG = "sha256:" + "a" * 64
@@ -156,10 +157,12 @@ def test_the_project_record_gates_later_changes_not_the_deployment_table(tmp_pat
             gate2(run, {**start, "model": {**MODEL, "model_version": "2026-12-01"}})   # the run kept its R01 route
         assert _record(p, ROUTING_RECORD, p.prj).version == 1     # a refused start records no table change
         # a new run (no R01 route yet) of the same project starts on the reported table, which is then recorded
-        rec = p.proj("execution_run", run)
-        p.eng.record_data("execution_run", run, {"model": None, "model_profile": None}, expected_version=rec.version,
-                          project_id=p.prj, actor={"id": "test", "kind": "service"}, note="test: unrouted run")
-        gate2(run, {**start, "model": {**MODEL, "model_version": "2026-12-01"}})
+        # (FR-DT-01: a K5 run never records a null model, so it is a new run of the same task, not one unrouted)
+        tid = p.proj("execution_run", run).data["task_id"]
+        fresh = new_id("run")
+        p.eng.create("execution_run", fresh, project_id=p.prj, actor={"id": "test", "kind": "service"},
+                     idempotency_key="fresh-run", data=k5_run(tid, project_id=p.prj))
+        gate2(fresh, {**start, "model": {**MODEL, "model_version": "2026-12-01"}})
         pin = thaw(_record(p, ROUTING_RECORD, p.prj).data)
         assert pin["digest"] == routed2.digest and pin["previous"] == h["routed"].digest
         assert _record(p, ROUTING_RECORD, p.prj).version == 2

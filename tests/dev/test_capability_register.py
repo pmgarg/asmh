@@ -17,6 +17,7 @@ from asmh.arch.capabilities import (CapabilityRegister, design_record_digest, re
 from asmh.core.api import (Command, InMemoryStateStore, PreconditionFailed, SqliteStateStore, TransitionEngine,
                            new_id, thaw)
 from asmh.core.statemachines import k2
+from tests.dev.k5_fixtures import k5_approval, k5_decided, k5_entity, k5_project, k5_task
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = ROOT / "design/baseline"
@@ -42,19 +43,19 @@ class World:
         self.eng = TransitionEngine(store, guards=guards, effects={e: (lambda ctx: None) for e in IN_TXN})
         self.pid = new_id("prj")
         self.eng.create("project", self.pid, project_id=self.pid, actor=SVC, idempotency_key="c",
-                        data={"project_id": self.pid, "research_depth": 2})
+                        data=k5_project(**{"project_id": self.pid, "research_depth": 2}))
         self.set_state("project", self.pid, "DESIGN")
 
     def set_state(self, machine, eid, state, **data):
         with self.store.transaction() as u:
             cur = u.projections.get(machine, eid)
             self.eng._write_entity(u, Command(machine, eid, "", 0, SVC, new_id("evt"), self.pid), machine, eid, state,
-                                   {**thaw(cur.data), **data}, cur.version, causation_id=None, note="fixture")
+                                   k5_entity(machine, {**thaw(cur.data), **data}, state), cur.version, causation_id=None, note="fixture")
 
     def task(self, **data):
         t = new_id("tsk")
         self.eng.create("task", t, project_id=self.pid, actor=SVC, idempotency_key="c",
-                        data={"project_id": self.pid, **data})
+                        data=k5_task(**{"project_id": self.pid, **data}))
         return t
 
     def fire(self, machine, eid, tid):
@@ -76,10 +77,11 @@ class World:
     def review(self, subject_id, digest, state="GRANTED", kind="REVIEW"):
         a = new_id("apr")
         self.eng.create("approval", a, project_id=self.pid, actor=SVC, idempotency_key="c",
-                        data={"project_id": self.pid, "kind": kind, "subject": {"type": "artifact", "id": subject_id},
-                              "binds": {"artifact_digests": [digest]}})
+                        data=k5_approval(**{"project_id": self.pid, "kind": kind,
+                                            "subject": {"type": "artifact", "id": subject_id},
+                                            "binds": {"artifact_digests": [digest]}}))
         if state != "REQUESTED":
-            self.set_state("approval", a, state)
+            self.set_state("approval", a, state, **(k5_decided() if state in ("GRANTED", "DENIED", "REVOKED") else {}))
         return a
 
 
@@ -176,17 +178,17 @@ def test_design_binds_provider_binds_the_current_record_content(store):
 
 def test_trace_discovery_and_nversion_work_is_refused_not_silently_passed(store):
     w = World(store)
-    refused(w, "task", w.task(kind="VERIFICATION", assurance_type="TRACE_DISCOVERY"), "T01", "capability_available")
-    refused(w, "task", w.task(kind="IMPLEMENTATION", nversion_group="NV-1"), "T01", "capability_available")
-    ok = w.task(kind="VERIFICATION", assurance_type="TEST_AUTHORING")
+    refused(w, "task", w.task(kind="VERIFICATION_JOB", assurance_type="TRACE_DISCOVERY"), "T01", "capability_available")
+    refused(w, "task", w.task(kind="IMPLEMENTATION", nversion_group={"group_id": "NV-1", "candidate_no": 1, "n": 2}), "T01", "capability_available")
+    ok = w.task(kind="VERIFICATION_JOB", assurance_type="TEST_AUTHORING")
     w.fire("task", ok, "T01")
     assert w.state("task", ok) == "READY"
 
 
 def test_after_the_delivering_phase_the_guard_needs_no_fallback(store):
     w = World(store, phase=5)
-    for data in ({"kind": "RESEARCH"}, {"kind": "VERIFICATION", "assurance_type": "TRACE_DISCOVERY"},
-                 {"kind": "IMPLEMENTATION", "nversion_group": "NV-1"}):
+    for data in ({"kind": "RESEARCH"}, {"kind": "VERIFICATION_JOB", "assurance_type": "TRACE_DISCOVERY"},
+                 {"kind": "IMPLEMENTATION", "nversion_group": {"group_id": "NV-1", "candidate_no": 1, "n": 2}}):
         t = w.task(**data)
         w.fire("task", t, "T01")
         assert w.state("task", t) == "READY"

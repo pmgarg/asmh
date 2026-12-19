@@ -5,18 +5,21 @@ verification components. Each test names the AT it proves and the clauses it ass
 already proves is named in that test instead (see the checkpoint 24 report)."""
 from __future__ import annotations
 
+import dataclasses
 import re
 from pathlib import Path
 
 import pytest
 
-from asmh.core.api import Command, NotFound, PreconditionFailed, Unavailable, ValidationError, new_id, thaw
+from asmh.core.api import Command, NotFound, PreconditionFailed, Unavailable, ValidationError, freeze, new_id, thaw
+from asmh.core.entities import EntitySchemaViolation
 from asmh.req.api import lint_criterion
 from tests.dev.test_integration_flow import OWNER, crit, failed_guards, quality_review, run_task, to_requirements
 from tests.dev.test_integration_flow import store  # noqa: F401 (memory/sqlite store fixture)
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_req_proposals import ctx, draft_body, p, report  # noqa: F401 (composed plane fixture)
 from tests.dev.test_verify_service import needs_grader
+from tests.dev.k5_fixtures import k5_project
 
 ROOT = Path(__file__).resolve().parents[2]
 CRITERION_ID = re.compile(r"^req_[0-9A-Z]{26}\.AC[1-9][0-9]*$")
@@ -24,6 +27,13 @@ REVIEW_CRITERIA = ("unambiguity", "completeness", "consistency")
 REJECT = dict(title="Reject expense", statement="A manager can reject a pending expense of a direct report.",
               acceptance_criteria=[{"given": "a manager with a pending expense of 120 EUR", "when": "the manager rejects it",
                                     "then": "the expense status is REJECTED and an audit entry is recorded"}])
+
+
+def _plant(p, cur, data):
+    """Write a projection's data straight into the store, past the engine (what a store written before the FR-DT-01
+    K5 check could hold)."""
+    with p.eng.store.transaction() as u:
+        u.projections.put(dataclasses.replace(cur, data=freeze(data)), expected_version=cur.version)
 
 
 def _requirements(p):
@@ -103,11 +113,17 @@ def test_at_fr_rq_02_requirements_without_priority_or_criteria_cannot_be_submitt
 
     for i, drop in enumerate(("priority", "acceptance_criteria")):
         rid = p.req.draft(task, draft_body(title=f"Approve expense {i}"), idempotency_key=f"d{i}")
-        p.req._put("requirement", rid, {drop: None} if drop == "priority" else {drop: [], "criteria": []},
-                   "test: a DRAFT that lost its priority or criteria")
+        lost = {drop: None} if drop == "priority" else {drop: [], "criteria": []}
+        kept = p.proj("requirement", rid)
+        # FR-DT-01: the engine refuses to write a requirement without a K5 priority or criteria; nothing committed
+        with pytest.raises(EntitySchemaViolation, match=drop):
+            p.req._put("requirement", rid, lost, "test: a DRAFT that lost its priority or criteria")
+        assert p.proj("requirement", rid) == kept
+        # a DRAFT a store held before the K5 check: submission still refuses it (the service's own FR-RQ-02 check)
+        review = p.req.current_review(rid)
+        _plant(p, p.proj("requirement", rid), {**thaw(kept.data), **lost})
         with pytest.raises(ValidationError, match="FR-RQ-02|criteria missing"):
-            p.req.submit_spec(rid, review=p.req.current_review(rid), elicitation_report=None,
-                              idempotency_key=f"s{i}")
+            p.req.submit_spec(rid, review=review, elicitation_report=None, idempotency_key=f"s{i}")
         cur = p.proj("requirement", rid)
         with pytest.raises((ValidationError, PreconditionFailed, Unavailable)):   # a direct Q01: the SPEC binds
             # provider (requirement_binds, in every Q01 transaction) binds nothing, so approval.request fails
@@ -115,6 +131,7 @@ def test_at_fr_rq_02_requirements_without_priority_or_criteria_cannot_be_submitt
                                                                               "kind": "service"}, f"q{i}", p.prj))
         assert p.state("requirement", rid) == "DRAFT" and not p.proj("requirement", rid).data.get(
             "pending_spec_approval")
+        _plant(p, p.proj("requirement", rid), thaw(kept.data))
         p.req._put("requirement", rid, {"withdrawn_by_test": True}, "test: marker")
     keep = p.req.draft(task, draft_body(title="Approve expense"), idempotency_key="d-keep")
     # the approved record carries priority, version, criteria and its approver
@@ -300,8 +317,8 @@ def test_at_fr_rq_10_requirements_only_after_a_discovery_approval_bound_to_a_sch
     p.prj = new_id("prj")
     ref = accept_request(p.eng, p.prj)
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
-                 data={"project_id": p.prj, "request_accepted": True, "request_ref": ref, "owner": "olivia",
-                       "risk_class": "LOW", "kind": "GREENFIELD", "budget": PROJECT_BUDGET})
+                 data=k5_project(**{"project_id": p.prj, "request_accepted": True, "request_ref": ref, "owner": "olivia",
+                       "risk_class": "LOW", "kind": "GREENFIELD", "budget": PROJECT_BUDGET}))
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     disc = p.task_of("DISCOVERY")

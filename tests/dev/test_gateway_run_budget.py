@@ -16,7 +16,7 @@ def setup(store, budget):  # noqa: F811
     w = World(store)
     ctl = BudgetControl(w.eng)
     w.eng.guards.update(ctl.guards())
-    w.put("project", PRJ, "BUILD", {"budget": {"tokens": 100000, "cost_usd": 5.0, "wall_seconds": 3600}})
+    w.put("project", PRJ, "IMPLEMENTATION", {"budget": {"tokens": 100000, "cost_usd": 5.0, "wall_seconds": 3600}})
     t = w.task("RUNNING", "RUNNING", lease_token=1, lease_id="x#1", lease_expires=2000.0, budget=budget)
     run = w.get("task", t).data["current_run_id"]
     up = Upstream()

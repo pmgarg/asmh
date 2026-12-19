@@ -28,6 +28,7 @@ from asmh.evals.results import (EXECUTION_FORMAT, HEAD_FORMAT, PREREG_FORMAT, ar
                                 register_head_body, resolve_batch, verify_execution, verify_preregistration)
 from asmh.evals.trials import TrialRegister
 from tests.dev.test_vertical_slice_protocol import HARNESS, _cred, _ready, _ten, all_qualified, approved, proto, trust
+from tests.dev.k5_fixtures import k5_project
 
 BATCH = "batch-7"
 SERVICE = "asmh-evaluation-runner"
@@ -918,9 +919,9 @@ def _registered_project(eng, a, registration="sha256:" + "7" * 64):
     from asmh.core.api import TRIAL_RUNNER
     pid = _pid(a.trial_id + registration)
     eng.create("project", pid, project_id=pid, actor=TRIAL_RUNNER, idempotency_key="c",
-               data={"owner": "olivia", "risk_class": "LOW",
+               data=k5_project(**{"owner": "olivia", "risk_class": "LOW",
                      "evaluation": {"protocol_digest": a.protocol_digest, "trial_id": a.trial_id, "arm": a.arm,
-                                    "registration": registration}})
+                                    "registration": registration}}))
     return pid
 
 

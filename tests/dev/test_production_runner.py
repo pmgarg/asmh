@@ -22,6 +22,7 @@ from tests.dev.test_trial_results import (BATCH, CANDIDATE, CRITERIA, ENV, GRADE
                                           ComposedPlane, _sign, authority, mechanisms, p, prereg,  # noqa: F401
                                           trust)
 from tests.dev.test_vertical_slice_protocol import PROTECTED_ROOTS
+from tests.dev.k5_fixtures import k5_project
 
 
 
@@ -117,9 +118,9 @@ class World:
     def create(self, a, registration, budget):
         pid = f"prj_{len(self.created):026d}"
         self.eng.create("project", pid, project_id=pid, actor=TRIAL_RUNNER, idempotency_key=pid,
-                        data={"owner": "olivia", "risk_class": "LOW", "budget": {"cost_usd": budget},
+                        data=k5_project(**{"owner": "olivia", "risk_class": "LOW", "budget": {"cost_usd": budget},
                               "evaluation": {"protocol_digest": a.protocol_digest, "trial_id": a.trial_id,
-                                             "arm": a.arm, "registration": registration}})
+                                             "arm": a.arm, "registration": registration}}))
         self.created.append(pid)
         return pid
 

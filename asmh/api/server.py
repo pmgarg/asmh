@@ -313,6 +313,8 @@ class ApiApp:
     # ------------------------------------------------------------------ projects
     def h_post_v1_projects(self, req: Request) -> Response:
         b, pid = dict(req.body), new_id("prj")
+        # K5 project (FR-DT-01): the request's owners are the identities of people (K5 principals of kind human)
+        b["owners"] = [{"id": str(o), "kind": "human"} for o in b.get("owners") or ()]
         data = {**b, "project_id": pid, "data_class": "SPEC", "created_by": req.actor, "on_hold": False}
         self.engine.create("project", pid, project_id=pid, actor=req.actor, idempotency_key=f"api:{req.idempotency_key}",
                            data=data)

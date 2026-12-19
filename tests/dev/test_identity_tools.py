@@ -20,6 +20,7 @@ from asmh.security.signer import SigningService
 from asmh.security.tools import ToolRegistry, tool_list_digest
 from asmh.security.sandbox import trust_zones
 from tests.dev.test_evidence import TRUST  # noqa: E402
+from tests.dev.k5_fixtures import k5_run, k5_task
 
 ROOT = Path(__file__).resolve().parents[2]
 PRJ_A, PRJ_B = new_id("prj"), new_id("prj")
@@ -265,8 +266,8 @@ def _engine_with_lease(fence=3, expires=None, current_run=None):
     actor = {"id": "t", "kind": "service"}
     data = {"lease_token": fence, "lease_id": f"{TSK}#{fence}", "lease_expires": expires or Clock.t + 600,
             "current_run_id": current_run or RUN}
-    eng.create("task", TSK, project_id=PRJ_A, actor=actor, idempotency_key="k", data=data)
-    eng.create("execution_run", RUN, project_id=PRJ_A, actor=actor, idempotency_key="k", data={"task_id": TSK})
+    eng.create("task", TSK, project_id=PRJ_A, actor=actor, idempotency_key="k", data=k5_task(**(data or {})))
+    eng.create("execution_run", RUN, project_id=PRJ_A, actor=actor, idempotency_key="k", data=k5_run(TSK, **{"task_id": TSK}))
     return eng
 
 

@@ -12,6 +12,7 @@ from asmh.core.statemachines import k2
 from asmh.core.transitions import Command
 from asmh.sched.scheduler import BACKOFF_CAP_S, Scheduler, backoff_cap
 from asmh.sched.task_effects import TaskRunEffects
+from tests.dev.k5_fixtures import k5_entity, k5_project, k5_task
 
 K2 = k2()
 SVC = {"id": "svc", "kind": "service"}
@@ -43,20 +44,20 @@ class World:
         self.eng = TransitionEngine(self.store, guards=guards, effects=effects)
         self.prj = new_id("prj")
         self.eng.create("project", self.prj, project_id=self.prj, actor=SVC, idempotency_key="c",
-                        data={"request_accepted": True, "on_hold": False})
+                        data=k5_project(**{"request_accepted": True, "on_hold": False}))
         self.clock = Clock()
         self.sched = Scheduler(self.eng, self.prj, clock=self.clock, rng=random.Random(seed))
 
     def failed_task(self, attempt=0, max_attempts=3):
         t = new_id("tsk")
         self.eng.create("task", t, project_id=self.prj, actor=SVC, idempotency_key="c",
-                        data={"project_id": self.prj, "kind": "IMPLEMENTATION", "attempt": attempt,
-                              "max_attempts": max_attempts})
+                        data=k5_task(**{"project_id": self.prj, "kind": "IMPLEMENTATION", "attempt": attempt,
+                              "max_attempts": max_attempts}))
         with self.store.read() as u:
             p = u.projections.get("task", t)
         with self.store.transaction() as u:
             self.eng._write_entity(u, Command("task", t, "", 0, SVC, "", self.prj), "task", t, "FAILED_RETRYABLE",
-                                   thaw(p.data), p.version, causation_id=None, note="fixture")
+                                   k5_entity("task", thaw(p.data), "FAILED_RETRYABLE"), p.version, causation_id=None, note="fixture")
         return t
 
     def task(self, t):
@@ -142,7 +143,7 @@ def test_a_reopened_task_draws_a_new_backoff():
     p = w.task(t)                                                              # T17 effect clears it with the attempts
     with w.store.transaction() as u:
         w.eng._write_entity(u, Command("task", t, "", 0, SVC, "", w.prj), "task", t, "FAILED_RETRYABLE",
-                            {**thaw(p.data), "attempt": 0, "retry_backoff": None}, p.version, causation_id=None,
+                            k5_entity("task", {**thaw(p.data), "attempt": 0, "retry_backoff": None}, "FAILED_RETRYABLE"), p.version, causation_id=None,
                             note="fixture: reopened then failed again")
     w.clock.t += 5
     w.sched.tick()

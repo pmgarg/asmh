@@ -21,6 +21,7 @@ from asmh.core.transitions import Command, GuardContext, ReadView, TransitionEng
 from asmh.policy.api import binds_digest
 from asmh.sched import design_stage as DS
 from asmh.sched import schema_compat
+from tests.dev.k5_fixtures import REQUEST_REF, k5_approval, k5_project, k5_requirement
 
 
 @pytest.fixture(autouse=True)
@@ -59,7 +60,9 @@ class World:
     def __post_init__(self):
         self.engine = TransitionEngine(self.store, guards={}, effects={})
         self.engine.create("project", self.prj, project_id=self.prj, actor=SVC, idempotency_key="c",
-                           data={"project_id": self.prj, "owner": "olivia", "risk_class": self.risk})
+                           # a project past INTAKE was accepted on a recorded request (K5 AUTH-1 cites it)
+                           data=k5_project(**{"project_id": self.prj, "owner": "olivia", "risk_class": self.risk,
+                                              "request_ref": dict(REQUEST_REF)}))
         self.rid = new_id("req")
         self.crit = [f"{self.rid}.AC1", f"{self.rid}.AC2"]
         # CP23 (CP22-05) setup: an APPROVED requirement carries its criteria's given/when/then (as in production);
@@ -67,11 +70,11 @@ class World:
         self.engine.create("requirement", self.rid, project_id=self.prj, actor=SVC, idempotency_key="r",
                            # (checkpoint 23 Fverify-01 setup: and the K5-required kind and statement; routing
                            # refuses a requirement binding without them)
-                           data={"project_id": self.prj, "criteria": self.crit, "kind": "FUNCTIONAL",
+                           data=k5_requirement(**{"project_id": self.prj, "criteria": self.crit, "kind": "FUNCTIONAL",
                                  "statement": "A client can submit a form.",
                                  "acceptance_criteria": [{"id": c, "given": "the service is running",
                                                           "when": "a client sends POST /submit",
-                                                          "then": "the response is HTTP 201"} for c in self.crit]})
+                                                          "then": "the response is HTTP 201"} for c in self.crit]}))
         self.patch("requirement", self.rid, state="APPROVED")
 
     def patch(self, machine, eid, state=None, **data):
@@ -83,9 +86,10 @@ class World:
         aid = new_id("apr")
         binds = {"artifact_digests": [digest]}
         self.engine.create("approval", aid, project_id=self.prj, actor=SVC, idempotency_key="a",
-                           data={"project_id": self.prj, "kind": kind, "subject": {"type": "artifact", "id": artifact_id},
-                                 "binds": binds, "binds_digest": binds_digest(binds),
-                                 "expires_at": expires.isoformat().replace("+00:00", "Z")})
+                           data=k5_approval(**{"project_id": self.prj, "kind": kind,
+                                               "subject": {"type": "artifact", "id": artifact_id},
+                                               "binds": binds, "binds_digest": binds_digest(binds),
+                                               "expires_at": expires.isoformat().replace("+00:00", "Z")}))
         self.patch("approval", aid, state=state)
         return aid
 

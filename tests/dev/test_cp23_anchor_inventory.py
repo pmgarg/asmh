@@ -48,6 +48,7 @@ import pytest
 from asmh.core import log_anchor as LA
 from asmh.core.api import (LogAnchor, PolicyDenied, SqliteStateStore, Unavailable, ValidationError, rebuild,
                            store_head)
+from tests.dev.k5_fixtures import k5_project
 
 KEY = b"k" * 32
 STORE_ID = "cp23-test-store"
@@ -105,8 +106,8 @@ def _more(p):
     prj = new_id("prj")
     ref = accept_request(p.eng, prj)
     p.eng.create("project", prj, project_id=prj, actor=SVC, idempotency_key="c-" + prj,
-                 data={"project_id": prj, "request_accepted": True, "request_ref": ref, "owner": "olivia",
-                       "risk_class": "LOW", "budget": PROJECT_BUDGET})
+                 data=k5_project(**{"project_id": prj, "request_accepted": True, "request_ref": ref, "owner": "olivia",
+                       "risk_class": "LOW", "budget": PROJECT_BUDGET}))
     fire_project(p.eng, prj, "P01", actor=SVC, key="p01-" + prj)
     p.prj = prj
     p.tick()                                         # re-dispatch: the scheduler leases the new DISCOVERY task

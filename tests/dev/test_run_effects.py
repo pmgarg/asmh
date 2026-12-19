@@ -12,6 +12,7 @@ from asmh.core.api import (Conflict, InMemoryStateStore, OutboxDispatcher, Polic
 from asmh.core.store import OutboxItem
 from asmh.security.api import (CredentialGrant, RunCredentials, SandboxManager, SecretBroker, broker_effects,
                                sandbox_effects)
+from tests.dev.k5_fixtures import k5_run, k5_task
 
 PRJ = new_id("prj")
 ACT = {"id": "t", "kind": "service"}
@@ -34,13 +35,21 @@ class Backend:
         self.destroyed.append((run_id, reason))
 
 
+K5_ROLES = ("planner", "builder", "verifier", "research")
+
+
 def world(role="builder", lease_expires=NOW - 1, lease_id="x#1"):
+    """A leased task and its run under Z4 profile `role`: a K5 task role is the task's; any other profile (an
+    assurance job's, or one Z4 does not know) is recorded on the run, as the lease records it (CR-0014), for a
+    verifier task (FR-DT-01: K5 task.role is planner/builder/verifier/research)."""
     eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
     tid, rid = new_id("tsk"), new_id("run")
+    own = role in K5_ROLES
     eng.create("task", tid, project_id=PRJ, actor=ACT, idempotency_key="k",
-               data={"role": role, "lease_token": 1, "lease_id": lease_id, "lease_expires": lease_expires,
-                     "current_run_id": rid})
-    eng.create("execution_run", rid, project_id=PRJ, actor=ACT, idempotency_key="k", data={"task_id": tid})
+               data=k5_task(**{"role": role if own else "verifier", "lease_token": 1, "lease_id": lease_id,
+                               "lease_expires": lease_expires, "current_run_id": rid}))
+    eng.create("execution_run", rid, project_id=PRJ, actor=ACT, idempotency_key="k",
+               data=k5_run(tid, **{"task_id": tid, **({} if own else {"profile": role})}))
     return eng, rid
 
 
@@ -142,8 +151,8 @@ def test_revocations_survive_a_restart(tmp_path):
     eng = TransitionEngine(store, guards={}, effects={})
     tid, rid = new_id("tsk"), new_id("run")
     eng.create("task", tid, project_id=PRJ, actor=ACT, idempotency_key="k",
-               data={"role": "builder", "lease_token": 1, "lease_id": None, "current_run_id": rid})
-    eng.create("execution_run", rid, project_id=PRJ, actor=ACT, idempotency_key="k", data={"task_id": tid})
+               data=k5_task(**{"role": "builder", "lease_token": 1, "lease_id": None, "current_run_id": rid}))
+    eng.create("execution_run", rid, project_id=PRJ, actor=ACT, idempotency_key="k", data=k5_run(tid, **{"task_id": tid}))
     grant = CredentialGrant("cred:api", PRJ, frozenset({"builder"}), frozenset({"api.example.com:443"}),
                             secret_ref="ref")
     RunCredentials(eng, SecretBroker([grant], lambda r: "s", lambda e: None)).revoke(rid, reason="execution_run.R14")

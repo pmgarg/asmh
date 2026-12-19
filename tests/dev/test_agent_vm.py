@@ -24,6 +24,7 @@ from asmh.core.api import InMemoryStateStore, PolicyDenied, TransitionEngine, Va
 from asmh.security import agent_vm as av
 from asmh.security.api import (CONTAINER_ISOLATION_CLASS, FIRECRACKER_SHA256, KERNEL_SHA256, IsolationRecorder,
                                MicrovmRuntime, MicrovmSandboxBackend, SandboxManager, isolation_problems)
+from tests.dev.k5_fixtures import k5_run, k5_task
 
 PRJ = new_id("prj")
 
@@ -39,8 +40,8 @@ ROOT = Path(__file__).resolve().parents[2]
 def world(role="builder"):
     eng = TransitionEngine(InMemoryStateStore(), guards={}, effects={})
     tid, rid = new_id("tsk"), new_id("run")
-    eng.create("task", tid, project_id=PRJ, actor=ACT, idempotency_key="k", data={"role": role})
-    eng.create("execution_run", rid, project_id=PRJ, actor=ACT, idempotency_key="k", data={"task_id": tid})
+    eng.create("task", tid, project_id=PRJ, actor=ACT, idempotency_key="k", data=k5_task(**{"role": role}))
+    eng.create("execution_run", rid, project_id=PRJ, actor=ACT, idempotency_key="k", data=k5_run(tid, **{"task_id": tid}))
     return eng, rid
 
 

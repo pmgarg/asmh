@@ -3,7 +3,11 @@ reason. The development report now lists each session's stage, verdict, reasons,
 defect ticket's class, where, route and status (no reproduction steps, journey definitions or evidence bodies)."""
 from __future__ import annotations
 
-from asmh.core.api import new_id
+import pytest
+
+from asmh.core.api import freeze, new_id
+from asmh.core.entities import EntitySchemaViolation
+from asmh.core.store import Projection
 from tests.dev.kvm_real_model_trial import _product_validation
 from tests.dev.test_integration_flow import Platform, store  # noqa: F401
 
@@ -40,15 +44,24 @@ def test_run35_the_report_shows_what_each_builder_was_told_and_nothing_more(stor
     from tests.dev.kvm_real_model_trial import _defect_reports
     p = Platform(store)
     p.prj = p.prj or new_id("prj")
-    for n in (2, 1):
-        p.eng.put_record("defect_report", new_id("art"), {
-            "project_id": p.prj, "task_id": "tsk-1", "attempt": n, "report_no": n,
-            "criterion_ref": "req_X.AC2", "failure_class": "LOCAL_DEFECT", "error_class": "TEST_FAILED",
-            "observed_behaviour": "y" * 700, "interface": "GET /health", "test_body": "secret test text"},
-            project_id=p.prj, actor=CONTROLLER, idempotency_key=f"dr{n}")
+    def report(n):
+        return {"project_id": p.prj, "task_id": "tsk-1", "attempt": n, "report_no": n,
+                "criterion_ref": "req_X.AC2", "failure_class": "LOCAL_DEFECT", "error_class": "TEST_FAILED",
+                "observed_behaviour": "y" * 700, "interface": "GET /health", "test_body": "secret test text"}
+    # FR-DT-01: such a record (no K5 attribution, ids or requirement_ref; observed_behaviour over the K5 cap) is
+    # refused by the engine and nothing is committed ...
+    with pytest.raises(EntitySchemaViolation, match="defect"):
+        p.eng.put_record("defect_report", new_id("art"), report(1), project_id=p.prj, actor=CONTROLLER,
+                         idempotency_key="dr-refused")
+    with p.store.read() as u:
+        assert u.projections.list("record:defect_report") == []
+    # ... so the reader is shown it as a store written before that check could hold it (it reads the store, never
+    # trusting the records to be within the K5 cap)
     other = new_id("prj")
-    p.eng.put_record("defect_report", new_id("art"), {"project_id": other, "task_id": "tsk-9", "report_no": 1},
-                     project_id=other, actor=CONTROLLER, idempotency_key="dr-other")
+    with p.store.transaction() as u:
+        for n, data in ((2, report(2)), (1, report(1)),
+                        (0, {"project_id": other, "task_id": "tsk-9", "report_no": 1})):
+            u.projections.put(Projection("record:defect_report", new_id("art"), "RECORDED", 1, freeze(data), 0))
     out = _defect_reports(p)
     assert [r["report_no"] for r in out] == [1, 2]
     assert out[0] == {"task_id": "tsk-1", "report_no": 1, "attempt": 1, "criterion_ref": "req_X.AC2",

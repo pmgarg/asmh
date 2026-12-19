@@ -175,7 +175,9 @@ def run(artefacts: Path, out: Path, image: str) -> dict:
 
         def fresh_run(tag: str):
             rid = new_id("run")
-            eng.create("execution_run", rid, project_id=pid, actor=actor, idempotency_key=rid, data={})
+            tid = new_id("tsk")              # FR-DT-01: a K5 execution run names its task (a stand-in here)
+            eng.create("execution_run", rid, project_id=pid, actor=actor, idempotency_key=rid,
+                       data={"task_id": tid, "task_ref": {"id": tid, "version": 1}, "mode": "START"})
             ws, bundle, sock = work / tag / "ws", work / tag / "bundle", work / tag / "sock"
             for d in (ws, bundle, sock):
                 d.mkdir(parents=True)

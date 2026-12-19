@@ -4,7 +4,7 @@
 Mandatory-control (MC = Yes) requirements: 94: DONE 43, PARTIAL 51, MISSING 0, DEFERRED 0.
 Requirements whose frozen acceptance test (AT id) no test names: 10. Each is at most PARTIAL until a test states which AT it proves.
 
-Not-DONE rows by what they are blocked on: CODE 46, CR 6, KVM 6, OWNER 7, PHASE 2. Only OWNER, CR and PHASE rows wait on someone else; CODE and KVM rows are builder work.
+Not-DONE rows by what they are blocked on: CODE 45, CR 7, KVM 6, OWNER 7, PHASE 2. Only OWNER, CR and PHASE rows wait on someone else; CODE and KVM rows are builder work.
 
 DONE means built, composed and tested on the candidate (builder claim awaiting independent review), never ACCEPTED. DEFERRED depends on the owner approving cp23-CR-DRAFT-phase1-scope.md.
 
@@ -66,7 +66,7 @@ DONE means built, composed and tested on the candidate (builder claim awaiting i
 | FR-GT-05 | Yes | CODE | S1.11.3 PARTIAL | per-AT pass: AT proven on the composed plane for requirement, policy-bundle and artifact versions (same transaction); evidence-id bindings kept in D's protected store (qualification review packets) go STALE only at use and by the restale sweep, not in the transaction of the evidence change; 1 open integration item(s); evidence scope COMPONENT |
 | FR-GT-06 | Yes | CODE | S1.11.3 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
 | FR-RL-05 | Yes | KVM | S1.5.6 DONE | per-AT pass: needs the kvm-role-sandbox workflow run on the candidate; acceptance test AT-FR-RL-05 is not mapped to any test |
-| FR-DT-01 | Yes | CODE | S1.12.1 DONE | per-AT pass: functionality missing: the core-entity projections are not validated against the K5 entity schemas on write (task, execution_run, project, requirement and approval projections do not validate) and no version-history query API exists (prior versions are only in the event log); acceptance test AT-FR-DT-01 is not mapped to any test |
+| FR-DT-01 | Yes | CR | S1.12.1 DONE | per-AT pass: every core-entity write is validated against its K5 schema (fail closed, logged, nothing committed) and StateStore.entity_history/entity_version return every prior version from the event log (tests/dev/test_at_fr_dt_01.py); two frozen-schema conflicts are exempted only pending the owner's decision on cp24/CR-DRAFT-DT-01.md: execution_run's runtime/model/policy_bundle/config_digest/con |
 | FR-KN-01 | Yes | CODE | S1.12.3 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
 | FR-AD-03 | No | OWNER | S1.6.2 DONE | per-AT pass: scope of the clause needs an owner decision; acceptance test AT-FR-AD-03 is not mapped to any test |
 | NFR-SE-01 | Yes | KVM | S1.5.1 DONE, S1.5.2 PARTIAL | per-AT pass: needs the kvm-role-sandbox workflow run on the candidate; acceptance test AT-NFR-SE-01 is not mapped to any test; 1 open integration item(s); evidence scope COMPONENT |

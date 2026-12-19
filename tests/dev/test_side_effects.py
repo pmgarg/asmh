@@ -19,6 +19,7 @@ from asmh.core.outbox import OutboxDispatcher
 from asmh.core.statemachines import k2
 from asmh.core.store import OUTBOX_DONE, OUTBOX_PARKED, InMemoryStateStore, SqliteStateStore
 from asmh.core.transitions import Command, TransitionEngine
+from tests.dev.k5_fixtures import k5_run, k5_task
 
 K2 = k2()
 PRJ = new_id("prj")
@@ -394,8 +395,8 @@ def test_failing_handler_is_retried_with_backoff_then_parked_and_alerted(tmp_pat
 def test_outbox_effects_are_recorded_by_transitions_and_dispatched_after_commit(store, tmp_path):
     eng = TransitionEngine(store, guards=guards(), effects=effects())
     t, r = new_id("tsk"), new_id("run")
-    eng.create("task", t, project_id=PRJ, actor=CTRL, idempotency_key="c", data={"current_run_id": r})
-    eng.create("execution_run", r, project_id=PRJ, actor=CTRL, idempotency_key="c", data={"task_id": t})
+    eng.create("task", t, project_id=PRJ, actor=CTRL, idempotency_key="c", data=k5_task(**{"current_run_id": r}))
+    eng.create("execution_run", r, project_id=PRJ, actor=CTRL, idempotency_key="c", data=k5_run(t, **{"task_id": t}))
     calls = []
     d = OutboxDispatcher(store, clock=lambda: 1e12)
     d.register("runtime.negotiate", "C11.adapter_manager", lambda item: calls.append(item.args["entity_id"]))

@@ -24,6 +24,7 @@ from tests.dev.test_integration_flow import (DIRECTORY, RUN_KEYS, SVC, UNOWNED_E
 from tests.dev.test_pi_composed import BUDGET, pi_image, wait_for  # noqa: F401 (fixture)
 from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, PROFILE, ROUTE
 from tests.dev.test_runflow import MINE, MODEL, AllowAll, pinned_routing
+from tests.dev.k5_fixtures import k5_project
 
 PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"],
                "max_output_tokens": 128000, "context_window": 1000000}   # run 20: Pi limits come from it
@@ -78,8 +79,8 @@ def test_launch_all_runs_a_real_pi_planner_whose_proposal_commits_on_the_plane(t
                                                                        "text": REQUEST},
                                               project_id=pid, actor=SVC, idempotency_key="req"))
     cp.engine.create("project", pid, project_id=pid, actor=SVC, idempotency_key="c",
-                     data={"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                           "budget": BUDGET, "kind": "GREENFIELD", "request_ref": ref})
+                     data=k5_project(**{"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                           "budget": BUDGET, "kind": "GREENFIELD", "request_ref": ref}))
     fire_project(cp.engine, pid, "P01", actor=SVC, key="p01")
     cp.scheduler(pid).tick()
     r = discovery_report(pid)

@@ -30,6 +30,7 @@ from tests.dev.test_observed_controls import exited
 from tests.dev.test_production_runner import World, _f, conducted  # noqa: F401 (fixture)
 from tests.dev.test_trial_results import p, trust  # noqa: F401 (fixture)
 from tests.dev.test_trial_results import CANDIDATE, MODEL_ID
+from tests.dev.k5_fixtures import k5_run, k5_task
 
 REAL_OBSERVED = sec.observed_controls
 ACT = {"id": "asmh-run-manager", "kind": "service"}
@@ -60,9 +61,9 @@ class Trial:
         for spec in self.plan:
             tid, rid = new_id("tsk"), new_id("run")
             self.w.eng.create("task", tid, project_id=pid, actor=ACT, idempotency_key=f"t:{tid}",
-                              data={"role": "builder", "project_id": pid})
+                              data=k5_task(**{"role": "builder", "project_id": pid}))
             self.w.eng.create("execution_run", rid, project_id=pid, actor=ACT, idempotency_key=f"r:{rid}",
-                              data={"task_id": tid, "project_id": pid})
+                              data=k5_run(tid, **{"task_id": tid, "project_id": pid}))
             exposed = spec.get("exposed", [f"/srv/runs/{rid}/workspace", f"/srv/runs/{rid}/sock"])
             rec = IsolationRecorder(self.w.eng)
             rec.write(rid, {**exited(exposed), "status": "BOOTING"})

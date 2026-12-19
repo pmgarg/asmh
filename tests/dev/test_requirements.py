@@ -4,23 +4,27 @@ Engine tests use the real TransitionEngine on both stores. The C06 guards (REQUI
 owned by other workstreams (approval_current, checkpoint_current, ...) are allow-all here, and the approval and
 job ports are recording stand-ins for workstreams B and D (named as such; integration is a later step)."""
 import copy
+import dataclasses
 import json
 from pathlib import Path
 
 import pytest
 
 from asmh.core.api import (Command, Conflict, InMemoryStateStore, PolicyDenied, PreconditionFailed, SqliteStateStore,
-                           TransitionEngine, ValidationError, new_id, record_digest, thaw)
-from asmh.req.api import (CHARACTERISTICS_29148, REQUIREMENT_GUARDS, RequirementsService, STAKEHOLDER_CLASSES,
+                           TransitionEngine, ValidationError, freeze, new_id, record_digest, thaw)
+from asmh.req.api import (CHARACTERISTICS_29148, REQUIREMENT_GUARDS, REQUIREMENT_RECORDERS, RequirementsService, STAKEHOLDER_CLASSES,
                           adds_behaviour, answer_consultation, check_set, consultation_record, discovery_problems, discovery_submission, request_ref_of,
                           entity_problems, lint_criteria, lint_criterion, quality_items, requirement_draft,
                           review_rounds, spec_binding, spec_grant_problems, stakeholder_map_problems)
+from asmh.core.entities import EntitySchemaViolation
+from tests.dev.k5_fixtures import k5_entity, k5_project, k5_task
 
 ROOT = Path(__file__).resolve().parents[2]
 EX = ROOT / "asmh/schemas/examples/artifacts"
 PRJ = new_id("prj")
 TS = "2026-12-12T09:00:00Z"
 OWNER = {"id": "prateek", "kind": "human"}
+SPEC_APPROVER = {"id": "olivia", "kind": "human"}
 
 ELICIT = {"id": new_id("tsk"), "kind": "ELICITATION", "role": "planner", "project_id": PRJ}
 DISCOVER = {"id": new_id("tsk"), "kind": "DISCOVERY", "role": "planner", "project_id": PRJ}
@@ -164,6 +168,10 @@ def env(request, tmp_path):
     guards = {p: (lambda ctx: True) for p in preds} | REQUIREMENT_GUARDS
     effects = {e: (lambda ctx: None) for e in in_txn} | {"approval.request": approval_request}
     eng = TransitionEngine(store, guards=guards, effects=effects)
+    # FR-DT-01: Q02 records the approver of the SPEC grant (B's spec_approver in the plane; here a stand-in human
+    # approver beside the stand-in approval_current), Q06 records the derived requirement's approver (C's recorder)
+    eng.state_recorders.update({"Q02": lambda view, cmd, cur, data: {"approver": dict(SPEC_APPROVER)},
+                                **REQUIREMENT_RECORDERS})
     approvals, jobs = Approvals(), Jobs()
     svc = RequirementsService(eng, approvals=approvals, jobs=jobs, clock=lambda: TS)
     yield svc, approvals, jobs, spec_requests
@@ -179,7 +187,7 @@ def _force(svc, machine, eid, state):
     with eng.store.transaction() as u:
         cur = u.projections.get(machine, eid)
         eng._write_entity(u, Command(machine, eid, "", 0, {"id": "fx", "kind": "service"}, "fx", PRJ), machine, eid,
-                          state, cur.data, cur.version, causation_id=None, note="fixture state")
+                          state, k5_entity(machine, cur.data, state), cur.version, causation_id=None, note="fixture state")
 
 
 def _approve(svc, rid):                # Q02 as B's approval flow would fire it (approval_current is B's guard)
@@ -435,7 +443,7 @@ def test_sr14_matches_the_reference_kernel():
 
 def _running_task(svc, task):
     svc.engine.create("task", task["id"], project_id=PRJ, actor={"id": "fx", "kind": "service"},
-                      idempotency_key="c", data={"kind": task["kind"], "role": task["role"], "project_id": PRJ})
+                      idempotency_key="c", data=k5_task(**{"kind": task["kind"], "role": task["role"], "project_id": PRJ}))
     _force(svc, "task", task["id"], "RUNNING")
 
 
@@ -490,6 +498,24 @@ def test_clarification_on_an_approved_requirement_is_a_pending_change(env):
             def projections(m):
                 return [svc.get("requirement", rid)]
     assert g(Ctx)[0] is True
+
+
+def test_a_re_approval_records_its_own_approver(env):
+    """FR-DT-01: the K5 approver of an APPROVED requirement is the approver of ITS approval: a requirement approved
+    again (after a change took it back to PROPOSED) records the new approver, not the earlier one."""
+    svc, *_ = env
+    rid = svc.draft(ELICIT, body(), idempotency_key="d")
+    svc.submit_spec(rid, review=GOOD_REVIEW, elicitation_report=None, idempotency_key="s")
+    _approve(svc, rid)
+    assert thaw(svc.get("requirement", rid).data["approver"]) == SPEC_APPROVER
+    _force(svc, "requirement", rid, "PROPOSED")
+    second = {"id": "quinn", "kind": "human"}
+    svc.engine.state_recorders["Q02"] = lambda view, cmd, cur, data: {"approver": dict(second)}
+    p = svc.get("requirement", rid)
+    svc.engine.transition(Command("requirement", rid, "Q02", p.version, {"id": "apv", "kind": "service"}, "q02-again",
+                                  PRJ))
+    p = svc.get("requirement", rid)
+    assert p.state == "APPROVED" and thaw(p.data["approver"]) == second
 
 
 def test_consultation_must_cite_a_current_requirement():
@@ -551,7 +577,7 @@ def _accepted_project(svc, *, status="ACCEPTED", request_project=PRJ):
                                 project_id=request_project, actor=OWNER, idempotency_key="req")
     ref = request_ref_of(rec)
     svc.engine.create("project", PRJ, project_id=PRJ, actor=OWNER, idempotency_key="c",
-                      data={"project_id": PRJ, "request_ref": ref})
+                      data=k5_project(**{"project_id": PRJ, "request_ref": ref}))
     _force(svc, "project", PRJ, "DISCOVERY")
     return rid, ref
 
@@ -612,8 +638,16 @@ def test_a_discovery_report_is_refused_without_a_verified_accepted_request(env, 
     else:
         rid, ref = _accepted_project(svc)
         p = svc.get("project", PRJ)
-        svc.engine.record_data("project", PRJ, {"request_ref": None if case == "no-ref" else {"id": rid, "version": 1}},
-                               expected_version=p.version, project_id=PRJ, actor=OWNER, note="test")
+        bad = None if case == "no-ref" else {"id": rid, "version": 1}
+        # FR-DT-01: the engine refuses to write a project whose request_ref is not a K5 artifactRef, commits nothing
+        with pytest.raises(EntitySchemaViolation, match="request_ref"):
+            svc.engine.record_data("project", PRJ, {"request_ref": bad},
+                                   expected_version=p.version, project_id=PRJ, actor=OWNER, note="test")
+        assert svc.get("project", PRJ) == p
+        # a store written before the K5 check may still hold such a project: the discovery check refuses it too
+        with svc.engine.store.transaction() as u:
+            u.projections.put(dataclasses.replace(p, data=freeze({**thaw(p.data), "request_ref": bad})),
+                              expected_version=p.version)
     with pytest.raises(PolicyDenied, match="discovery report refused"):
         svc.submit_discovery(DISCOVER, _citing(ref), brownfield=False)
     assert approvals.requests == []
@@ -716,6 +750,7 @@ def test_spec_approval_through_the_real_approval_effects_and_guards(tmp_path):
     effects = {e: (lambda ctx: None) for e, v in k.effect_registry.items() if v.get("timing") == "in_txn"}
     effects.update(make_effects(providers, clock=lambda: now))
     eng = TransitionEngine(store, guards=guards, effects=effects)
+    eng.state_recorders.update({"Q02": b.spec_approver, **REQUIREMENT_RECORDERS})   # as the plane composes them
     approvals = ApprovalService(eng, clock=lambda: now)
     # checkpoint 23 pass 2 P2-RV-02: the REVIEW ask of the requirement review is B's real approval (its required role
     # is what the decider must hold), so C is composed onto B's ApprovalService as the plane composes it
@@ -765,6 +800,8 @@ def test_spec_approval_through_the_real_approval_effects_and_guards(tmp_path):
     p = svc.get("requirement", rid)
     eng.transition(Command("requirement", rid, "Q02", p.version, owner, "q02", PRJ))
     assert _state(svc, "requirement", rid) == "APPROVED"
+    # FR-DT-01: the K5 approver Q02 records is the decider of the current SPEC grant (B's spec_approver)
+    assert thaw(svc.get("requirement", rid).data["approver"]) == owner
     store.close()
 
 
@@ -785,6 +822,7 @@ def _real_approval_plane(tmp_path):
     effects = {e: (lambda ctx: None) for e, v in k.effect_registry.items() if v.get("timing") == "in_txn"}
     effects.update(make_effects(providers, clock=lambda: now))
     eng = TransitionEngine(store, guards=guards, effects=effects)
+    eng.state_recorders.update({"Q02": b.spec_approver, **REQUIREMENT_RECORDERS})   # as the plane composes them
     svc = RequirementsService(eng, approvals=Approvals(), jobs=Jobs(), clock=lambda: TS)
     return store, eng, svc, ApprovalService(eng, clock=lambda: now)
 

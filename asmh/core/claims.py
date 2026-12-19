@@ -205,9 +205,10 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
         "NON_AUTHORITY", "dedupe only (cp22 F-runtime-04): an ASK already requested or granted for exactly this "
         "consultation record (binds digest) is linked to it instead of asking the owner twice; resume still needs "
         "approval_current"),
-    "asmh/policy/approvals.py::approval_current": (
-        "AUTHORITY", "B's approval_current(KIND) guard: GRANTED, unexpired, subject = the transitioning entity, "
-        "binds_digest == the entity's CURRENT binds digest, no revoked bound evidence"),
+    "asmh/policy/approvals.py::_current_grant": (
+        "AUTHORITY", "B's approval_current(KIND) guard (and the Q02 approver recorder, FR-DT-01, through it): GRANTED, "
+        "unexpired, subject = the transitioning entity, binds_digest == the entity's CURRENT binds digest, no revoked "
+        "bound evidence"),
     "asmh/policy/approvals.py::find_grant": (
         "AUTHORITY", "PEP ASK grant: scope exactly (action, target, params_digest) and binds_digest == current"),
     "asmh/policy/approvals.py::owner_resolution_current": (
