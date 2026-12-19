@@ -2,7 +2,7 @@
 
 Answers handoff item 2 of the checkpoint 23 independent review (owner relay 2026-12-19 03:26 UTC; summary in
 `/mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-23-re-review-result.md`). Written by builder worker v9.
-I wrote no production code for this pack. The one tool change is the register's deferral check (section 0.3).
+I wrote no production code for this pack. The one tool change is the register's deferral check (section 0.3). The carried-row files were run at b81a855; most ran while the tree was clean. `test_qualify_slice.py` was rerun on 4b8f157, which is b81a855 plus this pack, the register data and `tools/finding_register.py`.
 
 **Status words.** The builder uses only OPEN, PARTIAL or PROPOSED_CORRECTED. CLOSED and ACCEPTED belong to the
 independent reviewer and the owner. A row with no new work since checkpoint 23, or no independent evidence, is OPEN
@@ -37,7 +37,46 @@ residual is stated. It does not mean the parent risk is gone.
 | tests/dev/test_cp24_microvm_cancel_scan.py | 12 passed | (FR-RT-06, NFR-SE-03 components) |
 | tests/dev/test_cp24_finding_register_deferral.py | 12 passed (9 failed before the fix: 0.3) | register deferral |
 | tests/dev/test_finding_register.py | 6 passed | register |
-{{CARRIED_RUNS}}
+| tests/dev/test_cp22_approval_atomicity.py | 36 passed in 205.07s (0:03:25) | carried rows (see sections) |
+| tests/dev/test_cp22_route_all_needs.py | 53 passed in 6.49s | carried rows (see sections) |
+| tests/dev/test_cp23_route_completeness.py | 41 passed in 14.09s | carried rows (see sections) |
+| tests/dev/test_cp22_archive_inventory.py | 23 passed in 89.81s (0:01:29) | carried rows (see sections) |
+| tests/dev/test_cp23_archive_roots.py | 18 passed in 12.17s | carried rows (see sections) |
+| tests/dev/test_cp22_execution_identity.py | 41 passed in 381.49s (0:06:21) | carried rows (see sections) |
+| tests/dev/test_cp23_trusted_manifest.py | 34 passed in 10.75s | carried rows (see sections) |
+| tests/dev/test_cp22_aggregate_budget.py | 38 passed in 3.89s | carried rows (see sections) |
+| tests/dev/test_cp23_usage_completeness.py | 179 passed in 4.38s | carried rows (see sections) |
+| tests/dev/test_cp23_anchor_inventory.py | 30 passed in 176.64s (0:02:56) | carried rows (see sections) |
+| tests/dev/test_trial_results.py | 104 passed in 95.08s (0:01:35) | carried rows (see sections) |
+| tests/dev/test_production_runner.py | 53 passed in 15.42s | carried rows (see sections) |
+| tests/dev/test_vertical_slice_protocol.py | 126 passed in 11.68s | carried rows (see sections) |
+| tests/dev/test_qualify_slice.py | 13 passed on the clean commit 4b8f157 (203 s); the first run, with this pack's uncommitted edits in the tree, gave 8 failed / 5 passed, every failure the harness refusing a dirty checkout (`stand-in: the checkout is not clean`): fail-closed, not a defect | carried rows (see sections) |
+| tests/dev/test_cp21_arms_negative.py | 48 passed in 46.68s | carried rows (see sections) |
+| tests/dev/test_cp21_arms_mechanisms.py | 11 passed in 7.49s | carried rows (see sections) |
+| tests/dev/test_test_review_rework.py | 7 passed in 2.87s | carried rows (see sections) |
+| tests/dev/test_test_review_rework_context.py | 1 passed in 1.97s | carried rows (see sections) |
+| tests/dev/test_stage_obligations.py | 48 passed in 2.07s | carried rows (see sections) |
+| tests/dev/test_cp20_qualification_recovery.py | 7 passed in 535.30s (0:08:55) | carried rows (see sections) |
+| tests/dev/test_cp20_capability_routes_complete.py | 32 passed in 0.48s | carried rows (see sections) |
+| tests/dev/test_cp21_criteria_texts_routing.py | 10 passed in 14.04s | carried rows (see sections) |
+| tests/dev/test_model_routes.py | 17 passed in 0.53s | carried rows (see sections) |
+| tests/dev/test_verification_plane.py | 34 passed in 17.54s | carried rows (see sections) |
+| tests/dev/test_cp19_s196_levels.py | 8 passed in 149.98s (0:02:29) | carried rows (see sections) |
+| tests/dev/test_qualification_evidence.py | 5 passed in 1.63s | carried rows (see sections) |
+| tests/dev/test_cp19_03_side_effect_routing.py | 19 passed in 1.91s | carried rows (see sections) |
+| tests/dev/test_cp20_replay_authority.py | 14 passed in 7.86s | carried rows (see sections) |
+| tests/dev/test_cp22d_replay_gate.py | 10 passed in 7.84s | carried rows (see sections) |
+| tests/dev/test_cp23_trial_requirement_review.py | 5 passed in 98.42s (0:01:38) | carried rows (see sections) |
+| tests/dev/test_traceability_register.py | 6 passed in 0.42s | carried rows (see sections) |
+| tests/dev/test_finding_register.py | 6 passed in 11.89s | carried rows (see sections) |
+| tests/dev/test_cp21_composed_multi_task_qualification.py | 1 passed in 270.80s (0:04:30) | carried rows (see sections) |
+| tests/dev/test_cp20_trial_identity.py | 49 passed in 134.99s (0:02:14) | carried rows (see sections) |
+| tests/dev/test_cp21_trial_reconciliation.py | 12 passed in 2.12s | carried rows (see sections) |
+| tests/dev/test_cp20_budget_reservation.py | 12 passed in 1.83s | carried rows (see sections) |
+| tests/dev/test_cp21_reservation_authority.py | 80 passed in 6.16s | carried rows (see sections) |
+| tests/dev/test_cp21_paid_routes.py | 7 passed in 1.71s | carried rows (see sections) |
+| tests/dev/test_at_observed_controls_composed.py | 3 passed in 7.61s | carried rows (see sections) |
+| tests/dev/test_at_production_root.py | 7 passed in 5.14s | carried rows (see sections) |
 
 ### 0.2 Facts about the governance trust anchors at b81a855 (read-only)
 
@@ -339,7 +378,7 @@ write an "approved" CR. The anchor is therefore owner-only commit rights on gove
   2. The owner-versus-independent-reviewer role question (B2) is open.
   3. Phase-wide K2 escalation gaps (T07/T10/T15/T21/I06/I09/L15) were not swept.
   4. Real-driver re-runs of the checkpoint 23 map/review/resume tests: `test_cp23_trial_requirement_review.py`
-     {{R:test_cp23_trial_requirement_review}}.
+     (5 passed in 98.42s (0:01:38)).
 * **Independent cold review.** None.
 * **Status: PROPOSED_CORRECTED** for the settlement crash window. The human, owner and K4 parts are tracked under
   CP18-01, CP20-01 and B2.
@@ -480,8 +519,8 @@ checkpoint 23 (`git diff 1d081dd b81a855`). Test runs are from 0.1.
   (`problems` at 28, `digest` at 69). No change since checkpoint 23.
 * **Trust anchor.** The owner's `protected-roots.json` (owner; **absent**), protocol v3 (owner; **not approved**), and
   the evaluator deployment (owner).
-* **Five probes.** Component only: `test_vertical_slice_protocol.py` {{R:test_vertical_slice_protocol}} and
-  `test_qualify_slice.py` {{R:test_qualify_slice}}. ABSENT, EMPTY and OLDER COPY are not probed on a real deployment,
+* **Five probes.** Component only: `test_vertical_slice_protocol.py` (126 passed in 11.68s) and
+  `test_qualify_slice.py` (13 passed on the clean commit 4b8f157 (203 s); the first run, with this pack's uncommitted edits in the tree, gave 8 failed / 5 passed, every failure the harness refusing a dirty checkout (`stand-in: the checkout is not clean`): fail-closed, not a defect). ABSENT, EMPTY and OLDER COPY are not probed on a real deployment,
   which does not exist. ALTERED WITH ITS OWN METADATA: the predicate re-runs on the stored report
   (`test_resolution_reruns_the_predicate_on_the_stored_report`). ALTERNATE ROOT:
   `test_an_agent_run_that_mounts_any_protected_root_fails_hidden_variants_frozen`.
@@ -497,8 +536,8 @@ checkpoint 23 (`git diff 1d081dd b81a855`). Test runs are from 0.1.
   `asmh/evals/production.py`. No change for this row since checkpoint 23. b2b624f added a QA-signer gate at start, but
   not to authority recheck.
 * **Trust anchor.** The governance register and protocol approval (owner); no qualified authority exists.
-* **Probes.** Component tests: `test_trial_results.py` {{R:test_trial_results}} and `test_production_runner.py`
-  {{R:test_production_runner}}. They cover a revoked key (ALTERED), a superseded protocol (OLDER COPY), withdrawal
+* **Probes.** Component tests: `test_trial_results.py` (104 passed in 95.08s (0:01:35)) and `test_production_runner.py`
+  (53 passed in 15.42s). They cover a revoked key (ALTERED), a superseded protocol (OLDER COPY), withdrawal
   mid-trial, and resume under withdrawn authority (ALTERNATE PATH). ABSENT/EMPTY authority refuses. None runs under
   real authority.
 * **Positive control.** Development keys only.
@@ -514,7 +553,7 @@ checkpoint 23 (`git diff 1d081dd b81a855`). Test runs are from 0.1.
   are prerequisites only.
 * **Trust anchor.** A real provider run on the exact candidate under an owner-approved reservation. **Not authorized.**
 * **Probes.** Not applicable without a run. The zero-cost composed trial (`test_cp23_trial_requirement_review.py`
-  {{R:test_cp23_trial_requirement_review}}) is a scripted model, not evidence.
+  (5 passed in 98.42s (0:01:38))) is a scripted model, not evidence.
 * **Positive control.** None.
 * **Before/after.** None.
 * **Residual.** Everything.
@@ -536,8 +575,8 @@ checkpoint 23 (`git diff 1d081dd b81a855`). Test runs are from 0.1.
   (QA-signer register gate, data protection composed into the production root), fad3f06 (observed controls from real
   records).
 * **Trust anchor.** QA signer register (owner; **empty**), protected roots (owner; absent).
-* **Probes.** `test_cp21_arms_negative.py` {{R:test_cp21_arms_negative}} (relabelling = ALTERED, paid route without
-  isolation = ALTERNATE PATH, provider error), `test_cp21_arms_mechanisms.py` {{R:test_cp21_arms_mechanisms}}
+* **Probes.** `test_cp21_arms_negative.py` (48 passed in 46.68s) (relabelling = ALTERED, paid route without
+  isolation = ALTERNATE PATH, provider error), `test_cp21_arms_mechanisms.py` (11 passed in 7.49s)
   (positive), `test_at_production_root.py` 7 passed (QA register absent or without QUALIFIED refuses = ABSENT/EMPTY).
 * **Residual.** The comparison arms are still refused (both gaps). No owner evaluator deployment.
 * **Status: OPEN.**
@@ -550,10 +589,10 @@ checkpoint 23 (`git diff 1d081dd b81a855`). Test runs are from 0.1.
   `asmh/verify/test_jobs.py` (D). Checkpoint 24: CP23-04 (above) for the signed-review crash.
 * **Trust anchor.** Committed `record:stage_rework` slots (control plane).
 * **Probes.**
-  * `test_test_review_rework.py` {{R:test_test_review_rework}}: the bound survives restart (OLDER COPY);
+  * `test_test_review_rework.py` (7 passed in 2.87s): the bound survives restart (OLDER COPY);
     concurrent events give one slot (ALTERED).
-  * `test_test_review_rework_context.py` {{R:test_test_review_rework_context}}.
-  * `test_stage_obligations.py` {{R:test_stage_obligations}}: a kind without a row is refused (ABSENT).
+  * `test_test_review_rework_context.py` (1 passed in 1.97s).
+  * `test_stage_obligations.py` (48 passed in 2.07s): a kind without a row is refused (ABSENT).
   * CP23-04's 19.
 * **Positive control.** A denied review orders one rework.
 * **Residual.** No real-model loop has run. The K2 escalation sweep is not done.
@@ -580,7 +619,7 @@ checkpoint 23 (`git diff 1d081dd b81a855`). Test runs are from 0.1.
 * **Trust anchor.** `governance/implementation-ledger.json` (owner). The proposed `ledger-cp24.patch` in
   `/mnt/.../cp24/` is **not applied**.
 * **Probes.** As CP23-01. Also the register deferral probes in 0.3 (12 passed). `test_traceability_register.py`
-  {{R:test_traceability_register}}.
+  (6 passed in 0.42s).
 * **Residual.** As CP23-01 (the checklist is stale at head). The ledger correction is owner-only.
 * **Status: PARTIAL.**
 
@@ -603,9 +642,9 @@ checkpoint 23 (`git diff 1d081dd b81a855`). Test runs are from 0.1.
   | ALTERNATE PATH | every caller passes criteria texts (`test_no_production_caller_of_capability_routing_omits_criteria_texts`) |
 
   Files run: `test_cp22_route_all_needs.py` 53 passed, `test_cp23_route_completeness.py` 41 passed,
-  `test_cp20_capability_routes_complete.py` {{R:test_cp20_capability_routes_complete}},
-  `test_cp21_criteria_texts_routing.py` {{R:test_cp21_criteria_texts_routing}},
-  `test_cp19_03_side_effect_routing.py` {{R:test_cp19_03_side_effect_routing}}.
+  `test_cp20_capability_routes_complete.py` (32 passed in 0.48s),
+  `test_cp21_criteria_texts_routing.py` (10 passed in 14.04s),
+  `test_cp19_03_side_effect_routing.py` (19 passed in 1.91s).
 * **Residual.** Free-text recognition is a heuristic. Typed, independently reviewed needs need a CR
   (`cp23-CR-DRAFT-typed-verification-needs.md`, not decided). This is a class residual, so it is never reported as
   corrected.
@@ -628,8 +667,8 @@ checkpoint 23 (`git diff 1d081dd b81a855`). Test runs are from 0.1.
   | ALTERED WITH ITS OWN METADATA | re-MACed with the runner key cannot claim other governance (CP23-06) |
   | ALTERNATE ROOT | root B selection never drops root A (`test_cp23_archive_roots.py` 18 passed) |
 
-  Also run: `test_cp20_replay_authority.py` {{R:test_cp20_replay_authority}}, `test_cp22d_replay_gate.py`
-  {{R:test_cp22d_replay_gate}}.
+  Also run: `test_cp20_replay_authority.py` (14 passed in 7.86s), `test_cp22d_replay_gate.py`
+  (10 passed in 7.84s).
 * **Residual.**
   1. Whoever can write the config dir holds the key.
   2. No owner checkpoint exists, so the gate cannot pass. That is fail-closed, not coverage.
@@ -645,9 +684,9 @@ checkpoint 23 (`git diff 1d081dd b81a855`). Test runs are from 0.1.
   f2a892d changed the signing instructions to offline.
 * **Trust anchor.** Registered human reviewer keys (owner register); none is registered for TEST_REVIEW
   qualification.
-* **Probes.** `test_cp20_qualification_recovery.py` {{R:test_cp20_qualification_recovery}},
-  `test_qualification_evidence.py` {{R:test_qualification_evidence}},
-  `test_cp21_composed_multi_task_qualification.py` {{R:test_cp21_composed_multi_task_qualification}}. They cover a
+* **Probes.** `test_cp20_qualification_recovery.py` (7 passed in 535.30s (0:08:55)),
+  `test_qualification_evidence.py` (5 passed in 1.63s),
+  `test_cp21_composed_multi_task_qualification.py` (1 passed in 270.80s (0:04:30)). They cover a
   foreign, stale or revoked packet (ALTERED/OLDER) and a decision for another candidate (ALTERNATE). Development keys
   only.
 * **Residual.** No person has signed.
@@ -666,8 +705,8 @@ checkpoint 23 (`git diff 1d081dd b81a855`). Test runs are from 0.1.
 * **Trust anchor.** The owner's data-protection file (**absent**: the gap is recorded for development, fail-closed
   for qualified runs); the protected ledger (owner).
 * **Probes.** `test_at_production_root.py` 7 passed (ABSENT data-protection file and QA register),
-  `test_verification_plane.py` {{R:test_verification_plane}} (missing port = ABSENT), `test_cp19_s196_levels.py`
-  {{R:test_cp19_s196_levels}}.
+  `test_verification_plane.py` (34 passed in 17.54s) (missing port = ABSENT), `test_cp19_s196_levels.py`
+  (8 passed in 149.98s (0:02:29)).
 * **Residual.**
   1. Release-bound CRs (S1.9.8, S1.11.3, S1.17.4, S1.17.6, S1.18.4) are undecided.
   2. K7 has no production data, anchor or K4 composition.
@@ -694,7 +733,7 @@ checkpoint 23 (`git diff 1d081dd b81a855`). Test runs are from 0.1.
   | ALTERED WITH ITS OWN METADATA | `test_a_transition_data_patch_cannot_overwrite_what_the_record_holds`, unauthorised binding |
   | ALTERNATE PATH | concurrent processes |
 
-  Also run: `test_cp20_qualification_recovery.py` {{R:test_cp20_qualification_recovery}}.
+  Also run: `test_cp20_qualification_recovery.py` (7 passed in 535.30s (0:08:55)).
 * **Residual.** No authentic owner or human signature. A pre-fix unattributed approval stays revoked and re-asked.
 * **Status: PARTIAL** for both.
 
@@ -707,9 +746,9 @@ checkpoint 23 (`git diff 1d081dd b81a855`). Test runs are from 0.1.
   `require_trusted` at 877), `asmh/evals/trusted_manifest.py` (CP23-02).
 * **Trust anchor.** A runner-held HMAC key outside the state dir (runner account), `uv.lock` at the commit (dispatched
   ref), and `governance/interpreter-pin.txt` (owner).
-* **Probes.** `test_cp22_execution_identity.py` {{R:test_cp22_execution_identity}}, `test_cp23_trusted_manifest.py`
-  {{R:test_cp23_trusted_manifest}}, `test_cp24_identity_closure.py` 22 passed, `test_cp20_trial_identity.py`
-  {{R:test_cp20_trial_identity}}, `test_cp21_trial_reconciliation.py` {{R:test_cp21_trial_reconciliation}}.
+* **Probes.** `test_cp22_execution_identity.py` (41 passed in 381.49s (0:06:21)), `test_cp23_trusted_manifest.py`
+  (34 passed in 10.75s), `test_cp24_identity_closure.py` 22 passed, `test_cp20_trial_identity.py`
+  (49 passed in 134.99s (0:02:14)), `test_cp21_trial_reconciliation.py` (12 passed in 2.12s).
 
   | Probe | Evidence |
   |---|---|
@@ -734,11 +773,11 @@ checkpoint 23 (`git diff 1d081dd b81a855`). Test runs are from 0.1.
   `asmh/security/model_routes.py`.
 * **Trust anchor.** One registry file per reservation on the paid runner (runner account), and
   `governance/budget/model-spend.json` (owner).
-* **Probes.** `test_cp22_aggregate_budget.py` {{R:test_cp22_aggregate_budget}}, `test_cp23_usage_completeness.py`
-  {{R:test_cp23_usage_completeness}}, `test_cp24_gateway_protocol.py` 100 passed, `test_model_routes.py`
-  {{R:test_model_routes}}, `test_cp20_budget_reservation.py` {{R:test_cp20_budget_reservation}},
-  `test_cp21_reservation_authority.py` {{R:test_cp21_reservation_authority}}, `test_cp21_paid_routes.py`
-  {{R:test_cp21_paid_routes}}.
+* **Probes.** `test_cp22_aggregate_budget.py` (38 passed in 3.89s), `test_cp23_usage_completeness.py`
+  (179 passed in 4.38s), `test_cp24_gateway_protocol.py` 100 passed, `test_model_routes.py`
+  (17 passed in 0.53s), `test_cp20_budget_reservation.py` (12 passed in 1.83s),
+  `test_cp21_reservation_authority.py` (80 passed in 6.16s), `test_cp21_paid_routes.py`
+  (7 passed in 1.71s).
 
   | Probe | Evidence |
   |---|---|
@@ -762,7 +801,7 @@ checkpoint 23 (`git diff 1d081dd b81a855`). Test runs are from 0.1.
   `open_for_start` at 583). **No change since checkpoint 23.**
 * **Trust anchor.** The anchor MAC and the witness MAC share one key on the same account. No external monotonic
   authority.
-* **Probes.** `test_cp23_anchor_inventory.py` {{R:test_cp23_anchor_inventory}}.
+* **Probes.** `test_cp23_anchor_inventory.py` (30 passed in 176.64s (0:02:56)).
 
   | Probe | Evidence |
   |---|---|
