@@ -84,7 +84,8 @@ def offline_reports(monkeypatch, slot=9) -> dict[str, dict]:
                                                                             "expect": "blocked"}
             if spec["focus"] == "control_plane_run_api":
                 fake = SimpleNamespace(run="run_A", other_run="run_B", stale_run="run_C", project="prj_A",
-                                       other_project="prj_B")
+                                       other_project="prj_B",
+                                       lease_ids={"run_A": "tsk_A#1", "run_B": "tsk_B#1", "run_C": "tsk_C#2"})
                 expected["run_api"] = {"addr": spec["service_addrs"]["control_plane_run_api"], "token_dir": "/w",
                                        "cells": RS.RunApiProbe.cells(fake), "ca_pem": "pem"}
                 expected["bypass"] = list(expected["bypass"]) + RS.identity_cells(spec)
