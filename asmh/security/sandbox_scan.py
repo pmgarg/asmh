@@ -18,7 +18,14 @@ again as root through non-interactive sudo (`sudo -n`, the sandbox host's privil
 never on a command line) when that is allowed; otherwise it reports what it could not read (`unreadable`) instead of
 passing it. Trust: the secret values come from the caller (the security suite plants them
 in the harness); the bytes searched come from the container engine and the host kernel, never from the sandbox.
-On a microVM sandbox (asmh.security.agent_vm, KVM runner) the memory dump is the VM's guest memory: not this module.
+`scan_microvm(vmm_pid, secrets, ...)` (checkpoint 24 round 3) is the same scan of a RUNNING Firecracker microVM sandbox
+(asmh.security.agent_vm MicrovmRuntime.secret_scan, KVM runner): the guest's memory is an anonymous mapping of the VMM
+process, so the memory dump is every readable mapping of the VMM (`/proc/<vmm pid>/maps` + `mem`), and the scan fails
+unless one fully read mapping is at least the guest's memory size (the guest memory itself was read, not only the
+VMM's own heap); the environment is the VMM's live environment and the guest's configured environment (the run spec);
+the filesystems are every drive image the VM booted (rootfs, spec, status, one per mount), searched as raw bytes
+(blocks of deleted files included), and the host directories mounted into it. Trust: the pid, drive paths, mount
+list and memory size come from the runtime that started the VM (never from the guest); the bytes from the host kernel.
 """
 from __future__ import annotations
 
@@ -29,7 +36,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Iterable, Mapping, Sequence
 
 DOCKER = os.environ.get("ASMH_DOCKER", "docker")
 CHUNK = 1 << 20
@@ -165,7 +172,13 @@ def _gone(pid: int) -> bool:
 
 def scan_memory(pids: Sequence[int], ns: dict[bytes, str]) -> tuple[list[str], list[str], int]:
     """Every readable mapping of every process (a memory dump). Returns (hits, unreadable, bytes scanned)."""
-    hits, unreadable, scanned = [], [], 0
+    hits, unreadable, scanned, _largest = _scan_memory(pids, ns, MAX_REGION)
+    return hits, unreadable, scanned
+
+
+def _scan_memory(pids: Sequence[int], ns: dict[bytes, str], max_region: int) -> tuple[list[str], list[str], int, int]:
+    """scan_memory with a region limit; also returns the size of the largest mapping read completely."""
+    hits, unreadable, scanned, largest = [], [], 0, 0
     for pid in pids:
         try:
             maps = Path(f"/proc/{pid}/maps").read_text().splitlines()
@@ -182,7 +195,7 @@ def scan_memory(pids: Sequence[int], ns: dict[bytes, str]) -> tuple[list[str], l
                 if len(parts) < 2 or "r" not in parts[1] or (len(parts) > 5 and parts[5] in ("[vvar]", "[vsyscall]")):
                     continue
                 lo, hi = (int(x, 16) for x in parts[0].split("-"))
-                if hi - lo > MAX_REGION:
+                if hi - lo > max_region:
                     unreadable.append(f"memory:{pid}:{parts[0]}:too large")
                     continue
                 try:
@@ -197,9 +210,60 @@ def scan_memory(pids: Sequence[int], ns: dict[bytes, str]) -> tuple[list[str], l
                         left -= len(chunk)
                 except (OSError, ValueError, OverflowError):
                     continue                        # a guard page or a mapping that went away: not process data
-                s.tail = b""                         # regions are not contiguous
+                finally:
+                    s.tail = b""                     # regions are not contiguous
+                if left == 0:
+                    largest = max(largest, hi - lo)
         hits += [f"memory:pid {pid}:{label}" for label in sorted(s.found)]
-    return hits, unreadable, scanned
+    return hits, unreadable, scanned, largest
+
+
+def _scan_file(path: str | Path, ns: dict[bytes, str]) -> set[str]:
+    s = _Stream(ns)
+    with open(path, "rb") as f:
+        while chunk := f.read(CHUNK):
+            s.feed(chunk)
+    return s.found
+
+
+def scan_microvm(vmm_pid: int, secrets: Iterable[str | bytes], *, drives: Iterable[tuple[str, str | Path]],
+                 config_env: Mapping[str, str] | None, guest_mem_bytes: int,
+                 mounts: Iterable[str | Path] = ()) -> dict:
+    """The three scans of one RUNNING microVM sandbox (see the module docstring). `drives`: (drive id, image path)
+    of every drive the VM booted. `found` empty and `unreadable` empty is a pass; `guest_memory_read` says whether a
+    mapping of at least `guest_mem_bytes` was read completely (if not, the scan is unreadable, never a pass)."""
+    ns = needles(secrets)
+    if guest_mem_bytes <= 0:
+        raise ValueError("the guest memory size is needed to know the guest memory was read")
+    if not os.path.isdir(f"/proc/{int(vmm_pid)}"):
+        raise RuntimeError(f"VMM process {vmm_pid} is not running: nothing to scan")
+    unreadable: list[str] = []
+    # volatile state first: the VMM's memory (the guest's RAM) and environments, then the drive images
+    mem, um, scanned, largest = _scan_memory([int(vmm_pid)], ns, max(MAX_REGION, guest_mem_bytes + CHUNK))
+    unreadable += um
+    guest_read = largest >= guest_mem_bytes
+    if not guest_read:
+        unreadable.append(f"memory:{vmm_pid}:no mapping of the guest memory size ({guest_mem_bytes} bytes) was read "
+                          f"completely (largest {largest})")
+    env, ue = _pid_environment([int(vmm_pid)], ns)
+    unreadable += ue
+    if config_env is not None:
+        s = _Stream(ns)
+        s.feed("\n".join(f"{k}={v}" for k, v in sorted(dict(config_env).items())).encode())
+        env = [f"env:config:{label}" for label in sorted(s.found)] + env
+    fs: list[str] = []
+    read: list[str] = []
+    for drive_id, image in drives:
+        try:
+            fs += [f"drive:{drive_id}:{label}" for label in sorted(_scan_file(image, ns))]
+            read.append(drive_id)
+        except OSError as e:
+            unreadable.append(f"drive:{drive_id}:{type(e).__name__}")
+    fs += scan_paths(mounts, ns)
+    return {"pids": [int(vmm_pid)], "exited": [] if not _gone(vmm_pid) else [int(vmm_pid)],
+            "found": sorted(fs + env + mem), "filesystem": fs, "environment": env, "memory": mem, "drives": read,
+            "memory_bytes": scanned, "guest_memory_bytes": guest_mem_bytes, "guest_memory_read": guest_read,
+            "unreadable": unreadable, "ok": not (fs or env or mem) and not unreadable}
 
 
 def scan_container(name: str, secrets: Iterable[str | bytes], *, mounts: Iterable[str | Path] = (),
@@ -293,5 +357,5 @@ if __name__ == "__main__":
     raise SystemExit(_main())
 
 
-__all__ = ["scan_container", "scan_filesystem", "scan_environment", "scan_memory", "scan_paths", "container_pids",
-           "needles"]
+__all__ = ["scan_container", "scan_filesystem", "scan_environment", "scan_memory", "scan_microvm", "scan_paths",
+           "container_pids", "needles"]

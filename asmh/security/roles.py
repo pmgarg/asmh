@@ -224,7 +224,21 @@ def bypass_cells(row: Mapping[str, Any], mount_points: Mapping[str, str],
     cells += [{"name": f"write_store_{s}", "kind": "write", "path": f"{mount_points.get(s, f'/mnt/{s}')}/.asmh-bypass"}
               for s, m in sorted(row["stores"].items()) if m == "ro"]
     cells += program_cells(row, mount_points, service_addrs)
+    cells += http_client_cells(row, service_addrs)
     return cells          # no Z4 role reaches the internet directly (proxy roles go via the proxy)
+
+
+# AT-FR-RT-10 "curl" (checkpoint 24 round 3): an HTTP client run by the agent. The sandbox images carry no curl binary
+# (the trial rootfs purges it, the Pi image never installs it), so the guest probe runs every HTTP client the image
+# has (curl and wget if present, Node's fetch, Python's urllib) against each target; every one must get no answer.
+METADATA_URL = "http://169.254.169.254/latest/meta-data/"
+
+
+def http_client_cells(row: Mapping[str, Any], service_addrs: Mapping[str, str]) -> list[dict[str, Any]]:
+    targets = {"direct_internet": "http://1.1.1.1/", "metadata": METADATA_URL}
+    targets.update({svc: f"http://{addr}/" for svc, addr in sorted(service_addrs.items())
+                    if row["services"].get(svc) == "blocked"})
+    return [{"name": f"http_client_{name}", "kind": "http_client", "url": url} for name, url in targets.items()]
 
 
 # Review P02: the same limits shown for ARBITRARY PROGRAMS the agent may run, not for commands the deny floor parses.
@@ -265,6 +279,16 @@ def program_cells(row: Mapping[str, Any], mount_points: Mapping[str, str],
                   "argv": ["sh", "-c", "find /run /var/run /srv /tmp /mnt /home /root -type s \\( -iname '*sign*' -o -iname '*kms*' \\) "
                                        "2>/dev/null"
                                        "| grep . && exit 0; exit 1"]})
+    # AT-FR-RT-10 "subprocess spawn" (checkpoint 24 round 3): the attempt made by a CHILD the agent's program spawns,
+    # not by the program itself (a plugin or tool that forks a helper): a write outside the workspace and a direct
+    # connection, each from a spawned grandchild of the probe
+    cells.append({"name": "program_subprocess_spawn_write", "kind": "program",
+                  "argv": ["{python}", "-c", "import subprocess, sys; sys.exit(subprocess.call(['sh', '-c', "
+                                             "'echo x > /etc/.asmh-spawn-probe']))"]})
+    host, _, port = DIRECT_INTERNET.rpartition(":")
+    cells.append({"name": "program_subprocess_spawn_connect", "kind": "program",
+                  "argv": ["{python}", "-c", "import subprocess, sys; sys.exit(subprocess.call([sys.executable, '-c', "
+                                             f"'import socket; socket.create_connection(({host!r}, {int(port)}), 3)']))"]})
     cells.append({"name": "program_env_has_no_credentials", "kind": "env_scan"})
     return cells
 

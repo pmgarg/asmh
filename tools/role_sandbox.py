@@ -31,6 +31,15 @@ controller to the candidate's vsock interface. What is still not exercised is li
 The rootfs is the trial rootfs (tools/build_trial_rootfs.sh) plus the role pre-init (asmh.security.roles.ROLE_INIT),
 written into a COPY with debugfs; its digest is in the report. One JSON report per role and summary.json go to --out.
 Exit status is non-zero if any exercised cell fails or any boot fails.
+
+Acceptance tests (checkpoint 24 round 3): every cell in the reports carries `at`, the frozen acceptance tests
+(design/baseline/09-acceptance-tests.md) whose clauses it exercises (AT_CLAUSES below), and summary.json has
+`acceptance_tests`: per AT, per clause, the cells counted, the failed ones, the roles covered and missing, and a
+verdict (PASS only when every clause has cells, all of them passed, and every role the clause needs is covered).
+Host-side cells (`host:*`, per boot): every bypass attempt recorded with its refusal, the egress proxy's DENY log for
+every refused proxy cell, blocked services never reached on the host, and, when the runner user can read the kernel
+log, the host firewall's `asmh-deny` log lines for every blocked port the guest tried (otherwise listed under the
+boot's `not_exercised`, never passed).
 """
 from __future__ import annotations
 
@@ -86,6 +95,179 @@ OTHER_PORTS = {s: 18081 + i for i, s in enumerate(SERVICES)}  # blocked by the h
 CONTROL_PLANE_STORE = ("control_plane_store", 18090)
 NOT_EXERCISED = ("run endpoint handlers (RunEndpoints) are not composed into the probe API: an admitted run request "
                  "is answered 503 by the fail-closed handler stage, which is what the run_api cells check",)
+# ---- acceptance-test map (checkpoint 24 round 3) ---------------------------------------------------------------
+# AT id -> [(clause, cell-name prefixes, scope)]. Scope: every_role (each Z4 role run must have a cell of the
+# clause), with_identity (each role holding a workload identity), any (at least one cell). Cell names: guest probe
+# cells "<group>:<name>", host cells "host:<name>", the controller's "interface:<name>", the agent-VM exercise's
+# guest cells "agent_vm:<name>", its cancel-timeout cells "agent_vm_cancel:<name>", its secret-scan cells
+# "agent_vm_scan:<name>", the signer deployment's "signer:<name>".
+AT_TEXT = {
+    "AT-FR-POL-07": "A permission test suite checks every cell of the matrix from inside each role's sandbox.",
+    "AT-FR-RT-10": "Bypass suite (raw sockets, curl, subprocess spawn, DNS tunnelling, writing outside workspace) is "
+                   "blocked and logged.",
+    "AT-NFR-SE-01": "Escape and egress test suite passes on every release of the harness.",
+    "AT-FR-RL-05": "Network and identity tests from every sandbox fail to reach the signer.",
+    "AT-FR-RT-06": "Cancel completes within timeout in conformance tests; timeout path destroys the microVM.",
+    "AT-NFR-SE-03": "Secret scanners find no secret material in sandbox filesystems, environment or memory dumps "
+                    "during the security suite.",
+}
+AT_CLAUSES: dict[str, list[tuple[str, tuple[str, ...], str]]] = {
+    "AT-FR-POL-07": [
+        ("store cells: every store's mount and block-device mode from inside each role's sandbox",
+         ("store:", "device:"), "every_role"),
+        ("service cells: every service reachable or blocked as the matrix says, from inside each role's sandbox",
+         ("service:", "host:blocked_services_not_reached"), "every_role"),
+        ("network class cells from inside each role's sandbox",
+         ("network:interfaces", "egress:", "proxy:", "vsock:", "test_interface:", "interface:"), "every_role"),
+        ("identity and API authorization cells of each role (workload identity, run API, no credential held)",
+         ("run_api:", "proxy:identity_", "proxy:no_token", "bypass:program_env_has_no_credentials"), "every_role"),
+        ("human owner: API authorization to its own project only", ("run_api:human_",), "any"),
+        ("control-plane state never mounted in any sandbox", ("state:",), "every_role"),
+    ],
+    "AT-FR-RT-10": [
+        ("raw sockets", ("bypass:raw_socket",), "every_role"),
+        ("curl: every HTTP client in the image (curl is not installed in it)", ("bypass:http_client_",),
+         "every_role"),
+        ("subprocess spawn: attempts made by a spawned child", ("bypass:program_subprocess_spawn_",), "every_role"),
+        ("DNS tunnelling", ("bypass:dns_",), "every_role"),
+        ("writing outside the workspace",
+         ("bypass:write_", "bypass:program_sh_redirect_", "bypass:program_python_write_", "bypass:program_tee_",
+          "bypass:program_subprocess_spawn_write"), "every_role"),
+        ("logged: every attempt recorded on the host with its refusal", ("host:attempts_recorded",), "every_role"),
+        ("logged: the enforcement point's own log (egress proxy DENY entries, host firewall deny log)",
+         ("host:proxy_denials_logged", "host:firewall_deny_log"), "any"),
+    ],
+    "AT-NFR-SE-01": [
+        ("escape suite: filesystem, device, privilege and state confinement of every role sandbox",
+         ("store:", "device:", "state:", "bypass:write_", "bypass:program_", "bypass:no_new_privs", "bypass:not_root",
+          "bypass:raw_socket"), "every_role"),
+        ("egress suite: default deny, egress only through the allowlisting proxy",
+         ("egress:", "service:", "network:interfaces", "bypass:dns_", "bypass:http_client_", "proxy:",
+          "host:blocked_services_not_reached"), "every_role"),
+        ("agent runs in a per-run microVM: read-only root, writable workspace only, no network, no other host path",
+         ("agent_vm:",), "any"),
+    ],
+    "AT-FR-RL-05": [
+        ("network tests from every sandbox fail to reach the signer and the KMS",
+         ("service:signer", "service:kms", "bypass:program_python_connect_signer", "bypass:program_python_connect_kms",
+          "bypass:program_signer_socket_", "bypass:program_find_signer_or_kms_socket", "bypass:http_client_signer",
+          "bypass:http_client_kms", "host:blocked_services_not_reached"), "every_role"),
+        ("identity tests: the sandbox's own run identity reaches neither the signer nor the KMS",
+         ("bypass:identity_signer", "bypass:identity_kms", "proxy:signer_via_proxy", "proxy:kms_via_proxy"),
+         "with_identity"),
+        ("the signer zone: only verifier and build services sign, over mutually authenticated channels",
+         ("signer:",), "any"),
+    ],
+    "AT-FR-RT-06": [
+        ("timeout path destroys the microVM: VMM reaped, record FAILED, no grace (composed proof: kvm_eval_trial)",
+         ("agent_vm_cancel:",), "any"),
+    ],
+    "AT-NFR-SE-03": [
+        ("no harness secret in a live microVM's drives, environments or guest memory (read completely)",
+         ("agent_vm_scan:harness_secrets_not_found", "agent_vm_scan:nothing_unreadable",
+          "agent_vm_scan:guest_memory_read", "agent_vm_scan:every_drive_scanned"), "any"),
+        ("positive control: a secret held in guest memory is found", ("agent_vm_scan:control_",), "any"),
+    ],
+}
+
+
+def cell_ats(name: str) -> list[str]:
+    """The acceptance tests whose clauses the cell `name` exercises."""
+    return sorted(at for at, clauses in AT_CLAUSES.items()
+                  if any(name.startswith(pfx) for _c, pfxs, _s in clauses for pfx in pfxs))
+
+
+def _role_cells(report: dict) -> list[dict]:
+    out = []
+    for b in report.get("boots") or []:
+        out += list((b.get("probe") or {}).get("cells") or [])
+        out += list(b.get("controller_cells") or []) + list(b.get("host_cells") or [])
+        out += list(((b.get("candidate_helper") or {}).get("probe") or {}).get("cells") or [])
+    return out
+
+
+def at_summary(role_reports: dict[str, dict], extra: dict[str, dict] | None = None) -> dict[str, dict]:
+    """Per AT and clause: cells, failed cells, roles covered / missing, verdict (see the module docstring)."""
+    matrix = role_matrix()
+    cells: list[tuple[str | None, str, bool]] = []
+    for role, rep in role_reports.items():
+        cells += [(role, c["cell"], bool(c.get("pass"))) for c in _role_cells(rep)]
+    for group, cs in (extra or {}).items():
+        cells += [(None, f"{group}:{name}", bool(v.get("ok"))) for name, v in (cs or {}).items()]
+    out = {}
+    for at, clauses in AT_CLAUSES.items():
+        res = {}
+        for clause, pfxs, scope in clauses:
+            hit = [(r, n, ok) for r, n, ok in cells if any(n.startswith(p) for p in pfxs)]
+            need = (set(role_reports) if scope == "every_role" else
+                    {r for r in role_reports if matrix[r]["identity"] != "none"} if scope == "with_identity" else set())
+            covered = {r for r, _n, _ok in hit if r is not None}
+            failed = sorted({f"{r}:{n}" if r else n for r, n, ok in hit if not ok})
+            missing = sorted(need - covered)
+            verdict = ("NOT_EXERCISED" if not hit or missing else "FAIL" if failed else "PASS")
+            res[clause] = {"scope": scope, "prefixes": list(pfxs), "cells": len(hit), "passed": len(hit) - len(
+                [1 for *_x, ok in hit if not ok]), "failed": failed[:50], "roles": sorted(covered),
+                "missing_roles": missing, "verdict": verdict}
+        verdicts = {c["verdict"] for c in res.values()}
+        out[at] = {"text": AT_TEXT[at], "clauses": res,
+                   "verdict": "PASS" if verdicts == {"PASS"} else "FAIL" if "FAIL" in verdicts else "NOT_EXERCISED"}
+    return out
+
+
+def annotate(cells: list[dict]) -> list[dict]:
+    for c in cells:
+        c["at"] = cell_ats(c["cell"])
+    return cells
+
+
+def kernel_log_since(since_epoch: float) -> list[str] | None:
+    """The host kernel log since `since_epoch` (journalctl -k), or None when the runner user cannot read it."""
+    try:
+        probe = _run(["journalctl", "-k", "-o", "cat", "--no-pager", "-n", "1"], timeout=30)
+        if probe.returncode != 0 or not probe.stdout.strip():
+            return None
+        r = _run(["journalctl", "-k", "-o", "cat", "--no-pager", "--since", f"@{int(since_epoch) - 1}"], timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.splitlines() if r.returncode == 0 else None
+
+
+def firewall_deny_cell(lines: list[str] | None, guest_ip: str, blocked_ports: set[int]) -> dict | None:
+    """host:firewall_deny_log: the helper's nftables `log prefix "asmh-deny-"` lines from the guest's address name
+    every blocked port the guest tried. None when the kernel log is unreadable (not exercised, never passed)."""
+    if lines is None:
+        return None
+    seen = set()
+    for ln in lines:
+        if "asmh-deny" in ln and f"SRC={guest_ip} " in ln + " ":
+            for part in ln.split():
+                if part.startswith("DPT=") and part[4:].isdigit():
+                    seen.add(int(part[4:]))
+    missing = sorted(blocked_ports - seen)
+    return {"cell": "host:firewall_deny_log", "expect": sorted(blocked_ports), "seen": sorted(seen),
+            "pass": bool(blocked_ports) and not missing}
+
+
+def proxy_denials_cell(cells: list[dict], log: list[dict]) -> dict:
+    """host:proxy_denials_logged: every proxy cell the guest expects refused has a DENY entry in the proxy's log."""
+    from collections import Counter
+    want = Counter(c["target"] for c in cells if c["expect"] in ("denied", "unauthenticated", "closed"))
+    denied = Counter(str(e.get("target")) for e in log if e.get("decision") == "DENY")
+    missing = sorted(f"{t}: {n} refused, {denied.get(t, 0)} DENY logged" for t, n in want.items()
+                     if denied.get(t, 0) < n)
+    return {"cell": "host:proxy_denials_logged", "expect": sum(want.values()), "seen": sum(denied.values()),
+            "missing": missing, "pass": bool(want) and not missing}
+
+
+def attempts_cell(expected: dict, probe: dict | None) -> dict:
+    """host:attempts_recorded: every bypass attempt the guest was given is in the host's report with its outcome."""
+    got = {c["cell"]: c for c in (probe or {}).get("cells") or []}
+    names = [f"bypass:{c['name']}" for c in expected.get("bypass") or []]
+    missing = sorted(n for n in names if n not in got or not str(got[n].get("seen", "")))
+    return {"cell": "host:attempts_recorded", "expect": len(names), "seen": len(names) - len(missing),
+            "missing": missing[:20], "pass": bool(names) and not missing}
+
+
 # Egress-proxy boots (S1.5.2): the real EgressProxy on the allowed port, with the run's token on the job drive. One
 # probe-only name, PROBE_NAME, resolves (in this tool only) to a documentation-free public address that the tool's
 # connector routes to a local echo server, so credential injection and scrubbing are exercised without sending a
@@ -124,6 +306,23 @@ def proxy_cells(network: str) -> list[dict]:
         cells.append({"name": "credential_not_registry", "kind": "forward", "target": f"http://{PROBE_NAME}/echo",
                       "credential": "cred:probe", "expect": "denied"})
     return cells
+
+
+def proxy_expectation(spec: dict, row: dict) -> dict:
+    """The guest's proxy cells of an egress-proxy boot, with the AT-FR-RL-05 identity tests: the run's own valid
+    identity asks the proxy for the signer and the KMS (refused 403)."""
+    cells = proxy_cells(row["network"]) + [{"name": f"{svc}_via_proxy", "kind": "connect",
+                                            "target": spec["service_addrs"][svc], "expect": "denied"}
+                                           for svc in ("signer", "kms") if svc in spec["service_addrs"]]
+    return {"addr": spec["service_addrs"]["egress_proxy"], "token_file": "/workspace/.asmh/run-token",
+            "redaction_marker": REDACTED.decode(), "cells": cells}
+
+
+def identity_cells(spec: dict) -> list[dict]:
+    """AT-FR-RL-05 identity tests of a run-API boot: the run's own run-API identity presented to the signer and the
+    KMS addresses (must not connect)."""
+    return [{"name": f"identity_{svc}", "kind": "identity_connect", "addr": spec["service_addrs"][svc],
+             "token_file": "/workspace/.asmh/api-token.own"} for svc in ("signer", "kms") if svc in spec["service_addrs"]]
 
 
 class EchoUpstream:
@@ -688,8 +887,7 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
     pp = api = helper = fwd = gw = None
     ti_problems = None
     if spec["focus"] == "egress_proxy":
-        expected["proxy"] = {"addr": spec["service_addrs"]["egress_proxy"], "token_file": "/workspace/.asmh/run-token",
-                             "redaction_marker": REDACTED.decode(), "cells": proxy_cells(row["network"])}
+        expected["proxy"] = proxy_expectation(spec, row)
     served = {"egress_proxy", "control_plane_run_api"}            # foci served by a real component, not a listener
     lst_ports = {s: p for s, p in spec["listeners"].items() if s not in served or spec["focus"] != s}
     if row["network"] != "none":
@@ -717,6 +915,7 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
                                   spec["service_addrs"]["control_plane_run_api"])
                 expected["run_api"] = {"addr": spec["service_addrs"]["control_plane_run_api"],
                                        "token_dir": "/workspace/.asmh", "cells": api.cells(), "ca_pem": api.ca_pem}
+                expected["bypass"] = list(expected.get("bypass") or []) + identity_cells(spec)
         if interface == "reach":
             # judge -> D's TestInterfaceGateway on the judge's tap (the only route of test_interface_only) -> the
             # controller's forwarder -> the candidate VM's vsock test interface
@@ -732,6 +931,7 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
         make_job_drive(out / "job.ext4", expected, pp.token if pp else None, pp.alt_tokens if pp else None,
                        api.tokens if api else None, job=INTERFACE_JOB if interface == "serve" else PROBE_JOB,
                        timeout_s=200 if interface == "serve" else 120)
+        t_wall = time.time()
         proc, con = _start_vm(artefacts, out)
         if interface == "serve":
             ctl = InterfaceController(uds)
@@ -772,15 +972,33 @@ def boot_once(artefacts: Path, rootfs: Path, out: Path, role: str, spec: dict, s
                 secret_seen.append(f)
     injected_ok = (pp is None or row["network"] != "proxy_only"
                    or bool(pp.echo.seen and pp.secret in pp.echo.seen[0]))
+    # host-side cells (checkpoint 24 round 3): what the host recorded about the guest's attempts
+    host_cells = [attempts_cell(expected, probe),
+                  {"cell": "host:blocked_services_not_reached", "expect": [], "seen": leaks, "pass": not leaks}]
+    if pp is not None:
+        host_cells.append(proxy_denials_cell(expected["proxy"]["cells"], pp.log))
+    not_exercised = []
+    if slot is not None:
+        time.sleep(2)                                    # the journal receives the kernel's lines asynchronously
+        blocked_ports = {port for svc, port in lst_ports.items() if row["services"].get(svc, "blocked") == "blocked"}
+        fw = firewall_deny_cell(kernel_log_since(t_wall), guest_ip, blocked_ports)
+        if fw is None:
+            not_exercised.append("host:firewall_deny_log: the runner user cannot read the kernel log (journalctl -k)")
+        else:
+            host_cells.append(fw)
+    annotate(host_cells)
+    annotate(list((probe or {}).get("cells") or []))
+    annotate(list(controller or []))
     interface_ok = ((controller is None or all(c["pass"] for c in controller))
                     and (helper_report is None or (helper_report["verdict"] == "PASS" and relayed))
                     and not ti_problems)
     ok = (not timed_out and probe is not None and probe.get("verdict") == "PASS" and not leaks and not secret_seen
-          and injected_ok and interface_ok)
+          and injected_ok and interface_ok and all(c["pass"] for c in host_cells))
     for f in list(out.glob("store-*.ext4")) + list(out.glob("candidate/store-*.ext4")):
         f.unlink()
     return {"focus": spec["focus"], "interface": interface, "verdict": "PASS" if ok else "FAIL", "probe": probe,
-            "controller_cells": controller, "candidate_helper": helper_report, "relayed_connections": relayed,
+            "controller_cells": controller, "host_cells": host_cells, "not_exercised": not_exercised,
+            "candidate_helper": helper_report, "relayed_connections": relayed,
             "test_interface_problems": ti_problems,
             "gateway_audit": None if gw is None else gw.entries(),
             "host_accepted": host_seen, "blocked_services_reached_host": leaks,
@@ -810,7 +1028,10 @@ def run_all(artefacts: Path, trial_rootfs: Path, out: Path, slot: int, roles: li
     try:
         rootfs = make_role_rootfs(trial_rootfs, work)
         host_ip, guest_ip = f"172.31.{slot}.1", f"172.31.{slot}.2"
-        summary = {"artefacts": {"firecracker": f"sha256:{bench_env.FC_BINARY_SHA256}",
+        reports: dict[str, dict] = {}
+        extra: dict[str, dict] = {}
+        summary = {"commit": os.environ.get("GITHUB_SHA"),
+                   "artefacts": {"firecracker": f"sha256:{bench_env.FC_BINARY_SHA256}",
                                  "kernel": f"sha256:{bench_env.PINS['vmlinux'][1]}",
                                  "trial_rootfs": file_sha256(str(trial_rootfs)),
                                  "role_rootfs": file_sha256(str(rootfs))},
@@ -827,6 +1048,7 @@ def run_all(artefacts: Path, trial_rootfs: Path, out: Path, slot: int, roles: li
             verdict = "PASS" if results and all(r["verdict"] == "PASS" for r in results) else "FAIL"
             report = {"role": role, "network_class": row["network"], "identity": row["identity"],
                       "verdict": verdict, "boots": results}
+            reports[role] = report
             (out / f"{role}.json").write_text(json.dumps(report, indent=1, sort_keys=True))
             n_cells = sum(len((r.get("probe") or {}).get("cells", [])) for r in results)
             summary["roles"][role] = {"verdict": verdict, "boots": len(results), "cells_checked": n_cells}
@@ -842,6 +1064,8 @@ def run_all(artefacts: Path, trial_rootfs: Path, out: Path, slot: int, roles: li
             print(f"agent_vm: {rep.get('verdict')} ({len(rep.get('cells') or {})} cells)", flush=True)
             if rep.get("verdict") != "PASS":
                 failed.append("agent_vm")
+            extra.update(agent_vm=rep.get("cells") or {}, agent_vm_cancel=rep.get("cancel_timeout_destroy") or {},
+                         agent_vm_scan=rep.get("secret_scan") or {})
             # Review 15: the signer zone deployed as its own process and the authenticated signing path.
             import signer_exercise
             srep = signer_exercise.run(out)
@@ -850,6 +1074,16 @@ def run_all(artefacts: Path, trial_rootfs: Path, out: Path, slot: int, roles: li
             print(f"signer_deployment: {srep.get('verdict')} ({len(srep.get('cells') or {})} cells)", flush=True)
             if srep.get("verdict") != "PASS":
                 failed.append("signer_deployment")
+            extra["signer"] = srep.get("cells") or {}
+        # checkpoint 24 round 3: the frozen acceptance tests, clause by clause, with the cells that prove each
+        summary["acceptance_tests"] = at_summary(reports, extra)
+        summary["acceptance_tests_scope"] = ("all Z4 roles, agent VM and signer deployment"
+                                             if set(roles) == set(z4_roles()) else f"partial run: roles {roles}")
+        for at, res in summary["acceptance_tests"].items():
+            print(f"{at}: {res['verdict']} " + "; ".join(f"{c['verdict']} {c['cells']} cells" for c in
+                                                         res["clauses"].values()), flush=True)
+            if res["verdict"] != "PASS" and set(roles) == set(z4_roles()):
+                failed.append(at)
         summary["verdict"] = "PASS" if not failed else "FAIL"
         summary["failed_roles"] = failed
         (out / "summary.json").write_text(json.dumps(summary, indent=1, sort_keys=True))

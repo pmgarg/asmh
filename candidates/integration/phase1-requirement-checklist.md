@@ -2,7 +2,7 @@
 
 152 phase 1 requirements in the frozen RTM: DONE 85, PARTIAL 67, MISSING 0, DEFERRED 0.
 Mandatory-control (MC = Yes) requirements: 94: DONE 43, PARTIAL 51, MISSING 0, DEFERRED 0.
-Requirements whose frozen acceptance test (AT id) no test names: 9. Each is at most PARTIAL until a test states which AT it proves.
+Requirements whose frozen acceptance test (AT id) no test names: 5. Each is at most PARTIAL until a test states which AT it proves.
 
 Not-DONE rows by what they are blocked on: CODE 44, CR 7, KVM 6, OWNER 8, PHASE 2. Only OWNER, CR and PHASE rows wait on someone else; CODE and KVM rows are builder work.
 
@@ -22,12 +22,12 @@ DONE means built, composed and tested on the candidate (builder claim awaiting i
 | FR-POL-02 | Yes | CODE | S1.4.1 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
 | FR-POL-03 | Yes | CODE | S1.4.1 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
 | FR-POL-04 | Yes | CODE | S1.4.2 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
-| FR-POL-07 | Yes | KVM | S1.4.4 PARTIAL | per-AT pass: needs the kvm-role-sandbox workflow run on the candidate; acceptance test AT-FR-POL-07 is not mapped to any test; 1 open integration item(s); evidence scope COMPONENT |
+| FR-POL-07 | Yes | KVM | S1.4.4 PARTIAL | per-AT pass: needs the kvm-role-sandbox workflow run on the candidate (cells per AT in candidates/integration/cp24-kvm-cells.md); 1 open integration item(s); evidence scope COMPONENT |
 | FR-POL-09 | Yes | CODE | S1.4.2 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
 | FR-POL-12 | Yes | CODE | S1.17.3 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
 | FR-POL-13 | No | CR | S1.17.5 PARTIAL | per-AT pass: risk gate item needs an owner CR; 1 open integration item(s); evidence scope COMPONENT |
-| FR-RT-06 | No | KVM | S1.6.1 DONE | per-AT pass: cancel within the timeout, the conformance cancel deadline and the timeout path (sandbox destroyed, lease revoked) are proven on the container runtime (test_at_recovery_cancel.py); destroying a microVM on the timeout path needs the KVM runner |
-| FR-RT-10 | Yes | KVM | S1.5.1 DONE, S1.5.2 PARTIAL | per-AT pass: needs the kvm-role-sandbox workflow run on the candidate; acceptance test AT-FR-RT-10 is not mapped to any test; 1 open integration item(s); evidence scope COMPONENT |
+| FR-RT-06 | No | KVM | S1.6.1 DONE | per-AT pass: cancel within the timeout, the conformance cancel deadline and the timeout path (sandbox destroyed, lease revoked) are proven on the container runtime (test_at_recovery_cancel.py); the microVM timeout path is built (MicrovmRuntime.destroy: forced kill, VMM reaped and isolation record ended before R11; host-side tests in test_cp24_microvm_cancel_scan.py) and waits for its KVM run (kvm- |
+| FR-RT-10 | Yes | KVM | S1.5.1 DONE, S1.5.2 PARTIAL | per-AT pass: needs the kvm-role-sandbox workflow run on the candidate (cells per AT in candidates/integration/cp24-kvm-cells.md); 1 open integration item(s); evidence scope COMPONENT |
 | FR-RT-12 | No | CR | S1.6.2 DONE | per-AT pass: subagent support needs an owner CR; acceptance test AT-FR-RT-12 is not mapped to any test |
 | FR-RT-13 | Yes | CR | S1.6.3 DONE | per-AT pass: subagent support needs an owner CR; acceptance test AT-FR-RT-13 is not mapped to any test |
 | FR-RQ-01 | No | CODE | S1.7.1 PARTIAL | no CI run recorded for its candidate |
@@ -65,12 +65,12 @@ DONE means built, composed and tested on the candidate (builder claim awaiting i
 | FR-VR-39 | Yes | CODE | S1.18.2 PARTIAL | no CI run recorded for its candidate |
 | FR-GT-05 | Yes | CODE | S1.11.3 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
 | FR-GT-06 | Yes | CODE | S1.11.3 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
-| FR-RL-05 | Yes | KVM | S1.5.6 DONE | per-AT pass: needs the kvm-role-sandbox workflow run on the candidate; acceptance test AT-FR-RL-05 is not mapped to any test |
+| FR-RL-05 | Yes | KVM | S1.5.6 DONE | per-AT pass: needs the kvm-role-sandbox workflow run on the candidate (cells per AT in candidates/integration/cp24-kvm-cells.md) |
 | FR-DT-01 | Yes | CR | S1.12.1 DONE | per-AT pass: every core-entity write is validated against its K5 schema (fail closed, logged, nothing committed) and StateStore.entity_history/entity_version return every prior version from the event log (tests/dev/test_at_fr_dt_01.py); two frozen-schema conflicts are exempted only pending the owner's decision on cp24/CR-DRAFT-DT-01.md: execution_run's runtime/model/policy_bundle/config_digest/con |
 | FR-KN-01 | Yes | CODE | S1.12.3 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
 | FR-AD-03 | No | OWNER | S1.6.2 DONE | per-AT pass: scope of the clause needs an owner decision; acceptance test AT-FR-AD-03 is not mapped to any test |
-| NFR-SE-01 | Yes | KVM | S1.5.1 DONE, S1.5.2 PARTIAL | per-AT pass: needs the kvm-role-sandbox workflow run on the candidate; acceptance test AT-NFR-SE-01 is not mapped to any test; 1 open integration item(s); evidence scope COMPONENT |
-| NFR-SE-03 | Yes | KVM | S1.5.2 PARTIAL, S1.5.3 DONE | per-AT pass: host-side filesystem, environment and memory-dump scans of live container sandboxes are composed into the conformance probe and proven (test_at_secrets.py); a microVM sandbox (the guest memory of its VMM process) is not scanned yet: to be built and proven on the KVM runner; 1 open integration item(s); evidence scope COMPONENT |
+| NFR-SE-01 | Yes | KVM | S1.5.1 DONE, S1.5.2 PARTIAL | per-AT pass: needs the kvm-role-sandbox workflow run on the candidate (cells per AT in candidates/integration/cp24-kvm-cells.md); the clause 'on every release of the harness' has no release gate in phase 1 (owner/CR decision); 1 open integration item(s); evidence scope COMPONENT |
+| NFR-SE-03 | Yes | KVM | S1.5.2 PARTIAL, S1.5.3 DONE | per-AT pass: host-side filesystem, environment and memory-dump scans of live container sandboxes are composed into the conformance probe and proven (test_at_secrets.py); the microVM scan (scan_microvm: the VMM's memory with the guest's, environments, drive images, mounts) is built and composed into the adapter's secret_scan and live_scan (host-side tests in test_cp24_microvm_cancel_scan.py) and wa |
 | NFR-SE-04 | Yes | CODE | S1.5.5 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
 | NFR-SE-06 | Yes | CODE | S1.14.3 PARTIAL | 1 open integration item(s); evidence scope COMPONENT |
 | NFR-PR-01 | Yes | CODE | S1.13.1 PARTIAL | 1 builder hold(s) pending the owner's ledger update; ledger status CANDIDATE_READY, reopened by a builder hold |

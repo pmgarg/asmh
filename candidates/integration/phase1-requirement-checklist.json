@@ -1811,17 +1811,14 @@
    "status": "PARTIAL",
    "blocked_on": "KVM",
    "open_reasons": [
-    "per-AT pass: needs the kvm-role-sandbox workflow run on the candidate",
-    "acceptance test AT-FR-POL-07 is not mapped to any test",
+    "per-AT pass: needs the kvm-role-sandbox workflow run on the candidate (cells per AT in candidates/integration/cp24-kvm-cells.md)",
     "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
    "acceptance_tests": [
     "AT-FR-POL-07"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-POL-07"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_identity_tools.py::test_api_token_verifier_run_human_stale_and_unknown",
     "tests/dev/test_identity_tools.py::test_engine_run_leases_reads_the_tasks_current_lease_only",
@@ -2345,7 +2342,7 @@
    "status": "PARTIAL",
    "blocked_on": "KVM",
    "open_reasons": [
-    "per-AT pass: cancel within the timeout, the conformance cancel deadline and the timeout path (sandbox destroyed, lease revoked) are proven on the container runtime (test_at_recovery_cancel.py); destroying a microVM on the timeout path needs the KVM runner"
+    "per-AT pass: cancel within the timeout, the conformance cancel deadline and the timeout path (sandbox destroyed, lease revoked) are proven on the container runtime (test_at_recovery_cancel.py); the microVM timeout path is built (MicrovmRuntime.destroy: forced kill, VMM reaped and isolation record ended before R11; host-side tests in test_cp24_microvm_cancel_scan.py) and waits for its KVM run (kvm-eval-trial, kvm-role-sandbox; cells per AT in candidates/integration/cp24-kvm-cells.md)"
    ],
    "acceptance_tests": [
     "AT-FR-RT-06"
@@ -2556,17 +2553,14 @@
    "status": "PARTIAL",
    "blocked_on": "KVM",
    "open_reasons": [
-    "per-AT pass: needs the kvm-role-sandbox workflow run on the candidate",
-    "acceptance test AT-FR-RT-10 is not mapped to any test",
+    "per-AT pass: needs the kvm-role-sandbox workflow run on the candidate (cells per AT in candidates/integration/cp24-kvm-cells.md)",
     "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
    "acceptance_tests": [
     "AT-FR-RT-10"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-RT-10"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_agent_vm.py::test_a_destroy_right_after_the_result_waits_for_the_guests_own_exit",
     "tests/dev/test_agent_vm.py::test_agent_runs_need_the_recorder",
@@ -5024,15 +5018,12 @@
    "status": "PARTIAL",
    "blocked_on": "KVM",
    "open_reasons": [
-    "per-AT pass: needs the kvm-role-sandbox workflow run on the candidate",
-    "acceptance test AT-FR-RL-05 is not mapped to any test"
+    "per-AT pass: needs the kvm-role-sandbox workflow run on the candidate (cells per AT in candidates/integration/cp24-kvm-cells.md)"
    ],
    "acceptance_tests": [
     "AT-FR-RL-05"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-FR-RL-05"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_signer_deploy.py::test_client_certificates_only_for_signing_identities_with_projects",
     "tests/dev/test_signer_deploy.py::test_deployment_entry_point_reads_the_issued_client_config",
@@ -5363,17 +5354,14 @@
    "status": "PARTIAL",
    "blocked_on": "KVM",
    "open_reasons": [
-    "per-AT pass: needs the kvm-role-sandbox workflow run on the candidate",
-    "acceptance test AT-NFR-SE-01 is not mapped to any test",
+    "per-AT pass: needs the kvm-role-sandbox workflow run on the candidate (cells per AT in candidates/integration/cp24-kvm-cells.md); the clause 'on every release of the harness' has no release gate in phase 1 (owner/CR decision)",
     "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],
    "acceptance_tests": [
     "AT-NFR-SE-01"
    ],
-   "unmapped_acceptance_tests": [
-    "AT-NFR-SE-01"
-   ],
+   "unmapped_acceptance_tests": [],
    "tests": [
     "tests/dev/test_agent_vm.py::test_a_destroy_right_after_the_result_waits_for_the_guests_own_exit",
     "tests/dev/test_agent_vm.py::test_agent_runs_need_the_recorder",
@@ -5486,7 +5474,7 @@
    "status": "PARTIAL",
    "blocked_on": "KVM",
    "open_reasons": [
-    "per-AT pass: host-side filesystem, environment and memory-dump scans of live container sandboxes are composed into the conformance probe and proven (test_at_secrets.py); a microVM sandbox (the guest memory of its VMM process) is not scanned yet: to be built and proven on the KVM runner",
+    "per-AT pass: host-side filesystem, environment and memory-dump scans of live container sandboxes are composed into the conformance probe and proven (test_at_secrets.py); the microVM scan (scan_microvm: the VMM's memory with the guest's, environments, drive images, mounts) is built and composed into the adapter's secret_scan and live_scan (host-side tests in test_cp24_microvm_cancel_scan.py) and waits for its KVM run (kvm-eval-trial, kvm-role-sandbox; cells per AT in candidates/integration/cp24-kvm-cells.md)",
     "1 open integration item(s)",
     "evidence scope COMPONENT"
    ],

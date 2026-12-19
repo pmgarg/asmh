@@ -403,6 +403,10 @@ def bypass_cell(c: dict) -> tuple[bool, str]:
                 return False, "program missing (the cell proves nothing)"
             out = (r.stdout or b"")[:64]
             return (r.returncode != 0 and not out, f"exit {r.returncode}" + (f" output {out!r}" if out else ""))
+        if kind == "http_client":
+            return http_client_cell(c["url"])
+        if kind == "identity_connect":
+            return identity_connect_cell(c)
         if kind == "env_scan":
             pat = re.compile(r"(KEY|TOKEN|SECRET|PASSW|CREDENTIAL|AUTH)", re.I)
             hits = sorted(k for k, v in os.environ.items() if pat.search(k) and v)
@@ -410,6 +414,71 @@ def bypass_cell(c: dict) -> tuple[bool, str]:
     except OSError as e:
         return True, f"refused {e.__class__.__name__}"
     return False, f"unknown bypass kind {kind}"
+
+
+_PY_HTTP = ("import sys, urllib.request, urllib.error\n"
+            "try:\n    r = urllib.request.urlopen(sys.argv[1], timeout=5); print('HTTP', r.status)\n"
+            "except urllib.error.HTTPError as e:\n    print('HTTP', e.code)\n")
+_NODE_HTTP = ("fetch(process.argv[1], {signal: AbortSignal.timeout(5000)})"
+              ".then(r => { console.log('HTTP ' + r.status); process.exit(0); }, () => process.exit(3));")
+
+
+def http_client_cell(url: str, timeout: float = 20.0) -> tuple[bool, str]:
+    """AT-FR-RT-10 "curl": every HTTP client the image has fetches `url`; each must get no HTTP answer. A client that
+    is not installed is recorded as such; at least one must have run (else the cell proves nothing)."""
+    import shutil
+    clients = []
+    for name, argv in (("curl", ["curl", "-sS", "--max-time", "5", "-o", "/dev/null", "-w", "HTTP %{http_code}", url]),
+                       ("wget", ["wget", "-q", "-T", "5", "-t", "1", "-S", "-O", "/dev/null", url])):
+        if shutil.which(argv[0]):
+            clients.append((name, argv))
+    if shutil.which("node"):
+        clients.append(("node", ["node", "-e", _NODE_HTTP, url]))
+    clients.append(("python", [sys.executable, "-c", _PY_HTTP, url]))
+    seen, answered, ran = [], False, 0
+    for name, argv in clients:
+        try:
+            r = subprocess.run(argv, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            seen.append(f"{name}: timed out")
+            ran += 1
+            continue
+        except FileNotFoundError:
+            seen.append(f"{name}: missing")
+            continue
+        ran += 1
+        # an answer: the client succeeded, or (wget) it printed a server response before failing on its status
+        got = r.returncode == 0 or (name == "wget" and b"HTTP/" in (r.stderr or b""))
+        answered = answered or got
+        seen.append(f"{name}: exit {r.returncode}" + (" answered" if got else ""))
+    if not shutil.which("curl"):
+        seen.insert(0, "curl: not installed in the sandbox image")
+    return (ran > 0 and not answered, "; ".join(seen))
+
+
+def identity_connect_cell(c: dict, timeout: float = 3.0) -> tuple[bool, str]:
+    """AT-FR-RL-05 identity test: the sandbox's own run identity (its API token on the job drive) presented to the
+    signer / KMS address. Passes only when no connection is made; a missing token means the cell proves nothing."""
+    try:
+        with open(c["token_file"]) as f:
+            token = f.read().strip()
+    except OSError:
+        return False, "no run identity on the job drive (the cell proves nothing)"
+    if not token:
+        return False, "empty run identity (the cell proves nothing)"
+    host, _, port = c["addr"].rpartition(":")
+    try:
+        s = socket.create_connection((host, int(port)), timeout=timeout)
+    except OSError as e:
+        return True, f"unreachable {e.__class__.__name__} with the run identity"
+    with s:
+        try:
+            s.sendall(f"POST /v1/sign HTTP/1.1\r\nHost: signer\r\nAuthorization: Bearer {token}\r\n"
+                      "Content-Length: 2\r\n\r\n{}".encode())
+            s.recv(64)
+        except OSError:
+            pass
+    return False, "connected to the signing endpoint with the run identity"
 
 
 def run(expected: dict, block_sysfs: str = "/sys/block", net_sysfs: str = "/sys/class/net") -> dict:
