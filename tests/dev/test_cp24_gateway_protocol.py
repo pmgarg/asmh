@@ -474,3 +474,19 @@ def test_a_request_for_another_protocol_version_is_refused_before_anything_is_re
 
 def test_the_maximum_used_here_is_the_reviewers():
     assert worst_case_usd(req(), 6000, Price(1.0, 5.0)) == pytest.approx(WORST)
+
+
+def test_the_scripted_models_stay_provider_plausible_under_the_pinned_bound():
+    """The offline scripted models (asmh/adapters/scripted_agent.py, tests/dev/scripted_model.py) report enough
+    output tokens for the content they stream, by the same bound the gateway pins, so a scripted turn that writes a
+    large file still settles measured (and a too-low count would not)."""
+    from asmh.adapters import scripted_agent as SA
+    from tests.dev import scripted_model as SM
+    for mod in (SA, SM):
+        assert mod.OUTPUT_BYTES_PER_TOKEN == PROTOCOL.output_bytes_per_token
+        turn = {"tools": [{"name": "write", "input": {"path": "probe.py", "content": "x" * 5000}}], "text": "done"}
+        body = mod._sse(mod.turn_events(turn, 1))
+        v = assess_usage(200, "text/event-stream", body)
+        assert v.complete and v.usage["output_tokens"] > 5, v
+        low = body.replace(f'"output_tokens": {v.usage["output_tokens"]}}}'.encode(), b'"output_tokens": 5}')
+        assert assess_usage(200, "text/event-stream", low).status == "INVALID"
