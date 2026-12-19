@@ -18,6 +18,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import pytest
+
 from asmh.core.api import SqliteStateStore, thaw
 from tests.dev import test_integration_flow as IF
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
@@ -100,5 +102,59 @@ def test_at_fr_vr_37_the_trials_merge_binds_its_pass_session_and_fail_missing_or
             pv.image_id_of = real
             pv._image_ids.clear()
         assert check(mr.task, tree) == (True, "", mr.binding["product_validation"])     # current again
+    finally:
+        ev.close()
+
+
+@needs_grader
+def test_s1_17_5_every_reconciled_merge_baselines_the_whole_configuration_together(
+        tmp_path, producer, verifier, base_registry):  # noqa: F811
+    """S1.17.5 (FR-POL-13 "baseline code, requirements, dependencies, policies, environments and tools together") on a
+    ControlPlane trial: the integration controller's verified baseline of every reconciled merge names B's
+    ConfigurationBaselines record of that merge, written by the integration controller, holding all seven items
+    (merge commit, APPROVED requirement versions, the current design compilation, the admitted dependency set, the
+    policy bundle version the merge was authorised under, the pinned verification environment, the tool versions);
+    any change records a new baseline superseding the previous one, and the superseded digest is no longer current.
+
+    Failing before (32441b1): KeyError 'configuration_baseline' (ConfigurationBaselines was composed nowhere)."""
+    from asmh.arch.api import current_design_record, design_record_digest
+    from asmh.core.api import ReadView
+    from asmh.policy.api import ConfigurationBaselines
+    from asmh.policy.risk import BASELINE_ITEMS
+    from asmh.sched.integration.controller import INTEGRATION_CONTROLLER, latest_verified_baseline
+    from asmh.verify.api import pinned
+    (tmp_path / "ev").mkdir()
+    ev = IF.Evidence(producer, verifier, tmp_path / "ev")
+    try:
+        p, rec, _op, _agents = IF.trial(SqliteStateStore(tmp_path / "plane.db"), evidence=ev, rounds=60,
+                                        work=tmp_path / "w", merges=True, policy_registry=base_registry)
+        assert rec.outcome == "DONE", (rec.errors, rec.outcome, rec.blockers)
+        vb = latest_verified_baseline(p.eng, p.prj)
+        cbs = ConfigurationBaselines(p.eng, project_id=p.prj)
+        cb = cbs.get(vb["configuration_baseline"])
+        assert cbs.is_current(cb["digest"]) and set(cb["items"]) == set(BASELINE_ITEMS)
+        items = cb["items"]
+        with p.store.read() as u:
+            approved = {r.entity_id: r.version for r in u.projections.list("requirement")
+                        if r.data.get("project_id") == p.prj and r.state == "APPROVED"}
+            design = design_record_digest(current_design_record(ReadView(u), p.prj).data)
+            (ev0,) = u.events.since(u.projections.get("record:config_baseline", cbs._head_id()).last_seq - 1,
+                                    limit=1)
+        assert items["code_commit"] == vb["commit"] and items["requirement_versions"] == approved and approved
+        assert items["compilation"] == design
+        mr = next(m for m in p.plane.integration.project_requests().values() if m.intent == vb["intent"])
+        assert items["policy_bundle_version"] == mr.binding["policy_version"]
+        assert items["environment_definitions"] == {"verification": pinned(p.eng, p.prj)[0]["digest"]}
+        assert items["tool_versions"]["agent_tools"] and items["tool_versions"]["verification_config"]
+        assert items["dependency_lock"]["count"] == 0
+        assert dict(ev0.envelope["actor"])["id"] == INTEGRATION_CONTROLLER["id"]      # written by the controller
+        # a change of any item: a new baseline superseding the previous one; the old digest is no longer current
+        nxt = p.cp.configuration_baseline(p.prj, "f" * 40, {**mr.binding, "policy_version": "1.0.0-phase1.2"})
+        assert nxt["supersedes"] == cb["digest"] and nxt["sequence"] == cb["sequence"] + 1
+        assert sorted(nxt["changed"]) == ["code_commit", "policy_bundle_version"]
+        assert cbs.is_current(nxt["digest"]) and not cbs.is_current(cb["digest"])
+        # fail closed: a configuration without its policy version is not baselined
+        with pytest.raises(Exception, match="policy_bundle_version"):
+            p.cp.configuration_baseline(p.prj, "e" * 40, {**mr.binding, "policy_version": None})
     finally:
         ev.close()

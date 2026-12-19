@@ -190,6 +190,10 @@ class BaselineSources:
     config_digest: Callable[[str], str]                           # project id -> sha256 digest
     capability_register_digest: Callable[[str], str]              # project id -> sha256 digest
     build_artifacts: Callable[[str, str], Mapping[str, str]]      # (task id, candidate commit) -> {ref: digest}
+    # checkpoint 24 round 4 (S1.17.5, FR-POL-13): (project id, merge commit, merge binding) -> the configuration
+    # baseline recorded for the merge (code, requirements, compilation, dependency lock, policy, environments, tools
+    # together; B's ConfigurationBaselines). None: not composed (the verified baseline then names none)
+    configuration: Callable[[str, str, Mapping], Mapping] | None = None
 
 
 def latest_verified_baseline(engine, project_id: str) -> dict | None:
@@ -694,6 +698,8 @@ class IntegrationController:
                 "sequence": (latest["sequence"] + 1) if latest else 1}
         if not data["evidence"]:
             raise ValidationError("a verified baseline needs the evidence it rests on")
+        if src.configuration is not None:          # S1.17.5: the whole configuration, baselined together (fail closed)
+            data["configuration_baseline"] = src.configuration(self.project_id, rc.merge_commit, b)["digest"]
         p = self.engine.put_record(BASELINE_RECORD, rid, data, project_id=self.project_id, actor=INTEGRATION_CONTROLLER,
                                    idempotency_key=f"baseline:{mr.id}")
         return thaw(p.data)

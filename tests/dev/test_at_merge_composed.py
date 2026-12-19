@@ -96,6 +96,11 @@ def composed(producer, verifier, tmp_path, base_registry, monkeypatch):  # noqa:
                                     protected_store_of=lambda pid: s.b.store, undeclared_dependencies_of=lambda t, c: [],
                                     host_of=lambda pid: s.host)
             s.ctl = p.cp.integration_controller(s.host, s.checks, project_id=p.prj)
+            # checkpoint 24 round 4 (S1.17.5): pinned as the production plane pins it at the first verification (the
+            # merge's configuration baseline names the verification environment; it is refused without one)
+            from asmh.verify.api import EnvironmentCurrency
+            EnvironmentCurrency(p.eng, p.prj, None).ensure_pinned({"executor": "DockerExecutor (Build fixture)",
+                                                                   "policy": POLICY["version"]})
             s.adapter = p.cp.merge_adapter(s.host, project_id=p.prj, repo="asmh-product", protected={"main"})
             p.cp.external_operations({"MERGE": s.adapter})
             s.pipeline = p.cp.proposal_pipeline(decide=p.cp.policy_engine.decide)
