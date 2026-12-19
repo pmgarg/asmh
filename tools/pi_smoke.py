@@ -109,7 +109,8 @@ def main(argv=None) -> int:
     # over archived real agent output, of this commit, in this dispatch (tools/replay_checks.py)
     from asmh.evals.replay_gate import ReplayGateError, require_gate_pass
     try:
-        require_gate_pass(repo=ROOT)
+        # CP23-06: bound to this smoke's reservation (when the dispatch names one), run attempt and governance
+        require_gate_pass(repo=ROOT, reservation=a.ledger_run)
     except ReplayGateError as exc:
         print(str(exc), file=sys.stderr)
         return 2

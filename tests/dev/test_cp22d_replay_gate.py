@@ -262,7 +262,10 @@ def test_a_gate_pass_is_bound_to_the_commit_the_run_and_the_time(run, monkeypatc
         "ok": True, "checks": {"operation": {"ok": True, "detail": ""}}})
     from tests.dev.test_cp23_archive_roots import owner_adopts   # CP22-04: the gate pass needs the owner's root of
     owner_entry, owner = _ssh(tmp_path, "the-owner")             # trust (setup only)
-    trust, _ = _gov_trust(tmp_path, owner_entry)
+    trust, reg = _gov_trust(tmp_path, owner_entry)
+    # checkpoint 23 CP23-06 (setup only): the paid step names the governance register as the workflow does; the
+    # gate pass is bound to it and require_gate_pass re-derives the owner checkpoint against it
+    monkeypatch.setenv(TR.REVIEWER_REGISTER_ENV, str(reg))
     owner_adopts(run.tmp / "archive", owner, trust)
     from tests.dev.test_cp23_archive_roots import owner_checkpoint   # cp23 fix wave 2 (setup only)
     owner_checkpoint(run.tmp / "archive", owner, tmp_path, monkeypatch)

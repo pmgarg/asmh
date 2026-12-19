@@ -70,27 +70,31 @@ def _paid_env(tmp_path: Path) -> dict:
 def _gate_pass(rt, env: dict) -> dict:
     """Checkpoint 22 FEVALS-05: a paid step runs only after a passing $0 replay of this commit in this dispatch
     (asmh.evals.replay_gate.require_gate_pass, after the identity check). For the clean controls below, record one for
-    the fixture checkout under the step's own runner config (a test seal key), as tools/replay_checks.py would."""
+    the fixture checkout under the step's own runner config (a test seal key), as tools/replay_checks.py would.
+
+    Checkpoint 23 CP23-06 (setup only): require_gate_pass now RECOMPUTES the authority a pass is bound to (run
+    attempt, reservation, runner, governance copies, check implementation, archive root and the owner checkpoint
+    re-derived against the governance register), so a stand-in record no longer passes: the clean control gets a real
+    current pass, made as on a new runner: the owner's signed first bootstrap of the step's archive root and a signed
+    checkpoint of its chain head (a synthetic owner key in a test register outside the checkout), replayed and
+    recorded under the step's own environment (HOME, seal key, reservation, governance copies)."""
     from asmh.evals import replay_gate as RG
     from asmh.evals import run_archive as RA
-    key = Path(env["HOME"]) / ".config" / "asmh" / "run-archive-seal.key"
-    old = os.environ.get(RA.SEAL_KEY_ENV)
-    os.environ[RA.SEAL_KEY_ENV] = str(key)
-    try:
-        assert RA._seal_key(create=True)[0] is not None
-        # CP22-04: a passing replay of an owner-authorized inventory (setup of the clean control only); cp23
-        # F-EVALS-01: with archive history (an empty one passes only under a current owner root of trust)
-        # cp23 fix wave 2: anchored by the owner's chain-head checkpoint (replay_gate.archive_checkpoint_status)
-        RG.record_gate_pass({"ok": True, "history": RA.HISTORY, "inventory": {
-                                "owner_authorized": True, "checkpoint": {"ok": True, "id": "sha256:test-checkpoint",
-                                                                          "generation": 1}}},
-                            commit=RG.checkout_commit(rt.checkout))
-    finally:
-        if old is None:
-            os.environ.pop(RA.SEAL_KEY_ENV, None)
-        else:
-            os.environ[RA.SEAL_KEY_ENV] = old
-    return {**env, RA.SEAL_KEY_ENV: str(key)}
+    from asmh.evals import trial_resume as TR
+    from tests.dev.test_cp23_archive_roots import _bootstrap, owner_authority_for
+    home = Path(env["HOME"])
+    root = home / "asmh-run-archive"
+    step = {RA.SEAL_KEY_ENV: str(home / ".config" / "asmh" / "run-archive-seal.key"), "ASMH_RUN_ARCHIVE": str(root)}
+    with pytest.MonkeyPatch.context() as mp:
+        for k, v in {**env, **step}.items():
+            mp.setenv(k, v)
+        owner = owner_authority_for(home.parent / "governance-copies", mp)
+        _bootstrap(root, owner)
+        owner.checkpoint(root)
+        r = RA.replay(root, trust=owner.trust)
+        RG.record_gate_pass(r, commit=RG.checkout_commit(rt.checkout), repo=rt.checkout)
+        step.update({k: os.environ[k] for k in (TR.REVIEWER_REGISTER_ENV, RG.CHECKPOINTS_ENV)})
+    return {**env, **step}
 
 
 # ================================================================== C1-02: the paid benchmark tools

@@ -403,7 +403,7 @@ def _gate_pass(r: dict) -> int:
     """FEVALS-05: record the passing replay for the paid steps of this dispatch (0), or refuse (1)."""
     from asmh.evals.replay_gate import ReplayGateError, checkout_commit, record_gate_pass
     try:
-        rec = record_gate_pass(r, commit=checkout_commit(ROOT))
+        rec = record_gate_pass(r, commit=checkout_commit(ROOT), repo=ROOT)
     except ReplayGateError as e:
         print(f"REPLAY: FAIL (gate pass not recorded: {e})")
         return 1

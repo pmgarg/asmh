@@ -578,7 +578,8 @@ def main(argv=None) -> int:
     # cold review 1 C1-02 (CP21-04): a paid mode runs only in a process with a trustworthy execution identity, checked
     # before any key is read or anything paid is composed (benchmark_gateway refuses an unchecked process too)
     be.require_paid_identity()
-    be.require_replay_gate()          # checkpoint 22 FEVALS-05: the $0 replay passed for this commit, in this dispatch
+    be.require_replay_gate(a.reservation)   # FEVALS-05 / CP23-06: the $0 replay passed for this commit, run attempt,
+    #                                         reservation and the current governance, in this dispatch
     if a.cmd == "calibrate":
         return calibrate(a, price)
     spec, verifier = build_spec(a.tasks, a.model, per_cfg, a.trials, UPSTREAMS[a.upstream]["host"],

@@ -677,8 +677,10 @@ def _drive(producer, verifier, policy_trust, signed_base, tmp_path, monkeypatch,
     # checkpoint 22 FEVALS-05 (owner 2026-12-18): a first generation AND every continuation (<base>-resume-<N>) of the
     # paid trial runs only after a fresh passing $0 replay of the current checks of this commit in this dispatch
     # (tools/replay_checks.py records it; asmh.evals.replay_gate), before the trial is opened or anything is spent
+    # checkpoint 23 CP23-06: bound to this generation's reservation, run attempt, runner and the current governance;
+    # the trial's paid composition (test_integration_flow.PiRuntime) checks it again before anything paid is composed
     from asmh.evals.replay_gate import require_gate_pass
-    require_gate_pass(repo=ROOT)
+    require_gate_pass(repo=ROOT, reservation=os.environ.get("ASMH_LEDGER_RUN"))
     budget = float(os.environ["ASMH_MODEL_BUDGET_USD"])        # this dispatch's budget (a resume's is capped below)
     ledger_run = os.environ["ASMH_LEDGER_RUN"]
     assert 0 < budget <= 10.0, "a development run stays within the owner's USD 10 per-run approval (2026-12-15 14:02 UTC)"
