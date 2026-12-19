@@ -19,8 +19,12 @@ Tiers, cumulative (a row reaches a tier only when it meets every lower one):
   IMPLEMENTED      every phase story is implemented (register class CANDIDATE_READY, IMPLEMENTED_*, UNVERIFIED, with
                    code) and the mapping row is well formed
   TEST_MAPPED      every AT has at least one mapped test function (by name/docstring/body reference or hand-checked)
-  EXECUTED         every mapped node passed in a valid execution record of the candidate commit/tree
-  VALIDATED        executed, and for every AT: builder verdict PROVES, the level the passed nodes provide is at least
+  EXECUTED_LOCAL   every mapped node passed in a valid execution record of the candidate commit/tree, of any
+                   source; at least one only in a LOCAL record (the builder's own run: builder-attested, never more)
+  EXECUTED         every mapped node passed in a valid CI record of the candidate (a GitHub Actions shard artifact
+                   downloaded and digest-checked by tools/requirement_execution.py ingest-ci; offline this checks the
+                   stored artifact zip, report and record agree; `requirement_execution.py verify-ci` re-asks GitHub)
+  VALIDATED        executed in CI, and for every AT: builder verdict PROVES, the level the CI-passed nodes provide is at least
                    the level the AT requires (COMPONENT < COMPOSED < REAL), a positive and a negative case passed, an
                    Analysis AT has its measured-data artefact; no builder hold and no story with an open integration
                    item in the register. DONE in the counts = VALIDATED.
@@ -54,7 +58,7 @@ MAP = ROOT / "candidates/integration/phase1-requirement-map.json"
 EXECUTION = ROOT / "candidates/integration/phase1-requirement-execution.json"
 CR_DIR = ROOT / "governance/change-requests"
 
-TIERS = ("NOT_IMPLEMENTED", "IMPLEMENTED", "TEST_MAPPED", "EXECUTED", "VALIDATED")
+TIERS = ("NOT_IMPLEMENTED", "IMPLEMENTED", "TEST_MAPPED", "EXECUTED_LOCAL", "EXECUTED", "VALIDATED")
 STATUSES = TIERS + ("BLOCKED", "DEFERRED")
 WAITING = ("KVM", "OWNER", "CR", "PHASE", "REVIEW")          # blocked on someone or something other than builder code
 IMPLEMENTED_CLASSES = ("CANDIDATE_READY", "IMPLEMENTED_CONNECTED", "IMPLEMENTED_NOT_COMPOSED", "UNVERIFIED")
@@ -201,10 +205,11 @@ def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool):
     blockers: list[str] = [a["blocked_on"]] if a.get("blocked_on") else []   # the reviewed blocker comes first
     nodes = [n["id"] for n in a.get("nodes") or []]
     level_of = {n["id"]: n["level"] for n in a.get("nodes") or []}
-    ok = {"TEST_MAPPED": bool(nodes), "EXECUTED": bool(nodes), "VALIDATED": bool(nodes)}
+    ok = {"TEST_MAPPED": bool(nodes), "EXECUTED_LOCAL": bool(nodes), "EXECUTED": bool(nodes),
+          "VALIDATED": bool(nodes)}
     if not nodes:
         reasons.append(f"{aid}: no executable test mapped (no test function is recorded as proving it)")
-    executed, unexecuted, collected, records = [], [], [], {}
+    executed, ci_executed, local_only, unexecuted, collected, records = [], [], [], [], [], {}
     for n in nodes:
         if not funcs.get(n.split("[", 1)[0], {}).get("collected"):
             unexecuted.append(n)
@@ -213,18 +218,29 @@ def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool):
             continue
         collected.append(n)
         passed, recs = RE.node_result(n, results)
+        ci_passed, _ = RE.node_result(n, results, "CI")
         for r in recs:
-            records[r["junit"]] = {k: r[k] for k in ("junit", "junit_sha256", "commit", "tree", "source", "ci_run")}
+            records[r["junit"]] = {k: r[k] for k in ("junit", "junit_sha256", "commit", "tree", "source", "ci_run",
+                                                     "ci", "verification")}
         if passed:
             executed.append(n)
+            (ci_executed if ci_passed else local_only).append(n)
         else:
             unexecuted.append(n)
             outs = sorted({r["outcome"] for r in recs})
             reasons.append(f"{aid}: {n} not executed on the candidate" if not recs else
                            f"{aid}: {n} did not pass on the candidate ({', '.join(outs)})")
     if unexecuted:
+        ok["EXECUTED_LOCAL"] = ok["EXECUTED"] = ok["VALIDATED"] = False
+    if local_only:
         ok["EXECUTED"] = ok["VALIDATED"] = False
+        reasons.append(f"{aid}: {len(local_only)} node(s) passed only in LOCAL (builder-attested) records; EXECUTED and "
+                       "VALIDATED need the candidate's CI shard reports (tools/requirement_execution.py ingest-ci "
+                       "RUN_ID)")
     provided = max((level_of[n] for n in executed), key=LEVEL_RANK.get, default=None)
+    provided_ci = max((level_of[n] for n in ci_executed), key=LEVEL_RANK.get, default=None)
+    if provided_ci is None or LEVEL_RANK[provided_ci] < LEVEL_RANK[a["required_level"]]:
+        ok["VALIDATED"] = False
     required = a["required_level"]
     if a.get("builder_verdict") != "PROVES":
         ok["VALIDATED"] = False
@@ -243,7 +259,7 @@ def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool):
             ok["VALIDATED"] = False
             reasons.append(f"{aid}: no {pol} case mapped" + (" (a mandatory control must show its refusal)"
                                                               if pol == "negative" and mandatory else ""))
-        elif any(c not in executed for c in cases):
+        elif any(c not in ci_executed for c in cases):
             ok["VALIDATED"] = False
     if a.get("evidence_kind") == "ANALYSIS":
         measured = [x for x in a.get("artefacts") or [] if x.get("kind") == "MEASURED_DATA" and x.get("sha256")]
@@ -256,7 +272,8 @@ def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool):
            "builder_verdict": a.get("builder_verdict"), "verdict_reason": a.get("verdict_reason"),
            "independent_verdict": None, "nodes": nodes, "collected_nodes": collected,
            "positive": a.get("positive") or [], "negative": a.get("negative") or [],
-           "executed_nodes": sorted(executed), "unexecuted_nodes": sorted(unexecuted),
+           "executed_nodes": sorted(executed), "ci_executed_nodes": sorted(ci_executed),
+           "local_only_nodes": sorted(local_only), "unexecuted_nodes": sorted(unexecuted),
            "execution": sorted(records.values(), key=lambda r: r["junit"]),
            "artefacts": a.get("artefacts") or [], "code_paths": a.get("code_paths") or [],
            "limitations": a.get("limitations") or [], "blocked_on": a.get("blocked_on")}
@@ -311,8 +328,9 @@ def render(rows: list[dict], phase: str, execution: dict | None = None, register
     lines = [f"# Phase {phase} requirement checklist (builder view, generated by tools/requirement_checklist.py)", "",
              "Mapping: candidates/integration/phase1-requirement-map.json (explicit, versioned, hand-checked; no "
              "grep of AT mentions). Execution: JUnit reports bound to the candidate commit/tree and digest "
-             "(tools/requirement_execution.py). DONE = VALIDATED (builder evidence). Independent acceptance is "
-             "separate: no row is ACCEPTED here.", "",
+             "(tools/requirement_execution.py). Only CI records (GitHub Actions shard artifacts, digest-checked by "
+             "ingest-ci) make a row EXECUTED or VALIDATED; LOCAL builder runs reach at most EXECUTED_LOCAL. DONE = "
+             "VALIDATED (builder view). Independent acceptance is separate: no row is ACCEPTED here.", "",
              "## Counts", "",
              f"All {c['all']['total']} phase {phase} requirements: {fmt(c['all'])}. DONE (= VALIDATED) {c['all']['DONE']}.",
              f"Mandatory-control (MC = Yes) {c['mandatory']['total']}: {fmt(c['mandatory'])}. "
@@ -329,14 +347,21 @@ def render(rows: list[dict], phase: str, execution: dict | None = None, register
                                                        for a in r["acceptance_tests"]).items())) + ".", ""]
     if execution:
         lines += ["## Execution provenance", "", f"Candidate commit {execution['candidate']}.", ""]
-        if execution.get("local_only"):
-            lines += ["Every execution record below is a LOCAL run by the builder at the candidate commit (builder "
-                      "evidence, not CI). CI shard reports (tools/run_tests.py, artifacts test-results-N) carry the "
-                      "same embedded provenance and are ingested with `--source CI --ci-run URL`.", ""]
+        by = execution.get("records_by_source") or {}
+        lines += [f"Records: CI {by.get('CI', 0)}, LOCAL {by.get('LOCAL', 0)}. A LOCAL record is the builder's own "
+                  "run (builder-attested: it can give EXECUTED_LOCAL, never EXECUTED or VALIDATED). A CI record is a "
+                  "GitHub Actions shard artifact test-results-N of the candidate commit, downloaded by "
+                  "`tools/requirement_execution.py ingest-ci RUN_ID` and checked against the artifact digest GitHub "
+                  "reports; this report re-checks it offline only, so each is marked "
+                  f"\"{RE.CI_VERIFY_NOTE}\".", ""]
         lines += ["| JUnit | Source | Commit | Tree | SHA-256 | Nodes passed / recorded |", "|---|---|---|---|---|---|"]
         for r in execution["records"]:
-            lines.append(f"| {r['junit']} | {r['source']}{' ' + r['ci_run'] if r.get('ci_run') else ''} | "
-                         f"{r['commit'][:12]} | {r['tree'][:12]} | {r['sha256'][:16]} | {r['passed']} / {r['recorded']} |")
+            ci = r.get("ci") or {}
+            src = (f"CI run {ci.get('run_id')} attempt {ci.get('run_attempt')}, artifact {ci.get('artifact_name')} "
+                   f"{ci.get('artifact_id')} {str(ci.get('artifact_digest'))[:23]}; {RE.CI_VERIFY_NOTE}"
+                   if r["source"] == "CI" else "LOCAL (builder-attested)" if r["source"] == "LOCAL" else r["source"])
+            lines.append(f"| {r['junit']} | {_cell(src)} | {r['commit'][:12]} | {r['tree'][:12]} | {r['sha256'][:16]} | "
+                         f"{r['passed']} / {r['recorded']} |")
         for p in execution.get("problems") or []:
             lines.append(f"* not counted: {_cell(p)}")
         lines.append("")
@@ -378,8 +403,12 @@ def execution_summary() -> dict:
     _, problems, cand = RE.verify(ROOT, EXECUTION)
     recs = [{"junit": r["junit"], "source": r["source"], "ci_run": r.get("ci_run"), "commit": r["commit"],
              "tree": r["tree"], "sha256": r["sha256"], "recorded": len(r["nodes"]),
-             "passed": sum(1 for v in r["nodes"].values() if v == "passed")} for r in d.get("records") or []]
+             "passed": sum(1 for v in r["nodes"].values() if v == "passed"),
+             "ci": {k: v for k, v in (r.get("ci") or {}).items() if k != "nodes"} or None,
+             "verification": RE.CI_VERIFY_NOTE if r["source"] == "CI" else "LOCAL (builder-attested)"}
+            for r in d.get("records") or []]
     return {"candidate": cand, "records": recs, "problems": problems,
+            "records_by_source": dict(Counter(r["source"] for r in recs)),
             "local_only": bool(recs) and all(r["source"] == "LOCAL" for r in recs)}
 
 

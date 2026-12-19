@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Execution results of mapped acceptance-test nodes, bound to the exact candidate commit and tree (CP23-01).
+"""Execution results of mapped acceptance-test nodes, bound to the exact candidate commit and tree (CP23-01), and the
+source that produced them (CP24: LOCAL builder runs never validate a requirement).
 
-A node counts as EXECUTED only when a JUnit report that
+A node counts as executed only when a JUnit report that
   * lies in the evidence directory (candidates/integration/phase1-execution/, a regular file, no symlink),
   * still has the SHA-256 digest recorded for it in candidates/integration/phase1-requirement-execution.json,
   * carries the provenance tools/run_tests.py embeds (testsuite properties asmh.commit, asmh.tree, asmh.dirty=false),
@@ -11,24 +12,47 @@ A node counts as EXECUTED only when a JUnit report that
 shows that node passed (every parametrised instance passed, at least one ran). The per-node outcomes of a record are
 re-derived from the JUnit report: a record whose outcomes differ from its JUnit is fabricated and counts for nothing.
 
-What this trusts, and who can write it: a LOCAL record is builder evidence (the builder runs the tests and can write
-both the report and the record); a CI record names the GitHub Actions run whose uploaded artifact
-(test-results-<shard>) it was downloaded from, and the run's head commit is checked by whoever re-downloads it.
-Neither is independent acceptance.
+Sources, and what each one trusts (who can write it):
+  LOCAL  `run` / `ingest JUNIT`: the builder ran the tests (or says so). The builder can write the report, its
+         provenance and the record, so a LOCAL record is builder-attested only: tools/requirement_checklist.py gives
+         it at most the tier EXECUTED_LOCAL and never EXECUTED or VALIDATED.
+  CI     `ingest-ci RUN_ID` only (no flag labels a report CI). Through the GitHub API (`gh api`) it checks that the run
+         is a finished run of pmgarg/asmh's .github/workflows/ci.yml (repository and head repository), that its
+         head_sha is the candidate commit (or an outputs-only ancestor of it), that the shard job `python-shard (N)` of
+         the run's attempt concluded success, and that the artifact test-results-N belongs to that run; it downloads
+         the artifact zip, requires its SHA-256 to equal the artifact `digest` GitHub reports, requires exactly one
+         member test-results-N.xml, and requires the report's embedded provenance to name that commit, its tree, a
+         clean tree, and that run id / attempt / repository. It stores the zip (ci-<run>-<N>.zip) and the report
+         (ci-<run>-<N>.xml) in the evidence directory and records run id, attempt, job, artifact id, digest and the
+         report's SHA-256. GitHub (the Actions runner that uploaded the artifact, and the API that reports its digest)
+         is the trust anchor; the builder can write neither.
+Offline (the checklist) a CI record is re-checked against its stored zip: zip SHA-256 = recorded digest, report =
+the zip's member, embedded run id / repository = recorded. A builder who forges report, zip and record together is
+NOT detectable offline; `verify-ci` re-reads each artifact's metadata from GitHub (id, name, digest, run, head_sha,
+job conclusion; `--download` re-downloads and compares the bytes) and is what an independent reviewer runs. The
+checklist labels every CI record "CI (verify with tools/requirement_execution.py verify-ci)" for that reason.
+Pull-request runs test GitHub's merge commit, not the head commit, so their reports never match head_sha: use a push
+run of the candidate.
 
-  python tools/requirement_execution.py run    [--map ...] [--files-per-batch 8]   # local run of the mapped nodes
-  python tools/requirement_execution.py ingest JUNIT [--source CI --ci-run URL]
+  python tools/requirement_execution.py run    [--map ...] [--files-per-batch 8]   # LOCAL run of the mapped nodes
+  python tools/requirement_execution.py ingest JUNIT                              # LOCAL report
+  python tools/requirement_execution.py ingest-ci RUN_ID [--shards 0 1 2 3] [--candidate SHA]
+  python tools/requirement_execution.py verify-ci [--download]
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
+from typing import Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE_DIR = "candidates/integration/phase1-execution"
@@ -37,6 +61,13 @@ FORMAT = "asmh-requirement-execution/1"
 OUTPUT_PATHS = ("candidates/integration/phase1-requirement-checklist.json",
                 "candidates/integration/phase1-requirement-checklist.md", RECORD, EVIDENCE_DIR + "/")
 PROPS = ("asmh.commit", "asmh.tree", "asmh.dirty")
+CI_REPO = "pmgarg/asmh"
+CI_WORKFLOW = ".github/workflows/ci.yml"
+CI_JOB = re.compile(r"python-shard \(([0-9]+)\)( \[push\])?")
+CI_FIELDS = ("repository", "workflow", "run_id", "run_attempt", "head_sha", "shard", "job_id", "job_name",
+             "job_conclusion", "artifact_id", "artifact_name", "artifact_digest", "zip", "xml_sha256")
+CI_VERIFY_NOTE = "CI (verify with tools/requirement_execution.py verify-ci)"
+MAX_ARTIFACT = 64 * 1024 * 1024
 
 
 def git(root: Path, *args: str) -> str | None:
@@ -89,8 +120,12 @@ def embed(junit: Path, prov: dict[str, str]) -> None:
 
 
 def read_embedded(junit: Path) -> dict[str, str]:
+    return _embedded(ET.parse(junit).getroot())
+
+
+def _embedded(root_el: ET.Element) -> dict[str, str]:
     vals: dict[str, set[str]] = {}
-    for s in _suites(ET.parse(junit).getroot()):
+    for s in _suites(root_el):
         for p in s.iter("property"):
             if (p.get("name") or "").startswith("asmh."):
                 vals.setdefault(p.get("name"), set()).add(p.get("value") or "")
@@ -134,24 +169,41 @@ def _evidence_file(junit: Path, root: Path) -> str:
     return junit.resolve().relative_to(root.resolve()).as_posix()
 
 
-def ingest(junit: Path, root: Path = ROOT, record_path: Path | None = None, source: str = "LOCAL",
-           ci_run: str | None = None) -> dict:
-    """Record a JUnit report: its digest, its embedded provenance and its per-node outcomes."""
-    rel = _evidence_file(Path(junit), root)
-    prov = read_embedded(Path(junit))
+def _read_record(record_path: Path) -> dict:
+    return json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else {"format": FORMAT,
+                                                                                               "records": []}
+
+
+def _write_record(record_path: Path, d: dict) -> None:
+    record_path.parent.mkdir(parents=True, exist_ok=True)
+    record_path.write_text(json.dumps(d, indent=1) + "\n", encoding="utf-8")
+
+
+def _complete_provenance(junit: Path, rel: str) -> dict[str, str]:
+    try:
+        prov = read_embedded(junit)
+    except ET.ParseError:
+        raise ValueError(f"{rel} is not a JUnit report (no provenance)") from None
     if any(not prov.get(k) or prov[k] == "<conflicting>" for k in PROPS):
         raise ValueError(f"{rel} carries no complete provenance ({', '.join(PROPS)}); not recordable")
-    if source not in ("LOCAL", "CI") or (source == "CI") != bool(ci_run):
-        raise ValueError("source is LOCAL, or CI with the run URL it was downloaded from")
-    rec = {"junit": rel, "sha256": sha256(Path(junit)), "source": source, "ci_run": ci_run,
+    return prov
+
+
+def ingest(junit: Path, root: Path = ROOT, record_path: Path | None = None) -> dict:
+    """Record a LOCAL JUnit report (builder-attested): its digest, its embedded provenance and its per-node outcomes.
+    There is no way to label a report CI here: CI records come from ingest_ci only."""
+    rel = _evidence_file(Path(junit), root)
+    if Path(junit).name.startswith("ci-"):
+        raise ValueError(f"{rel}: the ci-* names are reserved for reports downloaded by ingest-ci")
+    prov = _complete_provenance(Path(junit), rel)
+    rec = {"junit": rel, "sha256": sha256(Path(junit)), "source": "LOCAL", "ci_run": None,
            "commit": prov["asmh.commit"], "tree": prov["asmh.tree"], "dirty": prov["asmh.dirty"] == "true",
            "github": {k[5:]: v for k, v in prov.items() if k.startswith("asmh.github_")},
            "nodes": dict(sorted(outcomes(Path(junit), root).items()))}
     record_path = record_path or root / RECORD
-    d = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else {"format": FORMAT, "records": []}
+    d = _read_record(record_path)
     d["records"] = [r for r in d.get("records") or [] if r.get("junit") != rel] + [rec]
-    record_path.parent.mkdir(parents=True, exist_ok=True)
-    record_path.write_text(json.dumps(d, indent=1) + "\n", encoding="utf-8")
+    _write_record(record_path, d)
     return rec
 
 
@@ -192,8 +244,12 @@ def verify(root: Path = ROOT, record_path: Path | None = None) -> tuple[dict[str
         if why:
             problems.append(f"{rec.get('junit')}: {why}")
             continue
+        ci = rec.get("ci") or {}
         ref = {"junit": rec["junit"], "junit_sha256": rec["sha256"], "commit": rec["commit"], "tree": rec["tree"],
-               "source": rec["source"], "ci_run": rec.get("ci_run")}
+               "source": rec["source"], "ci_run": rec.get("ci_run"),
+               "ci": {k: ci[k] for k in ("run_id", "run_attempt", "shard", "artifact_id", "artifact_digest")} if ci
+               else None,
+               "verification": CI_VERIFY_NOTE if rec["source"] == "CI" else "LOCAL (builder-attested)"}
         for node, res in rec["nodes"].items():
             passed.setdefault(node, []).append({**ref, "outcome": res})
     return passed, problems, candidate
@@ -219,18 +275,299 @@ def _check_record(rec: dict, root: Path, candidate: str) -> str | None:
         return "the run was made on a work tree with uncommitted changes"
     if git(root, "rev-parse", f"{rec['commit']}^{{tree}}") != rec["tree"]:
         return "the recorded tree is not the tree of the recorded commit"
-    if rec.get("source") not in ("LOCAL", "CI") or (rec.get("source") == "CI") != bool(rec.get("ci_run")):
-        return "source is neither LOCAL nor CI with its run URL"
+    if rec.get("source") == "CI":
+        why = _check_ci_offline(rec, root, p)
+        if why:
+            return why
+    elif rec.get("source") != "LOCAL" or rec.get("ci_run") or rec.get("ci") or p.name.startswith("ci-"):
+        return "source is neither LOCAL (builder-attested) nor CI with its GitHub artifact binding"
     if outcomes(p, root) != rec.get("nodes"):
         return "recorded node outcomes do not match its junit (fabricated record)"
     return candidate_equivalent(rec["commit"], candidate, root)
 
 
-def node_result(node: str, passed: dict[str, list[dict]]) -> tuple[bool, list[dict]]:
+def node_result(node: str, passed: dict[str, list[dict]], source: str | None = None) -> tuple[bool, list[dict]]:
     """Did every recorded run of the node (and of each of its parametrised instances) pass, and did at least one run?
-    A failure in any valid record of the candidate outweighs a pass in another."""
+    A failure in any valid record of the candidate outweighs a pass in another. With `source`, only records of that
+    source (LOCAL or CI) are counted as runs; a failure of any source still outweighs."""
     recs = [r for k, v in passed.items() if k == node or k.startswith(node + "[") for r in v]
-    return (bool(recs) and all(r["outcome"] == "passed" for r in recs)), recs
+    ok = bool(recs) and all(r["outcome"] == "passed" for r in recs)
+    if source is not None:
+        ok = ok and any(r["source"] == source for r in recs)
+    return ok, recs
+
+
+# --------------------------------------------------------------------------------------------- CI evidence (GitHub)
+class CIRefused(ValueError):
+    """A CI run, shard or record that is not evidence of the candidate."""
+
+
+def gh_api(path: str) -> bytes:
+    """GET a GitHub REST path with the gh CLI (its own authentication); the production fetch of ingest-ci/verify-ci."""
+    r = subprocess.run(["gh", "api", path], capture_output=True)
+    if r.returncode != 0:
+        err = r.stderr.decode("utf-8", "replace") if isinstance(r.stderr, bytes) else str(r.stderr)
+        raise CIRefused(f"gh api {path} failed: {err.strip()[:300]}")
+    return r.stdout
+
+
+def _json(fetch: Callable[[str], bytes], path: str) -> dict:
+    try:
+        d = json.loads(fetch(path))
+    except CIRefused:
+        raise
+    except Exception as ex:   # noqa: BLE001 - any failure to read GitHub is a refusal, never evidence
+        raise CIRefused(f"GitHub API {path}: {ex}") from None
+    if not isinstance(d, dict):
+        raise CIRefused(f"GitHub API {path}: not a JSON object")
+    return d
+
+
+def _run_url(run_id: int, attempt: int) -> str:
+    return f"https://github.com/{CI_REPO}/actions/runs/{run_id}/attempts/{attempt}"
+
+
+def _ci_paths(run_id: int, shard: int) -> tuple[str, str]:
+    return f"{EVIDENCE_DIR}/ci-{run_id}-{shard}.xml", f"{EVIDENCE_DIR}/ci-{run_id}-{shard}.zip"
+
+
+def _check_run(run: dict, run_id: int) -> None:
+    if run.get("id") != run_id:
+        raise CIRefused(f"run {run_id}: GitHub returned run {run.get('id')}")
+    for k in ("repository", "head_repository"):
+        name = (run.get(k) or {}).get("full_name")
+        if name != CI_REPO:
+            raise CIRefused(f"run {run_id}: {k.replace('_', ' ')} {name} is not the repository {CI_REPO}")
+    if run.get("path") != CI_WORKFLOW:
+        raise CIRefused(f"run {run_id}: workflow {run.get('path')} is not {CI_WORKFLOW}")
+    if run.get("status") != "completed":
+        raise CIRefused(f"run {run_id}: not finished (status {run.get('status')})")
+    if not isinstance(run.get("run_attempt"), int) or not re.fullmatch(r"[0-9a-f]{40}", str(run.get("head_sha"))):
+        raise CIRefused(f"run {run_id}: no run attempt or head_sha")
+
+
+def _zip_member(z: bytes, shard: int) -> bytes:
+    want = f"test-results-{shard}.xml"
+    try:
+        with zipfile.ZipFile(io.BytesIO(z)) as zf:
+            infos = zf.infolist()
+            if [i.filename for i in infos] != [want]:
+                raise CIRefused(f"artifact zip members {[i.filename for i in infos][:5]} are not exactly [{want}]")
+            if infos[0].file_size > MAX_ARTIFACT:
+                raise CIRefused(f"artifact member {want} is larger than {MAX_ARTIFACT} bytes")
+            return zf.read(infos[0])
+    except (zipfile.BadZipFile, OSError, EOFError) as ex:
+        raise CIRefused(f"artifact zip unreadable ({ex})") from None
+
+
+def _check_embedded(prov: dict, ci: dict, tree_of_commit: str | None) -> str | None:
+    if any(not prov.get(k) or prov[k] == "<conflicting>" for k in PROPS):
+        return f"the report carries no complete provenance ({', '.join(PROPS)})"
+    if prov["asmh.dirty"] != "false":
+        return "the report was made on a work tree with uncommitted changes"
+    if prov["asmh.commit"] != ci["head_sha"]:
+        return f"the report's embedded commit {prov['asmh.commit'][:12]} is not the run's head_sha {ci['head_sha'][:12]}"
+    if not tree_of_commit or prov["asmh.tree"] != tree_of_commit:
+        return "the report's embedded tree is not the tree of the run's head commit (or the commit is not local)"
+    want = {"asmh.github_run_id": str(ci["run_id"]), "asmh.github_run_attempt": str(ci["run_attempt"]),
+            "asmh.github_repository": CI_REPO, "asmh.github_sha": ci["head_sha"]}
+    bad = [f"{k}={prov.get(k)!r} (want {v!r})" for k, v in want.items() if prov.get(k) != v]
+    return f"the report's embedded GitHub values differ from the run: {', '.join(bad)}" if bad else None
+
+
+def _check_ci_offline(rec: dict, root: Path, xml_path: Path) -> str | None:
+    """A CI record re-checked without the network: the binding fields, the stored zip against the recorded artifact
+    digest, the report against the zip, and the report's embedded run values. A consistent forgery of all of them is
+    only caught by verify_ci (GitHub's digest)."""
+    ci = rec.get("ci")
+    if not isinstance(ci, dict) or any(ci.get(k) in (None, "") for k in CI_FIELDS):
+        return "a CI record without its GitHub artifact binding (only ingest-ci writes CI records)"
+    if ci["repository"] != CI_REPO or ci["workflow"] != CI_WORKFLOW:
+        return f"a CI record of {ci['repository']} {ci['workflow']}, not {CI_REPO} {CI_WORKFLOW}"
+    if ci["job_conclusion"] != "success" or not CI_JOB.fullmatch(str(ci["job_name"])) or \
+            CI_JOB.fullmatch(str(ci["job_name"])).group(1) != str(ci["shard"]):
+        return f"the shard job {ci['job_name']} concluded {ci['job_conclusion']} (only a successful shard job counts)"
+    if ci["artifact_name"] != f"test-results-{ci['shard']}":
+        return f"artifact {ci['artifact_name']} is not test-results-{ci['shard']}"
+    xml_rel, zip_rel = _ci_paths(ci["run_id"], ci["shard"])
+    if rec["junit"] != xml_rel or ci["zip"] != zip_rel:
+        return f"a CI report is stored as {xml_rel} with {zip_rel} (found {rec['junit']}, {ci['zip']})"
+    if rec.get("ci_run") != _run_url(ci["run_id"], ci["run_attempt"]):
+        return "the recorded run URL is not the recorded run id and attempt"
+    if ci["head_sha"] != rec.get("commit") or ci["xml_sha256"] != rec.get("sha256"):
+        return "the CI binding (head_sha, report digest) differs from the record"
+    zp = root / zip_rel
+    try:
+        _evidence_file(zp, root)
+    except ValueError as ex:
+        return f"the artifact zip is absent or not a regular file in the evidence directory ({ex})"
+    if not str(ci["artifact_digest"]).startswith("sha256:") or sha256(zp) != ci["artifact_digest"][7:]:
+        return "the stored zip does not hash to the recorded artifact digest"
+    try:
+        member = _zip_member(zp.read_bytes(), ci["shard"])
+    except CIRefused as ex:
+        return str(ex)
+    if member != xml_path.read_bytes():
+        return "the report is not the artifact's report (it differs from the zip member)"
+    return _check_embedded(read_embedded(xml_path), ci, git(root, "rev-parse", f"{ci['head_sha']}^{{tree}}"))
+
+
+def ingest_ci(run_id: int | str, root: Path = ROOT, record_path: Path | None = None,
+              fetch: Callable[[str], bytes] = gh_api, candidate: str | None = None,
+              shards: list[int] | None = None) -> dict:
+    """Download and record the python-shard reports of one GitHub Actions run of the candidate (module docstring).
+    A run-level refusal raises CIRefused; a shard-level refusal (failed job, digest mismatch, foreign report, ...) is
+    returned under `refused` and nothing of that shard is stored."""
+    run_id = int(run_id)
+    candidate = candidate or git(root, "rev-parse", "HEAD") or ""
+    run = _json(fetch, f"repos/{CI_REPO}/actions/runs/{run_id}")
+    _check_run(run, run_id)
+    head, attempt = run["head_sha"], run["run_attempt"]
+    why = candidate_equivalent(head, candidate, root) if candidate else "no candidate commit"
+    if why:
+        raise CIRefused(f"run {run_id}: head_sha {head[:12]} is not the candidate {candidate[:12]} ({why})")
+    jobs = _json(fetch, f"repos/{CI_REPO}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100").get("jobs") or []
+    arts = _json(fetch, f"repos/{CI_REPO}/actions/runs/{run_id}/artifacts?per_page=100").get("artifacts") or []
+    by_job: dict[int, list[dict]] = {}
+    for j in jobs:
+        m = CI_JOB.fullmatch(str(j.get("name")))
+        if m:
+            by_job.setdefault(int(m.group(1)), []).append(j)
+    by_art: dict[int, list[dict]] = {}
+    for a in arts:
+        m = re.fullmatch(r"test-results-([0-9]+)", str(a.get("name")))
+        if m:
+            by_art.setdefault(int(m.group(1)), []).append(a)
+    wanted = sorted(shards) if shards is not None else sorted(set(by_job) | set(by_art))
+    if not wanted:
+        raise CIRefused(f"run {run_id}: no python-shard job and no test-results-N artifact")
+    ci_base = {"repository": CI_REPO, "workflow": CI_WORKFLOW, "run_id": run_id, "run_attempt": attempt,
+               "head_sha": head}
+    tree = git(root, "rev-parse", f"{head}^{{tree}}")
+    recorded, refused, staged = [], [], []
+    for n in wanted:
+        try:
+            staged.append(_ingest_shard(n, by_job.get(n) or [], by_art.get(n) or [], run, ci_base, tree, fetch))
+        except CIRefused as ex:
+            refused.append({"shard": n, "reason": str(ex)})
+    record_path = record_path or root / RECORD
+    d = _read_record(record_path)
+    for ci, z, xml in staged:
+        xml_rel, zip_rel = _ci_paths(run_id, ci["shard"])
+        for rel, data in ((zip_rel, z), (xml_rel, xml)):
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            if p.is_symlink() or p.exists():
+                p.unlink()                                  # never write through a planted symlink
+            p.write_bytes(data)
+        prov = read_embedded(root / xml_rel)
+        rec = {"junit": xml_rel, "sha256": ci["xml_sha256"], "source": "CI", "ci_run": _run_url(run_id, attempt),
+               "commit": head, "tree": prov["asmh.tree"], "dirty": False,
+               "github": {k[5:]: v for k, v in prov.items() if k.startswith("asmh.github_")},
+               "nodes": dict(sorted(outcomes(root / xml_rel, root).items())), "ci": {**ci, "zip": zip_rel}}
+        d["records"] = [r for r in d.get("records") or [] if r.get("junit") != xml_rel] + [rec]
+        recorded.append(rec)
+    if recorded:
+        _write_record(record_path, d)
+    return {"run_id": run_id, "run_attempt": attempt, "head_sha": head, "recorded": recorded, "refused": refused}
+
+
+def _ingest_shard(n: int, jobs: list[dict], arts: list[dict], run: dict, ci_base: dict, tree: str | None,
+                  fetch: Callable[[str], bytes]) -> tuple[dict, bytes, bytes]:
+    run_id, attempt, head = ci_base["run_id"], ci_base["run_attempt"], ci_base["head_sha"]
+    if len(jobs) != 1:
+        raise CIRefused(f"{len(jobs)} python-shard ({n}) jobs in attempt {attempt} (want exactly one)")
+    j = jobs[0]
+    if j.get("conclusion") != "success":
+        raise CIRefused(f"shard job {j.get('name')} concluded {j.get('conclusion')} (a failed, cancelled or skipped "
+                        "shard is not evidence)")
+    if j.get("run_id") != run_id or j.get("head_sha") != head or j.get("run_attempt") != attempt:
+        raise CIRefused(f"shard job {j.get('id')} is not a job of run {run_id} attempt {attempt} at {head[:12]}")
+    if len(arts) != 1:
+        raise CIRefused(f"{len(arts)} artifacts named test-results-{n} (want exactly one)")
+    a = _json(fetch, f"repos/{CI_REPO}/actions/artifacts/{arts[0].get('id')}")
+    wr = a.get("workflow_run") or {}
+    if a.get("name") != f"test-results-{n}" or a.get("id") != arts[0].get("id"):
+        raise CIRefused(f"artifact {arts[0].get('id')} is not test-results-{n}")
+    if wr.get("id") != run_id or wr.get("head_sha") != head or wr.get("repository_id") != run["repository"].get("id"):
+        raise CIRefused(f"artifact {a['id']} does not belong to run {run_id} of {CI_REPO} at {head[:12]}")
+    if a.get("expired"):
+        raise CIRefused(f"artifact {a['id']} has expired")
+    digest = a.get("digest")
+    if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise CIRefused(f"artifact {a['id']}: GitHub reports no sha256 digest ({digest!r})")
+    try:
+        z = fetch(f"repos/{CI_REPO}/actions/artifacts/{a['id']}/zip")
+    except CIRefused:
+        raise
+    except Exception as ex:   # noqa: BLE001
+        raise CIRefused(f"artifact {a['id']}: download failed ({ex})") from None
+    if len(z) > MAX_ARTIFACT:
+        raise CIRefused(f"artifact {a['id']} is larger than {MAX_ARTIFACT} bytes")
+    if hashlib.sha256(z).hexdigest() != digest[7:]:
+        raise CIRefused(f"artifact {a['id']}: zip SHA-256 {hashlib.sha256(z).hexdigest()[:16]} differs from the digest "
+                        f"GitHub reports {digest[7:23]}")
+    xml = _zip_member(z, n)
+    try:
+        prov = _embedded(ET.fromstring(xml))
+    except ET.ParseError:
+        raise CIRefused(f"test-results-{n}.xml is not a JUnit report (no provenance)") from None
+    ci = {**ci_base, "shard": n, "job_id": j["id"], "job_name": j["name"], "job_conclusion": j["conclusion"],
+          "artifact_id": a["id"], "artifact_name": a["name"], "artifact_digest": digest,
+          "xml_sha256": hashlib.sha256(xml).hexdigest()}
+    why = _check_embedded(prov, ci, tree)
+    if why:
+        raise CIRefused(why)
+    return ci, z, xml
+
+
+def verify_ci(root: Path = ROOT, record_path: Path | None = None, fetch: Callable[[str], bytes] = gh_api,
+              download: bool = False) -> dict:
+    """The reviewer's check: every CI record re-checked offline and against GitHub as it is now (run, job, artifact
+    id, name, digest, head_sha; with download, the artifact bytes against the stored zip)."""
+    record_path = record_path or root / RECORD
+    d = _read_record(record_path)
+    candidate = git(root, "rev-parse", "HEAD") or ""
+    problems: list[str] = []
+    recs = [r for r in d.get("records") or [] if r.get("source") == "CI"]
+    for rec in recs:
+        name = rec.get("junit")
+        why = _check_record(rec, root, candidate)
+        if why:
+            problems.append(f"{name}: {why}")
+            continue
+        ci = rec["ci"]
+        try:
+            run = _json(fetch, f"repos/{CI_REPO}/actions/runs/{ci['run_id']}")
+            _check_run(run, ci["run_id"])
+            if run["head_sha"] != ci["head_sha"]:
+                raise CIRefused(f"run head_sha {run['head_sha'][:12]} is not the recorded {ci['head_sha'][:12]}")
+            jobs = _json(fetch, f"repos/{CI_REPO}/actions/runs/{ci['run_id']}/attempts/{ci['run_attempt']}/jobs"
+                                "?per_page=100").get("jobs") or []
+            j = next((x for x in jobs if x.get("id") == ci["job_id"]), None)
+            if j is None or j.get("name") != ci["job_name"] or j.get("conclusion") != "success":
+                raise CIRefused(f"job {ci['job_id']} is not a successful {ci['job_name']} of the recorded attempt")
+            a = _json(fetch, f"repos/{CI_REPO}/actions/artifacts/{ci['artifact_id']}")
+            wr = a.get("workflow_run") or {}
+            if a.get("id") != ci["artifact_id"] or a.get("name") != ci["artifact_name"]:
+                raise CIRefused(f"artifact {ci['artifact_id']} is not {ci['artifact_name']}")
+            if a.get("digest") != ci["artifact_digest"]:
+                raise CIRefused(f"artifact digest on GitHub {a.get('digest')} differs from the recorded "
+                                f"{ci['artifact_digest']}")
+            if wr.get("id") != ci["run_id"] or wr.get("head_sha") != ci["head_sha"]:
+                raise CIRefused("the artifact's run or head_sha on GitHub differs from the record")
+            if a.get("expired"):
+                raise CIRefused(f"artifact {ci['artifact_id']} has expired on GitHub (it can no longer be re-verified)")
+            if download:
+                try:
+                    z = fetch(f"repos/{CI_REPO}/actions/artifacts/{ci['artifact_id']}/zip")
+                except Exception as ex:   # noqa: BLE001
+                    raise CIRefused(f"download failed ({ex})") from None
+                if hashlib.sha256(z).hexdigest() != ci["artifact_digest"][7:] or z != (root / ci["zip"]).read_bytes():
+                    raise CIRefused("the downloaded artifact differs from the recorded digest or the stored zip")
+        except CIRefused as ex:
+            problems.append(f"{name}: {ex}")
+    return {"checked": len(recs), "problems": problems}
 
 
 # --------------------------------------------------------------------------------------------- local run
@@ -274,15 +611,32 @@ def main(argv: list[str]) -> int:
     r.add_argument("--files-per-batch", type=int, default=8)
     r.add_argument("--only", nargs="*", default=None, help="restrict to these test files")
     r.add_argument("--basetemp", default=None)
-    g = sub.add_parser("ingest")
+    g = sub.add_parser("ingest", help="record a LOCAL (builder-attested) JUnit report")
     g.add_argument("junit", type=Path)
-    g.add_argument("--source", default="LOCAL", choices=("LOCAL", "CI"))
-    g.add_argument("--ci-run", default=None)
+    c = sub.add_parser("ingest-ci", help="download and record the python-shard reports of a GitHub Actions run")
+    c.add_argument("run_id", type=int)
+    c.add_argument("--shards", type=int, nargs="*", default=None)
+    c.add_argument("--candidate", default=None, help="candidate commit (default HEAD)")
+    v = sub.add_parser("verify-ci", help="re-check every CI record against GitHub (the reviewer's check)")
+    v.add_argument("--download", action="store_true", help="also re-download each artifact and compare the bytes")
     a = ap.parse_args(argv)
     if a.cmd == "ingest":
-        print(json.dumps({k: v for k, v in ingest(a.junit, ROOT, source=a.source, ci_run=a.ci_run).items()
-                          if k != "nodes"}, indent=1))
+        print(json.dumps({k: v for k, v in ingest(a.junit, ROOT).items() if k != "nodes"}, indent=1))
         return 0
+    if a.cmd == "ingest-ci":
+        try:
+            out = ingest_ci(a.run_id, ROOT, candidate=a.candidate, shards=a.shards)
+        except CIRefused as ex:
+            print(json.dumps({"run_id": a.run_id, "refused": str(ex)}, indent=1))
+            return 1
+        out["recorded"] = [{k: v for k, v in r.items() if k != "nodes"} | {"nodes": len(r["nodes"])}
+                           for r in out["recorded"]]
+        print(json.dumps(out, indent=1))
+        return 1 if out["refused"] or not out["recorded"] else 0
+    if a.cmd == "verify-ci":
+        out = verify_ci(ROOT, download=a.download)
+        print(json.dumps(out, indent=1))
+        return 1 if out["problems"] else 0
     sys.path.insert(0, str(ROOT / "tools"))
     import requirement_map as M
     m = M.load(a.map or M.MAP)

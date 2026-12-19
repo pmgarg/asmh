@@ -33,6 +33,11 @@ def test_every_phase1_requirement_is_a_row_and_done_needs_an_executed_mapped_acc
                 assert a["positive"] and a["negative"] and set(a["positive"] + a["negative"]) <= set(a["executed_nodes"])
                 assert LV[a["provided_level"]] >= LV[a["required_level"]], r
                 assert all(e["commit"] and len(e["junit_sha256"]) == 64 for e in a["execution"]), r
+                # CP24 (stricter): every mapped node passed in a CI record; a LOCAL-only node never validates
+                assert set(a["nodes"]) <= set(a["ci_executed_nodes"]) and not a["local_only_nodes"], r
+                assert any(e["source"] == "CI" and e["ci"]["artifact_digest"] for e in a["execution"]), r
+        if any(a["local_only_nodes"] for a in r["acceptance_tests"]):
+            assert r["status"] not in ("EXECUTED", "VALIDATED") and r["reached"] not in ("EXECUTED", "VALIDATED"), r
         if any(not a["nodes"] for a in r["acceptance_tests"]) or not r["acceptance_tests"]:
             assert r["status"] != "VALIDATED" and any("no executable test" in x or "mapping" in x for x in r["reasons"]), r
         if r["status"] != "VALIDATED":

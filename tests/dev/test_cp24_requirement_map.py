@@ -157,10 +157,16 @@ class Repo:
         _git(self.root, "commit", "-q", "-m", msg, "--allow-empty")
         return _git(self.root, "rev-parse", "HEAD")
 
-    def junit(self, outcomes: dict[str, str], name: str = "junit-local.xml", provenance: bool = True,
+    _run = 1000
+
+    def junit(self, outcomes: dict[str, str], name: str | None = None, provenance: bool = True,
               commit: str | None = None) -> Path:
         """A pytest-shaped JUnit report of the given functions of tests/dev/test_x.py, with the provenance that
-        tools/run_tests.py embeds (commit, tree, dirty)."""
+        tools/run_tests.py embeds (commit, tree, dirty). Unnamed, it is written where ingest-ci stores the report of
+        shard 0 of a new CI run (ci-<run>-0.xml), so that `ingest` below records this very file (CP24)."""
+        if name is None:
+            Repo._run += 1
+            name = f"ci-{Repo._run}-0.xml"
         suite = ET.Element("testsuite", name="pytest", tests=str(len(outcomes)))
         if provenance:
             c = commit or _git(self.root, "rev-parse", "HEAD")
@@ -180,9 +186,36 @@ class Repo:
         ET.ElementTree(suite).write(p, encoding="utf-8")
         return p
 
-    def ingest(self, p: Path, **kw) -> dict:
+    def ingest(self, p: Path) -> dict:
+        """CP24: only CI records validate, so the report is recorded the way CI evidence is: served as artifact
+        test-results-0 of a GitHub Actions run (tests/dev/cp24_ci_fake.FakeGitHub, with the GITHUB_* values
+        tools/run_tests.py embeds in CI) and ingested by requirement_execution.ingest_ci for the commit the report
+        names. A shard refusal is raised (as ValueError)."""
+        import re as _re
         import requirement_execution as RE
-        return RE.ingest(p, root=self.root, record_path=self.root / "candidates/integration/phase1-requirement-execution.json", **kw)
+        from tests.dev.cp24_ci_fake import FakeGitHub
+        m = _re.fullmatch(r"ci-([0-9]+)-0\.xml", p.name)
+        if m:
+            run = int(m.group(1))
+        else:
+            Repo._run += 1
+            run = Repo._run
+        try:
+            prov = RE.read_embedded(p)
+        except ET.ParseError:
+            prov = {}
+        head = prov.get("asmh.commit") or _git(self.root, "rev-parse", "HEAD")
+        if all(prov.get(k) for k in RE.PROPS):
+            RE.embed(p, {**prov, "asmh.github_run_id": str(run), "asmh.github_run_attempt": "1",
+                         "asmh.github_sha": head, "asmh.github_repository": "pmgarg/asmh", "asmh.github_workflow": "ci"})
+        gh = FakeGitHub()
+        gh.add_run(run, head)
+        gh.add_shard(run, 0, p.read_bytes())
+        out = RE.ingest_ci(run, root=self.root, record_path=self.root / "candidates/integration/phase1-requirement-execution.json",
+                           fetch=gh, candidate=head)
+        if out["refused"]:
+            raise RE.CIRefused("; ".join(x["reason"] for x in out["refused"]))
+        return out["recorded"][0]
 
     def rows(self) -> dict[str, dict]:
         return {r["requirement"]: r for r in RC.checklist("1")}
@@ -212,7 +245,8 @@ def test_positive_exact_mapped_executed_test_is_validated_and_counted_done(repo)
     assert at["provided_level"] == "COMPOSED" and at["required_level"] == "COMPOSED"
     rec = at["execution"][0]
     assert rec["commit"] == _git(repo.root, "rev-parse", "HEAD") and len(rec["junit_sha256"]) == 64
-    assert rec["source"] == "LOCAL"                                      # builder evidence, labelled as such
+    assert rec["source"] == "CI" and rec["ci"]["artifact_digest"].startswith("sha256:")   # CP24: was LOCAL;
+    assert rec["verification"] == "CI (verify with tools/requirement_execution.py verify-ci)"  # now only CI validates
     c = RC.counts(list(repo.rows().values()))
     assert c["all"]["VALIDATED"] == 1 and c["all"]["DONE"] == 1 and sum(c["all"][t] for t in RC.STATUSES) == 4
     assert "ACCEPTED" not in RC.STATUSES
