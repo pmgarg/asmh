@@ -135,3 +135,38 @@ def test_at_nfr_se_03_scanner_probes(pi_image, tmp_path):  # noqa: F811
         scan_container(name, [secret])                                  # ABSENT: no container, no pass
     with pytest.raises(ValueError):
         scan_container(name, ["short"])                                 # EMPTY-ish: refused
+
+
+def test_at_nfr_se_03_an_unprivileged_scan_runs_as_root_through_sudo_or_fails_closed(pi_image, monkeypatch):  # noqa: F811
+    """The scan needs root on the sandbox host (container processes belong to root). Run by another user it runs
+    itself again as root through `sudo -n` (secrets on stdin, never argv) and finds what root finds; where sudo is not
+    allowed it reports the processes and files it could not read and never passes."""
+    from asmh.security import sandbox_scan
+    secret = "asmh-sudo-scan-" + _secrets.token_hex(12)
+    name = "asmh-scan-sudo-" + _secrets.token_hex(4)
+    code = f"import time\ns=''.join(reversed({secret[::-1]!r}))\ntime.sleep(120)\n"
+    r = subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "--network", "none", "asmh-pi-runtime:dev",
+                        "python3", "-c", code], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    try:
+        assert wait_for(lambda: subprocess.run(["docker", "top", name], capture_output=True).returncode == 0, 30)
+        import time
+        time.sleep(2)
+        really_root = os.geteuid() == 0
+        monkeypatch.setattr(sandbox_scan.os, "geteuid", lambda: 1000)       # this process as an ordinary user
+        if sandbox_scan._sudo_allowed():
+            seen = []
+            real = sandbox_scan.subprocess.run
+            monkeypatch.setattr(sandbox_scan.subprocess, "run", lambda cmd, **kw: seen.append((cmd, kw)) or real(cmd, **kw))
+            scan = sandbox_scan.scan_container(name, [secret])
+            assert scan["privilege"] == "sudo" and not scan["unreadable"], scan
+            assert any(h.startswith("memory:") and h.endswith("secret#0") for h in scan["memory"]), scan
+            root_cmd = [c for c, _ in seen if "asmh.security.sandbox_scan" in c]
+            assert root_cmd and secret not in " ".join(root_cmd[0]) and "-I" in root_cmd[0]   # never on argv
+        monkeypatch.setattr(sandbox_scan, "_sudo_allowed", lambda: False)
+        scan = sandbox_scan.scan_container(name, [secret])
+        assert scan["privilege"] == "unprivileged" and not scan["ok"]
+        if not really_root:
+            assert scan["unreadable"], scan                                   # not readable: reported, not passed
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)

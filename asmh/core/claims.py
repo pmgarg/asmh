@@ -147,6 +147,15 @@ def _not_admitted() -> dict[str, tuple[str, str]]:
 CLAIM_CONTROLS.update({k: v for k, v in _not_admitted().items() if k not in CLAIM_CONTROLS})
 
 GRANTED_USES: dict[str, tuple[str, str]] = {
+    "asmh/sched/trace_nodes.py::trace_node_versions": (
+        "NON_AUTHORITY", "checkpoint 24 (FR-DT-02): trace node currency for queries and audits; an APPROVAL node is "
+        "current only while GRANTED in its project; no decision is authorised by a trace node"),
+    "asmh/sched/trace_nodes.py::current": (
+        "NON_AUTHORITY", "inner function of trace_node_versions (same use: node currency for trace queries only)"),
+    "asmh/thread/trace_maintainer.py::plan": (
+        "NON_AUTHORITY", "checkpoint 24 (FR-DT-02): writes an `approves` trace link for a GRANTED SPEC approval that "
+        "binds exactly the requirement version (approval_binds_version); the link serves backward queries and audits "
+        "(TraceGraph.requirements_for); every gate re-checks its approvals and their binds itself"),
     "asmh/req/records.py::spec_quality_problem": (
         "AUTHORITY", "cp22 F-runtime-02 (C06.7): the REVIEW approval of the human REQUIREMENT_REVIEW verdict record is "
         "GRANTED by the record's reviewer and binds exactly the record and the CURRENT requirement-set digest"),

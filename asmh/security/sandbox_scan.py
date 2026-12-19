@@ -13,16 +13,21 @@ never from inside the sandbox, so nothing the sandbox runs can hide from or answ
   same bytes a core dump of the process holds.
 
 A secret is searched as its raw bytes and its base64 and hex forms. The scan needs the container engine and a host
-user that may read the container's processes (root on the sandbox host); it reports what it could not read
-(`unreadable`) instead of passing it. Trust: the secret values come from the caller (the security suite plants them
+user that may read the container's processes (root on the sandbox host). Run by any other user, the scan runs itself
+again as root through non-interactive sudo (`sudo -n`, the sandbox host's privilege path; the secrets go on stdin,
+never on a command line) when that is allowed; otherwise it reports what it could not read (`unreadable`) instead of
+passing it. Trust: the secret values come from the caller (the security suite plants them
 in the harness); the bytes searched come from the container engine and the host kernel, never from the sandbox.
 On a microVM sandbox (asmh.security.agent_vm, KVM runner) the memory dump is the VM's guest memory: not this module.
 """
 from __future__ import annotations
 
 import base64
+import json
 import os
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Iterable, Sequence
 
@@ -199,6 +204,43 @@ def scan_memory(pids: Sequence[int], ns: dict[bytes, str]) -> tuple[list[str], l
 
 def scan_container(name: str, secrets: Iterable[str | bytes], *, mounts: Iterable[str | Path] = (),
                    rounds: int = 5) -> dict:
+    """`_scan_container` as root: in this process when it is root, else through `sudo -n` when the host allows it,
+    else in this process (whatever it cannot read is reported unreadable: the scan fails closed, never passes)."""
+    secrets, mounts = list(secrets), [str(m) for m in mounts]
+    needles(secrets)                                 # a too-short or empty secret is refused here, as before
+    if os.geteuid() != 0 and _sudo_allowed():
+        return _scan_as_root(name, secrets, mounts, rounds)
+    out = _scan_container(name, secrets, mounts=mounts, rounds=rounds)
+    out["privilege"] = "root" if os.geteuid() == 0 else "unprivileged"
+    return out
+
+
+def _sudo_allowed() -> bool:
+    sudo = shutil.which("sudo")
+    if not sudo:
+        return False
+    try:
+        return subprocess.run([sudo, "-n", "true"], capture_output=True, timeout=20).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _scan_as_root(name: str, secrets: list, mounts: list[str], rounds: int) -> dict:
+    """The same module, run by root under `python -I` (no environment, user site or working directory on its
+    path); the request (container, secrets, mounts) goes on stdin. A child that fails is an error, never a pass."""
+    req = {"name": name, "rounds": rounds, "mounts": mounts, "docker": DOCKER,
+           "secrets": [base64.b64encode(x if isinstance(x, bytes) else x.encode()).decode() for x in secrets]}
+    r = subprocess.run([shutil.which("sudo"), "-n", sys.executable, "-I", "-m", "asmh.security.sandbox_scan"],
+                       input=json.dumps(req), capture_output=True, text=True, timeout=1800)
+    if r.returncode != 0:
+        raise RuntimeError(f"the root secret scan failed (rc {r.returncode}): {r.stderr.strip()[-400:]}")
+    out = json.loads(r.stdout)
+    out["privilege"] = "sudo"
+    return out
+
+
+def _scan_container(name: str, secrets: Iterable[str | bytes], *, mounts: Iterable[str | Path] = (),
+                    rounds: int = 5) -> dict:
     """The three scans of one running container sandbox. `found` empty and `unreadable` empty is a pass.
     Processes are listed again after each pass and any process that started meanwhile is scanned too (up to
     `rounds` passes); a process that exited before it could be read holds nothing and is listed under `exited`;
@@ -235,6 +277,20 @@ def scan_container(name: str, secrets: Iterable[str | bytes], *, mounts: Iterabl
     return {"container": name, "pids": done, "exited": exited, "found": sorted(fs + env + mem), "filesystem": fs,
             "environment": env, "memory": mem, "memory_bytes": scanned, "unreadable": unreadable,
             "ok": not (fs or env or mem) and not unreadable}
+
+
+def _main() -> int:
+    global DOCKER
+    req = json.loads(sys.stdin.read())
+    DOCKER = req.get("docker") or DOCKER
+    out = _scan_container(req["name"], [base64.b64decode(x) for x in req["secrets"]], mounts=req["mounts"],
+                          rounds=int(req["rounds"]))
+    sys.stdout.write(json.dumps(out))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())
 
 
 __all__ = ["scan_container", "scan_filesystem", "scan_environment", "scan_memory", "scan_paths", "container_pids",
