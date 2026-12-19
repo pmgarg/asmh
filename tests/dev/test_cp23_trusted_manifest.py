@@ -79,7 +79,12 @@ def build_wheel(version: str = "1.0", core: bytes = b"def main():\n    return 't
 
 
 def lock_text(sha: str, version: str = "1.0") -> str:
-    return ('version = 1\nrevision = 3\n\n[[package]]\nname = "proj"\nversion = "0.0.0"\nsource = { editable = "." }\n'
+    # checkpoint 24 (CP23-02, setup only): a lock uv could write -- requires-python, the project's edge to tinypkg and
+    # its requirement record -- since the identity now derives the expected installation from the lock's closure
+    py = f"=={sys.version_info[0]}.{sys.version_info[1]}.*"
+    return (f'version = 1\nrevision = 3\nrequires-python = "{py}"\n\n[[package]]\nname = "proj"\nversion = "0.0.0"\n'
+            'source = { editable = "." }\ndependencies = [\n    { name = "tinypkg" },\n]\n\n[package.metadata]\n'
+            f'requires-dist = [{{ name = "tinypkg", specifier = "=={version}" }}]\n'
             '\n[[package]]\nname = "tinypkg"\n'
             f'version = "{version}"\nsource = {{ registry = "https://pypi.org/simple" }}\n'
             f'wheels = [\n    {{ url = "https://files.example.invalid/tinypkg-{version}-py3-none-any.whl", '
@@ -119,7 +124,8 @@ class Env:
         self.wheel = build_wheel()
         self.sha = hashlib.sha256(self.wheel).hexdigest()
         (self.repo / "uv.lock").write_text(lock_text(self.sha))
-        (self.repo / "pyproject.toml").write_text('[project]\nname = "proj"\nversion = "0.0.0"\n')
+        (self.repo / "pyproject.toml").write_text('[project]\nname = "proj"\nversion = "0.0.0"\n'
+                                                  'dependencies = ["tinypkg==1.0"]\n')
         (self.store / f"{self.sha}.whl").write_bytes(self.wheel)
         base = Path(os.path.realpath(getattr(sys, "_base_executable", None) or sys.executable))
         (self.prefix / "pyvenv.cfg").write_text(f"home = {base.parent}\ninclude-system-site-packages = false\n"
@@ -128,6 +134,9 @@ class Env:
             (self.prefix / "bin" / n).symlink_to(base)
         (self.prefix / "lib64").symlink_to("lib")
         install(self.site, self.prefix, self.wheel)
+        # checkpoint 24 (CP23-02, setup only): `uv sync` installs the project itself, editable (metadata only)
+        from tests.dev.test_cp24_identity_closure import install_editable
+        install_editable(self.site, self.repo)
 
     def problems(self, **kw) -> list[str]:
         """environment_problems on the synthetic venv; the manifest arguments are passed where the API has them

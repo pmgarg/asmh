@@ -345,7 +345,7 @@ def test_a_loader_variable_is_refused(rt, tmp_path, var, value):
     refused_at_begin(rt, tmp_path / "st", f"${var}", env={var: value})
 
 
-def test_sys_path_loaded_modules_and_output_locations_are_checked(rt, tmp_path):
+def test_sys_path_loaded_modules_and_output_locations_are_checked(rt, tmp_path, monkeypatch):
     ei = EI()
     co = rt.checkout
     tracked = ei.tracked_paths(co)
@@ -354,6 +354,10 @@ def test_sys_path_loaded_modules_and_output_locations_are_checked(rt, tmp_path):
     ident = lambda **kw: ei.interpreter_identity(co, **{"sys_path": [str(co)], "modules": {}, "environ": {},  # noqa: E731
                                                        "_tracked": tracked, "environment_site_dirs": [],
                                                        **kw})["unexpected"]
+    # checkpoint 24 (CP23-02): no site directory at all is itself refused now (before, `[]` skipped the environment);
+    # these checks stay isolated from it exactly as before by stubbing the environment verification
+    assert any("no site directory to verify" in u for u in ident())
+    monkeypatch.setattr(ei, "environment_problems", lambda *a, **k: [])
     assert ident() == []
     (co / ".hypothesis").mkdir(exist_ok=True)
     assert any(".hypothesis" in u for u in ident(sys_path=[str(co), str(co / ".hypothesis")]))   # output dir
