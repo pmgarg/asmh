@@ -32,7 +32,9 @@ TOOL = ROOT / "tools" / "runner_separation_canary.py"
 ENV = "ASMH_PAID_STATE_PATHS"
 PAID_UID, FREE_UID = 4242, 65534
 SECRET = "CANARY-SECRET-cp24-v7-0123456789"         # synthetic: must never appear in the canary's output
-PY = shutil.which("python3") or sys.executable
+# The canary is stdlib-only and runs as another uid, which cannot exec a venv interpreter under the runner's private
+# work directory (/home/runner is 0750 on GitHub runners): use the system interpreter, as the workflow step does.
+PY = next((p for p in ("/usr/bin/python3", "/bin/python3") if os.access(p, os.X_OK)), None) or sys.executable
 
 
 def _sudo() -> list[str]:
