@@ -794,7 +794,10 @@ class Conductor:
                     if a.state == "REQUESTED" and a.data.get("project_id") == self.project_id]
 
     def _answer_approvals(self) -> list[str]:
-        out = []
+        # CP23-04: a requirement review decision recorded but not (fully) settled (a crash, an error) is settled from
+        # C's store before anyone is asked: the same current ask never needs a second human decision
+        settle = getattr(getattr(self.cp, "requirements", None), "reconcile_quality_reviews", None)
+        out = list(settle(self.project_id)) if settle is not None else []
         # C06.7 (checkpoint 23 B2): the human REQUIREMENT_REVIEW of the set is asked first, and a SPEC approval is not
         # put to anyone while that review does not allow it (B's A01 would refuse the grant): it is asked once the
         # review is granted, never answered on the way there
@@ -876,7 +879,8 @@ class Conductor:
             else:
                 rid, apr = self.cp.requirements.record_quality_review(
                     a["project_id"], reviewer=who, verdicts=d.verdicts, review_id=str(subj.get("id")),
-                    notes=d.reason, idempotency_key=f"requirement-review-decide:{subj.get('id')}")
+                    notes=d.reason, idempotency_key=f"requirement-review-decide:{subj.get('id')}",
+                    grant=bool(d.grant))    # CP23-04: the human's grant intent is kept with the recorded decision
         except AsmhError as exc:
             return f"left open {a['id']}: requirement review decision by {who.get('id')} refused: {exc}"[:2000]
         if apr != a["id"]:

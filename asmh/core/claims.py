@@ -177,9 +177,15 @@ GRANTED_USES: dict[str, tuple[str, str]] = {
     "asmh/sched/waits.py::dispose": (
         "NON_AUTHORITY", "checkpoint 23 pass 2 P3-RV-07: bookkeeping only: marks a wait whose OWN decided ask "
         "(GRANTED/DENIED, via _own_ask) its controller already used; nothing is authorised by it"),
-    "asmh/req/service.py::ensure_quality_review": (
+    "asmh/req/service.py::_ensure_quality_review": (
         "NON_AUTHORITY", "trigger only (checkpoint 23 B2): a review of the current set whose REVIEW approval is "
         "REQUESTED, GRANTED or DENIED is not opened again; nothing is authorised by it"),
+    "asmh/req/service.py::_apply_settlement": (
+        "AUTHORITY", "CP23-04: settles a recorded requirement review decision; before its first effect the ask must be "
+        "REQUESTED, unexpired, the newest ask of the CURRENT set's review, binding exactly the recorded binds_digest "
+        "and the record's review_binding, and the kept signed decision must re-verify for exactly that ask against the "
+        "reviewer register (ACTIVE key); an ask already GRANTED/DENIED only counts as this decision's own effect when "
+        "decided by exactly the record's reviewer the way the decision says (idempotent replay), never as authority"),
     "asmh/sched/waits.py::_release": (
         "AUTHORITY", "checkpoint 23 F-core-03 / Fverify-05: a persistent wait is RELEASED only by its OWN escalation "
                      "(WaitBounds._own_ask: kind ESCALATION, project, subject = the wait record, target, binds = the "
