@@ -7,6 +7,7 @@ import pytest
 from asmh.core.api import ValidationError
 from asmh.verify.recovery import CONTROLLER, RECOVERY_GUARDS, DiagnosisBook, FailureFacts
 from tests.dev.test_verify_recovery import PROJECT, TASK, facts
+from tests.dev.k5_fixtures import k5_task
 
 
 # ------------------------------------------------------------------ persisted current diagnosis (restart)
@@ -18,7 +19,7 @@ def test_current_diagnosis_survives_a_control_plane_restart(tmp_path):
     g = {p: (lambda ctx: True) for p in preds}
     s = SqliteStateStore(tmp_path / "state.db")
     eng = TransitionEngine(s, guards=g, effects={})
-    eng.create("task", TASK, project_id=PROJECT, actor=CONTROLLER, idempotency_key="c", data={"kind": "IMPLEMENTATION"})
+    eng.create("task", TASK, project_id=PROJECT, actor=CONTROLLER, idempotency_key="c", data=k5_task(**{"kind": "IMPLEMENTATION"}))
     b = DiagnosisBook(PROJECT, lambda: "2026-12-12T11:00:00Z", engine=eng)
     f = facts(failures=())
     b.record(f)                                   # UNKNOWN -> DIAGNOSE
@@ -42,7 +43,7 @@ def test_unknown_budget_survives_a_restart(tmp_path):
     g = {p: (lambda ctx: True) for p in preds}
     s = SqliteStateStore(tmp_path / "state.db")
     eng = TransitionEngine(s, guards=g, effects={})
-    eng.create("task", TASK, project_id=PROJECT, actor=CONTROLLER, idempotency_key="c", data={"kind": "IMPLEMENTATION"})
+    eng.create("task", TASK, project_id=PROJECT, actor=CONTROLLER, idempotency_key="c", data=k5_task(**{"kind": "IMPLEMENTATION"}))
     b = DiagnosisBook(PROJECT, lambda: "2026-12-12T11:00:00Z", engine=eng)
     b.record(facts(failures=()))                  # UNKNOWN 1
     b.record(facts(attempt=2))                    # REPAIR

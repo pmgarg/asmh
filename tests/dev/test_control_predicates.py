@@ -12,6 +12,7 @@ from asmh.core.transitions import Command, GuardContext, ReadView, TransitionEng
 from asmh.policy.api import Directory
 from asmh.sched.convergence import RECORD, ProjectCapabilities
 from asmh.sched.predicates import RETIREMENT_STEPS, ControlPredicates, research_depth
+from tests.dev.k5_fixtures import k5_entity
 
 K2 = k2()
 DIR = Directory({"olivia": {"kind": "human", "roles": ["owner"]}, "otto": {"kind": "human", "roles": ["operator"]},
@@ -31,7 +32,7 @@ class World:
                                        "budget": {"tokens": 100000, "cost_usd": 5.0, "wall_seconds": 36000}})
 
     def put(self, machine, eid, data, state=None):
-        self.engine.create(machine, eid, project_id=self.prj, actor=SVC, idempotency_key="c", data=data)
+        self.engine.create(machine, eid, project_id=self.prj, actor=SVC, idempotency_key="c", data=k5_entity(machine, data))
         if state is not None:
             self.patch(machine, eid, state=state)
         return eid
@@ -236,7 +237,7 @@ def test_depth_selector_c09_1(report, approved, verified, level):
 
 def test_a_paper_based_approved_requirement_needs_level_3():
     w = World()
-    w.put("requirement", new_id("req"), {"project_id": w.prj, "source_refs": [{"kind": "EQUATION", "value": "3"}]},
+    w.put("requirement", new_id("req"), {"project_id": w.prj, "source_refs": [{"source_id": "paper-1", "kind": "EQUATION", "value": "3"}]},
           state="APPROVED")
     with w.store.read() as u:
         assert research_depth(ReadView(u), w.prj, discovery_approved=lambda: True,

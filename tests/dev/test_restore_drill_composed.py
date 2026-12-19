@@ -14,6 +14,7 @@ from asmh.core.api import InMemoryStateStore, SqliteStateStore, ValidationError,
 from asmh.security.api import BackupSchedule
 from asmh.security.restore import BACKUP_RECORD, DAY_S, DRILL_RECORD
 from tests.dev.test_integration_flow import SVC, Clock, Platform
+from tests.dev.k5_fixtures import k5_project
 
 
 @pytest.fixture
@@ -24,8 +25,8 @@ def plane(tmp_path):
     p = Platform(store, clock)
     pid = new_id("prj")
     p.eng.create("project", pid, project_id=pid, actor=SVC, idempotency_key="c",
-                 data={"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}})
+                 data=k5_project(**{"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}}))
     ev = tmp_path / "live" / "evidence.db"
     with sqlite3.connect(ev) as c:
         c.execute("CREATE TABLE evidence (id TEXT PRIMARY KEY, envelope TEXT)")

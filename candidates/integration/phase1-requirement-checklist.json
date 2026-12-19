@@ -5065,9 +5065,9 @@
    },
    "unregistered_stories": [],
    "status": "PARTIAL",
-   "blocked_on": "CODE",
+   "blocked_on": "CR",
    "open_reasons": [
-    "per-AT pass: functionality missing: the core-entity projections are not validated against the K5 entity schemas on write (task, execution_run, project, requirement and approval projections do not validate) and no version-history query API exists (prior versions are only in the event log)",
+    "per-AT pass: every core-entity write is validated against its K5 schema (fail closed, logged, nothing committed) and StateStore.entity_history/entity_version return every prior version from the event log (tests/dev/test_at_fr_dt_01.py); two frozen-schema conflicts are exempted only pending the owner's decision on cp24/CR-DRAFT-DT-01.md: execution_run's runtime/model/policy_bundle/config_digest/context_bundle_digest are required from creation though K2 creates the run REQUESTED before they are known, and a rule-denied (W02 non_waivable) waiver has no human approver",
     "acceptance test AT-FR-DT-01 is not mapped to any test"
    ],
    "acceptance_tests": [

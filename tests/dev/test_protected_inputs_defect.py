@@ -8,15 +8,16 @@ from asmh.verify.api import CONTROLLER
 from asmh.verify.protected_store import ProtectedTestStore
 from tests.dev.test_integration_flow import PROJECT_BUDGET, Platform, store  # noqa: F401
 from tests.dev.test_runflow import MODEL
+from tests.dev.k5_fixtures import k5_project
 
 
 def test_an_evaluation_scan_refuses_a_caller_supplied_empty_collection(store):
     p = Platform(store)
     p.prj = new_id("prj")
     p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER, idempotency_key="c",
-                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                 data=k5_project(**{"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
                        "budget": PROJECT_BUDGET, "evaluation": {"protocol_digest": "sha256:" + "1" * 64,
-                                                                "trial_id": "T-1", "arm": "F", "slice": "SLICE-1"}})
+                                                                "trial_id": "T-1", "arm": "F", "slice": "SLICE-1"}}))
     ps = ProtectedTestStore(p.prj, lambda: "2026-12-14T09:00:00Z")
     with pytest.raises(PolicyDenied):           # CP17-05: refused for an evaluation project at the declaration
         declare_protected_inputs(p.eng, p.prj, qa_reference=[], grader_material=[],

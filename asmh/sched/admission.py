@@ -62,7 +62,7 @@ from asmh.arch.api import current_design_record
 from asmh.sched.design_stage import compilation_of, current_cli_only_criteria
 from asmh.sched.integration.controller import BASELINE_RECORD as VERIFIED_BASELINE
 from asmh.sched.planning import build_task_errors
-from asmh.sched.project import approved_requirement_refs
+from asmh.sched.project import MAX_ATTEMPTS, approved_requirement_refs
 from asmh.sched.scheduler import criterion_requirement, task_kinds
 
 PROPOSAL = "task_graph.update"
@@ -321,19 +321,26 @@ class PlannerAdmission:
         if errs:
             raise Rejected(errs)
         items = []
+        request_ref = project.data.get("request_ref") if project is not None else None
         for a in body["add_tasks"]:
             kind = a["kind"]
+            basis = {"kind": "PROJECT_REQUEST" if kind in self.pre_spec and not a["requirement_refs"]
+                     else "APPROVED_REQUIREMENTS"}
+            if basis["kind"] == "PROJECT_REQUEST" and isinstance(request_ref, Mapping):
+                basis["request_ref"] = thaw(request_ref)          # K5 AUTH-1: the accepted request (FR-DT-01)
             items.append(("task", ids[a["client_ref"]], freeze({
                 "kind": kind, "role": a["role"], "objective": a["objective"],
                 "completion_check": a["completion_check"], "client_ref": a["client_ref"],
-                "authorization_basis": {"kind": "PROJECT_REQUEST" if kind in self.pre_spec and
-                                        not a["requirement_refs"] else "APPROVED_REQUIREMENTS"},
+                "authorization_basis": basis,
                 "requirement_refs": a["requirement_refs"],
                 "acceptance_criteria_refs": a.get("acceptance_criteria_refs", []),
                 "depends_on": [ids.get(x, x) for x in a["depends_on"]],
                 "interface_refs": a.get("interface_refs", []), "required_policies": a["required_policies"],
                 "risk_class": effective_risk(a["risk_class"], project_risk), "budget": a["budget"], "workspace": WORKSPACE[a["role"]],
-                "created_by": planner.entity_id, "attempt": 0})))
+                # K5 principal: the planner task's agent role that proposed it (FR-DT-01); attempt 0 of the LLD
+                # C03.4 default
+                "created_by": {"id": planner.entity_id, "kind": "agent_role"}, "attempt": 0,
+                "max_attempts": MAX_ATTEMPTS})))
         return [ids[r] for r in refs], items
 
     def _task_errors(self, view, a, objectives, approved, request_ok, cli_only=frozenset()) -> list[str]:

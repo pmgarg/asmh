@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from asmh.core.entities import EntitySchemaViolation
+
 from asmh.core.api import BudgetExhausted, Conflict, PreconditionFailed, ReadView, budget_account, new_id
 from asmh.core.transitions import rebuild
 from asmh.sched.budget import BudgetControl
@@ -18,7 +20,7 @@ def world(store, project_budget=None, **guards):
     ctl = BudgetControl(w.eng)
     w.eng.guards.update(ctl.guards() if "budget_reserved" not in guards else {})
     if project_budget is not False:
-        w.put("project", PRJ, "BUILD", {"budget": project_budget or {"tokens": 5000, "cost_usd": 5.0,
+        w.put("project", PRJ, "IMPLEMENTATION", {"budget": project_budget or {"tokens": 5000, "cost_usd": 5.0,
                                                                      "wall_seconds": 3600}})
     return w, ctl
 
@@ -86,7 +88,16 @@ def test_actual_spend_over_the_reservation_is_booked_and_stops_the_next_call(sto
 @pytest.mark.parametrize("missing", ["project", "task"])
 def test_no_budget_means_no_spend(store, missing):
     w, ctl = world(store, False if missing == "project" else None)
-    _, r = running(w, budget=None if missing == "task" else BUDGET)
+    if missing == "task":
+        # FR-DT-01: a K5 task always records a budget, so a task without one is refused at write; a task granted
+        # nothing (a zero budget, what a control-plane task of an unbudgeted project records) spends nothing
+        with pytest.raises(EntitySchemaViolation):
+            running(w, budget=None)
+        _, r = running(w, budget={"tokens": 0, "cost_usd": 0, "wall_seconds": 0})
+        with pytest.raises(BudgetExhausted):
+            ctl.ledger.reserve(r, {"tokens": 1}, purpose="model", idempotency_key="a")
+        return
+    _, r = running(w, budget=BUDGET)
     with pytest.raises(BudgetExhausted, match="no budget set"):
         ctl.ledger.reserve(r, {"tokens": 1}, purpose="model", idempotency_key="a")
 
@@ -123,7 +134,8 @@ def test_lease_needs_headroom_for_the_first_call(store):
     assert w.get("task", t).state == "LEASED"
 
 
-@pytest.mark.parametrize("project_budget,task_budget", [(False, BUDGET), (None, None)])
+@pytest.mark.parametrize("project_budget,task_budget", [(False, BUDGET),
+                                                       (None, {"tokens": 0, "cost_usd": 0, "wall_seconds": 0})])
 def test_no_budget_no_lease(store, project_budget, task_budget):
     w, _ = world(store, project_budget)
     t = w.task("READY", budget=task_budget)

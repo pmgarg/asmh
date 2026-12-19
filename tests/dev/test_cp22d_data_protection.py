@@ -22,6 +22,7 @@ from tests.dev.conftest import *  # noqa: F401,F403
 from tests.dev.test_integration_flow import Clock, Platform, store  # noqa: F401 (fixture)
 from tests.dev.test_production_runner import conducted  # noqa: F401 (fixture)
 from tests.dev.test_trial_results import p  # noqa: F401 (fixture: the protocol)
+from tests.dev.k5_fixtures import k5_project
 
 CUSTODIAN_KEY = bytes(range(32))           # synthetic test key (never a deployment key)
 
@@ -36,8 +37,8 @@ def plane(tmp_path, identity_keys):
     p = Platform(store, Clock())
     pid = new_id("prj")
     p.eng.create("project", pid, project_id=pid, actor=SVC, idempotency_key="c",
-                 data={"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}})
+                 data=k5_project(**{"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}}))
     signer = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST)
     return p, pid, signer, tmp_path
 

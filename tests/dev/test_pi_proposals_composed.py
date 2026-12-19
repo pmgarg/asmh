@@ -22,6 +22,7 @@ from tests.dev.stage_fixtures import as_this_run
 from tests.dev.test_integration_flow import SVC, Clock, discovery_report, fire_project
 from tests.dev.test_pi_composed import BUDGET, PiPlatform, pi_image, wait_for  # noqa: F401 (fixture)
 from tests.dev.test_runflow import MODEL
+from tests.dev.k5_fixtures import k5_project
 
 REQUEST = "Build an expense approval API: employees submit expenses, their manager approves or rejects them."
 PROFILE_DOC = {**MODEL, "data_class_permissions": ["SPEC", "SOURCE_CODE", "PROJECT_MEMORY", "TEST_DATA"],
@@ -71,8 +72,8 @@ def to_discovery(p):
         "artifact_type": "PROJECT_REQUEST", "project_id": p.prj, "status": "ACCEPTED", "title": "Expense approval",
         "text": REQUEST}, project_id=p.prj, actor=SVC, idempotency_key="req"))
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
-                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": BUDGET, "kind": "GREENFIELD", "request_ref": ref})
+                 data=k5_project(**{"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": BUDGET, "kind": "GREENFIELD", "request_ref": ref}))
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     t = p.task_of("DISCOVERY")

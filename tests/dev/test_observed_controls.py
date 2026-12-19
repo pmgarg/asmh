@@ -16,6 +16,7 @@ from asmh.security import agent_vm as av
 from asmh.security.api import (FIRECRACKER_SHA256, KERNEL_SHA256, OBSERVABLE_CONTROLS, IsolationRecorder,
                                observed_controls)
 from tests.dev.policy_fixtures import PRJ, action_input, copy_base, set_meta, sign
+from tests.dev.k5_fixtures import k5_run, k5_task
 
 ACT = {"id": "t", "kind": "service"}
 PROTECTED = ["/srv/asmh/protected"]
@@ -50,8 +51,8 @@ def world(policy_trust, policy_keys, tmp_path):
 
 def a_run(eng, exposed=("/srv/runs/r1/ws", "/srv/runs/r1/sock", "/srv/runs/r1/sock/model.sock")):
     tid, rid = new_id("tsk"), new_id("run")
-    eng.create("task", tid, project_id=PRJ, actor=ACT, idempotency_key="k", data={"role": "builder"})
-    eng.create("execution_run", rid, project_id=PRJ, actor=ACT, idempotency_key="k", data={"task_id": tid})
+    eng.create("task", tid, project_id=PRJ, actor=ACT, idempotency_key="k", data=k5_task(**{"role": "builder"}))
+    eng.create("execution_run", rid, project_id=PRJ, actor=ACT, idempotency_key="k", data=k5_run(tid, **{"task_id": tid}))
     rec = IsolationRecorder(eng)
     rec.write(rid, {**exited(exposed), "status": "BOOTING"})
     rec.write(rid, exited(exposed))
@@ -179,8 +180,8 @@ def test_isolation_record_not_written_by_the_sandbox_manager_or_not_microvm_lose
 def test_a_run_with_no_isolation_record_has_no_isolation_controls(world):
     eng, pol, _ = world
     tid, rid = new_id("tsk"), new_id("run")
-    eng.create("task", tid, project_id=PRJ, actor=ACT, idempotency_key="k", data={"role": "builder"})
-    eng.create("execution_run", rid, project_id=PRJ, actor=ACT, idempotency_key="k", data={"task_id": tid})
+    eng.create("task", tid, project_id=PRJ, actor=ACT, idempotency_key="k", data=k5_task(**{"role": "builder"}))
+    eng.create("execution_run", rid, project_id=PRJ, actor=ACT, idempotency_key="k", data=k5_run(tid, **{"task_id": tid}))
     decide(pol, rid)
     assert obs(eng, [rid])["controls"] == ["policy_floor"]
     assert observed_controls(eng, [], protected_roots=PROTECTED, secret_paths=SECRETS)["controls"] == []

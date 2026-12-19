@@ -35,6 +35,7 @@ from tests.dev.test_integration_flow import (
 )
 from tests.dev.test_requirements_composed import body as derive_body
 from tests.dev.test_requirements_composed import design_task
+from tests.dev.k5_fixtures import k5_project
 
 SRC = [{"source_id": "request", "kind": "SECTION", "value": "S1"}]
 
@@ -153,9 +154,9 @@ def test_discovery_is_judged_brownfield_from_committed_project_data(p):
             "artifact_type": "PROJECT_REQUEST", "project_id": p.prj, "status": "ACCEPTED", "text": "Expenses."},
             project_id=p.prj, actor=SVC, idempotency_key="req"))
         p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
-                     data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                     data=k5_project(**{"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
                            "kind": kind, "budget": {"tokens": 10**7, "cost_usd": 100.0, "wall_seconds": 10**6},
-                           "request_ref": ref})
+                           "request_ref": ref}))
         fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
         p.tick()
         disc = [t for t in p.tasks("DISCOVERY") if t.data.get("project_id") == p.prj][0]

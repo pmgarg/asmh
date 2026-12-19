@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import pytest
 
+from asmh.core.entities import EntitySchemaViolation
 from asmh.core.interfaces import Conflict, PreconditionFailed, new_id
 from asmh.core.statemachines import k2
 from asmh.core.store import InMemoryStateStore, SqliteStateStore
 from asmh.core.transitions import Command, TransitionEngine, pair_consistent, rebuild
 from asmh.sched.leases import LeaseManager
 from asmh.sched.task_effects import TaskRunEffects, resumable
+from tests.dev.k5_fixtures import k5_entity
 
 K2 = k2()
 ACTOR = {"id": "scheduler", "kind": "service"}
@@ -61,11 +63,11 @@ class World:
         cur = self.get(machine, eid)
         if cur is None:
             self.eng.create(machine, eid, project_id=project, actor=ACTOR, idempotency_key="c",
-                            data={"project_id": project, **data})
+                            data=k5_entity(machine, {"project_id": project, **data}))
             cur = self.get(machine, eid)
         with self.store.transaction() as u:
             self.eng._write_entity(u, Command(machine, eid, "", 0, ACTOR, "", project), machine, eid, state,
-                                   {**dict(cur.data), **data}, cur.version, causation_id=None, note="fixture")
+                                   k5_entity(machine, {**dict(cur.data), **data}, state), cur.version, causation_id=None, note="fixture")
         return eid
 
     def task(self, state="PENDING", run_state=None, project=PRJ, **data):
@@ -112,7 +114,9 @@ def _fire_listed(src, tid):
                 w.fire("execution_run", w.get("task", t).data["current_run_id"], "R11")
                 res = w.get("task", t)
             else:
-                res = w.fire("task", t, tid, guard_inputs={"failure_class": FACTS[tid]} if tid in FACTS else {})
+                res = w.fire("task", t, tid, guard_inputs={"failure_class": FACTS[tid]} if tid in FACTS else {},
+                             # FR-DT-01: a K5 SUSPENDED task records why (every production T07 names its reason)
+                             **({"payload": {"reason": "LOOP_DETECTED"}} if tid == "T07" else {}))
         except (Conflict, PreconditionFailed):
             continue
         if res.state == TASK_T[tid].to:
@@ -146,6 +150,18 @@ def test_all_144_task_state_pairs():
             assert rejections(w.store, t), f"{s}->{d} rejection not logged"
         checked += 1
     assert checked == 144
+
+
+def test_a_suspension_without_a_reason_is_refused_by_the_k5_task_schema(store):
+    """FR-DT-01: K5 task requires suspension_reason on a SUSPENDED task; a T07 that names none commits nothing and
+    the refusal is logged."""
+    w = World(store)
+    t = w.task("RUNNING", "RUNNING", lease_token=1, lease_id="x#1", lease_expires=2000.0)
+    before = w.get("task", t)
+    with pytest.raises(EntitySchemaViolation, match="suspension_reason"):
+        w.fire("task", t, "T07")
+    assert w.get("task", t) == before and rejections(w.store, t)
+    assert w.fire("task", t, "T07", payload={"reason": "LOOP_DETECTED"}).state == "SUSPENDED"
 
 
 def test_run_machine_table_and_illegal_run_transitions(store):
@@ -203,7 +219,11 @@ def test_new_run_records_the_execution_profile_of_an_assurance_job_or_the_lease_
     b = w.task("READY", kind="IMPLEMENTATION")
     w.fire("task", b, "T03")
     assert "profile" not in w.get("execution_run", w.get("task", b).data["current_run_id"]).data
-    bad = w.task("READY", kind="VERIFICATION_JOB", assurance_type="UNKNOWN")
+    # FR-DT-01: an assurance job of a type K5 does not know is refused at write and nothing is committed
+    with pytest.raises(EntitySchemaViolation, match="assurance_type"):
+        w.task("READY", kind="VERIFICATION_JOB", assurance_type="UNKNOWN")
+    # a K5 assurance type the profile table does not map: the empty answer fails the lease closed
+    bad = w.task("READY", kind="VERIFICATION_JOB", assurance_type="SEMANTIC_JUDGE")
     with pytest.raises(Conflict, match="no execution profile"):
         w.fire("task", bad, "T03")
     assert w.get("task", bad).state == "READY"

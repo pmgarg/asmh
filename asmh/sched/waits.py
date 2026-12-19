@@ -48,7 +48,7 @@ from typing import Any, Callable, Mapping
 
 from asmh.core.api import Conflict, NotFound, ReadView, new_id, record_digest, thaw
 from asmh.policy.api import escalation_in_transaction
-from asmh.sched.project import CONTROL_PLANE
+from asmh.sched.project import CONTROL_PLANE, hold_fields
 
 WAIT_RECORD = "persistent_wait"
 WAIT_SUBJECT = "persistent_wait"        # subject type of the owner's ESCALATION approval (binds: wait_binds)
@@ -413,8 +413,7 @@ class WaitBounds:
         prj = ctx.view.projection("project", project_id)
         if prj is not None and not prj.data.get("on_hold") and self._holds(data):
             ctx.put_entity("project", project_id, prj.state,
-                           {**thaw(prj.data), "on_hold": True,
-                            "hold_reason": data.get("hold_reason") or f"{WAIT_HOLD}: {data['key']}"},
+                           {**thaw(prj.data), **hold_fields(data.get("hold_reason") or f"{WAIT_HOLD}: {data['key']}")},
                            prj.version)
         esc = data["escalation"]
         escalation_in_transaction(ctx, esc["approval"], subject=(WAIT_SUBJECT, rid),

@@ -12,6 +12,8 @@ from hypothesis import HealthCheck, event, given, settings, strategies as st
 from tests.dev.k1_support import POLICY_BUNDLE
 from tests.dev.test_integration_flow import (RUN_KEYS, Clock, Platform, ProposalDecider, _b2_call, _policy_engine,
                                              run_task, to_implementation)
+from asmh.core.entities import EntitySchemaViolation
+from tests.dev.k5_fixtures import k5_entity, k5_project, k5_task
 
 WORK = "/work/repo"
 
@@ -296,8 +298,8 @@ def _a_engine(store, *, t0=1_800_000_000.0):
         from asmh.core.api import new_id
         n = sum(1 for r in ctx.view.projections("execution_run") if r.data.get("task_id") == ctx.entity_id)
         r = new_id("run", ms=1, rand=(ctx.entity_id[-6:] + f"{n:04d}").encode()[:10])
-        ctx.put_entity("execution_run", r, "REQUESTED", {"task_id": ctx.entity_id,
-                                                         "project_id": ctx.command.project_id}, 0)
+        ctx.put_entity("execution_run", r, "REQUESTED", k5_entity("execution_run", {"task_id": ctx.entity_id,
+                                                         "project_id": ctx.command.project_id}, "REQUESTED"), 0)
         ctx.patch(current_run_id=r)
     effects["run.create_or_resume"] = create_run
     eng = TransitionEngine(store, guards=guards, effects=effects)
@@ -348,8 +350,8 @@ def _issue(eng, prj, call):
     try:
         if call[0] == "create":
             r = eng.create("task", call[1], project_id=prj, actor=SVC, idempotency_key=call[2],
-                           data={"kind": "PLANNING", "role": "planner", "workspace": "ro", "depends_on": [],
-                                 "authorization_basis": {"kind": "PROJECT_REQUEST"}})
+                           data=k5_task(**{"kind": "PLANNING", "role": "planner", "workspace": "ro", "depends_on": [],
+                                 "authorization_basis": {"kind": "PROJECT_REQUEST"}}))
         elif call[0] == "record":
             r = eng.put_record("note", call[1].replace("tsk_", "art_"), {"about": call[1], "key": call[2]},
                                project_id=prj, actor=SVC, idempotency_key=call[2])
@@ -369,7 +371,7 @@ def _state_hash(store):
 
 def _project(eng, prj):
     eng.create("project", prj, project_id=prj, actor=SVC, idempotency_key="c",
-               data={"project_id": prj, "request_accepted": True, "owner": "o", "risk_class": "LOW"})
+               data=k5_project(**{"project_id": prj, "request_accepted": True, "owner": "o", "risk_class": "LOW"}))
     from asmh.sched.api import fire_project
     fire_project(eng, prj, "P01", actor=SVC, key="p01")
 
@@ -583,12 +585,12 @@ def _put(eng, machine, eid, state, prj, **data):
     with eng.store.read() as u:
         cur = u.projections.get(machine, eid)
     if cur is None:
-        eng.create(machine, eid, project_id=prj, actor=SVC, idempotency_key="c", data=data)
+        eng.create(machine, eid, project_id=prj, actor=SVC, idempotency_key="c", data=k5_entity(machine, data))
         with eng.store.read() as u:
             cur = u.projections.get(machine, eid)
     with eng.store.transaction() as u:
         eng._write_entity(u, Command(machine, eid, "", 0, SVC, "", prj), machine, eid, state,
-                          {**thaw(cur.data), **data}, cur.version, causation_id=None, note="fixture")
+                          k5_entity(machine, {**thaw(cur.data), **data}, state), cur.version, causation_id=None, note="fixture")
 
 
 def _act(path, action, args, barrier, q):
@@ -719,6 +721,7 @@ def test_at_fr_tg_02_and_tg_05_the_scheduler_never_leases_a_task_violating_any_g
     approved current requirement versions and criteria) AND its capability, runtime-negotiation and budget guards;
     no leased task has a dependency in FAILED_RETRYABLE or FAILED_TERMINAL; and at most one builder writer holds each
     working tree."""
+    from asmh.core.api import new_id
     from tests.dev.test_scheduler import AC, PLANNER_P, REF, VC
     w = _guarded_world()
     w.set("project", w.prj, start)
@@ -730,7 +733,8 @@ def test_at_fr_tg_02_and_tg_05_the_scheduler_never_leases_a_task_violating_any_g
         crit = AC(reqs[rq], 1) if good else AC(reqs[rq], 7)
         tasks.append(w.task(kind, deps=deps, refs=[ref], criteria=[crit], tree=tree,
                             created_by=VC if controller else PLANNER_P,
-                            basis={"kind": "INCIDENT", "ref": "i"} if kind == "OPERATIONS" and controller else None))
+                            basis=({"kind": "INCIDENT", "incident_id": new_id("inc")} if controller
+                                   else {"kind": "MAINTENANCE"}) if kind == "OPERATIONS" else None))
     intents = {}
     leased_total = 0
     for s in steps:
@@ -765,7 +769,6 @@ def test_at_fr_tg_02_and_tg_05_the_scheduler_never_leases_a_task_violating_any_g
         elif s[0] == "intent" and s[1] < len(tasks):
             key = tasks[s[1]]
             if key not in intents:
-                from asmh.core.api import new_id
                 intents[key] = new_id("int")
                 w.eng.create("side_effect_intent", intents[key], project_id=w.prj, actor=SVC, idempotency_key="c",
                              data={"task_id": key})
@@ -811,7 +814,8 @@ def test_at_fr_tg_07_pre_specification_tasks_run_on_a_new_project_and_may_not_me
       commit nothing; the run's attempt to add a dependency with its tools (`pip install ...`, writing outside its
       outputs) is DENY;
     * an IMPLEMENTATION task without approved requirements or criterion references, proposed in a task graph, is
-      rejected by the validation (schema, AUTH-2) and commits nothing; one that exists anyway is never leased.
+      rejected by the validation (schema, AUTH-2) and commits nothing; written directly it is refused by the K5 task
+      schema (FR-DT-01); one citing a requirement that is not approved is never leased.
     Completion of both tasks to SUCCEEDED through independent verification on a new project is proven by
     tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment."""
     from asmh.core.api import new_id
@@ -821,15 +825,23 @@ def test_at_fr_tg_07_pre_specification_tasks_run_on_a_new_project_and_may_not_me
     p = Platform(store, Clock(), policy_engine=_policy_engine(base_registry, store))
     p.prj = new_id("prj")
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
-                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": PROJECT_BUDGET, "request_ref": accept_request(p.eng, p.prj)})
+                 data=k5_project(**{"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": PROJECT_BUDGET, "request_ref": accept_request(p.eng, p.prj)}))
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     assert p.listing("requirement") == []                                  # no requirement at all
-    ghost = new_id("tsk")                                                  # an IMPLEMENTATION task without basis
+    bare = new_id("tsk")                                                   # an IMPLEMENTATION task without refs
+    with pytest.raises(EntitySchemaViolation, match="requirement_refs"):    # FR-DT-01: not a K5 task, not written
+        p.eng.create("task", bare, project_id=p.prj, actor=SVC, idempotency_key="c",
+                     data=k5_task(**{"kind": "IMPLEMENTATION", "role": "builder", "workspace": "rw", "depends_on": [],
+                           "project_id": p.prj, "requirement_refs": [], "acceptance_criteria_refs": [],
+                           "authorization_basis": {"kind": "APPROVED_REQUIREMENTS"}}))
+    assert p.proj("task", bare) is None
+    ghost, unknown = new_id("tsk"), new_id("req")                          # one citing no approved requirement
     p.eng.create("task", ghost, project_id=p.prj, actor=SVC, idempotency_key="c",
-                 data={"kind": "IMPLEMENTATION", "role": "builder", "workspace": "rw", "depends_on": [],
-                       "project_id": p.prj, "requirement_refs": [], "acceptance_criteria_refs": [],
-                       "authorization_basis": {"kind": "APPROVED_REQUIREMENTS"}})
+                 data=k5_task(**{"kind": "IMPLEMENTATION", "role": "builder", "workspace": "rw", "depends_on": [],
+                       "project_id": p.prj, "requirement_refs": [{"id": unknown, "version": 1}],
+                       "acceptance_criteria_refs": [f"{unknown}.AC1"],
+                       "authorization_basis": {"kind": "APPROVED_REQUIREMENTS"}}))
     p.tick()
     ids = p.cp.run_identity(RUN_KEYS, "k1")
     b2 = p.cp.run_endpoints(policy=p.cp.run_permissions(confinement_of=lambda r: {"workspace_root": WORK,
@@ -1245,8 +1257,8 @@ def test_at_fr_cp_06_failures_between_execution_and_confirmation_reconcile_to_th
             "role", "workspace")
     dep = new_id("tsk")
     p.eng.create("task", dep, project_id=p.prj, actor=SVC, idempotency_key="c",
-                 data={**{k: task[k] for k in keep if k in task}, "client_ref": "dependant", "attempt": 0,
-                       "depends_on": [m.b.task]})
+                 data=k5_task(**{**{k: task[k] for k in keep if k in task}, "client_ref": "dependant", "attempt": 0,
+                       "depends_on": [m.b.task]}))
     (a,) = m.round()
     assert a["action"] == "AUTHORISED", a
     iid = ctl.requests[m.mr].intent
@@ -1427,8 +1439,8 @@ def _task_at_step(p, step):
     if step == "DISCOVERY":
         p.prj = new_id("prj")
         p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
-                     data={"project_id": p.prj, "request_accepted": True, "request_ref": IF.accept_request(p.eng, p.prj),
-                           "owner": "olivia", "risk_class": "LOW", "budget": IF.PROJECT_BUDGET})
+                     data=k5_project(**{"project_id": p.prj, "request_accepted": True, "request_ref": IF.accept_request(p.eng, p.prj),
+                           "owner": "olivia", "risk_class": "LOW", "budget": IF.PROJECT_BUDGET}))
         IF.fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
         p.tick()
         tid = p.task_of("DISCOVERY").entity_id

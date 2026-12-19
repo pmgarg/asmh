@@ -13,6 +13,7 @@ from asmh.core.api import Conflict, InMemoryStateStore, NotFound, ReadView, Tran
 from asmh.security.model_routes import ScriptedTransport  # B cp45: a test double declares paid=False
 from asmh.security.api import RoutedGateway, RunRequirements
 from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, ROUTE
+from tests.dev.k5_fixtures import k5_run
 
 SVC = {"id": "fx", "kind": "service"}
 
@@ -36,7 +37,7 @@ def test_the_record_is_written_once_and_an_unrecorded_run_is_never_a_real_model(
     with pytest.raises(NotFound):
         record_model_provenance(eng, "run_01J00000000000000000000099", {"model_source": "PROVIDER"})
     eng.create("execution_run", "run_01J00000000000000000000001", project_id="prj_01J00000000000000000000001", actor=SVC,
-               idempotency_key="r", data={"task_id": "tsk_01J00000000000000000000001", "project_id": "prj_01J00000000000000000000001"})
+               idempotency_key="r", data=k5_run("tsk_01J00000000000000000000001", **{"task_id": "tsk_01J00000000000000000000001", "project_id": "prj_01J00000000000000000000001"}))
     with store.read() as u:
         assert model_provenance_of(ReadView(u), "run_01J00000000000000000000001") == {"model_source": "UNRECORDED"}
     prov = {"model_source": "TEST_DOUBLE", "route": "r", "model_id": "m", "transport": "unix_transport"}

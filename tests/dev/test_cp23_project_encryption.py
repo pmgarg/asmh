@@ -35,6 +35,7 @@ import pytest
 from asmh.core.api import PolicyDenied, new_id
 from tests.dev.conftest import *  # noqa: F401,F403
 from tests.dev.test_integration_flow import Clock, Platform  # noqa: F401
+from tests.dev.k5_fixtures import k5_project
 
 CUSTODIAN_KEY = bytes(range(32))           # synthetic test key (never a deployment key)
 
@@ -75,8 +76,8 @@ def world(tmp_path, identity_keys):
     notes = {}
     for pid in (ops, a, b):
         p.eng.create("project", pid, project_id=pid, actor=_svc(), idempotency_key="c",
-                     data={"project_id": pid, "request_accepted": True, "owner": f"owner-{pid}", "risk_class": "LOW",
-                           "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}})
+                     data=k5_project(**{"project_id": pid, "request_accepted": True, "owner": f"owner-{pid}", "risk_class": "LOW",
+                           "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}}))
         notes[pid] = new_id("art")
         p.eng.put_record("note", notes[pid], {"project_id": pid, "text": f"REQ-TEXT managers approve {pid}"},
                          project_id=pid, actor=_svc(), idempotency_key="n1")

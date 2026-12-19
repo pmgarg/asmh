@@ -224,18 +224,29 @@ class RunApiProbe:
         self.project, self.other_project = new_id("prj"), new_id("prj")
         self.run, self.other_run, self.stale_run = new_id("run"), new_id("run"), new_id("run")
         exp = time.time() + 900
+        # FR-DT-01: the engine validates every core-entity write against its K5 schema, so the probe's project,
+        # tasks and runs are K5 records (a PLANNING task under a stand-in accepted request; nothing is ever run)
+        request_ref = {"artifact_id": new_id("art"), "digest": "sha256:" + "0" * 64}
         for prj in (self.project, self.other_project):
             self.engine.create("project", prj, project_id=prj, actor=self.ACTOR, idempotency_key="probe",
-                               data={"owner": "probe-owner"})
+                               data={"owner": "probe-owner", "name": "role sandbox probe", "scope": "probe",
+                                     "owners": [{"id": "probe-owner", "kind": "human"}], "kind": "GREENFIELD",
+                                     "risk_class": "LOW", "on_hold": False})
         tasks = {}
         for run in (self.run, self.other_run, self.stale_run):
             tid = tasks[run] = new_id("tsk")
             fence = 2 if run == self.stale_run else 1
             self.engine.create("task", tid, project_id=self.project, actor=self.ACTOR, idempotency_key="probe",
                                data={"lease_token": fence, "lease_id": f"{tid}#{fence}", "lease_expires": exp,
-                                     "current_run_id": run})
+                                     "current_run_id": run, "kind": "PLANNING", "role": "planner",
+                                     "objective": "probe", "completion_check": "probe",
+                                     "authorization_basis": {"kind": "PROJECT_REQUEST", "request_ref": request_ref},
+                                     "requirement_refs": [], "depends_on": [], "required_policies": [],
+                                     "risk_class": "LOW", "budget": {"tokens": 0, "cost_usd": 0, "wall_seconds": 0},
+                                     "attempt": 0, "max_attempts": 3})
             self.engine.create("execution_run", run, project_id=self.project, actor=self.ACTOR,
-                               idempotency_key="probe", data={"task_id": tid})
+                               idempotency_key="probe", data={"task_id": tid, "task_ref": {"id": tid, "version": 1},
+                                                              "mode": "START"})
         leases = EngineRunLeases(self.engine)
         keys = {"probe": os.urandom(32)}
         iss = WorkloadIdentityIssuer(keys, "probe", leases)

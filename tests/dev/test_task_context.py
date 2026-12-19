@@ -3,6 +3,7 @@ context(run, task) puts in a run's bundle per task kind, from committed state on
 bundle is in tests/dev/test_pi_proposals_composed.py."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 from pathlib import Path
@@ -13,12 +14,14 @@ from asmh.adapters.api import proposal_kinds_for
 from asmh.context.api import ADR_RULE, CONSUMES, DELIVERABLES, BundleStore, TaskContext, objective_text
 from asmh.context.task_context import (BUILDER_LAUNCH_RULE, DISK_FIELDS, LARGE_ITEM_CHARS, STARTUP_SETTINGS_RULE,
                                        TEST_DISK_RULE, TEST_LAUNCH_RULE)
-from asmh.core.api import NotFound, ValidationError, new_id, thaw
+from asmh.core.api import NotFound, ValidationError, freeze, new_id, thaw
+from asmh.core.entities import EntitySchemaViolation
 from asmh.core.interfaces import bytes_digest
 from asmh.req.api import request_ref_of
 from tests.dev.test_integration_flow import (SVC, Platform, approved_requirement, manual_design, store,  # noqa: F401
                                              to_design, to_requirements)
 from tests.dev.test_runflow import MODEL
+from tests.dev.k5_fixtures import k5_project
 
 CONTRACT_KINDS = {k for r in ("planner", "builder", "research", "verifier") for t in DELIVERABLES
                   for k in proposal_kinds_for(r, t)}
@@ -211,9 +214,17 @@ def test_the_request_item_names_the_k5_ref_to_cite_and_only_the_current_accepted
     rebind_request(p, rid)
     assert not shown()                                       # not ACCEPTED
     proj = p.proj("project", p.prj)
-    p.eng.record_data("project", p.prj, {"request_ref": {"id": rid, "version": 1}}, expected_version=proj.version,
-                      project_id=p.prj, actor=SVC, note="test: legacy ref")
+    with pytest.raises(EntitySchemaViolation, match="request_ref"):   # FR-DT-01: not written, nothing committed
+        p.eng.record_data("project", p.prj, {"request_ref": {"id": rid, "version": 1}}, expected_version=proj.version,
+                          project_id=p.prj, actor=SVC, note="test: legacy ref")
+    assert p.proj("project", p.prj) == proj
+    with p.store.transaction() as u:                         # a project a store held before the K5 check
+        u.projections.put(dataclasses.replace(proj, data=freeze({**thaw(proj.data),
+                                                                 "request_ref": {"id": rid, "version": 1}})),
+                          expected_version=proj.version)
     assert not shown()                                       # the old {id, version} shape is not a K5 artifactRef
+    with p.store.transaction() as u:                         # back to the K5 project as it was
+        u.projections.put(proj, expected_version=proj.version)
     other = new_id("prj")
     orec = p.eng.put_record("project_request", new_id("art"), {"artifact_type": "PROJECT_REQUEST",
                                                                "project_id": other, "status": "ACCEPTED",
@@ -511,8 +522,18 @@ def test_the_discovery_context_states_the_project_kind_as_the_discovery_check_ju
     proj = p.proj("project", p.prj)
     full = {**thaw(proj.data), "kind": None, "repository": None}
     full = {k: v for k, v in {**full, **data}.items() if v is not None}
-    p.eng.record_data("project", p.prj, {"kind": full.get("kind"), "repository": full.get("repository")},
-                      expected_version=proj.version, project_id=p.prj, actor=SVC, note="test: project kind")
+    assert "repository" not in proj.data                     # the flow's project names no repository
+    if "kind" in full:
+        p.eng.record_data("project", p.prj, {k: full[k] for k in ("kind", "repository") if k in full},
+                          expected_version=proj.version, project_id=p.prj, actor=SVC, note="test: project kind")
+    else:
+        # FR-DT-01: a K5 project always records its kind; one without is refused at write and nothing is committed
+        with pytest.raises(EntitySchemaViolation, match="kind"):
+            p.eng.record_data("project", p.prj, {"kind": None}, expected_version=proj.version, project_id=p.prj,
+                              actor=SVC, note="test: project kind")
+        assert p.proj("project", p.prj) == proj
+        with p.store.transaction() as u:                     # a project a store held before the K5 check
+            u.projections.put(dataclasses.replace(proj, data=freeze(full)), expected_version=proj.version)
     assert is_brownfield(thaw(p.proj("project", p.prj).data)) == (kind == "BROWNFIELD")
     task = {"id": new_id("tsk"), "project_id": p.prj, "kind": "DISCOVERY", "role": "planner", "objective": "discover"}
     blob = json.loads(p.bundles.resolve(p.ctx({"id": "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"}, task)["ref"]))
@@ -631,8 +652,8 @@ def test_a_rework_discovery_context_states_the_verified_denial_and_the_approval_
     p.prj = new_id("prj")
     ref = accept_request(p.eng, p.prj)
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
-                 data={"project_id": p.prj, "request_accepted": True, "request_ref": ref, "owner": "olivia",
-                       "risk_class": "LOW", "budget": PROJECT_BUDGET})
+                 data=k5_project(**{"project_id": p.prj, "request_accepted": True, "request_ref": ref, "owner": "olivia",
+                       "risk_class": "LOW", "budget": PROJECT_BUDGET}))
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     disc = p.task_of("DISCOVERY")

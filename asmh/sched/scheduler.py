@@ -145,7 +145,8 @@ class SchedulerGuards:
             off = refusal("task", "LEASED", {"kind": kind}, "READY", self.enabled_phase)
             if off:
                 return False, off                                           # R31: never READY, never leased
-            if basis.get("kind") not in ("INCIDENT", "MAINTENANCE") or not basis.get("ref"):
+            item = {"INCIDENT": "incident_id", "MAINTENANCE": "maintenance_item"}.get(basis.get("kind"))
+            if item is None or not basis.get(item):                       # K5 authorization_basis field names
                 return False, "AUTH-3: OPERATIONS needs an INCIDENT or MAINTENANCE item"
             if not d.get("requirement_refs") and not d.get("affected_components"):
                 return False, "AUTH-3: requirement_refs or affected components of the item missing"

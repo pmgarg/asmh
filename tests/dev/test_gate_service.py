@@ -19,6 +19,7 @@ from asmh.security.api import SignerKeyRegister, SigningService
 from asmh.thread.api import CurrentVersions, EvidenceProducer, EvidenceStore, EvidenceVerifier, evidence_status
 from tests.dev.test_approvals import PRJ, SVC, H, World
 from tests.dev.test_evidence import APPROVER, ART, COMMIT, ENV, POL, SUITE, TRUST
+from tests.dev.k5_fixtures import k5_requirement
 
 CAT = core_catalogue()
 CTX = ApplicabilityContext("MEDIUM", {"CODE"})
@@ -248,7 +249,7 @@ def test_stale_mark_runs_in_the_same_transaction_as_the_version_change(signing, 
     eng = TransitionEngine(store, guards={p: (lambda ctx: True) for p in preds}, effects=effects)
     req, other = new_id("req"), new_id("req")
     for r in (req, other):
-        eng.create("requirement", r, project_id=PRJ, actor=SVC, idempotency_key="c")
+        eng.create("requirement", r, project_id=PRJ, actor=SVC, idempotency_key="c", data=k5_requirement())
     ev_store = EvidenceStore(tmp_path / "e2.db", verifier, project_id=PRJ)
     inputs = {}
     svc = GateService(eng, CAT, PRJ, inputs=lambda sid: inputs[sid], evidence=StoreEvidence(ev_store, evidence_status),

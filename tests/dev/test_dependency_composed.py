@@ -16,6 +16,7 @@ from tests.dev.test_dep_controller import LOCK, ORG, Registry, publish
 from tests.dev.test_dep_install_hashes import run_import
 from tests.dev.test_dependency_admission import DOC
 from tests.dev.test_integration_flow import Clock, Platform, _policy_engine
+from tests.dev.k5_fixtures import k5_project
 
 
 @pytest.fixture
@@ -24,9 +25,9 @@ def plane(base_registry, tmp_path):
     p = Platform(store, Clock(), policy_engine=_policy_engine(base_registry, store))
     pid = new_id("prj")
     p.eng.create("project", pid, project_id=pid, actor={"id": "asmh-scheduler", "kind": "service"},
-                 idempotency_key="c", data={"project_id": pid, "request_accepted": True, "owner": "olivia",
+                 idempotency_key="c", data=k5_project(**{"project_id": pid, "request_accepted": True, "owner": "olivia",
                                             "risk_class": "LOW", "budget": {"tokens": 1000, "cost_usd": 5.0,
-                                                                            "wall_seconds": 3600}})
+                                                                            "wall_seconds": 3600}}))
     reg = Registry(tmp_path / "registry")
     yield p, pid, reg
     reg.close()

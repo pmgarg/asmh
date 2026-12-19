@@ -17,7 +17,8 @@ from asmh.policy.pep import (ASK_SUBJECT, ApprovalRequired, Deferred, PolicyEnfo
                              RejectionLimitReached, ask_binds, policy_scope_binds)
 from asmh.policy.approvals import (APPROVER_ROLES, WAIVER_AUTHORITIES, ApprovalGuards, ApprovalService,  # noqa: F401
                                    Directory, binds_digest, canonical_binds, dispatch_by_machine, find_grant,
-                                   escalation_in_transaction, k5_view, make_effects, non_waivable)
+                                   escalation_in_transaction, k5_view, make_effects, non_waivable,
+                                   operator_overlay as approval_operator_overlay)
 from asmh.policy.authz import (ApiAuthorizer, Authorized, Forbidden, HumanToken, Operation,  # noqa: F401
                                RunToken, openapi, operations)
 from asmh.policy.autonomy import (AutonomyMatrix, MatrixRefused, check_rows, compile_into,  # noqa: F401
@@ -33,7 +34,7 @@ __all__ = ["REQUIRED_PACKAGES", "BundleRefused", "EngineBundleHighWater", "Loade
            "OpaServer", "PdpError", "ApprovalRequired", "Deferred", "PolicyEnforcementPoint", "BASE_BUNDLE",
            "ASK_SUBJECT", "RejectionLimitReached", "ask_binds", "policy_scope_binds", "APPROVER_ROLES",
            "WAIVER_AUTHORITIES", "ApprovalGuards", "ApprovalService", "Directory", "binds_digest", "canonical_binds",
-           "dispatch_by_machine", "find_grant", "k5_view", "make_effects", "non_waivable", "ApiAuthorizer", "Authorized",
+           "dispatch_by_machine", "find_grant", "k5_view", "approval_operator_overlay", "make_effects", "non_waivable", "ApiAuthorizer", "Authorized",
            "Forbidden", "HumanToken", "Operation", "RunToken", "openapi", "operations", "AutonomyMatrix",
            "MatrixRefused", "check_rows", "compile_into", "load_matrix", "PROFILES"]
 from asmh.policy.risk import (ConfigurationBaselines, RiskRegister, SupplierRegister,  # noqa: F401,E402

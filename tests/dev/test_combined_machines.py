@@ -85,7 +85,9 @@ def _fire(state, primary_machine, tid, fail, run_data=None):
     before = len(list(w.store.iter_events()))
     try:
         w.eng.transition(w.cmd(primary_machine, eid, tid,
-                               guard_inputs={"failure_class": FACTS[tid]} if tid in FACTS else {}))
+                               guard_inputs={"failure_class": FACTS[tid]} if tid in FACTS else {},
+                               # FR-DT-01: a K5 SUSPENDED task records why (every production T07 names its reason)
+                               **({"payload": {"reason": "LOOP_DETECTED"}} if tid == "T07" else {})))
     except (Conflict, PreconditionFailed) as e:
         return None, str(e), 0
     applied = [e for e in list(w.store.iter_events())[before:] if e.type.endswith(".transitioned")]
@@ -216,7 +218,7 @@ def test_fault_verification_suspension_keeps_the_completed_run_and_resumes(store
     w = World(store)
     t = w.task("VERIFYING", "COMPLETED", lease_token=1, lease_id="x#1", lease_expires=2000.0)
     r = w.get("task", t).data["current_run_id"]
-    w.fire("task", t, "T07")
+    w.fire("task", t, "T07", payload={"reason": "LOOP_DETECTED"})
     task = w.get("task", t)
     assert task.state == "SUSPENDED" and task.data["suspended_from"] == "VERIFYING"
     assert w.get("execution_run", r).state == "COMPLETED"            # no run transition: INV-04 second form

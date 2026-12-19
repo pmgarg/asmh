@@ -14,6 +14,7 @@ from asmh.core.transitions import Command, TransitionEngine
 from asmh.thread.api import (EvidenceStore, TraceMaintainer, evidence_node_versions, project_trace_report,
                              proposal_committers, sign_revocation)
 from tests.dev.test_evidence import COMMIT, CURRENT, PRJ, REQ, record, signer, verifier, producer  # noqa: F401
+from tests.dev.k5_fixtures import k5_entity, k5_requirement, k5_task
 
 AT = "2026-12-13T00:00:00.000Z"
 AC1, AC2 = f"{REQ}.AC1", f"{REQ}.AC2"
@@ -26,11 +27,11 @@ class World:
         self.store, self.ev = store, ev_store
         self.engine = TransitionEngine(store, guards={}, effects={})
         self.engine.create("requirement", REQ, project_id=PRJ, actor=SVC, idempotency_key="c",
-                           data={"criteria": list(criteria), "version": 2})
+                           data=k5_requirement(**{"criteria": list(criteria), "version": 2}))
         with store.transaction() as u:
             cur = u.projections.get("requirement", REQ)
             self.engine._write_entity(u, Command("requirement", REQ, "", 1, SVC, "", PRJ), "requirement", REQ,
-                                      "APPROVED", cur.data, 1, causation_id=None, note="fixture state")
+                                      "APPROVED", k5_entity("requirement", cur.data, "APPROVED"), 1, causation_id=None, note="fixture state")
         self.design = {"interfaces": [{"id": "IF-SUBMIT", "kind": "API_OPERATION", "realises": [AC1]},
                                       {"id": "IF-LIST", "kind": "API_OPERATION", "realises": [AC2]}],
                        "test_obligations": [{"id": "TO-1", "interfaces": ["IF-SUBMIT"], "criteria": [AC1], "tier": 2}]}
@@ -51,7 +52,7 @@ class World:
                 "obligation_set": {"by": by, "candidate": candidate, "expected": [],
                                    "observed": [{"obligation_id": ob, "evidence_id": eid, "outcome": "PASS",
                                                  "current": True, "channel": channel, "candidate": candidate}]}}
-        self.engine.create("task", tid, project_id=PRJ, actor=SVC, idempotency_key=f"t{tid}", data=data)
+        self.engine.create("task", tid, project_id=PRJ, actor=SVC, idempotency_key=f"t{tid}", data=k5_task(**(data or {})))
 
     def current_of(self, view, pid):
         """Stand-in for WS-A trace_node_versions(view, pid, extra=evidence_node_versions(...))."""
@@ -264,7 +265,7 @@ def test_a_record_without_the_launch_configuration_its_obligation_requires_links
         w2 = World(InMemoryStateStore(), ev, observe=False)
         w2.design = w.design
         w2.engine.create("task", "tsk_01J00000000000000000000099", project_id=PRJ, actor=SVC, idempotency_key="x",
-                         data=d)
+                         data=k5_task(**(d or {})))
         w = w2
     w.m.step(PRJ)
     r = w.report()
@@ -292,7 +293,7 @@ def test_a_configured_obligation_links_once_a_record_from_its_configuration_is_o
     w2 = World(InMemoryStateStore(), ev, observe=False)
     w2.design = w.design
     w2.observe(record()["id"], "TO-1")
-    w2.engine.create("task", "tsk_01J00000000000000000000098", project_id=PRJ, actor=SVC, idempotency_key="y", data=t)
+    w2.engine.create("task", "tsk_01J00000000000000000000098", project_id=PRJ, actor=SVC, idempotency_key="y", data=k5_task(**(t or {})))
     w2.m.step(PRJ)
     assert w2.report()["verdict"] == "COMPLETE"
 
@@ -354,7 +355,7 @@ def test_a_side_effect_obligation_links_only_through_a_controller_disk_record(tm
             w2.design = w.design
             w2.observe(record()["id"], "TO-1")
             w2.engine.create("task", "tsk_01J00000000000000000000097", project_id=PRJ, actor=SVC,
-                             idempotency_key="z", data=t)
+                             idempotency_key="z", data=k5_task(**(t or {})))
             w = w2
         w.m.step(PRJ)
         return w.report()

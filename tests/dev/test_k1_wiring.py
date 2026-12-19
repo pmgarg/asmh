@@ -9,6 +9,7 @@ from asmh.adapters.wiring import EngineRuns, register_runtime_effects, trigger_t
 from asmh.core.api import Command, Conflict, InMemoryStateStore, OutboxDispatcher, SqliteStateStore, TransitionEngine
 from asmh.core.interfaces import new_id
 from tests.dev.k1_support import Clock, ProcessAdapter, Sandbox, start_request
+from tests.dev.k5_fixtures import k5_entity, k5_run, k5_task
 
 ACTOR = {"id": "scheduler", "kind": "service"}
 PRJ = new_id("prj")
@@ -33,13 +34,13 @@ def _seed(eng, adapter, token=1):
     t, r = new_id("tsk"), new_id("run")
     # LLD C02.2: a run is fenced by its task's current lease; the run copies the task's lease_token.
     eng.create("task", t, project_id=PRJ, actor=ACTOR, idempotency_key="c",
-               data={"current_run_id": r, "lease_token": token})
+               data=k5_task(**{"current_run_id": r, "lease_token": token}))
     eng.create("execution_run", r, project_id=PRJ, actor=ACTOR, idempotency_key="c",
-               data={"task_id": t, "fencing_token": token,
-                     "runtime": {"name": "proc-loop", "version": "1.0", "adapter_digest": adapter.digest}})
+               data=k5_run(t, **{"task_id": t, "fencing_token": token,
+                     "runtime": {"name": "proc-loop", "version": "1.0", "adapter_digest": adapter.digest}}))
     with eng.store.transaction() as u:
         cur = u.projections.get("task", t)
-        eng._write_entity(u, Command("task", t, "", 0, ACTOR, "fx", PRJ), "task", t, "LEASED", cur.data, cur.version,
+        eng._write_entity(u, Command("task", t, "", 0, ACTOR, "fx", PRJ), "task", t, "LEASED", k5_entity("task", cur.data, "LEASED"), cur.version,
                           causation_id=None, note="fixture state")
     return t, r
 
@@ -110,10 +111,10 @@ def test_effect_queued_under_an_old_lease_is_dropped(store):
     with store.transaction() as u:                                                # a newer lease (token 2)
         cur = u.projections.get("execution_run", r)
         eng._write_entity(u, Command("execution_run", r, "", 0, ACTOR, "fx2", PRJ), "execution_run", r, cur.state,
-                          {**dict(cur.data), "fencing_token": 2}, cur.version, causation_id=None, note="new lease")
+                          k5_entity("execution_run", {**dict(cur.data), "fencing_token": 2}, cur.state), cur.version, causation_id=None, note="new lease")
         tcur = u.projections.get("task", t)
         eng._write_entity(u, Command("task", t, "", 0, ACTOR, "fx3", PRJ), "task", t, tcur.state,
-                          {**dict(tcur.data), "lease_token": 2}, tcur.version, causation_id=None, note="new lease")
+                          k5_entity("task", {**dict(tcur.data), "lease_token": 2}, tcur.state), tcur.version, causation_id=None, note="new lease")
 
     def build(*a):
         raise AssertionError("a stale dispatch must not build a request")

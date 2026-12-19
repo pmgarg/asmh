@@ -24,6 +24,29 @@ from asmh.core.api import Command, EffectContext, GuardContext, PolicyDenied, Tr
 from asmh.sched.scheduler import task_kinds
 
 CONTROL_PLANE = "asmh-control-plane"
+CONTROL_PLANE_PRINCIPAL = {"id": CONTROL_PLANE, "kind": "service"}    # K5 principal of control-plane-created tasks
+NO_BUDGET = {"tokens": 0, "cost_usd": 0, "wall_seconds": 0}    # K5 budget granting nothing
+MAX_ATTEMPTS = 3                                  # LLD C03.4 max_attempts default (TBC), as asmh.sched.task_effects
+# K5 project.hold_reason (FR-DT-01): the enum class of a hold; the free text a holder gives is kept in `hold_detail`
+HOLD_REASONS = ("HUMAN", "CONVERGENCE_STALLED", "BUDGET", "INCIDENT")
+
+
+def hold_fields(reason: str) -> dict:
+    """The project data of a hold for `reason` (K5 project: on_hold, hold_reason in HOLD_REASONS; the holder's text
+    in hold_detail). A reason naming a K5 class (as its first word) is that class; any other hold (an owner's, an
+    escalation to the owner) waits for a person: HUMAN."""
+    text = str(reason).strip()
+    head = text.split(":", 1)[0].split()[0].upper() if text else ""
+    cls = head if head in HOLD_REASONS else "HUMAN"
+    out = {"on_hold": True, "hold_reason": cls}
+    if text and text != cls:
+        out["hold_detail"] = text[:500]
+    return out
+
+
+def is_control_plane_task(data) -> bool:
+    by = data.get("created_by")
+    return isinstance(by, Mapping) and by.get("id") == CONTROL_PLANE and by.get("kind") == "service"
 FINISHED = ("SUCCEEDED", "CANCELLED", "INVALIDATED")
 HOLDERS = {CONTROL_PLANE, "scheduler"}          # services that may place a hold (FR-TG-08 convergence escalation)
 
@@ -41,25 +64,35 @@ def open_planning_task(ctx: EffectContext, pid: str, kind: str | None, *, reason
         raise PolicyDenied(f"planning_task.create: unknown task kind {kind!r}")
     if dedupe:
         for t in _of_project(ctx.view, "task", pid):
-            if (t.data.get("kind") == kind and t.data.get("created_by") == CONTROL_PLANE
+            if (t.data.get("kind") == kind and is_control_plane_task(t.data)
                     and t.state in ("PENDING", "BLOCKED", "READY") and not t.data.get("cancel_requested")):
                 return t.entity_id
-    data = {"kind": kind, "role": "research" if kind == "RESEARCH" else "planner", "depends_on": [],
-            "workspace": "ro", "created_by": CONTROL_PLANE, "project_id": pid,
-            "objective": f"{kind} for project {pid}", "requirement_refs": [], "acceptance_criteria_refs": [],
-            "created_by_transition": ctx.command.transition_id, "created_by_event": ctx.event_id}
-    if reason:
-        data["reason"] = thaw(reason)
     prj = ctx.view.projection("project", pid)                # S1.3.4: a control-plane task runs under a budget
     pdata = {} if prj is None else thaw(prj.data)
+    # FR-DT-01: a K5 task (entities/task): the control plane's principal, its completion check, no runtime policies
+    # beyond the profile's, the project's risk class, attempt 0 of MAX_ATTEMPTS
+    data = {"kind": kind, "role": "research" if kind == "RESEARCH" else "planner", "depends_on": [],
+            "workspace": "ro", "created_by": dict(CONTROL_PLANE_PRINCIPAL), "project_id": pid,
+            "objective": f"{kind} for project {pid}",
+            "completion_check": f"the {kind} stage's proposals for project {pid} are committed",
+            "requirement_refs": [], "acceptance_criteria_refs": [], "required_policies": [],
+            "attempt": 0, "max_attempts": MAX_ATTEMPTS,
+            "created_by_transition": ctx.command.transition_id, "created_by_event": ctx.event_id}
+    if isinstance(pdata.get("risk_class"), str):
+        data["risk_class"] = pdata["risk_class"]            # none: the task is not a K5 task and is refused
+    if reason:
+        data["reason"] = thaw(reason)
     budget = pdata.get("planning_budget") or pdata.get("budget")
-    if isinstance(budget, Mapping):
-        data["budget"] = dict(budget)                       # none: budget_reserved refuses the lease (fail closed)
+    # K5 task.budget is required: a project that grants no budget gives its control-plane task a zero budget (nothing
+    # granted), which budget_reserved refuses at every lease (fail closed, as a task without a budget always was)
+    data["budget"] = dict(budget) if isinstance(budget, Mapping) else dict(NO_BUDGET)
     if kind in kinds["pre_specification"]:
         data["authorization_basis"] = {"kind": "PROJECT_REQUEST"}
+        if isinstance(pdata.get("request_ref"), Mapping):  # K5 AUTH-1: the accepted request it is authorised by
+            data["authorization_basis"]["request_ref"] = dict(pdata["request_ref"])
     elif kind == "OPERATIONS":                             # AUTH-3: retirement work is a maintenance item
         item = new_id("art")                              # maintenance-item artifact id (K5)
-        data["authorization_basis"] = {"kind": "MAINTENANCE", "ref": item}
+        data["authorization_basis"] = {"kind": "MAINTENANCE", "maintenance_item": item}
         data["affected_components"] = [pid]
         data["maintenance_item"] = {"id": item, "kind": "RETIREMENT_STEP", "source": f"project:{pid}",
                                     "severity": "MEDIUM", "state": "OPEN"}
@@ -229,9 +262,9 @@ class ProjectLifecycle:
             raise PolicyDenied(f"{actor.get('id')} may not {action} project {project_id}")
         if on and not str(reason).strip():
             raise PolicyDenied("a hold needs a reason")
-        return self.engine.record_data("project", project_id, {"on_hold": on, "hold_reason": reason if on else None},
+        return self.engine.record_data("project", project_id, hold_fields(reason) if on else {"on_hold": False},
                                        expected_version=expected_version, project_id=project_id, actor=actor,
-                                       note=action)
+                                       note=action)   # a released hold keeps its last K5 hold_reason (on_hold false)
 
 
 def fire_project(engine: TransitionEngine, project_id: str, transition_id: str, *, actor: Mapping[str, str],

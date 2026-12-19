@@ -40,6 +40,7 @@ from asmh.core.api import InMemoryStateStore, new_id, thaw
 from asmh.core.interfaces import bytes_digest
 from tests.dev import test_integration_flow as F
 from tests.dev.test_pi_adapter import Env, pi_image  # noqa: F401 (fixture)
+from tests.dev.k5_fixtures import k5_project
 
 N_REQUIREMENTS = 32
 N_CRITERIA = 3
@@ -142,8 +143,8 @@ def build_project() -> dict[str, Any]:
     F.REQUEST_TEXT[p.prj] = text
     ref = F.accept_request(p.eng, p.prj)
     p.eng.create("project", p.prj, project_id=p.prj, actor=F.SVC, idempotency_key="c",
-                 data={"project_id": p.prj, "request_accepted": True, "request_ref": ref, "owner": "olivia",
-                       "risk_class": "LOW", "budget": PROJECT_BUDGET})
+                 data=k5_project(**{"project_id": p.prj, "request_accepted": True, "request_ref": ref, "owner": "olivia",
+                       "risk_class": "LOW", "budget": PROJECT_BUDGET}))
     F.fire_project(p.eng, p.prj, "P01", actor=F.SVC, key="p01")
     p.tick()
     disc = p.task_of("DISCOVERY")

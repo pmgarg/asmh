@@ -12,6 +12,7 @@ from asmh.core.api import (Conflict, InMemoryStateStore, PolicyDenied, Transitio
 from asmh.core.statemachines import k2
 from asmh.core.transitions import Command, rebuild
 from asmh.sched.convergence import HOLD_REASON, ProjectCapabilities, convergence, derive_status
+from tests.dev.k5_fixtures import k5_entity, k5_project, k5_requirement, k5_task
 
 K2 = k2()
 SVC = {"id": "planner-admission", "kind": "service"}
@@ -36,8 +37,8 @@ class World:
         self.eng.effects.update(self.caps.effects())
         self.prj = new_id("prj")
         self.eng.create("project", self.prj, project_id=self.prj, actor=SVC, idempotency_key="c",
-                        data={"request_accepted": True, "on_hold": False,
-                              **({"budget": {"cost_usd": budget}} if budget else {})})
+                        data=k5_project(**{"request_accepted": True, "on_hold": False,
+                              **({"budget": {"cost_usd": budget}} if budget else {})}))
         self.n = 0
 
     def key(self):
@@ -47,7 +48,7 @@ class World:
     def requirement(self, n_criteria=2, version=1, state="APPROVED"):
         r = new_id("req")
         self.eng.create("requirement", r, project_id=self.prj, actor=SVC, idempotency_key="c",
-                        data={"version": version, "criteria": [f"{r}.AC{i + 1}" for i in range(n_criteria)]})
+                        data=k5_requirement(**{"version": version, "criteria": [f"{r}.AC{i + 1}" for i in range(n_criteria)]}))
         self.set("requirement", r, state)
         return r
 
@@ -56,7 +57,7 @@ class World:
             p = u.projections.get(machine, eid)
         with self.store.transaction() as u:
             self.eng._write_entity(u, Command(machine, eid, "", 0, SVC, "", self.prj), machine, eid,
-                                   state or p.state, {**thaw(p.data), **data}, p.version, causation_id=None,
+                                   state or p.state, k5_entity(machine, {**thaw(p.data), **data}, state or p.state), p.version, causation_id=None,
                                    note="fixture")
 
     def define(self, *caps):
@@ -69,7 +70,7 @@ class World:
         """T12 on a VERIFYING task whose evidence the controller just committed."""
         t = new_id("tsk")
         self.eng.create("task", t, project_id=self.prj, actor=SVC, idempotency_key="c",
-                        data={"requirement_refs": [{"id": req, "version": 1}]})
+                        data=k5_task(**{"requirement_refs": [{"id": req, "version": 1}]}))
         self.set("task", t, "VERIFYING")
         with self.store.read() as u:
             v = u.projections.get("task", t).version

@@ -566,3 +566,21 @@ REQUIREMENT_GUARDS = {"criteria_linted": criteria_linted, "no_blocking_ambiguity
                       "parent_approved_current": parent_approved_current,
                       "derivation_within_parent_scope": derivation_within_parent_scope,
                       "change_needed": change_needed}
+
+
+def derived_approver(view: Any, cmd: Any, cur: Any, data: Mapping[str, Any]) -> dict | None:
+    """FR-DT-01 (K5 requirement: an APPROVED requirement records its approver): the engine's state recorder of Q06. A
+    derived requirement settled within its parent's scope is approved under the parent's approval: its approver is the
+    human who confirmed the scope (scope_review.decided_by, kind human) or else the approver of the APPROVED parent
+    version it derives from (parent_approved_current checks that version). None: nothing recorded (K5 refuses)."""
+    d = thaw(data)
+    by = (d.get("scope_review") or {}).get("decided_by")
+    if isinstance(by, Mapping) and by.get("kind") == "human" and isinstance(by.get("id"), str):
+        return {"approver": {"id": by["id"], "kind": "human"}}
+    ref = (d.get("derived_from") or {}).get("parent") or {}
+    parent = view.projection("requirement", ref.get("id", "")) if isinstance(ref, Mapping) and ref else None
+    ap = None if parent is None or parent.state != "APPROVED" else thaw(parent.data).get("approver")
+    return {"approver": ap} if isinstance(ap, Mapping) else None
+
+
+REQUIREMENT_RECORDERS = {"Q06": derived_approver}

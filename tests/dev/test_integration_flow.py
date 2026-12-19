@@ -47,6 +47,7 @@ from asmh.verify.obligations import CONTROLLER as CONTROLLER_OBSERVED
 from asmh.verify.recovery import FailureFacts, route
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
 from tests.dev.test_verify_service import needs_grader  # noqa: E402 (the real isolated executor: required in CI)
+from tests.dev.k5_fixtures import k5_project, k5_waiver
 
 ROOT = Path(__file__).resolve().parents[2]
 K2 = k2()
@@ -366,8 +367,8 @@ def to_requirements(p, evaluation=None):
     p.prj = new_id("prj")
     ref = accept_request(p.eng, p.prj)
     p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER if evaluation else SVC, idempotency_key="c",
-                 data={"project_id": p.prj, "request_accepted": True, "request_ref": ref, "owner": "olivia",
-                       "risk_class": "LOW", "budget": PROJECT_BUDGET, **({"evaluation": evaluation} if evaluation else {})})
+                 data=k5_project(**{"project_id": p.prj, "request_accepted": True, "request_ref": ref, "owner": "olivia",
+                       "risk_class": "LOW", "budget": PROJECT_BUDGET, **({"evaluation": evaluation} if evaluation else {})}))
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     disc = p.task_of("DISCOVERY")
@@ -1031,8 +1032,8 @@ def test_production_composition_refuses_what_no_owner_implements(store):
     assert cp.standins == () and "runtime_negotiable" in cp.unowned_predicates and "budget_reserved" in cp.owners
     prj = new_id("prj")
     cp.engine.create("project", prj, project_id=prj, actor=SVC, idempotency_key="c",
-                     data={"project_id": prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": PROJECT_BUDGET})
+                     data=k5_project(**{"project_id": prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": PROJECT_BUDGET}))
     fire_project(cp.engine, prj, "P01", actor=SVC, key="p01")
     Scheduler(cp.engine, prj).tick()
     with cp.store.read() as u:
@@ -1090,7 +1091,7 @@ def test_gate_evaluation_without_a_gate_service_fails_closed(store):
     p = Platform(store)
     to_requirements(p)
     w = new_id("apr")
-    p.eng.create("waiver", w, project_id=p.prj, actor=SVC, idempotency_key="c", data={"project_id": p.prj})
+    p.eng.create("waiver", w, project_id=p.prj, actor=SVC, idempotency_key="c", data=k5_waiver(project_id=p.prj))
 
     class Item:
         args = {"machine": "waiver", "entity_id": w, "transition_id": "W03"}
@@ -1550,7 +1551,7 @@ def test_a_planner_run_commits_its_task_graph_only_through_the_composed_proposal
     assert r.body["status"] == "ACCEPTED", r.body
     (impl,) = p.tasks("IMPLEMENTATION")
     assert r.body["committed"] == {"entity": "task", "id": impl.entity_id, "version": impl.version}
-    assert impl.data["created_by"] == tid and [i["action"]["type"] for i in decide.inputs] == ["proposal.commit"]
+    assert thaw(impl.data["created_by"]) == {"id": tid, "kind": "agent_role"} and [i["action"]["type"] for i in decide.inputs] == ["proposal.commit"]
     p.tick()
     assert p.state("task", impl.entity_id) == "LEASED"
 
@@ -1564,8 +1565,8 @@ def test_discovery_and_elicitation_runs_submit_their_work_as_proposals_on_the_co
     p = Platform(store)
     p.prj = new_id("prj")
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
-                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": PROJECT_BUDGET, "request_ref": accept_request(p.eng, p.prj)})
+                 data=k5_project(**{"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": PROJECT_BUDGET, "request_ref": accept_request(p.eng, p.prj)}))
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     ids = p.cp.run_identity(RUN_KEYS, "k1")
@@ -1619,8 +1620,8 @@ def test_the_trigger_router_moves_the_project_from_discovery_to_implementation_w
     adv = lambda: [t for _, _, t in p.cp.triggers.advance(p.prj)]          # noqa: E731
     p.prj = new_id("prj")
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
-                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": PROJECT_BUDGET, "request_ref": accept_request(p.eng, p.prj)})
+                 data=k5_project(**{"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": PROJECT_BUDGET, "request_ref": accept_request(p.eng, p.prj)}))
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")                 # request.accepted: the intake act
     p.tick()
     assert adv() == []
@@ -1730,6 +1731,9 @@ def test_denied_stage_reviews_get_bounded_rework_then_escalate(store, monkeypatc
     elic = to_requirements(p)
     rid, spec = approved_requirement(p, elic)
     p.grant(spec, OWNER)
+    # FR-DT-01: a K5 DESIGN task cites the approved requirements it designs for, so the requirement is APPROVED (Q02)
+    # as it is in every project that reached DESIGN
+    p.fire("requirement", rid, "Q02")
     planner = {"id": "planner:run_01J00000000000000000000002", "kind": "agent_role"}
     did, outs = new_id("art"), []
     for i in range(DSM.MAX_REWORK + 1):
@@ -1759,8 +1763,8 @@ def test_a_denied_discovery_gets_bounded_rework_then_escalates(store, monkeypatc
     p = Platform(store)
     p.prj = new_id("prj")
     p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
-                 data={"project_id": p.prj, "request_accepted": True, "request_ref": accept_request(p.eng, p.prj),
-                       "owner": "olivia", "risk_class": "LOW", "budget": PROJECT_BUDGET})
+                 data=k5_project(**{"project_id": p.prj, "request_accepted": True, "request_ref": accept_request(p.eng, p.prj),
+                       "owner": "olivia", "risk_class": "LOW", "budget": PROJECT_BUDGET}))
     fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
     p.tick()
     outs = []
@@ -1924,8 +1928,8 @@ def _denied_discovery(p, i=0):
     if not getattr(p, "prj", None) or p.state("project", p.prj) is None:
         p.prj = new_id("prj")
         p.eng.create("project", p.prj, project_id=p.prj, actor=SVC, idempotency_key="c",
-                     data={"project_id": p.prj, "request_accepted": True, "request_ref": accept_request(p.eng, p.prj),
-                           "owner": "olivia", "risk_class": "LOW", "budget": PROJECT_BUDGET})
+                     data=k5_project(**{"project_id": p.prj, "request_accepted": True, "request_ref": accept_request(p.eng, p.prj),
+                           "owner": "olivia", "risk_class": "LOW", "budget": PROJECT_BUDGET}))
         fire_project(p.eng, p.prj, "P01", actor=SVC, key="p01")
         p.tick()
     disc = [t for t in p.tasks() if t.data["kind"] == "DISCOVERY"][-1]
@@ -3548,7 +3552,7 @@ def _new_trial_project(p, proto, runtime):
     from asmh.evals.api import protocol_digest
     REQUEST_TEXT[p.prj] = TRIAL_REQUEST["text"]
     p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER, idempotency_key="c",
-                 data={"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                 data=k5_project(**{"project_id": p.prj, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
                        "request_ref": accept_request(p.eng, p.prj),
                        # the trial product starts from an empty repository (one intake commit): GREENFIELD, so the
                        # discovery report needs no brownfield baseline (real-model run 3: refused as brownfield)
@@ -3557,7 +3561,7 @@ def _new_trial_project(p, proto, runtime):
                        **({"planning_budget": runtime.TASK_BUDGET} if runtime else {}),
                        "evaluation": {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F",
                                       "slice": "SLICE-1",
-                                      **({"registration": p.registration} if p.registration else {})}})
+                                      **({"registration": p.registration} if p.registration else {})}}))
     fire_project(p.eng, p.prj, "P01", actor=TRIAL_RUNNER, key="p01")
     if getattr(runtime, "real_model", None) is None and getattr(p, "requirement_review", None) is None:
         # checkpoint 23 B2 (C06.7): the stakeholder map is confirmed at discovery by the owner; in a SCRIPTED trial by
@@ -4494,7 +4498,7 @@ def _operator_world(store, *, evaluation=True, review_ok=True, rule=None):
         data["evaluation"] = {"protocol_digest": protocol_digest(proto), "trial_id": "t1", "arm": "F"}
     data["request_ref"] = accept_request(p.eng, p.prj)
     p.eng.create("project", p.prj, project_id=p.prj, actor=TRIAL_RUNNER if evaluation else SVC,
-                 idempotency_key="c", data=data)
+                 idempotency_key="c", data=k5_project(**(data or {})))
     return p, EvaluationOperator(store, rc, record=p.eng.put_record)
 
 

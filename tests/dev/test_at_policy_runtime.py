@@ -30,6 +30,7 @@ from asmh.policy.api import ApprovalRequired, Deferred, PolicyBundleRegistry, Po
 from asmh.schemas import k5
 from tests.dev.policy_fixtures import CONTROLLER, action_input, copy_base, set_meta, sign
 from tests.dev.test_evidence import producer, signer, verifier  # noqa: F401 (B's synthetic-key fixtures)
+from tests.dev.k5_fixtures import k5_project, k5_task
 
 K6_TYPES = sorted(k5().schema("policy/decision-input.schema.json")["properties"]["action"]["properties"]["type"]["enum"])
 
@@ -237,8 +238,8 @@ def test_at_fr_pol_04_every_run_records_the_bundle_in_force_on_the_composed_plan
         q.prj = new_id("prj")
         ref = accept_request(q.eng, q.prj)
         q.eng.create("project", q.prj, project_id=q.prj, actor=SVC, idempotency_key="c",
-                     data={"project_id": q.prj, "request_accepted": True, "request_ref": ref, "owner": "olivia",
-                           "risk_class": "LOW", "budget": PROJECT_BUDGET})
+                     data=k5_project(**{"project_id": q.prj, "request_accepted": True, "request_ref": ref, "owner": "olivia",
+                           "risk_class": "LOW", "budget": PROJECT_BUDGET}))
         fire_project(q.eng, q.prj, "P01", actor=SVC, key="p01")
         q.tick()
         disc = q.task_of("DISCOVERY")                             # the same plane leases it when a bundle is in force
@@ -396,6 +397,8 @@ def test_at_fr_rt_05_resume_impossible_and_lease_expiry_restart_from_the_checkpo
         assert new_id_ != old and new.data["mode"] == "RESTART" and new.data["restart_of"] == old
         assert new.data["checkpoint_seq"] == cp["seq"] == 1
         task = dict(w.get("task", t).data)
+        impl = k5_task(kind="IMPLEMENTATION")              # a K5 build task is authorised by approved requirements
+        task.update({k: impl[k] for k in ("authorization_basis", "requirement_refs", "acceptance_criteria_refs")})
         w.put("task", t, w.get("task", t).state, {**task, "lease_id": task.get("lease_id") or "lse_" + "1" * 26,
                                                   "lease_expires": task.get("lease_expires") or 2e9,
                                                   "role": "builder", "kind": "IMPLEMENTATION",

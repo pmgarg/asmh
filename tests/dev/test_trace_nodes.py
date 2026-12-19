@@ -10,9 +10,16 @@ from pathlib import Path
 from asmh.core.api import InMemoryStateStore, new_id, record_digest
 from asmh.core.transitions import ReadView, TransitionEngine
 from asmh.sched.trace_nodes import trace_node_versions
+from tests.dev.k5_fixtures import k5_requirement, k5_task
 
 ROOT = Path(__file__).resolve().parents[2]
 SVC = {"id": "asmh-control-plane", "kind": "service"}
+
+
+def k5_adr(aid, prj, title):
+    """A K5 architecture decision record (the schema's minimal example) with this test's id, project and title."""
+    adr = json.loads((ROOT / "asmh/schemas/examples/entities/architecture-decision/valid-min.json").read_text())
+    return dict(adr, id=aid, project_id=prj, title=title)
 
 
 def world():
@@ -21,20 +28,21 @@ def world():
     prj, other = new_id("prj"), new_id("prj")
     rid = new_id("req")
     eng.create("requirement", rid, project_id=prj, actor=SVC, idempotency_key="r",
-               data={"project_id": prj, "criteria": [f"{rid}.AC1"], "version": 2})
+               data=k5_requirement(**{"project_id": prj, "criteria": [f"{rid}.AC1"], "version": 2}))
     comp = json.loads((ROOT / "asmh/schemas/examples/artifacts/design-compilation/valid-min.json").read_text())
     comp["interfaces"][0]["id"] = "IF-APPROVE"
     did = new_id("art")
     d = eng.put_record("design_compilation", did, {"project_id": prj, "content": comp}, project_id=prj, actor=SVC,
                        idempotency_key="d")
     adr = new_id("adr")
-    eng.put_record("architecture_decision", adr, {"title": "storage"}, project_id=prj, actor=SVC, idempotency_key="a")
+    eng.put_record("architecture_decision", adr, k5_adr(adr, prj, "storage"), project_id=prj, actor=SVC,
+                   idempotency_key="a")
     eng.put_record("verified_baseline", new_id("art"), {"commit": "c" * 40, "verified_commit": "b" * 40},
                    project_id=prj, actor=SVC, idempotency_key="b")
     tid = new_id("tsk")
-    eng.create("task", tid, project_id=prj, actor=SVC, idempotency_key="t", data={"project_id": prj})
+    eng.create("task", tid, project_id=prj, actor=SVC, idempotency_key="t", data=k5_task(**{"project_id": prj}))
     otid = new_id("tsk")
-    eng.create("task", otid, project_id=other, actor=SVC, idempotency_key="t", data={"project_id": other})
+    eng.create("task", otid, project_id=other, actor=SVC, idempotency_key="t", data=k5_task(**{"project_id": other}))
     return store, eng, prj, rid, comp, did, d, adr, tid, otid
 
 
@@ -68,7 +76,7 @@ def test_an_edit_changes_the_version_so_old_links_go_stale():
     edited["interfaces"][0]["semantics"]["postconditions"] = ["the expense is APPROVED"]
     eng.put_record("design_compilation", did, {"project_id": prj, "content": edited}, project_id=prj, actor=SVC,
                    idempotency_key="d2", expected_version=d.version)
-    eng.put_record("architecture_decision", adr, {"title": "storage v2"}, project_id=prj, actor=SVC,
+    eng.put_record("architecture_decision", adr, k5_adr(adr, prj, "storage v2"), project_id=prj, actor=SVC,
                    idempotency_key="a2", expected_version=1)
     with store.read() as u:
         cur = trace_node_versions(ReadView(u), prj)

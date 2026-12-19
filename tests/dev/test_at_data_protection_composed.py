@@ -30,6 +30,7 @@ from asmh.security.api import (IN_TOTO_PAYLOAD_TYPE, SignerKeyRegister, SigningS
 from asmh.security.privacy import DELETION_PREDICATE, DELETION_RECORD
 from tests.dev.conftest import *  # noqa: F401,F403
 from tests.dev.test_integration_flow import SVC, Clock, Platform
+from tests.dev.k5_fixtures import k5_project
 
 CUSTODIAN_KEY = bytes(range(32))           # synthetic test key (never a deployment key)
 HUMAN = {"id": "olivia", "kind": "human"}
@@ -48,8 +49,8 @@ def plane(tmp_path, identity_keys):
         temp_dir=tmp_path / "tmp", logs_dir=tmp_path / "logs", retention_days={(pid, "PROMPT_TRACE"): 1},
         kms_backup_window_s=86400.0)
     p.eng.create("project", pid, project_id=pid, actor=SVC, idempotency_key="c",
-                 data={"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}})
+                 data=k5_project(**{"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}}))
     return p, pid, dp, signer, tmp_path
 
 
@@ -136,8 +137,8 @@ def test_at_nfr_pr_04_the_composed_planes_api_speaks_only_tls_1_3_and_its_store_
     p, pid, dp, _, tmp = plane
     other = new_id("prj")
     p.eng.create("project", other, project_id=other, actor=SVC, idempotency_key="c2",
-                 data={"project_id": other, "request_accepted": True, "owner": "omar", "risk_class": "LOW",
-                       "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}})
+                 data=k5_project(**{"project_id": other, "request_accepted": True, "owner": "omar", "risk_class": "LOW",
+                       "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}}))
     marker = f"REQ-TEXT managers approve {pid}"
     p.eng.put_record("note", new_id("art"), {"project_id": pid, "text": marker}, project_id=pid, actor=SVC,
                      idempotency_key="n1")

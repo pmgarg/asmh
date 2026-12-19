@@ -16,6 +16,7 @@ from asmh.security.api import (IN_TOTO_PAYLOAD_TYPE, Kms, LifecycleJob, Protecte
 from asmh.security.privacy import DELETION_PREDICATE, DELETION_RECORD
 from tests.dev.test_evidence import TRUST
 from tests.dev.test_integration_flow import SVC, Clock, Platform
+from tests.dev.k5_fixtures import k5_project
 
 HUMAN = {"id": "olivia", "kind": "human"}
 
@@ -26,8 +27,8 @@ def plane(tmp_path, identity_keys):
     p = Platform(InMemoryStateStore(), clock)
     pid = new_id("prj")
     p.eng.create("project", pid, project_id=pid, actor=SVC, idempotency_key="c",
-                 data={"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
-                       "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}})
+                 data=k5_project(**{"project_id": pid, "request_accepted": True, "owner": "olivia", "risk_class": "LOW",
+                       "budget": {"tokens": 1000, "cost_usd": 5.0, "wall_seconds": 3600}}))
     kms = Kms(tmp_path / "kms.db", clock=clock.ts, backup_window_s=7 * 86400)
     log: list = []
     store = ProtectedStore(tmp_path / "data.db", kms, clock=clock.ts, log=log.append,

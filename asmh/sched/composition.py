@@ -56,10 +56,10 @@ from asmh.gates.api import GateService, StoreEvidence, core_catalogue, stale_mar
 from asmh.adapters.api import (run_checkpointer, IncrementWorkspaces, AdapterManager, EngineRunDirectory, EngineRunSink, EngineRuns, LoopCheckedDecider,
                                RunEndpoints, TrajectoryRecorder, register_runtime_effects)
 from asmh.policy.api import EngineBundleHighWater, PolicyBundleRegistry
-from asmh.policy.api import ASK_SUBJECT, policy_scope_binds
+from asmh.policy.api import ASK_SUBJECT, approval_operator_overlay, policy_scope_binds
 from asmh.policy.api import (ApprovalGuards, ApprovalService, Directory, PolicyEnforcementPoint, compose_binds,
                              dispatch_by_machine, make_effects, run_permission_decider)
-from asmh.req.api import (REQUIREMENT_GUARDS, RESOLUTION_RECORD, RESOLUTION_SUBJECT, RequirementsService,
+from asmh.req.api import (REQUIREMENT_GUARDS, REQUIREMENT_RECORDERS, RESOLUTION_RECORD, RESOLUTION_SUBJECT, RequirementsService,
                            compose_resolution_reader, request_resolution_binds, requirement_binds,
                            QUALITY_RECORD, QUALITY_SUBJECT, requirement_review_binds, spec_quality_problem)
 from asmh.req.api import proposal_committers as req_committers
@@ -788,7 +788,13 @@ class ControlPlane:
         self.standins = tuple(sorted(set(standin_guards) | set(standin_effects)))
         guards.update(standin_guards)
         effects.update(standin_effects)
-        self.engine = TransitionEngine(self.store, guards=guards, effects=effects)
+        # FR-DT-01: every core-entity write is validated against its K5 schema (asmh.core.entities); B's CR-0012
+        # overlay decides an approval the evaluation operator decided; the requirement's approver is recorded at Q02
+        # (B: the current SPEC approval's) and Q06 (C: the derivation's)
+        self.engine = TransitionEngine(self.store, guards=guards, effects=effects,
+                                       entity_overlays={"approval": approval_operator_overlay,
+                                                        "waiver": approval_operator_overlay})
+        self.engine.state_recorders.update({"Q02": self.approval_guards.spec_approver, **REQUIREMENT_RECORDERS})
         # checkpoint 24 (FR-GT-05, S1.11.3): a record versioned in place (a design compilation, research plan, ADR,
         # interface contract, ...) re-offers A04 / W05 to the live approvals and waivers whose subject it is, IN THE
         # SAME TRANSACTION as the new version (B's dependency_new_version guard decides: binds digest changed)
