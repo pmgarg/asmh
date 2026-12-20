@@ -3139,10 +3139,14 @@
     "asmh/evals/run_archive.py",
     "tools/replay_checks.py",
     "tools/pi_smoke.py",
-    "tools/bench_env.py"
+    "tools/bench_env.py",
+    "asmh/security/model_routes.py",
+    "asmh/sched/composition.py",
+    "tools/pipeline_baseline.py"
    ],
    "commits": [
-    "9ce0c87"
+    "9ce0c87",
+    "e22b803"
    ],
    "negative_tests": [
     "tests/dev/test_cp24_replay_authority.py::test_a_rerun_attempt_never_reuses_the_pass_of_attempt_1",
@@ -3155,7 +3159,10 @@
     "tests/dev/test_cp24_replay_authority.py::test_an_older_valid_copy_of_the_record_is_refused_after_the_chain_moved_on",
     "tests/dev/test_cp24_replay_authority.py::test_a_record_altered_and_re_maced_with_the_runner_key_cannot_claim_other_governance",
     "tests/dev/test_cp24_replay_authority.py::test_a_same_named_but_changed_check_does_not_inherit_an_old_invalidation",
-    "tests/dev/test_cp24_replay_authority.py::test_the_trial_paid_composition_refuses_without_a_current_pass"
+    "tests/dev/test_cp24_replay_authority.py::test_the_trial_paid_composition_refuses_without_a_current_pass",
+    "tests/dev/test_cp25_paid_composition_gate.py::test_a_direct_paid_routed_gateway_without_a_current_pass_is_refused_before_anything_is_opened",
+    "tests/dev/test_cp25_paid_composition_gate.py::test_the_bench_tools_benchmark_gateway_is_refused_at_composition",
+    "tests/dev/test_cp25_paid_composition_gate.py::test_the_pi_smoke_platform_composition_is_refused"
    ],
    "positive_tests": [
     "tests/dev/test_cp24_replay_authority.py::test_a_valid_current_pass_is_accepted_and_binds_the_whole_authority"
@@ -3168,10 +3175,229 @@
    ],
    "pre_fix_evidence": "469654d (scratch git repo) + new test file: 13/13 failed; 12 on API/record shape (proves nothing); 1 semantic: paid composition DID NOT RAISE.",
    "limitations": [
-    "Checkpoint 24 (2026-12-19, builder, not a closure): PARTIAL. Gate format changed (/2, /3) without an approved CR (CR-DRAFT-cp24-CP23-06 not approved); workflow env patch cp24-v4 not applied; no owner checkpoint or OWNER_APPROVER, so the gate cannot pass on a real runner (fail closed); seal key and record share the runner account. tools/qualify_slice.py passes no reservation (dispatch default)."
+    "Checkpoint 24 (2026-12-19, builder, not a closure): PARTIAL. Gate format changed (/2, /3) without an approved CR (CR-DRAFT-cp24-CP23-06 not approved); workflow env patch cp24-v4 not applied; no owner checkpoint or OWNER_APPROVER, so the gate cannot pass on a real runner (fail closed); seal key and record share the runner account. tools/qualify_slice.py passes no reservation (dispatch default).",
+    "Checkpoint 25 (2026-12-20, builder): PARTIAL. Residual from the checkpoint 24 review (bench_env.benchmark_gateway, pi_smoke gated only at entry): the gate now runs at every paid model composition (RoutedGateway, ControlPlane.model_gateway_for, benchmark_gateway, VmExecutor) before any ledger, claim, credential or socket; pre-fix on dca1f90: 9 of 11 fail on behaviour. Workflow env patch is in owner PR 63; format CR still a draft."
    ],
    "equivalent_search": "require_gate_pass callers: tools/pi_smoke.py, tools/qualify_slice.py, tests/dev/kvm_real_model_trial.py, PiRuntime paid composition; bench_env and pipeline_baseline changed in 9ce0c87.",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-23-re-review-result.md (summary) and the owner's thread message cmsg_01RAYRSGvrV4ukAaEnMc8nv5MnGNp9Z25h642m2FDAEig4 (verbatim). Builder evidence: candidates/integration/cp24-finding-evidence-pack.md"
+  },
+  {
+   "id": "CP24-01",
+   "severity": "P1",
+   "parents": [
+    "CP23-01",
+    "CP18-08"
+   ],
+   "title": "requirement map validated names and levels, not proof semantics; a builder label reached DONE",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "The map and checklist checked node names, claimed levels and non-empty reasons; an unrelated CI-passed test labelled REAL positive and negative reached VALIDATED (= DONE) with no independent verdict.",
+   "builder_status": "CORRECTED",
+   "correction": "Builder tiers end at BUILDER_VALIDATED; DONE = INDEPENDENTLY_VERIFIED needs a VERIFIED verdict signed by an ACTIVE SSH-ED25519 INDEPENDENT_VERIFIER/OWNER_APPROVER of the reviewer register, bound to frozen clause, map entry, test/conftest/helper and code digests, candidate and CI records (tools/requirement_verdict.py). Map format 2: each case names {node, scenario, case} and one marked assertion; positive/negative distinct statements; COMPOSED only via a composition-root symbol; REAL needs a KVM record.",
+   "code": [
+    "tools/requirement_map.py",
+    "tools/requirement_checklist.py",
+    "tools/requirement_verdict.py",
+    "tools/requirement_execution.py",
+    "candidates/integration/phase1-requirement-map.json"
+   ],
+   "commits": [
+    "b2620a2",
+    "1fbd8e6",
+    "4b1260b"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp25_requirement_semantics.py::test_reviewer_probe_verbatim_no_longer_reaches_builder_validated_or_done",
+    "tests/dev/test_cp25_requirement_semantics.py::test_probe_escalated_markers_added_to_the_unrelated_test_still_never_done",
+    "tests/dev/test_cp25_requirement_semantics.py::test_reused_test_polarity_without_separately_traceable_assertions_is_refused",
+    "tests/dev/test_cp25_requirement_semantics.py::test_a_marker_not_on_an_assertion_statement_identifies_nothing",
+    "tests/dev/test_cp25_requirement_semantics.py::test_rejected_verdict_is_not_done",
+    "tests/dev/test_cp25_requirement_semantics.py::test_stale_verdict_after_test_or_code_digest_change",
+    "tests/dev/test_cp25_requirement_semantics.py::test_stale_verdict_after_map_entry_or_ci_record_change",
+    "tests/dev/test_cp25_requirement_semantics.py::test_verdict_from_builder_identity_or_non_register_key_is_refused",
+    "tests/dev/test_cp25_requirement_semantics.py::test_verdict_trust_anchor_probes"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp25_requirement_semantics.py::test_positive_control_proper_map_and_synthetic_verdict_is_independently_verified",
+    "tests/dev/test_cp25_requirement_semantics.py::test_genuinely_dual_polarity_test_with_distinct_identified_assertions_is_valid"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp25_requirement_semantics.py::test_the_committed_map_uses_named_assertions_and_nothing_is_done_without_a_verdict"
+    }
+   ],
+   "pre_fix_evidence": "dca1f90 + new test file: collection fails on import (tools/requirement_verdict.py is new): proves nothing by itself; the reviewer's probe reached VALIDATED on dd85cf5 (checkpoint 24 review).",
+   "limitations": [
+    "Checkpoint 25 (2026-12-20, builder, not a closure): PROPOSED_CORRECTED. No reviewer verdict exists, so DONE is 0. Markers are hand-placed by the builder; their semantic adequacy is what the independent verdict judges."
+   ]
+  },
+  {
+   "id": "CP24-02",
+   "severity": "P1 before paid",
+   "parents": [
+    "CP23-03",
+    "CP22-01"
+   ],
+   "title": "gateway accepted JSON outside the pinned protocol schema as COMPLETE",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "assess_usage checked lifecycle and billing, not object shapes (fields read with .get defaults); json.loads keeps the last duplicate key.",
+   "builder_status": "CORRECTED",
+   "correction": "PROTOCOL message/block/delta/event field tables; strict JSON (duplicate key at any depth, NaN/Infinity refused) for bodies, SSE payloads and assembled tool input; answer model must equal the request model; missing INCOMPLETE, wrong type INVALID, unknown non-null UNSUPPORTED, all at the MAXIMUM; duplicate-key request refused before reserving.",
+   "code": [
+    "asmh/security/gateway.py",
+    "asmh/adapters/scripted_agent.py"
+   ],
+   "commits": [
+    "c25f9d2"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp25_gateway_schema.py::test_reviewer_probe_books_the_maximum_through_the_gateway",
+    "tests/dev/test_cp25_gateway_schema.py::test_reviewer_probe_bodies_on_the_parser_are_never_complete",
+    "tests/dev/test_cp25_gateway_schema.py::test_a_duplicate_key_anywhere_books_the_maximum",
+    "tests/dev/test_cp25_gateway_schema.py::test_a_request_with_a_duplicate_key_is_refused_before_anything_is_reserved",
+    "tests/dev/test_cp25_gateway_schema.py::test_a_json_answer_outside_the_strict_schema_books_the_maximum",
+    "tests/dev/test_cp25_gateway_schema.py::test_a_stream_outside_the_strict_schema_books_the_maximum"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp25_gateway_schema.py::test_a_valid_answer_of_every_block_type_settles_measured"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp25_gateway_schema.py::test_the_scripted_agent_answers_in_the_requests_model_and_settles_measured"
+    }
+   ],
+   "pre_fix_evidence": "dca1f90 + new test file: 78 failed (75 on assertions: the reviewer's bodies settled COMPLETE; 2 by signature), 20 positive controls passed.",
+   "limitations": [
+    "Checkpoint 25 (2026-12-20, builder, not a closure): PROPOSED_CORRECTED. No real provider fixture exists; none fabricated. Schema pinned to anthropic-version 2023-06-01."
+   ]
+  },
+  {
+   "id": "CP24-03",
+   "severity": "P1",
+   "parents": [
+    "CP23-05"
+   ],
+   "title": "offline import_decision burned the single-use entry before the output was durably placed",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "import_decision recorded <rid>.used (O_EXCL, fsync) before reviewer_cli checked or wrote the output; an existing output, stale .partial, I/O error or kill consumed the decision without delivery.",
+   "builder_status": "CORRECTED",
+   "correction": "Output target checked first; one digest-bound journal per request id RECORDED -> PUBLISHED -> CONSUMED; exact replay resumes; other envelope/path, empty/legacy/foreign journal refused; flock serialises imports.",
+   "code": [
+    "asmh/evals/owner_decision.py",
+    "tools/reviewer_cli.py"
+   ],
+   "commits": [
+    "2c19e4d"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp25_offline_import_durable.py::test_existing_output_is_refused_before_consuming_and_the_same_envelope_then_delivers",
+    "tests/dev/test_cp25_offline_import_durable.py::test_stale_partial_or_symlink_output_or_missing_directory_is_refused_before_consuming",
+    "tests/dev/test_cp25_offline_import_durable.py::test_process_killed_at_every_step_then_exact_replay_delivers_exactly_once",
+    "tests/dev/test_cp25_offline_import_durable.py::test_injected_io_error_at_every_step_then_exact_replay_delivers_exactly_once",
+    "tests/dev/test_cp25_offline_import_durable.py::test_a_failed_delivery_resumes_only_for_the_same_envelope_and_output",
+    "tests/dev/test_cp25_offline_import_durable.py::test_journal_probes_absent_ledger_empty_and_altered_journal",
+    "tests/dev/test_cp25_offline_import_durable.py::test_expiry_still_applies_to_a_replay",
+    "tests/dev/test_cp25_offline_import_durable.py::test_concurrent_imports_of_the_same_envelope_deliver_once"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp25_offline_import_durable.py::test_the_import_takes_durable_steps_under_the_runner_state"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp25_offline_import_durable.py::test_process_killed_at_every_step_then_exact_replay_delivers_exactly_once"
+    }
+   ],
+   "pre_fix_evidence": "dca1f90 + new test file: 12/12 failed on assertions.",
+   "limitations": [
+    "Checkpoint 25 (2026-12-20, builder, not a closure): PROPOSED_CORRECTED for the import crash window. Real owner separation (CP23-05) still needs the owner's key on a separate machine."
+   ]
+  },
+  {
+   "id": "CP24-04",
+   "severity": "P1",
+   "parents": [
+    "CP23-01"
+   ],
+   "title": "NFR-PR-06 marked validated by a test that seeds no production data",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "The mapped test sent 'hello' to a private route; on re-test choose_route routed an empty class set to the first route and ControlPlane._run_model_terms dropped unreadable committed classes.",
+   "builder_status": "IN_PROGRESS",
+   "correction": "choose_route refuses absent requirements, an empty class set and non-K5 classes; _run_model_terms validates committed classes; composed seeded-data tests; the 31 rows re-audited (cp25-validated-row-audit.md) and the map reconciled.",
+   "code": [
+    "asmh/security/model_routes.py",
+    "asmh/sched/composition.py",
+    "asmh/security/api.py",
+    "candidates/integration/phase1-requirement-map.json"
+   ],
+   "commits": [
+    "721c9f1",
+    "4b1260b"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp25_at_nfr_pr_06.py::test_seeded_production_data_to_a_public_route_is_refused_with_no_upstream_bytes",
+    "tests/dev/test_cp25_at_nfr_pr_06.py::test_seeded_production_data_in_a_tool_transcript_follows_the_run_class",
+    "tests/dev/test_cp25_at_nfr_pr_06.py::test_missing_data_class_is_refused_fail_closed",
+    "tests/dev/test_cp25_at_nfr_pr_06.py::test_incorrect_or_malformed_committed_class_is_refused_never_dropped",
+    "tests/dev/test_cp25_at_nfr_pr_06.py::test_a_declared_non_k5_class_is_refused"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp25_at_nfr_pr_06.py::test_explicit_private_route_policy_exception_allows_seeded_data_only_to_that_route"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp25_at_nfr_pr_06.py::test_seeded_production_data_to_a_public_route_is_refused_with_no_upstream_bytes"
+    }
+   ],
+   "pre_fix_evidence": "dca1f90 + new test file: 6 failed on behaviour (5 DID NOT RAISE PolicyDenied, 1 crash on a malformed class), 8 passed.",
+   "limitations": [
+    "Checkpoint 25 (2026-12-20, builder, not a closure): PARTIAL. Unclassified, non-personal production data is not content-detected; CR draft cp25-CR-DRAFT-NFR-PR-06-content-classification (owner). FR-VR-09 residual: CR draft cp25-CR-DRAFT-FR-VR-09-regression-diagnosis."
+   ]
+  },
+  {
+   "id": "CP24-05",
+   "severity": "P2",
+   "parents": [],
+   "title": "changed-test audit did not reach the code candidate",
+   "owners": [
+    "EXIT"
+   ],
+   "root_cause": "The checkpoint 24 audit stopped at 469654d; 13 assertion-like lines were removed in 469654d..dd85cf5.",
+   "builder_status": "CORRECTED",
+   "correction": "cp25-changed-test-audit.md classifies the 13 lines (4 weakened, all restored with positive controls W5-W8); 202-mutant evidence with no import-only kill; checkpoint 25 report section 4 extends the audit to the checkpoint 25 candidate (159 lines: 129 comment-only markers, 23 tier renames, 3 stronger, 4 signature changes, 0 weakened).",
+   "code": [
+    "candidates/integration/cp25-changed-test-audit.md"
+   ],
+   "commits": [
+    "737fd8a"
+   ],
+   "negative_tests": [
+    "tests/dev/test_cp25_changed_test_audit.py::test_w5_a_story_not_implemented_or_with_an_open_integration_item_keeps_the_row_from_validated",
+    "tests/dev/test_cp25_changed_test_audit.py::test_w7_an_at_named_only_in_production_code_maps_nothing"
+   ],
+   "positive_tests": [
+    "tests/dev/test_cp25_changed_test_audit.py::test_w5_a_validated_row_on_the_real_tree_has_implemented_stories_and_any_unready_story_is_named"
+   ],
+   "production_evidence": [
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp25_changed_test_audit.py::test_w6_the_status_set_is_pinned_literally"
+    }
+   ],
+   "pre_fix_evidence": "dca1f90 + new test file: 5 failed on assertions (W5/W6 partly because the tier names are new), 3 passed.",
+   "limitations": [
+    "Checkpoint 25 (2026-12-20, builder, not a closure): PROPOSED_CORRECTED."
+   ]
   }
  ]
 }
