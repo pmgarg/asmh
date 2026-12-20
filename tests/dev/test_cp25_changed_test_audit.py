@@ -53,7 +53,7 @@ def test_w5_a_validated_row_on_the_real_tree_has_implemented_stories_and_any_unr
     recon = RC.reconcile(rows, reg_doc)
     # on the committed candidate (its CI evidence current) there are VALIDATED rows (31 at dca1f90); on a later code
     # commit before its CI run none is VALIDATED (stale evidence), and the synthetic tests below are the controls
-    validated = [r for r in rows if r["status"] == "VALIDATED"]
+    validated = [r for r in rows if r["status"] == "BUILDER_VALIDATED"]
     ready_rows = unready_rows = 0
     for r in validated:
         assert r["story_status"], r["requirement"]
@@ -62,14 +62,14 @@ def test_w5_a_validated_row_on_the_real_tree_has_implemented_stories_and_any_unr
             assert reg[s]["evidence_readiness"] != "OPEN_INTEGRATION", (r["requirement"], s)
         all_ready = all(reg[s]["class"] == "CANDIDATE_READY" and reg[s]["evidence_readiness"] in READY
                         for s in r["story_status"])
-        named = [x for x in recon if x.startswith(f"{r['requirement']}: checklist VALIDATED")]
+        named = [x for x in recon if x.startswith(f"{r['requirement']}: checklist BUILDER_VALIDATED")]
         if all_ready:
             ready_rows += 1
             assert not named, named
         else:                                                          # the old DONE rule would not hold: say so
             unready_rows += 1
             assert len(named) == 1 and all(s in named[0] for s in r["story_status"]), (r["requirement"], recon)
-    assert unready_rows == sum(1 for x in recon if ": checklist VALIDATED" in x)
+    assert unready_rows == sum(1 for x in recon if ": checklist BUILDER_VALIDATED" in x)
     assert not validated or ready_rows
 
 
@@ -80,7 +80,7 @@ def test_w5_a_validated_row_on_the_real_tree_has_implemented_stories_and_any_unr
 def test_w5_a_story_not_implemented_or_with_an_open_integration_item_keeps_the_row_from_validated(
         repo, cls, readiness, why):
     repo.ingest(repo.junit(BOTH))
-    assert repo.rows()["FR-XX-01"]["status"] == "VALIDATED"           # positive control: the ready story
+    assert repo.rows()["FR-XX-01"]["status"] == "BUILDER_VALIDATED"           # positive control: the ready story
     doc = _register(repo.root)
     for r in doc["rows"]:
         if r["story"] == "S1.1.1":
@@ -90,7 +90,7 @@ def test_w5_a_story_not_implemented_or_with_an_open_integration_item_keeps_the_r
     repo.commit("register")
     repo.ingest(repo.junit(BOTH))                                      # CI evidence of this very commit
     r = repo.rows()["FR-XX-01"]
-    assert r["status"] != "VALIDATED" and r["reached"] != "VALIDATED" and r["blocked_on"], r
+    assert r["status"] != "BUILDER_VALIDATED" and r["reached"] != "BUILDER_VALIDATED" and r["blocked_on"], r
     assert any(why in x for x in r["reasons"]), r["reasons"]
 
 
@@ -107,9 +107,9 @@ def test_w5_a_validated_row_whose_story_is_only_unverified_is_named_in_the_recon
     repo.ingest(repo.junit(BOTH))
     rows = list(repo.rows().values())
     row = next(r for r in rows if r["requirement"] == "FR-XX-01")
-    assert row["status"] == "VALIDATED"                                # the AT evidence decides (CP23-01) ...
+    assert row["status"] == "BUILDER_VALIDATED"                                # the AT evidence decides (CP23-01) ...
     recon = RC.reconcile(rows, doc)
-    assert len(mine(recon)) == 1 and mine(recon)[0].startswith("FR-XX-01: checklist VALIDATED") \
+    assert len(mine(recon)) == 1 and mine(recon)[0].startswith("FR-XX-01: checklist BUILDER_VALIDATED") \
         and "S1.1.1 UNVERIFIED" in mine(recon)[0], recon
     text = RC.render(rows, "1", RC.execution_summary(), register_drift=[], recon=recon)
     assert "S1.1.1 UNVERIFIED" in text                                 # ... and the report says the story is not ready
@@ -117,7 +117,8 @@ def test_w5_a_validated_row_whose_story_is_only_unverified_is_named_in_the_recon
 
 # ---------------------------------------------------------------------------------------------- W6 (removed :16)
 def test_w6_the_status_set_is_pinned_literally():
-    assert RC.STATUSES == ("NOT_IMPLEMENTED", "IMPLEMENTED", "TEST_MAPPED", "EXECUTED_LOCAL", "EXECUTED", "VALIDATED",
+    assert RC.STATUSES == ("NOT_IMPLEMENTED", "IMPLEMENTED", "TEST_MAPPED", "EXECUTED_LOCAL", "EXECUTED", "BUILDER_VALIDATED",
+                           "INDEPENDENTLY_VERIFIED",
                            "BLOCKED", "DEFERRED")
     rows = RC.checklist("1")
     assert {r["status"] for r in rows} <= set(RC.STATUSES)
@@ -148,7 +149,7 @@ def test_w7_an_at_named_only_in_production_code_maps_nothing(repo):
     assert "asmh/x.py::test_at_fr_xx_01_valid_proposal_is_committed" not in M.test_functions(repo.root)
     repo.ingest(repo.junit(BOTH))
     r = repo.rows()["FR-XX-01"]
-    assert r["status"] != "VALIDATED" and any("not a test function" in x for x in r["reasons"]), r["reasons"]
+    assert r["status"] != "BUILDER_VALIDATED" and any("not a test function" in x for x in r["reasons"]), r["reasons"]
 
 
 # ---------------------------------------------------------------------------------------------- W8 (removed :96, :136)

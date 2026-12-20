@@ -43,6 +43,8 @@ from tests.dev.test_cp23_usage_completeness import (CAP, FULL_START, MODEL, STOP
                                                     gateway, message, req, sse, start)
 from tests.dev.test_cp24_gateway_protocol import PATH, S, _books_maximum, block, td
 
+pytestmark = pytest.mark.usefixtures("replay_gate_stand_in")
+
 OTHER_MODEL = "claude-opus-5-5"
 GOOD_USAGE = {"input_tokens": 20, "output_tokens": 12, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
 
