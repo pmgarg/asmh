@@ -10,6 +10,7 @@ from asmh.core.interfaces import PolicyDenied, ValidationError
 from asmh.security.api import RESERVATION_TRIAL
 from asmh.security.gateway import GatewayConfig, Price
 from asmh.security import model_routes
+from tests.dev.provider_shapes import message_json
 from asmh.security.model_routes import (ModelRoute, RoutedGateway, RunRequirements, choose_route, redact_request,
                                         reservation_cover)
 
@@ -33,10 +34,11 @@ class Upstream:
 
     def __call__(self, path, headers, body):
         self.calls.append((path, headers, body))
-        # checkpoint 23 CP22-01: a protocol-complete Messages answer (it settles measured)
-        return 200, "application/json", json.dumps({"type": "message", "stop_reason": "end_turn", "usage": {
+        # checkpoint 23 CP22-01 / 25 CP24-02: a protocol-complete Messages answer in the strict shape, naming the
+        # request's model (it settles measured)
+        return 200, "application/json", message_json(body, {
             "input_tokens": 10, "output_tokens": 5, "cache_creation_input_tokens": 0,
-            "cache_read_input_tokens": 0}}).encode()
+            "cache_read_input_tokens": 0})
 
 
 class Provider(Upstream):

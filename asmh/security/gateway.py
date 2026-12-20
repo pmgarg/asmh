@@ -13,8 +13,9 @@ gateway (for example `ANTHROPIC_BASE_URL=http://<gateway>:<port>`); the gateway
   source (never logged, never returned), resolves the upstream name, refuses any resolved address on the deny floor
   (egress.decide_resolved) and connects to the checked address with TLS verification for the original name;
 * settles the reservation with the usage the provider reports (JSON or SSE) ONLY when the answer follows the
-  PINNED provider protocol (PROTOCOL: Anthropic Messages, anthropic-version 2023-06-01; checkpoint 24 CP23-03) and
-  every billing field is present and valid (assess_usage, checkpoint 23 CP22-01); any other answer (incomplete, cut,
+  PINNED provider protocol (PROTOCOL: Anthropic Messages, anthropic-version 2023-06-01; checkpoint 24 CP23-03) in
+  its strict shape (every message, block, delta and event field; no duplicate JSON key; the request's model:
+  checkpoint 25 CP24-02) and every billing field is present and valid (assess_usage, checkpoint 23 CP22-01); any other answer (incomplete, cut,
   invalid, contradictory, out of order, an unknown event / block / stop reason / billable field, an error, an
   unsupported format, a transport failure) books the full reservation, and appends one usage record per call (no
   prompts, no headers, no secrets). A request for another protocol version is refused before anything is reserved.
@@ -215,7 +216,7 @@ def check_request(cfg: GatewayConfig, path: str, body: bytes) -> tuple[str, int]
     if len(body) > cfg.max_request_bytes:
         raise PolicyDenied("request too large")
     try:
-        req = json.loads(body)
+        req = json.loads(body, object_pairs_hook=_unique_request)
     except ValueError as e:
         raise ValidationError("request body is not JSON") from e
     if not isinstance(req, dict):
@@ -235,6 +236,18 @@ def check_request(cfg: GatewayConfig, path: str, body: bytes) -> tuple[str, int]
         if blk.get("type") not in ("text", "tool_use", "tool_result", "thinking", "redacted_thinking"):
             raise PolicyDenied(f"content block type {blk.get('type')!r} cannot be cost-bounded")
     return model, mt
+
+
+def _unique_request(pairs: list) -> dict:
+    """Checkpoint 25 CP24-02: a request object holding a key twice is refused (json.loads keeps the LAST copy; the
+    provider's parser may read the first, so the model or max_tokens bounded here would not be the one billed)."""
+    obj: dict = {}
+    for k, v in pairs:
+        if k in obj:
+            raise ValidationError(f"request body holds the key {str(k)[:80]!r} twice in one object (duplicate key: "
+                                  f"the provider might read another copy than the one bounded here)")
+        obj[k] = v
+    return obj
 
 
 def _content_blocks(req: dict):
@@ -260,10 +273,11 @@ def _content_blocks(req: dict):
 #
 # Normative source: Anthropic Messages API, `anthropic-version: 2023-06-01` (the "Messages" and "Streaming Messages"
 # reference); the gateway forwards no other version (check_protocol_headers) and no beta header.
-#  * non-streaming: HTTP 200, application/json, an object of `type: "message"`; `role` "assistant" and `content` a
-#    list of blocks of the pinned block types (each checked when present: neither carries the bill); `stop_reason` in
-#    the pinned set; `stop_sequence` null or a string; `usage` holding input_tokens, output_tokens,
-#    cache_creation_input_tokens and cache_read_input_tokens;
+#  * non-streaming: HTTP 200, application/json, an object of `type: "message"` holding EVERY key of
+#    PROTOCOL.message_fields: `id` a non-empty string, `role` "assistant", `model` the request's model, `content` a
+#    list of blocks of the pinned block types in their strict shape (below), `stop_reason` in the pinned set,
+#    `stop_sequence` null or a string, `usage` holding input_tokens, output_tokens, cache_creation_input_tokens and
+#    cache_read_input_tokens;
 #  * streaming: HTTP 200, text/event-stream, every event named (`event:` equal to its data's `type`) and terminated
 #    by a blank line, in the order
 #        message_start                 exactly once, first: message.usage holds input_tokens,
@@ -289,6 +303,28 @@ def _content_blocks(req: dict):
 #    signature or redacted thinking) is at most `output_bytes_per_token` UTF-8 bytes per reported output token. A
 #    deliberately generous BOUND (natural text and code average about 4 bytes a token), never an estimate: it can
 #    only make an answer INVALID (booked at its maximum), never lower a charge.
+# Strict shapes (checkpoint 25 CP24-02; PROTOCOL.message_fields / block_fields / delta_fields / event_fields):
+#  * JSON is parsed strictly at every level - the body, EVERY stream event's data and the tool input a stream
+#    assembles: a key held twice in one object (json.loads would keep the last copy silently; another parser, the
+#    provider's included, may read the first) or a NaN/Infinity constant is INVALID; so is a request body holding a
+#    key twice (check_request: refused before anything is reserved or forwarded);
+#  * blocks: text{text: str}; tool_use{id: non-empty str, name: non-empty str, input: object}; thinking{thinking:
+#    str, signature: non-empty str}; redacted_thinking{data: non-empty str}. Streamed, a block's start carries the
+#    same fields, except that a thinking signature arrives by signature_delta and must be there by its
+#    content_block_stop; a tool_use start carries `input` {} and its input_json_delta fragments, joined, must parse
+#    (strictly) to an OBJECT at content_block_stop (input both at the start and in deltas is contradictory);
+#  * deltas: text_delta{text}, input_json_delta{partial_json}, thinking_delta{thinking}, signature_delta{signature},
+#    the field present and a string; message_delta.delta holds stop_reason and stop_sequence; each event holds the
+#    fields of its type (event_fields); message_start's message holds every message key (content [], stop_reason
+#    null) and names the request's model;
+#  * a missing field is INCOMPLETE, a wrong type or value INVALID;
+#  * unknown fields (decided per object, the same way for every object - message, message_start's message, block,
+#    delta, event, message_delta.delta): tolerated only when null (the feature is absent); any other value is
+#    UNSUPPORTED, since an unnamed field may carry a feature that bills (a container, citations, server tool use...).
+#    Inside `usage` the existing rule stands: an unknown figure is tolerated only when zero/null, else UNSUPPORTED;
+#  * the answer's `model` must be the request's (the call is reserved and priced at the request's model): any other
+#    is INVALID. A price-table entry that is an alias the provider resolves to a dated id therefore never settles
+#    measured (fail safe); the table names pinned ids.
 # Stop reasons (rationale): end_turn, max_tokens, stop_sequence, tool_use, pause_turn, refusal and
 # model_context_window_exceeded are the provider's documented terminal reasons; each ends a turn whose usage is
 # final. The repository itself produces or reads end_turn, tool_use and max_tokens (adapters/scripted_agent.py,
@@ -311,6 +347,11 @@ class ProviderProtocol:
     stop_reasons: frozenset
     service_tiers: frozenset                        # usage.service_tier values the price table prices (None: absent)
     output_bytes_per_token: int
+    # checkpoint 25 CP24-02: the strict shapes (see the schema rules above)
+    message_fields: tuple                           # every key of a message (JSON answer, message_start.message)
+    block_fields: Mapping[str, Mapping[str, str]]   # block type -> field -> "str" | "id" (non-empty str) | "object"
+    delta_fields: Mapping[str, str]                 # delta type -> its one string field
+    event_fields: Mapping[str, tuple]               # stream event type -> its fields besides `type`
 
 
 PROTOCOL = ProviderProtocol(
@@ -326,8 +367,23 @@ PROTOCOL = ProviderProtocol(
     stop_reasons=frozenset({"end_turn", "max_tokens", "stop_sequence", "tool_use", "pause_turn", "refusal",
                             "model_context_window_exceeded"}),
     service_tiers=frozenset({None, "standard"}),
-    output_bytes_per_token=64)
+    output_bytes_per_token=64,
+    message_fields=("id", "type", "role", "model", "content", "stop_reason", "stop_sequence", "usage"),
+    block_fields=types.MappingProxyType({
+        "text": types.MappingProxyType({"text": "str"}),
+        "tool_use": types.MappingProxyType({"id": "id", "name": "id", "input": "object"}),
+        "thinking": types.MappingProxyType({"thinking": "str", "signature": "id"}),
+        "redacted_thinking": types.MappingProxyType({"data": "id"})}),
+    delta_fields=types.MappingProxyType({"text_delta": "text", "input_json_delta": "partial_json",
+                                         "thinking_delta": "thinking", "signature_delta": "signature"}),
+    event_fields=types.MappingProxyType({
+        "message_start": ("message",), "content_block_start": ("index", "content_block"),
+        "content_block_delta": ("index", "delta"), "content_block_stop": ("index",),
+        "message_delta": ("delta", "usage"), "message_stop": (), "ping": (), "error": ("error",)}))
 _DELTA_TYPES = frozenset().union(*PROTOCOL.block_deltas.values())
+if set(PROTOCOL.block_fields) != set(PROTOCOL.block_deltas) or set(PROTOCOL.delta_fields) != _DELTA_TYPES \
+        or set(PROTOCOL.event_fields) != PROTOCOL.stream_events:
+    raise RuntimeError("PROTOCOL: the schema tables and the lifecycle tables name different types")
 
 
 @dataclass(frozen=True)
@@ -434,43 +490,122 @@ def _stop_sequence(v: Any, where: str) -> None:
         raise _Bad(INVALID, f"{where}: stop_sequence {v!r} is neither null nor a string")
 
 
-def _text_bytes(obj: dict, key: str, where: str) -> int:
-    v = obj.get(key, "")
+def _unique(pairs: list) -> dict:
+    """object_pairs_hook: a JSON object, refusing a key it holds twice (json.loads would silently keep the LAST copy;
+    the provider's or another reader's parser may take the first, so the figure the gateway settles on would not be
+    the answer's)."""
+    obj: dict = {}
+    for k, v in pairs:
+        if k in obj:
+            raise _Bad(INVALID, f"duplicate key {str(k)[:80]!r} in one JSON object (which copy counts depends on the "
+                                f"parser)")
+        obj[k] = v
+    return obj
+
+
+def _constant(name: str) -> Any:
+    raise _Bad(INVALID, f"non-standard JSON constant {name}")
+
+
+def _loads(raw: Any, what: str) -> Any:
+    """Strict JSON: no duplicate key at any depth, no NaN/Infinity constant; else _Bad(INVALID) naming `what`."""
+    try:
+        return json.loads(raw, object_pairs_hook=_unique, parse_constant=_constant)
+    except _Bad as e:
+        raise _Bad(e.status, f"{what}: {e.reason}") from None
+    except ValueError:
+        raise _Bad(INVALID, f"{what} is not JSON (malformed or cut)") from None
+
+
+def _kind(v: Any) -> str:
+    return "null" if v is None else type(v).__name__
+
+
+def _field(obj: dict, key: str, how: str, where: str) -> Any:
+    """A required field of the strict schema: absent -> INCOMPLETE; `how` "str" a string, "id" a non-empty string,
+    "object" a JSON object; else INVALID."""
+    if key not in obj:
+        raise _Bad(INCOMPLETE, f"{where}: {key} is absent")
+    v = obj[key]
+    if how == "object":
+        if not isinstance(v, dict):
+            raise _Bad(INVALID, f"{where}: {key} is {_kind(v)}, not an object")
+        return v
     if not isinstance(v, str):
-        raise _Bad(INVALID, f"{where}: {key} is {type(v).__name__}, not a string")
-    return len(v.encode("utf-8"))
+        raise _Bad(INVALID, f"{where}: {key} is {_kind(v)}, not a string")
+    if how == "id" and not v:
+        raise _Bad(INVALID, f"{where}: {key} is empty")
+    return v
 
 
-def _block(b: Any, where: str) -> int:
-    """A content block of a pinned type; the generated bytes it carries."""
+def _only(obj: dict, known: Any, where: str) -> None:
+    """Unknown fields: tolerated only when null (the feature is absent); any other value is UNSUPPORTED - a field the
+    pinned table does not name may carry a feature that bills (never settled below the maximum)."""
+    for k, v in obj.items():
+        if k not in known and v is not None:
+            raise _Bad(UNSUPPORTED, f"{where}: field {str(k)[:80]!r} is not in the pinned protocol {PROTOCOL.version} "
+                                    f"(an unknown feature may bill: never settled below the maximum)")
+
+
+def _block(b: Any, where: str, *, streamed: bool = False) -> int:
+    """A content block of a pinned type in its strict shape; the generated bytes it carries. `streamed`: a
+    content_block_start's block, whose thinking signature arrives later (signature_delta) and is checked at its
+    content_block_stop."""
     if not isinstance(b, dict) or not isinstance(b.get("type"), str):
         raise _Bad(INVALID, f"{where}: a content block is not a typed object")
     kind = b["type"]
-    if kind not in PROTOCOL.block_deltas:
+    if kind not in PROTOCOL.block_fields:
         raise _Bad(UNSUPPORTED, f"{where}: content block type {kind[:80]!r} is not in the pinned protocol "
                                 f"{PROTOCOL.version}")
+    fields = PROTOCOL.block_fields[kind]
+    _only(b, ("type", *fields), where)
+    for k, how in fields.items():
+        if streamed and kind == "thinking" and k == "signature":
+            if k in b and not isinstance(b[k], str):
+                raise _Bad(INVALID, f"{where}: signature is {_kind(b[k])}, not a string")
+            continue
+        _field(b, k, how, where)
     if kind == "text":
-        return _text_bytes(b, "text", where)
+        return len(b["text"].encode("utf-8"))
     if kind == "thinking":
-        return _text_bytes(b, "thinking", where)
+        return len(b["thinking"].encode("utf-8"))
     if kind == "tool_use":
-        return len(json.dumps(b.get("input", {}), separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+        return len(json.dumps(b["input"], separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
     return 0                                          # redacted_thinking: opaque, not generated text
 
 
-def _delta(d: Any, kind: str, where: str) -> int:
-    """A content delta its open block admits; the generated bytes it carries."""
+def _delta(d: Any, kind: str, where: str) -> tuple[str, str]:
+    """A content delta its open block admits, in its strict shape: (delta type, its string)."""
     if not isinstance(d, dict) or not isinstance(d.get("type"), str):
         raise _Bad(INVALID, f"{where}: the delta is not a typed object")
     dt = d["type"]
-    if dt not in _DELTA_TYPES:
+    if dt not in PROTOCOL.delta_fields:
         raise _Bad(UNSUPPORTED, f"{where}: delta type {dt[:80]!r} is not in the pinned protocol {PROTOCOL.version}")
     if dt not in PROTOCOL.block_deltas[kind]:
         raise _Bad(INVALID, f"{where}: a {dt} for a {kind} block (contradictory frame)")
-    key = {"text_delta": "text", "input_json_delta": "partial_json", "thinking_delta": "thinking",
-           "signature_delta": "signature"}[dt]
-    n = _text_bytes(d, key, where)
-    return 0 if dt == "signature_delta" else n
+    key = PROTOCOL.delta_fields[dt]
+    _only(d, ("type", key), where)
+    return dt, _field(d, key, "str", where)
+
+
+def _message(msg: dict, where: str, model: str | None) -> None:
+    """The keys every message carries (PROTOCOL.message_fields), an assistant message named by its id, from the
+    request's model (`model`; None: only that it names one)."""
+    missing = [k for k in PROTOCOL.message_fields if k not in msg]
+    if missing:
+        raise _Bad(INCOMPLETE, f"{where}: the message lacks {', '.join(missing)}")
+    _only(msg, PROTOCOL.message_fields, where)
+    if msg["type"] != "message":
+        raise _Bad(INVALID, f"{where}: carries a {str(msg['type'])[:80]!r}, not a message")
+    if msg["role"] != "assistant":
+        raise _Bad(INVALID, f"{where}: the message's role is {str(msg['role'])[:80]!r}, not assistant")
+    _field(msg, "id", "id", where)
+    answered = _field(msg, "model", "id", where)
+    if model is not None and answered != model:
+        raise _Bad(INVALID, f"{where}: the answer names model {answered[:80]!r}, the request asked {model[:80]!r} "
+                            f"(priced as the request's model: never settled below the maximum)")
+    if not isinstance(msg["content"], list):
+        raise _Bad(INVALID, f"{where}: the message's content is not a list of blocks")
 
 
 def _plausible(u: dict, generated: int, where: str) -> None:
@@ -507,30 +642,61 @@ def _sse_events(text: str) -> tuple[list[tuple[str | None, str]], bool]:
     return events, not (pending or open_event)
 
 
-def _start_message(msg: dict) -> None:
-    """message_start's message: an assistant message with no content and no stop reason yet."""
-    if "type" in msg and msg["type"] != "message":
-        raise _Bad(INVALID, f"message_start carries a {msg['type']!r}, not a message")
-    if "role" in msg and msg["role"] != "assistant":
-        raise _Bad(INVALID, f"message_start carries role {msg['role']!r}, not assistant")
-    if "content" in msg and msg["content"] != []:
+def _start_message(msg: Any, partial: dict, model: str | None) -> dict:
+    """message_start's message: a message (PROTOCOL.message_fields) with no content and no stop reason yet; its usage
+    (input_tokens and the cache counts) taken first, so valid partial figures are kept whatever follows."""
+    if msg is None:
+        raise _Bad(INCOMPLETE, "message_start: the message is absent")
+    if not isinstance(msg, dict):
+        raise _Bad(INVALID, "message_start: the message is not an object")
+    u = _take(msg.get("usage"), "message_start", partial,
+              required=("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+    _message(msg, "message_start", model)
+    if msg["content"] != []:
         raise _Bad(INVALID, "message_start carries content (content arrives in content blocks)")
-    if msg.get("stop_reason") is not None:
+    if msg["stop_reason"] is not None:
         raise _Bad(INVALID, "message_start already carries a stop_reason (contradictory frame)")
+    _stop_sequence(msg["stop_sequence"], "message_start")
+    return u
 
 
-def _assess_sse(text: str, partial: dict) -> dict:
+class _Open:
+    """The content block a stream has open: its type and what its deltas assemble."""
+
+    def __init__(self, index: int, cb: dict):
+        self.index, self.kind = index, cb["type"]
+        self.signed = bool(cb.get("signature"))       # thinking: a signature (normally by signature_delta)
+        self.input = cb.get("input")                  # tool_use: the input at its start ({} when deltas follow)
+        self.json: list[str] = []                     # tool_use: the input_json_delta fragments
+
+    def add(self, dt: str, value: str, where: str) -> int:
+        if dt == "signature_delta":
+            self.signed = self.signed or bool(value)
+            return 0                                  # opaque, not generated text
+        if dt == "input_json_delta":
+            if self.input:
+                raise _Bad(INVALID, f"{where}: tool input arrives both in the block's start and in its deltas "
+                                    f"(contradictory frame)")
+            self.json.append(value)
+        return len(value.encode("utf-8"))
+
+    def close(self, where: str) -> None:
+        if self.kind == "thinking" and not self.signed:
+            raise _Bad(INCOMPLETE, f"{where}: a thinking block closed without its signature")
+        if self.kind == "tool_use" and "".join(self.json):
+            if not isinstance(_loads("".join(self.json), f"{where}: the assembled tool input"), dict):
+                raise _Bad(INVALID, f"{where}: the assembled tool input is not a JSON object")
+
+
+def _assess_sse(text: str, partial: dict, model: str | None = None) -> dict:
     events, terminated = _sse_events(text)
     started = stopped = False
     start_u: dict | None = None
     deltas: list[dict] = []
     stop: str | None = None
-    blocks, open_i, open_kind, generated = 0, None, "", 0
+    blocks, cur, generated = 0, None, 0
     for name, raw in events:
-        try:
-            ev = json.loads(raw)
-        except ValueError:
-            raise _Bad(INVALID, "a stream event's data is not JSON (malformed or cut)") from None
+        ev = _loads(raw, "a stream event's data")
         if not isinstance(ev, dict) or not isinstance(ev.get("type"), str):
             raise _Bad(INVALID, "a stream event's data is not an event object")
         t = ev["type"]
@@ -544,34 +710,35 @@ def _assess_sse(text: str, partial: dict) -> dict:
             raise _Bad(ERROR, "the stream carries an error event")
         if t not in PROTOCOL.stream_events:
             raise _Bad(UNSUPPORTED, f"event type {t[:80]!r} is not in the pinned protocol {PROTOCOL.version}")
+        _only(ev, ("type", *PROTOCOL.event_fields[t]), f"a {t} event")
         if t == "ping":
             continue
         if t == "message_start":
             if started:
                 raise _Bad(INVALID, "a second message_start (duplicate or stale frame)")
-            msg = ev.get("message")
             started = True
-            if isinstance(msg, dict):
-                _start_message(msg)
-            start_u = _take(msg.get("usage") if isinstance(msg, dict) else None, "message_start", partial,
-                            required=("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+            start_u = _start_message(ev.get("message"), partial, model)
             continue
         if not started:
             raise _Bad(INVALID, f"a {t!r} event before message_start")
         if t == "message_stop":
-            if open_i is not None:
-                raise _Bad(INVALID, f"message_stop while content block {open_i} is open")
+            if cur is not None:
+                raise _Bad(INVALID, f"message_stop while content block {cur.index} is open")
             stopped = True
             continue
         if t == "message_delta":
-            if open_i is not None:
-                raise _Bad(INVALID, f"message_delta while content block {open_i} is open (out of order)")
+            if cur is not None:
+                raise _Bad(INVALID, f"message_delta while content block {cur.index} is open (out of order)")
             d = ev.get("delta")
             if not isinstance(d, dict):
                 raise _Bad(INVALID, "a message_delta without its delta object")
             u = _take(ev.get("usage"), "message_delta", partial, required=("output_tokens",))
-            sr = _stop_reason(d.get("stop_reason"), "message_delta")
-            _stop_sequence(d.get("stop_sequence"), "message_delta")
+            for k in ("stop_reason", "stop_sequence"):
+                if k not in d:
+                    raise _Bad(INCOMPLETE, f"message_delta: delta.{k} is absent")
+            _only(d, ("stop_reason", "stop_sequence"), "message_delta.delta")
+            sr = _stop_reason(d["stop_reason"], "message_delta")
+            _stop_sequence(d["stop_sequence"], "message_delta")
             if stop is not None and sr != stop:
                 raise _Bad(INVALID, f"message_delta stop_reason {sr!r} conflicts with {stop!r} reported earlier "
                                     f"(contradictory frame)")
@@ -585,24 +752,26 @@ def _assess_sse(text: str, partial: dict) -> dict:
         if not isinstance(i, int) or isinstance(i, bool):
             raise _Bad(INVALID, f"a {t!r} event without an integer index")
         if t == "content_block_start":
-            if open_i is not None:
-                raise _Bad(INVALID, f"content block {i} starts while block {open_i} is open (interleaved or "
+            if cur is not None:
+                raise _Bad(INVALID, f"content block {i} starts while block {cur.index} is open (interleaved or "
                                     f"duplicate frame)")
             if i != blocks:
                 raise _Bad(INVALID, f"content_block_start for index {i} where index {blocks} is next (blocks start "
                                     f"in order 0, 1, 2 ...: a duplicate, skipped or reordered frame)")
             cb = ev.get("content_block")
-            generated += _block(cb, f"content_block_start {i}")
-            open_i, open_kind, blocks = i, cb["type"], blocks + 1
+            generated += _block(cb, f"content_block_start {i}", streamed=True)
+            cur, blocks = _Open(i, cb), blocks + 1
         elif t == "content_block_delta":
-            if i != open_i:
+            if cur is None or i != cur.index:
                 raise _Bad(INVALID, f"content_block_delta for index {i}, which is not the open block (never "
                                     f"opened or already closed: an orphan frame)")
-            generated += _delta(ev.get("delta"), open_kind, f"content_block_delta {i}")
+            where = f"content_block_delta {i}"
+            generated += cur.add(*_delta(ev.get("delta"), cur.kind, where), where)
         else:
-            if i != open_i:
+            if cur is None or i != cur.index:
                 raise _Bad(INVALID, f"content_block_stop for index {i}, which is not the open block")
-            open_i, open_kind = None, ""
+            cur.close(f"content block {i}")
+            cur = None
     if not started:
         raise _Bad(INCOMPLETE, "the stream has no message_start")
     if not deltas:
@@ -625,30 +794,23 @@ def _assess_sse(text: str, partial: dict) -> dict:
     return out
 
 
-def _assess_json(body: bytes, partial: dict) -> dict:
-    try:
-        doc = json.loads(body)
-    except ValueError:
-        raise _Bad(INVALID, "the JSON answer is malformed or cut") from None
+def _assess_json(body: bytes, partial: dict, model: str | None = None) -> dict:
+    doc = _loads(body, "the JSON answer")
     if not isinstance(doc, dict):
         raise _Bad(INVALID, "the JSON answer is not an object")
     if doc.get("type") == "error":
         raise _Bad(ERROR, "the provider answered an error object")
     u = _take(doc.get("usage"), "message", partial)
     if doc.get("type") != "message":
-        raise _Bad(UNSUPPORTED, f"the JSON answer is not a message (type {doc.get('type')!r})")
-    if "role" in doc and doc["role"] != "assistant":
-        raise _Bad(INVALID, f"the message's role is {doc['role']!r}, not assistant")
+        raise _Bad(UNSUPPORTED, f"the JSON answer is not a message (type {str(doc.get('type'))[:80]!r})")
+    _message(doc, "message", model)
     generated = 0
-    if "content" in doc:
-        if not isinstance(doc["content"], list):
-            raise _Bad(INVALID, "the message's content is not a list of blocks")
-        for n, b in enumerate(doc["content"]):
-            generated += _block(b, f"message content[{n}]")
-    stop = _stop_reason(doc.get("stop_reason"), "message")
+    for n, b in enumerate(doc["content"]):
+        generated += _block(b, f"message content[{n}]")
+    stop = _stop_reason(doc["stop_reason"], "message")
     if stop is None:
         raise _Bad(INCOMPLETE, "the message has no stop_reason (not a final message)")
-    _stop_sequence(doc.get("stop_sequence"), "message")
+    _stop_sequence(doc["stop_sequence"], "message")
     out = _final(u, "message")
     _plausible(out, generated, "message")
     return out
@@ -663,10 +825,11 @@ def check_protocol_headers(headers: Mapping[str, str]) -> None:
                                f"{PROTOCOL.anthropic_version} ({PROTOCOL.version})")
 
 
-def assess_usage(status: int, content_type: str, body: bytes) -> UsageVerdict:
-    """Checkpoint 23 CP22-01 / checkpoint 24 CP23-03: whether a provider answer proves the call's cost under the
-    pinned protocol (PROTOCOL; the rules above). Only a COMPLETE verdict may settle a call below its reserved
-    maximum."""
+def assess_usage(status: int, content_type: str, body: bytes, model: str | None = None) -> UsageVerdict:
+    """Checkpoint 23 CP22-01 / checkpoint 24 CP23-03 / checkpoint 25 CP24-02: whether a provider answer proves the
+    call's cost under the pinned protocol (PROTOCOL; the rules above). `model`: the model the request asked for and
+    the call is priced at (ModelGateway.handle always passes it); the answer must name it. Only a COMPLETE verdict
+    may settle a call below its reserved maximum."""
     partial: dict[str, int] = {}
     ctype = (content_type or "").split(";")[0].strip().lower()
     try:
@@ -677,9 +840,9 @@ def assess_usage(status: int, content_type: str, body: bytes) -> UsageVerdict:
                 text = bytes(body).decode("utf-8")
             except UnicodeDecodeError:
                 raise _Bad(INVALID, "the stream is not UTF-8") from None
-            usage = _assess_sse(text, partial)
+            usage = _assess_sse(text, partial, model)
         elif ctype == "application/json":
-            usage = _assess_json(bytes(body), partial)
+            usage = _assess_json(bytes(body), partial, model)
         else:
             raise _Bad(UNSUPPORTED, f"unsupported response format {content_type!r}")
         if status != 200:
@@ -693,9 +856,9 @@ def assess_usage(status: int, content_type: str, body: bytes) -> UsageVerdict:
         return UsageVerdict(INVALID, None, partial, f"the answer cannot be read: {type(e).__name__}")
 
 
-def parse_usage(content_type: str, body: bytes) -> dict | None:
+def parse_usage(content_type: str, body: bytes, model: str | None = None) -> dict | None:
     """The complete usage of an HTTP 200 answer (assess_usage), else None (the caller books the maximum)."""
-    v = assess_usage(200, content_type, body)
+    v = assess_usage(200, content_type, body, model)
     return v.usage if v.complete else None
 
 
@@ -1019,7 +1182,7 @@ class ModelGateway:
                                                                   "message": type(e).__name__}}).encode()
         # checkpoint 23 CP22-01: below the maximum only on COMPLETE usage; otherwise the maximum (or the valid
         # partial figures when they already show more: an overrun, recorded and closing the account), never less
-        verdict = assess_usage(status, ctype, rbody)
+        verdict = assess_usage(status, ctype, rbody, model)    # CP24-02: the answer must name the priced model
         if verdict.complete:
             charged = self.budget.settle(reserve, actual_usd(verdict.usage, price,
                                                              unsplit_write_factor=write_factor(body)))

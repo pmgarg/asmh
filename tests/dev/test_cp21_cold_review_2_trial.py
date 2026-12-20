@@ -21,6 +21,7 @@ from asmh.security.api import (RESERVATION_TRIAL, Budget, ModelRoute, RunRequire
                                reservation_continuation_of)
 from asmh.security.gateway import GatewayConfig, Price, worst_case_usd
 from asmh.security import reservation_rules as R
+from tests.dev.provider_shapes import message_json
 from tests.dev.test_cp20_trial_identity import (PRJ, RES, carry_bytes, env, runner_key_file,  # noqa: F401
                                                 suspended)
 from tests.dev.test_cp20_trial_identity import resume as tr_resume
@@ -122,10 +123,11 @@ class Upstream:
 
     def __call__(self, path, headers, body):
         self.calls += 1
-        # checkpoint 23 CP22-01: a protocol-complete Messages answer (it settles measured)
-        return 200, "application/json", json.dumps({"type": "message", "stop_reason": "end_turn", "usage": {
+        # checkpoint 23 CP22-01 / 25 CP24-02: a protocol-complete Messages answer in the strict shape, naming the
+        # request's model (it settles measured)
+        return 200, "application/json", message_json(body, {
             "input_tokens": 50, "output_tokens": self.out, "cache_creation_input_tokens": 0,
-            "cache_read_input_tokens": 0}}).encode()
+            "cache_read_input_tokens": 0})
 
 
 def paid_route(budget_usd: float) -> ModelRoute:
