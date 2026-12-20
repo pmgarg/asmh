@@ -15,7 +15,7 @@ Builder verdicts per AT (each read against the pass condition and the required l
 
 ## Execution provenance
 
-Candidate commit 42414e54795687e8d41af8765071f6dd0091c69b.
+Candidate commit 2d6a689f10a481a79005db35774298c8e464a74d.
 
 Records: CI 4, LOCAL 0. A LOCAL record is the builder's own run (builder-attested: it can give EXECUTED_LOCAL, never EXECUTED or BUILDER_VALIDATED). A CI record is a GitHub Actions shard artifact test-results-N of the candidate commit, downloaded by `tools/requirement_execution.py ingest-ci RUN_ID` and checked against the artifact digest GitHub reports; this report re-checks it offline only, so each is marked "CI (verify with tools/requirement_execution.py verify-ci)".
 
