@@ -47,6 +47,11 @@ jobs:
         if: steps.tool.outputs.present == 'true'
       - run: uv sync --frozen
         if: steps.tool.outputs.present == 'true'
+      - name: KVM evidence provenance (CP25-06; the checkout's commit, tree and run, taken before any test runs)
+        if: steps.tool.outputs.present == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/kvm-results"
+          uv run --frozen python -I -B tools/requirement_execution.py provenance --out "$RUNNER_TEMP/kvm-results/provenance.json"
       - name: Host prerequisites
         if: steps.tool.outputs.present == 'true'
         run: |
@@ -62,9 +67,18 @@ jobs:
         if: steps.tool.outputs.present == 'true'
         run: |
           uv run --frozen python -I -B tools/role_sandbox.py all --artefacts "$HOME/.cache/asmh-bench" \
-            --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$RUNNER_TEMP/role-sandbox"
+            --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$RUNNER_TEMP/kvm-results/role-sandbox"
       - name: Role sandbox report
         if: always() && steps.tool.outputs.present == 'true'
         run: |
-          ls "$RUNNER_TEMP/role-sandbox" 2>/dev/null || true
-          find "$RUNNER_TEMP/role-sandbox" -maxdepth 1 -name '*.json' -exec sh -c 'echo "== $1"; cat "$1"' _ {} \; 2>/dev/null || true
+          ls "$RUNNER_TEMP/kvm-results/role-sandbox" 2>/dev/null || true
+          find "$RUNNER_TEMP/kvm-results/role-sandbox" -maxdepth 1 -name '*.json' -exec sh -c 'echo "== $1"; cat "$1"' _ {} \; 2>/dev/null || true
+      # CP25-06: the machine-readable KVM result (provenance.json + this workflow's own reports), ingested by
+      # `tools/requirement_execution.py ingest-kvm RUN_ID` after the GitHub API shows the run, job, runner and digest
+      - name: KVM evidence artifact
+        if: always() && steps.tool.outputs.present == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: kvm-results-kvm-role-sandbox
+          path: ${{ runner.temp }}/kvm-results
+          if-no-files-found: error
