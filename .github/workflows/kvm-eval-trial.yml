@@ -55,7 +55,7 @@ jobs:
         if: steps.tool.outputs.present == 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/kvm-results"
-          uv run --frozen python -I tools/requirement_execution.py provenance --out "$RUNNER_TEMP/kvm-results/provenance.json"
+          uv run --frozen python -I -B tools/requirement_execution.py provenance --out "$RUNNER_TEMP/kvm-results/provenance.json"
       - name: Host prerequisites
         if: steps.tool.outputs.present == 'true'
         run: ls -l /dev/kvm && test -r /dev/kvm && test -w /dev/kvm && docker version --format '{{.Server.Version}}'
