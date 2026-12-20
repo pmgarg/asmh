@@ -3365,7 +3365,8 @@
    "pre_fix_evidence": "dca1f90 + new test file: 6 failed on behaviour (5 DID NOT RAISE PolicyDenied, 1 crash on a malformed class), 8 passed.",
    "limitations": [
     "Checkpoint 25 (2026-12-20, builder, not a closure): PARTIAL. Unclassified, non-personal production data is not content-detected; CR draft cp25-CR-DRAFT-NFR-PR-06-content-classification (owner). FR-VR-09 residual: CR draft cp25-CR-DRAFT-FR-VR-09-regression-diagnosis.",
-    "Checkpoint 25 review: PARTIAL; CR (content classification, cp25-CR-DRAFT-NFR-PR-06) pending owner decision."
+    "Checkpoint 25 review: PARTIAL; CR (content classification, cp25-CR-DRAFT-NFR-PR-06) pending owner decision.",
+    "Owner approved CR-0025 (2026-12-20 17:43 UTC: Option A, classification-based; phase 1 synthetic/public only; no claim for unclassified production data; B tracked for phase 2, C to evaluate). 099fa1e adds the CUSTOMER_DATA prompt gate. NFR-PR-06 row PROVES (builder)."
    ]
   },
   {
@@ -3595,7 +3596,8 @@
    ],
    "commits": [
     "3a2b502",
-    "202e54d"
+    "202e54d",
+    "099fa1e"
    ],
    "negative_tests": [
     "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_the_third_denial_suspends_the_run_through_k2_t07_and_survives_a_restart",
@@ -3620,7 +3622,8 @@
    "limitations": [
     "Checkpoint 26 (2026-12-20, builder, not a closure): PROPOSED_CORRECTED. K2 T07's cause list lacks the rejection limit: CR draft /mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp26/cp26-CR-DRAFT-FR-POL-08-suspension.md (owner decision needed; also covers R06 resume keeping the count and the C04.1 no-retry key ignoring the target). Whole-store rollback is the store/log anchor's class residual (CP22-03). AT-FR-CP-01 test now sets rejection_limit=20 (its 8 denied writes would otherwise suspend; assertions unchanged).",
     "Requirement map: FR-POL-08 builder_verdict PARTIAL, blocked_on CR, until the owner decides the T07 trigger CR (the reviewer's downgrade kept).",
-    "Cold review (checkpoint 26, P2): when the checkpoint port raised, T07 was refused and after lease expiry the reaper re-leased the task to a fresh run with a zero count, no escalation. Fixed 202e54d with the frozen K2 T10 (policy.denied, failure class POLICY -> FAILED_TERMINAL, owner escalation, R09 cancel); reaper hook LeaseManager.at_expiry; a malformed result at the limit takes the same path. Default limit 3 is used by a reaper that runs after a restart before the run endpoints exist."
+    "Cold review (checkpoint 26, P2): when the checkpoint port raised, T07 was refused and after lease expiry the reaper re-leased the task to a fresh run with a zero count, no escalation. Fixed 202e54d with the frozen K2 T10 (policy.denied, failure class POLICY -> FAILED_TERMINAL, owner escalation, R09 cancel); reaper hook LeaseManager.at_expiry; a malformed result at the limit takes the same path. Default limit 3 is used by a reaper that runs after a restart before the run endpoints exist.",
+    "Owner approved CR-0027 (2026-12-20 17:43 UTC: Option A with the T10 fail-safe, no-retry key kept). Implemented 099fa1e: K2 overlay CR-0027 (T07 cause policy.rejection_limit), configured limit recorded per run, cancel deadline destroys an unanswered sandbox, authenticated human resume. FR-POL-08 row PROVES (builder); DONE needs an independent verdict."
    ],
    "equivalent_search": "PEP dep.add and proposal.commit DENYs count toward the same limit; budget extensions['suspended'] performed by BudgetControl itself; loop/consultation suspensions consumed (their R05 sandbox effect now served); no ASK suspends a run (FR-POL-05 'if it cannot continue', named in the CR).",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-25-re-review-result.md (owner upload 2026-12-20 14:09 UTC, ASMH_Phase1_Checkpoint25_Independent_Review.md)"
