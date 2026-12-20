@@ -97,8 +97,8 @@ def _conductor(p, clock, waits, **kw):
     def wait(s):
         waits.append(s)
         clock.advance(seconds=s)
-    return Conductor(p.cp, p.prj, human=Nobody(), wait=wait, poll_s=POLL, wall_limit_s=10 ** 6,
-                     **{"max_rounds": 200, **kw})
+    return Conductor(p.cp, p.prj, human=Nobody(), wait=wait, wall_limit_s=10 ** 6,
+                     **{"max_rounds": 200, "poll_s": POLL, **kw})
 
 
 def _runs_of(p, task):
@@ -194,6 +194,18 @@ def test_a_channel_closed_before_the_handoff_waits_for_the_lease_and_the_task_is
     assert sorted(s for _, s in runs) == ["COMPLETED", "EXPIRED"] and t.state == "VERIFYING", runs
     assert lease_of(t.data).expiries == 1 and lease_of(t.data).token == tok0 + 1
     assert 0 < len(waits) <= BOUND, waits                                    # bounded by one lease TTL
+
+
+def test_a_held_lease_is_waited_for_in_steps_that_fit_the_round_budget_of_a_fast_poll():
+    """The Pi trial composes poll_s 0.5 with 400 rounds: one poll per round would need 600 rounds to reach a 300 s
+    lease expiry. A wait for a held lease alone steps toward the expiry (up to 10 polls per round), so the reaper
+    reclaims it and the retry runs well within the budget."""
+    p, impl, clock = _plane()
+    rt = LossyRuntime(p, ["before_handoff", "complete"])
+    waits: list[float] = []
+    rec = _conductor(p, clock, waits, launcher=rt, poll_s=0.5, max_rounds=100).run()
+    assert sorted(s for _, s in _runs_of(p, impl)) == ["COMPLETED", "EXPIRED"], (rec.outcome, rec.rounds)
+    assert max(waits) <= 5.0 and len(waits) <= math.ceil(LEASE_TTL / 5.0) + 2, waits   # CP25-05 positive: bounded
 
 
 @pytest.mark.parametrize("mode", ["between_heartbeats", "before_result"])

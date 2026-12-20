@@ -371,11 +371,18 @@ class Conductor:
             # to wait for" are therefore decided together, under the same lock, on the state the round measured: a
             # commit after that measure is progress (look again), never part of a stall.
             late = waiting = False
+            pause = self.poll_s
             with self._decision_lock():
                 # run 23: a retry backoff is a timed wait; CP25-05: so is a held lease of a run that is not live (it
                 # ends at its expiry, when the reaper reclaims it), and a live run whose lease the reaper should have
                 # ended already is a LOST run, not a reason to wait
-                waiting = bool(self._live_runs_to_wait_for() or self.pending_retries() or self.pending_leases())
+                timed = bool(self._live_runs_to_wait_for() or self.pending_retries())
+                leases = [] if timed else self.pending_leases()
+                waiting = timed or bool(leases)
+                if leases:
+                    # only a held lease to wait for: wait toward its expiry in steps of up to 10 polls (not one poll per
+                    # round: a lease TTL is many polls, and the round budget must not run out before the reaper acts)
+                    pause = max(self.poll_s, min(self._until_expiry(leases), 10 * self.poll_s))
                 late = not waiting and bool(self._committed_after(self._round_seq))
                 if not waiting and not late:
                     rec.final_state = self._project_state()
@@ -383,7 +390,7 @@ class Conductor:
                     why = self.no_progress_reason(rec)
                     lost = self.lost_runs()
             if waiting:
-                self.wait(self.poll_s)
+                self.wait(pause)
                 continue
             if late:
                 continue
@@ -994,6 +1001,12 @@ class Conductor:
         return sorted(t.entity_id for t, run in self._leased()
                       if (run is None or run.state not in LIVE_RUN_STATES)
                       and (start is None or float(t.data["lease_expires"]) > start))
+
+    def _until_expiry(self, task_ids: list[str]) -> float:
+        """Seconds of lease clock until the earliest lease of these tasks runs out (0 when one already has)."""
+        now = self._lease_now()
+        ends = [float(t.data["lease_expires"]) for t, _ in self._leased() if t.entity_id in set(task_ids)]
+        return max(0.0, min(ends) - now) if ends and now is not None else 0.0
 
     def lost_runs(self) -> list[dict]:
         """Runs of the project whose lease ran out before the last round began and that are still held after it (the
