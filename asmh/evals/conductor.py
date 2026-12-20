@@ -25,9 +25,16 @@ handled, runs launched, approvals answered, and a change of an owner's durable s
 log, read through the `progress_sources` port (each source returns a token of committed state, e.g. D's protected
 test store: suite digest and the tests still awaiting review). What a worker says it did is recorded, never counted.
 
+CP25-05: "nothing moved" and "nothing to wait for" are decided together under the plane's mutation lock, on the state
+the round measured its progress on: a run channel's commit that waited for the lock through the round (a result, a
+lease renewal) and lands after that measure is progress, never part of a stall. Besides live runs and retry backoffs,
+a held lease of a run that is not live (a channel that closed before the handoff) is waited for, at most until it
+expires and the next round's reaper reclaims it (R14 + T05/T08/T10, the retry policy of LLD C03.3); a run whose lease
+ran out before a round and that the round did not reclaim is LOST (an infrastructure failure, never a stall).
+
 When nothing moved and no run is live the conductor classifies why (E09), in this order:
 BUDGET_EXHAUSTED (a task is suspended for budget: at matched budget that is the arm's result), INFRASTRUCTURE_FAILURE
-(the launcher raised, or a task failed for an infrastructure class), AWAITING_HUMAN (an open approval of the project
+(the launcher raised, a task failed for an infrastructure class, or a run was lost), AWAITING_HUMAN (an open approval of the project
 or a declared human dependency such as the slice's QA manifest: the conductor keeps waiting, within `human_wait_s`
 and the wall limit, for a person to answer through the API; past it the record says AWAITING_HUMAN with the pending
 items, the trial is resumable by a new conductor on the same project, and the human waiting time is reported), else
@@ -252,6 +259,8 @@ class Conductor:
         self.clock = clock if clock is not None else getattr(getattr(cp, "clock", None), "dt", None)
         self._answered: set[str] = set()
         self._tokens: dict[str, Any] = {}
+        self._round_seq: int | None = None          # CP25-05: last event seq a round measured its progress on
+        self._round_started_at: float | None = None  # CP25-05: lease clock when the last round started
         # checkpoint 16 review CP16-06: the project's protected-input declaration is resolved from authenticated
         # records only (C's asmh.context declare_protected_inputs_from_records): `protected_sources` = {protocol,
         # preregistration (owner-signed), owner_trust, qa_attestation (signed), qa_register, held_out (the evaluator's
@@ -356,12 +365,28 @@ class Conductor:
             if moved:
                 rec.pending_human = []
                 continue
-            if self.live_runs() or self.pending_retries():   # run 23: a retry backoff is a timed wait, not a stall
+            # CP25-05 (CI run 50614928936 attempt 1): the run channels' state-changing requests take the plane lock the
+            # conductor holds for its turns, so a request that waited through the round (a result, a lease renewal) is
+            # committed the moment the round lets the lock go, after `moved` was measured. "Nothing moved" and "nothing
+            # to wait for" are therefore decided together, under the same lock, on the state the round measured: a
+            # commit after that measure is progress (look again), never part of a stall.
+            late = waiting = False
+            with self._decision_lock():
+                # run 23: a retry backoff is a timed wait; CP25-05: so is a held lease of a run that is not live (it
+                # ends at its expiry, when the reaper reclaims it), and a live run whose lease the reaper should have
+                # ended already is a LOST run, not a reason to wait
+                waiting = bool(self._live_runs_to_wait_for() or self.pending_retries() or self.pending_leases())
+                late = not waiting and bool(self._committed_after(self._round_seq))
+                if not waiting and not late:
+                    rec.final_state = self._project_state()
+                    decided_on = _head_event(self.cp.store, self.project_id)    # Fe2e-01: the state the reason is about
+                    why = self.no_progress_reason(rec)
+                    lost = self.lost_runs()
+            if waiting:
                 self.wait(self.poll_s)
                 continue
-            rec.final_state = self._project_state()
-            decided_on = _head_event(self.cp.store, self.project_id)    # Fe2e-01: the state the reason is about
-            why = self.no_progress_reason(rec)
+            if late:
+                continue
             if why == "AWAITING_HUMAN":
                 rec.pending_human = self.pending_human()
                 if rec.human_wait_s < self.human_wait_s:
@@ -377,6 +402,8 @@ class Conductor:
             if why in ("STALLED", "BUDGET_EXHAUSTED"):     # run 15: a budget stop said nothing of which budget
                 rec.blockers = self.blockers() + [{"worker": a["actor"], "report": a["action"]} for a in rec.actions
                                                   if a["round"] == rec.rounds and a["actor"] in self.workers]
+            elif why == "INFRASTRUCTURE_FAILURE" and lost:  # CP25-05: which run was lost and what nothing reclaimed
+                rec.blockers = self.blockers() + lost
             try:
                 return self._end(rec, decided_on=decided_on)
             except Conflict:            # Fe2e-01: the project moved after the reason was decided: look again
@@ -645,7 +672,10 @@ class Conductor:
             return "BUDGET_EXHAUSTED"
         if any(e["round"] == rec.rounds and (e["actor"] == "launcher" or e.get("infrastructure"))
                for e in rec.errors) or any(
-                t.state not in TASK_DONE and t.data.get("last_failure_class") in INFRA_FAILURES for t in tasks):
+                t.state not in TASK_DONE and t.data.get("last_failure_class") in INFRA_FAILURES for t in tasks) \
+                or self.lost_runs():
+            # CP25-05: a run whose lease ran out and that nothing reclaimed (no reaper, or the reaper refused) is a
+            # lost runtime: an infrastructure failure, never a stall of the product's work
             return "INFRASTRUCTURE_FAILURE"
         if self.pending_human():
             return "AWAITING_HUMAN"
@@ -695,7 +725,8 @@ class Conductor:
         worker's report is never progress by itself, so a stuck trial is classified instead of running into the
         round limit."""
         n0, seq0 = len(rec.actions), self._seq()
-        pid = self.project_id
+        self._round_started_at = self._lease_now()      # CP25-05: a lease that ran out before this, the reaper had
+        pid = self.project_id                           # this round to reclaim (lost_runs)
         self._turn(rec, "dispatcher", lambda: _dispatched(self.cp.dispatcher.drain()))
         self._turn(rec, "triggers", lambda: [f"{m} {e} {t}" for m, e, t in self.cp.triggers.advance(pid)])
         self._turn(rec, "design_stage", lambda: self.cp.design_stage.step(pid))
@@ -737,7 +768,9 @@ class Conductor:
             # store-only writer can cut at most what the current round committed
             self._turn(rec, "log_anchor", lambda: (lambda n: [f"anchored {n} checkpoints"] if n else [])(
                 self.cp.anchor_due(force=True)))
-        moved = max(0, self._seq() - seq0 - bookkeeping)
+        end = self._seq()
+        self._round_seq = end                           # CP25-05: the state this round's progress was measured on
+        moved = max(0, end - seq0 - bookkeeping)
         now = rec.actions[n0:]
         tokens = self._read_tokens(rec)
         changed = sorted(k for k in tokens if tokens[k] != self._tokens.get(k))
@@ -921,6 +954,70 @@ class Conductor:
         with self.cp.store.read() as u:
             return sorted(r.entity_id for r in u.projections.list("execution_run")
                           if r.state in LIVE_RUN_STATES and r.data.get("project_id") == self.project_id)
+
+    # ------------------------------------------------------------------ leases (CP25-05)
+    def _decision_lock(self):
+        """The plane's mutation lock (the run channels' requests take it for every state change), or nothing."""
+        lock = getattr(self.cp, "mutations", None)
+        return lock if lock is not None else nullcontext()
+
+    def _lease_now(self) -> float | None:
+        now = getattr(getattr(self.cp, "leases", None), "now", None)
+        return float(now()) if callable(now) else None
+
+    def _committed_after(self, seq: int | None) -> list[str]:
+        """Subject types of the project's events committed after `seq` (the state the last round measured its progress
+        on), other than the conductor's own trial-limit bookkeeping. Unknown seq (no round measured yet): none."""
+        if seq is None:
+            return []
+        with self.cp.store.read() as u:
+            types = [str((e.envelope.get("subject") or {}).get("type", ""))
+                     for e in u.events.since(int(seq), project_id=self.project_id)]
+        return [t for t in types if not t.endswith(LIMITS_RECORD)]
+
+    def _leased(self) -> list[tuple[Any, Any]]:
+        """(task, current run) of the project's LEASED and RUNNING tasks that hold a recorded lease."""
+        with self.cp.store.read() as u:
+            tasks = [t for t in u.projections.list("task") if t.state in ("LEASED", "RUNNING")
+                     and t.data.get("project_id") == self.project_id and t.data.get("lease_id") is not None
+                     and isinstance(t.data.get("lease_expires"), (int, float))]
+            return [(t, u.projections.get("execution_run", t.data.get("current_run_id") or "")) for t in tasks]
+
+    def pending_leases(self) -> list[str]:
+        """Tasks whose run is not live (a channel that closed before the handoff leaves it NEGOTIATING) while their
+        lease still holds: when it runs out the reaper (the project's lease_reap job, or startup recovery) ends the
+        run (R14 + T05/T08/T10) and the retry policy decides, so the conductor waits, at most until that expiry (as
+        seen by the next round's reaper). Without a lease clock there is nothing to wait for."""
+        if self._lease_now() is None:
+            return []
+        start = self._round_started_at
+        return sorted(t.entity_id for t, run in self._leased()
+                      if (run is None or run.state not in LIVE_RUN_STATES)
+                      and (start is None or float(t.data["lease_expires"]) > start))
+
+    def lost_runs(self) -> list[dict]:
+        """Runs of the project whose lease ran out before the last round began and that are still held after it (the
+        round's reaper did not reclaim them: none composed, or its expiry was refused): the runtime is lost and nothing
+        will end it. A run being cancelled is the cancellation path's (cancel timeout) and a REQUESTED run the launcher's
+        (K2 has no expiry before R01; recovery hands it to the launcher): neither is lost here."""
+        start = self._round_started_at
+        if start is None:
+            return []
+        out = []
+        for t, run in self._leased():
+            if float(t.data["lease_expires"]) > start or (run is not None and run.state in ("CANCELLING", "REQUESTED")):
+                continue
+            out.append({"lost_run": run.entity_id if run is not None else t.data.get("current_run_id"),
+                        "task": t.entity_id, "run_state": run.state if run is not None else None,
+                        "lease_expires": float(t.data["lease_expires"]),
+                        "lease_expiries": int(t.data.get("lease_expiries", 0) or 0),
+                        "reason": "the run's lease ran out and no reaper reclaimed it (R14): its runtime is lost"})
+        return out
+
+    def _live_runs_to_wait_for(self) -> list[str]:
+        """The live runs, less the lost ones (their lease ran out a round ago and nothing reclaimed them)."""
+        lost = {x["lost_run"] for x in self.lost_runs()}
+        return [r for r in self.live_runs() if r not in lost]
 
     def _project_state(self) -> str | None:
         with self.cp.store.read() as u:
