@@ -189,6 +189,30 @@ def write_factor(body: bytes) -> float:
     return CACHE_WRITE_FACTOR
 
 
+def request_ttl_tiers(body: bytes) -> frozenset | None:
+    """Checkpoint 26 cold review: the cache-write TTL tiers ("5m" / "1h") the request's cache_control breakpoints
+    asked for, read exactly as write_factor reads them: a breakpoint with ttl absent or "5m" asks "5m", any other
+    (ttl "1h", an unknown ttl, a cache_control that is not an object) the dearest tier "1h"; an unreadable body asks
+    only "1h". None when the request has no breakpoint at all: it names no TTL, and its write_factor is already the
+    cheapest rate (no split can bring a charge below it), so the answer's split is not cross-checked."""
+    try:
+        req = json.loads(body)
+    except ValueError:
+        return frozenset({"1h"})
+    tiers: set[str] = set()
+    stack = [req]
+    while stack:
+        x = stack.pop()
+        if isinstance(x, dict):
+            cc = x.get("cache_control")
+            if cc is not None:
+                tiers.add("5m" if isinstance(cc, dict) and cc.get("ttl", "5m") == "5m" else "1h")
+            stack.extend(x.values())
+        elif isinstance(x, list):
+            stack.extend(x)
+    return frozenset(tiers) if tiers else None
+
+
 def worst_case_usd(body: bytes, max_tokens: int, price: Price) -> float:
     bound = len(body) + OVERHEAD_TOKENS              # input tokens <= request bytes (+ provider overhead)
     rin, rout = price.rates(bound)                   # the tier the bound falls in is the dearest possible
@@ -302,7 +326,12 @@ def _content_blocks(req: dict):
 #    cumulative like the four counts (never goes down from one frame to the next: tokens moved to a cheaper tier, a
 #    rolled-back or stale split frame is INVALID); once a split has been reported, the final split sums to the final
 #    cache_creation_input_tokens (INVALID otherwise). An answer with no split at all bills its written tokens at the
-#    request's own write_factor (as before);
+#    request's own write_factor (as before). Checkpoint 26 cold review: the final split is checked against what the
+#    request asked (request_ttl_tiers, the same reading as write_factor; ModelGateway.handle passes it): a non-zero
+#    tier that no cache_control breakpoint of the request asked for (5m tokens when every breakpoint asked 1h, 1h
+#    tokens when none asked 1h) is a contradiction, INVALID - so tokens first reported without a split and later
+#    given one never settle below the request's write_factor unless the split is consistent with the request. A
+#    request with no breakpoint names no tier and is not cross-checked (its write_factor is already the cheapest);
 #  * the partial figures (UsageVerdict.partial) keep the largest valid value seen per count AND per tier (a lower
 #    bound); an answer that is not COMPLETE is charged at least every cache-write token it shows (the larger of the
 #    total and the tiers' sum) at the DEAREST tier (charge_floor_usd), never at a cheaper split it claims;
@@ -869,11 +898,13 @@ def check_protocol_headers(headers: Mapping[str, str]) -> None:
                                f"{PROTOCOL.anthropic_version} ({PROTOCOL.version})")
 
 
-def assess_usage(status: int, content_type: str, body: bytes, model: str | None = None) -> UsageVerdict:
+def assess_usage(status: int, content_type: str, body: bytes, model: str | None = None, *,
+                 asked_tiers: frozenset | None = None) -> UsageVerdict:
     """Checkpoint 23 CP22-01 / checkpoint 24 CP23-03 / checkpoint 25 CP24-02: whether a provider answer proves the
     call's cost under the pinned protocol (PROTOCOL; the rules above). `model`: the model the request asked for and
-    the call is priced at (ModelGateway.handle always passes it); the answer must name it. Only a COMPLETE verdict
-    may settle a call below its reserved maximum."""
+    the call is priced at (ModelGateway.handle always passes it); the answer must name it. `asked_tiers`: the TTL
+    tiers the request asked (request_ttl_tiers of the request; ModelGateway.handle always passes it): a non-zero
+    split tier outside them is INVALID. Only a COMPLETE verdict may settle a call below its reserved maximum."""
     partial: dict[str, int] = {}
     ctype = (content_type or "").split(";")[0].strip().lower()
     try:
@@ -889,6 +920,7 @@ def assess_usage(status: int, content_type: str, body: bytes, model: str | None 
             usage = _assess_json(bytes(body), partial, model)
         else:
             raise _Bad(UNSUPPORTED, f"unsupported response format {content_type!r}")
+        _check_asked_tiers(usage, asked_tiers)
         if status != 200:
             raise _Bad(ERROR, f"provider HTTP status {status}")
         return UsageVerdict(COMPLETE, usage, partial)
@@ -898,6 +930,24 @@ def assess_usage(status: int, content_type: str, body: bytes, model: str | None 
         return UsageVerdict(st, None, partial, why)
     except Exception as e:                           # noqa: BLE001 - e.g. RecursionError on hostile nesting
         return UsageVerdict(INVALID, None, partial, f"the answer cannot be read: {type(e).__name__}")
+
+
+_TIER_OF = {"ephemeral_5m_input_tokens": "5m", "ephemeral_1h_input_tokens": "1h"}
+if set(_TIER_OF) != set(SPLIT_FIELDS):
+    raise RuntimeError("PROTOCOL: every pinned TTL tier needs the request ttl it answers")
+
+
+def _check_asked_tiers(usage: Mapping[str, int], asked: frozenset | None) -> None:
+    """Checkpoint 26 cold review: the final TTL split names only tiers the request asked for (None: the request has no
+    cache_control breakpoint, nothing to check). The tiers are cumulative and never go down, so a tier non-zero in any
+    frame is non-zero in the final usage."""
+    if asked is None:
+        return
+    for k, tier in _TIER_OF.items():
+        if usage.get(k, 0) > 0 and tier not in asked:
+            raise _Bad(INVALID, f"usage.cache_creation.{k} = {usage[k]} but no cache_control breakpoint of the request "
+                                f"asked the {tier} TTL (it asked {', '.join(sorted(asked))}): a split the request "
+                                f"contradicts (charged at the dearest tier, never settled below the maximum)")
 
 
 def charge_floor_usd(partial: Mapping[str, int], price: Price) -> float:
@@ -1237,7 +1287,8 @@ class ModelGateway:
                                                                   "message": type(e).__name__}}).encode()
         # checkpoint 23 CP22-01: below the maximum only on COMPLETE usage; otherwise the maximum (or the valid
         # partial figures when they already show more: an overrun, recorded and closing the account), never less
-        verdict = assess_usage(status, ctype, rbody, model)    # CP24-02: the answer must name the priced model
+        # CP24-02: the answer must name the priced model; cold review 26: its TTL split only tiers the request asked
+        verdict = assess_usage(status, ctype, rbody, model, asked_tiers=request_ttl_tiers(body))
         if verdict.complete:
             charged = self.budget.settle(reserve, actual_usd(verdict.usage, price,
                                                              unsplit_write_factor=write_factor(body)))
