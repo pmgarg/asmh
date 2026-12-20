@@ -401,8 +401,11 @@ def validate_at(a: dict, frozen_at: dict, funcs: dict, root: Path) -> list[str]:
 #     or in a nested def the function calls by name; a marker on any other line (a docstring, a call, a nested def that
 #     is never called, the with body) identifies nothing. CP25-03: only REACHABLE statements count (see _statements:
 #     not under a constant-false / TYPE_CHECKING condition, not after return/raise/continue/break/pytest.fail in the
-#     same block, not in a def called only from dead code); and the checklist further requires the runtime record
-#     that the marked statement executed in the CI run (tools/requirement_execution.scenario_hit_problem). Positive and negative cases
+#     same block, not in a def called only from dead code); not one whose failure is swallowed (cold review 26: in a
+#     try whose handler catches AssertionError/Exception/BaseException/bare without re-raising, under
+#     pytest.raises(AssertionError...) or contextlib.suppress(...): see swallowed); and the checklist further requires
+#     the runtime record that the marked statement executed in the CI run
+#     (tools/requirement_execution.scenario_hit_problem). Positive and negative cases
 #     must name DIFFERENT assertion statements: one test may carry both polarities only through distinct, separately
 #     marked assertions. A bare node id string names no assertion and is refused.
 #   * a node's COMPOSED / REAL level counts only when the test composes the production entry: the function (its body,
@@ -629,6 +632,128 @@ def _assertion_kind(s: ast.stmt, line: int) -> str | None:
     return None
 
 
+# Checkpoint 26 cold review (CP25-03 residual): an assertion whose FAILURE is swallowed proves nothing even when it
+# runs (the runtime hit record shows the line ran, not that it held). Refused like an unreachable marker: a marked
+# statement lexically inside the body of
+#   * a try whose handler catches it - bare except, or a type naming AssertionError / Exception / BaseException (for a
+#     `with pytest.raises` header, whose failure is pytest's Failed, a BaseException: bare, BaseException, Failed,
+#     OutcomeException) - and does not always fail (raise / pytest.fail / assert <false constant> on every path);
+#   * a try whose finally block always leaves by return / break / continue (that discards any exception);
+#   * `with pytest.raises(X)` (the body only), X catching it as above;
+#   * `with contextlib.suppress(X)` / `with suppress(X)`, X catching it as above;
+# or inside a nested def that is called (by name, transitively) from such a place. Exception names are read
+# syntactically (a name or attribute ending in the class name, or a tuple of them): an alias bound to AssertionError
+# under another name is not recognised (residual).
+_CATCHES = {"assert": frozenset({"AssertionError", "Exception", "BaseException"}),
+            "raises": frozenset({"BaseException", "Failed", "OutcomeException"})}
+
+
+def _catches(t: ast.AST | None, kind: str) -> bool:
+    """An except clause type / pytest.raises / suppress argument that catches the failure of a `kind` assertion."""
+    if t is None:
+        return True                                   # a bare except
+    if isinstance(t, ast.Tuple):
+        return any(_catches(e, kind) for e in t.elts)
+    name = t.id if isinstance(t, ast.Name) else t.attr if isinstance(t, ast.Attribute) else None
+    return name in _CATCHES[kind]
+
+
+def _block_fails(body) -> bool:
+    """Every path through the block ends in a failure (raise, pytest.fail, assert <false constant>) before anything
+    else that leaves it."""
+    for s in body:
+        if isinstance(s, ast.Raise) or isinstance(s, ast.Assert) and const_truth(s.test) is False:
+            return True
+        if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call) and isinstance(s.value.func, ast.Attribute) \
+                and isinstance(s.value.func.value, ast.Name) and (s.value.func.value.id, s.value.func.attr) == \
+                ("pytest", "fail"):
+            return True
+        if isinstance(s, ast.If) and s.orelse and _block_fails(s.body) and _block_fails(s.orelse):
+            return True
+        if _leaves(s):
+            return False
+    return False
+
+
+def _finally_discards(s: ast.stmt) -> bool:
+    for f in getattr(s, "finalbody", None) or []:
+        if isinstance(f, (ast.Return, ast.Break, ast.Continue)):
+            return True
+        if _leaves(f):
+            return False
+    return False
+
+
+def _call_name(c: ast.AST) -> str | None:
+    f = c.func if isinstance(c, ast.Call) else None
+    return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
+
+
+def _swallow_reason(s: ast.stmt, block: list, kind: str) -> str | None:
+    """Why the child block `block` of compound statement `s` swallows the failure of a `kind` assertion, or None."""
+    if isinstance(s, (ast.Try, getattr(ast, "TryStar", ast.Try))):
+        if block is s.body:
+            for h in s.handlers:
+                if _catches(h.type, kind) and not _block_fails(h.body):
+                    what = "a bare except" if h.type is None else f"except {ast.unparse(h.type)}"
+                    return f"{what} (line {h.lineno}) that does not re-raise"
+        if block is not s.finalbody and _finally_discards(s):
+            return f"a finally block (try at line {s.lineno}) that returns, breaks or continues"
+        return None
+    if isinstance(s, (ast.With, ast.AsyncWith)) and block is s.body:
+        for it in s.items:
+            c = it.context_expr
+            if not isinstance(c, ast.Call):
+                continue
+            name = _call_name(c)
+            if _is_raises(c):
+                exp = c.args[0] if c.args else next((k.value for k in c.keywords if k.arg == "expected_exception"),
+                                                    None)
+                if exp is not None and _catches(exp, kind):
+                    return f"with pytest.raises({ast.unparse(exp)}) (line {s.lineno})"
+            elif name == "suppress" and any(_catches(a, kind) for a in c.args):
+                return f"with {ast.unparse(c)} (line {s.lineno})"
+    return None
+
+
+def swallowed(fn: ast.AST, kind: str) -> dict:
+    """{id(statement): reason} for every statement of the function whose `kind` assertion failure would be swallowed
+    (the rules above), nested defs called from a swallowing place included (transitively, by name)."""
+    out: dict[int, str] = {}
+    defs: dict[str, list] = {}
+
+    def walk(body, why):
+        for s in body:
+            if why:
+                out[id(s)] = why
+            if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                defs.setdefault(s.name, []).append(s)
+                walk(s.body, None)                    # its body runs where it is called, not where it is defined
+            elif isinstance(s, ast.ClassDef):
+                walk(s.body, None)
+            else:
+                for b in _child_blocks(s):
+                    walk(b, why or _swallow_reason(s, b, kind))
+
+    walk(fn.body, None)
+    stmts = {id(s): s for s in _all_statements(fn.body)}
+    done: set[str] = set()
+    while True:
+        names = {}
+        for sid, why in out.items():
+            for n in own_expressions(stmts[sid]):
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in defs \
+                        and n.func.id not in done:
+                    names.setdefault(n.func.id, f"{n.func.id}() is called under {why}")
+        if not names:
+            return out
+        for name, why in names.items():
+            done.add(name)
+            for d in defs[name]:
+                for s in _all_statements(d.body):
+                    out.setdefault(id(s), why)
+
+
 def _innermost(stmts, line: int):
     cover = [s for s in stmts if s.lineno <= line <= (s.end_lineno or s.lineno)]
     return max(cover, key=lambda s: (s.lineno, -(s.end_lineno or s.lineno)), default=None)
@@ -649,6 +774,7 @@ def assertions_of(node: str, funcs: dict, root: Path) -> tuple[dict[tuple, list[
         return {}, [f"{node}: function not found in {f['file']}"]
     stmts = reachable(fn.body)
     everything = list(_all_statements(fn.body))
+    hidden = {k: swallowed(fn, k) for k in _CATCHES}
     out: dict[tuple, list[int]] = {}
     problems = []
     for line in range(fn.lineno, fn.end_lineno + 1):
@@ -663,9 +789,14 @@ def assertions_of(node: str, funcs: dict, root: Path) -> tuple[dict[tuple, list[
                                 "constant-false or TYPE_CHECKING condition, after return/raise/continue/break/"
                                 "pytest.fail, or in a nested def or class that reachable code never calls)")
                 continue
-            if inner is None or _assertion_kind(inner, line) is None:
+            kind = None if inner is None else _assertion_kind(inner, line)
+            if kind is None:
                 problems.append(f"{node}: marker '{m.group(0)}' (line {line}) is not on an assertion statement of "
                                 "the function (assert / with pytest.raises header)")
+                continue
+            if id(inner) in hidden[kind]:
+                problems.append(f"{node}: marker '{m.group(0)}' (line {line}) is on an assertion whose failure is "
+                                f"swallowed (inside {hidden[kind][id(inner)]}): running it proves nothing")
                 continue
             out.setdefault((m.group(1), m.group(2), m.group(3)), []).append(inner.lineno)
     return out, problems

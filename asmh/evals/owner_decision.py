@@ -261,6 +261,21 @@ RECORDED, PUBLISHED, DELIVERED, CONSUMED, ESCALATED = "RECORDED", "PUBLISHED", "
 _BOUND = ("request_id", "request_digest", "envelope_digest", "decision_digest", "signer", "out", "out_digest")
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 ABSENT, VALID, INVALID = "ABSENT", "VALID", "INVALID"
+# checkpoint 26 cold review: every escalation says what is known about the delivery (journal `escalation_delivery`).
+# DELIVERED: the journal committed the delivery (state DELIVERED); only its receipt, the proof, is missing or not
+# this delivery's: the decision WAS delivered and a second decision must not be asked for. NOT_DELIVERED: provably
+# never published (journal RECORDED, or PUBLISHED with the staged copy holding the only name of its inode). UNPROVEN:
+# anything else (whether it was delivered cannot be proven).
+ESC_DELIVERED, ESC_NOT_DELIVERED, ESC_UNPROVEN = "DELIVERED", "NOT_DELIVERED", "UNPROVEN"
+_ESC_NEXT = {
+    ESC_DELIVERED: "The decision WAS delivered (its journal committed the delivery); only its receipt, the proof of "
+                   "that delivery, is missing or not verifiable. Do NOT ask the owner for a second decision: check "
+                   "{out} and the channel's record by hand and restore the proof",
+    ESC_NOT_DELIVERED: "The decision was NOT delivered. Check {out} and the channel's record by hand, then ask the "
+                       "runner for a new export (a new request)",
+    ESC_UNPROVEN: "Whether the decision was delivered cannot be proven. Check {out} and the channel's record by hand, "
+                  "then ask the runner for a new export (a new request) only if the decision was not applied",
+}
 
 
 class DeliveryEscalation(PolicyDenied):
@@ -268,7 +283,10 @@ class DeliveryEscalation(PolicyDenied):
     receipt is missing although the journal says it was written, something that is not this delivery's receipt is in
     its place, the staged copy has a name outside the output directory, the journal predates receipts, or the request
     expired before the delivery was committed. The journal is ESCALATED (kept: never CONSUMED without proof, nothing
-    delivered again, never deleted) and every later import of the request says so; the owner answers a NEW export."""
+    delivered again, never deleted) and every later import of the request says so, with what is known about the
+    delivery (journal `escalation_delivery`): a DELIVERED journal WAS delivered and only its receipt is missing (no
+    second decision is asked for); NOT delivered only where proven (the owner then answers a NEW export); otherwise
+    UNPROVEN (a new export only if the decision was not applied)."""
 
 
 def output_bytes(inner: Mapping[str, Any]) -> bytes:
@@ -502,14 +520,25 @@ def _check_receipt(d: Path, rid: str, doc: Mapping[str, Any]) -> tuple[str, dict
     return VALID, rec, f"receipt verified: {p}"
 
 
-def _escalate(d: Path, rid: str, doc: Mapping[str, Any], why: str, now: datetime | None):
-    """The defined recovery result: the journal is ESCALATED (kept) and the import raises DeliveryEscalation."""
-    _put_journal(d, rid, {**doc, "state": ESCALATED, "escalated_from": doc.get("state"), "escalation": why,
-                          "escalated_at": _ts(_now(now))}, create=False)
+def _escalation_next(doc: Mapping[str, Any]) -> str:
+    """What the operator does next, by what is known about the delivery (a journal from before the classification:
+    UNPROVEN)."""
+    kind = doc.get("escalation_delivery")
+    return _ESC_NEXT.get(kind if kind in _ESC_NEXT else ESC_UNPROVEN, _ESC_NEXT[ESC_UNPROVEN]).format(
+        out=doc.get("out"))
+
+
+def _escalate(d: Path, rid: str, doc: Mapping[str, Any], why: str, now: datetime | None, delivery: str):
+    """The defined recovery result: the journal is ESCALATED (kept) with what is known about the delivery
+    (`delivery`: ESC_DELIVERED / ESC_NOT_DELIVERED / ESC_UNPROVEN) and the import raises DeliveryEscalation."""
+    if delivery not in _ESC_NEXT:
+        raise ValueError(f"unknown escalation delivery class {delivery!r}")
+    esc = {**doc, "state": ESCALATED, "escalated_from": doc.get("state"), "escalation": why,
+           "escalation_delivery": delivery, "escalated_at": _ts(_now(now))}
+    _put_journal(d, rid, esc, create=False)
     raise DeliveryEscalation(
         f"ESCALATION: request {rid}: {why}. Its journal is now ESCALATED: nothing more is delivered for this request "
-        f"and it is not marked used. Check {doc.get('out')} and the channel's record by hand, then ask the runner for "
-        "a new export (a new request) if the decision was not applied")
+        f"and it is not marked used. {_escalation_next(esc)}")
 
 
 def _load_journal(d: Path, rid: str) -> dict | None:
@@ -556,8 +585,8 @@ def _read_journal(d: Path, rid: str) -> dict | None:
         raise PolicyDenied(f"{used}; it was delivered to {doc.get('out')} ({why})")
     if state == ESCALATED:
         raise DeliveryEscalation(f"ESCALATION: request {rid} was escalated at {doc.get('escalated_at')}: "
-                                 f"{doc.get('escalation')}. Nothing is delivered for it any more; ask the runner for a "
-                                 "new export (a new request) if the decision was not applied")
+                                 f"{doc.get('escalation')}. Nothing is delivered for it any more. "
+                                 f"{_escalation_next(doc)}")
     if state not in (RECORDED, PUBLISHED, DELIVERED):
         raise PolicyDenied(f"{used}; its journal state {state!r} is unknown (fail closed)")
     if doc.get("format") != JOURNAL_FORMAT or not re.fullmatch(r"[0-9a-f]{32}", str(doc.get("txn"))):
@@ -590,7 +619,8 @@ def _deliver(d: Path, rid: str, doc: dict, target: Path, data: bytes, kind: str,
     if doc["state"] == PUBLISHED:
         status, _, why = _check_receipt(d, rid, doc)
         if status == INVALID:
-            _escalate(d, rid, doc, f"something that is not its receipt is in the receipt's place ({why})", now)
+            _escalate(d, rid, doc, f"something that is not its receipt is in the receipt's place ({why})", now,
+                      ESC_UNPROVEN)
         if status == ABSENT:
             # was the staged inode published? Only the inode itself can say (the receipt follows the link), and only
             # while the staged name still holds it (then no other file can have that inode number but a hard link
@@ -600,7 +630,7 @@ def _deliver(d: Path, rid: str, doc: dict, target: Path, data: bytes, kind: str,
                 at = _find_delivered(target, data, doc["staged"])
                 if at is None:
                     _escalate(d, rid, doc, "its staged copy has a name outside the output directory (it may have "
-                                           "been delivered and moved elsewhere)", now)
+                                           "been delivered and moved elsewhere)", now, ESC_UNPROVEN)
             elif ps is None:
                 # the staged copy is gone or replaced; we remove it only once DELIVERED, so it was never published
                 # by this journal unless someone removed it after the link: the output name decides (never
@@ -628,8 +658,9 @@ def _deliver(d: Path, rid: str, doc: dict, target: Path, data: bytes, kind: str,
     # DELIVERED: committed; the receipt the journal binds is the proof
     status, _, why = _check_receipt(d, rid, doc)
     if status != VALID:
-        _escalate(d, rid, doc, f"its receipt is {status.lower()} ({why}) although its journal says it was written",
-                  now)
+        _escalate(d, rid, doc, f"its delivery was committed (journal {doc['state']}) but its receipt is "
+                               f"{'missing' if status == ABSENT else status.lower()} ({why}) although its journal says "
+                               "it was written", now, ESC_DELIVERED)
     if _is_staged(partial, data, doc["staged"]) is not None:
         os.unlink(partial)                          # the staged name of the delivered inode
         _fsync_dir(target.parent)
@@ -638,10 +669,14 @@ def _deliver(d: Path, rid: str, doc: dict, target: Path, data: bytes, kind: str,
 
 
 def _settle_expired(d: Path, rid: str, doc: dict, target: Path, data: bytes, kind: str, now: datetime | None,
-                    expired: str):
+                    expired: str, expired_at: str):
     """A pending journal past its request's expiry: never delivered now, never left silently pending. A delivery
     committed before (its receipt, or the published inode itself) is finalised CONSUMED and said so; otherwise the
-    journal is ESCALATED (the staged copy, provably never published, is removed)."""
+    journal is ESCALATED (the staged copy, provably never published, is removed). `expired` is the refusal for an
+    undelivered request (it asks for a new export), `expired_at` the bare fact (for a delivery that happened: a second
+    decision is never asked for). Each escalation says what is known: a DELIVERED journal WAS delivered (only its
+    receipt is missing); NOT delivered only where proven (RECORDED, or the staged copy holds the only name of its
+    inode); otherwise unproven."""
     if doc["state"] in (PUBLISHED, DELIVERED):
         status, _, why = _check_receipt(d, rid, doc)
         at = None
@@ -663,18 +698,26 @@ def _settle_expired(d: Path, rid: str, doc: dict, target: Path, data: bytes, kin
                     os.unlink(_partial(target))
                     _fsync_dir(target.parent)
                 _put_journal(d, rid, {**doc, "state": CONSUMED, "consumed_at": _ts(_now(now))}, create=False)
-                raise PolicyDenied(f"{expired}; its delivery to {target} had been committed before (receipt "
+                raise PolicyDenied(f"{expired_at}; its delivery to {target} had been committed before (receipt "
                                    f"verified): request {rid} is now marked used (replay refused)")
+        if doc["state"] == DELIVERED:               # committed: the receipt (the proof) is what is missing
+            missing = "missing" if status == ABSENT else "not verifiable (something else is in its place)"
+            _escalate(d, rid, doc, f"{expired_at} after its delivery to {target} was committed (journal DELIVERED), "
+                                   f"but its receipt is {missing} ({why})", now, ESC_DELIVERED)
         if status == INVALID:
-            _escalate(d, rid, doc, f"{expired} and something that is not its receipt is in the receipt's place "
-                                   f"({why})", now)
-        if doc["state"] == PUBLISHED:
-            ps = _is_staged(_partial(target), data, doc["staged"])
-            if ps is not None and ps.st_nlink == 1:
-                os.unlink(_partial(target))         # provably never published: no stale staged copy is left
-                _fsync_dir(target.parent)
-    _escalate(d, rid, doc, f"{expired} before its delivery was committed (journal {doc['state']}): the decision was "
-                           "NOT delivered", now)
+            _escalate(d, rid, doc, f"{expired_at} and something that is not its receipt is in the receipt's place "
+                                   f"({why})", now, ESC_UNPROVEN)
+        ps = _is_staged(_partial(target), data, doc["staged"])
+        if ps is None or ps.st_nlink != 1:
+            # the staged copy is gone or replaced, or has another name than the output's (it may have been delivered
+            # and moved elsewhere): whether it was published cannot be proven
+            _escalate(d, rid, doc, f"{expired_at} with its journal PUBLISHED and its staged copy "
+                                   f"{'gone or replaced' if ps is None else 'holding a name outside the output'}",
+                      now, ESC_UNPROVEN)
+        os.unlink(_partial(target))                 # provably never published: no stale staged copy is left
+        _fsync_dir(target.parent)
+    _escalate(d, rid, doc, f"{expired} before its delivery was committed (journal {doc['state']}: provably never "
+                           "published)", now, ESC_NOT_DELIVERED)
 
 
 def import_decision(request: Mapping[str, Any], decision: Any, trust: Any, *, runner: str, ledger: Any,
@@ -718,7 +761,8 @@ def import_decision(request: Mapping[str, Any], decision: Any, trust: Any, *, ru
                 raise PolicyDenied(f"request {rid} is recorded for another delivery (differs in {off}): only the "
                                    f"exact same envelope to {doc.get('out')} completes it; nothing written")
         if expired:
-            _settle_expired(d, rid, doc, target, data, r["kind"], now, late)
+            _settle_expired(d, rid, doc, target, data, r["kind"], now, late,
+                            f"the request expired at {r['expires_at']}")
         if not _deliver(d, rid, doc, target, data, r["kind"], now):
             raise PolicyDenied(f"request {rid} was already used: its decision was delivered to {target} (receipt "
                                "verified) and has since been taken by the channel (replay refused)")
@@ -741,10 +785,13 @@ def delivery_status(ledger: Any, request_id: str) -> dict:
                     "why": "a journal from before receipts"}
         status, _, why = _check_receipt(d, request_id, doc)
         return {"request_id": request_id, "state": doc.get("state"), "out": doc.get("out"), "receipt": status,
-                "why": why, **({"escalation": doc["escalation"]} if doc.get("escalation") else {})}
+                "why": why, **({"escalation": doc["escalation"],
+                                "escalation_delivery": doc.get("escalation_delivery") or ESC_UNPROVEN}
+                               if doc.get("escalation") else {})}
 
 
-__all__ = ["CONSUMED", "DECISION_FORMAT", "DELIVERED", "ESCALATED", "JOURNAL_FORMAT", "KINDS", "MAX_TTL_S",
-           "PUBLISHED", "RECEIPT_FORMAT", "RECORDED", "REQUEST_FORMAT", "REQUIREMENT_REVIEW", "STAKEHOLDER_MAP",
+__all__ = ["CONSUMED", "DECISION_FORMAT", "DELIVERED", "ESCALATED", "ESC_DELIVERED", "ESC_NOT_DELIVERED",
+           "ESC_UNPROVEN", "JOURNAL_FORMAT", "KINDS", "MAX_TTL_S", "PUBLISHED", "RECEIPT_FORMAT", "RECORDED", "REQUEST_FORMAT",
+           "REQUIREMENT_REVIEW", "STAKEHOLDER_MAP",
            "DeliveryEscalation", "build_request", "check_request", "confirm_with_request", "delivery_status",
            "import_decision", "output_bytes", "scope_of", "seal", "summary_lines"]
