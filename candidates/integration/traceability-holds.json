@@ -48,6 +48,14 @@
    "reopen": false,
    "item": "AT-NFR-PR-06 'gateway blocks seeded production data in prompts': seeded data in a classified run is refused on the composed gateway and missing/malformed classes fail closed (tests/dev/test_cp25_at_nfr_pr_06.py), but production data a run does not classify and that is not personal-data shaped is not content-detected. Needs an owner decision on CR draft cp25-CR-DRAFT-NFR-PR-06-content-classification.",
    "ledger_edit": "S1.5.4: add this integration item (waits on CR); the implementation is in place, so the status stays CANDIDATE_READY with the item open"
+  },
+  {
+   "story": "S1.4.3",
+   "since": "2026-12-20",
+   "source": "checkpoint 25 re-review CP25-04 (FR-POL-08 actual suspension not proved; downgrade to PARTIAL)",
+   "reopen": false,
+   "item": "FR-POL-08: the per-run rejection limit now suspends the run through K2 T07/R05 on the composed run API (checkpoint 26, 3a2b502, tests/dev/test_cp26_pol08_suspension.py), but K2 T07's frozen trigger list does not name the rejection limit; the row stays PARTIAL until the owner decides cp26-CR-DRAFT-FR-POL-08-suspension.md.",
+   "ledger_edit": "S1.4.3 keeps its status; add this open CR item"
   }
  ]
 }

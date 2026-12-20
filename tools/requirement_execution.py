@@ -100,7 +100,9 @@ FORMAT = "asmh-requirement-execution/1"
 HANDOFF_DOCS = ("candidates/integration/checkpoint-2026-12-19-24.md",
                 "candidates/integration/cp24-owner-ledger-request.md",
                 "candidates/integration/checkpoint-2026-12-20-25.md",
-                "candidates/integration/cp25-owner-ledger-request.md")
+                "candidates/integration/cp25-owner-ledger-request.md",
+                "candidates/integration/checkpoint-2026-12-20-26.md",
+                "candidates/integration/cp26-owner-ledger-request.md")
 # The reviewer's signed verdicts (tools/requirement_verdict.py) are outputs too: each binds its own candidate and the
 # digests of everything it judged, so adding one never changes what the code and its evidence are.
 VERDICT_DIR = "candidates/integration/phase1-requirement-verdicts"

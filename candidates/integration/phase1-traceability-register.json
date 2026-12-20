@@ -8,6 +8,7 @@
   "S1.13.4",
   "S1.17.7",
   "S1.3.1",
+  "S1.4.3",
   "S1.5.4"
  ],
  "bad_holds": [],
@@ -18,10 +19,10 @@
  },
  "evidence_readiness": {
   "COMPONENT_ONLY": 4,
-  "COMPOSED_EVIDENCED": 50,
+  "COMPOSED_EVIDENCED": 49,
   "EXECUTION_EVIDENCED": 21,
   "NO_EVIDENCE": 2,
-  "OPEN_INTEGRATION": 28
+  "OPEN_INTEGRATION": 29
  },
  "rows": [
   {
@@ -1939,16 +1940,29 @@
    ],
    "evidence_scope": "INTEGRATED",
    "ledger_status": "CANDIDATE_READY",
-   "builder_holds": [],
+   "builder_holds": [
+    {
+     "item": "FR-POL-08: the per-run rejection limit now suspends the run through K2 T07/R05 on the composed run API (checkpoint 26, 3a2b502, tests/dev/test_cp26_pol08_suspension.py), but K2 T07's frozen trigger list does not name the rejection limit; the row stays PARTIAL until the owner decides cp26-CR-DRAFT-FR-POL-08-suspension.md.",
+     "source": "checkpoint 25 re-review CP25-04 (FR-POL-08 actual suspension not proved; downgrade to PARTIAL)",
+     "since": "2026-12-20",
+     "reopen": false,
+     "ledger_edit": "S1.4.3 keeps its status; add this open CR item"
+    }
+   ],
    "candidate": {
     "branch": "phase1/ws-b-cp42",
     "commit": "4d14cbdd602284a5763b4404c165b5edcc2235bb",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49985718535"
    },
-   "open_integration": [],
+   "open_integration": [
+    "[builder hold 2026-12-20, checkpoint 25 re-review CP25-04 (FR-POL-08 actual suspension not proved; downgrade to PARTIAL)] FR-POL-08: the per-run rejection limit now suspends the run through K2 T07/R05 on the composed run API (checkpoint 26, 3a2b502, tests/dev/test_cp26_pol08_suspension.py), but K2 T07's frozen trigger list does not name the rejection limit; the row stays PARTIAL until the owner decides cp26-CR-DRAFT-FR-POL-08-suspension.md."
+   ],
    "limitations": null,
    "class": "CANDIDATE_READY",
-   "class_reasons": [],
+   "class_reasons": [
+    "1 open integration item(s)",
+    "1 builder hold(s) pending the owner's ledger update"
+   ],
    "evidence_kinds": {
     "COMPONENT": [
      "tests/dev/test_approvals.py::test_approval_request_effect_binds_the_transitioning_entity",
@@ -2021,7 +2035,7 @@
      "tests/dev/test_integration_flow.py::test_maintenance_job_expires_unanswered_approvals"
     ]
    },
-   "evidence_readiness": "COMPOSED_EVIDENCED"
+   "evidence_readiness": "OPEN_INTEGRATION"
   },
   {
    "story": "S1.4.4",

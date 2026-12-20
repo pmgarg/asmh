@@ -3973,15 +3973,15 @@
       "asmh/sched/rejection_limit.py",
       "asmh/security/run_effects.py"
      ],
-     "builder_verdict": "PROVES",
-     "verdict_reason": "CP26 (CP25-04): scope and retry-after-deny at component level (test_approvals.py); the third denial suspends the run on the composed run API: a scheduler-leased run on ControlPlane.run_endpoints with B's policy engine over the signed base bundle and a SQLite store repeats one denied tool call; the third DENY applies K2 T07 coupled with R05 (task and run SUSPENDED, reason REJECTION_LIMIT_REACHED, the DENY decision ids in the T07 payload), the lease and fencing token are released, the runtime is told to stop (heartbeat 409 lease reason) and R05 sandbox.pause_or_destroy destroys the sandbox through the C19 manager; every later tool call, result and proposal is refused, before the suspension is applied and when T07 is refused too; state survives reopening the store; under the limit the run continues",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "CP26 (CP25-04): behaviour proved on the composed run API (see limitations), but PARTIAL until the owner decides CR draft cp26-CR-DRAFT-FR-POL-08-suspension.md: K2 T07's frozen trigger list does not name the rejection limit, so the suspension uses trigger suspend.requested with reason REJECTION_LIMIT_REACHED; using a frozen transition for an unlisted cause is a normative change the builder may not make silently. Evidence: scope and retry-after-deny at component level (test_approvals.py); the third denial suspends the run on the composed run API: a scheduler-leased run on ControlPlane.run_endpoints with B's policy engine over the signed base bundle and a SQLite store repeats one denied tool call; the third DENY applies K2 T07 coupled with R05 (task and run SUSPENDED, reason REJECTION_LIMIT_REACHED, the DENY decision ids in the T07 payload), the lease and fencing token are released, the runtime is told to stop (heartbeat 409 lease reason) and R05 sandbox.pause_or_destroy destroys the sandbox through the C19 manager; every later tool call, result and proposal is refused, before the suspension is applied and when T07 is refused too; state survives reopening the store; under the limit the run continues",
      "independent_verdict": null,
      "limitations": [
       "the run's start transitions R01/R03/T04 are fired by the test platform (adapter manager not composed), as in every Platform test; the sandbox backend is a recording stand-in behind B's real SandboxManager",
       "K2 T07's trigger text does not name the rejection limit (budget.exhausted | approval.ask | consultation | loop.detected | human.pause): T07 is used with trigger suspend.requested and reason REJECTION_LIMIT_REACHED; CR draft impl/phase1-ws-a/cp26/cp26-CR-DRAFT-FR-POL-08-suspension.md asks to add policy.rejection_limit",
       "LLD C04.1 keys the no-retry rule on (run, action_type, params_digest) without the target: a different tool with the same params as a denied one is also DENY retry_after_deny (frozen behaviour, fail safe)"
      ],
-     "blocked_on": null,
+     "blocked_on": "CR",
      "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; CP26: test_cp26_pol08_suspension.py read against the pass condition (all assertions marked)",
      "unreviewed_candidates": [
       "tests/dev/test_approvals.py::test_approval_request_effect_binds_the_transitioning_entity",

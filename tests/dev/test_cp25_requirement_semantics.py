@@ -582,8 +582,10 @@ def test_the_committed_map_uses_named_assertions_and_nothing_is_done_without_a_v
                     assert any(x["scenario"] for x in a[pol]), (rid, pol)
             else:
                 assert a["builder_verdict"] in ("PARTIAL", "DOES_NOT_PROVE") and len(a["verdict_reason"]) > 60, rid
-    assert len(proves) == 28, proves
-    for rid in ("NFR-PR-06", "FR-TG-02", "FR-VR-09"):                   # strict re-read: no assertion proves it all
+    assert len(proves) == 27, proves
+    # strict re-read: no assertion proves it all; FR-POL-08 (CP25-04): suspension proved on the composed run API but
+    # PARTIAL until the owner decides the K2 T07 trigger CR (cp26-CR-DRAFT-FR-POL-08-suspension.md)
+    for rid in ("NFR-PR-06", "FR-TG-02", "FR-VR-09", "FR-POL-08"):
         assert rows[rid]["acceptance_tests"][0]["builder_verdict"] == "PARTIAL", rid
     # FR-TG-07 was PARTIAL ("and complete" unasserted); it PROVES only through the named SUCCEEDED assertion of the
     # trial conductor on a new project (CP25 row audit), never on the leasing test alone
