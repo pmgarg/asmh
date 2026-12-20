@@ -65,6 +65,38 @@ BLOCKERS = ("CODE", "KVM", "OWNER", "CR", "PHASE", "REVIEW")
 STORY_RE = re.compile(r"S[0-9]+\.[0-9]+\.[0-9]+")
 
 
+def _re():
+    """tools/requirement_execution.py (the KVM workflow registry and node names live with the evidence they name)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import requirement_execution
+    return requirement_execution
+
+
+def kvm_node_errors(n: dict, at_id: str) -> list[str]:
+    """CP25-06: a node `kvm:<workflow>:<cell>` names a cell of a KVM workflow run (tools/requirement_execution.py
+    KVM_WORKFLOWS); it is executed only by a passing ingested KVM record. Level REAL, basis KVM_CELL with the reason
+    the cell proves the AT; a role-sandbox cell is the AT's own verdict (its id), eval-trial / verify-executor cells
+    the run's verdict or a named selftest cell."""
+    RE = _re()
+    nid = n["id"]
+    k = RE.kvm_node(nid)
+    if k is None:
+        return [f"node {nid} is not a KVM workflow cell kvm:<workflow>:<cell> of a KVM workflow "
+                f"({', '.join(sorted(RE.KVM_WORKFLOWS))})"]
+    e = []
+    if n.get("level") != "REAL":
+        e.append(f"node {nid}: a KVM cell is level REAL (found {n.get('level')!r})")
+    if n.get("basis") != "KVM_CELL" or not str(n.get("reason") or "").strip():
+        e.append(f"node {nid}: a KVM cell has basis KVM_CELL and the reason it proves {at_id}")
+    wf, cell = k
+    if wf == "kvm-role-sandbox" and cell not in (at_id, "verdict"):
+        e.append(f"node {nid}: a role-sandbox cell is the acceptance test's own id ({at_id}) or verdict")
+    if wf == "kvm-eval-trial" and cell != "verdict":
+        e.append(f"node {nid}: the eval trial's tests are mapped by their pytest node id (tests/dev/kvm_*.py); its "
+                 "only cell is verdict")
+    return e
+
+
 # ------------------------------------------------------------------------------------------------ frozen inputs
 def frozen_requirements(phase: str = "1", rtm: Path = RTM) -> list[dict]:
     with rtm.open(encoding="utf-8") as f:
@@ -300,6 +332,9 @@ def validate_at(a: dict, frozen_at: dict, funcs: dict, root: Path) -> list[str]:
             e.append(f"malformed node {str(n)[:60]}")
             continue
         ids.append(n["id"])
+        if n["id"].startswith("kvm:"):
+            e.extend(kvm_node_errors(n, a["id"]))
+            continue
         f = funcs.get(n["id"].split("[", 1)[0])
         if f is None:
             e.append(f"node {n['id']} is not a test function in the tree")
@@ -673,7 +708,12 @@ def effective_level(node: str, claimed: str, funcs: dict, root: Path, compositio
         -> tuple[str, str | None]:
     """The level a node's evidence actually supports, and why it is lower than claimed (None when not lower).
     COMPOSED needs composes_production; REAL needs that AND a passing record of the node from a KVM workflow run
-    (source KVM). tools/requirement_execution.py ingests no KVM record yet, so no node provides REAL today."""
+    (source KVM: tools/requirement_execution.py ingest-kvm, CP25-06). A KVM cell `kvm:<workflow>:<cell>` is the
+    workflow's own microVM run: REAL exactly when an ingested KVM record shows it passed, and nothing without one."""
+    if str(node).startswith("kvm:"):
+        if claimed == "REAL" and kvm_passed and _re().kvm_node(node):
+            return "REAL", None
+        return "COMPONENT", "a KVM cell provides REAL only through a passing ingested KVM record of the candidate"
     if claimed not in LEVELS or claimed == "COMPONENT":
         return ("COMPONENT" if claimed in LEVELS else claimed), None
     ok, why = composes_production(node, funcs, root, composition_roots)

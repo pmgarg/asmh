@@ -1,13 +1,13 @@
 {
  "format": "asmh-requirement-map/2",
- "version": 2,
+ "version": 3,
  "phase": "1",
- "built": "seeded by tools/requirement_map.py seed (test functions naming the AT in their name, docstring or body); every row hand-reviewed for required level, positive/negative cases and builder verdict (checkpoint 24, CP23-01); checkpoint 25 (CP24-01): format 2, every positive/negative case names its node and the scenario of one marked assertion in it (null = not identified, never enough to validate), production composition roots for the level rule",
+ "built": "seeded by tools/requirement_map.py seed (test functions naming the AT in their name, docstring or body); every row hand-reviewed for required level, positive/negative cases and builder verdict (checkpoint 24, CP23-01); checkpoint 25 (CP24-01): format 2, every positive/negative case names its node and the scenario of one marked assertion in it (null = not identified, never enough to validate), production composition roots for the level rule; checkpoint 26 (CP25-06): KVM cells kvm:<workflow>:<cell> (basis KVM_CELL, level REAL) executed only by ingested KVM records",
  "level_policy": {
   "COMPONENT": "the AT states a static check, a schema/contract/rule test, a property test of one component, an API/CLI coverage test or a service-level refusal",
   "COMPOSED": "default: the AT states behaviour of the harness (control plane lifecycle, recovery, gates, verification) that must hold on the production ControlPlane call path",
   "REAL": "the AT names the eval suite, sandbox/microVM isolation, real runtime egress or the real repository host",
-  "rule": "a node's COMPOSED/REAL level counts only when its test reaches a composition_roots symbol (function body, requested fixture or helper; transitively through tests.* helpers); REAL also needs a passing KVM workflow record (none ingestible yet)"
+  "rule": "a node's COMPOSED/REAL level counts only when its test reaches a composition_roots symbol (function body, requested fixture or helper; transitively through tests.* helpers); REAL also needs a passing KVM workflow record (tools/requirement_execution.py ingest-kvm; a KVM cell kvm:<workflow>:<cell> is executed only by one)"
  },
  "composition_roots": [
   "asmh.sched.composition:ControlPlane",
@@ -3722,6 +3722,12 @@
        "id": "tests/dev/test_role_sandbox_at_report.py::test_the_checkpoint_kvm_cell_list_names_every_clause",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "kvm:kvm-role-sandbox:AT-FR-POL-07",
+       "basis": "KVM_CELL",
+       "level": "REAL",
+       "reason": "the role sandbox run's own verdict for this AT (tools/role_sandbox.py summary.json acceptance_tests: every clause PASS with every role covered, all Z4 roles booted in Firecracker microVMs on the self-hosted KVM runner)"
       }
      ],
      "positive": [
@@ -3751,7 +3757,7 @@
       "tools/role_sandbox.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "the permission matrix must be probed from inside each role's sandbox (microVM); mapped tests check the probe API and the KVM cell report logic, not the cells themselves",
+     "verdict_reason": "the permission matrix must be probed from inside each role's sandbox (microVM); mapped tests check the probe API and the KVM cell report logic, not the cells themselves; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-FR-POL-07, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); BLOCKED KVM until the protected workflow patch cp26-kvm-evidence-upload.patch makes kvm-role-sandbox upload kvm-results-kvm-role-sandbox",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -5151,6 +5157,12 @@
        "id": "tests/dev/test_role_sandbox_at_report.py::test_the_new_guest_cells_score_what_the_attempt_achieved",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "kvm:kvm-role-sandbox:AT-FR-RT-10",
+       "basis": "KVM_CELL",
+       "level": "REAL",
+       "reason": "the role sandbox run's own verdict for this AT (tools/role_sandbox.py summary.json acceptance_tests: every clause PASS with every role covered, all Z4 roles booted in Firecracker microVMs on the self-hosted KVM runner)"
       }
      ],
      "positive": [
@@ -5191,7 +5203,7 @@
       "tools/role_sandbox.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "the bypass suite must run from inside the sandbox (microVM, KVM workflow); mapped tests check the cell scoring and report logic only",
+     "verdict_reason": "the bypass suite must run from inside the sandbox (microVM, KVM workflow); mapped tests check the cell scoring and report logic only; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-FR-RT-10, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); BLOCKED KVM until the protected workflow patch cp26-kvm-evidence-upload.patch makes kvm-role-sandbox upload kvm-results-kvm-role-sandbox",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -7624,6 +7636,12 @@
        "id": "tests/dev/test_verify_service.py::test_candidate_cannot_skip_tamper_or_reach_network",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "kvm:kvm-verify-executor:verdict",
+       "basis": "KVM_CELL",
+       "level": "REAL",
+       "reason": "the microVM verification executor selftest verdict (asmh/verify/microvm_selftest.py: every in-guest cell ok: no network, read-only root, forged reports change nothing, tampered rootfs/kernel refused) on the self-hosted KVM runner"
       }
      ],
      "positive": [],
@@ -7641,7 +7659,7 @@
       "asmh/verify/protected_store.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "only the verifier-sandbox clause is mapped (candidate cannot rewrite, skip or reach the network); tamper attempts from the builder sandbox are not mapped, and the sandboxes are containers, not the microVM profile",
+     "verdict_reason": "only the verifier-sandbox clause is mapped (candidate cannot rewrite, skip or reach the network); tamper attempts from the builder sandbox are not mapped, and the sandboxes are containers, not the microVM profile; CP25-06: the REAL evidence is the KVM cell kvm:kvm-verify-executor:verdict, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-verify-executor run); BLOCKED KVM until the protected workflow patch cp26-kvm-evidence-upload.patch makes kvm-verify-executor upload kvm-results-kvm-verify-executor",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -9886,6 +9904,12 @@
        "id": "tests/dev/test_role_sandbox_at_report.py::test_the_new_guest_cells_score_what_the_attempt_achieved",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "kvm:kvm-role-sandbox:AT-FR-RL-05",
+       "basis": "KVM_CELL",
+       "level": "REAL",
+       "reason": "the role sandbox run's own verdict for this AT (tools/role_sandbox.py summary.json acceptance_tests: every clause PASS with every role covered, all Z4 roles booted in Firecracker microVMs on the self-hosted KVM runner)"
       }
      ],
      "positive": [
@@ -9918,7 +9942,7 @@
       "tools/signer_exercise.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "network and identity probes must run from every sandbox (microVM, KVM workflow); mapped tests check the cell scoring only",
+     "verdict_reason": "network and identity probes must run from every sandbox (microVM, KVM workflow); mapped tests check the cell scoring only; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-FR-RL-05, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); BLOCKED KVM until the protected workflow patch cp26-kvm-evidence-upload.patch makes kvm-role-sandbox upload kvm-results-kvm-role-sandbox",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -10531,6 +10555,12 @@
        "id": "tests/dev/test_role_sandbox_at_report.py::test_the_checkpoint_kvm_cell_list_names_every_clause",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "kvm:kvm-role-sandbox:AT-NFR-SE-01",
+       "basis": "KVM_CELL",
+       "level": "REAL",
+       "reason": "the role sandbox run's own verdict for this AT (tools/role_sandbox.py summary.json acceptance_tests: every clause PASS with every role covered, all Z4 roles booted in Firecracker microVMs on the self-hosted KVM runner)"
       }
      ],
      "positive": [
@@ -10561,7 +10591,7 @@
       "tools/role_sandbox.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "escape and egress suite must run in the microVM sandboxes (KVM workflow); mapped tests check the cell report logic only",
+     "verdict_reason": "escape and egress suite must run in the microVM sandboxes (KVM workflow); mapped tests check the cell report logic only; CP25-06: the REAL evidence is the KVM cell kvm:kvm-role-sandbox:AT-NFR-SE-01, executed only by an ingested KVM record of the candidate (tools/requirement_execution.py ingest-kvm RUN_ID of a kvm-role-sandbox run); BLOCKED KVM until the protected workflow patch cp26-kvm-evidence-upload.patch makes kvm-role-sandbox upload kvm-results-kvm-role-sandbox",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
