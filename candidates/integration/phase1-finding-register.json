@@ -6328,7 +6328,8 @@
     "asmh/security/gateway.py"
    ],
    "commits": [
-    "cf01ae7"
+    "cf01ae7",
+    "b7268b0"
    ],
    "correction": "PROTOCOL version anthropic-messages/2023-06-01/asmh-cp26 (asmh-cp24 listed as superseded; records carry usage_protocol). Every count and tier is non-decreasing frame by frame (INVALID otherwise); a split must sum exactly to cache_creation_input_tokens in its frame (INVALID) and name every tier (INCOMPLETE); partial keeps the per-tier maximum; a non-COMPLETE call is charged at least every shown cache-write token at the 1h factor (charge_floor_usd). SSE and JSON share assess_usage.",
    "equivalent_search": "SPLIT_FIELDS / cache_creation / ephemeral_ across asmh/ and tools/: gateway assess_usage/parse_usage/handle fixed; model_routes, tools/usage_summary.py, arm_runner, pi/channel.py, scripted_agent safe; api/usage.py report gap above.",
@@ -6337,7 +6338,8 @@
    ],
    "id": "CP25-01",
    "limitations": [
-    "Checkpoint 26 (2026-12-20, builder, not a closure): PROPOSED_CORRECTED. A fully self-consistent forged stream cannot be detected at the gateway (provider is the billing authority). asmh/api/usage.py report still prices cache writes at 1.25 (report only, visible in reconcile; K5 usage-record schema change = CR need). Not checked against a real-provider capture."
+    "Checkpoint 26 (2026-12-20, builder, not a closure): PROPOSED_CORRECTED. A fully self-consistent forged stream cannot be detected at the gateway (provider is the billing authority). asmh/api/usage.py report still prices cache writes at 1.25 (report only, visible in reconcile; K5 usage-record schema change = CR need). Not checked against a real-provider capture.",
+    "Cold review (checkpoint 26, P3): a split first reported after a no-split total settled at the 5m rate though the request asked 1h. Fixed b7268b0: request_ttl_tiers(body) passed as assess_usage(asked_tiers=...); a split tier the request never asked for is INVALID and charged at the dearest tier (tests/dev/test_cp26_p3_residuals.py). A request without cache_control is not cross-checked (its factor is already the cheapest)."
    ],
    "negative_tests": [
     "tests/dev/test_cp26_gateway_ttl_split.py::test_reviewer_probe_same_total_reclassification_is_invalid_not_complete",
@@ -6386,7 +6388,8 @@
     "tools/reviewer_cli.py"
    ],
    "commits": [
-    "bcd97f1"
+    "bcd97f1",
+    "b7268b0"
    ],
    "correction": "Journal /2 with transaction id and staged inode; no-clobber os.link publication; receipt <ledger>/<rid>.receipt written no-clobber after the link, binding request id/digest, envelope digest, full decision digest, signer, output path+sha256, channel file (kind, path, inode) and transaction id; DELIVERED state binds the receipt sha256; regular file, runner-owned, single link, not group/other writable; DeliveryEscalation -> ESCALATED for absent/empty/altered/foreign receipts and expired pending journals; output directory must be the runner user's and not group/other writable. reviewer_cli _publish_new replaces four check-then-rename sites.",
    "equivalent_search": "reviewer_cli four signed-output sites fixed; .used journal checks content; requirement_review.py name-only markers (232, 256, _settle 143-152) only hide/re-list an owner ask (liveness residual, fix needs C store query = CR need); review_files.move_aside unique name, left.",
@@ -6395,7 +6398,8 @@
    ],
    "id": "CP25-02",
    "limitations": [
-    "Checkpoint 26 (2026-12-20, builder, not a closure): PROPOSED_CORRECTED. Trust anchor = runner-owned ledger directory (no MAC key on the runner). A process with the runner's uid deleting the staged copy and delivered file after a crash between link and receipt can cause a double delivery (same anchor as ledger rollback). Checkpoint 25 pending /1 journals escalate rather than resume. Three existing ledger-listing tests now expect {journal, receipt} (stricter). Real owner key on a separate machine still CP23-05."
+    "Checkpoint 26 (2026-12-20, builder, not a closure): PROPOSED_CORRECTED. Trust anchor = runner-owned ledger directory (no MAC key on the runner). A process with the runner's uid deleting the staged copy and delivered file after a crash between link and receipt can cause a double delivery (same anchor as ledger rollback). Checkpoint 25 pending /1 journals escalate rather than resume. Three existing ledger-listing tests now expect {journal, receipt} (stricter). Real owner key on a separate machine still CP23-05.",
+    "Cold review (checkpoint 26, P3): a DELIVERED journal with a missing receipt escalated as 'NOT delivered'. Fixed b7268b0: escalation_delivery DELIVERED / NOT_DELIVERED / UNPROVEN; a delivered decision never asks for a second one."
    ],
    "negative_tests": [
     "tests/dev/test_cp26_offline_receipt.py::test_forged_directory_with_the_channel_receipt_name_does_not_consume",
@@ -6450,7 +6454,8 @@
    ],
    "commits": [
     "973d7d8",
-    "e69c79e"
+    "e69c79e",
+    "b7268b0"
    ],
    "correction": "Static reachability (constant-false/TYPE_CHECKING branches, code after return/raise/continue/break/pytest.fail/sys.exit/assert False, nested defs called only from dead code, nested class bodies) fails closed. Runtime recorder tests/dev/scenario_hits.py (sys.monitoring, loaded by tools/run_tests.py) writes per node the marked statements executed, composition roots called and the test file sha256 into the JUnit testcase property asmh.scenario_hits (inside the GitHub-digested artifact). A positive/negative case needs a hit for its exact statement on the candidate's file bytes in every CI (or KVM) record; COMPOSED is capped at COMPONENT without a recorded root call; requirement_verdict binds the recorder and run_tests.py digests.",
    "equivalent_search": "assertions_of, composing_names, composes_production all use the reachability walk; real map: effective levels and identified markers unchanged for all 534 node entries.",
@@ -6459,7 +6464,8 @@
    ],
    "id": "CP25-03",
    "limitations": [
-    "Checkpoint 26 (2026-12-20, builder, not a closure): PROPOSED_CORRECTED. Recorder and run_tests.py are not in check_protected_paths PROTECTED (governance CR need). Composition in a subprocess/other thread is not seen (fails closed). Offline a forged report+zip+record is caught only by verify-ci (named residual)."
+    "Checkpoint 26 (2026-12-20, builder, not a closure): PROPOSED_CORRECTED. Recorder and run_tests.py are not in check_protected_paths PROTECTED (governance CR need). Composition in a subprocess/other thread is not seen (fails closed). Offline a forged report+zip+record is caught only by verify-ci (named residual).",
+    "Cold review (checkpoint 26, P3): a marker inside try/except AssertionError, pytest.raises(AssertionError) or contextlib.suppress counted. Fixed b7268b0: such markers are refused ('its failure is swallowed'); no real row affected. An exception alias (E = AssertionError) is not recognised."
    ],
    "negative_tests": [
     "tests/dev/test_cp26_requirement_evidence.py::test_reviewer_probe_import_and_markers_under_if_false_count_for_nothing",
@@ -6512,10 +6518,12 @@
     "asmh/policy/run_permissions.py",
     "asmh/policy/api.py",
     "asmh/policy/pep.py",
-    "candidates/integration/phase1-requirement-map.json"
+    "candidates/integration/phase1-requirement-map.json",
+    "asmh/sched/leases.py"
    ],
    "commits": [
-    "3a2b502"
+    "3a2b502",
+    "202e54d"
    ],
    "correction": "asmh/sched/rejection_limit.py RejectionLimitSuspension counts the run's DENYs in the hash-chained policy.decided log and applies K2 T07 with R05 (reason REJECTION_LIMIT_REACHED; lease released, escalation opened). SerializedRunEndpoints: at the limit tool calls DENY, heartbeat REVOKED (shim stops the runtime), proposals/results 409, each refusal logged, also before the deferred T07 commits and when T07 is refused. run_effects serves sandbox.pause_or_destroy.",
    "equivalent_search": "PEP dep.add and proposal.commit DENYs count toward the same limit; budget extensions['suspended'] performed by BudgetControl itself; loop/consultation suspensions consumed (their R05 sandbox effect now served); no ASK suspends a run (FR-POL-05 'if it cannot continue', named in the CR).",
@@ -6525,7 +6533,8 @@
    "id": "CP25-04",
    "limitations": [
     "Checkpoint 26 (2026-12-20, builder, not a closure): PROPOSED_CORRECTED. K2 T07's cause list lacks the rejection limit: CR draft /mnt/project-files/sdlc-harness/impl/phase1-ws-a/cp26/cp26-CR-DRAFT-FR-POL-08-suspension.md (owner decision needed; also covers R06 resume keeping the count and the C04.1 no-retry key ignoring the target). Whole-store rollback is the store/log anchor's class residual (CP22-03). AT-FR-CP-01 test now sets rejection_limit=20 (its 8 denied writes would otherwise suspend; assertions unchanged).",
-    "Requirement map: FR-POL-08 builder_verdict PARTIAL, blocked_on CR, until the owner decides the T07 trigger CR (the reviewer's downgrade kept)."
+    "Requirement map: FR-POL-08 builder_verdict PARTIAL, blocked_on CR, until the owner decides the T07 trigger CR (the reviewer's downgrade kept).",
+    "Cold review (checkpoint 26, P2): when the checkpoint port raised, T07 was refused and after lease expiry the reaper re-leased the task to a fresh run with a zero count, no escalation. Fixed 202e54d with the frozen K2 T10 (policy.denied, failure class POLICY -> FAILED_TERMINAL, owner escalation, R09 cancel); reaper hook LeaseManager.at_expiry; a malformed result at the limit takes the same path. Default limit 3 is used by a reaper that runs after a restart before the run endpoints exist."
    ],
    "negative_tests": [
     "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_the_third_denial_suspends_the_run_through_k2_t07_and_survives_a_restart",
@@ -6571,7 +6580,8 @@
    ],
    "commits": [
     "23c3e27",
-    "cb4781d"
+    "cb4781d",
+    "c08137e"
    ],
    "correction": "conductor.run decides 'nothing moved' and 'nothing to wait for' together under the plane lock; pending_leases waits in bounded steps for a held lease to expire and the reaper to reclaim it (R14 + T05/T08/T10); lost_runs -> INFRASTRUCTURE_FAILURE naming the run. requirement_execution attempt_inventory: every ci.yml run for the exact head SHA from the GitHub API, every attempt, carried-over shard jobs, failing nodes from failed job logs; a node failing in any attempt is FLAKY, never a pass; incomplete histories refused; verify-ci re-fetches the inventory; checklist shows a CI attempt history section.",
    "equivalent_search": "No-progress idle limit and 3-round infrastructure limit safe; completion_facts NEGOTIATING safe (LEASED blocks done); reaper skip of VERIFYING belongs to verification; REQUESTED run with no launcher unchanged.",
@@ -6580,7 +6590,8 @@
    ],
    "id": "CP25-05",
    "limitations": [
-    "Checkpoint 26 (2026-12-20, builder, not a closure): PROPOSED_CORRECTED. Offline a forged self-consistent inventory is the named residual (verify-ci catches it). One local real-runtime repetition of 7 failed on a docker network-pool exhaustion (ROUND_LIMIT), cause not kept; test_cp19_durable_human_wait scripted-agents test failed once then passed 3 reruns. All attempts of the checkpoint 26 candidate are reported in the hand-off."
+    "Checkpoint 26 (2026-12-20, builder, not a closure): PROPOSED_CORRECTED. Offline a forged self-consistent inventory is the named residual (verify-ci catches it). One local real-runtime repetition of 7 failed on a docker network-pool exhaustion (ROUND_LIMIT), cause not kept; test_cp19_durable_human_wait scripted-agents test failed once then passed 3 reruns. All attempts of the checkpoint 26 candidate are reported in the hand-off.",
+    "Cold review (checkpoint 26, P2): schedule and workflow_dispatch runs of the head were excluded from the attempt inventory. Fixed c08137e: HEAD_EVENTS push/schedule/workflow_dispatch included; pull_request(_target) and other head repositories excluded with a reason, any other event refused; offline a mislabelled exclusion is caught. A cancelled CI shard still counts as a failure of every node of the shard."
    ],
    "negative_tests": [
     "tests/dev/test_cp26_runtime_stall.py::test_a_result_committed_right_after_the_round_is_progress_not_a_stall",
@@ -6636,7 +6647,8 @@
    ],
    "commits": [
     "989be6d",
-    "e69c79e"
+    "e69c79e",
+    "c08137e"
    ],
    "correction": "ingest-kvm RUN --candidate SHA authenticates run (repo, head repo, KVM workflow path, push/workflow_dispatch, head_sha), job (one expected job, success, labels >= self-hosted/linux/kvm/asmh-free, not GitHub-hosted), artifact (exactly one kvm-results-<wf>, zip sha256 = GitHub digest, provenance.json matches); cells re-derived from the workflow's reports with receipt verdicts. Map nodes kvm:<wf>:<cell> (KVM_CELL, REAL) executed only by a passing KVM record; requirement_verdict ci_records/request bind KVM records and the KVM workflow digest; verify-ci re-checks KVM records online. KVM JUnit cases need recorder hit records (CP25-03).",
    "equivalent_search": "The 5 rows that previously reached EXECUTED from CI alone for a KVM AT (FR-POL-07, FR-RT-10, FR-RL-05, NFR-SE-01, FR-VR-12) now need a KVM record; FR-RT-06 and NFR-SE-03 can be executed by the eval-trial JUnit.",
@@ -6645,7 +6657,8 @@
    ],
    "id": "CP25-06",
    "limitations": [
-    "Checkpoint 26 (2026-12-20, builder, not a closure): PROPOSED_CORRECTED. Needs the owner-applied protected patch (governance PR: KVM workflows upload kvm-results-<wf>; eval trial runs the hit recorder); until then the 7 KVM rows stay BLOCKED KVM at TEST_MAPPED. Runner identity relies on GitHub label scheduling (runners API blocked by proxy). Offline forged zip+record caught only by verify-ci."
+    "Checkpoint 26 (2026-12-20, builder, not a closure): PROPOSED_CORRECTED. Needs the owner-applied protected patch (governance PR: KVM workflows upload kvm-results-<wf>; eval trial runs the hit recorder); until then the 7 KVM rows stay BLOCKED KVM at TEST_MAPPED. Runner identity relies on GitHub label scheduling (runners API blocked by proxy). Offline forged zip+record caught only by verify-ci.",
+    "Cold review (checkpoint 26, P2): a failed KVM attempt or run of the candidate was hidden by a passing re-run. Fixed c08137e: kvm_attempt_inventory per workflow (every run/attempt for the exact head SHA, digest, re-fetched by verify-ci); a record counts only if its inventory lists the job as success; any failed attempt/run makes that workflow's cells FLAKY; cancelled/skipped listed as neither."
    ],
    "negative_tests": [
     "tests/dev/test_cp26_kvm_ingest.py::test_probe_absent_kvm_record_or_artifact_keeps_the_real_row_blocked_on_kvm",
