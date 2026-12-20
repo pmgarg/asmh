@@ -24,8 +24,29 @@ Trust anchor (what is trusted, and who can write it):
    (DSSE, controller signing identity), is not revoked, is bound to the attempt (``evidence_attempt_problems``: derived
    id, candidate, environment) and its outcome is PASS.
 
-A test counts as passed on last-good only as the triple (obligation, handle, test_digest) with outcome PASS in 3 and
-evidence passing 4. The current failure is read from the controller's CURRENT attempt (the obligation set's
+START BASELINE (CR-0026 addendum; the integration owner's recommended reading, owner decision pending): on the frozen K2
+lifecycle a task records last-good only when it SUCCEEDS and a SUCCEEDED task only moves to INVALIDATED (T20), so a
+running task never regresses against its OWN last-good. When the task has NO ``record:last_good`` at all, the baseline
+is the verified tree the task STARTED from: the tree it was leased on, built from its dependency's verified state.
+
+5. The task's ``depends_on`` (immutable task basis, admitted by the planner) names exactly ONE dependency D of the same
+   project, and D is SUCCEEDED (several dependencies: the start tree is their integration, which no single verified
+   checkpoint holds, so there is no start baseline; named residual of the addendum).
+6. D's ``record:last_good`` is a tagged tree (not NO_WORK_TREE), written ONCE by C02.checkpoints (one logged version,
+   actor ``asmh-checkpoints``, projection equal to it): on the frozen lifecycle a task's last-good is tagged once (one
+   T12 per task), so a second version is a rewritten or rolled-back copy (OLDER COPY) and is not trusted.
+7. The T12 of D that accepted that run and candidate (trust anchor 2 for D) precedes the task's FIRST lease (its first
+   K2 T03 in the event log): the task was leased on that verified tree, never on an older one.
+8. Trust anchors 3 and 4 for D's accepted attempt: a protected test of the SAME obligation, handle and body digest that
+   PASSED there (B's signed, unrevoked PASS evidence bound to that attempt) and FAILS on the task's candidate is
+   PASS_TO_PASS_FAILED. Restore target: the start checkpoint, i.e. a RUN checkpoint of the task's regressing run that
+   C02.checkpoints records from D's last-good tree (``Checkpoints.tag_start``; the failure route calls it before T13
+   and reports no start-baseline regression when it cannot be recorded), restored by the scheduler's RESTART
+   (asmh.sched.task_effects).
+
+A test counts as passed on the baseline only as the triple (obligation, handle, test_digest) with outcome PASS in 3 and
+evidence passing 4. A task that HAS a last-good record never falls back to the start baseline (a broken own record
+gives no history at all). The current failure is read from the controller's CURRENT attempt (the obligation set's
 ``attempt_id``; the same attempt checks, subject, run and candidate of the obligation set): tests with outcome FAIL.
 The same candidate as last-good is never a regression. Anything absent, empty, altered or not verifying gives no
 history: the failure stays an ordinary TEST_FAILED (LOCAL_DEFECT), the behaviour before CR-0026. Only protected
@@ -41,6 +62,8 @@ from asmh.verify.attempts import COMMIT, attempts_of, evidence_attempt_problems
 from asmh.verify.jobs import CONTROLLER
 
 PASS_TO_PASS_FAILED = "PASS_TO_PASS_FAILED"
+NO_LAST_GOOD = "ABSENT: the task has no last-good checkpoint"
+LAST_GOOD_BASELINE, START_BASELINE = "LAST_GOOD", "START"
 CHECKPOINTS_WRITER = {"id": "asmh-checkpoints", "kind": "service"}     # C02.checkpoints (asmh.core.checkpoints)
 _LG_TYPE = f"record:{LAST_GOOD}"
 
@@ -50,12 +73,14 @@ Test = tuple[str, str]                    # (handle, test_digest)
 @dataclass(frozen=True)
 class PassToPass:
     """The controller's observation for one failing candidate: obligation -> the protected tests (handle, digest) that
-    passed on last-good and fail now; ``last_good`` {run_id, candidate, attempt_id} when a verified history was found;
+    passed on the baseline and fail now; ``last_good`` {run_id, candidate, attempt_id} (START: also kind, task_id of
+    the dependency, its last-good checkpoint, seq and tree digest) when a verified history was found;
     ``reason`` VERIFIED or why there is no history (ABSENT, EMPTY, ALTERED, ...)."""
     tests: Mapping[str, tuple[Test, ...]] = field(default_factory=dict)
     last_good: Mapping[str, str] | None = None
     reason: str = "ABSENT"
     failing: Mapping[str, tuple[Test, ...]] = field(default_factory=dict)   # every FAIL test of the current attempt
+    baseline: str = LAST_GOOD_BASELINE     # LAST_GOOD (the task's own) or START (its dependency's verified tree)
 
 
 def _log(engine: Any, project_id: str, subjects: set[tuple[str, str]]) -> dict[tuple[str, str], list[dict]]:
@@ -70,6 +95,7 @@ def _log(engine: Any, project_id: str, subjects: set[tuple[str, str]]) -> dict[t
         if not isinstance(proj, Mapping):
             continue                                 # a refused command: no version was written
         out.setdefault(key, []).append({"version": proj.get("version"), "actor": thaw(env.get("actor")),
+                                        "seq": env.get("seq"),
                                         "state": proj.get("state"),
                                         "transition": (payload.get("command") or {}).get("transition_id"),
                                         "data": {k: v for k, v in thaw(proj.get("data") or {}).items()
@@ -80,6 +106,13 @@ def _log(engine: Any, project_id: str, subjects: set[tuple[str, str]]) -> dict[t
 def accepted_attempt_id(engine: Any, project_id: str, task_id: str, run_id: str, candidate: str,
                         log: Mapping | None = None) -> str | None:
     """The attempt the T12 of ``run_id`` accepted (trust anchor 2), from the task's event log; None when no such T12."""
+    found = _accepted_t12(engine, project_id, task_id, run_id, candidate, log)
+    return None if found is None else found[0]
+
+
+def _accepted_t12(engine: Any, project_id: str, task_id: str, run_id: str, candidate: str,
+                  log: Mapping | None = None) -> tuple[str, int] | None:
+    """(attempt id, event seq) of the latest T12 of ``task_id`` that accepted ``run_id`` on ``candidate``."""
     versions = (log if log is not None else _log(engine, project_id, {("task", task_id)})).get(("task", task_id), [])
     found = None
     for v in versions:
@@ -88,8 +121,16 @@ def accepted_attempt_id(engine: Any, project_id: str, task_id: str, run_id: str,
                 and v["data"].get("current_run_id") == run_id and isinstance(os_, Mapping) \
                 and os_.get("by") == CONTROLLER["id"] and os_.get("run_id") == run_id \
                 and os_.get("candidate") == candidate and isinstance(os_.get("attempt_id"), str):
-            found = os_["attempt_id"]
+            found = (os_["attempt_id"], v["seq"])
     return found
+
+
+def first_lease_seq(engine: Any, project_id: str, task_id: str, log: Mapping | None = None) -> int | None:
+    """The event seq of the task's FIRST K2 T03 (the lease it started on), from its event log; None: never leased."""
+    versions = (log if log is not None else _log(engine, project_id, {("task", task_id)})).get(("task", task_id), [])
+    seqs = [v["seq"] for v in versions if v["transition"] == "T03" and v["state"] == "LEASED"
+            and isinstance(v["seq"], int)]
+    return min(seqs) if seqs else None
 
 
 def _attempt_problem(a: Mapping | None, task_id: str, run_id: str, candidate: str) -> str | None:
@@ -107,26 +148,44 @@ def _attempt_problem(a: Mapping | None, task_id: str, run_id: str, candidate: st
     return None
 
 
+def _lg_record(engine: Any, project_id: str, task_id: str) -> tuple[Any, dict | None]:
+    with engine.store.read() as u:
+        lg = u.projections.get(_LG_TYPE, checkpoint_id(task_id, 0))
+    if lg is None:
+        return None, None
+    return lg, {k: v for k, v in thaw(lg.data).items() if k != "project_id"}
+
+
+def _lg_names_run(lg: Any, lgd: Mapping, project_id: str, task_id: str) -> bool:
+    run_id, cand = lgd.get("run_id"), lgd.get("candidate")
+    return lg.data.get("project_id") == project_id and lgd.get("task_id") == task_id and lgd.get("tagged") is not False \
+        and isinstance(run_id, str) and isinstance(cand, str) and bool(COMMIT.match(cand))
+
+
 def last_good_history(engine: Any, project_id: str, task_id: str, evidence_store: Any,
                       attempts: Mapping[str, Mapping] | None = None) -> tuple[dict | None, frozenset, str]:
     """(last good {run_id, candidate, attempt_id} | None, {(obligation, handle, digest)} passed there, reason)."""
     lid = checkpoint_id(task_id, 0)
-    with engine.store.read() as u:
-        lg = u.projections.get(_LG_TYPE, lid)
+    lg, lgd = _lg_record(engine, project_id, task_id)
     if lg is None:
-        return None, frozenset(), "ABSENT: the task has no last-good checkpoint"
-    lgd = {k: v for k, v in thaw(lg.data).items() if k != "project_id"}
-    run_id, cand = lgd.get("run_id"), lgd.get("candidate")
-    if lg.data.get("project_id") != project_id or lgd.get("task_id") != task_id or lgd.get("tagged") is False \
-            or not isinstance(run_id, str) or not (isinstance(cand, str) and COMMIT.match(cand)):
+        return None, frozenset(), NO_LAST_GOOD
+    if not _lg_names_run(lg, lgd, project_id, task_id):
         return None, frozenset(), "EMPTY: the last-good record names no verified run and candidate of this task"
     log = _log(engine, project_id, {(_LG_TYPE, lid), ("task", task_id)})
     versions = log.get((_LG_TYPE, lid), [])
     if not versions or any(v["actor"] != CHECKPOINTS_WRITER for v in versions) or versions[-1]["data"] != lgd:
         return None, frozenset(), "ALTERED: the last-good record is not C02.checkpoints' logged record"
-    aid = accepted_attempt_id(engine, project_id, task_id, run_id, cand, log)
-    if aid is None:
-        return None, frozenset(), f"ABSENT: no T12 of this task accepted run {run_id} on {cand}"
+    acc = _accepted_t12(engine, project_id, task_id, lgd["run_id"], lgd["candidate"], log)
+    if acc is None:
+        return None, frozenset(), f"ABSENT: no T12 of this task accepted run {lgd['run_id']} on {lgd['candidate']}"
+    return _verified_tests(engine, project_id, task_id, lgd["run_id"], lgd["candidate"], acc[0], evidence_store,
+                           attempts)
+
+
+def _verified_tests(engine: Any, project_id: str, task_id: str, run_id: str, cand: str, aid: str, evidence_store: Any,
+                    attempts: Mapping[str, Mapping] | None) -> tuple[dict | None, frozenset, str]:
+    """Trust anchors 3 and 4: the protected tests the accepted attempt ``aid`` of ``task_id`` PASSED, each with B's
+    signed, unrevoked PASS evidence bound to that attempt."""
     if attempts is None:
         attempts = {a["id"]: a for a in attempts_of(engine, project_id)}
     a = attempts.get(aid)
@@ -158,7 +217,59 @@ def last_good_history(engine: Any, project_id: str, task_id: str, evidence_store
         for t in ts or ():
             if isinstance(t, Mapping) and t.get("outcome") == "PASS" and t.get("handle") and t.get("test_digest"):
                 passed.add((str(ob), str(t["handle"]), str(t["test_digest"])))
-    return ref, frozenset(passed), "VERIFIED" if passed else "EMPTY: no signed PASS of a protected test on last-good"
+    return ref, frozenset(passed), "VERIFIED" if passed else "EMPTY: no signed PASS of a protected test on the baseline"
+
+
+def start_history(engine: Any, project_id: str, task_id: str, evidence_store: Any,
+                  attempts: Mapping[str, Mapping] | None = None) -> tuple[dict | None, frozenset, str]:
+    """The START baseline (trust anchors 5-8): (ref {kind START, task_id of the dependency, run_id, candidate,
+    attempt_id, checkpoint, seq, workspace_commit, workspace_snapshot_digest} | None, the (obligation, handle, digest)
+    the dependency's verified tree passed, reason)."""
+    with engine.store.read() as u:
+        t = u.projections.get("task", task_id)
+        deps = list((t.data.get("depends_on") or ()) if t is not None else ())
+        dep = u.projections.get("task", deps[0]) if len(deps) == 1 and isinstance(deps[0], str) else None
+    if t is None or t.data.get("project_id") != project_id:
+        return None, frozenset(), "ABSENT: no task of this project"
+    if not deps:
+        return None, frozenset(), "ABSENT: the task has no dependency: it started from no verified tree of a task"
+    if len(deps) != 1:
+        return None, frozenset(), (f"ABSENT: {len(deps)} dependencies: the start tree is their integration, which no "
+                                   "single verified checkpoint holds")
+    if dep is None or dep.data.get("project_id") != project_id:
+        return None, frozenset(), "ALTERNATE ROOT: the dependency is not a task of this project"
+    if dep.state != "SUCCEEDED":
+        return None, frozenset(), f"ABSENT: the dependency is {dep.state}, not SUCCEEDED"
+    d_id = dep.entity_id
+    lid = checkpoint_id(d_id, 0)
+    lg, lgd = _lg_record(engine, project_id, d_id)
+    if lg is None:
+        return None, frozenset(), "ABSENT: the dependency has no last-good checkpoint"
+    if not _lg_names_run(lg, lgd, project_id, d_id) or not lgd.get("checkpoint") \
+            or not isinstance(lgd.get("seq"), int) or not lgd.get("workspace_commit") \
+            or not str(lgd.get("workspace_snapshot_digest") or "").startswith("sha256:"):
+        return None, frozenset(), "EMPTY: the dependency's last-good names no verified tree"
+    log = _log(engine, project_id, {(_LG_TYPE, lid), ("task", d_id), ("task", task_id)})
+    versions = log.get((_LG_TYPE, lid), [])
+    if not versions or any(v["actor"] != CHECKPOINTS_WRITER for v in versions) or versions[-1]["data"] != lgd:
+        return None, frozenset(), "ALTERED: the dependency's last-good is not C02.checkpoints' logged record"
+    if len(versions) != 1:
+        return None, frozenset(), (f"OLDER COPY: the dependency's last-good was written {len(versions)} times (one T12 "
+                                   "per task: a rewritten or rolled-back copy)")
+    acc = _accepted_t12(engine, project_id, d_id, lgd["run_id"], lgd["candidate"], log)
+    if acc is None:
+        return None, frozenset(), f"ABSENT: no T12 of the dependency accepted run {lgd['run_id']}"
+    leased = first_lease_seq(engine, project_id, task_id, log)
+    if leased is None or acc[1] >= leased:
+        return None, frozenset(), ("OLDER COPY: the task was not leased on the dependency's verified tree (its first "
+                                   "lease precedes that T12)")
+    ref, passed, reason = _verified_tests(engine, project_id, d_id, lgd["run_id"], lgd["candidate"], acc[0],
+                                          evidence_store, attempts)
+    if ref is None:
+        return None, passed, reason
+    return dict(ref, kind=START_BASELINE, task_id=d_id, checkpoint=lgd["checkpoint"], seq=lgd["seq"],
+                workspace_commit=lgd["workspace_commit"],
+                workspace_snapshot_digest=lgd["workspace_snapshot_digest"]), passed, reason
 
 
 def failing_tests(attempt_tests: Mapping[str, Iterable[Mapping]] | None) -> dict[str, tuple[Test, ...]]:
@@ -192,11 +303,16 @@ def observe_pass_to_pass(engine: Any, task_id: str, obs: Mapping, *, evidence_st
         return PassToPass(reason=f"ABSENT: current attempt: {why}")
     failing = failing_tests(cur["data"].get("tests"))
     lg, passed, reason = last_good_history(engine, pid, task_id, evidence_store, attempts)
+    kind = LAST_GOOD_BASELINE
+    if lg is None and reason == NO_LAST_GOOD:        # only a task with NO last-good record starts from a start baseline
+        lg, passed, reason = start_history(engine, pid, task_id, evidence_store, attempts)
+        kind = START_BASELINE
     if lg is None or not passed:
-        return PassToPass(last_good=lg, reason=reason, failing=failing)
+        return PassToPass(last_good=lg, reason=reason, failing=failing, baseline=kind)
     if lg["candidate"] == obs.get("candidate"):
-        return PassToPass(last_good=lg, reason="SAME_CANDIDATE: the last-good candidate itself", failing=failing)
-    return PassToPass(pass_to_pass_tests(passed, cur["data"].get("tests")), lg, reason, failing)
+        return PassToPass(last_good=lg, reason="SAME_CANDIDATE: the baseline candidate itself", failing=failing,
+                          baseline=kind)
+    return PassToPass(pass_to_pass_tests(passed, cur["data"].get("tests")), lg, reason, failing, kind)
 
 
 def with_pass_to_pass(failed: list[dict], obs: Mapping, p2p: PassToPass) -> list[dict]:
@@ -223,5 +339,6 @@ def with_pass_to_pass(failed: list[dict], obs: Mapping, p2p: PassToPass) -> list
     return out
 
 
-__all__ = ["CHECKPOINTS_WRITER", "PASS_TO_PASS_FAILED", "PassToPass", "accepted_attempt_id", "failing_tests",
-           "last_good_history", "observe_pass_to_pass", "pass_to_pass_tests", "with_pass_to_pass"]
+__all__ = ["CHECKPOINTS_WRITER", "LAST_GOOD_BASELINE", "NO_LAST_GOOD", "PASS_TO_PASS_FAILED", "PassToPass",
+           "START_BASELINE", "accepted_attempt_id", "failing_tests", "first_lease_seq", "last_good_history",
+           "observe_pass_to_pass", "pass_to_pass_tests", "start_history", "with_pass_to_pass"]

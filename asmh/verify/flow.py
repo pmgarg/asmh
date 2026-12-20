@@ -177,6 +177,10 @@ class VerificationController:
     # VERIFICATION checkpoint is missing or behind the task gets one (asmh.verify.verification_checkpoints). None: none
     # is written and T07 from VERIFYING stays refused (fail closed)
     checkpoint: Any = None
+    # CR-0026 addendum (FR-VR-09 start baseline): A's Checkpoints.tag_start(task_id, dependency_id), composed by A
+    # (ControlPlane.verification). A regression against the verified tree a task STARTED from is routed as REGRESSION
+    # only once this records the start checkpoint the repair restores; None: such a failure stays ordinary (fail closed)
+    start_checkpoint: Any = None
     # checkpoint 23 B7: A's bounded waits (asmh.sched.waits.WaitBounds, composed by the verification plane). A task whose
     # verification keeps WAITING (environment changed and not re-pinned, no job inputs, an unavailable dependency) is
     # counted durably per task; at the bound its project is held and the owner escalated once, and the task is not
@@ -615,7 +619,8 @@ class VerificationController:
         try:
             return route_failed_verification(self.engine, task_id, desk=desk, clock=self.clock, refusal=refusal,
                                              store=getattr(self.verifier, "store", None),
-                                             evidence_store=getattr(self.publisher, "store", None))   # CR-0026
+                                             evidence_store=getattr(self.publisher, "store", None),   # CR-0026
+                                             start_checkpoint=self.start_checkpoint)                   # its addendum
         except (Conflict, PreconditionFailed, ValidationError) as e:
             return {"task": task_id, "action": "ROUTE_ERROR", "reason": f"{type(e).__name__}: {e}"}
 

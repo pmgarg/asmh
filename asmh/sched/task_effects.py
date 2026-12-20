@@ -75,7 +75,9 @@ def _last_good_after_regression(view, task) -> tuple[str, int] | None:
     if diag.get("recovery_class") != "REGRESSION":
         return None
     p = view.projection(f"record:{LAST_GOOD}", checkpoint_id(task.entity_id, 0))
-    if p is None or p.data.get("task_id") != task.entity_id:
+    if p is None:
+        return _start_after_regression(view, task)
+    if p.data.get("task_id") != task.entity_id:
         return None
     if p.data.get("tagged") is False:
         # C02.checkpoints recorded that the verified run had no work tree (NO_WORK_TREE): nothing to restore, the
@@ -88,6 +90,41 @@ def _last_good_after_regression(view, task) -> tuple[str, int] | None:
     if not isinstance(run_id, str) or not isinstance(seq, int) or isinstance(seq, bool) or seq <= 0:
         raise Conflict(f"task {task.entity_id}: its last-good record names no run checkpoint (fail closed)")
     return run_id, seq
+
+
+def _start_after_regression(view, task) -> tuple[str, int] | None:
+    """CR-0026 addendum (FR-VR-09 start baseline): a task with NO last-good record whose REGRESSION the verification
+    controller observed against the verified tree it STARTED from (``last_failure.regression_baseline.kind`` START,
+    asmh.verify.regression start_history) restarts from its START checkpoint: the RUN checkpoint of its regressing run
+    that C02.checkpoints recorded from its only dependency's last-good tree (Checkpoints.tag_start, ``start_of``).
+    The record must still name that dependency's CURRENT last-good tree (same checkpoint, commit and digest) and the
+    dependency must be the task's only one; otherwise the lease is refused (fail closed: never a restart from the
+    regressed work). A REGRESSION without a start baseline keeps the earlier behaviour (None: its own last checkpoint)."""
+    from asmh.core.api import LAST_GOOD, checkpoint_id
+    d = thaw(task.data)
+    base = (d.get("last_failure") or {}).get("regression_baseline") or {}
+    if base.get("kind") != "START":
+        return None
+    run_id = d.get("current_run_id")
+    dep = base.get("task_id")
+    starts = [thaw(c.data) for c in view.projections("record:checkpoint")
+              if c.data.get("key") == run_id and c.data.get("task_id") == task.entity_id
+              and c.data.get("scope") == "RUN" and isinstance(c.data.get("start_of"), Mapping)
+              and c.data["start_of"].get("task_id") == dep]
+    if not starts or list(d.get("depends_on") or ()) != [dep]:
+        raise Conflict(f"task {task.entity_id}: a REGRESSION against its start tree has no start checkpoint of its "
+                       f"run {run_id} (fail closed)")
+    cp = max(starts, key=lambda c: c["seq"])
+    lg = view.projection(f"record:{LAST_GOOD}", checkpoint_id(dep, 0))
+    lgd = thaw(lg.data) if lg is not None else {}
+    if lgd.get("tagged") is False or lgd.get("task_id") != dep \
+            or cp["start_of"].get("checkpoint") != lgd.get("checkpoint") \
+            or cp.get("workspace_commit") != lgd.get("workspace_commit") \
+            or cp.get("workspace_snapshot_digest") != lgd.get("workspace_snapshot_digest") \
+            or not isinstance(cp.get("seq"), int) or isinstance(cp.get("seq"), bool) or cp["seq"] <= 0:
+        raise Conflict(f"task {task.entity_id}: its start checkpoint no longer names {dep}'s last-good tree "
+                       "(fail closed)")
+    return run_id, cp["seq"]
 
 
 def resumable(run_data) -> bool:
@@ -192,8 +229,9 @@ class TaskRunEffects:
         good = _last_good_after_regression(ctx.view, task)
         if good is not None:
             # FR-VR-09 (LLD C03.5 REGRESSION: restore last-good, block dependants, repair): the repair run restarts
-            # from the task's last checkpoint whose evidence was all PASS (record:last_good, tagged at T12), never
-            # from the regressed work. Its dependants stay unleasable until it succeeds again.
+            # from the task's last checkpoint whose evidence was all PASS (record:last_good, tagged at T12; CR-0026
+            # addendum: without one, the start checkpoint on its dependency's verified tree), never from the
+            # regressed work. Its dependants stay unleasable until it succeeds again.
             restart_of, seq = good
         run_id = self._new_run(ctx, task, token=token, mode="RESTART" if restart_of else "START",
                                restart_of=restart_of, checkpoint_seq=seq)

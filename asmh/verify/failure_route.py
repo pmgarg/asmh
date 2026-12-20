@@ -34,12 +34,12 @@ from typing import Any, Callable, Mapping
 
 import hashlib
 
-from asmh.core.api import Command, Conflict, NotFound, PreconditionFailed, ValidationError, new_id, thaw
+from asmh.core.api import AsmhError, Command, Conflict, NotFound, PreconditionFailed, ValidationError, new_id, thaw
 from asmh.verify.enforcement import DEFECTS, DefectReportDesk
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.obligations import BUILD_TASK_KINDS, derive_obligations
 from asmh.verify.recovery import DiagnosisBook, FailureFacts
-from asmh.verify.regression import observe_pass_to_pass, with_pass_to_pass
+from asmh.verify.regression import START_BASELINE, PassToPass, observe_pass_to_pass, with_pass_to_pass
 from asmh.verify.sanitizer import CapReached, Observation, ProtectedMaterial
 from asmh.verify.service import LEVEL4_AWAITING_PREFIX
 
@@ -258,9 +258,14 @@ def _t10(engine: Any, p: Any, failure_class: str, why: str, clock: Callable[[], 
 
 
 def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDesk, clock: Callable[[], str],
-                              refusal: str = "", store: Any = None, evidence_store: Any = None) -> dict:
+                              refusal: str = "", store: Any = None, evidence_store: Any = None,
+                              start_checkpoint: Callable[[str, str], Mapping] | None = None) -> dict:
     """``evidence_store``: B's signed evidence store of the task's project (CR-0026: the controller's verified history
-    PASS_TO_PASS_FAILED is computed from; None: no history is confirmed and a failing test stays TEST_FAILED)."""
+    PASS_TO_PASS_FAILED is computed from; None: no history is confirmed and a failing test stays TEST_FAILED).
+    ``start_checkpoint(task_id, dependency_id)``: A's C02.checkpoints ``tag_start`` (CR-0026 addendum): a regression
+    against the verified tree the task STARTED from is reported only once its start checkpoint is recorded (the
+    restore target of the repair); no port, or a refusal, leaves those tests TEST_FAILED (never a REGRESSION with
+    nothing to restore)."""
     p = _task(engine, task_id)
     d = thaw(p.data)
     run_id = d.get("current_run_id")
@@ -292,7 +297,26 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
     # on this one is observed PASS_TO_PASS_FAILED instead of TEST_FAILED, from the controller's own verified history
     # (asmh.verify.regression), BEFORE disputes: a test the last-good candidate passed is satisfiable, so it is never
     # disputed away (only obligations whose classes are exactly TEST_FAILED are counted there)
-    failed = with_pass_to_pass(failed, obs, observe_pass_to_pass(engine, task_id, obs, evidence_store=evidence_store))
+    p2p = observe_pass_to_pass(engine, task_id, obs, evidence_store=evidence_store)
+    baseline = None
+    if p2p.tests:
+        baseline = {k: p2p.last_good[k] for k in ("kind", "task_id", "run_id", "candidate", "attempt_id", "checkpoint",
+                                                   "seq", "workspace_snapshot_digest") if k in p2p.last_good}
+        baseline.setdefault("kind", p2p.baseline)
+        if p2p.baseline == START_BASELINE:
+            # CR-0026 addendum: the restore target (C02's start checkpoint on the dependency's verified tree) exists
+            # before the regression is reported; otherwise the failure stays an ordinary one (pre-CR behaviour)
+            try:
+                if start_checkpoint is None:
+                    raise Conflict("no start checkpoint port composed")
+                cp = start_checkpoint(task_id, p2p.last_good["task_id"])
+                baseline["restore"] = {"run_id": cp["run_id"], "seq": cp["seq"],
+                                       "workspace_snapshot_digest": cp["workspace_snapshot_digest"]}
+            except AsmhError as e:
+                p2p = PassToPass(last_good=p2p.last_good, reason=f"UNRESTORABLE: {type(e).__name__}: {e}"[:300],
+                                 failing=p2p.failing, baseline=p2p.baseline)
+                baseline = None
+    failed = with_pass_to_pass(failed, obs, p2p)
     p, _ = _dispute_tests(engine, p, failed, obs, store, clock)
     # the disputes raised on THIS run (idempotent: a repeated step after a crash finds the committed records)
     disputed = sorted({r["obligation_id"] for r in _disputed_records(engine, d["project_id"])
@@ -300,7 +324,8 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
     if disputed and all(f["obligation_id"] in disputed for f in failed):
         return _set_aside(engine, p, obs, disputed, clock)
     failed = [f for f in failed if f["obligation_id"] not in disputed]
-    return _repair(engine, p, obs, failed, [], desk=desk, clock=clock)
+    return _repair(engine, p, obs, failed, [], desk=desk, clock=clock,
+                   baseline=baseline if any(f.get("pass_to_pass") for f in failed) else None)
 
 
 def own_tests_failed(obs: Mapping) -> list[dict]:
@@ -317,7 +342,7 @@ def _own_criterion(d: Mapping) -> str | None:
 
 
 def _repair(engine: Any, p: Any, obs: Mapping, failed: list[dict], own: list[dict], *, desk: DefectReportDesk,
-            clock: Callable[[], str]) -> dict:
+            clock: Callable[[], str], baseline: Mapping | None = None) -> dict:
     """Diagnose the candidate's failure (failing obligations, else failing level 1 checks), record ``last_failure``
     and, for a repairable diagnosis, deliver ONE sanitized defect report and fire T13; anything else T10."""
     task_id = p.entity_id
@@ -340,6 +365,9 @@ def _repair(engine: Any, p: Any, obs: Mapping, failed: list[dict], own: list[dic
                              **({"pass_to_pass": {f["obligation_id"]: f["pass_to_pass"] for f in failed
                                                   if f.get("pass_to_pass")}}
                                 if any(f.get("pass_to_pass") for f in failed) else {}),
+                             # CR-0026 addendum: which verified baseline they passed on (LAST_GOOD or START) and, for
+                             # START, the start checkpoint the scheduler restores (asmh.sched.task_effects)
+                             **({"regression_baseline": dict(baseline)} if baseline else {}),
                              **({} if failed else {"own_tests": sorted({f["check"] for f in own})})},
             "last_failure_class": rclass if rclass != "UNKNOWN" else "UNKNOWN"},
             expected_version=p.version, project_id=d["project_id"], actor=dict(CONTROLLER),

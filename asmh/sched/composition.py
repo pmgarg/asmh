@@ -2674,6 +2674,9 @@ class ControlPlane:
         verification controller; B's evidence_current_signed (composed above) decides T12. The controller owns the
         K2 verification.enqueue outbox effect (C13.controller), registered here: one controller per control plane."""
         vc = VerificationController(self.engine, verifier, publisher, self.clock.iso)
+        # CR-0026 addendum (FR-VR-09): C02.checkpoints records the start checkpoint a regression against the task's
+        # start tree is repaired from (asmh.verify.regression start_history; restored by run.create_or_resume)
+        vc.start_checkpoint = self.checkpoints.tag_start
         vc.register(self.dispatcher)
         return vc
 

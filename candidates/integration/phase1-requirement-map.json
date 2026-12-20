@@ -7866,62 +7866,105 @@
        "reason": "dependants stay unleased while the regressed task is FAILED_RETRYABLE / READY / LEASED for repair; leased only after SUCCEEDED"
       },
       {
-       "id": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_seeded_regression_is_observed_restores_last_good_and_blocks_dependants_until_repaired",
+       "id": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_dependant_that_breaks_its_predecessors_verified_test_restarts_from_its_start_tree_and_blocks_its_dependants",
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
-       "reason": "CR-0026 composed: real verifier fails the protected test that passed on the task's last-good candidate; the controller observes PASS_TO_PASS_FAILED (no human label), REGRESSION, T13; scheduler T14/T03 RESTARTs from the last-good checkpoint, the K1 start checkpoint names its commit and the restored tree digest equals last-good; the dependant is never leased until the repair's T12, then leased"
+       "reason": "CR-0026 + addendum, composed, production K2 lifecycle (no fixture write of task state): A verified (T12, last-good tagged by the outbox); the scheduler releases B (T01/T03) on A's verified tree; B's work breaks A's protected test; the controller observes PASS_TO_PASS_FAILED against B's START baseline (A's signed history), REGRESSION, C02 records B's start checkpoint, T13; T14/T03 RESTARTs from it, the K1 start checkpoint names A's last-good commit and the restored tree digest equals A's verified tree; C (B's dependant) is never leased until B's repair T12, then leased"
       },
       {
        "id": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_confirmed_regression_is_not_masked_by_a_concurrent_ordinary_test_failure",
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
-       "reason": "CR-0026 composed: a new protected test with no history fails beside the regressed one (observed PASS_TO_PASS_FAILED + TEST_FAILED): still REGRESSION and RESTART from last-good"
+       "reason": "CR-0026 composed: a new protected test with no history fails beside the regressed one (PASS_TO_PASS_FAILED + TEST_FAILED): still REGRESSION and RESTART from the start checkpoint"
       },
       {
        "id": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_an_ordinary_new_failure_without_history_is_a_local_defect_and_restores_nothing",
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
-       "reason": "CR-0026 composed negative (ABSENT history): first failure of a task without last-good is TEST_FAILED / LOCAL_DEFECT and the retry is a plain START"
+       "reason": "negative (ABSENT): a first failure of a task with no dependency and no last-good is TEST_FAILED / LOCAL_DEFECT and its retry is a plain START"
       },
       {
-       "id": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_another_tasks_history_never_makes_a_regression",
+       "id": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_sibling_tasks_history_never_makes_a_regression",
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
-       "reason": "CR-0026 composed negative (ALTERNATE PATH): the dependant fails the same protected test that passed on the other task's last-good, also with a last-good pointer naming that task's run: TEST_FAILED / LOCAL_DEFECT"
+       "reason": "negative (ALTERNATE ROOT / another branch): of two tasks extending A, the second's baseline is A's tree, never the verified sibling's; a last-good pointer naming the sibling's run gives no history (a task with a last-good record never falls back): TEST_FAILED / LOCAL_DEFECT"
       },
       {
-       "id": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_pass_to_pass_trusts_only_the_controllers_verified_history",
+       "id": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_pass_to_pass_trusts_only_the_controllers_verified_start_history",
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
-       "reason": "CR-0026 trust-anchor probes on the composed plane: control (VERIFIED -> REGRESSION); revoked last-good evidence (OLDER COPY), last-good record rewritten by another writer and the accepted attempt rewritten (ALTERED with own metadata) -> TEST_FAILED / LOCAL_DEFECT"
+       "reason": "trust-anchor probes on the composed plane: control (VERIFIED -> REGRESSION); OLDER COPY (the dependency's last-good rolled back to an older tree; its evidence revoked); ALTERED with own metadata (last-good re-put by another writer; the accepted attempt rewritten) -> TEST_FAILED / LOCAL_DEFECT and a plain START"
       },
       {
        "id": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_foreign_evidence_store_or_another_test_digest_gives_no_history",
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
-       "reason": "CR-0026 probes: a foreign project's evidence store or none (ALTERNATE ROOT), an accepted attempt without executed tests (EMPTY), the same handle with another test body digest (ALTERNATE PATH) give no pass-to-pass history"
+       "reason": "probes: a foreign project's evidence store or none, another project's id (ALTERNATE ROOT), an accepted attempt without executed tests (EMPTY), the same handle with another test body digest give no pass-to-pass history"
+      },
+      {
+       "id": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_without_a_start_checkpoint_port_no_regression_is_reported_with_nothing_to_restore",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "negative: without C02's start checkpoint port no START regression is reported (nothing to restore): TEST_FAILED, no start checkpoint recorded"
+      },
+      {
+       "id": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_tampered_start_checkpoint_is_never_restarted_from",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "negative: a start checkpoint rewritten to name another tree is never restarted from (T03 refused, task stays READY, dependant BLOCKED); the record put back is restored by the next lease"
       },
       {
        "id": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_confirmed_regression_takes_precedence_and_the_table_order_is_unchanged_otherwise",
        "basis": "HAND_CHECKED",
        "level": "COMPONENT",
        "reason": "CR-0026 C13.10 mapping: a controller-confirmed PASS_TO_PASS_BROKEN precedes TEST_ASSERTION/COMPILE_ERROR (REGRESSION); a HUMAN or unconfirmed RULE PASS_TO_PASS_BROKEN keeps the frozen row order (LOCAL_DEFECT)"
+      },
+      {
+       "id": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_regressed_test_is_never_disputed_away_when_it_fails_on_distinct_candidates",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "equivalent defect (run 35 disputes): a second regressing candidate is still REGRESSION, never TESTS_DISPUTED"
       }
      ],
      "positive": [
       {
-       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_seeded_regression_is_observed_restores_last_good_and_blocks_dependants_until_repaired",
+       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_dependant_that_breaks_its_predecessors_verified_test_restarts_from_its_start_tree_and_blocks_its_dependants",
+       "scenario": "controller-observes-pass-to-pass-failed",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_dependant_that_breaks_its_predecessors_verified_test_restarts_from_its_start_tree_and_blocks_its_dependants",
+       "scenario": "baseline-is-the-verified-start-tree",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_dependant_that_breaks_its_predecessors_verified_test_restarts_from_its_start_tree_and_blocks_its_dependants",
        "scenario": "regression-diagnosed-from-controller-observations",
        "case": null
       },
       {
-       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_seeded_regression_is_observed_restores_last_good_and_blocks_dependants_until_repaired",
-       "scenario": "restored-tree-digest-equals-last-good",
+       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_dependant_that_breaks_its_predecessors_verified_test_restarts_from_its_start_tree_and_blocks_its_dependants",
+       "scenario": "no-human-label",
        "case": null
       },
       {
-       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_seeded_regression_is_observed_restores_last_good_and_blocks_dependants_until_repaired",
+       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_dependant_that_breaks_its_predecessors_verified_test_restarts_from_its_start_tree_and_blocks_its_dependants",
+       "scenario": "repair-restarts-from-start-checkpoint",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_dependant_that_breaks_its_predecessors_verified_test_restarts_from_its_start_tree_and_blocks_its_dependants",
+       "scenario": "restored-tree-digest-equals-start-tree",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_dependant_that_breaks_its_predecessors_verified_test_restarts_from_its_start_tree_and_blocks_its_dependants",
        "scenario": "dependant-released-after-repair",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_confirmed_regression_is_not_masked_by_a_concurrent_ordinary_test_failure",
+       "scenario": "concurrent-ordinary-failure-observed",
        "case": null
       },
       {
@@ -7930,9 +7973,14 @@
        "case": null
       },
       {
-       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_pass_to_pass_trusts_only_the_controllers_verified_history",
+       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_pass_to_pass_trusts_only_the_controllers_verified_start_history",
        "scenario": "probe-control-verified-history",
        "case": "control"
+      },
+      {
+       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_confirmed_regression_takes_precedence_and_the_table_order_is_unchanged_otherwise",
+       "scenario": "confirmed-regression-precedes-row-0",
+       "case": null
       },
       {
        "node": "tests/dev/test_checkpoints.py::test_a_regression_repair_restarts_from_the_last_good_checkpoint",
@@ -7947,7 +7995,7 @@
      ],
      "negative": [
       {
-       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_seeded_regression_is_observed_restores_last_good_and_blocks_dependants_until_repaired",
+       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_dependant_that_breaks_its_predecessors_verified_test_restarts_from_its_start_tree_and_blocks_its_dependants",
        "scenario": "dependant-unleased-while-regressed-task-repairs",
        "case": null
       },
@@ -7962,22 +8010,27 @@
        "case": null
       },
       {
-       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_another_tasks_history_never_makes_a_regression",
+       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_sibling_tasks_history_never_makes_a_regression",
        "scenario": "other-tasks-history-is-no-regression",
        "case": null
       },
       {
-       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_pass_to_pass_trusts_only_the_controllers_verified_history",
+       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_pass_to_pass_trusts_only_the_controllers_verified_start_history",
+       "scenario": "untrusted-history-is-no-regression",
+       "case": "older-copy-rolled-back"
+      },
+      {
+       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_pass_to_pass_trusts_only_the_controllers_verified_start_history",
        "scenario": "untrusted-history-is-no-regression",
        "case": "older-copy-revoked"
       },
       {
-       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_pass_to_pass_trusts_only_the_controllers_verified_history",
+       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_pass_to_pass_trusts_only_the_controllers_verified_start_history",
        "scenario": "untrusted-history-is-no-regression",
        "case": "altered-last-good-writer"
       },
       {
-       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_pass_to_pass_trusts_only_the_controllers_verified_history",
+       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_pass_to_pass_trusts_only_the_controllers_verified_start_history",
        "scenario": "untrusted-history-is-no-regression",
        "case": "altered-accepted-attempt"
       },
@@ -7997,8 +8050,23 @@
        "case": null
       },
       {
+       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_without_a_start_checkpoint_port_no_regression_is_reported_with_nothing_to_restore",
+       "scenario": "unrestorable-start-baseline-is-no-regression",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_tampered_start_checkpoint_is_never_restarted_from",
+       "scenario": "tampered-start-checkpoint-not-restored",
+       "case": null
+      },
+      {
        "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_confirmed_regression_takes_precedence_and_the_table_order_is_unchanged_otherwise",
        "scenario": "unconfirmed-pass-to-pass-keeps-table-order",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_at_fr_vr_09_regression.py::test_a_regressed_test_is_never_disputed_away_when_it_fails_on_distinct_candidates",
+       "scenario": "regressed-test-not-disputed-away",
        "case": null
       },
       {
@@ -8017,17 +8085,20 @@
       "asmh/verify/failure_route.py",
       "asmh/verify/flow.py",
       "asmh/verify/recovery.py",
+      "asmh/verify/registers.py",
       "asmh/verify/regression.py"
      ],
-     "builder_verdict": "PARTIAL",
-     "verdict_reason": "CR-0026 (owner decision, Option A) implemented: the verification controller observes PASS_TO_PASS_FAILED from its own verified history (record:last_good by C02.checkpoints -> the T12 that accepted that run -> the controller's hash-chained verification attempt -> B's signed, unrevoked PASS evidence bound to it) and reports it instead of TEST_FAILED; it maps to PASS_TO_PASS_BROKEN and a confirmed regression precedes row 0 in map_diagnosis. The composed test shows every part of the pass condition (controller-only REGRESSION, RESTART from last-good with the restored tree digest equal, dependant unleased until the repair succeeds, then leased) plus concurrent-failure and trust-anchor negatives. Stays PARTIAL: a task has a last-good only once SUCCEEDED and no K2 transition returns a SUCCEEDED task to a repair run of the same task (only T20 -> INVALIDATED), so the composed test re-enters the repair by a named fixture projection write; on the production lifecycle the same-task regression is not reachable. Needs a CR decision (K2 re-entry, or a regression baseline inherited from the work the task builds on); CR approval is not requirement acceptance: independent re-review required.",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "CR-0026 (owner decision, Option A) with its addendum (the start baseline; addendum text by the integration owner): the verification controller observes PASS_TO_PASS_FAILED from its own verified history and reports it instead of TEST_FAILED; it maps to PASS_TO_PASS_BROKEN and a confirmed regression precedes row 0 in map_diagnosis. The baseline is the task's own last-good when it has one, else the verified tree it STARTED from: its only dependency's last-good (written once by C02.checkpoints) whose T12 by the controller precedes the task's first lease, the attempt that T12 accepted and B's signed, unrevoked PASS evidence bound to it, for the same obligation, handle and body digest. C02.checkpoints records the task's start checkpoint on that tree before T13 and the scheduler RESTARTs the repair from it. The composed test shows the whole pass condition on the production K2 lifecycle with no fixture write of task state: a dependant's work breaks its predecessor's verified test -> controller-only REGRESSION -> RESTART from the start checkpoint with the restored tree digest equal to the verified tree -> its own dependant unleased until the repair's T12, then leased; plus concurrent-failure, trust-anchor (ABSENT, EMPTY, OLDER COPY, ALTERED, ALTERNATE ROOT), no-port and tampered-restore negatives. Builder verdict only: the addendum's owner decision is pending and CR approval is not requirement acceptance (independent re-review required).",
      "independent_verdict": null,
      "limitations": [
-      "the repair of an already verified task is reached by a fixture projection write (SUCCEEDED -> READY): K2 has no such transition, so a same-task regression is unreachable on the production lifecycle (CR need)",
+      "start baseline only for a task with exactly ONE dependency: with several, the start tree is their integration and no single verified checkpoint holds it, so such a failure stays TEST_FAILED (named residual of the addendum)",
+      "the start tree restored is the dependency's last-good tree; with C's increment workspaces a task starts from the verified baseline's merge tree, which equals it only when the target did not move between the dependency's start and its merge (the composed plane has no integration merge: B is leased on A's verified candidate in the shared work tree)",
+      "the task's OWN last-good baseline is kept but unreachable on the frozen lifecycle (one T12 per task, SUCCEEDED -> INVALIDATED only); it is no longer exercised by a fixture write",
       "only protected (level 2) tests with a body digest are classified; the builder's own level 1 tests have no stable identity and stay TEST_FAILED",
-      "the trust anchor is the controller and checkpoints identities in the hash-chained event log plus the controller's evidence signing key: a self-consistent forgery under those identities is not detectable here"
+      "the trust anchor is the controller and checkpoints identities in the hash-chained event log plus the controller's evidence signing key: a self-consistent forgery under those identities is not detectable here; the scheduler's restore reads the start checkpoint projection cross-checked against the dependency's last-good projection (no event-log writer check inside the lease transaction)"
      ],
-     "blocked_on": "CR",
+     "blocked_on": null,
      "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_checkpoints.py::test_a_checkpoint_captures_the_whole_work_tree_on_a_shadow_ref_and_touches_nothing",
