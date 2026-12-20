@@ -31,6 +31,12 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
 
+# checkpoint 24 review CP23-06 residual: every paid composition now needs a current $0 replay gate pass; these tests
+# exercise the layers below that gate with recording fakes (conftest.replay_gate_stand_in; the gate's own tests:
+# test_cp25_paid_composition_gate.py, test_cp24_replay_authority.py, test_cp22d_replay_gate.py)
+pytestmark = pytest.mark.usefixtures("replay_gate_stand_in")
+
+
 def _load(name: str, rel: str):
     spec = importlib.util.spec_from_file_location(name, ROOT / rel)
     mod = importlib.util.module_from_spec(spec)
@@ -128,6 +134,8 @@ from pathlib import Path
 from asmh.core.interfaces import PolicyDenied
 from asmh.security.api import RESERVATION_SMOKE, ModelRoute, RoutedGateway, RunRequirements
 from asmh.security.gateway import GatewayConfig, Price
+from asmh.evals import replay_gate as RG    # the parent test's stand-in for a current replay gate pass (conftest.replay_gate_stand_in)
+RG.require_gate_pass = lambda **kw: {"stand-in": "current replay gate pass", "reservation": kw.get("reservation")}
 from asmh.security import reservation_registry as RR
 RR.WITNESS_ROOT = Path(os.environ["CP22_TEST_WITNESS_ROOT"])    # this test's witness root (tests/dev/conftest.py)
 class Real:

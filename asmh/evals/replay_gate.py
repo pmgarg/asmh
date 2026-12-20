@@ -1115,13 +1115,31 @@ def require_gate_pass(*, repo: Path | str, reservation: str | None = None, archi
     return rec
 
 
+def require_paid_composition(reservation: str | None, *, what: str, repo: Path | str | None = None) -> dict:
+    """Checkpoint 24 review, CP23-06 residual: the replay gate at the COMPOSITION of every paid model path, not only
+    at the paid entry points (tools/bench_env.benchmark_gateway checked only the execution identity; tools/pi_smoke.py
+    and the other entry functions gated before composing, so a direct composition skipped the gate).
+
+    ``reservation`` is the reservation the composition itself will spend (B's RoutedGateway ``run``, the control
+    plane builder's ``ledger_run``, the bench tools' benchmark reservation): :func:`require_gate_pass` for this
+    checkout (``repo``, default the checkout this code runs from) bound to that reservation, so a pass of another
+    reservation, generation, run attempt, runner, governance, check implementation or archive root never lets it
+    compose. Called before any credential, ledger, reservation claim or network path is opened. ReplayGateError
+    otherwise (callers in B and A turn it into their own refusal)."""
+    from asmh.evals.run_archive import _REPO
+    if not isinstance(reservation, str):
+        # never None: require_gate_pass would then take the dispatch's reservation, not the one this composition spends
+        raise ReplayGateError(f"refused: replay gate: {what} names no reservation it spends; nothing paid is composed")
+    return require_gate_pass(repo=_REPO if repo is None else repo, reservation=reservation)   # a blank one is refused
+
+
 __all__ = ["ARCHIVE_OPS", "ARCHIVE_OP_FORMAT", "ARCHIVE_OP_MAX_VALID_S", "ARCHIVE_ROOT_OF_TRUST_OPS",
            "archive_op_body", "archive_op_phrase", "archive_op_problems", "archive_op_signature_problems",
            "archive_op_summary", "sign_archive_op",
            "GATE_PASS_FILE", "GATE_PASS_FORMAT", "GATE_PASS_MAX_AGE_S", "INVALIDATION_BINDING", "INVALIDATION_FORMAT",
            "INVALIDATION_SIGNER_ROLES", "ReplayGateError", "checkout_commit", "clear_gate_pass", "gate_pass_path",
            "invalidation_body", "invalidation_phrase", "invalidation_problems", "invalidation_summary", "is_signed",
-           "record_gate_pass", "require_gate_pass", "selector", "sign_invalidation", "FREE_RUNNER_MARKER",
+           "record_gate_pass", "require_gate_pass", "require_paid_composition", "selector", "sign_invalidation", "FREE_RUNNER_MARKER",
            "runner_state_problems", "CHECKPOINT_FORMAT", "CHECKPOINTS_FORMAT", "CHECKPOINTS_ENV",
            "CHECKPOINTS_GOVERNANCE_PATH", "CHECKPOINT_MAX_TAIL", "CHECKPOINT_MAX_VALID_S", "CHECKPOINT_SIGNER_ROLES",
            "archive_checkpoint_status", "checkpoint_body", "checkpoint_id", "checkpoint_phrase",

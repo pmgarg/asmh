@@ -51,6 +51,12 @@ SRC = frozenset({"SOURCE_CODE"})
 HOST = "api.anthropic.com"
 
 
+# checkpoint 24 review CP23-06 residual: every paid composition now needs a current $0 replay gate pass; these tests
+# exercise the layers below that gate with recording fakes (conftest.replay_gate_stand_in; the gate's own tests:
+# test_cp25_paid_composition_gate.py, test_cp24_replay_authority.py, test_cp22d_replay_gate.py)
+pytestmark = pytest.mark.usefixtures("replay_gate_stand_in")
+
+
 @pytest.fixture(autouse=True)
 def _witness(tmp_path, monkeypatch):
     """Each test's own witness root (in-process only: production reads no environment variable for it)."""
@@ -103,6 +109,8 @@ from asmh.security import reservation_registry as RR
 from asmh.security.api import RESERVATION_TRIAL, ModelRoute, RoutedGateway, RunRequirements
 from asmh.security.gateway import GatewayConfig, Price
 run, gov, calls, witness = sys.argv[1:5]
+from asmh.evals import replay_gate as RG    # the parent test's stand-in for a current replay gate pass (conftest.replay_gate_stand_in)
+RG.require_gate_pass = lambda **kw: {"stand-in": "current replay gate pass", "reservation": kw.get("reservation")}
 RR.WITNESS_ROOT = Path(witness)     # the test's witness root (production: the runner account's home, no env variable)
 
 def provider(path, headers, body):

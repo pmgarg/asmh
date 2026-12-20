@@ -54,6 +54,12 @@ PY = f"python{sys.version_info[0]}.{sys.version_info[1]}"
 REQ_PY = f"=={sys.version_info[0]}.{sys.version_info[1]}.*"
 
 
+# checkpoint 24 review CP23-06 residual: every paid composition now needs a current $0 replay gate pass; these tests
+# exercise the layers below that gate with recording fakes (conftest.replay_gate_stand_in; the gate's own tests:
+# test_cp25_paid_composition_gate.py, test_cp24_replay_authority.py, test_cp22d_replay_gate.py)
+pytestmark = pytest.mark.usefixtures("replay_gate_stand_in")
+
+
 def TM():
     from asmh.evals import trusted_manifest
     return trusted_manifest
@@ -520,6 +526,8 @@ SENTINEL_PROBE = textwrap.dedent("""
     RR.WITNESS_ROOT = Path(os.environ["CP22_TEST_WITNESS_ROOT"])
     import bench_env as BE
     from asmh.security.gateway import GatewayConfig
+    from asmh.evals import replay_gate as RG    # stand-in for a current replay gate pass (conftest.replay_gate_stand_in)
+    RG.require_gate_pass = lambda **kw: {"stand-in": "current replay gate pass", "reservation": kw.get("reservation")}
     out = {"steps": []}
     def step(name, fn):
         try:

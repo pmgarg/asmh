@@ -40,6 +40,12 @@ from tests.dev.test_cp23_usage_completeness import (CAP, FULL_START, MODEL, PRIC
 PATH = "/v1/messages"
 
 
+# checkpoint 24 review CP23-06 residual: every paid composition now needs a current $0 replay gate pass; these tests
+# exercise the layers below that gate with recording fakes (conftest.replay_gate_stand_in; the gate's own tests:
+# test_cp25_paid_composition_gate.py, test_cp24_replay_authority.py, test_cp22d_replay_gate.py)
+pytestmark = pytest.mark.usefixtures("replay_gate_stand_in")
+
+
 # ----------------------------------------------------------------------------------------- provider-shaped answers
 def block(i, kind="text", *deltas, **cb):
     """One content block's frames: start i, the deltas, stop i."""

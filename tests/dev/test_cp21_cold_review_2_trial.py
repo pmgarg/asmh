@@ -32,6 +32,12 @@ TRIAL_P = "real-model composed development run (tests/dev/kvm_real_model_trial.p
 MODEL = "claude-haiku-5-5"
 
 
+# checkpoint 24 review CP23-06 residual: every paid composition now needs a current $0 replay gate pass; these tests
+# exercise the layers below that gate with recording fakes (conftest.replay_gate_stand_in; the gate's own tests:
+# test_cp25_paid_composition_gate.py, test_cp24_replay_authority.py, test_cp22d_replay_gate.py)
+pytestmark = pytest.mark.usefixtures("replay_gate_stand_in")
+
+
 def t(run, reserved, usd=None):
     return {"run": run, "purpose": TRIAL_P, "workstream": "A", "reserved_usd": reserved, "usd": usd}
 

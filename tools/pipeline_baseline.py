@@ -262,6 +262,8 @@ class VmExecutor:
         self.reservation, self.ledger_path = reservation, ledger_path
         if session is None and be.EI.verified_identity() is None:
             be.require_paid_identity()           # cold review 1 C1-02: before the provider key is read
+        if session is None:                      # checkpoint 24 review CP23-06: the paid executor's composition is gated
+            be.require_replay_gate(reservation)  # itself (not only main), before the provider key is read
         self.artefacts, self.rootfs, self.out, self.model, self.price = artefacts, rootfs, out, model, price
         self.profile = UPSTREAMS[upstream]
         self.secret = file_secret(self.profile["key_file"]) if session is None else (lambda: "unused")

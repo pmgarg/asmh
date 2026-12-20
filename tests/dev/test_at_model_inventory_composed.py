@@ -44,6 +44,12 @@ PROVIDER = ROUTE.gateway.upstream_host                      # the route's provid
 MODEL = "claude-haiku-5-5"
 
 
+# checkpoint 24 review CP23-06 residual: every paid composition now needs a current $0 replay gate pass; these tests
+# exercise the layers below that gate with recording fakes (conftest.replay_gate_stand_in; the gate's own tests:
+# test_cp25_paid_composition_gate.py, test_cp24_replay_authority.py, test_cp22d_replay_gate.py)
+pytestmark = pytest.mark.usefixtures("replay_gate_stand_in")
+
+
 def _plane(tmp_path, **kw):
     tmp_path.mkdir(parents=True, exist_ok=True)
     ws = IF._workspace(tmp_path)

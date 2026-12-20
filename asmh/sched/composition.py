@@ -88,7 +88,7 @@ from asmh.sched.recovery import RecoveryManager, RecoveryOutcome
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.security.api import (DependencyController, EngineRunLeases, IsolationRecorder, RoutedGateway, RunCredentials,
                                Budget, SandboxManager, WorkloadIdentityIssuer, api_token_verifier, broker_effects,
-                               dependency_committers, sandbox_effects)
+                               dependency_committers, require_paid_composition, sandbox_effects, transport_paid)
 from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, evidence_node_versions, evidence_status,
                              thread_effects, trace_guards,
                              trace_impact)
@@ -2050,8 +2050,14 @@ class ControlPlane:
         Checkpoint 24 (S1.17.3, FR-POL-12): with the plane's `ai_governance` profile and no caller `inventory`, every
         gateway gates each call through `model_inventory(<the run's committed project>)` (B's ModelInventory over this
         engine with that project's SupplierRegister); `observed_version(model)` is the served-version port the gate
-        needs to see a model change (without it every call of a qualified model is refused)."""
+        needs to see a model change (without it every call of a qualified model is refused).
+
+        Checkpoint 24 review, CP23-06 residual: a builder with a PAID route (B's transport_paid) is composed only under
+        a current passing $0 replay gate bound to `ledger_run` (B's require_paid_composition -> the evals replay
+        gate), here, before any run starts; every gateway it builds re-checks it (RoutedGateway)."""
         routes = tuple(routes)
+        if any(transport_paid(transports.get(r.name)) for r in routes):
+            require_paid_composition(ledger_run, "the control plane's paid model gateway builder (model_gateway_for)")
         if process_budget is not None:
             if not isinstance(process_budget, Budget):
                 raise ValidationError("process_budget must be the generation's gateway Budget (asmh.security.api)")

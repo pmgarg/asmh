@@ -25,6 +25,12 @@ LEDGER = {"cap_usd": 75, "entries": [{"run": RUN, "purpose": "t", "workstream": 
                                       "usd": None}]}
 
 
+# checkpoint 24 review CP23-06 residual: every paid composition now needs a current $0 replay gate pass; these tests
+# exercise the layers below that gate with recording fakes (conftest.replay_gate_stand_in; the gate's own tests:
+# test_cp25_paid_composition_gate.py, test_cp24_replay_authority.py, test_cp22d_replay_gate.py)
+pytestmark = pytest.mark.usefixtures("replay_gate_stand_in")
+
+
 class Upstream:
     """A scripted model: declares itself unpaid (cold review 2 N2-09)."""
     paid = False

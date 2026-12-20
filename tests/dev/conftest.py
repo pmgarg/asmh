@@ -56,6 +56,26 @@ def _lock_order_check(monkeypatch):
 
 
 @pytest.fixture
+def replay_gate_stand_in(monkeypatch):
+    """Checkpoint 24 review, CP23-06 residual: every PAID model composition (B's RoutedGateway with a paid transport,
+    A's model_gateway_for with a paid route, the bench tools' benchmark_gateway and paid executor) is refused unless the
+    $0 replay gate holds a current pass bound to the reservation it spends (asmh.evals.replay_gate.require_gate_pass).
+    Tests of the layers BELOW that gate (reservation rules, the aggregate account, settlement, protocol completeness,
+    inventory, routing) compose paid gateways with recording fakes and no model: for them this stands in for the
+    dispatch's current pass, as the bench tests stand in for a verified execution identity (EI._VERIFIED). It records
+    every reservation asked and still refuses a composition that names none. The gate itself is tested without it:
+    test_cp25_paid_composition_gate.py, test_cp24_replay_authority.py, test_cp22d_replay_gate.py."""
+    from asmh.evals import replay_gate as RG
+    asked: list = []
+
+    def stand_in(*, repo, reservation=None, archive_root=None, now=None, max_age_s=None):
+        asked.append(reservation)
+        return {"stand-in": "current replay gate pass", "reservation": reservation}
+    monkeypatch.setattr(RG, "require_gate_pass", stand_in)
+    return asked
+
+
+@pytest.fixture
 def real_policy_register():
     return None
 
