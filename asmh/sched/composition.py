@@ -88,7 +88,7 @@ from asmh.sched.recovery import RecoveryManager, RecoveryOutcome
 from asmh.sched.cancellation import CANCEL_TIMEOUT_S, CancellationController
 from asmh.security.api import (DependencyController, EngineRunLeases, IsolationRecorder, RoutedGateway, RunCredentials,
                                Budget, SandboxManager, WorkloadIdentityIssuer, api_token_verifier, broker_effects,
-                               dependency_committers, sandbox_effects)
+                               dependency_committers, require_paid_composition, sandbox_effects, transport_paid)
 from asmh.thread.api import (CurrentVersions, TraceMaintainer, evidence_guards, evidence_node_versions, evidence_status,
                              thread_effects, trace_guards,
                              trace_impact)
@@ -2050,8 +2050,14 @@ class ControlPlane:
         Checkpoint 24 (S1.17.3, FR-POL-12): with the plane's `ai_governance` profile and no caller `inventory`, every
         gateway gates each call through `model_inventory(<the run's committed project>)` (B's ModelInventory over this
         engine with that project's SupplierRegister); `observed_version(model)` is the served-version port the gate
-        needs to see a model change (without it every call of a qualified model is refused)."""
+        needs to see a model change (without it every call of a qualified model is refused).
+
+        Checkpoint 24 review, CP23-06 residual: a builder with a PAID route (B's transport_paid) is composed only under
+        a current passing $0 replay gate bound to `ledger_run` (B's require_paid_composition -> the evals replay
+        gate), here, before any run starts; every gateway it builds re-checks it (RoutedGateway)."""
         routes = tuple(routes)
+        if any(transport_paid(transports.get(r.name)) for r in routes):
+            require_paid_composition(ledger_run, "the control plane's paid model gateway builder (model_gateway_for)")
         if process_budget is not None:
             if not isinstance(process_budget, Budget):
                 raise ValidationError("process_budget must be the generation's gateway Budget (asmh.security.api)")
@@ -2140,14 +2146,28 @@ class ControlPlane:
             pid = run.data.get("project_id") if run is not None else None
             project = u.projections.get("project", pid) if isinstance(pid, str) else None
             task = u.projections.get("task", run.data.get("task_id")) if run is not None else None
+        from asmh.security.api import RunRequirements
+        if not isinstance(req, RunRequirements):
+            # checkpoint 25 CP24-04 (NFR-PR-06): the composer's requirements_of gave no data-class requirements
+            raise PolicyDenied(f"run {run_id}: the composer declared no data-class requirements for its prompts "
+                               f"(fail closed, NFR-PR-06)")
         if run is None:
             return req, risk_class
         committed_risk = (project.data.get("risk_class") if project is not None else None)
         if committed_risk not in RISK_ORDER:
             raise PolicyDenied(f"run {run_id}: its project has no committed risk class (the model route is refused)")
         risk = max(risk_class, committed_risk, key=RISK_ORDER.index) if risk_class in RISK_ORDER else committed_risk
-        classes = frozenset(c for c in (task.data.get("data_classes") or ()) if isinstance(c, str)) \
-            if task is not None else frozenset()
+        # checkpoint 25 CP24-04 (NFR-PR-06): a committed class the gateway cannot read is refused, never dropped.
+        # Pre-fix non-string entries were skipped and an empty list ignored, so a task whose record named its prompt
+        # data in any malformed way ran under the caller's (weaker) classes, e.g. on the public route.
+        recorded = task.data.get("data_classes") if task is not None else None
+        if task is not None and "data_classes" in task.data:
+            from asmh.security.api import DATA_CLASSES
+            if not isinstance(recorded, (list, tuple)) or not recorded or \
+                    not all(isinstance(c, str) and c in DATA_CLASSES for c in recorded):
+                raise PolicyDenied(f"run {run_id}: its task records malformed data classes {recorded!r} (K5 data "
+                                   f"class names required; fail closed, NFR-PR-06)")
+        classes = frozenset(recorded or ())
         if classes - frozenset(req.data_classes):
             req = _replace(req, data_classes=frozenset(req.data_classes) | classes)
         return req, risk

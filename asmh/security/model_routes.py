@@ -96,6 +96,23 @@ class RunRequirements:
 
 
 def choose_route(routes: Iterable[ModelRoute], req: RunRequirements) -> ModelRoute:
+    """The ONE route choice of every routed client (RoutedGateway, the arm runner, the benchmark environment).
+
+    Checkpoint 25 CP24-04 (NFR-PR-06, fail closed): the run's data classes say what its prompts may carry, so a run
+    with NO class (absent requirements, an empty set) or with a class that is not a K5 data class (a non-string, a
+    lower-case or unknown name) is refused before any route is chosen. Pre-fix an empty set was "covered" by the
+    first route in the table (typically the public one), so an unclassified prompt went to it."""
+    if not isinstance(req, RunRequirements):
+        raise PolicyDenied("the run has no data-class requirements: no model route may receive its prompts "
+                           "(fail closed, NFR-PR-06)")
+    classes = req.data_classes
+    if not isinstance(classes, (frozenset, set)) or not classes:
+        raise PolicyDenied("the run declares no data class: what its prompts carry is unknown, so no model route "
+                           "may receive them (fail closed, NFR-PR-06)")
+    bad = sorted(repr(c) for c in classes if not isinstance(c, str) or c not in DATA_CLASSES)
+    if bad:
+        raise PolicyDenied(f"the run declares data classes that are not K5 data classes: {', '.join(bad)} "
+                           f"(fail closed, NFR-PR-06)")
     if req.data_classes & NEVER:
         raise PolicyDenied("the run carries SECRET data: no model may receive it")
     for r in routes:
@@ -197,6 +214,21 @@ def transport_paid(transport: Any) -> bool:
     return getattr(transport, "paid", True) is not False
 
 
+def require_paid_composition(reservation: Any, what: str) -> None:
+    """Checkpoint 24 review, CP23-06 residual: a PAID model path is composed only under a CURRENT passing $0 replay
+    gate of this checkout, bound to the reservation the composition spends (asmh.evals replay_gate
+    ``require_paid_composition`` -> ``require_gate_pass``: run attempt, reservation and generation, runner, governance
+    copies, check implementation, archive root, owner checkpoint, all recomputed now). Called by every paid
+    composition (RoutedGateway below, A's ControlPlane.model_gateway_for, the bench tools) before any credential,
+    ledger, reservation claim or network path is opened. PolicyDenied ``[REPLAY_GATE] ...`` otherwise."""
+    from asmh.evals.api import ReplayGateError
+    from asmh.evals.api import require_paid_composition as gate
+    try:
+        gate(reservation, what=what)
+    except ReplayGateError as e:
+        raise PolicyDenied(f"[REPLAY_GATE] {e}") from None
+
+
 def load_ledger(path: str | Path) -> dict[str, Any]:
     return json.loads(Path(path).read_text("utf-8"))
 
@@ -248,6 +280,11 @@ class RoutedGateway:
         # first one's keys, so an identical request was answered with the earlier, already SETTLED reservation
         self._instance = os.urandom(8).hex()
         self.route = choose_route(self.routes, self.requirements)
+        # checkpoint 24 review, CP23-06 residual: a PAID route (B's one rule, transport_paid) is composed only under a
+        # current replay gate pass bound to THIS gateway's reservation (`run`), whoever composes it, before the
+        # provider transport exists and before any ledger, claim or credential is read
+        if transport_paid(self.transports.get(self.route.name)):
+            require_paid_composition(self.run, "a paid model gateway (RoutedGateway)")
         self.gateway = ModelGateway(self.route.gateway, transport=self.transports.get(self.route.name))
         self.redactions = 0
 

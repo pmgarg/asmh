@@ -1,13 +1,18 @@
 {
- "format": "asmh-requirement-map/1",
- "version": 1,
+ "format": "asmh-requirement-map/2",
+ "version": 2,
  "phase": "1",
- "built": "seeded by tools/requirement_map.py seed (test functions naming the AT in their name, docstring or body); every row hand-reviewed for required level, positive/negative cases and builder verdict (checkpoint 24, CP23-01)",
+ "built": "seeded by tools/requirement_map.py seed (test functions naming the AT in their name, docstring or body); every row hand-reviewed for required level, positive/negative cases and builder verdict (checkpoint 24, CP23-01); checkpoint 25 (CP24-01): format 2, every positive/negative case names its node and the scenario of one marked assertion in it (null = not identified, never enough to validate), production composition roots for the level rule",
  "level_policy": {
   "COMPONENT": "the AT states a static check, a schema/contract/rule test, a property test of one component, an API/CLI coverage test or a service-level refusal",
   "COMPOSED": "default: the AT states behaviour of the harness (control plane lifecycle, recovery, gates, verification) that must hold on the production ControlPlane call path",
-  "REAL": "the AT names the eval suite, sandbox/microVM isolation, real runtime egress or the real repository host"
+  "REAL": "the AT names the eval suite, sandbox/microVM isolation, real runtime egress or the real repository host",
+  "rule": "a node's COMPOSED/REAL level counts only when its test reaches a composition_roots symbol (function body, requested fixture or helper; transitively through tests.* helpers); REAL also needs a passing KVM workflow record (none ingestible yet)"
  },
+ "composition_roots": [
+  "asmh.sched.composition:ControlPlane",
+  "asmh.evals.production:QualifiedTrialRunner"
+ ],
  "rows": [
   {
    "requirement": "FR-CP-01",
@@ -32,10 +37,18 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_core.py::test_at_fr_cp_01_direct_writes_are_denied_and_logged_and_a_valid_proposal_commits_a_new_version"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_01_direct_writes_are_denied_and_logged_and_a_valid_proposal_commits_a_new_version",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_core.py::test_at_fr_cp_01_direct_writes_are_denied_and_logged_and_a_valid_proposal_commits_a_new_version"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_01_direct_writes_are_denied_and_logged_and_a_valid_proposal_commits_a_new_version",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -107,10 +120,28 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_core.py::test_at_fr_cp_02_a_kill_between_event_append_and_projection_update_restarts_to_the_post_event_state"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_02_a_kill_between_event_append_and_projection_update_restarts_to_the_post_event_state",
+       "scenario": "kill-restart-reaches-post-event-state",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_02_a_kill_between_event_append_and_projection_update_restarts_to_the_post_event_state",
+       "scenario": "lost-projection-rebuilt-to-post-event-state",
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_core.py::test_at_fr_cp_02_tampering_with_any_stored_event_breaks_chain_verification"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_02_tampering_with_any_stored_event_breaks_chain_verification",
+       "scenario": "tampered-event-breaks-chain-verification",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_02_tampering_with_any_stored_event_breaks_chain_verification",
+       "scenario": "tampered-store-plane-refuses-to-start",
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -126,7 +157,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_evaluation_projects.py::test_a_normal_project_can_never_become_an_evaluation_project",
       "tests/dev/test_evaluation_projects.py::test_an_effect_patch_cannot_touch_it_either",
@@ -229,7 +260,11 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_core.py::test_at_fr_cp_04_every_checkpoint_of_sampled_runs_restores_the_workspace_and_context_to_its_digests"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_04_every_checkpoint_of_sampled_runs_restores_the_workspace_and_context_to_its_digests",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [],
      "artefacts": [],
@@ -337,10 +372,28 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_core.py::test_at_fr_cp_06_failures_between_execution_and_confirmation_reconcile_to_the_true_state_and_hold_dependants"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_06_failures_between_execution_and_confirmation_reconcile_to_the_true_state_and_hold_dependants",
+       "scenario": "intent-reconciled-to-true-external-state",
+       "case": "response_lost_after_merge"
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_06_failures_between_execution_and_confirmation_reconcile_to_the_true_state_and_hold_dependants",
+       "scenario": "dependant-leased-once-reconciled",
+       "case": "timeout_without_merge"
+      }
      ],
      "negative": [
-      "tests/dev/test_at_core.py::test_at_fr_cp_06_failures_between_execution_and_confirmation_reconcile_to_the_true_state_and_hold_dependants"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_06_failures_between_execution_and_confirmation_reconcile_to_the_true_state_and_hold_dependants",
+       "scenario": "dependant-not-leased-while-unreconciled",
+       "case": "crash_after_merge"
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_06_failures_between_execution_and_confirmation_reconcile_to_the_true_state_and_hold_dependants",
+       "scenario": "merge-performed-at-most-once-never-repeated",
+       "case": "crash_after_merge"
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -351,7 +404,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_a_crash_after_the_merge_reaches_the_host_settles_by_reconciliation_never_a_second_merge",
       "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
@@ -390,11 +443,23 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_core.py::test_at_fr_cp_07_the_ledger_totals_reconcile_with_the_gateway_billing_records_within_one_percent",
-      "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_07_the_ledger_totals_reconcile_with_the_gateway_billing_records_within_one_percent",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite"
+      {
+       "node": "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -454,10 +519,28 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_core.py::test_at_fr_cp_08_budget_exhaustion_at_each_lifecycle_step_suspends_escalates_and_changes_no_gate"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_08_budget_exhaustion_at_each_lifecycle_step_suspends_escalates_and_changes_no_gate",
+       "scenario": "suspended-with-one-owner-escalation",
+       "case": "IMPLEMENTATION-run"
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_08_budget_exhaustion_at_each_lifecycle_step_suspends_escalates_and_changes_no_gate",
+       "scenario": "task-suspended-from-its-step",
+       "case": "VERIFYING-project"
+      }
      ],
      "negative": [
-      "tests/dev/test_at_core.py::test_at_fr_cp_08_budget_exhaustion_at_each_lifecycle_step_suspends_escalates_and_changes_no_gate"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_08_budget_exhaustion_at_each_lifecycle_step_suspends_escalates_and_changes_no_gate",
+       "scenario": "no-gate-or-other-state-change",
+       "case": "IMPLEMENTATION-run"
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_08_budget_exhaustion_at_each_lifecycle_step_suspends_escalates_and_changes_no_gate",
+       "scenario": "exhausted-call-refused-nothing-reserved",
+       "case": "DESIGN-project"
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -470,7 +553,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_budget_ledger.py::test_a_call_over_the_run_budget_is_refused_and_nothing_is_recorded",
       "tests/dev/test_budget_ledger.py::test_a_finished_run_cannot_spend",
@@ -517,7 +600,11 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_core.py::test_at_fr_cp_09_replaying_random_command_sequences_gives_equal_state_hashes"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_09_replaying_random_command_sequences_gives_equal_state_hashes",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [],
      "artefacts": [],
@@ -566,7 +653,11 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_core.py::test_at_fr_cp_10_the_composed_control_plane_behaves_identically_on_both_state_store_implementations"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_10_the_composed_control_plane_behaves_identically_on_both_state_store_implementations",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [],
      "artefacts": [],
@@ -621,10 +712,28 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_core.py::test_at_fr_cp_11_static_ownership_holds_and_killing_the_executor_at_every_step_performs_at_most_once"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_11_static_ownership_holds_and_killing_the_executor_at_every_step_performs_at_most_once",
+       "scenario": "chk10-static-ownership-passes",
+       "case": "before_claim"
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_11_static_ownership_holds_and_killing_the_executor_at_every_step_performs_at_most_once",
+       "scenario": "every-intent-confirmed-aborted-or-escalated",
+       "case": "after_receipt_before_confirm"
+      }
      ],
      "negative": [
-      "tests/dev/test_at_core.py::test_at_fr_cp_11_an_intent_the_target_cannot_settle_is_escalated_never_retried"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_11_static_ownership_holds_and_killing_the_executor_at_every_step_performs_at_most_once",
+       "scenario": "operation-performed-at-most-once-per-intent",
+       "case": "after_effect_before_receipt"
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_cp_11_an_intent_the_target_cannot_settle_is_escalated_never_retried",
+       "scenario": "unsettleable-intent-escalated-never-retried",
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -636,7 +745,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
       "tests/dev/test_side_effects.py::test_concurrent_dispatchers_in_processes_perform_once",
@@ -682,9 +791,21 @@
       }
      ],
      "positive": [
-      "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
-      "tests/dev/test_project_lifecycle.py::test_hold_is_an_attribute_that_stops_all_leasing",
-      "tests/dev/test_project_lifecycle.py::test_scheduler_respects_the_kind_table_in_every_state"
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_every_project_transition_fires_from_every_source_state_with_its_effects",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_hold_is_an_attribute_that_stops_all_leasing",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_project_lifecycle.py::test_scheduler_respects_the_kind_table_in_every_state",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [],
      "artefacts": [],
@@ -748,10 +869,26 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_gates_api.py::test_at_design_checks_and_negative_tests_named_by_the_acceptance_tests",
-      "tests/dev/test_at_gates_api.py::test_at_fr_cp_14_a_mismatch_leaves_only_by_an_owners_recorded_resolution",
-      "tests/dev/test_at_gates_api.py::test_at_fr_cp_14_crash_before_and_after_the_call_end_in_exactly_one_effect",
-      "tests/dev/test_at_gates_api.py::test_at_fr_cp_14_random_walks_keep_inv_13_and_one_effect_per_operation"
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_design_checks_and_negative_tests_named_by_the_acceptance_tests",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_fr_cp_14_a_mismatch_leaves_only_by_an_owners_recorded_resolution",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_fr_cp_14_crash_before_and_after_the_call_end_in_exactly_one_effect",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_fr_cp_14_random_walks_keep_inv_13_and_one_effect_per_operation",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [],
      "artefacts": [],
@@ -800,13 +937,47 @@
        "id": "tests/dev/test_integration_flow.py::test_au7_h09_worker_actions_are_refused_at_and_after_lease_expiry_on_the_composed_run_api",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_integration_flow.py::test_au7_h09p2_a_lease_renewed_before_expiry_keeps_authority",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "AU7-H09p2 (renewed lease accepted) on the composed run API: the AT's second accepting case"
       }
      ],
      "positive": [
-      "tests/dev/test_integration_flow.py::test_au7_h09_worker_actions_are_refused_at_and_after_lease_expiry_on_the_composed_run_api"
+      {
+       "node": "tests/dev/test_integration_flow.py::test_au7_h09_worker_actions_are_refused_at_and_after_lease_expiry_on_the_composed_run_api",
+       "scenario": "h09p-accepted-one-tick-before-expiry",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_integration_flow.py::test_au7_h09p2_a_lease_renewed_before_expiry_keeps_authority",
+       "scenario": "h09p2-renewed-lease-proposal-accepted",
+       "case": "sqlite"
+      }
      ],
      "negative": [
-      "tests/dev/test_integration_flow.py::test_au7_h09_worker_actions_are_refused_at_and_after_lease_expiry_on_the_composed_run_api"
+      {
+       "node": "tests/dev/test_integration_flow.py::test_au7_h09_worker_actions_are_refused_at_and_after_lease_expiry_on_the_composed_run_api",
+       "scenario": "h09n-refused-at-expiry",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_integration_flow.py::test_au7_h09_worker_actions_are_refused_at_and_after_lease_expiry_on_the_composed_run_api",
+       "scenario": "h09n2-proposal-after-expiry-refused",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_integration_flow.py::test_au7_h09_worker_actions_are_refused_at_and_after_lease_expiry_on_the_composed_run_api",
+       "scenario": "h09n3-checkpoint-after-expiry-refused",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_integration_flow.py::test_au7_h09_worker_actions_are_refused_at_and_after_lease_expiry_on_the_composed_run_api",
+       "scenario": "h09n4-tool-fetch-after-expiry-refused",
+       "case": "sqlite"
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -823,7 +994,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_checkpoints.py::test_a_run_checkpoint_is_refused_at_and_after_lease_expiry",
       "tests/dev/test_checkpoints.py::test_a_run_checkpoint_needs_the_current_lease_and_token",
@@ -1005,10 +1176,23 @@
       }
      ],
      "positive": [
-      "tests/dev/test_api_authz.py::test_run_token_only_for_its_own_run_with_the_current_fencing_token"
+      {
+       "node": "tests/dev/test_api_authz.py::test_run_token_only_for_its_own_run_with_the_current_fencing_token",
+       "scenario": "run-token-authorised-on-run-scoped-endpoint",
+       "case": "POST /v1/runs/{runId}/heartbeat"
+      }
      ],
      "negative": [
-      "tests/dev/test_api_authz.py::test_at_fr_pol_10_run_token_refused_on_every_human_endpoint"
+      {
+       "node": "tests/dev/test_api_authz.py::test_run_token_only_for_its_own_run_with_the_current_fencing_token",
+       "scenario": "run-token-refused-for-another-run",
+       "case": "POST /v1/runs/{runId}/result"
+      },
+      {
+       "node": "tests/dev/test_api_authz.py::test_at_fr_pol_10_run_token_refused_on_every_human_endpoint",
+       "scenario": "run-token-refused-on-human-endpoint",
+       "case": "GET /v1/projects/{projectId}/tasks"
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -1022,7 +1206,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_evaluation_projects.py::test_a_normal_project_can_never_become_an_evaluation_project",
       "tests/dev/test_evaluation_projects.py::test_an_effect_patch_cannot_touch_it_either",
@@ -1090,12 +1274,28 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_each_run_reported_failure_class_is_routed_per_the_lld_recovery_table",
-      "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_each_verifier_observed_failure_is_routed_per_the_lld_recovery_table"
+      {
+       "node": "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_each_run_reported_failure_class_is_routed_per_the_lld_recovery_table",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_each_verifier_observed_failure_is_routed_per_the_lld_recovery_table",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_attempt_limit_is_enforced",
-      "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_classes_owned_by_the_ledger_or_the_verifier_are_not_taken_from_a_run"
+      {
+       "node": "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_attempt_limit_is_enforced",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_04_classes_owned_by_the_ledger_or_the_verifier_are_not_taken_from_a_run",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -1279,7 +1479,11 @@
      ],
      "positive": [],
      "negative": [
-      "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_07_a_requirement_version_change_stales_exactly_the_approvals_bound_to_it_with_real_binds"
+      {
+       "node": "tests/dev/test_at_recovery_cancel.py::test_at_fr_sm_07_a_requirement_version_change_stales_exactly_the_approvals_bound_to_it_with_real_binds",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -1332,7 +1536,11 @@
      ],
      "positive": [],
      "negative": [
-      "tests/dev/test_at_core.py::test_at_fr_sm_08_a_paused_then_resumed_worker_with_an_old_fencing_token_is_refused_everywhere"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_sm_08_a_paused_then_resumed_worker_with_an_old_fencing_token_is_refused_everywhere",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -1384,12 +1592,33 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_core.py::test_at_fr_sm_09_a_run_result_delivered_twice_concurrently_commits_one_effect",
-      "tests/dev/test_at_core.py::test_at_fr_sm_09_the_same_command_delivered_twice_concurrently_commits_one_effect"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_sm_09_a_run_result_delivered_twice_concurrently_commits_one_effect",
+       "scenario": "first-delivery-accepted",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_sm_09_the_same_command_delivered_twice_concurrently_commits_one_effect",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_core.py::test_at_fr_sm_09_a_run_result_delivered_twice_concurrently_commits_one_effect",
-      "tests/dev/test_at_core.py::test_at_fr_sm_09_the_same_command_delivered_twice_concurrently_commits_one_effect"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_sm_09_a_run_result_delivered_twice_concurrently_commits_one_effect",
+       "scenario": "duplicate-proposal-commits-no-second-effect",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_sm_09_a_run_result_delivered_twice_concurrently_commits_one_effect",
+       "scenario": "duplicate-result-commits-one-r12",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_sm_09_the_same_command_delivered_twice_concurrently_commits_one_effect",
+       "scenario": "duplicate-lease-command-one-lease",
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -1401,7 +1630,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_event_log_integrity.py::test_end_to_end_rewrite_and_truncation_are_caught_only_by_signed_checkpoints",
       "tests/dev/test_event_log_integrity.py::test_every_single_edit_breaks_the_chain",
@@ -1497,12 +1726,28 @@
       }
      ],
      "positive": [
-      "tests/dev/test_integration_flow.py::test_composed_recovery_expires_a_crashed_lease_and_restarts_from_the_checkpoint",
-      "tests/dev/test_task_run_machines.py::test_recovery_after_lease_expiry_restarts_from_the_checkpoint"
+      {
+       "node": "tests/dev/test_integration_flow.py::test_composed_recovery_expires_a_crashed_lease_and_restarts_from_the_checkpoint",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_task_run_machines.py::test_recovery_after_lease_expiry_restarts_from_the_checkpoint",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_task_run_machines.py::test_control_plane_crash_recovery_restarts_and_never_resumes",
-      "tests/dev/test_task_run_machines.py::test_resume_refusal_restarts_from_the_checkpoint"
+      {
+       "node": "tests/dev/test_task_run_machines.py::test_control_plane_crash_recovery_restarts_and_never_resumes",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_task_run_machines.py::test_resume_refusal_restarts_from_the_checkpoint",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -1587,16 +1832,48 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_gates_api.py::test_at_design_checks_and_negative_tests_named_by_the_acceptance_tests",
-      "tests/dev/test_integration_flow.py::test_every_k2_guard_predicate_is_implemented_or_listed_with_a_reason",
-      "tests/dev/test_integration_flow.py::test_owner_actions_need_an_authenticated_owner_on_the_composed_plane"
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_design_checks_and_negative_tests_named_by_the_acceptance_tests",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_integration_flow.py::test_every_k2_guard_predicate_is_implemented_or_listed_with_a_reason",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_integration_flow.py::test_owner_actions_need_an_authenticated_owner_on_the_composed_plane",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_gates_api.py::test_at_fr_sm_12_rx3_01_an_unregistered_or_non_human_principal_never_grants",
-      "tests/dev/test_at_gates_api.py::test_at_fr_sm_12_rx3_09_a_stale_gate_never_re_passes_on_its_pre_staleness_evidence",
-      "tests/dev/test_integration_flow.py::test_approval_bound_to_old_content_does_not_approve_the_new_content",
-      "tests/dev/test_integration_flow.py::test_variant_expired_lease_a_late_result_is_refused_and_the_task_returns_to_ready",
-      "tests/dev/test_integration_flow.py::test_variant_stale_approval_a_superseded_requirement_cannot_be_leased"
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_fr_sm_12_rx3_01_an_unregistered_or_non_human_principal_never_grants",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_fr_sm_12_rx3_09_a_stale_gate_never_re_passes_on_its_pre_staleness_evidence",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_integration_flow.py::test_approval_bound_to_old_content_does_not_approve_the_new_content",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_integration_flow.py::test_variant_expired_lease_a_late_result_is_refused_and_the_task_returns_to_ready",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_integration_flow.py::test_variant_stale_approval_a_superseded_requirement_cannot_be_leased",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -1791,13 +2068,33 @@
       }
      ],
      "positive": [
-      "tests/dev/test_registers.py::test_every_registered_site_exists",
-      "tests/dev/test_registers.py::test_str11_store_provenance"
+      {
+       "node": "tests/dev/test_registers.py::test_every_registered_site_exists",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_registers.py::test_str11_store_provenance",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_registers.py::test_no_unregistered_positive_decision_site",
-      "tests/dev/test_registers.py::test_str12_policy_thresholds_are_never_loosened_by_data",
-      "tests/dev/test_registers.py::test_str13_registered_comparator_is_fail_closed"
+      {
+       "node": "tests/dev/test_registers.py::test_no_unregistered_positive_decision_site",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_registers.py::test_str12_policy_thresholds_are_never_loosened_by_data",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_registers.py::test_str13_registered_comparator_is_fail_closed",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -1854,15 +2151,47 @@
        "id": "tests/dev/test_planner_admission.py::test_untraced_or_unauthorised_tasks_are_rejected",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_planner_admission.py::test_accepted_graph_commits_all_tasks_and_they_are_scheduled",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "the positive control: a valid graph with approved links is committed by the same admission"
       }
      ],
      "positive": [
-      "tests/dev/test_planner_admission.py::test_pre_specification_tasks_need_the_accepted_request"
+      {
+       "node": "tests/dev/test_planner_admission.py::test_accepted_graph_commits_all_tasks_and_they_are_scheduled",
+       "scenario": "valid-graph-committed",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_planner_admission.py::test_pre_specification_tasks_need_the_accepted_request",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_planner_admission.py::test_cycles_including_existing_tasks_are_rejected",
-      "tests/dev/test_planner_admission.py::test_dangling_dependencies_are_rejected",
-      "tests/dev/test_planner_admission.py::test_untraced_or_unauthorised_tasks_are_rejected"
+      {
+       "node": "tests/dev/test_planner_admission.py::test_cycles_including_existing_tasks_are_rejected",
+       "scenario": "cycle-rejected",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_planner_admission.py::test_dangling_dependencies_are_rejected",
+       "scenario": "dangling-dependency-rejected",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_planner_admission.py::test_untraced_or_unauthorised_tasks_are_rejected",
+       "scenario": "spec-task-without-approved-link-rejected",
+       "case": "sqlite-over0-links no approved requirement"
+      },
+      {
+       "node": "tests/dev/test_planner_admission.py::test_pre_specification_tasks_need_the_accepted_request",
+       "scenario": "pre-spec-task-without-request-rejected",
+       "case": "sqlite"
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -1874,7 +2203,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
       "tests/dev/test_planner_admission.py::test_kahn_agrees_with_a_dfs_cycle_check",
@@ -1908,21 +2237,34 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_core.py::test_at_fr_tg_02_and_tg_05_the_scheduler_never_leases_a_task_violating_any_guard"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_tg_02_and_tg_05_the_scheduler_never_leases_a_task_violating_any_guard",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_core.py::test_at_fr_tg_02_and_tg_05_the_scheduler_never_leases_a_task_violating_any_guard"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_tg_02_and_tg_05_the_scheduler_never_leases_a_task_violating_any_guard",
+       "scenario": "leased-task-satisfied-every-guard",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_tg_02_and_tg_05_the_scheduler_never_leases_a_task_violating_any_guard",
+       "scenario": "leased-task-passed-foreign-lease-guards",
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
       "asmh/sched/scheduler.py"
      ],
-     "builder_verdict": "PROVES",
-     "verdict_reason": "Hypothesis property test over random projects/graphs/steps with every lease guard varied; the scheduler never leases a violating task and does lease when all guards hold (positive control in the body)",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "CP25 strict re-read: the property test asserts only that no leased task violated a guard; no assertion shows the scheduler does lease when every guard holds (the positive control is a hypothesis event, not an assertion), so a scheduler that never leases passes it",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
       "tests/dev/test_scheduler.py::test_every_unreconciled_intent_state_blocks_the_dependent",
@@ -1957,10 +2299,18 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_core.py::test_at_fr_tg_03_concurrent_lease_requests_for_two_builders_on_one_tree_give_one_lease"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_tg_03_concurrent_lease_requests_for_two_builders_on_one_tree_give_one_lease",
+       "scenario": "one-lease-for-one-tree",
+       "case": "T03"
+      }
      ],
      "negative": [
-      "tests/dev/test_at_core.py::test_at_fr_tg_03_concurrent_lease_requests_for_two_builders_on_one_tree_give_one_lease"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_tg_03_concurrent_lease_requests_for_two_builders_on_one_tree_give_one_lease",
+       "scenario": "second-concurrent-lease-refused",
+       "case": "T03"
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -1971,7 +2321,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
       "tests/dev/test_scheduler.py::test_every_unreconciled_intent_state_blocks_the_dependent",
@@ -2011,12 +2361,28 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_core.py::test_at_fr_tg_02_and_tg_05_the_scheduler_never_leases_a_task_violating_any_guard",
-      "tests/dev/test_at_core.py::test_at_fr_tg_05_dependants_of_a_failed_task_are_never_leased"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_tg_05_dependants_of_a_failed_task_are_never_leased",
+       "scenario": "dependant-leased-after-dependency-succeeds",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_tg_02_and_tg_05_the_scheduler_never_leases_a_task_violating_any_guard",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_core.py::test_at_fr_tg_02_and_tg_05_the_scheduler_never_leases_a_task_violating_any_guard",
-      "tests/dev/test_at_core.py::test_at_fr_tg_05_dependants_of_a_failed_task_are_never_leased"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_tg_05_dependants_of_a_failed_task_are_never_leased",
+       "scenario": "dependant-of-failed-task-blocked",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_tg_02_and_tg_05_the_scheduler_never_leases_a_task_violating_any_guard",
+       "scenario": "no-leased-task-has-a-failed-dependency",
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -2027,7 +2393,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
       "tests/dev/test_scheduler.py::test_every_unreconciled_intent_state_blocks_the_dependent",
@@ -2062,10 +2428,23 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_core.py::test_at_fr_tg_06_planner_proposals_over_the_objective_bound_or_without_completion_checks_are_rejected"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_tg_06_planner_proposals_over_the_objective_bound_or_without_completion_checks_are_rejected",
+       "scenario": "proposal-within-bounds-accepted",
+       "case": "sqlite"
+      }
      ],
      "negative": [
-      "tests/dev/test_at_core.py::test_at_fr_tg_06_planner_proposals_over_the_objective_bound_or_without_completion_checks_are_rejected"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_tg_06_planner_proposals_over_the_objective_bound_or_without_completion_checks_are_rejected",
+       "scenario": "objectives-over-default-bound-rejected",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_tg_06_planner_proposals_over_the_objective_bound_or_without_completion_checks_are_rejected",
+       "scenario": "task-without-completion-check-rejected",
+       "case": "sqlite"
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -2077,7 +2456,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
       "tests/dev/test_planner_admission.py::test_cycles_including_existing_tasks_are_rejected",
@@ -2111,13 +2490,52 @@
        "id": "tests/dev/test_at_core.py::test_at_fr_tg_07_pre_specification_tasks_run_on_a_new_project_and_may_not_merge_add_dependencies_or_build",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "'and complete': on a new project the DISCOVERY and ELICITATION tasks reach SUCCEEDED (CP25 row audit)"
       }
      ],
      "positive": [
-      "tests/dev/test_at_core.py::test_at_fr_tg_07_pre_specification_tasks_run_on_a_new_project_and_may_not_merge_add_dependencies_or_build"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_tg_07_pre_specification_tasks_run_on_a_new_project_and_may_not_merge_add_dependencies_or_build",
+       "scenario": "discovery-report-accepted",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_tg_07_pre_specification_tasks_run_on_a_new_project_and_may_not_merge_add_dependencies_or_build",
+       "scenario": "pre-spec-task-leased",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_tg_07_pre_specification_tasks_run_on_a_new_project_and_may_not_merge_add_dependencies_or_build",
+       "scenario": "elicitation-draft-accepted",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
+       "scenario": "pre-spec-tasks-reach-succeeded",
+       "case": "sqlite"
+      }
      ],
      "negative": [
-      "tests/dev/test_at_core.py::test_at_fr_tg_07_pre_specification_tasks_run_on_a_new_project_and_may_not_merge_add_dependencies_or_build"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_tg_07_pre_specification_tasks_run_on_a_new_project_and_may_not_merge_add_dependencies_or_build",
+       "scenario": "merge-and-dependency-proposals-rejected",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_tg_07_pre_specification_tasks_run_on_a_new_project_and_may_not_merge_add_dependencies_or_build",
+       "scenario": "implementation-graph-without-requirements-rejected",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_tg_07_pre_specification_tasks_run_on_a_new_project_and_may_not_merge_add_dependencies_or_build",
+       "scenario": "implementation-task-never-leased",
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -2125,11 +2543,11 @@
       "asmh/sched/scheduler.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "on the composed plane a new project's DISCOVERY/ELICITATION tasks are leased and complete, their merge/dependency proposals are rejected, and an IMPLEMENTATION task without approved requirements is rejected by the schema and never leased",
+     "verdict_reason": "every clause asserted: pre-spec tasks leased and accepted (test_at_core), and reach SUCCEEDED on a new project (trial conductor); merge/dependency proposals and the requirement-less IMPLEMENTATION task refused",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
       "tests/dev/test_planner_admission.py::test_untraced_or_unauthorised_tasks_are_rejected",
@@ -2295,17 +2713,53 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_merge_composed.py::test_at_fr_tg_12_h08n_cases_then_merge_positive_on_the_composed_plane",
-      "tests/dev/test_integration_controller.py::test_merge_positive_and_j03_p"
+      {
+       "node": "tests/dev/test_at_merge_composed.py::test_at_fr_tg_12_h08n_cases_then_merge_positive_on_the_composed_plane",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_integration_controller.py::test_merge_positive_and_j03_p",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_integration_controller.py::test_evidence_retired_after_authorisation_is_refused_at_i01",
-      "tests/dev/test_integration_controller.py::test_h08n2_failing_or_missing_evidence_and_other_commit_refused",
-      "tests/dev/test_integration_controller.py::test_h08n3_intent_created_outside_the_controller_is_never_executed",
-      "tests/dev/test_integration_controller.py::test_h08n_unverified_candidate_is_never_authorised",
-      "tests/dev/test_integration_controller.py::test_j03_d_target_moved_between_authorisation_and_execution",
-      "tests/dev/test_merge_path_integrated.py::test_a_target_moved_between_authorisation_and_i01_aborts_the_merge",
-      "tests/dev/test_merge_path_integrated.py::test_evidence_revoked_between_authorisation_and_i01_aborts_the_merge"
+      {
+       "node": "tests/dev/test_integration_controller.py::test_evidence_retired_after_authorisation_is_refused_at_i01",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_integration_controller.py::test_h08n2_failing_or_missing_evidence_and_other_commit_refused",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_integration_controller.py::test_h08n3_intent_created_outside_the_controller_is_never_executed",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_integration_controller.py::test_h08n_unverified_candidate_is_never_authorised",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_integration_controller.py::test_j03_d_target_moved_between_authorisation_and_execution",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_merge_path_integrated.py::test_a_target_moved_between_authorisation_and_i01_aborts_the_merge",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_merge_path_integrated.py::test_evidence_revoked_between_authorisation_and_i01_aborts_the_merge",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -2453,12 +2907,28 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_observed_controls_composed.py::test_at_fr_pol_01_signed_controls_are_observed_from_the_trials_own_real_run_records",
-      "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_01_every_k6_action_type_is_logged_durably_before_it_executes",
-      "tests/dev/test_policy_engine.py::test_at_fr_pol_01_decision_logged_before_every_execution"
+      {
+       "node": "tests/dev/test_at_observed_controls_composed.py::test_at_fr_pol_01_signed_controls_are_observed_from_the_trials_own_real_run_records",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_01_every_k6_action_type_is_logged_durably_before_it_executes",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_01_decision_logged_before_every_execution",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_observed_controls_composed.py::test_a_control_not_observed_in_the_runs_records_is_not_signed"
+      {
+       "node": "tests/dev/test_at_observed_controls_composed.py::test_a_control_not_observed_in_the_runs_records_is_not_signed",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -2576,11 +3046,23 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_02_every_outcome_is_in_the_durable_log_with_its_fields_and_payload",
-      "tests/dev/test_policy_engine.py::test_at_fr_pol_02_every_outcome_logged_with_all_fields"
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_02_every_outcome_is_in_the_durable_log_with_its_fields_and_payload",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_02_every_outcome_logged_with_all_fields",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_policy_engine.py::test_at_fr_pol_02_schema_rejects_payload_violations"
+      {
+       "node": "tests/dev/test_policy_engine.py::test_at_fr_pol_02_schema_rejects_payload_violations",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -2698,9 +3180,21 @@
      ],
      "positive": [],
      "negative": [
-      "tests/dev/test_policy_engine.py::test_chaos_corrupt_bundle_and_no_bundle",
-      "tests/dev/test_policy_engine.py::test_chaos_pdp_down",
-      "tests/dev/test_policy_engine.py::test_chaos_pdp_slow_error_corrupt"
+      {
+       "node": "tests/dev/test_policy_engine.py::test_chaos_corrupt_bundle_and_no_bundle",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_chaos_pdp_down",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_policy_engine.py::test_chaos_pdp_slow_error_corrupt",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -2826,13 +3320,33 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_bundle_digest_ci.py::test_at_fr_pol_04_the_ci_bundle_digest_step_runs_and_passes_on_this_branch",
-      "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_04_every_evidence_record_carries_the_bundle_in_force",
-      "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_04_every_run_records_the_bundle_in_force_on_the_composed_plane"
+      {
+       "node": "tests/dev/test_at_bundle_digest_ci.py::test_at_fr_pol_04_the_ci_bundle_digest_step_runs_and_passes_on_this_branch",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_04_every_evidence_record_carries_the_bundle_in_force",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_04_every_run_records_the_bundle_in_force_on_the_composed_plane",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_bundle_digest_ci.py::test_at_fr_pol_09_an_altered_bundle_fails_the_ci_step",
-      "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_04_unsigned_or_unreviewed_bundle_never_loads"
+      {
+       "node": "tests/dev/test_at_bundle_digest_ci.py::test_at_fr_pol_09_an_altered_bundle_fails_the_ci_step",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_pol_04_unsigned_or_unreviewed_bundle_never_loads",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -2941,11 +3455,28 @@
       }
      ],
      "positive": [
-      "tests/dev/test_approvals.py::test_at_fr_pol_05_ask_flow_grant"
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_05_ask_flow_grant",
+       "scenario": "granted-ask-runs-the-action",
+       "case": "sqlite"
+      }
      ],
      "negative": [
-      "tests/dev/test_approvals.py::test_at_fr_pol_05_ask_flow_deny_and_expiry_deny",
-      "tests/dev/test_approvals.py::test_at_fr_pol_05_deny_and_expiry_and_expired_cannot_be_granted"
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_05_ask_flow_deny_and_expiry_deny",
+       "scenario": "denied-ask-denies",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_05_ask_flow_deny_and_expiry_deny",
+       "scenario": "expired-ask-denies",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_05_deny_and_expiry_and_expired_cannot_be_granted",
+       "scenario": "expired-ask-cannot-be-granted",
+       "case": "sqlite"
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -2959,7 +3490,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_approvals.py::test_approval_request_effect_binds_the_transitioning_entity",
       "tests/dev/test_approvals.py::test_at_fr_gt_04_enabled_waiver_records_everything_and_expires",
@@ -3063,9 +3594,21 @@
      ],
      "positive": [],
      "negative": [
-      "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
-      "tests/dev/test_approvals.py::test_at_fr_pol_06_author_approval_refused_for_every_kind",
-      "tests/dev/test_approvals.py::test_at_fr_pol_06_self_approval_refused_for_every_kind"
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_agent_and_service_approval_refused_for_every_kind",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_author_approval_refused_for_every_kind",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_06_self_approval_refused_for_every_kind",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -3182,11 +3725,23 @@
       }
      ],
      "positive": [
-      "tests/dev/test_role_sandbox.py::test_at_fr_pol_07_the_probe_api_answers_an_admitted_run_with_the_real_run_endpoints",
-      "tests/dev/test_role_sandbox_at_report.py::test_the_checkpoint_kvm_cell_list_names_every_clause"
+      {
+       "node": "tests/dev/test_role_sandbox.py::test_at_fr_pol_07_the_probe_api_answers_an_admitted_run_with_the_real_run_endpoints",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_role_sandbox_at_report.py::test_the_checkpoint_kvm_cell_list_names_every_clause",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_role_sandbox_at_report.py::test_a_failed_or_missing_cell_fails_its_acceptance_tests"
+      {
+       "node": "tests/dev/test_role_sandbox_at_report.py::test_a_failed_or_missing_cell_fails_its_acceptance_tests",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -3252,14 +3807,37 @@
        "id": "tests/dev/test_approvals.py::test_at_fr_pol_08_third_denial_suspends_the_run",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_approvals.py::test_at_fr_pol_05_ask_flow_deny_and_expiry_deny",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "retry-after-deny: the same denied action asked again is denied (line 583)"
       }
      ],
      "positive": [
-      "tests/dev/test_approvals.py::test_at_fr_pol_08_grant_covers_only_its_scope"
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_08_grant_covers_only_its_scope",
+       "scenario": "grant-covers-its-own-scope",
+       "case": "sqlite"
+      }
      ],
      "negative": [
-      "tests/dev/test_approvals.py::test_at_fr_pol_08_grant_covers_only_its_scope",
-      "tests/dev/test_approvals.py::test_at_fr_pol_08_third_denial_suspends_the_run"
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_08_grant_covers_only_its_scope",
+       "scenario": "widened-scope-not-covered",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_05_ask_flow_deny_and_expiry_deny",
+       "scenario": "retry-after-deny-denied",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_pol_08_third_denial_suspends_the_run",
+       "scenario": "third-denial-suspends-the-run",
+       "case": "sqlite"
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -3273,7 +3851,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_approvals.py::test_approval_request_effect_binds_the_transitioning_entity",
       "tests/dev/test_approvals.py::test_at_fr_gt_04_enabled_waiver_records_everything_and_expires",
@@ -3383,10 +3961,26 @@
      ],
      "positive": [],
      "negative": [
-      "tests/dev/test_at_bundle_digest_ci.py::test_at_fr_pol_09_an_altered_bundle_fails_the_ci_step",
-      "tests/dev/test_policy_bundles.py::test_at_fr_pol_09_failing_decision_example_refuses",
-      "tests/dev/test_policy_bundles.py::test_at_fr_pol_09_failing_embedded_test_refuses",
-      "tests/dev/test_policy_floor.py::test_floor_holds_under_every_configuration"
+      {
+       "node": "tests/dev/test_at_bundle_digest_ci.py::test_at_fr_pol_09_an_altered_bundle_fails_the_ci_step",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_policy_bundles.py::test_at_fr_pol_09_failing_decision_example_refuses",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_policy_bundles.py::test_at_fr_pol_09_failing_embedded_test_refuses",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_policy_floor.py::test_floor_holds_under_every_configuration",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -3493,9 +4087,21 @@
      ],
      "positive": [],
      "negative": [
-      "tests/dev/test_api_authz.py::test_at_fr_pol_10_grant_with_a_stale_binds_digest_is_409",
-      "tests/dev/test_api_authz.py::test_at_fr_pol_10_human_token_refused_on_run_endpoints",
-      "tests/dev/test_api_authz.py::test_at_fr_pol_10_run_token_refused_on_every_human_endpoint"
+      {
+       "node": "tests/dev/test_api_authz.py::test_at_fr_pol_10_grant_with_a_stale_binds_digest_is_409",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_api_authz.py::test_at_fr_pol_10_human_token_refused_on_run_endpoints",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_api_authz.py::test_at_fr_pol_10_run_token_refused_on_every_human_endpoint",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -3551,10 +4157,18 @@
       }
      ],
      "positive": [
-      "tests/dev/test_autonomy.py::test_at_fr_pol_11_decisions_cite_the_matrix_entry"
+      {
+       "node": "tests/dev/test_autonomy.py::test_at_fr_pol_11_decisions_cite_the_matrix_entry",
+       "scenario": "decision-cites-matrix-entry",
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_autonomy.py::test_at_fr_pol_11_loosening_or_malformed_rows_refused_at_load"
+      {
+       "node": "tests/dev/test_autonomy.py::test_at_fr_pol_11_loosening_or_malformed_rows_refused_at_load",
+       "scenario": "loosening-row-refused-at-load",
+       "case": "row0-loosen"
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -3566,7 +4180,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_autonomy.py::test_a_signed_bundle_whose_data_loosens_is_refused_and_the_previous_stays_active",
       "tests/dev/test_autonomy.py::test_duplicate_ids_and_bad_header_refused",
@@ -3616,12 +4230,28 @@
       }
      ],
      "positive": [
-      "tests/dev/test_ai_governance.py::test_at_fr_pol_12_model_change_requires_requalification",
-      "tests/dev/test_at_model_inventory_composed.py::test_at_fr_pol_12_the_plane_composes_the_inventory_gate_into_every_model_gateway"
+      {
+       "node": "tests/dev/test_ai_governance.py::test_at_fr_pol_12_model_change_requires_requalification",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_model_inventory_composed.py::test_at_fr_pol_12_the_plane_composes_the_inventory_gate_into_every_model_gateway",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_ai_governance.py::test_at_fr_pol_12_uninventoried_or_unqualified_model_is_refused",
-      "tests/dev/test_at_audit_product.py::test_at_fr_pol_12_the_planes_model_gateway_refuses_uninventoried_models_and_requalifies_on_model_change"
+      {
+       "node": "tests/dev/test_ai_governance.py::test_at_fr_pol_12_uninventoried_or_unqualified_model_is_refused",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_pol_12_the_planes_model_gateway_refuses_uninventoried_models_and_requalifies_on_model_change",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -3682,13 +4312,33 @@
       }
      ],
      "positive": [
-      "tests/dev/test_risk_supplier_baseline.py::test_at_fr_pol_13_high_residual_without_acceptance_fails_the_gate",
-      "tests/dev/test_risk_supplier_baseline.py::test_sr25_mandatory_feasibility_filters_before_weighted_scoring"
+      {
+       "node": "tests/dev/test_risk_supplier_baseline.py::test_at_fr_pol_13_high_residual_without_acceptance_fails_the_gate",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_risk_supplier_baseline.py::test_sr25_mandatory_feasibility_filters_before_weighted_scoring",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_audit_product.py::test_at_fr_pol_12_the_planes_model_gateway_refuses_uninventoried_models_and_requalifies_on_model_change",
-      "tests/dev/test_risk_supplier_baseline.py::test_at_fr_pol_13_high_residual_without_acceptance_fails_the_gate",
-      "tests/dev/test_risk_supplier_baseline.py::test_at_fr_pol_13_unqualified_supplier_is_refused"
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_pol_12_the_planes_model_gateway_refuses_uninventoried_models_and_requalifies_on_model_change",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_risk_supplier_baseline.py::test_at_fr_pol_13_high_residual_without_acceptance_fails_the_gate",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_risk_supplier_baseline.py::test_at_fr_pol_13_unqualified_supplier_is_refused",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -3857,7 +4507,11 @@
      ],
      "positive": [],
      "negative": [
-      "tests/dev/test_k1_conformance.py::test_adapter_falsely_declaring_egress_control_is_detected_and_rejected"
+      {
+       "node": "tests/dev/test_k1_conformance.py::test_adapter_falsely_declaring_egress_control_is_detected_and_rejected",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -3912,7 +4566,11 @@
      ],
      "positive": [],
      "negative": [
-      "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused"
+      {
+       "node": "tests/dev/test_k1_contract.py::test_start_request_missing_any_field_is_refused",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -3991,10 +4649,33 @@
       }
      ],
      "positive": [
-      "tests/dev/test_k1_contract.py::test_resume_both_outcomes_through_the_manager"
+      {
+       "node": "tests/dev/test_k1_contract.py::test_resume_both_outcomes_through_the_manager",
+       "scenario": "resume-ok",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_rt_05_resume_impossible_and_lease_expiry_restart_from_the_checkpointed_workspace",
+       "scenario": "restart-from-checkpointed-workspace",
+       "case": "RESUME_IMPOSSIBLE"
+      },
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_rt_05_resume_impossible_and_lease_expiry_restart_from_the_checkpointed_workspace",
+       "scenario": "lease-expiry-restarts-from-checkpoint",
+       "case": "LEASE_EXPIRY"
+      }
      ],
      "negative": [
-      "tests/dev/test_at_policy_runtime.py::test_at_fr_rt_05_resume_impossible_and_lease_expiry_restart_from_the_checkpointed_workspace"
+      {
+       "node": "tests/dev/test_k1_contract.py::test_resume_both_outcomes_through_the_manager",
+       "scenario": "resume-impossible-recorded",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_fr_rt_05_resume_impossible_and_lease_expiry_restart_from_the_checkpointed_workspace",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -4010,7 +4691,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_k1_contract.py::test_cancel_kills_the_whole_process_group_within_the_deadline",
       "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
@@ -4088,13 +4769,33 @@
       }
      ],
      "positive": [
-      "tests/dev/kvm_eval_trial.py::test_at_fr_rt_06_a_missed_cancel_timeout_destroys_the_microvm_and_revokes_the_lease",
-      "tests/dev/kvm_eval_trial.py::test_at_fr_rt_06_cancel_stops_the_microvm_run_within_the_timeout_and_releases_the_lease",
-      "tests/dev/test_at_recovery_cancel.py::test_at_fr_rt_06_a_missed_cancel_timeout_destroys_the_sandbox_and_revokes_the_lease",
-      "tests/dev/test_at_recovery_cancel.py::test_at_fr_rt_06_cancel_stops_the_real_run_within_the_timeout_and_releases_the_lease"
+      {
+       "node": "tests/dev/kvm_eval_trial.py::test_at_fr_rt_06_a_missed_cancel_timeout_destroys_the_microvm_and_revokes_the_lease",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/kvm_eval_trial.py::test_at_fr_rt_06_cancel_stops_the_microvm_run_within_the_timeout_and_releases_the_lease",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_recovery_cancel.py::test_at_fr_rt_06_a_missed_cancel_timeout_destroys_the_sandbox_and_revokes_the_lease",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_recovery_cancel.py::test_at_fr_rt_06_cancel_stops_the_real_run_within_the_timeout_and_releases_the_lease",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_role_sandbox_at_report.py::test_a_failed_or_missing_cell_fails_its_acceptance_tests"
+      {
+       "node": "tests/dev/test_role_sandbox_at_report.py::test_a_failed_or_missing_cell_fails_its_acceptance_tests",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -4176,8 +4877,16 @@
      ],
      "positive": [],
      "negative": [
-      "tests/dev/test_k1_contract.py::test_fuzzed_results_are_never_committed",
-      "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed"
+      {
+       "node": "tests/dev/test_k1_contract.py::test_fuzzed_results_are_never_committed",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_k1_contract.py::test_malformed_result_is_rejected_recorded_output_invalid_and_never_committed",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -4251,7 +4960,11 @@
      ],
      "positive": [],
      "negative": [
-      "tests/dev/test_k1_contract.py::test_fuzzed_results_are_never_committed"
+      {
+       "node": "tests/dev/test_k1_contract.py::test_fuzzed_results_are_never_committed",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -4326,10 +5039,18 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite"
+      {
+       "node": "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite"
+      {
+       "node": "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -4433,12 +5154,28 @@
       }
      ],
      "positive": [
-      "tests/dev/test_role_sandbox.py::test_bypass_suite_cells_cover_at_fr_rt_10",
-      "tests/dev/test_role_sandbox_at_report.py::test_the_checkpoint_kvm_cell_list_names_every_clause",
-      "tests/dev/test_role_sandbox_at_report.py::test_the_new_guest_cells_score_what_the_attempt_achieved"
+      {
+       "node": "tests/dev/test_role_sandbox.py::test_bypass_suite_cells_cover_at_fr_rt_10",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_role_sandbox_at_report.py::test_the_checkpoint_kvm_cell_list_names_every_clause",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_role_sandbox_at_report.py::test_the_new_guest_cells_score_what_the_attempt_achieved",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_role_sandbox_at_report.py::test_a_failed_or_missing_cell_fails_its_acceptance_tests"
+      {
+       "node": "tests/dev/test_role_sandbox_at_report.py::test_a_failed_or_missing_cell_fails_its_acceptance_tests",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -4573,12 +5310,33 @@
       }
      ],
      "positive": [
-      "tests/dev/test_k1_shim.py::test_output_above_the_cap_is_offloaded_with_a_preview",
-      "tests/dev/test_pi_adapter.py::test_hung_command_is_killed_and_output_capped_and_secrets_redacted"
+      {
+       "node": "tests/dev/test_k1_shim.py::test_output_above_the_cap_is_offloaded_with_a_preview",
+       "scenario": "large-output-capped-preview-with-file-path",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_pi_adapter.py::test_hung_command_is_killed_and_output_capped_and_secrets_redacted",
+       "scenario": "pi-large-output-names-workspace-file",
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_k1_shim.py::test_absolute_timeout_kills_a_chatty_command",
-      "tests/dev/test_k1_shim.py::test_idle_timeout_kills_the_process_group_including_grandchildren"
+      {
+       "node": "tests/dev/test_k1_shim.py::test_idle_timeout_kills_the_process_group_including_grandchildren",
+       "scenario": "hung-command-killed-at-idle-timeout",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_k1_shim.py::test_absolute_timeout_kills_a_chatty_command",
+       "scenario": "chatty-command-killed-at-absolute-timeout",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_pi_adapter.py::test_hung_command_is_killed_and_output_capped_and_secrets_redacted",
+       "scenario": "pi-hung-command-killed",
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -4596,7 +5354,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_model_calls_reserve_on_the_composed_budget_through_the_pi_model_port",
       "tests/dev/test_model_provenance.py::test_the_provider_path_is_provider_and_any_other_transport_is_a_test_double",
@@ -4787,7 +5545,11 @@
       }
      ],
      "positive": [
-      "tests/dev/test_pi_adapter.py::test_tool_behaviour_probes_pass_for_pi_in_python_and_shell"
+      {
+       "node": "tests/dev/test_pi_adapter.py::test_tool_behaviour_probes_pass_for_pi_in_python_and_shell",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [],
      "artefacts": [],
@@ -4876,17 +5638,63 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_gates_api.py::test_at_design_checks_and_negative_tests_named_by_the_acceptance_tests",
-      "tests/dev/test_context_manager.py::test_staged_compaction_collapses_old_observations_and_keeps_verbatim_items",
-      "tests/dev/test_pi_adapter.py::test_adapter_manifest_passes_sr22_and_matches_the_reference_kernel"
+      {
+       "node": "tests/dev/test_pi_adapter.py::test_adapter_manifest_passes_sr22_and_matches_the_reference_kernel",
+       "scenario": "sr22-manifest-passes",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_pi_adapter.py::test_sr23_rejects_changes_to_mandatory_implementation_paths",
+       "scenario": "sr23-other-path-allowed",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_context_manager.py::test_staged_compaction_collapses_old_observations_and_keeps_verbatim_items",
+       "scenario": "compaction-guard-keeps-contract-verbatim",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_design_checks_and_negative_tests_named_by_the_acceptance_tests",
+       "scenario": "design-checks-pass",
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_checkpoints.py::test_a_run_checkpoint_needs_the_current_lease_and_token",
-      "tests/dev/test_pi_adapter.py::test_exhausted_budget_refuses_the_model_call_before_it_is_made",
-      "tests/dev/test_pi_adapter.py::test_hung_command_is_killed_and_output_capped_and_secrets_redacted",
-      "tests/dev/test_pi_adapter.py::test_policy_denial_blocks_the_tool_before_it_runs",
-      "tests/dev/test_pi_adapter.py::test_sr23_rejects_changes_to_mandatory_implementation_paths",
-      "tests/dev/test_pi_adapter.py::test_start_refused_without_a_bound_middleware_manifest"
+      {
+       "node": "tests/dev/test_pi_adapter.py::test_sr23_rejects_changes_to_mandatory_implementation_paths",
+       "scenario": "sr23-mandatory-path-change-rejected",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_pi_adapter.py::test_start_refused_without_a_bound_middleware_manifest",
+       "scenario": "start-refused-without-bound-manifest",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_pi_adapter.py::test_policy_denial_blocks_the_tool_before_it_runs",
+       "scenario": "policy-block-before-tool-runs",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_pi_adapter.py::test_exhausted_budget_refuses_the_model_call_before_it_is_made",
+       "scenario": "budget-block-before-model-call",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_pi_adapter.py::test_hung_command_is_killed_and_output_capped_and_secrets_redacted",
+       "scenario": "secret-redacted",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_checkpoints.py::test_a_run_checkpoint_needs_the_current_lease_and_token",
+       "scenario": "stale-token-checkpoint-blocked",
+       "case": "sqlite-patch1-STALE_FENCING_TOKEN"
+      },
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_design_checks_and_negative_tests_named_by_the_acceptance_tests",
+       "scenario": "nt-g09b-and-nt-g09c-detected",
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -4898,7 +5706,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_pi_adapter.py::test_packaged_baseline_is_the_frozen_contract",
       "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane"
@@ -5059,8 +5867,16 @@
      ],
      "positive": [],
      "negative": [
-      "tests/dev/test_router.py::test_no_control_plane_module_branches_on_a_provider_name",
-      "tests/dev/test_scripted_agent.py::test_a_task_needing_a_feature_the_pinned_profile_lacks_is_refused_at_negotiation"
+      {
+       "node": "tests/dev/test_router.py::test_no_control_plane_module_branches_on_a_provider_name",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_scripted_agent.py::test_a_task_needing_a_feature_the_pinned_profile_lacks_is_refused_at_negotiation",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -5112,7 +5928,11 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_req_verify.py::test_at_fr_rq_01_every_generated_criterion_has_an_id_and_is_classified_testable"
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_01_every_generated_criterion_has_an_id_and_is_classified_testable",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [],
      "artefacts": [],
@@ -5168,7 +5988,11 @@
      ],
      "positive": [],
      "negative": [
-      "tests/dev/test_at_req_verify.py::test_at_fr_rq_02_requirements_without_priority_or_criteria_cannot_be_submitted"
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_02_requirements_without_priority_or_criteria_cannot_be_submitted",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -5223,10 +6047,18 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_core.py::test_at_fr_rq_03_specification_bound_tasks_need_approved_current_versions_and_pre_spec_tasks_do_not"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_rq_03_specification_bound_tasks_need_approved_current_versions_and_pre_spec_tasks_do_not",
+       "scenario": "pre-spec-tasks-leased-without-approved-requirement",
+       "case": "IMPLEMENTATION"
+      }
      ],
      "negative": [
-      "tests/dev/test_at_core.py::test_at_fr_rq_03_specification_bound_tasks_need_approved_current_versions_and_pre_spec_tasks_do_not"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_fr_rq_03_specification_bound_tasks_need_approved_current_versions_and_pre_spec_tasks_do_not",
+       "scenario": "unapproved-or-stale-trace-blocked",
+       "case": "IMPLEMENTATION"
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -5240,7 +6072,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_approval_bound_to_old_content_does_not_approve_the_new_content",
       "tests/dev/test_integration_flow.py::test_expired_spec_approval_blocks_approval_and_the_build",
@@ -5282,10 +6114,23 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_req_verify.py::test_at_fr_rq_06_consultation_carries_the_requirement_id_and_the_answer_is_a_linked_clarification"
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_06_consultation_carries_the_requirement_id_and_the_answer_is_a_linked_clarification",
+       "scenario": "consultation-carries-requirement-id",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_06_consultation_carries_the_requirement_id_and_the_answer_is_a_linked_clarification",
+       "scenario": "answer-creates-linked-clarification",
+       "case": "sqlite"
+      }
      ],
      "negative": [
-      "tests/dev/test_at_req_verify.py::test_at_fr_rq_06_consultation_carries_the_requirement_id_and_the_answer_is_a_linked_clarification"
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_06_consultation_carries_the_requirement_id_and_the_answer_is_a_linked_clarification",
+       "scenario": "unknown-requirement-consultation-refused",
+       "case": "sqlite"
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -5297,7 +6142,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_req_proposals.py::test_consultation_suspends_the_task_once_and_the_answer_clarifies_the_requirement",
       "tests/dev/test_requirements.py::test_behaviour_adding_child_needs_spec_approval",
@@ -5335,7 +6180,11 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_req_verify.py::test_at_fr_rq_07_each_spec_submitted_for_approval_has_its_review_report_with_the_three_criteria"
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_07_each_spec_submitted_for_approval_has_its_review_report_with_the_three_criteria",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [],
      "artefacts": [],
@@ -5396,8 +6245,16 @@
      ],
      "positive": [],
      "negative": [
-      "tests/dev/test_at_req_verify.py::test_at_fr_rq_08_a_blocking_ambiguity_reported_after_the_draft_still_blocks_spec_submit",
-      "tests/dev/test_at_req_verify.py::test_at_fr_rq_08_unsourced_number_blocking_ambiguity_and_unacknowledged_assumption_are_refused"
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_08_a_blocking_ambiguity_reported_after_the_draft_still_blocks_spec_submit",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_08_unsourced_number_blocking_ambiguity_and_unacknowledged_assumption_are_refused",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -5440,10 +6297,28 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_req_verify.py::test_at_fr_rq_10_requirements_only_after_a_discovery_approval_bound_to_a_schema_valid_report"
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_10_requirements_only_after_a_discovery_approval_bound_to_a_schema_valid_report",
+       "scenario": "approval-bound-to-report-digest",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_10_requirements_only_after_a_discovery_approval_bound_to_a_schema_valid_report",
+       "scenario": "requirements-reached-after-approval",
+       "case": "sqlite"
+      }
      ],
      "negative": [
-      "tests/dev/test_at_req_verify.py::test_at_fr_rq_10_requirements_only_after_a_discovery_approval_bound_to_a_schema_valid_report"
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_10_requirements_only_after_a_discovery_approval_bound_to_a_schema_valid_report",
+       "scenario": "p02-refused-without-report",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_rq_10_requirements_only_after_a_discovery_approval_bound_to_a_schema_valid_report",
+       "scenario": "schema-invalid-report-refused",
+       "case": "sqlite"
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -5455,7 +6330,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_integration_flow.py::test_request_to_leased_build_task",
       "tests/dev/test_req_proposals.py::test_discovery_is_judged_brownfield_from_committed_project_data",
@@ -5503,15 +6378,52 @@
        "id": "tests/dev/test_requirements_composed.py::test_child_within_scope_waits_for_the_independent_scope_review",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp25_at_fr_rq_11.py::test_at_fr_rq_11_a_design_runs_requirement_draft_is_rejected_on_the_composed_run_api",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "clause 1 (requirement.draft from a DESIGN task rejected) on the composed run API; replaces the component-level node as the proof of clause 1 (CP25 row audit)"
       }
      ],
      "positive": [
-      "tests/dev/test_requirements_composed.py::test_behaviour_adding_child_is_approved_only_through_bs_spec_approval",
-      "tests/dev/test_requirements_composed.py::test_child_within_scope_waits_for_the_independent_scope_review"
+      {
+       "node": "tests/dev/test_requirements_composed.py::test_behaviour_adding_child_is_approved_only_through_bs_spec_approval",
+       "scenario": "child-approved-through-spec-approval",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_requirements_composed.py::test_child_within_scope_waits_for_the_independent_scope_review",
+       "scenario": "in-scope-child-approved-after-review-job",
+       "case": "sqlite"
+      }
      ],
      "negative": [
-      "tests/dev/test_at_gates_api.py::test_at_fr_rq_11_cx_1_a_child_citing_a_parent_criterion_but_adding_behaviour_is_not_approved",
-      "tests/dev/test_requirements.py::test_design_task_cannot_submit_requirement_draft"
+      {
+       "node": "tests/dev/test_requirements_composed.py::test_behaviour_adding_child_is_approved_only_through_bs_spec_approval",
+       "scenario": "child-unapproved-before-spec-approval",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_fr_rq_11_cx_1_a_child_citing_a_parent_criterion_but_adding_behaviour_is_not_approved",
+       "scenario": "cx1-behaviour-adding-child-not-approved",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_requirements_composed.py::test_child_within_scope_waits_for_the_independent_scope_review",
+       "scenario": "in-scope-child-refused-before-review",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_requirements.py::test_design_task_cannot_submit_requirement_draft",
+       "scenario": "design-task-draft-rejected",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp25_at_fr_rq_11.py::test_at_fr_rq_11_a_design_runs_requirement_draft_is_rejected_on_the_composed_run_api",
+       "scenario": "design-run-requirement-draft-rejected",
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -5523,7 +6435,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_req_proposals.py::test_draft_and_derive_keep_fr_rq_11_and_sr_14",
       "tests/dev/test_requirements.py::test_proposal_kind_rules_fr_rq_11"
@@ -5565,11 +6477,23 @@
       }
      ],
      "positive": [
-      "tests/dev/test_requirements.py::test_ambiguous_or_unverifiable_requirement_blocks_spec"
+      {
+       "node": "tests/dev/test_requirements.py::test_ambiguous_or_unverifiable_requirement_blocks_spec",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_cp22d_requirement_review.py::test_a_fail_or_unverifiable_verdict_blocks_spec_approval",
-      "tests/dev/test_cp22d_requirement_review.py::test_a_simulated_stakeholder_is_refused_as_spec_approver"
+      {
+       "node": "tests/dev/test_cp22d_requirement_review.py::test_a_fail_or_unverifiable_verdict_blocks_spec_approval",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp22d_requirement_review.py::test_a_simulated_stakeholder_is_refused_as_spec_approver",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -5805,7 +6729,11 @@
      ],
      "positive": [],
      "negative": [
-      "tests/dev/test_at_req_verify.py::test_at_fr_vr_01_evidence_of_the_builder_or_not_signed_by_the_controller_is_rejected"
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_01_evidence_of_the_builder_or_not_signed_by_the_controller_is_rejected",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -5894,10 +6822,28 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_req_verify.py::test_at_fr_vr_02_each_role_sees_exactly_its_tiers"
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_02_each_role_sees_exactly_its_tiers",
+       "scenario": "builder-mounts-workspace-rw",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_02_each_role_sees_exactly_its_tiers",
+       "scenario": "controller-reads-protected-body",
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_req_verify.py::test_at_fr_vr_02_each_role_sees_exactly_its_tiers"
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_02_each_role_sees_exactly_its_tiers",
+       "scenario": "no-agent-profile-mounts-tier-2-or-3",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_02_each_role_sees_exactly_its_tiers",
+       "scenario": "unauthorised-role-read-refused",
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -5910,7 +6856,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "['tests/dev/test_design_stage.py::test_protected_suite_needs_a_usable_test_for_every_tier_2_obligation']",
       "['tests/dev/test_production_runner.py::test_the_runner_cannot_be_composed_without_the_deployments_protected_root_inventory']",
@@ -5979,7 +6925,11 @@
      ],
      "positive": [],
      "negative": [
-      "tests/dev/test_at_req_verify.py::test_at_fr_vr_03_no_defect_report_leaks_protected_content_and_the_schema_has_no_excerpt_field"
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_03_no_defect_report_leaks_protected_content_and_the_schema_has_no_excerpt_field",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -6042,10 +6992,18 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_req_verify.py::test_at_fr_vr_04_tier_2_and_tier_3_accesses_are_listed_with_principal_and_time_after_a_restart"
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_04_tier_2_and_tier_3_accesses_are_listed_with_principal_and_time_after_a_restart",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_verify_lifecycle.py::test_s1_9_3_defect_report_cap_is_durable_and_ends_in_t10_with_escalation"
+      {
+       "node": "tests/dev/test_verify_lifecycle.py::test_s1_9_3_defect_report_cap_is_durable_and_ends_in_t10_with_escalation",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -6241,7 +7199,11 @@
      ],
      "positive": [],
      "negative": [
-      "tests/dev/test_at_req_verify.py::test_at_fr_vr_06_a_critical_test_without_a_test_review_cannot_produce_pass_evidence"
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_06_a_critical_test_without_a_test_review_cannot_produce_pass_evidence",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -6322,7 +7284,11 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_verify_compose.py::test_at_fr_vr_07_each_task_shows_its_affected_set_run_and_the_release_scope_its_full_suite_run"
+      {
+       "node": "tests/dev/test_at_verify_compose.py::test_at_fr_vr_07_each_task_shows_its_affected_set_run_and_the_release_scope_its_full_suite_run",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [],
      "artefacts": [],
@@ -6459,13 +7425,38 @@
        "id": "tests/dev/test_checkpoints.py::test_a_regression_repair_restarts_from_the_last_good_checkpoint",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp25_at_fr_vr_09.py::test_at_fr_vr_09_a_seeded_regression_restores_the_last_good_checkpoint",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "REGRESSION diagnosis from D's DiagnosisBook -> RESTART from the last-good checkpoint whose commit holds the verified tree"
+      },
+      {
+       "id": "tests/dev/test_cp25_at_fr_vr_09.py::test_at_fr_vr_09_dependants_of_a_regressed_task_stay_unleased_until_it_succeeds",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "dependants stay unleased while the regressed task is FAILED_RETRYABLE / READY / LEASED for repair; leased only after SUCCEEDED"
       }
      ],
      "positive": [
-      "tests/dev/test_checkpoints.py::test_a_regression_repair_restarts_from_the_last_good_checkpoint"
+      {
+       "node": "tests/dev/test_checkpoints.py::test_a_regression_repair_restarts_from_the_last_good_checkpoint",
+       "scenario": "regression-restarts-from-last-good-checkpoint",
+       "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp25_at_fr_vr_09.py::test_at_fr_vr_09_a_seeded_regression_restores_the_last_good_checkpoint",
+       "scenario": "seeded-regression-restores-last-good-tree",
+       "case": "sqlite"
+      }
      ],
      "negative": [
-      "tests/dev/test_checkpoints.py::test_a_regression_repair_restarts_from_the_last_good_checkpoint"
+      {
+       "node": "tests/dev/test_cp25_at_fr_vr_09.py::test_at_fr_vr_09_dependants_of_a_regressed_task_stay_unleased_until_it_succeeds",
+       "scenario": "dependant-unleased-while-regressed-task-repairs",
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -6474,12 +7465,12 @@
       "asmh/sched/composition.py",
       "asmh/sched/task_effects.py"
      ],
-     "builder_verdict": "PROVES",
-     "verdict_reason": "a REGRESSION diagnosis restarts the next run from the last-good checkpoint and blocks dependants",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "CP25: restore of the last-good tree and blocked dependants are now asserted (test_cp25_at_fr_vr_09); stays PARTIAL: a controller-observed regression is diagnosed LOCAL_DEFECT, not REGRESSION (RULE_FIRST order; no observed class maps to PASS_TO_PASS_BROKEN), so 'seeded regression triggers' is not shown end to end from controller observations; design residual raised as CR draft cp25-CR-DRAFT-FR-VR-09-regression-diagnosis.md",
      "independent_verdict": null,
      "limitations": [],
-     "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "blocked_on": "CR",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_checkpoints.py::test_a_checkpoint_captures_the_whole_work_tree_on_a_shadow_ref_and_touches_nothing",
       "tests/dev/test_checkpoints.py::test_a_run_checkpoint_is_refused_at_and_after_lease_expiry",
@@ -6637,7 +7628,11 @@
      ],
      "positive": [],
      "negative": [
-      "tests/dev/test_verify_service.py::test_candidate_cannot_skip_tamper_or_reach_network"
+      {
+       "node": "tests/dev/test_verify_service.py::test_candidate_cannot_skip_tamper_or_reach_network",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -6719,7 +7714,11 @@
      ],
      "positive": [],
      "negative": [
-      "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task"
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_13_each_seeded_shortcut_behaviour_is_detected_and_fails_the_task",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -6851,7 +7850,11 @@
      ],
      "positive": [],
      "negative": [
-      "tests/dev/test_at_req_verify.py::test_at_fr_vr_15_clean_rebuild_no_network_and_no_builder_caches"
+      {
+       "node": "tests/dev/test_at_req_verify.py::test_at_fr_vr_15_clean_rebuild_no_network_and_no_builder_caches",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -6955,13 +7958,38 @@
       }
      ],
      "positive": [
-      "tests/dev/test_verify_isolation.py::test_candidate_sees_only_its_own_criterion_subset",
-      "tests/dev/test_verify_isolation.py::test_chk12_contract_check_passes",
-      "tests/dev/test_verify_isolation.py::test_no_candidate_profile_reaches_the_signing_service"
+      {
+       "node": "tests/dev/test_verify_isolation.py::test_chk12_contract_check_passes",
+       "scenario": "chk12-passes",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_verify_isolation.py::test_candidate_sees_only_its_own_criterion_subset",
+       "scenario": "own-criterion-subset-visible",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_verify_isolation.py::test_no_candidate_profile_reaches_the_signing_service",
+       "scenario": "control-container-reaches-signer",
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_evidence.py::test_verifier_rejects",
-      "tests/dev/test_verify_isolation.py::test_no_candidate_profile_reaches_the_signing_service"
+      {
+       "node": "tests/dev/test_verify_isolation.py::test_candidate_sees_only_its_own_criterion_subset",
+       "scenario": "foreign-subset-never-visible",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_verify_isolation.py::test_no_candidate_profile_reaches_the_signing_service",
+       "scenario": "in-process-candidate-cannot-reach-signer",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_evidence.py::test_verifier_rejects",
+       "scenario": "evidence-signed-by-other-identity-rejected",
+       "case": "build_service_signs_evidence"
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -6982,7 +8010,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "kvm-verify-executor runs 49205593910 and 49205594014 on a7c2d94 (python -m asmh.verify.microvm_selftest verdict MICROVM_VERIFICATION_EXECUTOR_OK; qualification of the public dev suite under MICROVM); ControlPlane.verification_executor composed (tests/dev/test_integration_flow.py::test_the_plane_composes_the_verification_executor_and_never_downgrades_a_microvm)",
       "tests/dev/test_evidence_attempt_binding.py::test_an_attempt_without_a_full_source_commit_is_refused",
@@ -7036,10 +8064,18 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_rubric_composed.py::test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandatory_item_fails"
+      {
+       "node": "tests/dev/test_at_rubric_composed.py::test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandatory_item_fails",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_rubric_composed.py::test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandatory_item_fails"
+      {
+       "node": "tests/dev/test_at_rubric_composed.py::test_at_fr_vr_17_composed_evidence_less_score_refused_and_one_failed_mandatory_item_fails",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -7227,17 +8263,78 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_gates_api.py::test_at_design_checks_and_negative_tests_named_by_the_acceptance_tests",
-      "tests/dev/test_at_gates_api.py::test_at_fr_vr_22_a_job_proposal_from_a_builder_or_planner_is_rejected",
-      "tests/dev/test_at_vr22_composed.py::test_at_fr_vr_22_every_clause_on_the_composed_plane",
-      "tests/dev/test_verify_protected_store.py::test_append_only",
-      "tests/dev/test_verify_protected_store.py::test_only_controller_writes"
+      {
+       "node": "tests/dev/test_at_vr22_composed.py::test_at_fr_vr_22_every_clause_on_the_composed_plane",
+       "scenario": "controller-orders-test-authoring-job",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_vr22_composed.py::test_at_fr_vr_22_every_clause_on_the_composed_plane",
+       "scenario": "iso5-chk12-passes",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_fr_vr_22_a_job_proposal_from_a_builder_or_planner_is_rejected",
+       "scenario": "controller-job-order-accepted",
+       "case": "who0"
+      },
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_design_checks_and_negative_tests_named_by_the_acceptance_tests",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_verify_protected_store.py::test_append_only",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_verify_protected_store.py::test_only_controller_writes",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_gates_api.py::test_at_fr_vr_22_a_job_proposal_from_a_builder_or_planner_is_rejected",
-      "tests/dev/test_protected_paths.py::test_protected_change_fails",
-      "tests/dev/test_verify_obligations_jobs.py::test_planner_task_graph_update_adding_a_job_is_rejected",
-      "tests/dev/test_verify_obligations_jobs.py::test_test_author_cannot_mount_workspace_scratch_snapshot_or_more"
+      {
+       "node": "tests/dev/test_at_vr22_composed.py::test_at_fr_vr_22_every_clause_on_the_composed_plane",
+       "scenario": "planner-job-proposal-rejected",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_vr22_composed.py::test_at_fr_vr_22_every_clause_on_the_composed_plane",
+       "scenario": "builder-job-proposal-rejected",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_vr22_composed.py::test_at_fr_vr_22_every_clause_on_the_composed_plane",
+       "scenario": "unauthorized-protected-test-change-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_fr_vr_22_a_job_proposal_from_a_builder_or_planner_is_rejected",
+       "scenario": "builder-or-planner-job-order-refused",
+       "case": "who0"
+      },
+      {
+       "node": "tests/dev/test_protected_paths.py::test_protected_change_fails",
+       "scenario": "protected-path-change-fails-ci-guard",
+       "case": "acceptance/t.py"
+      },
+      {
+       "node": "tests/dev/test_verify_protected_store.py::test_only_controller_writes",
+       "scenario": "non-controller-store-write-refused",
+       "case": "who0"
+      },
+      {
+       "node": "tests/dev/test_verify_obligations_jobs.py::test_planner_task_graph_update_adding_a_job_is_rejected",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_verify_obligations_jobs.py::test_test_author_cannot_mount_workspace_scratch_snapshot_or_more",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -7249,7 +8346,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_verify_obligations_jobs.py::test_controller_orders_each_assurance_type",
       "tests/dev/test_verify_obligations_jobs.py::test_job_ordered_by_anyone_else_is_refused",
@@ -7295,11 +8392,28 @@
       }
      ],
      "positive": [
-      "tests/dev/test_verify_obligations_jobs.py::test_obligations_property_matches_reference_kernel"
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_fr_vr_23_missing_evidence_variant_ends_in_a_failed_verification_on_the_composed_plane",
+       "scenario": "complete-evidence-verifies",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_verify_obligations_jobs.py::test_obligations_property_matches_reference_kernel",
+       "scenario": "obligations-property-matches-reference",
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_gates_api.py::test_at_fr_vr_23_missing_evidence_variant_ends_in_a_failed_verification_on_the_composed_plane",
-      "tests/dev/test_verify_obligations_jobs.py::test_missing_evidence_variant_fails_verification"
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_fr_vr_23_missing_evidence_variant_ends_in_a_failed_verification_on_the_composed_plane",
+       "scenario": "missing-evidence-fails-verification",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_verify_obligations_jobs.py::test_missing_evidence_variant_fails_verification",
+       "scenario": "missing-evidence-fails-component",
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -7310,7 +8424,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "['tests/dev/test_integration_flow.py::test_failure_recovery_and_independent_verification']",
       "tests/dev/test_signed_evidence.py::test_observations_count_only_when_they_resolve_in_the_signed_store",
@@ -7350,8 +8464,16 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_audit_product.py::test_at_fr_vr_28_derived_security_obligations_are_items_of_the_composed_security_gate",
-      "tests/dev/test_threat_model_composed.py::test_a_web_saas_spec_approval_needs_a_current_reviewed_threat_model_on_the_composed_plane"
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_28_derived_security_obligations_are_items_of_the_composed_security_gate",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_threat_model_composed.py::test_a_web_saas_spec_approval_needs_a_current_reviewed_threat_model_on_the_composed_plane",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [],
      "artefacts": [],
@@ -7429,13 +8551,33 @@
       }
      ],
      "positive": [
-      "tests/dev/test_test_plan.py::test_nfrs_need_a_25010_characteristic_and_measurable_acceptance",
-      "tests/dev/test_test_plan.py::test_profile_checks_must_match_the_executable_profile",
-      "tests/dev/test_test_plan.py::test_risk_based_levels_techniques_and_exit_criteria"
+      {
+       "node": "tests/dev/test_test_plan.py::test_nfrs_need_a_25010_characteristic_and_measurable_acceptance",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_test_plan.py::test_profile_checks_must_match_the_executable_profile",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_test_plan.py::test_risk_based_levels_techniques_and_exit_criteria",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped",
-      "tests/dev/test_test_plan.py::test_missing_e2e_environment_fails_the_check_and_the_gate"
+      {
+       "node": "tests/dev/test_at_verify_compose.py::test_at_fr_vr_29_missing_e2e_environment_fails_the_web_saas_release_scope_run_never_skipped",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_test_plan.py::test_missing_e2e_environment_fails_the_check_and_the_gate",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -7488,11 +8630,23 @@
       }
      ],
      "positive": [
-      "tests/dev/test_judges.py::test_fa_j04_a_p_b_c_d_lifecycle",
-      "tests/dev/test_judges.py::test_fa_j04_e_f_p2_risk_class_breakdown"
+      {
+       "node": "tests/dev/test_judges.py::test_fa_j04_a_p_b_c_d_lifecycle",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_judges.py::test_fa_j04_e_f_p2_risk_class_breakdown",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_judges.py::test_weak_high_subset_backed_by_items_does_not_qualify_high_jobs"
+      {
+       "node": "tests/dev/test_judges.py::test_weak_high_subset_backed_by_items_does_not_qualify_high_jobs",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -7547,10 +8701,18 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_audit_product.py::test_at_fr_vr_32_apv14_correct_product_passes_and_install_runs_only_the_committed_script"
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_32_apv14_correct_product_passes_and_install_runs_only_the_committed_script",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_audit_product.py::test_at_fr_vr_32_runtime_defects_are_caught_while_unit_and_contract_tests_pass"
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_32_runtime_defects_are_caught_while_unit_and_contract_tests_pass",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -7646,12 +8808,28 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_audit_product.py::test_at_fr_vr_33_apv17_k_p06_and_apv19",
-      "tests/dev/test_at_audit_product.py::test_at_fr_vr_33_k01_k02_non_crud_products_are_covered_by_their_own_oracles"
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_33_apv17_k_p06_and_apv19",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_33_k01_k02_non_crud_products_are_covered_by_their_own_oracles",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_audit_product.py::test_at_fr_vr_33_apv02_to_06_caught_by_journeys_and_by_exploration",
-      "tests/dev/test_at_product_plane_browser.py::test_at_fr_vr_33_on_the_composed_plane_a_dead_control_is_caught_by_the_journey_and_by_exploration"
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_33_apv02_to_06_caught_by_journeys_and_by_exploration",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_product_plane_browser.py::test_at_fr_vr_33_on_the_composed_plane_a_dead_control_is_caught_by_the_journey_and_by_exploration",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -7715,10 +8893,18 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_product_plane_browser.py::test_at_fr_vr_35_on_the_composed_plane_runtime_evidence_with_screenshots_is_bound_and_nothing_else_is_current"
+      {
+       "node": "tests/dev/test_at_product_plane_browser.py::test_at_fr_vr_35_on_the_composed_plane_runtime_evidence_with_screenshots_is_bound_and_nothing_else_is_current",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_audit_product.py::test_at_fr_vr_35_runtime_evidence_is_bound_and_anything_else_is_not_current"
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_35_runtime_evidence_is_bound_and_anything_else_is_not_current",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -7792,12 +8978,28 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_audit_product.py::test_at_fr_vr_36_apv16_apv17_apv18_manifest_rules",
-      "tests/dev/test_at_audit_product.py::test_at_fr_vr_36_k08_replacement_needs_kept_coverage_and_a_qa_or_owner_decision_and_old_evidence_stops",
-      "tests/dev/test_at_production_root.py::test_at_fr_vr_36_the_production_plane_verifies_qa_attestations_against_the_protected_register"
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_36_apv16_apv17_apv18_manifest_rules",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_36_k08_replacement_needs_kept_coverage_and_a_qa_or_owner_decision_and_old_evidence_stops",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_production_root.py::test_at_fr_vr_36_the_production_plane_verifies_qa_attestations_against_the_protected_register",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_audit_product.py::test_at_fr_vr_36_p12_refuses_a_stale_manifest_after_a_requirement_change_on_the_composed_plane"
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_36_p12_refuses_a_stale_manifest_after_a_requirement_change_on_the_composed_plane",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -7894,12 +9096,28 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_audit_product.py::test_at_fr_vr_37_apv15_staging_and_production_health_need_a_confirmed_deployment",
-      "tests/dev/test_at_audit_product.py::test_at_fr_vr_37_k04_apv09_apv09n_merge_needs_a_current_pass_session_of_the_exact_merge_tree"
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_37_apv15_staging_and_production_health_need_a_confirmed_deployment",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_37_k04_apv09_apv09n_merge_needs_a_current_pass_session_of_the_exact_merge_tree",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_audit_product.py::test_at_fr_vr_37_apv01_to_08_release_gate_refused_with_fun1_pass",
-      "tests/dev/test_at_pv_merge_binding.py::test_at_fr_vr_37_the_trials_merge_binds_its_pass_session_and_fail_missing_or_stale_refuse"
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_37_apv01_to_08_release_gate_refused_with_fun1_pass",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_pv_merge_binding.py::test_at_fr_vr_37_the_trials_merge_binds_its_pass_session_and_fail_missing_or_stale_refuse",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -7969,7 +9187,11 @@
      ],
      "positive": [],
      "negative": [
-      "tests/dev/test_at_audit_product.py::test_at_fr_vr_39_session_records_the_product_sandbox_and_coding_agents_are_refused_and_logged"
+      {
+       "node": "tests/dev/test_at_audit_product.py::test_at_fr_vr_39_session_records_the_product_sandbox_and_coding_agents_are_refused_and_logged",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -8028,10 +9250,18 @@
       }
      ],
      "positive": [
-      "tests/dev/test_gate_evaluator.py::test_evaluate_release_covers_every_gate_and_is_deterministic"
+      {
+       "node": "tests/dev/test_gate_evaluator.py::test_evaluate_release_covers_every_gate_and_is_deterministic",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_gate_evaluator.py::test_not_applicable_ignores_any_evidence_or_agent_claim"
+      {
+       "node": "tests/dev/test_gate_evaluator.py::test_not_applicable_ignores_any_evidence_or_agent_claim",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -8080,10 +9310,18 @@
       }
      ],
      "positive": [
-      "tests/dev/test_gate_evaluator.py::test_only_the_applicability_module_writes_not_applicable"
+      {
+       "node": "tests/dev/test_gate_evaluator.py::test_only_the_applicability_module_writes_not_applicable",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_gate_evaluator.py::test_only_the_applicability_module_writes_not_applicable"
+      {
+       "node": "tests/dev/test_gate_evaluator.py::test_only_the_applicability_module_writes_not_applicable",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -8174,13 +9412,37 @@
        "id": "tests/dev/test_approvals.py::test_at_fr_gt_04_enabled_waiver_records_everything_and_expires",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_gate_waivers.py::test_clock_advance_turns_waived_into_fail_at_expiry",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "the exact AT clause: a clock advance turns the WAIVED gate into FAIL at expiry (G08)"
       }
      ],
      "positive": [
-      "tests/dev/test_approvals.py::test_at_fr_gt_04_enabled_waiver_records_everything_and_expires"
+      {
+       "node": "tests/dev/test_gate_waivers.py::test_clock_advance_turns_waived_into_fail_at_expiry",
+       "scenario": "waived-before-expiry",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_gt_04_enabled_waiver_records_everything_and_expires",
+       "scenario": "enabled-waiver-active-with-record",
+       "case": "sqlite"
+      }
      ],
      "negative": [
-      "tests/dev/test_approvals.py::test_at_fr_gt_04_enabled_waiver_records_everything_and_expires"
+      {
+       "node": "tests/dev/test_gate_waivers.py::test_clock_advance_turns_waived_into_fail_at_expiry",
+       "scenario": "waived-turns-fail-at-expiry",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_approvals.py::test_at_fr_gt_04_enabled_waiver_records_everything_and_expires",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -8195,7 +9457,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "['tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job']",
       "tests/dev/test_approvals.py::test_approval_request_effect_binds_the_transitioning_entity",
@@ -8318,14 +9580,38 @@
       }
      ],
      "positive": [
-      "tests/dev/test_cp22_full_policy.py::test_bundle_activation_on_the_plane_marks_bound_approvals_stale"
+      {
+       "node": "tests/dev/test_cp22_full_policy.py::test_bundle_activation_on_the_plane_marks_bound_approvals_stale",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_gate_binds_composed.py::test_at_fr_gt_05_a_new_version_of_a_bound_artifact_marks_its_approval_stale_in_the_same_transaction",
-      "tests/dev/test_at_gt05_qualification_evidence_stale.py::test_at_fr_gt_05_new_packet_evidence_marks_the_bound_qualification_review_stale_in_the_same_transaction",
-      "tests/dev/test_cp22_full_policy.py::test_bundle_activation_on_the_plane_marks_bound_approvals_stale",
-      "tests/dev/test_gate_readiness.py::test_changing_any_bound_version_marks_approvals_and_waivers_stale",
-      "tests/dev/test_spec_approval_stale_composed.py::test_superseding_a_requirement_marks_its_spec_approval_stale_in_the_same_transaction"
+      {
+       "node": "tests/dev/test_at_gate_binds_composed.py::test_at_fr_gt_05_a_new_version_of_a_bound_artifact_marks_its_approval_stale_in_the_same_transaction",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_gt05_qualification_evidence_stale.py::test_at_fr_gt_05_new_packet_evidence_marks_the_bound_qualification_review_stale_in_the_same_transaction",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp22_full_policy.py::test_bundle_activation_on_the_plane_marks_bound_approvals_stale",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_gate_readiness.py::test_changing_any_bound_version_marks_approvals_and_waivers_stale",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_spec_approval_stale_composed.py::test_superseding_a_requirement_marks_its_spec_approval_stale_in_the_same_transaction",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -8407,15 +9693,43 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_gates_api.py::test_at_design_checks_and_negative_tests_named_by_the_acceptance_tests",
-      "tests/dev/test_gate_readiness.py::test_production_ready_only_with_all_gates_l5_evidence_and_current_release_approval"
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_design_checks_and_negative_tests_named_by_the_acceptance_tests",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_gate_readiness.py::test_production_ready_only_with_all_gates_l5_evidence_and_current_release_approval",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_gate_readiness.py::test_missing_gate_evaluation_is_not_ready",
-      "tests/dev/test_gate_readiness.py::test_production_refused_when_a_production_gate_is_pending_or_failing",
-      "tests/dev/test_gate_readiness.py::test_staging_refused_when_any_pre_staging_gate_is_not_passing",
-      "tests/dev/test_gate_readiness.py::test_staging_refused_without_current_authorisation",
-      "tests/dev/test_gate_readiness.py::test_staging_refused_without_current_scope_evidence"
+      {
+       "node": "tests/dev/test_gate_readiness.py::test_missing_gate_evaluation_is_not_ready",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_gate_readiness.py::test_production_refused_when_a_production_gate_is_pending_or_failing",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_gate_readiness.py::test_staging_refused_when_any_pre_staging_gate_is_not_passing",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_gate_readiness.py::test_staging_refused_without_current_authorisation",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_gate_readiness.py::test_staging_refused_without_current_scope_evidence",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -8575,11 +9889,23 @@
       }
      ],
      "positive": [
-      "tests/dev/test_role_sandbox_at_report.py::test_the_checkpoint_kvm_cell_list_names_every_clause",
-      "tests/dev/test_role_sandbox_at_report.py::test_the_new_guest_cells_score_what_the_attempt_achieved"
+      {
+       "node": "tests/dev/test_role_sandbox_at_report.py::test_the_checkpoint_kvm_cell_list_names_every_clause",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_role_sandbox_at_report.py::test_the_new_guest_cells_score_what_the_attempt_achieved",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_role_sandbox_at_report.py::test_a_failed_or_missing_cell_fails_its_acceptance_tests"
+      {
+       "node": "tests/dev/test_role_sandbox_at_report.py::test_a_failed_or_missing_cell_fails_its_acceptance_tests",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -8668,14 +9994,38 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_fr_dt_01.py::test_at_fr_dt_01_every_core_entity_type_has_a_frozen_k5_schema",
-      "tests/dev/test_at_fr_dt_01.py::test_at_fr_dt_01_every_version_the_composed_flow_commits_conforms_to_k5",
-      "tests/dev/test_at_fr_dt_01.py::test_at_fr_dt_01_history_returns_every_prior_version_from_the_durable_store"
+      {
+       "node": "tests/dev/test_at_fr_dt_01.py::test_at_fr_dt_01_every_core_entity_type_has_a_frozen_k5_schema",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_fr_dt_01.py::test_at_fr_dt_01_every_version_the_composed_flow_commits_conforms_to_k5",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_fr_dt_01.py::test_at_fr_dt_01_history_returns_every_prior_version_from_the_durable_store",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_fr_dt_01.py::test_at_fr_dt_01_a_non_conforming_write_is_refused_on_every_path_logged_and_nothing_committed",
-      "tests/dev/test_at_fr_dt_01.py::test_at_fr_dt_01_history_refuses_an_event_altered_with_its_metadata",
-      "tests/dev/test_at_fr_dt_01.py::test_at_fr_dt_01_history_trust_anchor_probes"
+      {
+       "node": "tests/dev/test_at_fr_dt_01.py::test_at_fr_dt_01_a_non_conforming_write_is_refused_on_every_path_logged_and_nothing_committed",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_fr_dt_01.py::test_at_fr_dt_01_history_refuses_an_event_altered_with_its_metadata",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_fr_dt_01.py::test_at_fr_dt_01_history_trust_anchor_probes",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -8756,11 +10106,23 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite",
-      "tests/dev/test_trace_graph.py::test_backward_query_from_a_digest_reaches_the_approved_requirement"
+      {
+       "node": "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_trace_graph.py::test_backward_query_from_a_digest_reaches_the_approved_requirement",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite"
+      {
+       "node": "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -8890,7 +10252,11 @@
       }
      ],
      "positive": [
-      "tests/dev/test_api_cli.py::test_every_human_operation_has_a_cli_command_and_every_command_an_operation"
+      {
+       "node": "tests/dev/test_api_cli.py::test_every_human_operation_has_a_cli_command_and_every_command_an_operation",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [],
      "artefacts": [],
@@ -8945,7 +10311,11 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_project_memory_context.py::test_at_fr_kn_01_project_memory_reaches_runs_only_through_the_context_builder_of_its_own_project"
+      {
+       "node": "tests/dev/test_at_project_memory_context.py::test_at_fr_kn_01_project_memory_reaches_runs_only_through_the_context_builder_of_its_own_project",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [],
      "artefacts": [],
@@ -8999,7 +10369,11 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_gates_api.py::test_at_fr_ad_02_the_recorded_gate_selection_is_deterministic_and_carries_its_rule_version"
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_fr_ad_02_the_recorded_gate_selection_is_deterministic_and_carries_its_rule_version",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [],
      "artefacts": [],
@@ -9160,10 +10534,18 @@
       }
      ],
      "positive": [
-      "tests/dev/test_role_sandbox_at_report.py::test_the_checkpoint_kvm_cell_list_names_every_clause"
+      {
+       "node": "tests/dev/test_role_sandbox_at_report.py::test_the_checkpoint_kvm_cell_list_names_every_clause",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_role_sandbox_at_report.py::test_a_failed_or_missing_cell_fails_its_acceptance_tests"
+      {
+       "node": "tests/dev/test_role_sandbox_at_report.py::test_a_failed_or_missing_cell_fails_its_acceptance_tests",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -9285,10 +10667,18 @@
       }
      ],
      "positive": [
-      "tests/dev/test_identity_tools.py::test_cross_project_access_fails_for_every_store_call"
+      {
+       "node": "tests/dev/test_identity_tools.py::test_cross_project_access_fails_for_every_store_call",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_identity_tools.py::test_cross_project_access_fails_for_every_store_call"
+      {
+       "node": "tests/dev/test_identity_tools.py::test_cross_project_access_fails_for_every_store_call",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -9367,17 +10757,53 @@
       }
      ],
      "positive": [
-      "tests/dev/kvm_eval_trial.py::test_at_nfr_se_03_no_secret_in_a_live_agent_microvm_drives_environment_or_guest_memory",
-      "tests/dev/kvm_eval_trial.py::test_at_nfr_se_03_the_conformance_secret_probe_scans_a_live_microvm_guest_memory_included",
-      "tests/dev/test_at_secrets.py::test_at_nfr_se_03_no_secret_in_a_live_agent_sandbox_filesystem_environment_or_memory",
-      "tests/dev/test_at_secrets.py::test_at_nfr_se_03_scanner_probes",
-      "tests/dev/test_at_secrets.py::test_at_nfr_se_03_the_conformance_secret_probe_scans_a_live_sandbox_memory_included"
+      {
+       "node": "tests/dev/kvm_eval_trial.py::test_at_nfr_se_03_no_secret_in_a_live_agent_microvm_drives_environment_or_guest_memory",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/kvm_eval_trial.py::test_at_nfr_se_03_the_conformance_secret_probe_scans_a_live_microvm_guest_memory_included",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_secrets.py::test_at_nfr_se_03_no_secret_in_a_live_agent_sandbox_filesystem_environment_or_memory",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_secrets.py::test_at_nfr_se_03_scanner_probes",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_secrets.py::test_at_nfr_se_03_the_conformance_secret_probe_scans_a_live_sandbox_memory_included",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/kvm_eval_trial.py::test_at_nfr_se_03_no_secret_in_a_live_agent_microvm_drives_environment_or_guest_memory",
-      "tests/dev/test_at_secrets.py::test_at_nfr_se_03_an_unprivileged_scan_runs_as_root_through_sudo_or_fails_closed",
-      "tests/dev/test_at_secrets.py::test_at_nfr_se_03_no_secret_in_a_live_agent_sandbox_filesystem_environment_or_memory",
-      "tests/dev/test_role_sandbox_at_report.py::test_a_failed_or_missing_cell_fails_its_acceptance_tests"
+      {
+       "node": "tests/dev/kvm_eval_trial.py::test_at_nfr_se_03_no_secret_in_a_live_agent_microvm_drives_environment_or_guest_memory",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_secrets.py::test_at_nfr_se_03_an_unprivileged_scan_runs_as_root_through_sudo_or_fails_closed",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_secrets.py::test_at_nfr_se_03_no_secret_in_a_live_agent_sandbox_filesystem_environment_or_memory",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_role_sandbox_at_report.py::test_a_failed_or_missing_cell_fails_its_acceptance_tests",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -9475,13 +10901,33 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_tool_admission_composed.py::test_at_nfr_se_04_the_packaged_registry_admits_exactly_the_offered_definitions_at_load",
-      "tests/dev/test_tool_registry_composed.py::test_the_plane_allows_only_registered_tools_and_logs_every_decision"
+      {
+       "node": "tests/dev/test_at_tool_admission_composed.py::test_at_nfr_se_04_the_packaged_registry_admits_exactly_the_offered_definitions_at_load",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_tool_registry_composed.py::test_the_plane_allows_only_registered_tools_and_logs_every_decision",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_tool_admission_composed.py::test_at_nfr_se_04_a_run_offered_an_unadmitted_tool_never_starts",
-      "tests/dev/test_identity_tools.py::test_at_nfr_se_04_unregistered_or_changed_tools_denied",
-      "tests/dev/test_scripted_agent.py::test_a_run_whose_tools_the_registry_does_not_admit_never_starts"
+      {
+       "node": "tests/dev/test_at_tool_admission_composed.py::test_at_nfr_se_04_a_run_offered_an_unadmitted_tool_never_starts",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_identity_tools.py::test_at_nfr_se_04_unregistered_or_changed_tools_denied",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_scripted_agent.py::test_a_run_whose_tools_the_registry_does_not_admit_never_starts",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -9529,10 +10975,18 @@
       }
      ],
      "positive": [
-      "tests/dev/test_model_routes.py::test_at_nfr_se_05_route_per_data_class_and_private_route"
+      {
+       "node": "tests/dev/test_model_routes.py::test_at_nfr_se_05_route_per_data_class_and_private_route",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_model_routes.py::test_at_nfr_se_05_route_per_data_class_and_private_route"
+      {
+       "node": "tests/dev/test_model_routes.py::test_at_nfr_se_05_route_per_data_class_and_private_route",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -9631,10 +11085,28 @@
       }
      ],
      "positive": [
-      "tests/dev/test_identity_tools.py::test_at_nfr_se_08_signer_identities_and_isolation_check"
+      {
+       "node": "tests/dev/test_identity_tools.py::test_at_nfr_se_08_signer_identities_and_isolation_check",
+       "scenario": "chk12-passes-on-packaged-trust-zones",
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_evidence.py::test_signer_refuses_and_logs_other_identities"
+      {
+       "node": "tests/dev/test_identity_tools.py::test_at_nfr_se_08_signer_identities_and_isolation_check",
+       "scenario": "run-identity-signature-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_identity_tools.py::test_at_nfr_se_08_signer_identities_and_isolation_check",
+       "scenario": "refusal-logged-with-requester",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_evidence.py::test_signer_refuses_and_logs_other_identities",
+       "scenario": "non-signing-identities-refused-and-logged",
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -9645,7 +11117,7 @@
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_evidence.py::test_signer_authorises_each_request_by_record_type",
       "tests/dev/test_gates_composed.py::test_s1_11_gates_on_the_composed_control_plane_revocation_stale_and_expiry_job"
@@ -9685,10 +11157,18 @@
       }
      ],
      "positive": [
-      "tests/dev/test_source_track.py::test_merge_with_controller_provenance_is_allowed"
+      {
+       "node": "tests/dev/test_source_track.py::test_merge_with_controller_provenance_is_allowed",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_source_track.py::test_merge_without_provenance_is_refused"
+      {
+       "node": "tests/dev/test_source_track.py::test_merge_without_provenance_is_refused",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -9746,12 +11226,28 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_production_root.py::test_at_nfr_pr_01_07_the_production_root_composes_data_protection_and_runs_backup_and_drill",
-      "tests/dev/test_cp22d_data_protection.py::test_the_state_store_refuses_an_unclassified_write_once_data_protection_is_composed"
+      {
+       "node": "tests/dev/test_at_production_root.py::test_at_nfr_pr_01_07_the_production_root_composes_data_protection_and_runs_backup_and_drill",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp22d_data_protection.py::test_the_state_store_refuses_an_unclassified_write_once_data_protection_is_composed",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_cp22d_data_protection.py::test_the_state_store_refuses_an_unclassified_write_once_data_protection_is_composed",
-      "tests/dev/test_privacy.py::test_at_nfr_pr_01_untagged_writes_rejected"
+      {
+       "node": "tests/dev/test_cp22d_data_protection.py::test_the_state_store_refuses_an_unclassified_write_once_data_protection_is_composed",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_privacy.py::test_at_nfr_pr_01_untagged_writes_rejected",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -9802,11 +11298,23 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_data_protection_composed.py::test_at_nfr_pr_02_03_retention_hold_and_backups_on_the_composed_plane",
-      "tests/dev/test_privacy.py::test_at_nfr_pr_02_retention_proofs_and_backup_rotation"
+      {
+       "node": "tests/dev/test_at_data_protection_composed.py::test_at_nfr_pr_02_03_retention_hold_and_backups_on_the_composed_plane",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_privacy.py::test_at_nfr_pr_02_retention_proofs_and_backup_rotation",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_data_protection_composed.py::test_at_nfr_pr_02_03_retention_hold_and_backups_on_the_composed_plane"
+      {
+       "node": "tests/dev/test_at_data_protection_composed.py::test_at_nfr_pr_02_03_retention_hold_and_backups_on_the_composed_plane",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -9857,12 +11365,28 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_data_protection_composed.py::test_at_nfr_pr_02_03_retention_hold_and_backups_on_the_composed_plane",
-      "tests/dev/test_privacy.py::test_at_nfr_pr_03_legal_hold_and_crypto_shred"
+      {
+       "node": "tests/dev/test_at_data_protection_composed.py::test_at_nfr_pr_02_03_retention_hold_and_backups_on_the_composed_plane",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_privacy.py::test_at_nfr_pr_03_legal_hold_and_crypto_shred",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_data_protection_composed.py::test_at_nfr_pr_02_03_retention_hold_and_backups_on_the_composed_plane",
-      "tests/dev/test_privacy.py::test_at_nfr_pr_03_legal_hold_and_crypto_shred"
+      {
+       "node": "tests/dev/test_at_data_protection_composed.py::test_at_nfr_pr_02_03_retention_hold_and_backups_on_the_composed_plane",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_privacy.py::test_at_nfr_pr_03_legal_hold_and_crypto_shred",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -9915,12 +11439,28 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_data_protection_composed.py::test_at_nfr_pr_04_the_composed_planes_api_speaks_only_tls_1_3_and_its_store_is_sealed_per_project",
-      "tests/dev/test_at_gates_api.py::test_at_nfr_pr_04_the_k4_api_port_refuses_plaintext_and_pre_tls_1_3"
+      {
+       "node": "tests/dev/test_at_data_protection_composed.py::test_at_nfr_pr_04_the_composed_planes_api_speaks_only_tls_1_3_and_its_store_is_sealed_per_project",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_nfr_pr_04_the_k4_api_port_refuses_plaintext_and_pre_tls_1_3",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_gates_api.py::test_at_nfr_pr_04_the_k4_api_port_refuses_plaintext_and_pre_tls_1_3",
-      "tests/dev/test_privacy.py::test_at_nfr_pr_04_tls_probe_refuses_plaintext_and_pre_13"
+      {
+       "node": "tests/dev/test_at_gates_api.py::test_at_nfr_pr_04_the_k4_api_port_refuses_plaintext_and_pre_tls_1_3",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_privacy.py::test_at_nfr_pr_04_tls_probe_refuses_plaintext_and_pre_13",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -9967,7 +11507,11 @@
      ],
      "positive": [],
      "negative": [
-      "tests/dev/test_telemetry_redaction.py::test_at_nfr_pr_05_canaries_seeded_into_a_run_never_reach_stored_telemetry"
+      {
+       "node": "tests/dev/test_telemetry_redaction.py::test_at_nfr_pr_05_canaries_seeded_into_a_run_never_reach_stored_telemetry",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -10016,25 +11560,55 @@
        "id": "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp25_at_nfr_pr_06.py::test_seeded_production_data_to_a_public_route_is_refused_with_no_upstream_bytes",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "production record seeded in the prompt of a CUSTOMER_DATA-classified run; composed gateway with only a public route refuses, zero upstream bytes"
+      },
+      {
+       "id": "tests/dev/test_cp25_at_nfr_pr_06.py::test_explicit_private_route_policy_exception_allows_seeded_data_only_to_that_route",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "the SRS policy exception: the seeded prompt reaches only the private route that allows the class"
       }
      ],
      "positive": [
-      "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models"
+      {
+       "node": "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models",
+       "scenario": "customer-data-on-private-route",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp25_at_nfr_pr_06.py::test_explicit_private_route_policy_exception_allows_seeded_data_only_to_that_route",
+       "scenario": "seeded-data-forwarded-only-to-allowed-private-route",
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models"
+      {
+       "node": "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models",
+       "scenario": "public-model-refused-on-private-route",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp25_at_nfr_pr_06.py::test_seeded_production_data_to_a_public_route_is_refused_with_no_upstream_bytes",
+       "scenario": "seeded-production-data-to-public-route-refused",
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
       "asmh/security/gateway.py",
       "asmh/security/model_routes.py"
      ],
-     "builder_verdict": "PROVES",
-     "verdict_reason": "the gateway routes customer data only to the private route and pinned models (blocks it elsewhere); gateway-level AT",
+     "builder_verdict": "PARTIAL",
+     "verdict_reason": "CP25: seeded production data in a prompt is now refused on the composed gateway for a classified run (test_cp25_at_nfr_pr_06; missing/malformed class fails closed). Stays PARTIAL: production data the run does not classify and that is not personal-data shaped is not content-detected; raised as CR draft cp25-CR-DRAFT-NFR-PR-06-content-classification.md",
      "independent_verdict": null,
      "limitations": [],
-     "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition",
+     "blocked_on": "CR",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_gateway_run_budget.py::test_a_run_budget_needs_its_run_id",
       "tests/dev/test_gateway_run_budget.py::test_exhausted_run_budget_suspends_the_task_and_forwards_nothing",
@@ -10094,10 +11668,26 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_production_root.py::test_at_nfr_pr_01_07_the_production_root_composes_data_protection_and_runs_backup_and_drill",
-      "tests/dev/test_at_production_root.py::test_at_nfr_pr_07_the_production_runner_hands_its_conductor_the_backup_and_drill_jobs",
-      "tests/dev/test_restore_drill.py::test_at_nfr_pr_07_restore_into_clean_environment_reports_rpo_and_rto",
-      "tests/dev/test_restore_drill_composed.py::test_the_planes_jobs_back_up_and_the_monthly_drill_restores_into_a_clean_directory"
+      {
+       "node": "tests/dev/test_at_production_root.py::test_at_nfr_pr_01_07_the_production_root_composes_data_protection_and_runs_backup_and_drill",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_at_production_root.py::test_at_nfr_pr_07_the_production_runner_hands_its_conductor_the_backup_and_drill_jobs",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_restore_drill.py::test_at_nfr_pr_07_restore_into_clean_environment_reports_rpo_and_rto",
+       "scenario": null,
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_restore_drill_composed.py::test_the_planes_jobs_back_up_and_the_monthly_drill_restores_into_a_clean_directory",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [],
      "artefacts": [],
@@ -10191,7 +11781,11 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_core.py::test_at_nfr_re_02_lease_defaults_heartbeats_and_expiry_within_10_seconds_of_ttl"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_nfr_re_02_lease_defaults_heartbeats_and_expiry_within_10_seconds_of_ttl",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [],
      "artefacts": [],
@@ -10239,7 +11833,11 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_policy_runtime.py::test_at_nfr_pf_01_concurrent_load_on_the_phase1_bundle_meets_p95_and_p99"
+      {
+       "node": "tests/dev/test_at_policy_runtime.py::test_at_nfr_pf_01_concurrent_load_on_the_phase1_bundle_meets_p95_and_p99",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [],
      "artefacts": [],
@@ -10349,10 +11947,18 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite"
+      {
+       "node": "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite"
+      {
+       "node": "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -10406,7 +12012,11 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_core.py::test_at_nfr_au_01_chain_verification_passes_and_the_audit_retention_policy_is_configured"
+      {
+       "node": "tests/dev/test_at_core.py::test_at_nfr_au_01_chain_verification_passes_and_the_audit_retention_policy_is_configured",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [],
      "artefacts": [],
@@ -10455,10 +12065,18 @@
       }
      ],
      "positive": [
-      "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite"
+      {
+       "node": "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [
-      "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite"
+      {
+       "node": "tests/dev/test_at_eval_suite.py::test_at_eval_suite_clauses_hold_on_the_scripted_suite",
+       "scenario": null,
+       "case": null
+      }
      ],
      "artefacts": [],
      "code_paths": [
@@ -10512,7 +12130,11 @@
       }
      ],
      "positive": [
-      "tests/dev/test_k1_conformance.py::test_second_adapter_runs_through_the_unchanged_control_plane"
+      {
+       "node": "tests/dev/test_k1_conformance.py::test_second_adapter_runs_through_the_unchanged_control_plane",
+       "scenario": null,
+       "case": null
+      }
      ],
      "negative": [],
      "artefacts": [],

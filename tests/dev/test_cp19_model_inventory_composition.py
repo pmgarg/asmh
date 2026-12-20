@@ -15,6 +15,12 @@ from tests.dev.test_integration_flow import Platform
 from tests.dev.test_pi_adapter import LEDGER, LEDGER_RUN, ROUTE
 
 
+# checkpoint 24 review CP23-06 residual: every paid composition now needs a current $0 replay gate pass; these tests
+# exercise the layers below that gate with recording fakes (conftest.replay_gate_stand_in; the gate's own tests:
+# test_cp25_paid_composition_gate.py, test_cp24_replay_authority.py, test_cp22d_replay_gate.py)
+pytestmark = pytest.mark.usefixtures("replay_gate_stand_in")
+
+
 def _gateway(p, inventory):
     return p.cp.model_gateway_for(ledger_run=LEDGER_RUN, ledger=LEDGER, routes=(ROUTE,), transports={},
                                   requirements_of=lambda s: None, inventory=inventory,

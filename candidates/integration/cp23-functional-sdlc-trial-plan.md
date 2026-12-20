@@ -190,8 +190,13 @@ envelope equals the runner's copy (request id, request digest, packet digest, ki
 allowed for the kind; the signature verifies against an ACTIVE entry (identity, role, key id) of the PROTECTED
 governance ref's register (`$ASMH_REVIEWER_REGISTER`; absent, empty or revoked -> refused); the enclosed decision is
 the one sealed (digest) and verifies with the per-kind verifier for exactly the runner's packet (same signer); and the
-request id is not yet in the single-use ledger (recorded with O_EXCL before the file is placed; a second decision for
-the same request, or the same decision again, is refused). The channel then ingests the placed file as before
+request id is not yet used in the single-use ledger. Checkpoint 25 (CP24-03): the output path is checked before
+anything is recorded (an existing file or `.partial` there is refused and consumes nothing); the ledger entry
+`<request id>.used` is then a durable journal bound to the request digest, the exact decision file's digest and the
+output path, advanced RECORDED -> PUBLISHED (complete output staged, fsynced) -> CONSUMED (renamed into place, directory
+fsynced). If the import fails or the runner is killed before CONSUMED, run the SAME command with the SAME decision file
+again: it completes the delivery idempotently. Another decision file or another `--out` for that request is refused;
+after CONSUMED anything for that request is refused (replay). The channel then ingests the placed file as before
 (verified again against the register and committed state, recorded HUMAN, moved aside as `*.ingested-*`).
 
 **Rounds.** Two rounds, as before: the map first (generation 0 ends AWAITING_HUMAN with a `stakeholder-map` step),

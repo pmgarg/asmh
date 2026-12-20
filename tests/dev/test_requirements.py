@@ -368,7 +368,7 @@ def _derive_body(parent_id, parent_criteria):
 def test_design_task_cannot_submit_requirement_draft(env):
     """Proves AT-FR-RQ-11: a requirement.draft from a DESIGN task is rejected."""
     svc, *_ = env
-    with pytest.raises(PolicyDenied):
+    with pytest.raises(PolicyDenied):  # AT-FR-RQ-11: NEGATIVE design-task-draft-rejected
         svc.draft(DESIGN, body(), idempotency_key="d")
 
 

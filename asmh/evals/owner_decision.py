@@ -14,19 +14,29 @@ verifier that needs no runner state (:func:`check_request`: only the request fil
   binding, ask / map digest) and the expiry are all equal to the runner's copy (the transferred request is never
   trusted), and the inner decision verifies with the per-kind verifier for exactly that packet;
 * the expiry: the runner's own clock before the request's ``expires_at`` (at most :data:`MAX_TTL_S` after issue);
-* single use: the request id is recorded in the runner's ledger directory with O_EXCL before the decision is placed;
-  an id already there is a replay.
+* single use with durable delivery (checkpoint 25 / CP24-03): one digest-bound journal per request id in the
+  runner's ledger directory, ``<request id>.used``, created no-clobber (a second creation fails) and advanced
+  RECORDED -> PUBLISHED -> CONSUMED. The output target is checked BEFORE anything is recorded; RECORDED binds the
+  request digest, the exact envelope digest, the output path and the output bytes' digest; PUBLISHED means the
+  complete output is staged and fsynced; CONSUMED means it was renamed into place and its directory fsynced. Only
+  CONSUMED is final: an exact replay of the SAME envelope to the SAME output resumes a RECORDED or PUBLISHED journal
+  idempotently (a failed write, a stale conflict removed, a killed process); any other envelope or output for that
+  request is refused, and after CONSUMED everything for that request is refused (replay). Before, the id was recorded
+  with O_EXCL before the caller even checked its output, so a failed delivery burned the decision.
 
 No new cryptography: signatures are ``LoadedCredential.sign`` / ``ReviewerTrust.verify`` (asmh.evals.reviewers),
 digests are ``record_digest`` (RFC 8785 + SHA-256). This module holds no key and makes none.
 """
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
 import os
 import re
 import secrets
 import stat
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -185,11 +195,10 @@ def _ledger_dir(ledger: Any) -> Path:
     return d
 
 
-def import_decision(request: Mapping[str, Any], decision: Any, trust: Any, *, runner: str, ledger: Any,
-                    now: datetime | None = None) -> dict:
-    """The runner's import: ``request`` is the runner's OWN exported copy, ``decision`` the transferred envelope,
-    ``trust`` the governance register (ReviewerTrust without held keys). Returns the inner signed decision for the
-    channel's usual file (which verifies it again on ingestion); raises before anything is recorded otherwise."""
+def _verified(request: Mapping[str, Any], decision: Any, trust: Any, *, runner: str,
+              now: datetime | None) -> tuple[dict, dict, dict, dict]:
+    """Every check of an import (unchanged since checkpoint 24): register, runner, exact scope, expiry, signature, the
+    enclosed decision and its signer. Returns (request, summary, envelope body, inner decision). Writes nothing."""
     if trust is None or not callable(getattr(trust, "verify", None)):
         raise PolicyDenied("no reviewer register: an owner decision cannot be verified (fail closed)")
     try:
@@ -220,20 +229,228 @@ def import_decision(request: Mapping[str, Any], decision: Any, trust: Any, *, ru
     if (who.get("identity"), who.get("role"), who.get("key_id")) != (signer.get("identity"), signer.get("role"),
                                                                     signer.get("key_id")):
         raise PolicyDenied("the enclosed decision was signed by another key than the envelope")
-    d = _ledger_dir(ledger)
+    return r, summary, body, thaw(dict(inner))
+
+
+# ------------------------------------------------------------------------------------- durable delivery (CP24-03)
+JOURNAL_FORMAT = "asmh-owner-decision-journal/1"
+RECORDED, PUBLISHED, CONSUMED = "RECORDED", "PUBLISHED", "CONSUMED"
+_BOUND = ("request_id", "request_digest", "envelope_digest", "decision_digest", "signer", "out", "out_digest")
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+
+
+def output_bytes(inner: Mapping[str, Any]) -> bytes:
+    """The exact bytes of the decision file the channel reads (deterministic: a replay writes the same bytes)."""
+    return (json.dumps(thaw(dict(inner)), indent=1, sort_keys=True) + "\n").encode("utf-8")
+
+
+def _fsync_dir(d: Path) -> None:
+    fd = os.open(d, os.O_RDONLY)
     try:
-        fd = os.open(d / f"{r['request_id']}.used", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    except FileExistsError:
-        raise PolicyDenied(f"request {r['request_id']} was already used: a decision answers one request once "
-                           "(replay refused)") from None
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump({"request_digest": summary["request_digest"], "decision_digest": body["decision_digest"],
-                   "signer": signer, "used_at": _ts(_now(now))}, f, sort_keys=True)
-        f.flush()
-        os.fsync(f.fileno())
-    return thaw(dict(inner))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
-__all__ = ["DECISION_FORMAT", "KINDS", "MAX_TTL_S", "REQUEST_FORMAT", "REQUIREMENT_REVIEW", "STAKEHOLDER_MAP",
-           "build_request", "check_request", "confirm_with_request", "import_decision", "scope_of", "seal",
-           "summary_lines"]
+@contextmanager
+def _ledger_lock(d: Path):
+    """One import at a time per ledger (an exclusive flock on the ledger directory itself: nothing is added to it)."""
+    fd = os.open(d, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)                 # releases the lock
+
+
+def _target(out: Any) -> Path:
+    """The output file, bound to the real directory it is placed in (a relative or linked spelling of the same
+    directory is the same output; another directory is another output)."""
+    p = Path(out)
+    if p.name in ("", ".", ".."):
+        raise PolicyDenied(f"--out {out}: not a file name")
+    parent = Path(os.path.abspath(p.parent))
+    try:
+        st = os.stat(parent)
+    except OSError as e:
+        raise PolicyDenied(f"the output directory {parent} is not usable ({type(e).__name__}): nothing consumed") \
+            from None
+    if not stat.S_ISDIR(st.st_mode):
+        raise PolicyDenied(f"the output directory {parent} is not a directory: nothing consumed")
+    return Path(os.path.realpath(parent)) / p.name
+
+
+def _partial(target: Path) -> Path:
+    return target.with_name(target.name + ".partial")
+
+
+def _write_file(path: Path, data: bytes) -> None:
+    """A new file (never a link, never an existing one) holding exactly `data`, fsynced."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _holds(path: Path, data: bytes) -> bool:
+    """`path` is a regular file (not a link) holding exactly `data`."""
+    try:
+        fd = os.open(path, os.O_RDONLY | _NOFOLLOW)
+    except OSError:
+        return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        got = b""
+        while len(got) <= len(data):
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            got += chunk
+        return got == data
+    finally:
+        os.close(fd)
+
+
+def _taken(target: Path, data: bytes) -> bool:
+    """The channel took the delivered file: it moves a decision file aside once judged as
+    ``<name>.<kind>-<UTC time>-<sha256 of its bytes, 16 hex>[-n]`` (asmh.evals.review_files.move_aside)."""
+    mark = re.compile(re.escape(target.name) + r"\.[a-z]+-[0-9TZ]+-" + hashlib.sha256(data).hexdigest()[:16]
+                      + r"(-[0-9]+)?$")
+    try:
+        return any(mark.match(n) for n in os.listdir(target.parent))
+    except OSError:
+        return False
+
+
+def _journal_tmp(d: Path, rid: str) -> Path:
+    return d / f".{rid}.used.tmp-{os.getpid()}-{secrets.token_hex(4)}"
+
+
+def _put_journal(d: Path, rid: str, doc: Mapping[str, Any], *, create: bool) -> None:
+    """Write the journal whole: a private temporary file, fsynced, then linked to its name when created (fails when
+    one exists: single use) or renamed over it when advanced; then the ledger directory is fsynced. A crash leaves
+    the old journal or the new one, never a torn one (a stray temporary file is removed by the next import)."""
+    j, tmp = d / f"{rid}.used", _journal_tmp(d, rid)
+    try:
+        _write_file(tmp, json.dumps(dict(doc), sort_keys=True).encode("utf-8"))
+        if create:
+            try:
+                os.link(tmp, j)
+            except FileExistsError:
+                raise PolicyDenied(f"request {rid} was already used: a decision answers one request once "
+                                   "(replay refused)") from None
+        else:
+            os.replace(tmp, j)
+    finally:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+    _fsync_dir(d)
+
+
+def _read_journal(d: Path, rid: str) -> dict | None:
+    """The journal of `rid` (None: never recorded). An entry that is not a readable journal (a checkpoint 24 entry,
+    an empty or foreign file, a link) is a final use: refused, never treated as fresh."""
+    for stray in d.glob(f".{rid}.used.tmp-*"):          # an interrupted journal write of an earlier import
+        try:
+            os.unlink(stray)
+        except FileNotFoundError:
+            pass
+    j = d / f"{rid}.used"
+    try:
+        st = os.lstat(j)
+    except FileNotFoundError:
+        return None
+    used = f"request {rid} was already used: a decision answers one request once (replay refused)"
+    if not stat.S_ISREG(st.st_mode):
+        raise PolicyDenied(f"{used}; its ledger entry is not a regular file")
+    try:
+        doc = json.loads(j.read_bytes().decode("utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        raise PolicyDenied(f"{used}; its ledger entry is not a readable journal (fail closed)") from None
+    if not isinstance(doc, dict) or doc.get("format") != JOURNAL_FORMAT or doc.get("request_id") != rid:
+        raise PolicyDenied(used)
+    if doc.get("state") == CONSUMED:
+        raise PolicyDenied(f"{used}; it was delivered to {doc.get('out')}")
+    if doc.get("state") not in (RECORDED, PUBLISHED):
+        raise PolicyDenied(f"{used}; its journal state {doc.get('state')!r} is unknown (fail closed)")
+    return doc
+
+
+def import_decision(request: Mapping[str, Any], decision: Any, trust: Any, *, runner: str, ledger: Any,
+                    out: Any = None, now: datetime | None = None) -> dict:
+    """The runner's import: ``request`` is the runner's OWN exported copy, ``decision`` the transferred envelope,
+    ``trust`` the governance register (ReviewerTrust without held keys), ``out`` the channel's decision file. Verifies
+    everything first, then delivers the inner signed decision to ``out`` (the channel verifies it again on ingestion)
+    through the request's journal (module docstring), and returns it. A refusal before the journal records nothing; a
+    failure after it leaves the journal pending, and the exact same import resumes it. Raises when the delivery is
+    refused or not final."""
+    r, summary, body, inner = _verified(request, decision, trust, runner=runner, now=now)
+    if out is None:
+        raise PolicyDenied("an owner decision is imported only into its decision file (out): nothing recorded")
+    d = _ledger_dir(ledger)
+    target = _target(out)
+    partial = _partial(target)
+    data = output_bytes(inner)
+    rid = r["request_id"]
+    want = {"request_id": rid, "request_digest": summary["request_digest"],
+            "envelope_digest": record_digest(thaw(dict(decision))), "decision_digest": body["decision_digest"],
+            "signer": body.get("signer") or {}, "out": str(target),
+            "out_digest": "sha256:" + hashlib.sha256(data).hexdigest()}
+    with _ledger_lock(d):
+        doc = _read_journal(d, rid)
+        if doc is None:
+            # the output target is checked BEFORE anything is recorded: a conflict consumes nothing
+            for p in (target, partial):
+                if os.path.lexists(p):
+                    raise PolicyDenied(f"{p} exists: nothing consumed (move it away and run the same import again)")
+            doc = {"format": JOURNAL_FORMAT, **want, "state": RECORDED, "recorded_at": _ts(_now(now))}
+            _put_journal(d, rid, doc, create=True)
+        else:
+            off = [k for k in _BOUND if doc.get(k) != want[k]]
+            if off:
+                raise PolicyDenied(f"request {rid} is recorded for another delivery (differs in {off}): only the "
+                                   f"exact same envelope to {doc.get('out')} completes it; nothing written")
+        if doc["state"] == RECORDED:
+            if os.path.lexists(target):
+                raise PolicyDenied(f"{target} exists: not overwritten (move it away and run the same import again)")
+            if os.path.lexists(partial):
+                os.unlink(partial)                      # this journal's own interrupted staging (never published)
+            _write_file(partial, data)
+            _fsync_dir(target.parent)
+            doc = {**doc, "state": PUBLISHED, "published_at": _ts(_now(now))}
+            _put_journal(d, rid, doc, create=False)
+        # PUBLISHED: the complete output is staged; the rename into place is the delivery
+        if not os.path.lexists(partial) and not os.path.lexists(target):
+            if _taken(target, data):
+                # staged, renamed into place and since taken by the channel (moved aside under a name carrying the
+                # digest of these bytes): the delivery was committed; it is never repeated
+                _put_journal(d, rid, {**doc, "state": CONSUMED, "consumed_at": _ts(_now(now))}, create=False)
+                raise PolicyDenied(f"request {rid} was already used: its decision was delivered to {target} and has "
+                                   "since been taken by the channel (replay refused)")
+            _write_file(partial, data)                  # the staged copy was lost before its rename: stage it again
+            _fsync_dir(target.parent)
+        if os.path.lexists(partial):
+            if os.path.lexists(target):
+                raise PolicyDenied(f"{target} exists: not overwritten (move it away and run the same import again)")
+            if not _holds(partial, data):
+                os.unlink(partial)
+                _write_file(partial, data)
+            os.rename(partial, target)
+        elif not _holds(target, data):
+            raise PolicyDenied(f"{target} exists and is not this decision: not overwritten (move it away and run "
+                               "the same import again)")
+        _fsync_dir(target.parent)
+        _put_journal(d, rid, {**doc, "state": CONSUMED, "consumed_at": _ts(_now(now))}, create=False)
+    return inner
+
+
+__all__ = ["CONSUMED", "DECISION_FORMAT", "JOURNAL_FORMAT", "KINDS", "MAX_TTL_S", "PUBLISHED", "RECORDED",
+           "REQUEST_FORMAT", "REQUIREMENT_REVIEW", "STAKEHOLDER_MAP", "build_request", "check_request",
+           "confirm_with_request", "import_decision", "output_bytes", "scope_of", "seal", "summary_lines"]

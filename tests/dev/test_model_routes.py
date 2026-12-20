@@ -10,6 +10,7 @@ from asmh.core.interfaces import PolicyDenied, ValidationError
 from asmh.security.api import RESERVATION_TRIAL
 from asmh.security.gateway import GatewayConfig, Price
 from asmh.security import model_routes
+from tests.dev.provider_shapes import message_json
 from asmh.security.model_routes import (ModelRoute, RoutedGateway, RunRequirements, choose_route, redact_request,
                                         reservation_cover)
 
@@ -24,6 +25,12 @@ LEDGER = {"cap_usd": 75, "entries": [{"run": RUN, "purpose": "t", "workstream": 
                                       "usd": None}]}
 
 
+# checkpoint 24 review CP23-06 residual: every paid composition now needs a current $0 replay gate pass; these tests
+# exercise the layers below that gate with recording fakes (conftest.replay_gate_stand_in; the gate's own tests:
+# test_cp25_paid_composition_gate.py, test_cp24_replay_authority.py, test_cp22d_replay_gate.py)
+pytestmark = pytest.mark.usefixtures("replay_gate_stand_in")
+
+
 class Upstream:
     """A scripted model: declares itself unpaid (cold review 2 N2-09)."""
     paid = False
@@ -33,10 +40,11 @@ class Upstream:
 
     def __call__(self, path, headers, body):
         self.calls.append((path, headers, body))
-        # checkpoint 23 CP22-01: a protocol-complete Messages answer (it settles measured)
-        return 200, "application/json", json.dumps({"type": "message", "stop_reason": "end_turn", "usage": {
+        # checkpoint 23 CP22-01 / 25 CP24-02: a protocol-complete Messages answer in the strict shape, naming the
+        # request's model (it settles measured)
+        return 200, "application/json", message_json(body, {
             "input_tokens": 10, "output_tokens": 5, "cache_creation_input_tokens": 0,
-            "cache_read_input_tokens": 0}}).encode()
+            "cache_read_input_tokens": 0})
 
 
 class Provider(Upstream):
@@ -66,8 +74,8 @@ def test_at_nfr_se_05_route_per_data_class_and_private_route():
 def test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models():
     up = {"private": Upstream(), "public": Upstream()}
     g = RoutedGateway(RUN, RunRequirements(frozenset({"CUSTOMER_DATA"})), (PUBLIC, PRIVATE), LEDGER, up)
-    assert g.handle("/v1/messages", {}, req("local-coder-1"))[0] == 200
-    assert g.handle("/v1/messages", {}, req("claude-haiku-5-5"))[0] == 403   # the public model is not on this route
+    assert g.handle("/v1/messages", {}, req("local-coder-1"))[0] == 200  # AT-NFR-PR-06: POSITIVE customer-data-on-private-route
+    assert g.handle("/v1/messages", {}, req("claude-haiku-5-5"))[0] == 403   # the public model is not on this route | AT-NFR-PR-06: NEGATIVE public-model-refused-on-private-route
     assert len(up["private"].calls) == 1 and not up["public"].calls
 
 

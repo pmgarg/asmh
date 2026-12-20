@@ -258,10 +258,14 @@ def benchmark_gateway(cfg: GatewayConfig, reservation: str, ledger_path: Path, t
     """B's RoutedGateway for one paid benchmark gateway (budget cfg.budget_usd, at most the reservation): before every
     call the reservation is re-read from `ledger_path` under the BENCHMARK purpose and claimed for this process.
     Cold review 1 C1-02: never composed in a process that has not passed the execution identity check
-    (`require_paid_identity`; asmh.evals.execution_identity.verified_identity), whichever entry point drives it."""
+    (`require_paid_identity`; asmh.evals.execution_identity.verified_identity), whichever entry point drives it.
+    Checkpoint 24 review CP23-06: nor without a current replay gate pass bound to `reservation` (require_replay_gate)."""
     if EI.verified_identity() is None:
         raise SystemExit("refused: this process never passed the execution identity check (require_paid_identity, "
                          "CP21-04): no paid benchmark gateway is composed; nothing was spent")
+    # checkpoint 24 review, CP23-06 residual: the replay gate at the composition itself (not only at `trial` and
+    # pipeline_baseline's main), bound to the reservation this gateway spends; B's RoutedGateway re-checks it
+    require_replay_gate(reservation)
     if not 0 < cfg.budget_usd <= MAX_RUN_USD:
         raise SystemExit(f"refused: a benchmark gateway budget must be in (0, {MAX_RUN_USD}]")
     route = ModelRoute(route_name, cfg, _BENCH_CLASSES, "UNDECLARED", False, 36500)

@@ -60,7 +60,7 @@ def test_behaviour_adding_child_is_approved_only_through_bs_spec_approval(store)
     child = p.req.derive(task, body(parent, []), idempotency_key="derive-1")
     c = p.proj("requirement", child)
     assert c.state == "DRAFT" and c.data["needs_spec_approval"] is True
-    with pytest.raises(PreconditionFailed):
+    with pytest.raises(PreconditionFailed):  # AT-FR-RQ-11: NEGATIVE child-unapproved-before-spec-approval
         p.fire("requirement", child, "Q06")                                     # C's guard: not within scope
     assert p.req.submit_spec(child, review=REVIEW, elicitation_report=None, idempotency_key="cs") == "PROPOSED"
     apr = p.proj("requirement", child).data["pending_spec_approval"]           # B's approval, same transaction
@@ -74,7 +74,7 @@ def test_behaviour_adding_child_is_approved_only_through_bs_spec_approval(store)
     quality_review(p)                                                          # human REQUIREMENT_REVIEW of the set
     p.grant(apr, OWNER)
     p.fire("requirement", child, "Q02")
-    assert p.state("requirement", child) == "APPROVED"
+    assert p.state("requirement", child) == "APPROVED"  # AT-FR-RQ-11: POSITIVE child-approved-through-spec-approval
 
 
 def test_child_within_scope_waits_for_the_independent_scope_review(store):
@@ -86,7 +86,7 @@ def test_child_within_scope_waits_for_the_independent_scope_review(store):
     c = p.proj("requirement", child)
     assert c.data["needs_spec_approval"] is False and c.data["scope_job"]
     assert p.jobs.ordered[-1] == ({"type": "requirement", "id": child}, "derivation_scope")
-    with pytest.raises(PreconditionFailed):
+    with pytest.raises(PreconditionFailed):  # AT-FR-RQ-11: NEGATIVE in-scope-child-refused-before-review
         p.eng.transition(Command("requirement", child, "Q06", c.version, SVC, "q06-early", p.prj))
-    assert p.req.record_scope_review(child, verdict="PASS", review_ref="rev-1", calibrated=True,
+    assert p.req.record_scope_review(child, verdict="PASS", review_ref="rev-1", calibrated=True,  # AT-FR-RQ-11: POSITIVE in-scope-child-approved-after-review-job
                                      idempotency_key="q06") == "APPROVED"

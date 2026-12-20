@@ -21,6 +21,7 @@ from asmh.security.api import (RESERVATION_TRIAL, Budget, ModelRoute, RunRequire
                                reservation_continuation_of)
 from asmh.security.gateway import GatewayConfig, Price, worst_case_usd
 from asmh.security import reservation_rules as R
+from tests.dev.provider_shapes import message_json
 from tests.dev.test_cp20_trial_identity import (PRJ, RES, carry_bytes, env, runner_key_file,  # noqa: F401
                                                 suspended)
 from tests.dev.test_cp20_trial_identity import resume as tr_resume
@@ -29,6 +30,12 @@ ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "tools/trial_allowance.py"
 TRIAL_P = "real-model composed development run (tests/dev/kvm_real_model_trial.py, workflow real-model-trial.yml)"
 MODEL = "claude-haiku-5-5"
+
+
+# checkpoint 24 review CP23-06 residual: every paid composition now needs a current $0 replay gate pass; these tests
+# exercise the layers below that gate with recording fakes (conftest.replay_gate_stand_in; the gate's own tests:
+# test_cp25_paid_composition_gate.py, test_cp24_replay_authority.py, test_cp22d_replay_gate.py)
+pytestmark = pytest.mark.usefixtures("replay_gate_stand_in")
 
 
 def t(run, reserved, usd=None):
@@ -122,10 +129,11 @@ class Upstream:
 
     def __call__(self, path, headers, body):
         self.calls += 1
-        # checkpoint 23 CP22-01: a protocol-complete Messages answer (it settles measured)
-        return 200, "application/json", json.dumps({"type": "message", "stop_reason": "end_turn", "usage": {
+        # checkpoint 23 CP22-01 / 25 CP24-02: a protocol-complete Messages answer in the strict shape, naming the
+        # request's model (it settles measured)
+        return 200, "application/json", message_json(body, {
             "input_tokens": 50, "output_tokens": self.out, "cache_creation_input_tokens": 0,
-            "cache_read_input_tokens": 0}}).encode()
+            "cache_read_input_tokens": 0})
 
 
 def paid_route(budget_usd: float) -> ModelRoute:

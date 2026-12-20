@@ -70,10 +70,12 @@ def output_tokens(events: list[dict[str, Any]]) -> int:
     return max(5, -(-n // OUTPUT_BYTES_PER_TOKEN))
 
 
-def turn_events(turn: dict[str, Any], n: int) -> list[dict[str, Any]]:
-    """One assistant message as Anthropic Messages stream events: tool_use blocks, then an optional text block."""
+def turn_events(turn: dict[str, Any], n: int, model: str = "scripted") -> list[dict[str, Any]]:
+    """One assistant message as Anthropic Messages stream events: tool_use blocks, then an optional text block.
+    `model`: the model the answer names; a provider names the model the request asked for (checkpoint 25 CP24-02:
+    B's gateway settles measured only then), so ScriptedAgent.answer passes the request's."""
     ev = [{"type": "message_start", "message": {"id": f"msg_{n}", "type": "message", "role": "assistant",
-                                                "model": "scripted", "content": [], "stop_reason": None,
+                                                "model": model, "content": [], "stop_reason": None,
                                                 "stop_sequence": None,
                                                 "usage": {"input_tokens": 10, "output_tokens": 1,
                                                           "cache_creation_input_tokens": 0,
@@ -95,6 +97,12 @@ def turn_events(turn: dict[str, Any], n: int) -> list[dict[str, Any]]:
     ev += [{"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None},
             "usage": {"output_tokens": output_tokens(ev)}}, {"type": "message_stop"}]
     return ev
+
+
+def _model(req: dict[str, Any]) -> str:
+    """The model the request asked for (echoed in the answer, as a provider does), else "scripted"."""
+    m = req.get("model")
+    return m if isinstance(m, str) and m else "scripted"
 
 
 def _text(content: Any) -> str:
@@ -215,7 +223,7 @@ class ScriptedAgent:
         n = sum(1 for x in req.get("messages", []) if x.get("role") == "assistant")
         if m is None:
             turn = {"text": "No task named in the prompt: nothing to do."}
-            return turn_events(turn, n)
+            return turn_events(turn, n, _model(req))
         kind, task_id = m.group(1), m.group(2)
         with self._lock:
             if (kind, task_id) not in self._plans:
@@ -224,7 +232,7 @@ class ScriptedAgent:
         turn = self._turn(actions, n, _tool_results(req))
         with self._lock:
             self.runs.setdefault(task_id, []).append(turn)
-        return turn_events(turn, n)
+        return turn_events(turn, n, _model(req))
 
     @staticmethod
     def _turn(actions: list[Action], n: int, results: dict[str, str]) -> dict[str, Any]:

@@ -31,6 +31,7 @@ from asmh.security import reservation_rules as R
 from asmh.security.api import (RESERVATION_BENCHMARK, RESERVATION_SMOKE, RESERVATION_TRIAL, Budget, ModelRoute,
                                RoutedGateway, RunRequirements)
 from asmh.security.gateway import GatewayConfig, ModelGateway, Price, worst_case_usd
+from tests.dev.provider_shapes import message_json
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL, MODEL_B = "claude-haiku-5-5", "claude-sonnet-5-5"
@@ -39,6 +40,12 @@ TRIAL_P = "real-model composed development run (tests/dev/kvm_real_model_trial.p
 SMOKE_P = "S1.6.2 real-model Pi smoke (tools/pi_smoke.py, claude-haiku-5-5, workflow pi-smoke.yml)"
 BENCH_P = "phase 1 benchmark arms A-F, batch 1 (asmh/evals/arm_runner.py)"
 SRC = frozenset({"SOURCE_CODE"})
+
+
+# checkpoint 24 review CP23-06 residual: every paid composition now needs a current $0 replay gate pass; these tests
+# exercise the layers below that gate with recording fakes (conftest.replay_gate_stand_in; the gate's own tests:
+# test_cp25_paid_composition_gate.py, test_cp24_replay_authority.py, test_cp22d_replay_gate.py)
+pytestmark = pytest.mark.usefixtures("replay_gate_stand_in")
 
 
 def entry(run, reserved, usd=None, ws="A", purpose=TRIAL_P):
@@ -75,10 +82,11 @@ class Provider:
             assert self.gate.wait(30)
         if self.fail:
             raise ConnectionResetError("provider connection dropped")
-        # checkpoint 23 CP22-01: a protocol-complete Messages answer (it settles measured)
-        return 200, "application/json", json.dumps({"type": "message", "stop_reason": "end_turn", "usage": {
+        # checkpoint 23 CP22-01 / 25 CP24-02: a protocol-complete Messages answer in the strict shape, naming the
+        # request's model (it settles measured)
+        return 200, "application/json", message_json(body, {
             "input_tokens": self.inp, "output_tokens": self.out, "cache_creation_input_tokens": 0,
-            "cache_read_input_tokens": 0}}).encode()
+            "cache_read_input_tokens": 0})
 
 
 def route(budget=0.05, name="anthropic", host="api.anthropic.com", prices=None, classes=SRC) -> ModelRoute:
@@ -395,6 +403,8 @@ from pathlib import Path
 from asmh.core.interfaces import PolicyDenied
 from asmh.security.api import RESERVATION_TRIAL, ModelRoute, RoutedGateway, RunRequirements
 from asmh.security.gateway import GatewayConfig, Price
+from asmh.evals import replay_gate as RG    # the parent test's stand-in for a current replay gate pass (conftest.replay_gate_stand_in)
+RG.require_gate_pass = lambda **kw: {"stand-in": "current replay gate pass", "reservation": kw.get("reservation")}
 from asmh.security import reservation_registry as RR
 RR.WITNESS_ROOT = Path(os.environ["CP22_TEST_WITNESS_ROOT"])    # this test's witness root (tests/dev/conftest.py)
 run, gov, calls, then = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
@@ -404,8 +414,9 @@ def provider(path, headers, body):
         f.write("call\n")
     if then == "crash":
         os.kill(os.getpid(), signal.SIGKILL)
-    return 200, "application/json", json.dumps({"type": "message", "stop_reason": "end_turn", "usage": {
-        "input_tokens": 3, "output_tokens": 6000, "cache_creation_input_tokens": 0,
+    return 200, "application/json", json.dumps({"id": "msg_1", "type": "message", "role": "assistant",
+        "model": json.loads(body)["model"], "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn",
+        "stop_sequence": None, "usage": {"input_tokens": 3, "output_tokens": 6000, "cache_creation_input_tokens": 0,
         "cache_read_input_tokens": 0}}).encode()
 
 route = ModelRoute("anthropic", GatewayConfig("api.anthropic.com", {"claude-haiku-5-5": Price(1.0, 5.0)}, 0.05,

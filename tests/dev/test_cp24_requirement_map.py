@@ -2,7 +2,7 @@
 
 Every test builds a small, real repository (git, a frozen RTM / AT catalogue / backlog, a traceability register, test
 files, an explicit mapping, JUnit execution records and change requests) and points tools/requirement_checklist.py at
-it. DONE is VALIDATED: an explicitly mapped test function, executed and passed on the exact candidate commit/tree, at the
+it. BUILDER_VALIDATED (CP25; DONE additionally needs the signed independent verdict, test_cp25_requirement_semantics.py): an explicitly mapped test function, executed and passed on the exact candidate commit/tree, at the
 level the AT requires, with a positive and a negative case and a builder verdict. Everything else fails closed with a
 reason. Reviewer's synthetic checks: X (ready story + absent story), Y (ready story + unrelated test + globally
 mentioned AT), Z (incomplete S1.15.2 + draft-only deferral)."""
@@ -35,16 +35,19 @@ PASS = {"FR-XX-01": "A direct write is denied and logged; a valid Proposal is co
         "FR-XX-02": "Every decision has an event.", "FR-XX-03": "Baselines 1 to 3 are re-measured.",
         "FR-XX-04": "Measured overhead below 10% on the eval suite."}
 TEST_FILE = '''"""Header naming AT-FR-XX-02 and AT-FR-XX-03 (a file header proves nothing)."""
+from asmh.plane import ControlPlane
 
 
 def test_at_fr_xx_01_valid_proposal_is_committed():
     """Proves AT-FR-XX-01 (composed): a valid proposal is committed."""
-    assert True
+    plane = ControlPlane()
+    assert plane.commit("valid") == "committed"  # AT-FR-XX-01: POSITIVE valid-proposal-committed
 
 
 def test_at_fr_xx_01_direct_write_is_refused():
     """Proves AT-FR-XX-01 (composed): a direct write is denied and logged."""
-    assert True
+    plane = ControlPlane()
+    assert plane.write("direct") == "denied"  # AT-FR-XX-01: NEGATIVE direct-write-denied
 
 
 def test_unrelated_helper_behaviour():
@@ -54,8 +57,10 @@ def test_unrelated_helper_behaviour():
 
 def test_overhead_formula_component():
     """Proves AT-FR-XX-04 (component): the overhead calculation of a constructed trace."""
-    assert True
+    assert round(0.05, 2) < 0.1  # AT-FR-XX-04: POSITIVE overhead-below-ten-percent
 '''
+# CP25 (CP24-01): the synthetic production composition root the COMPOSED tests above use
+PLANE = "class ControlPlane:\n    def commit(self, p):\n        return 'committed'\n\n    def write(self, w):\n        return 'denied'\n"
 
 
 def _git(root: Path, *a: str) -> str:
@@ -83,12 +88,17 @@ def _node(fn: str, level: str = "COMPOSED", basis: str = "REFERENCES_AT", **kw) 
     return {"id": f"tests/dev/test_x.py::{fn}", "basis": basis, "level": level, **kw}
 
 
+def _ev(node: str, scenario: str | None, case: str | None = None) -> dict:
+    """CP25 (CP24-01): a positive/negative case names the test node AND its marked assertion (scenario)."""
+    return {"node": node, "scenario": scenario, "case": case}
+
+
 def _at(rid: str, method: str = "Test", nodes=(), pos=(), neg=(), req="COMPOSED", prov=None, verdict="PROVES",
         **kw) -> dict:
     kind = {"Test": "TEST", "Analysis": "ANALYSIS"}[method]
     return {"id": "AT-" + rid, "method": method, "pass_condition": PASS[rid], "evidence_kind": kind,
             "required_level": req, "provided_level": prov, "nodes": list(nodes),
-            "positive": list(pos), "negative": list(neg), "artefacts": [], "code_paths": ["asmh/x.py"],
+            "positive": list(pos), "negative": list(neg), "artefacts": [], "code_paths": ["asmh/x.py", "asmh/plane.py"],
             "builder_verdict": verdict, "verdict_reason": "read the test against the pass condition" if verdict != "UNREVIEWED" else "",
             "independent_verdict": None, "limitations": [], "blocked_on": None, **kw}
 
@@ -98,8 +108,9 @@ def good_map() -> dict:
     n = "tests/dev/test_x.py::test_at_fr_xx_01_direct_write_is_refused"
     rows = [
         {"requirement": "FR-XX-01", "clause": REQS[0][1], "mandatory": True, "stories": ["S1.1.1"],
-         "acceptance_tests": [_at("FR-XX-01", nodes=[_node(p.split("::")[1]), _node(n.split("::")[1])], pos=[p],
-                                  neg=[n], prov="COMPOSED")], "deferral": None},
+         "acceptance_tests": [_at("FR-XX-01", nodes=[_node(p.split("::")[1]), _node(n.split("::")[1])],
+                                  pos=[_ev(p, "valid-proposal-committed")], neg=[_ev(n, "direct-write-denied")],
+                                  prov="COMPOSED")], "deferral": None},
         {"requirement": "FR-XX-02", "clause": REQS[1][1], "mandatory": False, "stories": ["S1.1.2"],
          "acceptance_tests": [_at("FR-XX-02", verdict="UNREVIEWED")], "deferral": None},
         {"requirement": "FR-XX-03", "clause": REQS[2][1], "mandatory": False, "stories": ["S1.15.2"],
@@ -107,10 +118,12 @@ def good_map() -> dict:
         {"requirement": "FR-XX-04", "clause": REQS[3][1], "mandatory": False, "stories": ["S1.1.2"],
          "acceptance_tests": [_at("FR-XX-04", method="Analysis", req="REAL", prov="COMPONENT",
                                   nodes=[_node("test_overhead_formula_component", level="COMPONENT")],
-                                  pos=["tests/dev/test_x.py::test_overhead_formula_component"], neg=[])],
+                                  pos=[_ev("tests/dev/test_x.py::test_overhead_formula_component",
+                                           "overhead-below-ten-percent")], neg=[])],
          "deferral": None},
     ]
-    return {"format": "asmh-requirement-map/1", "version": 1, "phase": "1", "rows": rows}
+    return {"format": "asmh-requirement-map/2", "version": 1, "phase": "1", "rows": rows,
+            "composition_roots": ["asmh.plane:ControlPlane"]}
 
 
 class Repo:
@@ -125,6 +138,7 @@ class Repo:
             "  - id: E1.15\n    stories:\n    - id: S1.15.2\n", encoding="utf-8")
         (root / "asmh").mkdir()
         (root / "asmh/x.py").write_text("X = 1\n", encoding="utf-8")
+        (root / "asmh/plane.py").write_text(PLANE, encoding="utf-8")
         (root / "tests/dev").mkdir(parents=True)
         (root / "tests/dev/test_x.py").write_text(TEST_FILE, encoding="utf-8")
         integ = root / "candidates/integration"
@@ -144,6 +158,7 @@ class Repo:
                           ("MAP", "candidates/integration/phase1-requirement-map.json"),
                           ("EXECUTION", "candidates/integration/phase1-requirement-execution.json"),
                           ("CR_DIR", "governance/change-requests"),
+                          ("REVIEWER_REGISTER", "governance/reviewers/register.json"),
                           ("AT_CATALOGUE", "design/baseline/09-acceptance-tests.md"),
                           ("BACKLOG", "design/baseline/tools/source-data/backlog.yaml")):
             monkeypatch.setattr(RC, name, root / rel if rel else root, raising=False)
@@ -230,7 +245,8 @@ def repo(tmp_path, monkeypatch):
 
 
 def _not_done(row: dict) -> None:
-    assert row["status"] not in ("DONE", "VALIDATED", "DEFERRED", "ACCEPTED"), row
+    assert row["status"] not in ("DONE", "VALIDATED", "BUILDER_VALIDATED", "INDEPENDENTLY_VERIFIED", "DEFERRED",
+                                 "ACCEPTED"), row
     assert row["reasons"] if "reasons" in row else row["open_reasons"], row
 
 
@@ -239,7 +255,8 @@ def _not_done(row: dict) -> None:
 def test_positive_exact_mapped_executed_test_is_validated_and_counted_done(repo):
     repo.ingest(repo.junit(BOTH))
     r = repo.rows()["FR-XX-01"]
-    assert r["status"] == "VALIDATED" and r["reached"] == "VALIDATED" and r["blocked_on"] is None, r
+    # CP25 (CP24-01): the builder's complete claim is BUILDER_VALIDATED, waiting on the independent verdict (REVIEW)
+    assert r["status"] == "BUILDER_VALIDATED" and r["reached"] == "BUILDER_VALIDATED" and r["blocked_on"] == "REVIEW", r
     at = r["acceptance_tests"][0]
     assert at["executed_nodes"] == sorted(f"tests/dev/test_x.py::{f}" for f in BOTH)
     assert at["provided_level"] == "COMPOSED" and at["required_level"] == "COMPOSED"
@@ -248,7 +265,8 @@ def test_positive_exact_mapped_executed_test_is_validated_and_counted_done(repo)
     assert rec["source"] == "CI" and rec["ci"]["artifact_digest"].startswith("sha256:")   # CP24: was LOCAL;
     assert rec["verification"] == "CI (verify with tools/requirement_execution.py verify-ci)"  # now only CI validates
     c = RC.counts(list(repo.rows().values()))
-    assert c["all"]["VALIDATED"] == 1 and c["all"]["DONE"] == 1 and sum(c["all"][t] for t in RC.STATUSES) == 4
+    assert c["all"]["BUILDER_VALIDATED"] == 1 and sum(c["all"][t] for t in RC.STATUSES) == 4
+    assert c["all"]["DONE"] == c["all"]["INDEPENDENTLY_VERIFIED"] == 0   # CP25: DONE needs a signed verdict
     assert "ACCEPTED" not in RC.STATUSES
 
 
@@ -261,9 +279,9 @@ def test_evidence_recorded_before_the_outputs_commit_still_binds_the_candidate(r
     assert RE.provenance(repo.root)["asmh.dirty"] == "false"
     repo.ingest(repo.junit(BOTH))
     assert RE.provenance(repo.root)["asmh.dirty"] == "false"   # the record written by ingest is an output too
-    assert repo.rows()["FR-XX-01"]["status"] == "VALIDATED"
+    assert repo.rows()["FR-XX-01"]["status"] == "BUILDER_VALIDATED"
     repo.commit("checklist outputs only")             # only the evidence/output files change: same code tree
-    assert repo.rows()["FR-XX-01"]["status"] == "VALIDATED"
+    assert repo.rows()["FR-XX-01"]["status"] == "BUILDER_VALIDATED"
     (repo.root / "asmh/x.py").write_text("X = 5\n", encoding="utf-8")
     assert RE.provenance(repo.root)["asmh.dirty"] == "true"    # a code change is not an output
 
@@ -436,7 +454,7 @@ def test_component_evidence_where_composed_or_real_is_required_is_not_validated(
     m["rows"][0]["acceptance_tests"][0]["provided_level"] = "COMPOSED"   # a claim above what the nodes give
     repo.write_map(m)
     r = repo.rows()["FR-XX-01"]
-    assert any("claims" in x for x in r["reasons"]) and r["status"] != "VALIDATED", r
+    assert any("claims" in x for x in r["reasons"]) and r["status"] not in ("BUILDER_VALIDATED", "INDEPENDENTLY_VERIFIED"), r
 
 
 def test_real_level_with_only_a_component_double_is_blocked_on_kvm(repo):
@@ -643,7 +661,7 @@ def test_the_reviewers_six_sampled_rows_have_an_explicit_builder_verdict_and_are
         assert at["builder_verdict"] in ("PARTIAL", "DOES_NOT_PROVE") and len(at["verdict_reason"]) > 40, rid
     live = {r["requirement"]: r for r in RC.checklist("1")}
     for rid in ("NFR-PF-02", "NFR-SE-02", "NFR-SE-05", "FR-RT-09", "NFR-SE-09", "FR-GT-01"):
-        assert live[rid]["status"] != "VALIDATED", rid
+        assert live[rid]["reached"] not in ("BUILDER_VALIDATED", "INDEPENDENTLY_VERIFIED"), rid
 
 
 def test_no_hardcoded_deferral_remains():

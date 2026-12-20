@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Explicit requirement -> acceptance test -> evidence mapping of one phase (checkpoint 23 review CP23-01).
 
-The mapping file (candidates/integration/phase1-requirement-map.json, format `asmh-requirement-map/1`) is the ONLY
+The mapping file (candidates/integration/phase1-requirement-map.json, format `asmh-requirement-map/2`) is the ONLY
 source of "which test proves which acceptance test" for tools/requirement_checklist.py. Nothing is grepped at
 checklist time: a mention of an AT id in a comment, a file header, a register or a docstring of an unrelated function
 proves nothing.
@@ -19,7 +19,12 @@ Per AT the entry records:
   required_level    COMPONENT, COMPOSED (the production ControlPlane call path) or REAL (real runtime: microVM/KVM,
                     real model, real repository settings)
   provided_level    the level the mapped evidence actually provides (never above what the nodes do)
-  positive / negative   node ids of the accepting and the refusing cases
+  positive / negative   the accepting and the refusing cases, each {node, scenario, case}: the test node, the scenario
+                    slug of ONE marked assertion in it (`# AT-..: POSITIVE|NEGATIVE <scenario>`; null = not identified,
+                    never enough to validate) and the exact case id of a parametrised node (format 2, CP24-01; see
+                    "proof semantics" below)
+  composition_roots (map level) the production composition-root symbols ("module:Symbol") a COMPOSED/REAL node's
+                    test must reach (effective_level)
   code_paths        production files exercised
   builder_verdict   PROVES | PARTIAL | DOES_NOT_PROVE | UNREVIEWED, with `verdict_reason`
   independent_verdict   always null here: only the independent reviewer sets it (ACCEPTED is never a builder value)
@@ -36,9 +41,11 @@ import argparse
 import ast
 import csv
 import hashlib
+import io
 import json
 import re
 import sys
+import tokenize
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,7 +53,7 @@ RTM = ROOT / "design/baseline/07-rtm.csv"
 AT_CATALOGUE = ROOT / "design/baseline/09-acceptance-tests.md"
 BACKLOG = ROOT / "design/baseline/tools/source-data/backlog.yaml"
 MAP = ROOT / "candidates/integration/phase1-requirement-map.json"
-FORMAT = "asmh-requirement-map/1"
+FORMAT = "asmh-requirement-map/2"
 TEST_ROOTS = ("tests", "acceptance")
 COLLECTED = ("tests/dev", "acceptance")       # pytest testpaths (pyproject) run by tools/run_tests.py in CI
 AT_RE = re.compile(r"AT-(?:FR|NFR)-[A-Z]+-[0-9]+[a-z]?")
@@ -89,10 +96,17 @@ def _strings(node: ast.AST) -> list[str]:
     return [n.value for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
 
 
+def _is_parametrize(dec: ast.AST) -> bool:
+    d = dec.func if isinstance(dec, ast.Call) else dec
+    return isinstance(d, ast.Attribute) and d.attr == "parametrize" or isinstance(d, ast.Name) and d.id == "parametrize"
+
+
 def test_functions(root: Path = ROOT, roots=TEST_ROOTS) -> dict[str, dict]:
     """Every test function (module level or in a Test* class) under the test roots: node id -> facts.
     `ats` = AT ids named by the function itself (its name, its docstring or a string in its body); comments and the
-    module docstring are not part of it. `collected` = pytest collects it in CI (tests/dev or acceptance, test_*.py)."""
+    module docstring are not part of it. `collected` = pytest collects it in CI (tests/dev or acceptance, test_*.py).
+    `parametrized` = a parametrize decorator on the function or its Test* class (a fixture with params is found from
+    the CI results instead: see assess_evidence)."""
     out: dict[str, dict] = {}
     for tr in roots:
         base = root / tr
@@ -106,17 +120,19 @@ def test_functions(root: Path = ROOT, roots=TEST_ROOTS) -> dict[str, dict]:
                 continue
             collected = p.name.startswith("test_") and any(rel.startswith(c + "/") for c in COLLECTED)
 
-            def visit(body, prefix):
+            def visit(body, prefix, cls_param):
                 for n in body:
                     if isinstance(n, ast.ClassDef) and n.name.startswith("Test"):
-                        visit(n.body, prefix + [n.name])
+                        visit(n.body, prefix + [n.name], cls_param or any(_is_parametrize(d) for d in n.decorator_list))
                     elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test_"):
                         doc = ast.get_docstring(n) or ""
                         ats = _at_from_name(n.name) | set(AT_RE.findall(" ".join(_strings(n))))
                         out["::".join([rel, *prefix, n.name])] = {
                             "file": rel, "function": n.name, "ats": sorted(ats), "doc": doc,
-                            "collected": collected, "line": n.lineno}
-            visit(tree.body, [])
+                            "collected": collected, "line": n.lineno, "end_line": n.end_lineno,
+                            "qualname": [*prefix, n.name], "params": [a.arg for a in n.args.args],
+                            "parametrized": cls_param or any(_is_parametrize(d) for d in n.decorator_list)}
+            visit(tree.body, [], False)
     return out
 
 
@@ -163,8 +179,10 @@ def seed(phase: str = "1") -> dict:
                 "required_level": "COMPONENT", "provided_level": None,
                 "nodes": [{"id": n, "basis": "REFERENCES_AT", "level": level_hint(funcs[n]),
                            "polarity": polarity(funcs[n])} for n in nodes],
-                "positive": [n for n in nodes if polarity(funcs[n]) == "positive"],
-                "negative": [n for n in nodes if polarity(funcs[n]) == "negative"],
+                "positive": [{"node": n, "scenario": None, "case": None} for n in nodes
+                             if polarity(funcs[n]) == "positive"],
+                "negative": [{"node": n, "scenario": None, "case": None} for n in nodes
+                             if polarity(funcs[n]) == "negative"],
                 "artefacts": [], "code_paths": [], "builder_verdict": "UNREVIEWED", "verdict_reason": "",
                 "independent_verdict": None, "limitations": [], "blocked_on": None})
         rows.append({"requirement": r["req_id"], "clause": r["requirement"], "mandatory": r["mc"] == "Yes",
@@ -305,14 +323,24 @@ def validate_at(a: dict, frozen_at: dict, funcs: dict, root: Path) -> list[str]:
     if claim in LEVELS and (not lv or LEVELS.index(claim) > max(LEVELS.index(x) for x in lv)):
         e.append(f"provided level {claim} claims more than its nodes give "
                  f"({max(lv, key=LEVELS.index) if lv else 'no node'})")
-    for pol in ("positive", "negative"):
-        for x in a.get(pol) or []:
-            if x not in ids:
-                e.append(f"{pol} case {x} is not one of the mapped nodes")
+    e.extend(evidence_errors(a, funcs, root))
     for art in a.get("artefacts") or []:
-        if not isinstance(art, dict) or not art.get("path"):
+        measured = isinstance(art, dict) and art.get("kind") == "MEASURED_DATA"
+        if not isinstance(art, dict) or not (art.get("path") or measured):
             e.append(f"malformed artefact {str(art)[:60]}")
             continue
+        if measured:
+            # the producing STEP, never a run (the run follows the map's commit); the checklist finds the member in
+            # the candidate's digest-checked artifact and records its digest; path + sha256, when given, must match
+            pb = art.get("produced_by")
+            if not isinstance(pb, dict) or \
+                    any(not isinstance(pb.get(k), str) or not pb[k] for k in ("workflow", "artifact_name", "member")):
+                e.append(f"measured data {art.get('path')} names no producing CI/KVM step (produced_by: the workflow, "
+                         "its artifact name and the artifact member that holds the measured data)")
+            if bool(art.get("path")) != bool(art.get("sha256")):
+                e.append(f"measured data {art.get('path')}: give both path and sha256 of the stored copy, or neither")
+            if not art.get("path"):
+                continue
         p = (root / art["path"]).resolve()
         if not p.is_relative_to(root.resolve()) or not p.is_file():
             e.append(f"artefact {art['path']} is not a file in the tree")
@@ -324,6 +352,336 @@ def validate_at(a: dict, frozen_at: dict, funcs: dict, root: Path) -> list[str]:
         if not (root / c).exists():
             e.append(f"code path {c} does not exist")
     return e
+
+
+# ------------------------------------------------------------------------------------------------ proof semantics
+# Checkpoint 24 review CP24-01: a builder label (REAL, positive, negative) is not evidence. What the checklist now
+# checks in the test SOURCE (format asmh-requirement-map/2):
+#   * every positive / negative case is {"node", "scenario", "case"}: a mapped test node, the scenario slug of ONE
+#     assertion inside that function, and (for a parametrised node) the exact case id. The assertion is identified by
+#     a marker in a comment on a line of the assertion statement itself (anywhere in the comment):
+#         assert outcome == "DENY"          # AT-FR-CP-01: NEGATIVE direct-store-write-denied
+#         with pytest.raises(PolicyDenied):  # AT-FR-CP-01: NEGATIVE evidence-store-write-refused
+#     An assertion statement is an `assert` (not of a constant) or a `with pytest.raises(...)` header, in the function
+#     or in a nested def the function calls by name; a marker on any other line (a docstring, a call, a nested def that
+#     is never called, the with body) identifies nothing. Positive and negative cases
+#     must name DIFFERENT assertion statements: one test may carry both polarities only through distinct, separately
+#     marked assertions. A bare node id string names no assertion and is refused.
+#   * a node's COMPOSED / REAL level counts only when the test composes the production entry: the function (its body,
+#     a fixture it requests, or a module-level helper it calls, transitively through tests.* helper modules) uses a
+#     production composition-root symbol listed in the map's `composition_roots` ("module:Symbol"). A module-level
+#     declaration or a docstring proves nothing. REAL further needs a passing KVM record (see effective_level).
+MARKER_RE = re.compile(r"(?<![A-Za-z0-9-])(AT-(?:FR|NFR)-[A-Z]+-[0-9]+[a-z]?): (POSITIVE|NEGATIVE) "
+                       r"([a-z0-9][a-z0-9-]{2,80})(?![a-z0-9-])")
+SCENARIO_RE = re.compile(r"[a-z0-9][a-z0-9-]{2,80}")
+POLARITY = {"positive": "POSITIVE", "negative": "NEGATIVE"}
+_SRC_CACHE: dict[tuple, tuple] = {}
+
+
+def _source(path: Path):
+    """(ast tree, {line: comment text}) of a Python file, cached by path, mtime and size; None if unreadable."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    if key not in _SRC_CACHE:
+        try:
+            text = path.read_text(encoding="utf-8")
+            tree = ast.parse(text)
+            comments = {t.start[0]: t.string for t in tokenize.generate_tokens(io.StringIO(text).readline)
+                        if t.type == tokenize.COMMENT}
+        except (SyntaxError, UnicodeDecodeError, tokenize.TokenError, OSError):
+            return None
+        _SRC_CACHE[key] = (tree, comments)
+    return _SRC_CACHE[key]
+
+
+def _function_def(tree: ast.Module, qual: list[str]):
+    body = tree.body
+    for i, name in enumerate(qual):
+        hit = next((n for n in body if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                    and n.name == name), None)
+        if hit is None:
+            return None
+        if i == len(qual) - 1:
+            return hit
+        body = hit.body
+    return None
+
+
+def _statements(body, called: frozenset = frozenset()):
+    """Every statement of `body` (loops, ifs, try, with bodies). A nested def counts only when the enclosing function
+    calls it by name (`called`); classes and lambdas never."""
+    for s in body:
+        yield s
+        if isinstance(s, ast.ClassDef):
+            continue
+        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if s.name in called:
+                yield from _statements(s.body, called)
+            continue
+        for c in ast.iter_child_nodes(s):
+            if isinstance(c, ast.stmt):
+                yield from _statements([c], called)
+            elif isinstance(c, (ast.ExceptHandler, getattr(ast, "match_case", ast.ExceptHandler))):
+                yield from _statements(c.body, called)
+
+
+def _called_names(fn: ast.AST) -> frozenset:
+    return frozenset(n.func.id for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name))
+
+
+def _is_raises(call: ast.AST) -> bool:
+    if not isinstance(call, ast.Call):
+        return False
+    f = call.func
+    return isinstance(f, ast.Attribute) and f.attr == "raises" or isinstance(f, ast.Name) and f.id == "raises"
+
+
+def _assertion_kind(s: ast.stmt, line: int) -> str | None:
+    if isinstance(s, ast.Assert) and not isinstance(s.test, ast.Constant):
+        return "assert"
+    if isinstance(s, (ast.With, ast.AsyncWith)) and any(_is_raises(i.context_expr) for i in s.items) \
+            and line < s.body[0].lineno:
+        return "raises"
+    return None
+
+
+def assertions_of(node: str, funcs: dict, root: Path) -> tuple[dict[tuple, list[int]], list[str]]:
+    """The marked assertions inside one test function: {(AT id, POSITIVE|NEGATIVE, scenario): [statement line, ..]}
+    and the problems (a marker that is not on an assertion statement of this function)."""
+    f = funcs.get(node.split("[", 1)[0])
+    if f is None:
+        return {}, [f"{node} is not a test function in the tree"]
+    src = _source(root / f["file"])
+    if src is None:
+        return {}, [f"{f['file']} cannot be parsed"]
+    tree, comments = src
+    fn = _function_def(tree, f.get("qualname") or [f["function"]])
+    if fn is None:
+        return {}, [f"{node}: function not found in {f['file']}"]
+    stmts = list(_statements(fn.body, _called_names(fn)))
+    out: dict[tuple, list[int]] = {}
+    problems = []
+    for line in range(fn.lineno, fn.end_lineno + 1):
+        marks = list(MARKER_RE.finditer(comments.get(line, "")))
+        if not marks:
+            continue
+        cover = [s for s in stmts if s.lineno <= line <= (s.end_lineno or s.lineno)]
+        inner = max(cover, key=lambda s: (s.lineno, -(s.end_lineno or s.lineno)), default=None)
+        for m in marks:
+            if inner is None or _assertion_kind(inner, line) is None:
+                problems.append(f"{node}: marker '{m.group(0)}' (line {line}) is not on an assertion statement of "
+                                "the function (assert / with pytest.raises header)")
+                continue
+            out.setdefault((m.group(1), m.group(2), m.group(3)), []).append(inner.lineno)
+    return out, problems
+
+
+def evidence_entries(a: dict, pol: str) -> list:
+    v = a.get(pol)
+    return v if isinstance(v, list) else []
+
+
+def evidence_errors(a: dict, funcs: dict, root: Path) -> list[str]:
+    """Static checks of the positive/negative evidence of one AT entry (CP24-01). Entries with scenario null are
+    claimed cases whose assertion is not identified yet: allowed in the map, never enough to validate."""
+    e: list[str] = []
+    ids = {n.get("id") for n in a.get("nodes") or [] if isinstance(n, dict)}
+    used: dict[tuple, list[str]] = {}
+    for pol, word in POLARITY.items():
+        if not isinstance(a.get(pol, []), list):
+            e.append(f"{pol} is not a list")
+            continue
+        for x in evidence_entries(a, pol):
+            if not isinstance(x, dict):
+                e.append(f"{pol} case {str(x)[:80]} is a bare node id: name the test node, the scenario of its "
+                         "marked assertion and the case ({node, scenario, case}); a node id names no assertion")
+                continue
+            node, sc, case = x.get("node"), x.get("scenario"), x.get("case")
+            if set(x) - {"node", "scenario", "case"}:
+                e.append(f"{pol} case {node}: unknown fields {sorted(set(x) - {'node', 'scenario', 'case'})}")
+            if not isinstance(node, str) or node not in ids:
+                e.append(f"{pol} case {node} is not one of the mapped nodes")
+                continue
+            if "[" in node:
+                e.append(f"{pol} case {node}: name a parametrised case in `case`, not in the node id")
+            if case is not None and (not isinstance(case, str) or not case or "[" in case or "]" in case):
+                e.append(f"{pol} case {node}: malformed case id {case!r}")
+            if sc is None:
+                continue
+            if not isinstance(sc, str) or not SCENARIO_RE.fullmatch(sc):
+                e.append(f"{pol} case {node}: malformed scenario {sc!r}")
+                continue
+            if funcs.get(node, {}).get("parametrized") and case is None:
+                e.append(f"{pol} case {node} is parametrised: name the exact case id that proves {sc}")
+            marks, probs = assertions_of(node, funcs, root)
+            e.extend(p for p in probs if p not in e)
+            lines = marks.get((a.get("id"), word, sc), [])
+            if not lines:
+                e.append(f"{pol} case {node}: no assertion marked '# {a.get('id')}: {word} {sc}' in the function")
+                continue
+            if len(lines) > 1:
+                e.append(f"{pol} case {node}: marker {word} {sc} is on {len(lines)} assertions (ambiguous)")
+                continue
+            key = (funcs[node]["file"], lines[0])
+            other = next((u for u in used.get(key, []) if not u.startswith(pol + " ")), None)
+            if other:
+                e.append(f"{pol} case {node} {sc} names the same assertion ({key[0]}:{lines[0]}) as the {other} "
+                         "case: positive and negative need separately identified assertions")
+            used.setdefault(key, []).append(f"{pol} {sc}")
+    return e
+
+
+# ------------------------------------------------------------------------------------------------ level evidence
+def _module_path(root: Path, mod: str | None) -> str | None:
+    """Repository path of an in-tree test helper module (tests.* / acceptance.*); None for anything else."""
+    if not mod or mod.split(".", 1)[0] not in TEST_ROOTS:
+        return None
+    rel = mod.replace(".", "/")
+    for cand in (rel + ".py", rel + "/__init__.py"):
+        if (root / cand).is_file():
+            return cand
+    return None
+
+
+def _refs(node: ast.AST) -> set[str]:
+    out = set()
+    for n in ast.walk(node):
+        if isinstance(n, ast.Name):
+            out.add(n.id)
+        elif isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name):
+            out.add(f"{n.value.id}.{n.attr}")
+    return out
+
+
+def _bound_by_import(imp: ast.AST, rel: str, roots: set[tuple[str, str]], root: Path, memo: dict) -> set[str]:
+    """Names an import statement binds to a composition-root symbol, or to a composing name of a test helper module.
+    A module bound under a name (`import pkg.mod as X`, `from pkg import mod`) binds `X.<name>` for each of them."""
+    out = set()
+
+    def module_alias(mod: str, alias: str) -> None:
+        for rmod, sym in roots:
+            if mod == rmod:
+                out.add(f"{alias}.{sym}")
+        helper = _module_path(root, mod)
+        if helper and helper != rel:
+            out.update(f"{alias}.{n}" for n in composing_names(helper, roots, root, memo) if "." not in n)
+
+    if isinstance(imp, ast.ImportFrom) and imp.level == 0 and imp.module:
+        for al in imp.names:
+            if (imp.module, al.name) in roots:
+                out.add(al.asname or al.name)
+                continue
+            helper = _module_path(root, imp.module)
+            if helper and helper != rel and al.name in composing_names(helper, roots, root, memo):
+                out.add(al.asname or al.name)
+            module_alias(f"{imp.module}.{al.name}", al.asname or al.name)
+    elif isinstance(imp, ast.Import):
+        for al in imp.names:
+            if al.asname:
+                module_alias(al.name, al.asname)
+    return out
+
+
+def composing_names(rel: str, roots: set[tuple[str, str]], root: Path, memo: dict | None = None) -> set[str]:
+    """Module-level names of `rel` that reach a production composition-root symbol: names imported from the root (or
+    from a test helper module where they compose it), and module-level functions/classes whose body uses one of them
+    (fixpoint). Memoised; a module being computed counts as composing nothing (no cycles)."""
+    memo = {} if memo is None else memo
+    if rel in memo:
+        return memo[rel]
+    memo[rel] = set()
+    src = _source(root / rel)
+    if src is None:
+        return set()
+    tree = src[0]
+    names: set[str] = set()
+    top = [s for s in _statements(tree.body)]
+    for s in top:
+        if isinstance(s, (ast.Import, ast.ImportFrom)):
+            names |= _bound_by_import(s, rel, roots, root, memo)
+    defs = [s for s in tree.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+    changed = True
+    while changed:
+        changed = False
+        for d in defs:
+            if d.name in names:
+                continue
+            inner = set()
+            for s in ast.walk(d):
+                if isinstance(s, (ast.Import, ast.ImportFrom)):
+                    inner |= _bound_by_import(s, rel, roots, root, memo)
+            if inner or _refs(d) & names:
+                names.add(d.name)
+                changed = True
+    memo[rel] = names
+    return names
+
+
+def _conftests(rel: str, root: Path) -> list[str]:
+    parts = rel.split("/")[:-1]
+    out = []
+    for k in range(len(parts), 0, -1):
+        c = "/".join(parts[:k]) + "/conftest.py"
+        if (root / c).is_file():
+            out.append(c)
+    return out
+
+
+def parse_roots(spec) -> set[tuple[str, str]]:
+    out = set()
+    for x in spec or []:
+        if isinstance(x, str) and x.count(":") == 1 and all(x.split(":")):
+            out.add(tuple(x.split(":")))
+    return out
+
+
+def composes_production(node: str, funcs: dict, root: Path, composition_roots) -> tuple[bool, str]:
+    """(True, how) when the test function uses a production composition-root symbol (directly, through a fixture
+    it requests, or through a module-level helper or test helper module that does); (False, why) otherwise."""
+    roots = parse_roots(composition_roots)
+    if not roots:
+        return False, "the map lists no production composition root"
+    f = funcs.get(node.split("[", 1)[0])
+    if f is None:
+        return False, "not a test function"
+    src = _source(root / f["file"])
+    fn = _function_def(src[0], f.get("qualname") or [f["function"]]) if src else None
+    if fn is None:
+        return False, "function not found"
+    memo: dict = {}
+    names = composing_names(f["file"], roots, root, memo)
+    for s in ast.walk(fn):
+        if isinstance(s, (ast.Import, ast.ImportFrom)) and _bound_by_import(s, f["file"], roots, root, memo):
+            return True, "imports the composition root in its body"
+    hit = _refs(fn) & names
+    if hit:
+        return True, f"uses {sorted(hit)[0]}"
+    fixtures = set(names)
+    for c in _conftests(f["file"], root):
+        fixtures |= composing_names(c, roots, root, memo)
+    hit = set(f.get("params") or []) & fixtures
+    if hit:
+        return True, f"requests the composing fixture {sorted(hit)[0]}"
+    return False, ("neither the function, a fixture it requests nor a helper it calls uses a production composition "
+                   f"root ({', '.join(sorted(':'.join(r) for r in roots))})")
+
+
+def effective_level(node: str, claimed: str, funcs: dict, root: Path, composition_roots, kvm_passed: bool) \
+        -> tuple[str, str | None]:
+    """The level a node's evidence actually supports, and why it is lower than claimed (None when not lower).
+    COMPOSED needs composes_production; REAL needs that AND a passing record of the node from a KVM workflow run
+    (source KVM). tools/requirement_execution.py ingests no KVM record yet, so no node provides REAL today."""
+    if claimed not in LEVELS or claimed == "COMPONENT":
+        return ("COMPONENT" if claimed in LEVELS else claimed), None
+    ok, why = composes_production(node, funcs, root, composition_roots)
+    if not ok:
+        return "COMPONENT", f"claimed {claimed}, capped at COMPONENT: {why}"
+    if claimed == "REAL" and not kvm_passed:
+        return "COMPOSED", "claimed REAL, capped at COMPOSED: no passing record of a KVM workflow run of the node"
+    return claimed, None
 
 
 def load(path: Path = MAP):

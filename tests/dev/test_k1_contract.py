@@ -258,11 +258,11 @@ def test_resume_both_outcomes_through_the_manager(adapter, clock, runs):
     adapter.start(start_request(v.run_id, v.task_id, clock=clock))
     mgr = AdapterManager(adapters={"proc": adapter}, runs=runs, sandbox=Sandbox())
     runs.requests[(v.run_id, "resume")] = _resume_req(v, clock)
-    assert mgr.handle("runtime.resume", v.run_id, 2) == "runtime.resume_ok"
+    assert mgr.handle("runtime.resume", v.run_id, 2) == "runtime.resume_ok"  # AT-FR-RT-05: POSITIVE resume-ok
     w = runs.add(token=2)
     runs.requests[(w.run_id, "resume")] = _resume_req(w, clock, token_text="session:unknown")
     assert mgr.handle("runtime.resume", w.run_id, 2) == "runtime.resume_impossible"
-    assert runs.recorded[-1][2] == {"run_id": w.run_id, "outcome": "RESUME_IMPOSSIBLE",
+    assert runs.recorded[-1][2] == {"run_id": w.run_id, "outcome": "RESUME_IMPOSSIBLE",  # AT-FR-RT-05: NEGATIVE resume-impossible-recorded
                                     "reason": "SESSION_TOKEN_UNKNOWN"}
 
 

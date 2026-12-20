@@ -24,14 +24,24 @@ Tiers, cumulative (a row reaches a tier only when it meets every lower one):
   EXECUTED         every mapped node passed in a valid CI record of the candidate (a GitHub Actions shard artifact
                    downloaded and digest-checked by tools/requirement_execution.py ingest-ci; offline this checks the
                    stored artifact zip, report and record agree; `requirement_execution.py verify-ci` re-asks GitHub)
-  VALIDATED        executed in CI, and for every AT: builder verdict PROVES, the level the CI-passed nodes provide is at least
-                   the level the AT requires (COMPONENT < COMPOSED < REAL), a positive and a negative case passed, an
-                   Analysis AT has its measured-data artefact; no builder hold and no story with an open integration
-                   item in the register. DONE in the counts = VALIDATED.
+  BUILDER_VALIDATED  the builder's complete claim (checkpoint 24 review CP24-01: it is NOT done): executed in CI,
+                   and for every AT: builder verdict PROVES; at least one positive and one negative case, each naming a
+                   test node AND one marked assertion inside it (`# AT-..: POSITIVE|NEGATIVE <scenario>` on the assert
+                   / pytest.raises line; positive and negative on different assertions; the exact case id of a
+                   parametrised node, present and passed in the CI results) that passed in CI at the required level;
+                   the level counted is what the test composes (COMPOSED: the function, a fixture it requests or a
+                   helper it calls uses a production composition-root symbol of the map; REAL: also a passing KVM
+                   workflow record), never the label; production code paths named; an Analysis AT has a measured-data
+                   file that is a member of the candidate's CI/KVM artifact; no builder hold and no story with an open
+                   integration item in the register.
+  INDEPENDENTLY_VERIFIED  BUILDER_VALIDATED and, for every AT, a VERIFIED verdict signed by an ACTIVE
+                   INDEPENDENT_VERIFIER or OWNER_APPROVER key of governance/reviewers/register.json over the current
+                   frozen clause, map entry, test/code file digests, candidate and CI records
+                   (tools/requirement_verdict.py). DONE in the counts = INDEPENDENTLY_VERIFIED.
 Status = the tier reached, except BLOCKED (with blocked_on KVM, OWNER, CR, PHASE or REVIEW: the next step is not the
 builder's) and DEFERRED (an exact APPROVED CR names the requirement, its clause, the owner authorization and the
-milestone; a draft never qualifies; a mandatory-control row is never deferred here). ACCEPTED is never set: independent
-acceptance is the reviewer's and the owner's.
+milestone; a draft never qualifies; a mandatory-control row is never deferred here). A BUILDER_VALIDATED row is
+blocked on REVIEW (the independent verdict). ACCEPTED is never set: phase acceptance is the reviewer's and the owner's.
 
   python tools/requirement_checklist.py [--phase 1] [--out candidates/integration/phase1-requirement-checklist]
 """
@@ -47,6 +57,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import requirement_execution as RE  # noqa: E402
 import requirement_map as M  # noqa: E402
+import requirement_verdict as V  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 RTM = ROOT / "design/baseline/07-rtm.csv"
@@ -57,8 +68,13 @@ OPEN = ROOT / "candidates/integration/phase1-requirement-open.json"
 MAP = ROOT / "candidates/integration/phase1-requirement-map.json"
 EXECUTION = ROOT / "candidates/integration/phase1-requirement-execution.json"
 CR_DIR = ROOT / "governance/change-requests"
+REVIEWER_REGISTER = ROOT / V.REGISTER
+VERDICT_DIR = V.VERDICT_DIR
 
-TIERS = ("NOT_IMPLEMENTED", "IMPLEMENTED", "TEST_MAPPED", "EXECUTED_LOCAL", "EXECUTED", "VALIDATED")
+TIERS = ("NOT_IMPLEMENTED", "IMPLEMENTED", "TEST_MAPPED", "EXECUTED_LOCAL", "EXECUTED", "BUILDER_VALIDATED",
+         "INDEPENDENTLY_VERIFIED")
+DONE = "INDEPENDENTLY_VERIFIED"
+BUILDER_TOP = "BUILDER_VALIDATED"
 STATUSES = TIERS + ("BLOCKED", "DEFERRED")
 WAITING = ("KVM", "OWNER", "CR", "PHASE", "REVIEW")          # blocked on someone or something other than builder code
 IMPLEMENTED_CLASSES = ("CANDIDATE_READY", "IMPLEMENTED_CONNECTED", "IMPLEMENTED_NOT_COMPOSED", "UNVERIFIED")
@@ -134,6 +150,10 @@ def checklist(phase: str = "1") -> list[dict]:
     reg = {r["story"]: r for r in json.loads(REGISTER.read_text(encoding="utf-8"))["rows"]}
     held = json.loads(OPEN.read_text(encoding="utf-8")).get("rows", {}) if OPEN.is_file() else {}
     results, exec_problems, candidate = RE.verify(ROOT, EXECUTION)
+    cat = M.frozen_acceptance_tests(AT_CATALOGUE)
+    trust, trust_why = V.load_trust(REVIEWER_REGISTER)
+    ctx = {"root": ROOT, "composition_roots": mapping.get("composition_roots"), "catalogue": cat, "trust": trust,
+           "trust_why": trust_why, "candidate": candidate}
     out = []
     for req in M.frozen_requirements(phase, RTM):
         rid, mandatory = req["req_id"], req["mc"] == "Yes"
@@ -152,7 +172,7 @@ def checklist(phase: str = "1") -> list[dict]:
         tier_ok["IMPLEMENTED"] = not story_why and not other_errs and bool(mrow)
         blockers: list[str] = []
         for a in (mrow.get("acceptance_tests") or []) if not other_errs else []:
-            a_out, a_reasons, a_tiers, a_block = _assess_at(a, funcs, results, mandatory)
+            a_out, a_reasons, a_tiers, a_block = _assess_at(a, funcs, results, mandatory, requirement=req, **ctx)
             ats_out.append(a_out)
             reasons += a_reasons
             blockers += a_block
@@ -163,12 +183,12 @@ def checklist(phase: str = "1") -> list[dict]:
                 tier_ok[t] = False
         open_int = [s for s in stories if reg.get(s, {}).get("evidence_readiness") == "OPEN_INTEGRATION"]
         if open_int:
-            tier_ok["VALIDATED"] = False
+            tier_ok[BUILDER_TOP] = tier_ok[DONE] = False
             reasons.append("open integration item(s) in the register for " + ", ".join(
                 f"{s} ({len(reg[s].get('open_integration') or [])})" for s in open_int))
         h = held.get(rid)
         if h:
-            tier_ok["VALIDATED"] = False
+            tier_ok[BUILDER_TOP] = tier_ok[DONE] = False
             reasons.insert(0, f"builder hold (per-AT pass, {h.get('blocked_on')}): {h.get('reason')}")
         reached = "NOT_IMPLEMENTED"
         for t in TIERS[1:]:
@@ -181,13 +201,16 @@ def checklist(phase: str = "1") -> list[dict]:
         if dwhy:
             reasons.append(dwhy)
         blocked_on = None
-        if reached != "VALIDATED":
+        if reached == BUILDER_TOP:
+            blocked_on = "REVIEW"            # the builder's full claim; DONE needs the independent verdict
+        elif reached != DONE:
             owner = any(reg.get(s, {}).get("class") == "BLOCKED_ON_OWNER" for s in stories)
             blocked_on = ((h or {}).get("blocked_on") or next((b for b in blockers if b in WAITING), None)
                           or ("OWNER" if owner else "CODE"))
         status = reached
-        if reached != "VALIDATED":
+        if reached not in (DONE, BUILDER_TOP):
             status = "DEFERRED" if deferral else ("BLOCKED" if blocked_on in WAITING else reached)
+        verdicts = [a["independent_verdict"] for a in ats_out]
         out.append({
             "requirement": rid, "mc": req["mc"], "mandatory": mandatory, "clause": req["requirement"],
             "stories": stories, "later_phase_stories": [s for s in stories if not s.startswith(f"S{phase}.")],
@@ -195,18 +218,68 @@ def checklist(phase: str = "1") -> list[dict]:
                              if s.startswith(f"S{phase}.")},
             "status": status, "reached": reached, "blocked_on": blocked_on, "reasons": reasons,
             "deferral": deferral, "acceptance_tests": ats_out, "candidate": candidate,
-            "independent_verdict": None})
+            "independent_verdict": verdicts if reached == DONE else None})
     return out
 
 
-def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool):
+def _measured_problem(art: dict, results: dict, root: Path) -> str | None:
+    """None when a MEASURED_DATA artefact is the named member (not the test report) of the named artifact of a valid CI
+    (or KVM) record of the candidate, whose stored zip hashes to the artifact digest GitHub reported (checked by
+    requirement_execution), and the measured file recorded in the map (path, sha256) is byte-identical to it. The
+    map names the producing STEP (workflow, artifact, member), never a run: the run comes after the map's commit."""
+    import hashlib
+    import zipfile
+    pb = art.get("produced_by") if isinstance(art.get("produced_by"), dict) else {}
+    member = pb.get("member")
+    if not isinstance(member, str) or not member:
+        return f"measured data {art.get('path')} names no producing artifact member"
+    cands = []
+    for v in results.values():
+        for r in v:
+            ci = r.get("ci") or {}
+            if r.get("source") == "CI" and pb.get("workflow") == RE.CI_WORKFLOW \
+                    and pb.get("artifact_name") == f"test-results-{ci.get('shard')}":
+                cands.append(RE._ci_paths(ci.get("run_id"), ci.get("shard")))
+    if not cands:
+        return (f"measured data {art.get('path')} is not produced by a valid CI/KVM record of the candidate "
+                f"(produced_by {pb or None})")
+    xml_rel, zip_rel = sorted(set(cands))[-1]
+    if member == Path(xml_rel).name or member.startswith("test-results-"):
+        return f"measured data {art.get('path')}: the test report is not measured data"
+    try:
+        with zipfile.ZipFile(root / zip_rel) as zf:
+            data = zf.read(member)
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return f"measured data {art.get('path')}: the producing artifact {zip_rel} holds no member {member}"
+    if art.get("path"):
+        p = root / str(art["path"])
+        if hashlib.sha256(data).hexdigest() != art.get("sha256") or p.is_symlink() or not p.is_file() \
+                or RE.sha256(p) != art.get("sha256"):
+            return (f"measured data {art.get('path')} is not the member {member} of the producing artifact "
+                    "(an unrelated measured file)")
+    art["measured_sha256"] = hashlib.sha256(data).hexdigest()        # recorded in the checklist output
+    return None
+
+
+def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool, *, root: Path | None = None,
+               composition_roots=None, requirement: dict | None = None, catalogue: dict | None = None, trust=None,
+               trust_why: str | None = None, candidate: str | None = None):
+    """Tiers of one AT. The builder tiers end at BUILDER_VALIDATED: builder verdict PROVES, every mapped node passed in
+    CI, at least one positive and one negative case each naming a marked assertion (map: {node, scenario, case}) that
+    passed in CI (the exact case of a parametrised node) at the required level, the level counted only as far as the
+    test composes the production entry (and KVM records for REAL), the production code paths named, and for an
+    Analysis AT a measured-data file produced by the candidate's CI/KVM run. INDEPENDENTLY_VERIFIED (DONE) further
+    needs the independent verdict of tools/requirement_verdict.py over the current digests."""
+    root = ROOT if root is None else root
+    if composition_roots is None:
+        composition_roots = M.load(MAP).get("composition_roots")
     aid = a["id"]
     reasons: list[str] = []
     blockers: list[str] = [a["blocked_on"]] if a.get("blocked_on") else []   # the reviewed blocker comes first
     nodes = [n["id"] for n in a.get("nodes") or []]
     level_of = {n["id"]: n["level"] for n in a.get("nodes") or []}
     ok = {"TEST_MAPPED": bool(nodes), "EXECUTED_LOCAL": bool(nodes), "EXECUTED": bool(nodes),
-          "VALIDATED": bool(nodes)}
+          BUILDER_TOP: bool(nodes), DONE: bool(nodes)}
     if not nodes:
         reasons.append(f"{aid}: no executable test mapped (no test function is recorded as proving it)")
     executed, ci_executed, local_only, unexecuted, collected, records = [], [], [], [], [], {}
@@ -231,51 +304,114 @@ def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool):
             reasons.append(f"{aid}: {n} not executed on the candidate" if not recs else
                            f"{aid}: {n} did not pass on the candidate ({', '.join(outs)})")
     if unexecuted:
-        ok["EXECUTED_LOCAL"] = ok["EXECUTED"] = ok["VALIDATED"] = False
+        ok["EXECUTED_LOCAL"] = ok["EXECUTED"] = ok[BUILDER_TOP] = False
     if local_only:
-        ok["EXECUTED"] = ok["VALIDATED"] = False
+        ok["EXECUTED"] = ok[BUILDER_TOP] = False
         reasons.append(f"{aid}: {len(local_only)} node(s) passed only in LOCAL (builder-attested) records; EXECUTED and "
-                       "VALIDATED need the candidate's CI shard reports (tools/requirement_execution.py ingest-ci "
-                       "RUN_ID)")
-    provided = max((level_of[n] for n in executed), key=LEVEL_RANK.get, default=None)
-    provided_ci = max((level_of[n] for n in ci_executed), key=LEVEL_RANK.get, default=None)
-    if provided_ci is None or LEVEL_RANK[provided_ci] < LEVEL_RANK[a["required_level"]]:
-        ok["VALIDATED"] = False
+                       "BUILDER_VALIDATED need the candidate's CI shard reports (tools/requirement_execution.py "
+                       "ingest-ci RUN_ID)")
+    # level evidence: what each node's test actually composes (CP24-01), not the label
+    eff: dict[str, str] = {}
+    caps: list[str] = []
+    for n in nodes:
+        lvl, why = M.effective_level(n, level_of.get(n), funcs, root, composition_roots,
+                                     RE.node_result(n, results, "KVM")[0])
+        eff[n] = lvl
+        if why:
+            caps.append(f"{n}: {why}")
     required = a["required_level"]
+    provided = max((eff[n] for n in executed if eff[n] in LEVEL_RANK), key=LEVEL_RANK.get, default=None)
     if a.get("builder_verdict") != "PROVES":
-        ok["VALIDATED"] = False
+        ok[BUILDER_TOP] = False
         reasons.append(f"{aid}: builder verdict {a.get('builder_verdict')}"
                        + (f" ({a['verdict_reason']})" if a.get("verdict_reason")
                           else " (not yet read against the pass condition)"))
     if provided is None or LEVEL_RANK[provided] < LEVEL_RANK[required]:
-        ok["VALIDATED"] = False
+        ok[BUILDER_TOP] = False
         if executed:
             reasons.append(f"{aid}: evidence provides {provided}, the AT requires {required}")
         if required == "REAL":
             blockers.append("KVM")
+    reasons += [f"{aid}: level {c}" for c in caps]
+    # scenario-level evidence: named, separately identified assertions that passed in CI (CP24-01)
+    ev_errs = M.evidence_errors(a, funcs, root)
+    if ev_errs:
+        ok[BUILDER_TOP] = False
+        reasons += [f"{aid}: evidence: {x}" for x in ev_errs]
+    pol_level: dict[str, str | None] = {}
     for pol in ("positive", "negative"):
-        cases = a.get(pol) or []
+        cases = M.evidence_entries(a, pol)
+        best = None
+        for x in cases:
+            if not isinstance(x, dict) or not isinstance(x.get("node"), str):
+                continue
+            node, case = x["node"], x.get("case")
+            if x.get("scenario") is None:
+                reasons.append(f"{aid}: {pol} case {node}: its assertion is not identified (scenario null)")
+                continue
+            inst = sorted(k[len(node):] for k in results if k.startswith(node + "["))
+            if case is None and inst:
+                reasons.append(f"{aid}: {pol} case {node} runs as parametrised cases {inst[:3]} in the records: "
+                               "name the case that proves it")
+                continue
+            target = f"{node}[{case}]" if case is not None else node
+            if case is not None and target not in results:
+                reasons.append(f"{aid}: {pol} case {target} is not in the candidate's execution results "
+                               "(missing parametrised case)")
+                continue
+            if not RE.node_result(target, results, "CI")[0]:
+                reasons.append(f"{aid}: {pol} case {target} did not pass in a CI record of the candidate")
+                continue
+            lv = eff.get(node)
+            if lv in LEVEL_RANK and (best is None or LEVEL_RANK[lv] > LEVEL_RANK[best]):
+                best = lv
+        pol_level[pol] = best
         if not cases:
-            ok["VALIDATED"] = False
+            ok[BUILDER_TOP] = False
             reasons.append(f"{aid}: no {pol} case mapped" + (" (a mandatory control must show its refusal)"
                                                               if pol == "negative" and mandatory else ""))
-        elif any(c not in ci_executed for c in cases):
-            ok["VALIDATED"] = False
+        elif best is None or LEVEL_RANK[best] < LEVEL_RANK[required]:
+            ok[BUILDER_TOP] = False
+            reasons.append(f"{aid}: no identified {pol} assertion passed in CI at the required level {required} "
+                           f"(best {best})")
+    if not [c for c in a.get("code_paths") or [] if isinstance(c, str)]:
+        ok[BUILDER_TOP] = False
+        reasons.append(f"{aid}: no production code path named (the verdict binds their digests)")
+    measured: list[dict] = []
     if a.get("evidence_kind") == "ANALYSIS":
-        measured = [x for x in a.get("artefacts") or [] if x.get("kind") == "MEASURED_DATA" and x.get("sha256")]
-        if not measured:
-            ok["VALIDATED"] = False
-            reasons.append(f"{aid}: an Analysis AT needs a measured data artefact (kind MEASURED_DATA, digest-bound); "
-                           "a unit test of the calculation is not the analysis")
+        measured = [x for x in a.get("artefacts") or [] if isinstance(x, dict) and x.get("kind") == "MEASURED_DATA"]
+        measured = [dict(x) for x in measured]
+        probs = [_measured_problem(x, results, root) for x in measured]
+        if not measured or all(probs):
+            ok[BUILDER_TOP] = False
+            reasons.append(f"{aid}: an Analysis AT needs a measured data artefact (kind MEASURED_DATA) produced by a "
+                           "CI/KVM step of the candidate and digest-bound; a unit test of the calculation is not the "
+                           "analysis" + (f" ({'; '.join(p for p in probs if p)})" if measured else ""))
+    # independent verdict (DONE): never the builder's
+    verdict, vwhy, vreq = None, "no requirement context: no verdict checked", None
+    if requirement is not None and catalogue is not None and aid in catalogue:
+        vreq = V.request(root, requirement["req_id"], a, requirement, catalogue[aid], composition_roots, results,
+                         candidate or "")
+        if not ok[BUILDER_TOP]:
+            vwhy = "the builder evidence does not reach BUILDER_VALIDATED"
+        else:
+            rec, vwhy = V.stored(root, aid, VERDICT_DIR)
+            if rec is not None:
+                verdict, vwhy = V.verify_record(rec, vreq, trust, root, candidate or "") if trust else (None, trust_why)
+    ok[DONE] = ok[BUILDER_TOP] and verdict is not None
+    if ok[BUILDER_TOP] and verdict is None:
+        reasons.append(f"{aid}: {vwhy}")
     out = {"id": aid, "method": a.get("method"), "evidence_kind": a.get("evidence_kind"), "required_level": required,
            "provided_level": provided, "claimed_provided_level": a.get("provided_level"),
+           "evidence_level": {k: v for k, v in pol_level.items()}, "level_caps": caps,
            "builder_verdict": a.get("builder_verdict"), "verdict_reason": a.get("verdict_reason"),
-           "independent_verdict": None, "nodes": nodes, "collected_nodes": collected,
-           "positive": a.get("positive") or [], "negative": a.get("negative") or [],
+           "independent_verdict": verdict, "verdict_problem": vwhy if verdict is None else None,
+           "verdict_request": vreq, "nodes": nodes, "collected_nodes": collected,
+           "positive": M.evidence_entries(a, "positive"), "negative": M.evidence_entries(a, "negative"),
            "executed_nodes": sorted(executed), "ci_executed_nodes": sorted(ci_executed),
            "local_only_nodes": sorted(local_only), "unexecuted_nodes": sorted(unexecuted),
            "execution": sorted(records.values(), key=lambda r: r["junit"]),
-           "artefacts": a.get("artefacts") or [], "code_paths": a.get("code_paths") or [],
+           "artefacts": a.get("artefacts") or [], "measured": measured, "code_paths": a.get("code_paths") or [],
            "limitations": a.get("limitations") or [], "blocked_on": a.get("blocked_on")}
     return out, reasons, ok, blockers
 
@@ -284,7 +420,7 @@ def counts(rows: list[dict]) -> dict:
     def c(sel):
         k = Counter(r["status"] for r in sel)
         d = {s: k.get(s, 0) for s in STATUSES}
-        d["DONE"] = d["VALIDATED"]
+        d["DONE"] = d[DONE]
         d["total"] = len(sel)
         d["reached"] = {t: sum(1 for r in sel if TIERS.index(r["reached"]) >= TIERS.index(t)) for t in TIERS}
         return d
@@ -305,12 +441,12 @@ def reconcile(rows: list[dict], register: dict) -> list[str]:
         ready = [s for s in r["story_status"] if reg.get(s, {}).get("class") == "CANDIDATE_READY"
                  and reg[s].get("evidence_readiness") in ("COMPOSED_EVIDENCED", "EXECUTION_EVIDENCED")]
         all_ready = bool(r["story_status"]) and len(ready) == len(r["story_status"])
-        if all_ready and r["status"] != "VALIDATED":
+        if all_ready and r["reached"] not in (BUILDER_TOP, DONE):
             out.append(f"{r['requirement']}: register shows every story CANDIDATE_READY with composed/execution "
                        f"evidence; checklist {r['status']} (reached {r['reached']}): "
                        + ("; ".join(r["reasons"][:2]) or "-"))
-        elif r["status"] == "VALIDATED" and not all_ready:
-            out.append(f"{r['requirement']}: checklist VALIDATED (its AT evidence) while the register does not show "
+        elif r["reached"] in (BUILDER_TOP, DONE) and not all_ready:
+            out.append(f"{r['requirement']}: checklist {r['reached']} (its AT evidence) while the register does not show "
                        f"every story ready ({', '.join(f'{s} {c}' for s, c in r['story_status'].items())}); the "
                        "stories' other ledger items stay open in the register")
     return out
@@ -329,16 +465,19 @@ def render(rows: list[dict], phase: str, execution: dict | None = None, register
              "Mapping: candidates/integration/phase1-requirement-map.json (explicit, versioned, hand-checked; no "
              "grep of AT mentions). Execution: JUnit reports bound to the candidate commit/tree and digest "
              "(tools/requirement_execution.py). Only CI records (GitHub Actions shard artifacts, digest-checked by "
-             "ingest-ci) make a row EXECUTED or VALIDATED; LOCAL builder runs reach at most EXECUTED_LOCAL. DONE = "
-             "VALIDATED (builder view). Independent acceptance is separate: no row is ACCEPTED here.", "",
+             "ingest-ci) make a row EXECUTED or BUILDER_VALIDATED; LOCAL builder runs reach at most EXECUTED_LOCAL. "
+             "BUILDER_VALIDATED is the builder's claim (named positive/negative assertions, composed level, CI "
+             "results). DONE = INDEPENDENTLY_VERIFIED: a VERIFIED verdict signed by a register INDEPENDENT_VERIFIER or "
+             "OWNER_APPROVER key over the current digests (tools/requirement_verdict.py); the builder never writes "
+             "one. No row is ACCEPTED here.", "",
              "## Counts", "",
-             f"All {c['all']['total']} phase {phase} requirements: {fmt(c['all'])}. DONE (= VALIDATED) {c['all']['DONE']}.",
+             f"All {c['all']['total']} phase {phase} requirements: {fmt(c['all'])}. DONE (= INDEPENDENTLY_VERIFIED) {c['all']['DONE']}.",
              f"Mandatory-control (MC = Yes) {c['mandatory']['total']}: {fmt(c['mandatory'])}. "
              f"DONE {c['mandatory']['DONE']}.",
              f"Rows that reached at least each tier (all): {reach(c['all'])}.",
              f"Rows that reached at least each tier (mandatory): {reach(c['mandatory'])}.", "",
              "Not-DONE rows by blocked_on (all): " + ", ".join(f"{k} {v}" for k, v in sorted(Counter(
-                 r["blocked_on"] for r in rows if r["status"] != "VALIDATED").items())) + ". CODE rows are builder "
+                 r["blocked_on"] for r in rows if r["status"] != DONE).items())) + ". CODE rows are builder "
              "work; KVM, OWNER, CR, PHASE and REVIEW rows wait on a workflow run, the owner, a CR, a later phase or "
              "the reviewer.", "",
              "Builder verdicts per AT (each read against the pass condition and the required level; PARTIAL and "
@@ -349,7 +488,7 @@ def render(rows: list[dict], phase: str, execution: dict | None = None, register
         lines += ["## Execution provenance", "", f"Candidate commit {execution['candidate']}.", ""]
         by = execution.get("records_by_source") or {}
         lines += [f"Records: CI {by.get('CI', 0)}, LOCAL {by.get('LOCAL', 0)}. A LOCAL record is the builder's own "
-                  "run (builder-attested: it can give EXECUTED_LOCAL, never EXECUTED or VALIDATED). A CI record is a "
+                  "run (builder-attested: it can give EXECUTED_LOCAL, never EXECUTED or BUILDER_VALIDATED). A CI record is a "
                   "GitHub Actions shard artifact test-results-N of the candidate commit, downloaded by "
                   "`tools/requirement_execution.py ingest-ci RUN_ID` and checked against the artifact digest GitHub "
                   "reports; this report re-checks it offline only, so each is marked "
@@ -366,7 +505,7 @@ def render(rows: list[dict], phase: str, execution: dict | None = None, register
             lines.append(f"* not counted: {_cell(p)}")
         lines.append("")
     lines += ["## Gaps (mandatory first)", ""]
-    gaps = sorted((r for r in rows if r["status"] != "VALIDATED"), key=lambda r: (not r["mandatory"], r["requirement"]))
+    gaps = sorted((r for r in rows if r["status"] != DONE), key=lambda r: (not r["mandatory"], r["requirement"]))
     for i, r in enumerate(gaps, 1):
         lines.append(f"{i}. **{r['requirement']}** (MC {r['mc']}) {r['status']}, reached {r['reached']}, blocked on "
                      f"{r['blocked_on']}: " + _cell("; ".join(r["reasons"][:4]) or "-"))
@@ -374,16 +513,21 @@ def render(rows: list[dict], phase: str, execution: dict | None = None, register
     lines += ["", f"### AT ids not mapped to a CI-executable test function: {len(un)}", "", ", ".join(un) or "none", ""]
     lines += ["## Requirement-by-requirement evidence", "",
               "| Requirement | MC | Status | Reached | Blocked on | AT | Kind | Required / provided level | Builder "
-              "verdict | Positive / negative / executed / mapped nodes | Nodes |",
-              "|---|---|---|---|---|---|---|---|---|---|---|"]
+              "verdict | Independent verdict | Positive / negative cases (assertion identified) / executed / mapped "
+              "nodes | Nodes |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    ident = lambda cs: sum(1 for c in cs if isinstance(c, dict) and c.get("scenario"))  # noqa: E731
     for r in rows:
         for a in r["acceptance_tests"] or [{"id": "-", "evidence_kind": "-", "required_level": "-",
                                              "provided_level": "-", "builder_verdict": "-", "positive": [],
-                                             "negative": [], "executed_nodes": [], "nodes": []}]:
+                                             "negative": [], "executed_nodes": [], "nodes": [],
+                                             "independent_verdict": None}]:
+            iv = a.get("independent_verdict")
             lines.append(f"| {r['requirement']} | {r['mc']} | {r['status']} | {r['reached']} | {r['blocked_on'] or '-'} | "
                          f"{a['id']} | {a['evidence_kind']} | {a['required_level']} / {a['provided_level'] or '-'} | "
-                         f"{a['builder_verdict']} | {len(a['positive'])} / {len(a['negative'])} / "
-                         f"{len(a['executed_nodes'])} / {len(a['nodes'])} | "
+                         f"{a['builder_verdict']} | {(iv['verdict'] + ' ' + iv['identity']) if iv else '-'} | "
+                         f"{len(a['positive'])} ({ident(a['positive'])}) / {len(a['negative'])} "
+                         f"({ident(a['negative'])}) / {len(a['executed_nodes'])} / {len(a['nodes'])} | "
                          + "<br>".join(f"`{n}`" for n in a["nodes"]) + " |")
     lines += ["", "## Reconciliation with the traceability register (tools/traceability_register.py)", ""]
     if register_drift is not None:
