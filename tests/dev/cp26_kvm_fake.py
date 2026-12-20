@@ -95,6 +95,7 @@ class FakeKVMGitHub(FakeGitHub):
         self.jobs[(run_id, attempt)].append({
             "id": self._next, "run_id": run_id, "run_attempt": attempt, "head_sha": head_sha,
             "name": job_name or JOBS.get(workflow, workflow), "status": status, "conclusion": conclusion,
+            "started_at": self._ts(), "completed_at": self._ts(),
             "labels": list(KVM_LABELS if labels is None else labels), "runner_id": 22, "runner_name": runner_name,
             "runner_group_id": 1 if runner_group_name == "Default" else 0, "runner_group_name": runner_group_name,
             "workflow_name": workflow})

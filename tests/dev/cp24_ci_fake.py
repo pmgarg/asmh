@@ -14,7 +14,7 @@ CP26 (CP25-05, the candidate's full attempt history) adds the inventory routes, 
 attempts: shard 0 failed in attempt 1 and was re-run; attempt 2 lists the successful jobs of attempt 1 again under new
 job ids with their original timestamps):
 
-  repos/pmgarg/asmh/actions/workflows/ci.yml/runs?head_sha={sha}&per_page=100   {"total_count", "workflow_runs"}
+  repos/pmgarg/asmh/actions/workflows/{file}/runs?head_sha={sha}&per_page=100  {"total_count", "workflow_runs"}
   repos/pmgarg/asmh/actions/runs/{run}/attempts/{a}               the run as of attempt a
   repos/pmgarg/asmh/actions/jobs/{job}/logs                       the job's log (text)
 """
@@ -112,9 +112,10 @@ class FakeGitHub:
             raise LookupError(f"fake GitHub: no route {path}")
         rest = parts[4:]
         query = dict(q.split("=", 1) for q in (path.split("?", 1)[1].split("&") if "?" in path else []) if "=" in q)
-        if rest[:3] == ["workflows", "ci.yml", "runs"] and len(rest) == 3:
+        if rest[0] == "workflows" and len(rest) == 3 and rest[2] == "runs":
+            # any workflow file's runs (CP26: the KVM workflows have attempt inventories too)
             listed = [r for r in self.runs.values() if r["head_sha"] == query.get("head_sha")
-                      and r["path"] == ".github/workflows/ci.yml" and r["id"] not in self.listing_hidden] \
+                      and r["path"] == f".github/workflows/{rest[1]}" and r["id"] not in self.listing_hidden] \
                 + list(self.listing_extra)
             return json.dumps({"total_count": len(listed) if self.listing_total is None else self.listing_total,
                                "workflow_runs": listed}).encode()
