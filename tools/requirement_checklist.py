@@ -365,8 +365,10 @@ def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool, *, root: Pa
     for n in nodes:
         lvl, why = M.effective_level(n, level_of.get(n), funcs, root, composition_roots,
                                      RE.node_result(n, results, "KVM")[0])
-        if lvl in ("COMPOSED", "REAL") and RE.node_result(n, results, "CI")[1]:
-            # CP25-03: the static reach must be matched by the CI run's record of a composition-root call
+        if lvl in ("COMPOSED", "REAL") and not str(n).startswith("kvm:") \
+                and any(r.get("source") == "CI" for r in RE.node_result(n, results, "CI")[1]):
+            # CP25-03: the static reach must be matched by the CI run's record of a composition-root call (a KVM cell's
+            # level comes from its ingested KVM record, CP25-06)
             rwhy = RE.composition_call_problem(n, results, composition_roots, every=False)
             if rwhy:
                 lvl, why = "COMPONENT", f"claimed {level_of.get(n)}, capped at COMPONENT: {rwhy}"

@@ -160,7 +160,7 @@ def test_positive_control_a_genuine_role_sandbox_run_makes_the_kvm_cell_executed
     assert kvm_problems(out) == [] and out["checked_kvm"] == 1, out
 
 
-def test_positive_control_eval_trial_junit_nodes_reach_builder_validated_from_the_kvm_record(repo):
+def _eval_trial_run(repo, with_hits: bool):
     (repo.root / "tests/dev/kvm_x.py").write_text(KVM_TEST, encoding="utf-8")
     m = good_map()
     at = m["rows"][0]["acceptance_tests"][0]
@@ -177,14 +177,28 @@ def test_positive_control_eval_trial_junit_nodes_reach_builder_validated_from_th
     gh.add_kvm_run(50625679486, c, workflow="kvm-eval-trial", event="push")
     gh.add_kvm_artifact(50625679486, {
         "provenance.json": provenance(c, tree(repo, c), 50625679486, workflow="kvm-eval-trial"),
-        "kvm-eval-trial.xml": junit("tests.dev.kvm_x", KVM_FUNCS),
+        "kvm-eval-trial.xml": junit("tests.dev.kvm_x", KVM_FUNCS,
+                                    {f: repo.hit_record(f, "tests/dev/kvm_x.py") for f in KVM_FUNCS} if with_hits
+                                    else None),
         "kvm-eval-trial.json": eval_trial_report(c)})
     assert ingest_kvm(repo, gh, 50625679486) is None
     [rec] = records(repo, "KVM")
     assert rec["nodes"] == {pos: "passed", neg: "passed", "kvm:kvm-eval-trial:verdict": "passed"}
-    r = repo.rows()["FR-XX-01"]
+    return repo.rows()["FR-XX-01"]
+
+
+def test_positive_control_eval_trial_junit_nodes_reach_builder_validated_from_the_kvm_record(repo):
+    r = _eval_trial_run(repo, with_hits=True)
     assert r["reached"] == "BUILDER_VALIDATED" and r["blocked_on"] == "REVIEW", r
     assert r["acceptance_tests"][0]["provided_level"] == "REAL"
+
+
+def test_kvm_junit_without_scenario_hit_records_proves_no_case(repo):
+    # CP25-03 applies to KVM evidence too: a KVM JUnit report whose testcases carry no recorder output shows the node
+    # passed, never that its marked assertions executed
+    r = _eval_trial_run(repo, with_hits=False)
+    assert r["reached"] == "EXECUTED", r
+    assert any("not proved executed" in x and "no scenario-hit record" in x for x in r["reasons"]), r["reasons"]
 
 
 def test_cli_ingest_kvm_records_the_run_and_verify_ci_rechecks_it(repo, monkeypatch, capsys):

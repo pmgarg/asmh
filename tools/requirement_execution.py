@@ -235,8 +235,27 @@ def _hit_values(tc: ET.Element) -> list[str]:
 def scenario_hits(junit: Path, root: Path = ROOT) -> dict[str, object]:
     """pytest node id -> its scenario-hit record (a dict, checked by scenario_hit_problem) or why it is unusable (a
     string), from the testcase properties of a JUnit report. A node without the property is absent."""
+    return scenario_hits_of(ET.parse(junit).getroot(), root)
+
+
+def kvm_scenario_hits(rec: dict, root: Path = ROOT) -> dict[str, object]:
+    """The scenario-hit records inside a KVM record's JUnit member (the eval trial's report, run with the recorder
+    plugin: cp26-kvm-evidence-upload.patch), read from the stored zip whose digest ingest-kvm and the offline check
+    bind; {} for a workflow without a JUnit report or an unreadable zip (its cases then show no hit, fail closed)."""
+    wf = Path(str((rec.get("kvm") or {}).get("workflow") or "")).stem
+    member = (KVM_WORKFLOWS.get(wf) or {}).get("junit")
+    if not member:
+        return {}
+    try:
+        with zipfile.ZipFile(root / rec["junit"]) as z:
+            return scenario_hits_of(ET.fromstring(z.read(member)), root)
+    except (OSError, KeyError, zipfile.BadZipFile, ET.ParseError):
+        return {}
+
+
+def scenario_hits_of(root_el: ET.Element, root: Path = ROOT) -> dict[str, object]:
     out: dict[str, object] = {}
-    for tc in ET.parse(junit).getroot().iter("testcase"):
+    for tc in root_el.iter("testcase"):
         loc = _node_file(tc.get("classname") or "", root)
         vals = _hit_values(tc)
         if loc is None or not vals:
@@ -278,7 +297,8 @@ def sidecar_problem(xml: bytes, side: bytes) -> str | None:
 
 
 def _ci_scenario_records(target: str, results: dict[str, list[dict]]) -> list[dict]:
-    return [r for r in node_result(target, results)[1] if r.get("source") == "CI"]
+    # a CI-collected node's records come from CI; a tests/dev/kvm_*.py node's only from its KVM workflow run (CP25-06)
+    return [r for r in node_result(target, results)[1] if r.get("source") in ("CI", "KVM")]
 
 
 def _record_problem(r: dict) -> str | None:
@@ -441,7 +461,7 @@ def verify(root: Path = ROOT, record_path: Path | None = None) -> tuple[dict[str
                     passed.setdefault(node, []).append({**_ref(rec, ci, kv), "outcome": res, "uncovered": True})
             continue
         ref = _ref(rec, ci, kv)
-        hits = scenario_hits(root / rec["junit"], root) if rec["source"] != "KVM" else {}
+        hits = scenario_hits(root / rec["junit"], root) if rec["source"] != "KVM" else kvm_scenario_hits(rec, root)
         for node, res in rec["nodes"].items():
             passed.setdefault(node, []).append({**ref, "outcome": res, "node": node, "scenario": hits.get(node)})
     _attempt_failures(inventories, d.get("records") or [], passed, root)

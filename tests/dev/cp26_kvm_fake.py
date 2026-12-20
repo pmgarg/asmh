@@ -63,12 +63,16 @@ def eval_trial_report(commit: str, verdict: str = "KVM_EVAL_TRIAL_MICROVM_OK") -
                        "verdict": verdict}, sort_keys=True).encode()
 
 
-def junit(module: str, outcomes: dict[str, str]) -> bytes:
-    """A plain pytest JUnit report (pytest --junitxml) of the functions of `module` (e.g. tests.dev.kvm_x)."""
+def junit(module: str, outcomes: dict[str, str], hits: dict[str, dict] | None = None) -> bytes:
+    """A pytest JUnit report (pytest --junitxml) of the functions of `module` (e.g. tests.dev.kvm_x); with `hits`, each
+    named testcase carries its scenario-hit record, as the recorder plugin (tests/dev/scenario_hits.py) writes it."""
     root = ET.Element("testsuites")
     suite = ET.SubElement(root, "testsuite", name="pytest", tests=str(len(outcomes)))
     for fn, out in outcomes.items():
         tc = ET.SubElement(suite, "testcase", classname=module, name=fn, time="12.5")
+        if hits and fn in hits:
+            ET.SubElement(ET.SubElement(tc, "properties"), "property", name="asmh.scenario_hits",
+                          value=json.dumps(hits[fn], sort_keys=True))
         if out == "failed":
             ET.SubElement(tc, "failure", message="boom")
         elif out == "skipped":

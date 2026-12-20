@@ -174,19 +174,18 @@ class Repo:
 
     _run = 1000
 
-    def hit_record(self, fn: str) -> dict:
+    def hit_record(self, fn: str, f: str = "tests/dev/test_x.py") -> dict:
         """CP26 (CP25-03): the scenario-hit record tests/dev/scenario_hits.py writes for a node of tests/dev/test_x.py
         whose marked assertions all executed and which, when it composes the map's root, called it. The real recorder
         runs in tests/dev/test_cp26_requirement_evidence.py::test_real_recorder_positive_control_and_runtime_only_dead_branch."""
         import hashlib
         import requirement_map as M
-        node = "tests/dev/test_x.py::" + fn
+        node = f"{f}::" + fn
         base = node.split("[", 1)[0]
         funcs = M.test_functions(self.root)
         marks = M.assertions_of(base, funcs, self.root)[0] if base in funcs else {}
         roots = M.load(self.root / "candidates/integration/phase1-requirement-map.json").get("composition_roots") or []
         called = base in funcs and M.composes_production(base, funcs, self.root, roots)[0]
-        f = "tests/dev/test_x.py"
         return {"format": "asmh-scenario-hits/1", "node": node, "tracer": "sys.monitoring",
                 "lines": sorted([f, ln, [f"{a}: {w} {sc}"]] for (a, w, sc), lns in marks.items() for ln in lns),
                 "roots": sorted(r for r in roots if isinstance(r, str)) if called else [],
