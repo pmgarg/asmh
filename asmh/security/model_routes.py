@@ -96,6 +96,23 @@ class RunRequirements:
 
 
 def choose_route(routes: Iterable[ModelRoute], req: RunRequirements) -> ModelRoute:
+    """The ONE route choice of every routed client (RoutedGateway, the arm runner, the benchmark environment).
+
+    Checkpoint 25 CP24-04 (NFR-PR-06, fail closed): the run's data classes say what its prompts may carry, so a run
+    with NO class (absent requirements, an empty set) or with a class that is not a K5 data class (a non-string, a
+    lower-case or unknown name) is refused before any route is chosen. Pre-fix an empty set was "covered" by the
+    first route in the table (typically the public one), so an unclassified prompt went to it."""
+    if not isinstance(req, RunRequirements):
+        raise PolicyDenied("the run has no data-class requirements: no model route may receive its prompts "
+                           "(fail closed, NFR-PR-06)")
+    classes = req.data_classes
+    if not isinstance(classes, (frozenset, set)) or not classes:
+        raise PolicyDenied("the run declares no data class: what its prompts carry is unknown, so no model route "
+                           "may receive them (fail closed, NFR-PR-06)")
+    bad = sorted(repr(c) for c in classes if not isinstance(c, str) or c not in DATA_CLASSES)
+    if bad:
+        raise PolicyDenied(f"the run declares data classes that are not K5 data classes: {', '.join(bad)} "
+                           f"(fail closed, NFR-PR-06)")
     if req.data_classes & NEVER:
         raise PolicyDenied("the run carries SECRET data: no model may receive it")
     for r in routes:
