@@ -20,10 +20,11 @@ WORK = "/work/repo"
 
 # ------------------------------------------------------------------------------------------------ AT-FR-CP-01
 
-def _builder_run(base_registry, store=None):
+def _builder_run(base_registry, store=None, *, rejection_limit=None):
     """A LEASED-then-RUNNING IMPLEMENTATION run on the composed plane with B's policy engine over the signed base
     bundle, its K1 endpoints (permission decider = ControlPlane.run_permissions, proposals = the composed pipeline)
-    and the run's own bearer token: the 'test adapter'."""
+    and the run's own bearer token: the 'test adapter'. `rejection_limit`: the run's FR-POL-08 limit (default 3; at
+    it the composed endpoints suspend the run and refuse its every later request, CP25-04)."""
     store = store or InMemoryStateStore()
     p = Platform(store, Clock(), policy_engine=_policy_engine(base_registry, store))
     _, impl = to_implementation(p)
@@ -34,7 +35,8 @@ def _builder_run(base_registry, store=None):
     bearer = ids.issue(run_id=rid, task_id=impl, project_id=p.prj, fencing_token=tok,
                        audience="control_plane_run_api").token
     b2 = p.cp.run_endpoints(policy=p.cp.run_permissions(confinement_of=lambda r: {"workspace_root": WORK,
-                                                                                   "outputs_root": WORK + "/outputs"}),
+                                                                                   "outputs_root": WORK + "/outputs"},
+                                                        rejection_limit=rejection_limit),
                             policy_bundle=lambda r: POLICY_BUNDLE, run_identity=ids,
                             pipeline=p.cp.proposal_pipeline(decide=ProposalDecider()))
     return p, impl, rid, tok, bearer, ids, b2
@@ -64,7 +66,10 @@ def test_at_fr_cp_01_direct_writes_are_denied_and_logged_and_a_valid_proposal_co
     The adapter's channels to control-plane state are exactly its K1 endpoints and the K4 API with its run token
     (its workspace is a self-contained repository with no link back to the project repository, and no sandbox mounts
     a control-plane state directory: tests/dev/test_sandbox_state_mounts.py)."""
-    p, impl, rid, tok, bearer, ids, b2 = _builder_run(base_registry)
+    # eight direct-write attempts by ONE run, each to be decided and logged: the run's FR-POL-08 rejection limit is set
+    # above them (at the default 3 the run is suspended at the third denial and refused after it, which
+    # tests/dev/test_cp26_pol08_suspension.py proves; this test is about each write being denied and logged)
+    p, impl, rid, tok, bearer, ids, b2 = _builder_run(base_registry, rejection_limit=20)
     head = len(list(p.store.iter_events()))
 
     # (a) state store: a tool write on the state database, a shell command on it, and the K4 API's state-changing

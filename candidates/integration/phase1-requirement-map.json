@@ -3795,8 +3795,8 @@
      "method": "Test",
      "pass_condition": "Scope-widening and retry-after-deny attempts are denied; the third denial suspends the run.",
      "evidence_kind": "TEST",
-     "required_level": "COMPONENT",
-     "provided_level": "COMPONENT",
+     "required_level": "COMPOSED",
+     "provided_level": "COMPOSED",
      "nodes": [
       {
        "id": "tests/dev/test_approvals.py::test_at_fr_pol_08_grant_covers_only_its_scope",
@@ -3813,6 +3813,46 @@
        "basis": "HAND_CHECKED",
        "level": "COMPONENT",
        "reason": "retry-after-deny: the same denied action asked again is denied (line 583)"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_under_the_limit_the_run_continues",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_the_third_denial_suspends_the_run_through_k2_t07_and_survives_a_restart",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_a_call_in_the_window_before_the_suspension_is_applied_is_denied",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_a_suspension_t07_refuses_still_leaves_the_run_unable_to_act",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_probe_absent_and_empty_denials_suspend_nothing",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_probe_another_runs_denials_do_not_suspend_this_run",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_probe_suspension_record_altered_together_with_its_metadata_still_refuses",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_probe_an_older_copy_of_the_store_is_a_store_rollback",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
@@ -3820,6 +3860,26 @@
        "node": "tests/dev/test_approvals.py::test_at_fr_pol_08_grant_covers_only_its_scope",
        "scenario": "grant-covers-its-own-scope",
        "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_under_the_limit_the_run_continues",
+       "scenario": "under-the-limit-the-run-continues",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_under_the_limit_the_run_continues",
+       "scenario": "under-the-limit-allowed-call-still-allowed",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_probe_absent_and_empty_denials_suspend_nothing",
+       "scenario": "denials-of-no-run-do-not-count",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_probe_another_runs_denials_do_not_suspend_this_run",
+       "scenario": "other-runs-denials-do-not-count",
+       "case": null
       }
      ],
      "negative": [
@@ -3834,24 +3894,89 @@
        "case": "sqlite"
       },
       {
-       "node": "tests/dev/test_approvals.py::test_at_fr_pol_08_third_denial_suspends_the_run",
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_the_third_denial_suspends_the_run_through_k2_t07_and_survives_a_restart",
        "scenario": "third-denial-suspends-the-run",
-       "case": "sqlite"
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_the_third_denial_suspends_the_run_through_k2_t07_and_survives_a_restart",
+       "scenario": "suspended-run-lease-released",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_the_third_denial_suspends_the_run_through_k2_t07_and_survives_a_restart",
+       "scenario": "suspended-run-told-to-stop",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_the_third_denial_suspends_the_run_through_k2_t07_and_survives_a_restart",
+       "scenario": "suspended-run-sandbox-torn-down",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_the_third_denial_suspends_the_run_through_k2_t07_and_survives_a_restart",
+       "scenario": "post-limit-tool-call-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_the_third_denial_suspends_the_run_through_k2_t07_and_survives_a_restart",
+       "scenario": "suspension-survives-restart",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_the_third_denial_suspends_the_run_through_k2_t07_and_survives_a_restart",
+       "scenario": "post-limit-tool-call-refused-after-restart",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_a_call_in_the_window_before_the_suspension_is_applied_is_denied",
+       "scenario": "at-limit-call-denied-before-suspension-applied",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_a_suspension_t07_refuses_still_leaves_the_run_unable_to_act",
+       "scenario": "refused-suspension-run-told-to-stop",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_a_suspension_t07_refuses_still_leaves_the_run_unable_to_act",
+       "scenario": "refused-suspension-result-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_probe_suspension_record_altered_together_with_its_metadata_still_refuses",
+       "scenario": "altered-suspension-still-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_probe_an_older_copy_of_the_store_is_a_store_rollback",
+       "scenario": "rolled-back-store-suspends-at-the-next-denial",
+       "case": null
       }
      ],
      "artefacts": [],
      "code_paths": [
+      "asmh/adapters/endpoints.py",
       "asmh/policy/approvals.py",
       "asmh/policy/contracts/approval.cr-0012.schema.json",
+      "asmh/policy/engine.py",
       "asmh/policy/pep.py",
-      "asmh/policy/waiver_authority.py"
+      "asmh/policy/run_permissions.py",
+      "asmh/policy/waiver_authority.py",
+      "asmh/sched/composition.py",
+      "asmh/sched/rejection_limit.py",
+      "asmh/security/run_effects.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "a grant covers only its scope (widening denied) and the third denial suspends the run",
+     "verdict_reason": "CP26 (CP25-04): scope and retry-after-deny at component level (test_approvals.py); the third denial suspends the run on the composed run API: a scheduler-leased run on ControlPlane.run_endpoints with B's policy engine over the signed base bundle and a SQLite store repeats one denied tool call; the third DENY applies K2 T07 coupled with R05 (task and run SUSPENDED, reason REJECTION_LIMIT_REACHED, the DENY decision ids in the T07 payload), the lease and fencing token are released, the runtime is told to stop (heartbeat 409 lease reason) and R05 sandbox.pause_or_destroy destroys the sandbox through the C19 manager; every later tool call, result and proposal is refused, before the suspension is applied and when T07 is refused too; state survives reopening the store; under the limit the run continues",
      "independent_verdict": null,
-     "limitations": [],
+     "limitations": [
+      "the run's start transitions R01/R03/T04 are fired by the test platform (adapter manager not composed), as in every Platform test; the sandbox backend is a recording stand-in behind B's real SandboxManager",
+      "K2 T07's trigger text does not name the rejection limit (budget.exhausted | approval.ask | consultation | loop.detected | human.pause): T07 is used with trigger suspend.requested and reason REJECTION_LIMIT_REACHED; CR draft impl/phase1-ws-a/cp26/cp26-CR-DRAFT-FR-POL-08-suspension.md asks to add policy.rejection_limit",
+      "LLD C04.1 keys the no-retry rule on (run, action_type, params_digest) without the target: a different tool with the same params as a denied one is also DENY retry_after_deny (frozen behaviour, fail safe)"
+     ],
      "blocked_on": null,
-     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; CP26: test_cp26_pol08_suspension.py read against the pass condition (all assertions marked)",
      "unreviewed_candidates": [
       "tests/dev/test_approvals.py::test_approval_request_effect_binds_the_transitioning_entity",
       "tests/dev/test_approvals.py::test_at_fr_gt_04_enabled_waiver_records_everything_and_expires",
