@@ -244,7 +244,7 @@ def _measured_problem(art: dict, results: dict, root: Path) -> str | None:
             ci, kv = r.get("ci") or {}, r.get("kvm") or {}
             if r.get("source") == "CI" and pb.get("workflow") == RE.CI_WORKFLOW \
                     and pb.get("artifact_name") == f"test-results-{ci.get('shard')}":
-                cands.append(RE._ci_paths(ci.get("run_id"), ci.get("shard")))
+                cands.append(RE._ci_paths(ci.get("run_id"), ci.get("shard"), ci.get("run_attempt")))
             elif r.get("source") == "KVM" and pb.get("workflow") == kv.get("workflow") \
                     and pb.get("artifact_name") == RE.kvm_artifact_name(Path(str(kv.get("workflow"))).stem):
                 cands.append((RE.KVM_PROVENANCE, r["junit"]))       # the provenance is not measured data either
@@ -267,6 +267,31 @@ def _measured_problem(art: dict, results: dict, root: Path) -> str | None:
                     "(an unrelated measured file)")
     art["measured_sha256"] = hashlib.sha256(data).hexdigest()        # recorded in the checklist output
     return None
+
+
+def _where(r: dict) -> str:
+    ci = r.get("ci") or {}
+    f = r.get("attempt_failure") or {}
+    s = f"CI run {ci.get('run_id')} attempt {ci.get('run_attempt')} shard {ci.get('shard')}"
+    if f:
+        s += f" (job {f.get('job_id')} {f.get('conclusion')}" + ("; no failing test named in its log: every node of "
+                                                                 "that shard counts as failed)" if f.get("unattributed")
+                                                                 else ")")
+    return s
+
+
+def _flaky_reason(node: str, recs: list[dict]) -> str | None:
+    """CP25-05: a node that failed in one CI execution of the candidate and passed in another is FLAKY, never a pass
+    (the candidate's attempt inventory: every run and attempt of ci.yml for the head SHA)."""
+    bad = [r for r in recs if r.get("source") == "CI" and r.get("outcome") in ("failed", "error")]
+    good = [r for r in recs if r.get("source") == "CI" and r.get("outcome") == "passed"]
+    if not bad:
+        return None
+    where = "; ".join(sorted({_where(r).replace("CI run", "run") for r in bad}))
+    if not good:
+        return f"{node} failed in CI: {where}"
+    return (f"FLAKY in CI: {node} failed in {where}, passed in "
+            + "; ".join(sorted({_where(r).replace("CI run", "run") for r in good})))
 
 
 def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool, *, root: Path | None = None,
@@ -324,6 +349,9 @@ def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool, *, root: Pa
             outs = sorted({r["outcome"] for r in recs})
             reasons.append(f"{aid}: {n} not executed on the candidate" if not recs else
                            f"{aid}: {n} did not pass on the candidate ({', '.join(outs)})")
+            flaky = _flaky_reason(n, recs)
+            if flaky:
+                reasons.append(f"{aid}: {flaky}")
     if unexecuted:
         ok["EXECUTED_LOCAL"] = ok["EXECUTED"] = ok[BUILDER_TOP] = False
     if local_only:
@@ -554,6 +582,32 @@ def render(rows: list[dict], phase: str, execution: dict | None = None, register
         for p in execution.get("problems") or []:
             lines.append(f"* not counted: {_cell(p)}")
         lines.append("")
+        lines += ["## CI attempt history", "",
+                  "Every run and attempt of the CI workflow for the candidate's head SHA, as the GitHub API lists it "
+                  "(tools/requirement_execution.py ingest-ci records it; verify-ci re-fetches it). A node that failed "
+                  "in any attempt and passed in another is FLAKY and never counts as a pass.", ""]
+        invs = execution.get("ci_inventories") or []
+        if not invs:
+            lines.append("* no attempt inventory recorded: no CI record counts")
+        for inv in invs:
+            lines.append(f"Head {inv.get('head_sha')} (inventory {str(inv.get('digest'))[:23]}):")
+            for run in inv.get("runs") or []:
+                if run.get("excluded"):
+                    lines.append(f"* run {run.get('run_id')}: excluded ({_cell(run['excluded'])})")
+                    continue
+                for at in run.get("attempts") or []:
+                    sh = ", ".join(f"shard {x.get('shard')} {x.get('conclusion')}"
+                                   + (f" (carried from attempt {x['carried_from']})" if x.get("carried_from") else "")
+                                   + (f" failing {', '.join(x['failed_nodes'])}" if x.get("failed_nodes") else
+                                      " (no failing test named)" if x.get("carried_from") is None
+                                      and x.get("conclusion") != "success" else "")
+                                   for x in at.get("shards") or [])
+                    lines.append(f"* run {run.get('run_id')} attempt {at.get('attempt')}: {at.get('conclusion')}: "
+                                 f"{_cell(sh) or 'no shard jobs'}")
+        flaky = execution.get("flaky") or {}
+        lines += ["", f"FLAKY nodes: {len(flaky)}" + (":" if flaky else ".")]
+        lines += [f"* `{n}`: {_cell(v)}" for n, v in sorted(flaky.items())]
+        lines.append("")
     lines += ["## Gaps (mandatory first)", ""]
     gaps = sorted((r for r in rows if r["status"] != DONE), key=lambda r: (not r["mandatory"], r["requirement"]))
     for i, r in enumerate(gaps, 1):
@@ -594,7 +648,8 @@ def render(rows: list[dict], phase: str, execution: dict | None = None, register
 
 def execution_summary() -> dict:
     d = json.loads(EXECUTION.read_text(encoding="utf-8")) if EXECUTION.is_file() else {"records": []}
-    _, problems, cand = RE.verify(ROOT, EXECUTION)
+    results, problems, cand = RE.verify(ROOT, EXECUTION)
+    flaky = {n: _flaky_reason(n, v["failed"] + v["passed"]) for n, v in RE.flaky_nodes(results).items()}
     recs = [{"junit": r["junit"], "source": r["source"], "ci_run": r.get("ci_run"), "commit": r["commit"],
              "tree": r["tree"], "sha256": r["sha256"], "recorded": len(r["nodes"]),
              "passed": sum(1 for v in r["nodes"].values() if v == "passed"),
@@ -603,7 +658,9 @@ def execution_summary() -> dict:
              "verification": {"CI": RE.CI_VERIFY_NOTE, "KVM": RE.KVM_VERIFY_NOTE}.get(r["source"],
                                                                                     "LOCAL (builder-attested)")}
             for r in d.get("records") or []]
+    invs = [i for i in d.get("ci_inventories") or [] if isinstance(i, dict)]
     return {"candidate": cand, "records": recs, "problems": problems,
+            "ci_inventories": invs, "flaky": flaky,
             "records_by_source": dict(Counter(r["source"] for r in recs)),
             "local_only": bool(recs) and all(r["source"] == "LOCAL" for r in recs)}
 
