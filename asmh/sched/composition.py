@@ -2140,14 +2140,28 @@ class ControlPlane:
             pid = run.data.get("project_id") if run is not None else None
             project = u.projections.get("project", pid) if isinstance(pid, str) else None
             task = u.projections.get("task", run.data.get("task_id")) if run is not None else None
+        from asmh.security.api import RunRequirements
+        if not isinstance(req, RunRequirements):
+            # checkpoint 25 CP24-04 (NFR-PR-06): the composer's requirements_of gave no data-class requirements
+            raise PolicyDenied(f"run {run_id}: the composer declared no data-class requirements for its prompts "
+                               f"(fail closed, NFR-PR-06)")
         if run is None:
             return req, risk_class
         committed_risk = (project.data.get("risk_class") if project is not None else None)
         if committed_risk not in RISK_ORDER:
             raise PolicyDenied(f"run {run_id}: its project has no committed risk class (the model route is refused)")
         risk = max(risk_class, committed_risk, key=RISK_ORDER.index) if risk_class in RISK_ORDER else committed_risk
-        classes = frozenset(c for c in (task.data.get("data_classes") or ()) if isinstance(c, str)) \
-            if task is not None else frozenset()
+        # checkpoint 25 CP24-04 (NFR-PR-06): a committed class the gateway cannot read is refused, never dropped.
+        # Pre-fix non-string entries were skipped and an empty list ignored, so a task whose record named its prompt
+        # data in any malformed way ran under the caller's (weaker) classes, e.g. on the public route.
+        recorded = task.data.get("data_classes") if task is not None else None
+        if task is not None and "data_classes" in task.data:
+            from asmh.security.api import DATA_CLASSES
+            if not isinstance(recorded, (list, tuple)) or not recorded or \
+                    not all(isinstance(c, str) and c in DATA_CLASSES for c in recorded):
+                raise PolicyDenied(f"run {run_id}: its task records malformed data classes {recorded!r} (K5 data "
+                                   f"class names required; fail closed, NFR-PR-06)")
+        classes = frozenset(recorded or ())
         if classes - frozenset(req.data_classes):
             req = _replace(req, data_classes=frozenset(req.data_classes) | classes)
         return req, risk
