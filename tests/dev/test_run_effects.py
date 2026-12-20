@@ -72,6 +72,7 @@ def test_handlers_register_under_the_k2_owners(tmp_path):
     for effect, (owner, fn) in {**sandbox_effects(m), **broker_effects(rc)}.items():
         d.register(effect, owner, fn)
     assert dict(d.owners()) == {"sandbox.create": "C19.sandbox_manager", "sandbox.destroy": "C19.sandbox_manager",
+                                "sandbox.pause_or_destroy": "C19.sandbox_manager",   # R05 (CP25-04)
                                 "credentials.revoke": "C19.broker"}
 
 
