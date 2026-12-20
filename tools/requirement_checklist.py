@@ -270,8 +270,11 @@ def _measured_problem(art: dict, results: dict, root: Path) -> str | None:
 
 
 def _where(r: dict) -> str:
-    ci = r.get("ci") or {}
+    ci, kv = r.get("ci") or {}, r.get("kvm") or {}
     f = r.get("attempt_failure") or {}
+    if r.get("source") == "KVM":
+        return (f"KVM {kv.get('workflow_name')} run {kv.get('run_id')} attempt {kv.get('run_attempt')}"
+                + (f" (job {f.get('job_id')} {f.get('conclusion')})" if f else ""))
     s = f"CI run {ci.get('run_id')} attempt {ci.get('run_attempt')} shard {ci.get('shard')}"
     if f:
         s += f" (job {f.get('job_id')} {f.get('conclusion')}" + ("; no failing test named in its log: every node of "
@@ -281,16 +284,18 @@ def _where(r: dict) -> str:
 
 
 def _flaky_reason(node: str, recs: list[dict]) -> str | None:
-    """CP25-05: a node that failed in one CI execution of the candidate and passed in another is FLAKY, never a pass
-    (the candidate's attempt inventory: every run and attempt of ci.yml for the head SHA)."""
-    bad = [r for r in recs if r.get("source") == "CI" and r.get("outcome") in ("failed", "error")]
-    good = [r for r in recs if r.get("source") == "CI" and r.get("outcome") == "passed"]
+    """CP25-05: a node that failed in one CI (or KVM) execution of the candidate and passed in another is FLAKY, never
+    a pass (the candidate's attempt inventories: every run and attempt of ci.yml, or of the cell's KVM workflow, for
+    the head SHA)."""
+    bad = [r for r in recs if r.get("source") in ("CI", "KVM") and r.get("outcome") in ("failed", "error")]
+    good = [r for r in recs if r.get("source") in ("CI", "KVM") and r.get("outcome") == "passed"]
     if not bad:
         return None
+    src = "KVM" if all(r.get("source") == "KVM" for r in bad) else "CI"
     where = "; ".join(sorted({_where(r).replace("CI run", "run") for r in bad}))
     if not good:
-        return f"{node} failed in CI: {where}"
-    return (f"FLAKY in CI: {node} failed in {where}, passed in "
+        return f"{node} failed in {src}: {where}"
+    return (f"FLAKY in {src}: {node} failed in {where}, passed in "
             + "; ".join(sorted({_where(r).replace("CI run", "run") for r in good})))
 
 
@@ -335,6 +340,17 @@ def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool, *, root: Pa
             reasons.append(f"{aid}: {n} is not collected by the CI test run; it needs {RE.kvm_hint(n)}"
                            + (f"; it did not pass in the KVM records ({', '.join(outs)})" if outs
                               else "; no KVM record of the candidate shows it (not executed)"))
+            flaky = _flaky_reason(n, recs)
+            if flaky:
+                reasons.append(f"{aid}: {flaky}")
+            elif not recs:
+                # no record names the cell, but the workflow's KVM attempt history may hold failed executions
+                k = RE.kvm_node(n)
+                wf = k[0] if k else "kvm-eval-trial" if n.startswith(RE.KVM_TEST_PREFIX) else None
+                fails = [r for r in results.get(f"kvm:{wf}:verdict", []) if r.get("attempt_failure")] if wf else []
+                if fails:
+                    reasons.append(f"{aid}: {n} failed in KVM: its workflow's attempt history lists "
+                                   + "; ".join(sorted({_where(r) for r in fails})) + " and no passing KVM record")
             continue
         collected.append(n)
         passed, recs = RE.node_result(n, results)
@@ -606,6 +622,37 @@ def render(rows: list[dict], phase: str, execution: dict | None = None, register
                                    for x in at.get("shards") or [])
                     lines.append(f"* run {run.get('run_id')} attempt {at.get('attempt')}: {at.get('conclusion')}: "
                                  f"{_cell(sh) or 'no shard jobs'}")
+        lines += ["", "## KVM attempt history", "",
+                  "Every run and attempt of each KVM workflow with KVM evidence for the candidate's head SHA, as the "
+                  "GitHub API lists it (tools/requirement_execution.py ingest-kvm records it; verify-ci re-fetches it). "
+                  "A failed attempt or run makes every cell of that workflow fail (FLAKY next to a passing run); a "
+                  "cancelled or skipped job is listed and is not a failure (nor a pass).", ""]
+        kinvs = execution.get("kvm_inventories") or []
+        if not kinvs:
+            lines.append("* no KVM attempt inventory recorded: no KVM record counts")
+        for inv in kinvs:
+            lines.append(f"Workflow {inv.get('workflow')} head {inv.get('head_sha')} (inventory "
+                         f"{str(inv.get('digest'))[:23]}):")
+            for run in inv.get("runs") or []:
+                if run.get("excluded"):
+                    lines.append(f"* run {run.get('run_id')}: excluded ({_cell(run['excluded'])})")
+                    continue
+                for at in run.get("attempts") or []:
+                    js = []
+                    for x in at.get("jobs") or []:
+                        out = RE.kvm_outcome(x.get("conclusion"))
+                        js.append(f"job {x.get('job_name')} {x.get('job_id')} {x.get('conclusion')}"
+                                  + (f" (carried from attempt {x['carried_from']})" if x.get("carried_from") else
+                                     " (failed: the workflow's cells failed in this attempt)" if out == "failed" else
+                                     " (cancelled: not a failure, not a pass)" if out == "cancelled" else ""))
+                    if not js:
+                        out = RE.kvm_outcome(at.get("conclusion"))
+                        js.append("no KVM job ran" + (" (failed: the workflow's cells failed in this attempt)"
+                                                      if out == "failed" and at.get("conclusion") != "success" else
+                                                      " (cancelled: not a failure, not a pass)" if out == "cancelled"
+                                                      else ""))
+                    lines.append(f"* run {run.get('run_id')} attempt {at.get('attempt')}: {at.get('conclusion')}: "
+                                 f"{_cell(', '.join(js))}")
         flaky = execution.get("flaky") or {}
         lines += ["", f"FLAKY nodes: {len(flaky)}" + (":" if flaky else ".")]
         lines += [f"* `{n}`: {_cell(v)}" for n, v in sorted(flaky.items())]
@@ -661,8 +708,9 @@ def execution_summary() -> dict:
                                                                                     "LOCAL (builder-attested)")}
             for r in d.get("records") or []]
     invs = [i for i in d.get("ci_inventories") or [] if isinstance(i, dict)]
+    kinvs = [i for i in d.get("kvm_inventories") or [] if isinstance(i, dict)]
     return {"candidate": cand, "records": recs, "problems": problems,
-            "ci_inventories": invs, "flaky": flaky,
+            "ci_inventories": invs, "kvm_inventories": kinvs, "flaky": flaky,
             "records_by_source": dict(Counter(r["source"] for r in recs)),
             "local_only": bool(recs) and all(r["source"] == "LOCAL" for r in recs)}
 
