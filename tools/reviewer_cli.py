@@ -146,7 +146,9 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         --register "$ASMH_REVIEWER_REGISTER" --ledger DIR --out FILE
         ON THE RUNNER (no key): check the signed decision against the runner's OWN request copy (exact scope, request
         and packet digests, runner, expiry), the governance register (ACTIVE key, role) and the single-use ledger DIR,
-        then place the enclosed decision at FILE (the file the trial's channel ingests and verifies again)
+        then place the enclosed decision at FILE (the file the trial's channel ingests and verifies again). FILE is
+        checked before anything is recorded; the ledger journal (RECORDED -> PUBLISHED -> CONSUMED) makes a failed or
+        killed import resumable: rerun the same command with the same DECISION.json (CP24-03)
 
 The credential file path may also come from ASMH_REVIEWER_CREDENTIAL_FILE (a path, never a key). Since
 checkpoint 24 (CP23-05) the owner's OWNER_APPROVER key is used only on the owner's own machine: never export it on a
@@ -800,14 +802,17 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             reg = Path(args.register)
             if not reg.is_file():
                 raise ValidationError(f"--register {reg}: no reviewer register (fail closed)")
-            inner = OD.import_decision(_read_json(args.request), _read_json(args.decision),
-                                       ReviewerTrust(ReviewerRegister.load(reg)), runner=args.runner,
-                                       ledger=args.ledger)
-            if Path(args.out).exists():
-                raise ValidationError(f"{args.out} exists: nothing written")
-            _write_new(args.out + ".partial", inner)       # the channel reads only the complete file
-            os.rename(args.out + ".partial", args.out)
-            print(f"owner decision imported (verified, used once) to {args.out}")
+            # CP24-03: verification, the output check, the journal and the delivery are one durable step; a failure
+            # after the journal leaves it pending and the exact same command completes it (nothing is burned)
+            req, env = _read_json(args.request), _read_json(args.decision)
+            trust = ReviewerTrust(ReviewerRegister.load(reg))
+            try:
+                OD.import_decision(req, env, trust, runner=args.runner, ledger=args.ledger, out=args.out)
+            except OSError as e:
+                print(f"FAILED: the import did not complete ({type(e).__name__}: {e}); nothing is final: run the "
+                      "same command again with the same decision file", file=sys.stderr)
+                return 2
+            print(f"owner decision imported (verified, delivered, used once) to {args.out}")
         elif args.cmd == "requirement-review-verify":
             from asmh.req.api import verify_review_decision
             packet = json.loads(Path(args.packet).read_text(encoding="utf-8"))

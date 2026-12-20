@@ -190,7 +190,7 @@ class RequirementReviewChannel:
         return owner_steps(self.review_dir, project_id)
 
 
-LEDGER_DIR = "owner-decisions-used"            # CP23-05: <review dir>/<this>: request ids imported once (O_EXCL)
+LEDGER_DIR = "owner-decisions-used"            # CP23-05/CP24-03: <review dir>/<this>: one delivery journal per request id
 REQUEST_SUFFIX, SIGNED_SUFFIX = ".owner-request.json", ".owner-decision.json"
 RUNNER_PLACEHOLDER = '"$RUNNER_NAME"'          # the runner's own name (GitHub sets it in every job)
 REGISTER_PLACEHOLDER = '"$ASMH_REVIEWER_REGISTER"'   # the PROTECTED governance ref's register copy on the runner
