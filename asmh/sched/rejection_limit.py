@@ -31,7 +31,7 @@ suspends nothing. `RejectionLimitSuspension` is the control plane's consumer, co
   T10 were refused) is failed by T10 the same way instead of being restarted by R14 + T08.
 
 CR-0027 (owner decision 2026-12-20, Option A with the T10 fail-safe addendum; overlay
-asmh/core/contracts/CR-0027.k2-t07-rejection-limit.yaml applied by asmh.core.statemachines.k2()): K2 T07's trigger
+asmh/core/overlays/CR-0027.k2-t07-rejection-limit.yaml applied by asmh.core.statemachines.k2()): K2 T07's trigger
 names `policy.rejection_limit` as a cause of suspend.requested. T07 is applied with that cause (guard input
 `suspend_reason`, payload `trigger: suspend.requested`, `cause: policy.rejection_limit`) only when the engine's K2
 names it among T07's alternatives; a K2 without the cause refuses the suspension here and the run goes through the

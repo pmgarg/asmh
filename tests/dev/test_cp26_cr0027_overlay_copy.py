@@ -1,4 +1,4 @@
-"""CR-0027 (approved 2026-12-20): the runtime K2 overlay is the approved design overlay, byte for byte, and the CR
+"""CR-0027 (approved 2026-12-20): the runtime K2 overlay (asmh/core/overlays/) is the approved overlay beside its CR record, byte for byte, and the CR
 record names it. Same pattern as CR-0004 (tests/dev/test_config_floors.py). Builder test."""
 from pathlib import Path
 
@@ -7,7 +7,7 @@ NAME = "CR-0027.k2-t07-rejection-limit.yaml"
 
 
 def test_runtime_overlay_is_the_approved_design_overlay():
-    assert (ROOT / "design/overlays" / NAME).read_bytes() == (ROOT / "asmh/core/contracts" / NAME).read_bytes()
+    assert (ROOT / "governance/change-requests" / NAME).read_bytes() == (ROOT / "asmh/core/overlays" / NAME).read_bytes()
 
 
 def test_the_cr_record_is_approved_and_names_the_overlay():

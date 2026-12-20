@@ -50,7 +50,7 @@ RULE_LABELS = frozenset({"COMPILE_ERROR", "SYNTAX_ERROR", "TEST_ASSERTION", "RUN
                          "POLICY_DENIAL", "MONITOR_MATCH", "SCHEMA_INVALID", "INTERFACE_MISMATCH",
                          "PERFORMANCE_TARGET_MISSED"})
 VERIFIER_MISS_LABELS = frozenset({"FM-3.1", "FM-3.2", "FM-3.3"})
-# CR-0026 (FR-VR-09 Option A; overlay design/overlays/CR-0026.regression-observation.md): a CONFIRMED regression is the
+# CR-0026 (FR-VR-09 Option A; overlay governance/change-requests/CR-0026.regression-observation.md): a CONFIRMED regression is the
 # RULE label PASS_TO_PASS_BROKEN carrying the controller observation PASS_TO_PASS_FAILED (asmh.verify.recovery
 # rule_labels writes exactly this evidence; asmh.verify.regression computes the observation from the controller's own
 # verified history). It drives recovery before every other deterministic label, so a concurrent ordinary failure of the

@@ -1,4 +1,4 @@
-"""CR-0026 (FR-VR-09, owner decision Option A; overlay design/overlays/CR-0026.regression-observation.md): the
+"""CR-0026 (FR-VR-09, owner decision Option A; overlay governance/change-requests/CR-0026.regression-observation.md): the
 controller observation class PASS_TO_PASS_FAILED.
 
 A protected test that PASSED on the task's last-good verified candidate and FAILS on the candidate being verified is a

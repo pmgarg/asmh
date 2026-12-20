@@ -127,7 +127,8 @@ def parse(doc: dict) -> K2Model:
                    MappingProxyType(eff))
 
 
-# Approved change-request overlays on K2 (design/overlays/README.md; runtime copies in asmh/core/contracts/). The
+# Approved change-request overlays on K2 (normative copies beside their CR records in governance/change-requests/;
+# runtime copies in asmh/core/overlays/, byte-identical, checked by tests). The
 # baseline copy asmh/core/contracts/state-machines.yaml stays byte-identical to design/baseline/05-contracts/.
 K2_OVERLAYS = ("CR-0027.k2-t07-rejection-limit.yaml",)
 
@@ -175,8 +176,9 @@ def k2() -> K2Model:
     """The K2 model: the baseline copy with the approved overlays (K2_OVERLAYS) applied."""
     contracts = resources.files("asmh.core").joinpath("contracts")
     doc = yaml.safe_load(contracts.joinpath("state-machines.yaml").read_text(encoding="utf-8"))
+    overlays = resources.files("asmh.core").joinpath("overlays")
     for name in K2_OVERLAYS:
-        apply_overlay(doc, yaml.safe_load(contracts.joinpath(name).read_text(encoding="utf-8")), name=name)
+        apply_overlay(doc, yaml.safe_load(overlays.joinpath(name).read_text(encoding="utf-8")), name=name)
     return parse(doc)
 
 

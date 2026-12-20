@@ -48,7 +48,7 @@ from tests.dev.test_integration_flow import (OWNER, RUN_KEYS, Clock, Platform, _
 
 ROOT = __import__("pathlib").Path(__file__).resolve().parents[2]
 BASELINE = ROOT / "design/baseline/05-contracts/state-machines.yaml"
-OVERLAY = ROOT / "asmh/core/contracts" / K2_OVERLAYS[0]
+OVERLAY = ROOT / "asmh/core/overlays" / K2_OVERLAYS[0]
 DIG = "sha256:" + "a" * 64
 ALL = frozenset(openapi()["x-asmh-roles"])
 

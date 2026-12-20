@@ -1,6 +1,6 @@
 # Approved change CR-0027 (owner decision 2026-12-20 on cp26-CR-DRAFT-FR-POL-08-suspension.md: "Option A approved,
 # including the complete T10 fail-safe addendum. Retain the existing no-retry key."). Runtime copy of the overlay the
-# integration owner places at design/overlays/CR-0027.k2-t07-rejection-limit.yaml (byte-identical).
+# integration owner places at governance/change-requests/CR-0027.k2-t07-rejection-limit.yaml (byte-identical).
 # Additive to design/baseline/05-contracts/state-machines.yaml (which stays verbatim): K2 T07's trigger names the
 # per-run rejection limit (FR-POL-08) as a cause of suspend.requested. No state, guard, `pre`, effect or coupling
 # changes. The T10 fail-safe (T07 refused -> T10 policy.denied, failure class POLICY) uses T10 as frozen.

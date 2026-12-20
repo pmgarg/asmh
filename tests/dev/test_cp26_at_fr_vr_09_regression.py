@@ -1,4 +1,4 @@
-"""CR-0026 (owner decision on the cp25 CR draft FR-VR-09, Option A; overlay design/overlays/CR-0026.regression-observation.md)
+"""CR-0026 (owner decision on the cp25 CR draft FR-VR-09, Option A; overlay governance/change-requests/CR-0026.regression-observation.md)
 and its addendum (the start baseline: the verified tree a task STARTED from): AT-FR-VR-09 "Seeded regression triggers
 checkpoint restore and blocks dependants" on the COMPOSED plane, on the production K2 lifecycle (no fixture write of task
 state), with the diagnosis coming from controller observations only.

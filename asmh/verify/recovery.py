@@ -71,7 +71,7 @@ RUN_FAILURE_LABELS = {
 }
 
 
-# CR-0026 (FR-VR-09 Option A; overlay design/overlays/CR-0026.regression-observation.md): the controller observation
+# CR-0026 (FR-VR-09 Option A; overlay governance/change-requests/CR-0026.regression-observation.md): the controller observation
 # PASS_TO_PASS_FAILED (asmh.verify.regression: a protected test that passed on the task's last-good verified candidate
 # fails on this one, from the controller's own verified evidence history) maps to the rule label PASS_TO_PASS_BROKEN
 # (C13.10: REGRESSION / REPAIR). This is the runtime copy of the class table: the frozen reference kernel
