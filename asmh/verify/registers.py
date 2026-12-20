@@ -194,4 +194,9 @@ NOT_DECISIONS = {
                                         "pass: verify.integration:integration_current decides (registered)",
     "sched.integration.worker:IntegrationWorker._settle": "reports the reconcile outcome (verify.integration:reconcile "
                                                           "compares the trees); decides nothing itself",
+    "verify.regression:last_good_history": "CR-0026: 'VERIFIED' is the reason text of a history read, not a pass: it "
+                                           "returns the set of protected tests the last-good passed, which can only "
+                                           "turn TEST_FAILED into PASS_TO_PASS_FAILED (both REPAIR; never a pass, never "
+                                           "a gate). Fail-closed probes (ABSENT, EMPTY, OLDER COPY, ALTERED, ALTERNATE "
+                                           "PATH/ROOT): tests/dev/test_cp26_at_fr_vr_09_regression.py",
 }
