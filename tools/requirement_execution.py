@@ -20,8 +20,9 @@ Sources, and what each one trusts (who can write it):
          is a finished run of pmgarg/asmh's .github/workflows/ci.yml (repository and head repository), that its
          head_sha is the candidate commit (or an outputs-only ancestor of it), that the shard job `python-shard (N)` of
          the run's attempt concluded success, and that the artifact test-results-N belongs to that run; it downloads
-         the artifact zip, requires its SHA-256 to equal the artifact `digest` GitHub reports, requires exactly one
-         member test-results-N.xml, and requires the report's embedded provenance to name that commit, its tree, a
+         the artifact zip, requires its SHA-256 to equal the artifact `digest` GitHub reports, requires the member
+         test-results-N.xml (and nothing else but, optionally, test-results-N.scenario-hits.json, which must agree
+         with the report's scenario-hit records: CP25-03), and requires the report's embedded provenance to name that commit, its tree, a
          clean tree, and that run id / attempt / repository. It stores the zip (ci-<run>-<N>.zip) and the report
          (ci-<run>-<N>.xml) in the evidence directory and records run id, attempt, job, artifact id, digest and the
          report's SHA-256. GitHub (the Actions runner that uploaded the artifact, and the API that reports its digest)
@@ -31,6 +32,11 @@ the zip's member, embedded run id / repository = recorded. A builder who forges 
 NOT detectable offline; `verify-ci` re-reads each artifact's metadata from GitHub (id, name, digest, run, head_sha,
 job conclusion; `--download` re-downloads and compares the bytes) and is what an independent reviewer runs. The
 checklist labels every CI record "CI (verify with tools/requirement_execution.py verify-ci)" for that reason.
+Runtime scenario evidence (CP25-03): each testcase of a report made by tools/run_tests.py carries the node's
+scenario-hit record (HITS_PROP, written by the test plugin tests/dev/scenario_hits.py): which marked assertion
+statements executed in the node and which composition roots it called. verify() hands it to the checklist with each
+node result (scenario_hit_problem / composition_call_problem); being inside the report, it is covered by the same
+digests (and, for CI, by GitHub's artifact digest).
 Pull-request runs test GitHub's merge commit, not the head commit, so their reports never match head_sha: use a push
 run of the candidate.
 
@@ -78,6 +84,18 @@ CI_FIELDS = ("repository", "workflow", "run_id", "run_attempt", "head_sha", "sha
              "job_conclusion", "artifact_id", "artifact_name", "artifact_digest", "zip", "xml_sha256")
 CI_VERIFY_NOTE = "CI (verify with tools/requirement_execution.py verify-ci)"
 MAX_ARTIFACT = 64 * 1024 * 1024
+# Checkpoint 25 re-review CP25-03: runtime scenario evidence. tests/dev/scenario_hits.py (a pytest plugin that
+# tools/run_tests.py loads; test code) writes, into each testcase of the JUnit report, a property HITS_PROP whose value
+# is the node's record: {"format": HITS_FORMAT, "node", "tracer": "sys.monitoring" | null, "lines": [[file, statement
+# line, [marker, ..]], ..] (the marked assertion statements that executed in the node's thread), "roots": [the map's
+# composition roots "module:Symbol" whose own methods the node's thread called], "files": {file: sha256 of the test
+# file the recorder read}}. The record is part of the report, so a CI record carries it inside the artifact GitHub
+# digests. A copy of all records (SIDECAR_FORMAT) is written next to the report (test-results-N.scenario-hits.json);
+# when the artifact holds it, it must agree with the report's records, which are the evidence.
+HITS_PROP = "asmh.scenario_hits"
+HITS_FORMAT = "asmh-scenario-hits/1"
+SIDECAR_FORMAT = "asmh-scenario-hits-file/1"
+TRACER = "sys.monitoring"
 
 
 def git(root: Path, *args: str) -> str | None:
@@ -166,6 +184,122 @@ def outcomes(junit: Path, root: Path = ROOT) -> dict[str, str]:
             continue
         out[node] = res
     return out
+
+
+def _hit_values(tc: ET.Element) -> list[str]:
+    return [q.get("value") or "" for props in tc.findall("properties") for q in props.findall("property")
+            if q.get("name") == HITS_PROP]
+
+
+def scenario_hits(junit: Path, root: Path = ROOT) -> dict[str, object]:
+    """pytest node id -> its scenario-hit record (a dict, checked by scenario_hit_problem) or why it is unusable (a
+    string), from the testcase properties of a JUnit report. A node without the property is absent."""
+    out: dict[str, object] = {}
+    for tc in ET.parse(junit).getroot().iter("testcase"):
+        loc = _node_file(tc.get("classname") or "", root)
+        vals = _hit_values(tc)
+        if loc is None or not vals:
+            continue
+        node = "::".join([loc[0], *loc[1], tc.get("name") or ""])
+        if len(vals) > 1:
+            rec: object = "more than one scenario-hit record in the testcase"
+        else:
+            try:
+                rec = json.loads(vals[0])
+            except ValueError:
+                rec = "malformed scenario-hit record (not JSON)"
+            if not isinstance(rec, (dict, str)):
+                rec = "malformed scenario-hit record (not an object)"
+        if node in out and out[node] != rec:
+            rec = "conflicting scenario-hit records for one node"
+        out[node] = rec
+    return out
+
+
+def sidecar_problem(xml: bytes, side: bytes) -> str | None:
+    """None when an artifact's scenario-hits file holds exactly the records of its report (by their node)."""
+    try:
+        d = json.loads(side)
+        embedded = {}
+        for tc in ET.fromstring(xml).iter("testcase"):
+            for v in _hit_values(tc):
+                rec = json.loads(v)
+                if isinstance(rec, dict):
+                    embedded[rec.get("node")] = rec
+    except (ValueError, ET.ParseError):
+        return "the artifact's scenario-hits file or its report's records are not readable JSON / XML"
+    if not isinstance(d, dict) or d.get("format") != SIDECAR_FORMAT or not isinstance(d.get("nodes"), dict):
+        return f"the artifact's scenario-hits file is not {SIDECAR_FORMAT}"
+    if d["nodes"] != embedded:
+        return ("the artifact's scenario-hits file disagrees with the records inside its report (the report's records "
+                "are the evidence)")
+    return None
+
+
+def _ci_scenario_records(target: str, results: dict[str, list[dict]]) -> list[dict]:
+    return [r for r in node_result(target, results)[1] if r.get("source") == "CI"]
+
+
+def _record_problem(r: dict) -> str | None:
+    h = r.get("scenario")
+    if h is None:
+        return ("no scenario-hit record for the node (tests/dev/scenario_hits.py records which marked assertions "
+                "executed; a report without it proves no assertion ran)")
+    if isinstance(h, str):
+        return h
+    if not isinstance(h, dict) or h.get("format") != HITS_FORMAT or not isinstance(h.get("lines"), list) \
+            or not isinstance(h.get("files"), dict) or not isinstance(h.get("roots"), list):
+        return f"malformed scenario-hit record (not {HITS_FORMAT})"
+    if h.get("node") != r.get("node"):
+        return f"the scenario-hit record is another node's ({str(h.get('node'))[:120]})"
+    if h.get("tracer") != TRACER:
+        return f"the scenario-hit record was made without a working tracer (tracer {h.get('tracer')!r})"
+    return None
+
+
+def scenario_hit_problem(target: str, file: str, line: int, marker: str, results: dict[str, list[dict]],
+                         root: Path = ROOT) -> str | None:
+    """None when EVERY CI record of the node (exact case) carries that node's record showing the marked assertion
+    statement `file`:`line` with `marker` executed, recorded on the candidate's bytes of `file`; else why not."""
+    recs = _ci_scenario_records(target, results)
+    if not recs:
+        return "no CI record of the node"
+    try:
+        cur = sha256(root / file)
+    except OSError:
+        return f"{file} is not readable"
+    for r in recs:
+        where = f"{r['junit']} ({r.get('node')})"
+        why = _record_problem(r)
+        if why:
+            return f"{where}: {why}"
+        h = r["scenario"]
+        if not any(isinstance(x, list) and len(x) == 3 and x[0] == file and x[1] == line and isinstance(x[2], list)
+                   and marker in x[2] for x in h["lines"]):
+            return f"{where}: the marked assertion {file}:{line} '{marker}' was not executed in the node (no hit)"
+        if h["files"].get(file) != cur:
+            return (f"{where}: the hit was recorded on an older copy of {file} (its digest differs from the "
+                    "candidate's file)")
+    return None
+
+
+def composition_call_problem(target: str, results: dict[str, list[dict]], roots, every: bool) -> str | None:
+    """None when the node's CI records show its thread called a production composition root (`roots`: "module:Symbol"
+    of the map) at run time: in every record (every=True, an exact case) or in at least one (a node and its cases)."""
+    want = {x for x in roots or [] if isinstance(x, str)}
+    recs = _ci_scenario_records(target, results)
+    if not recs:
+        return "no CI record of the node"
+    bad = []
+    for r in recs:
+        why = _record_problem(r)
+        if not why and not (set(map(str, r["scenario"]["roots"])) & want):
+            why = f"the tracer saw no call of a composition root ({', '.join(sorted(want))})"
+        if why:
+            bad.append(f"{r['junit']} ({r.get('node')}): {why}")
+    if bad and (every or len(bad) == len(recs)):
+        return "no runtime record that the test called a composition root: " + bad[0]
+    return None
 
 
 def sha256(p: Path) -> str:
@@ -260,8 +394,9 @@ def verify(root: Path = ROOT, record_path: Path | None = None) -> tuple[dict[str
                "ci": {k: ci[k] for k in ("run_id", "run_attempt", "shard", "artifact_id", "artifact_digest")} if ci
                else None,
                "verification": CI_VERIFY_NOTE if rec["source"] == "CI" else "LOCAL (builder-attested)"}
+        hits = scenario_hits(root / rec["junit"], root)
         for node, res in rec["nodes"].items():
-            passed.setdefault(node, []).append({**ref, "outcome": res})
+            passed.setdefault(node, []).append({**ref, "outcome": res, "node": node, "scenario": hits.get(node)})
     return passed, problems, candidate
 
 
@@ -357,15 +492,23 @@ def _check_run(run: dict, run_id: int) -> None:
 
 
 def _zip_member(z: bytes, shard: int) -> bytes:
-    want = f"test-results-{shard}.xml"
+    """The report of an artifact zip: exactly [test-results-N.xml], or that and test-results-N.scenario-hits.json
+    (which must agree with the report's scenario-hit records: CP25-03)."""
+    want, side = f"test-results-{shard}.xml", f"test-results-{shard}.scenario-hits.json"
     try:
         with zipfile.ZipFile(io.BytesIO(z)) as zf:
             infos = zf.infolist()
-            if [i.filename for i in infos] != [want]:
-                raise CIRefused(f"artifact zip members {[i.filename for i in infos][:5]} are not exactly [{want}]")
-            if infos[0].file_size > MAX_ARTIFACT:
-                raise CIRefused(f"artifact member {want} is larger than {MAX_ARTIFACT} bytes")
-            return zf.read(infos[0])
+            names = sorted(i.filename for i in infos)
+            if names not in ([want], sorted([want, side])):
+                raise CIRefused(f"artifact zip members {names[:5]} are not exactly [{want}] (and optionally {side})")
+            if any(i.file_size > MAX_ARTIFACT for i in infos):
+                raise CIRefused(f"an artifact member is larger than {MAX_ARTIFACT} bytes")
+            xml = zf.read(want)
+            if side in names:
+                why = sidecar_problem(xml, zf.read(side))
+                if why:
+                    raise CIRefused(why)
+            return xml
     except (zipfile.BadZipFile, OSError, EOFError) as ex:
         raise CIRefused(f"artifact zip unreadable ({ex})") from None
 

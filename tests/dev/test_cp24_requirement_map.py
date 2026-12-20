@@ -174,11 +174,30 @@ class Repo:
 
     _run = 1000
 
+    def hit_record(self, fn: str) -> dict:
+        """CP26 (CP25-03): the scenario-hit record tests/dev/scenario_hits.py writes for a node of tests/dev/test_x.py
+        whose marked assertions all executed and which, when it composes the map's root, called it. The real recorder
+        runs in tests/dev/test_cp26_requirement_evidence.py::test_real_recorder_positive_control_and_runtime_only_dead_branch."""
+        import hashlib
+        import requirement_map as M
+        node = "tests/dev/test_x.py::" + fn
+        base = node.split("[", 1)[0]
+        funcs = M.test_functions(self.root)
+        marks = M.assertions_of(base, funcs, self.root)[0] if base in funcs else {}
+        roots = M.load(self.root / "candidates/integration/phase1-requirement-map.json").get("composition_roots") or []
+        called = base in funcs and M.composes_production(base, funcs, self.root, roots)[0]
+        f = "tests/dev/test_x.py"
+        return {"format": "asmh-scenario-hits/1", "node": node, "tracer": "sys.monitoring",
+                "lines": sorted([f, ln, [f"{a}: {w} {sc}"]] for (a, w, sc), lns in marks.items() for ln in lns),
+                "roots": sorted(r for r in roots if isinstance(r, str)) if called else [],
+                "files": {f: hashlib.sha256((self.root / f).read_bytes()).hexdigest()}}
+
     def junit(self, outcomes: dict[str, str], name: str | None = None, provenance: bool = True,
-              commit: str | None = None) -> Path:
+              commit: str | None = None, hits: bool = True) -> Path:
         """A pytest-shaped JUnit report of the given functions of tests/dev/test_x.py, with the provenance that
-        tools/run_tests.py embeds (commit, tree, dirty). Unnamed, it is written where ingest-ci stores the report of
-        shard 0 of a new CI run (ci-<run>-0.xml), so that `ingest` below records this very file (CP24)."""
+        tools/run_tests.py embeds (commit, tree, dirty) and (hits) each node's scenario-hit record (CP26). Unnamed, it
+        is written where ingest-ci stores the report of shard 0 of a new CI run (ci-<run>-0.xml), so that `ingest`
+        below records this very file (CP24)."""
         if name is None:
             Repo._run += 1
             name = f"ci-{Repo._run}-0.xml"
@@ -191,6 +210,9 @@ class Repo:
                 ET.SubElement(props, "property", name=k, value=v)
         for fn, out in outcomes.items():
             tc = ET.SubElement(suite, "testcase", classname="tests.dev.test_x", name=fn, time="0.1")
+            if hits:
+                ET.SubElement(ET.SubElement(tc, "properties"), "property", name="asmh.scenario_hits",
+                              value=json.dumps(self.hit_record(fn), sort_keys=True))
             if out == "failed":
                 ET.SubElement(tc, "failure", message="boom")
             elif out == "skipped":
