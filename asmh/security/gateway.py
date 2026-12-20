@@ -294,8 +294,18 @@ def _content_blocks(req: dict):
 #    a delta or stop for an index that is not the open block (never opened, already closed: an orphan), a second or
 #    out-of-order start, a block left open, content after message_delta, any frame after message_stop is INVALID;
 #  * counts are non-negative integers (never bool, float, string or null; a missing field is never taken as zero);
-#    cumulative figures never go down (message_start's figures included); the optional `cache_creation` TTL split
-#    (ephemeral_5m_input_tokens / ephemeral_1h_input_tokens) never exceeds cache_creation_input_tokens;
+#    cumulative figures never go down (message_start's figures included);
+#  * the cache-creation TTL split (checkpoint 26 CP25-01; protocol asmh-cp26): `cache_creation`, when present, names
+#    BOTH pinned tiers (SPLIT_FIELDS: ephemeral_5m_input_tokens at CACHE_WRITE_FACTOR, ephemeral_1h_input_tokens at
+#    CACHE_WRITE_FACTOR_1H; a missing tier is INCOMPLETE, never taken as zero; any other non-zero tier UNSUPPORTED);
+#    in every frame that also carries cache_creation_input_tokens the tiers sum to EXACTLY that total; each tier is
+#    cumulative like the four counts (never goes down from one frame to the next: tokens moved to a cheaper tier, a
+#    rolled-back or stale split frame is INVALID); once a split has been reported, the final split sums to the final
+#    cache_creation_input_tokens (INVALID otherwise). An answer with no split at all bills its written tokens at the
+#    request's own write_factor (as before);
+#  * the partial figures (UsageVerdict.partial) keep the largest valid value seen per count AND per tier (a lower
+#    bound); an answer that is not COMPLETE is charged at least every cache-write token it shows (the larger of the
+#    total and the tiers' sum) at the DEAREST tier (charge_floor_usd), never at a cheaper split it claims;
 #  * a usage figure the price table does not price - server tool use, a service tier other than standard, any other
 #    non-zero count, any other cache_creation count - is UNSUPPORTED (check_request refuses the requests that cause
 #    them, so an answer reporting them is not the call this gateway bounded);
@@ -330,7 +340,7 @@ def _content_blocks(req: dict):
 # final. The repository itself produces or reads end_turn, tool_use and max_tokens (adapters/scripted_agent.py,
 # adapters/pi/channel.py). Any other value - invented, misspelled, or a newer one - is UNSUPPORTED.
 USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
-SPLIT_FIELDS = ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+SPLIT_FIELDS = ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")   # the pinned cache-write TTL tiers
 COMPLETE, INCOMPLETE, INVALID, ERROR, UNSUPPORTED, TRANSPORT_ERROR = (
     "COMPLETE", "INCOMPLETE", "INVALID", "ERROR", "UNSUPPORTED", "TRANSPORT_ERROR")
 MEASURED, MAXIMUM = "MEASURED", "MAXIMUM"           # what a settlement rests on (the registry records it)
@@ -355,7 +365,7 @@ class ProviderProtocol:
 
 
 PROTOCOL = ProviderProtocol(
-    version="anthropic-messages/2023-06-01/asmh-cp24",
+    version="anthropic-messages/2023-06-01/asmh-cp26",
     anthropic_version="2023-06-01",
     stream_events=frozenset({"message_start", "content_block_start", "content_block_delta", "content_block_stop",
                              "message_delta", "message_stop", "ping", "error"}),
@@ -380,6 +390,16 @@ PROTOCOL = ProviderProtocol(
         "message_start": ("message",), "content_block_start": ("index", "content_block"),
         "content_block_delta": ("index", "delta"), "content_block_stop": ("index",),
         "message_delta": ("delta", "usage"), "message_stop": (), "ping": (), "error": ("error",)}))
+# Earlier versions of the pinned protocol and why each was superseded. Every usage record names the version its answer
+# was assessed against (UsageRecord.usage_protocol), so a record settled under a superseded, laxer version is told
+# apart from one settled under PROTOCOL (and is never re-read as measured under the current rules).
+SUPERSEDED_PROTOCOLS = types.MappingProxyType({
+    "anthropic-messages/2023-06-01/asmh-cp24": "checkpoint 26 CP25-01: the cache-creation TTL split was not checked "
+                                               "across frames (a same-total reclassification to the cheaper tier "
+                                               "settled COMPLETE) and was not kept in the partial figures",
+})
+if PROTOCOL.version in SUPERSEDED_PROTOCOLS:
+    raise RuntimeError("PROTOCOL: the pinned version is listed as superseded")
 _DELTA_TYPES = frozenset().union(*PROTOCOL.block_deltas.values())
 if set(PROTOCOL.block_fields) != set(PROTOCOL.block_deltas) or set(PROTOCOL.delta_fields) != _DELTA_TYPES \
         or set(PROTOCOL.event_fields) != PROTOCOL.stream_events:
@@ -389,8 +409,9 @@ if set(PROTOCOL.block_fields) != set(PROTOCOL.block_deltas) or set(PROTOCOL.delt
 @dataclass(frozen=True)
 class UsageVerdict:
     """What a provider answer proves about the call's cost. `usage` only when COMPLETE (every required field,
-    validated); `partial` holds the valid counts seen whatever the status (a lower bound used only to charge MORE than
-    the maximum when it already shows more, never less); `reason` says what is missing or wrong."""
+    validated); `partial` holds the largest valid value seen per count and per TTL tier whatever the status (a lower
+    bound, used only to charge MORE than the maximum when it already shows more, never less: charge_floor_usd);
+    `reason` says what is missing or wrong."""
     status: str
     usage: dict | None
     partial: dict
@@ -440,10 +461,20 @@ def _take(u: Any, where: str, partial: dict, required: tuple[str, ...] = ()) -> 
                 if not _count(cc[k]):
                     raise _Bad(INVALID, f"{where}: usage.cache_creation.{k} is {cc[k]!r}, not a non-negative integer")
                 out[k] = cc[k]
+                partial[k] = max(partial.get(k, 0), cc[k])     # CP25-01: the split's lower bound, per tier
         for k, v in cc.items():
             if k not in SPLIT_FIELDS and not _zero(v):
                 raise _Bad(UNSUPPORTED, f"{where}: usage.cache_creation.{k} = {v!r} is not priced by the pinned "
                                         f"protocol {PROTOCOL.version}")
+        lacks = [k for k in SPLIT_FIELDS if k not in cc]
+        if lacks:
+            raise _Bad(INCOMPLETE, f"{where}: usage.cache_creation lacks {', '.join(lacks)} (a TTL split names every "
+                                   f"pinned tier; never taken as zero)")
+        total = out.get("cache_creation_input_tokens")
+        if total is not None and sum(out[k] for k in SPLIT_FIELDS) != total:
+            tiers = " + ".join(str(out[k]) for k in SPLIT_FIELDS)
+            raise _Bad(INVALID, f"{where}: the cache_creation TTL split ({tiers}) does not sum to "
+                                f"cache_creation_input_tokens {total} (contradictory usage)")
     for k, v in u.items():
         if k in USAGE_FIELDS or k == "cache_creation":
             continue
@@ -461,14 +492,33 @@ def _take(u: Any, where: str, partial: dict, required: tuple[str, ...] = ()) -> 
 
 
 def _final(u: dict, where: str) -> dict:
-    """The complete usage: all four counts, and a TTL split that fits within cache_creation_input_tokens."""
+    """The complete usage: all four counts, and (once a TTL split was reported) a split of every pinned tier that
+    sums to exactly cache_creation_input_tokens (checkpoint 26 CP25-01)."""
     missing = [k for k in USAGE_FIELDS if k not in u]
     if missing:
         raise _Bad(INCOMPLETE, f"{where}: usage lacks {', '.join(missing)} (never taken as zero)")
-    if sum(u.get(k, 0) for k in SPLIT_FIELDS) > u["cache_creation_input_tokens"]:
-        raise _Bad(INVALID, f"{where}: the cache_creation TTL split exceeds cache_creation_input_tokens "
-                            f"(contradictory usage)")
+    if any(k in u for k in SPLIT_FIELDS):
+        lacks = [k for k in SPLIT_FIELDS if k not in u]
+        if lacks:
+            raise _Bad(INCOMPLETE, f"{where}: the cache_creation TTL split lacks {', '.join(lacks)}")
+        if sum(u[k] for k in SPLIT_FIELDS) != u["cache_creation_input_tokens"]:
+            raise _Bad(INVALID, f"{where}: the final cache_creation TTL split "
+                                f"({' + '.join(str(u[k]) for k in SPLIT_FIELDS)}) does not sum to the final "
+                                f"cache_creation_input_tokens {u['cache_creation_input_tokens']} (contradictory usage)")
     return dict(u)
+
+
+def _cumulative(cum: dict, u: dict, where: str) -> None:
+    """Fold one frame's usage into the running cumulative figures: every count and every TTL tier (checkpoint 26
+    CP25-01) never goes down from one frame to the next (message_start's figures included)."""
+    for k in (*USAGE_FIELDS, *SPLIT_FIELDS):
+        if k in u:
+            if u[k] < cum.get(k, 0):
+                what = f"usage.cache_creation.{k}" if k in SPLIT_FIELDS else f"usage.{k}"
+                moved = ": tokens moved to another TTL tier" if k in SPLIT_FIELDS else ""
+                raise _Bad(INVALID, f"{where} {what} {u[k]} is below the {cum[k]} reported earlier (stale or "
+                                    f"contradictory frame{moved})")
+            cum[k] = u[k]
 
 
 def _stop_reason(v: Any, where: str) -> str | None:
@@ -691,8 +741,8 @@ class _Open:
 def _assess_sse(text: str, partial: dict, model: str | None = None) -> dict:
     events, terminated = _sse_events(text)
     started = stopped = False
-    start_u: dict | None = None
     deltas: list[dict] = []
+    cum: dict[str, int] = {}                              # the running cumulative usage (counts and TTL tiers)
     stop: str | None = None
     blocks, cur, generated = 0, None, 0
     for name, raw in events:
@@ -717,7 +767,7 @@ def _assess_sse(text: str, partial: dict, model: str | None = None) -> dict:
             if started:
                 raise _Bad(INVALID, "a second message_start (duplicate or stale frame)")
             started = True
-            start_u = _start_message(ev.get("message"), partial, model)
+            _cumulative(cum, _start_message(ev.get("message"), partial, model), "message_start")
             continue
         if not started:
             raise _Bad(INVALID, f"a {t!r} event before message_start")
@@ -733,6 +783,7 @@ def _assess_sse(text: str, partial: dict, model: str | None = None) -> dict:
             if not isinstance(d, dict):
                 raise _Bad(INVALID, "a message_delta without its delta object")
             u = _take(ev.get("usage"), "message_delta", partial, required=("output_tokens",))
+            _cumulative(cum, u, "message_delta")      # checked frame by frame: also when the stream is cut later
             for k in ("stop_reason", "stop_sequence"):
                 if k not in d:
                     raise _Bad(INCOMPLETE, f"message_delta: delta.{k} is absent")
@@ -780,16 +831,9 @@ def _assess_sse(text: str, partial: dict, model: str | None = None) -> dict:
         raise _Bad(INCOMPLETE, "the stream has no message_stop (not complete)")
     if not terminated:
         raise _Bad(INCOMPLETE, "the stream ends inside an event (cut)")
-    final = dict(start_u or {})
-    for u in deltas:                                      # cumulative: never below what an earlier frame reported
-        for k, v in u.items():
-            if k in USAGE_FIELDS and v < final.get(k, 0):
-                raise _Bad(INVALID, f"message_delta usage.{k} {v} is below the {final[k]} reported earlier "
-                                    f"(stale or contradictory frame)")
-            final[k] = v
     if stop is None:
         raise _Bad(INCOMPLETE, "the last message_delta has no stop_reason")
-    out = _final(final, "stream")
+    out = _final(cum, "stream")                           # the last cumulative figures (never below an earlier one)
     _plausible(out, generated, "stream")
     return out
 
@@ -854,6 +898,17 @@ def assess_usage(status: int, content_type: str, body: bytes, model: str | None 
         return UsageVerdict(st, None, partial, why)
     except Exception as e:                           # noqa: BLE001 - e.g. RecursionError on hostile nesting
         return UsageVerdict(INVALID, None, partial, f"the answer cannot be read: {type(e).__name__}")
+
+
+def charge_floor_usd(partial: Mapping[str, int], price: Price) -> float:
+    """Checkpoint 26 CP25-01: the least an answer that is NOT complete is charged (beside its reserved maximum): its
+    valid partial figures with every cache-write token it shows - the larger of cache_creation_input_tokens and the
+    TTL tiers' sum, which a contradictory split can make larger - at the DEAREST tier (CACHE_WRITE_FACTOR_1H),
+    whatever cheaper split it claims. Never below the proven lower bound (actual_usd of the partial figures)."""
+    shown = {k: v for k, v in partial.items() if k not in SPLIT_FIELDS}
+    shown["cache_creation_input_tokens"] = max(partial.get("cache_creation_input_tokens", 0),
+                                               sum(partial.get(k, 0) for k in SPLIT_FIELDS))
+    return actual_usd(shown, price, unsplit_write_factor=CACHE_WRITE_FACTOR_1H)
 
 
 def parse_usage(content_type: str, body: bytes, model: str | None = None) -> dict | None:
@@ -1188,8 +1243,10 @@ class ModelGateway:
                                                              unsplit_write_factor=write_factor(body)))
             basis, uncertain = MEASURED, 0.0
         else:
+            # CP25-01: charged at least what the partial figures show at the dearest cache-write tier; the uncertain
+            # part is the charge minus what they prove (each TTL tier at its own rate, the rest at the cheapest)
             shown = actual_usd(verdict.partial, price, unsplit_write_factor=CACHE_WRITE_FACTOR)
-            charged = self.budget.settle(reserve, max(reserve, shown))
+            charged = self.budget.settle(reserve, max(reserve, charge_floor_usd(verdict.partial, price)))
             basis, uncertain = MAXIMUM, max(charged - shown, 0.0)
         problem = self._settle_authority(authority, ticket, charged, basis)
         figures = {k: v for k, v in (verdict.usage or verdict.partial).items()
