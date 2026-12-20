@@ -143,8 +143,10 @@ def _assert_delivered_once_and_final(w, note: str = ""):
     assert not Path(str(w["dest"]) + ".partial").exists(), note
     assert _import(w) == 2, f"{note}: a second import after delivery must be refused"
     assert w["dest"].read_bytes() == w["expected"], note
-    assert sorted(p.name for p in w["ledger"].iterdir()) == [f"{w['rid']}.used"], note
+    # checkpoint 26 / CP25-02: the ledger keeps the delivery's protected receipt beside its journal (and nothing else)
+    assert sorted(p.name for p in w["ledger"].iterdir()) == [f"{w['rid']}.receipt", f"{w['rid']}.used"], note
     assert (_journal(w) or {}).get("state") == "CONSUMED", note
+    assert _od().delivery_status(w["ledger"], w["rid"])["receipt"] == "VALID", note
 
 
 # --------------------------------------------------------------------------------------------- reviewer's repro
@@ -455,17 +457,22 @@ def test_a_staged_copy_lost_before_its_rename_is_staged_again_and_delivered(worl
     """PUBLISHED (staged, fsynced) and the rename failed; the staged file then disappears with no sign the channel took
     anything: the exact replay stages the same bytes again and delivers them (a decision is never lost)."""
     w = world
-    real_rename = os.rename
+    real_rename, real_link = os.rename, os.link
 
     def p_rename(a, b, **kw):
         if str(a).endswith(".partial"):
             raise OSError(5, "injected EIO on the rename into place")
         return real_rename(a, b, **kw)
-    os.rename = p_rename
+
+    def p_link(a, b, **kw):          # checkpoint 26 / CP25-02: the publication is a no-clobber link, not a rename
+        if str(a).endswith(".partial"):
+            raise OSError(5, "injected EIO on the link into place")
+        return real_link(a, b, **kw)
+    os.rename, os.link = p_rename, p_link
     try:
         assert _import(w) == 2
     finally:
-        os.rename = real_rename
+        os.rename, os.link = real_rename, real_link
     assert (_journal(w) or {}).get("state") == "PUBLISHED" and not w["dest"].exists()
     Path(str(w["dest"]) + ".partial").unlink()
     assert _import(w) == 0, capsys.readouterr().err
