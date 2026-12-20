@@ -344,7 +344,8 @@ def test_pi_run_produces_one_complete_trace_tree(pi_image, tmp_path):
     script = [{"tools": [{"name": "view", "input": {"path": "calc.py"}}]},
               {"tools": [{"name": "shell", "input": {"command": "echo sk-ant-" + "A" * 30}}]},
               {"text": "done", "stop": "max_tokens"}]
-    col = Collector(pricing=lambda m: (1.0, 5.0, 0.1, 1.25) if m == "scripted" else None)
+    # checkpoint 25 CP24-02: the scripted model names the request's model (as a provider does), the route's one
+    col = Collector(pricing=lambda m: (1.0, 5.0, 0.1, 1.25) if m == "claude-haiku-5-5" else None)
     env = Env(tmp_path, script, sink=TracingSink(col))
     try:
         env.seed({"calc.py": "x = 1\n"})

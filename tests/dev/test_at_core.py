@@ -1351,18 +1351,14 @@ class _BillingUpstream:
         kind = json.loads(body)["messages"][0]["content"]
         usage = {"input_tokens": 120, "output_tokens": 40, "cache_creation_input_tokens": 300,
                  "cache_read_input_tokens": 900}
+        # checkpoint 25 CP24-02: answers in the strict shape (id, the request's model, typed content, stop_sequence)
+        from tests.dev.provider_shapes import message_json, message_sse
         if kind == "complete":                                    # measured
-            return 200, "application/json", json.dumps({"type": "message", "stop_reason": "end_turn",
-                                                        "usage": usage}).encode()
+            return 200, "application/json", message_json(body, usage)
         if kind == "sse":                                         # measured, streamed
-            ev = [("message_start", {"type": "message_start", "message": {"usage": {**usage, "output_tokens": 1}}}),
-                  ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"},
-                                     "usage": {"output_tokens": 40}}),
-                  ("message_stop", {"type": "message_stop"})]
-            return 200, "text/event-stream", "".join(f"event: {e}\ndata: {json.dumps(d)}\n\n" for e, d in ev).encode()
+            return 200, "text/event-stream", message_sse(body, {**usage, "output_tokens": 1}, 40)
         if kind == "incomplete":                                  # a billing field missing: booked at the maximum
-            return 200, "application/json", json.dumps({"type": "message", "stop_reason": "end_turn",
-                                                        "usage": {"input_tokens": 120}}).encode()
+            return 200, "application/json", message_json(body, {"input_tokens": 120})
         if kind == "error":                                       # an upstream error: booked at the maximum
             return 529, "application/json", b'{"type": "error", "error": {"type": "overloaded_error"}}'
         raise ConnectionResetError("upstream dropped")            # transport failure: booked at the maximum

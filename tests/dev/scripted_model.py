@@ -34,9 +34,11 @@ def output_tokens(events: list[dict[str, Any]]) -> int:
     return max(5, -(-n // OUTPUT_BYTES_PER_TOKEN))
 
 
-def turn_events(turn: dict[str, Any], n: int) -> list[dict[str, Any]]:
+def turn_events(turn: dict[str, Any], n: int, model: str = "scripted") -> list[dict[str, Any]]:
+    """`model`: the model the answer names; a provider names the request's (checkpoint 25 CP24-02), so the server
+    below passes it."""
     ev = [{"type": "message_start", "message": {"id": f"msg_{n}", "type": "message", "role": "assistant",
-                                                "model": "scripted", "content": [], "stop_reason": None,
+                                                "model": model, "content": [], "stop_reason": None,
                                                 "stop_sequence": None,
                                                 "usage": {"input_tokens": 10, "output_tokens": 1,
                                                           "cache_creation_input_tokens": 0,
@@ -81,7 +83,8 @@ class ScriptedModel:
                 with outer._lock:
                     outer.requests.append(body)
                     turn, n = outer._next(body)
-                data = _sse(turn_events(turn, n))
+                m = body.get("model") if isinstance(body, dict) else None
+                data = _sse(turn_events(turn, n, m if isinstance(m, str) and m else "scripted"))
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Content-Length", str(len(data)))

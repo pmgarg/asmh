@@ -31,6 +31,7 @@ from asmh.security import reservation_rules as R
 from asmh.security.api import (RESERVATION_BENCHMARK, RESERVATION_SMOKE, RESERVATION_TRIAL, Budget, ModelRoute,
                                RoutedGateway, RunRequirements)
 from asmh.security.gateway import GatewayConfig, ModelGateway, Price, worst_case_usd
+from tests.dev.provider_shapes import message_json
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL, MODEL_B = "claude-haiku-5-5", "claude-sonnet-5-5"
@@ -75,10 +76,11 @@ class Provider:
             assert self.gate.wait(30)
         if self.fail:
             raise ConnectionResetError("provider connection dropped")
-        # checkpoint 23 CP22-01: a protocol-complete Messages answer (it settles measured)
-        return 200, "application/json", json.dumps({"type": "message", "stop_reason": "end_turn", "usage": {
+        # checkpoint 23 CP22-01 / 25 CP24-02: a protocol-complete Messages answer in the strict shape, naming the
+        # request's model (it settles measured)
+        return 200, "application/json", message_json(body, {
             "input_tokens": self.inp, "output_tokens": self.out, "cache_creation_input_tokens": 0,
-            "cache_read_input_tokens": 0}}).encode()
+            "cache_read_input_tokens": 0})
 
 
 def route(budget=0.05, name="anthropic", host="api.anthropic.com", prices=None, classes=SRC) -> ModelRoute:
@@ -404,8 +406,9 @@ def provider(path, headers, body):
         f.write("call\n")
     if then == "crash":
         os.kill(os.getpid(), signal.SIGKILL)
-    return 200, "application/json", json.dumps({"type": "message", "stop_reason": "end_turn", "usage": {
-        "input_tokens": 3, "output_tokens": 6000, "cache_creation_input_tokens": 0,
+    return 200, "application/json", json.dumps({"id": "msg_1", "type": "message", "role": "assistant",
+        "model": json.loads(body)["model"], "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn",
+        "stop_sequence": None, "usage": {"input_tokens": 3, "output_tokens": 6000, "cache_creation_input_tokens": 0,
         "cache_read_input_tokens": 0}}).encode()
 
 route = ModelRoute("anthropic", GatewayConfig("api.anthropic.com", {"claude-haiku-5-5": Price(1.0, 5.0)}, 0.05,
