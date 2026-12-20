@@ -303,7 +303,8 @@ def test_expired_request_is_refused_by_signer_and_import(world):
     with pytest.raises(PolicyDenied):
         od.import_decision(req, env2, _trust(w), runner=RUNNER, ledger=ledger, now=t0 + timedelta(minutes=10))
     # inside the window it applies
-    assert od.import_decision(req, env, _trust(w), runner=RUNNER, ledger=ledger, now=t0 + timedelta(minutes=10))
+    assert od.import_decision(req, env, _trust(w), runner=RUNNER, ledger=ledger,
+                             out=w["state"] / "stakeholder-map.json", now=t0 + timedelta(minutes=10))
 
 
 def test_replayed_decision_is_refused_single_use(world, capsys):
