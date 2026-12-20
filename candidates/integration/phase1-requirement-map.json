@@ -3889,6 +3889,86 @@
        "id": "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_malformed_result_from_a_run_at_its_limit_is_not_a_retryable_failure",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_k2_t07_names_the_rejection_limit_and_nothing_else_of_k2_changes",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_overlay_trust_anchor_probes_fail_closed",
+       "basis": "REFERENCES_AT",
+       "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_t07_is_applied_with_the_named_cause",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_a_k2_that_does_not_name_the_cause_never_suspends_by_t07",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_suspension_releases_the_lease_and_the_old_fencing_token_is_refused_everywhere",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_t07_suspension_destroys_the_sandbox_through_the_sandbox_manager",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_t10_fail_safe_cancel_reaches_the_adapter_and_r11_destroys_the_sandbox",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_t10_fail_safe_unanswered_cancel_is_forced_at_the_deadline",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_positive_control_a_cancel_before_its_deadline_waits",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_restarted_reaper_uses_the_runs_configured_lower_limit",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_restarted_reaper_does_not_fail_a_run_under_its_configured_higher_limit",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_the_suspension_and_the_refusal_survive_a_restart_with_the_configured_limit",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_bound_limit_trust_anchor_probes",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_a_suspended_task_is_not_resumed_by_an_agent_a_service_or_a_human_without_the_role",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_the_owners_k4_resume_restarts_the_task_with_a_fresh_run",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_a_failed_terminal_task_is_reopened_only_by_the_owner_on_a_granted_escalation",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
@@ -3925,6 +4005,41 @@
       {
        "node": "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_positive_control_a_run_under_its_limit_still_restarts_after_lease_expiry",
        "scenario": "under-limit-run-restarts-after-expiry",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_k2_t07_names_the_rejection_limit_and_nothing_else_of_k2_changes",
+       "scenario": "k2-t07-names-the-rejection-limit",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_t07_is_applied_with_the_named_cause",
+       "scenario": "t07-applied-with-the-named-cause",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_positive_control_a_cancel_before_its_deadline_waits",
+       "scenario": "cancel-waits-until-its-deadline",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_restarted_reaper_does_not_fail_a_run_under_its_configured_higher_limit",
+       "scenario": "restarted-reaper-keeps-higher-configured-limit",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_the_owners_k4_resume_restarts_the_task_with_a_fresh_run",
+       "scenario": "owner-k4-resume-resolves-the-suspension",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_the_owners_k4_resume_restarts_the_task_with_a_fresh_run",
+       "scenario": "resumed-task-runs-a-fresh-run-with-zero-denials",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_a_failed_terminal_task_is_reopened_only_by_the_owner_on_a_granted_escalation",
+       "scenario": "owner-reopens-after-granted-escalation",
        "case": null
       }
      ],
@@ -4033,32 +4148,131 @@
        "node": "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_malformed_result_from_a_run_at_its_limit_is_not_a_retryable_failure",
        "scenario": "malformed-result-at-limit-not-retryable",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_overlay_trust_anchor_probes_fail_closed",
+       "scenario": "altered-k2-overlay-refused",
+       "case": "stale-from"
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_overlay_trust_anchor_probes_fail_closed",
+       "scenario": "altered-k2-overlay-refused",
+       "case": "drops-a-cause"
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_overlay_trust_anchor_probes_fail_closed",
+       "scenario": "altered-k2-overlay-refused",
+       "case": "extra-key"
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_a_k2_that_does_not_name_the_cause_never_suspends_by_t07",
+       "scenario": "unlisted-cause-never-suspends-by-t07",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_suspension_releases_the_lease_and_the_old_fencing_token_is_refused_everywhere",
+       "scenario": "old-fencing-token-refused-by-lease-renewal",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_suspension_releases_the_lease_and_the_old_fencing_token_is_refused_everywhere",
+       "scenario": "old-fencing-token-refused-by-run-identity",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_suspension_releases_the_lease_and_the_old_fencing_token_is_refused_everywhere",
+       "scenario": "old-fencing-token-result-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_t07_suspension_destroys_the_sandbox_through_the_sandbox_manager",
+       "scenario": "suspension-sandbox-destroyed",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_t10_fail_safe_cancel_reaches_the_adapter_and_r11_destroys_the_sandbox",
+       "scenario": "t10-fail-safe-adapter-cancel-destroys-sandbox",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_t10_fail_safe_unanswered_cancel_is_forced_at_the_deadline",
+       "scenario": "unanswered-cancel-sandbox-destroyed-at-deadline",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_restarted_reaper_uses_the_runs_configured_lower_limit",
+       "scenario": "restarted-reaper-uses-configured-limit",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_the_suspension_and_the_refusal_survive_a_restart_with_the_configured_limit",
+       "scenario": "suspension-refusal-survives-restart",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_bound_limit_trust_anchor_probes",
+       "scenario": "bound-limit-not-rewritten-or-borrowed",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_a_suspended_task_is_not_resumed_by_an_agent_a_service_or_a_human_without_the_role",
+       "scenario": "suspended-task-not-resumed-by-agent-service-or-non-owner",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_a_suspended_task_is_not_resumed_by_an_agent_a_service_or_a_human_without_the_role",
+       "scenario": "run-token-cannot-resume-its-task",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_a_suspended_task_is_not_resumed_by_an_agent_a_service_or_a_human_without_the_role",
+       "scenario": "suspended-task-never-re-leased",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_a_failed_terminal_task_is_reopened_only_by_the_owner_on_a_granted_escalation",
+       "scenario": "reopen-without-granted-escalation-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_cr0027.py::test_cr0027_a_failed_terminal_task_is_reopened_only_by_the_owner_on_a_granted_escalation",
+       "scenario": "escalation-not-granted-by-agent-or-service",
+       "case": null
       }
      ],
      "artefacts": [],
      "code_paths": [
       "asmh/adapters/endpoints.py",
+      "asmh/api/server.py",
+      "asmh/core/contracts/CR-0027.k2-t07-rejection-limit.yaml",
+      "asmh/core/statemachines.py",
       "asmh/policy/approvals.py",
       "asmh/policy/contracts/approval.cr-0012.schema.json",
       "asmh/policy/engine.py",
       "asmh/policy/pep.py",
       "asmh/policy/run_permissions.py",
       "asmh/policy/waiver_authority.py",
+      "asmh/sched/cancellation.py",
       "asmh/sched/composition.py",
       "asmh/sched/leases.py",
       "asmh/sched/rejection_limit.py",
-      "asmh/security/run_effects.py"
+      "asmh/security/data_protection.py",
+      "asmh/security/run_effects.py",
+      "tools/gen_k2_tables.py"
      ],
-     "builder_verdict": "PARTIAL",
-     "verdict_reason": "CP26 (CP25-04): behaviour proved on the composed run API (see limitations), but PARTIAL until the owner decides CR draft cp26-CR-DRAFT-FR-POL-08-suspension.md: K2 T07's frozen trigger list does not name the rejection limit, so the suspension uses trigger suspend.requested with reason REJECTION_LIMIT_REACHED; using a frozen transition for an unlisted cause is a normative change the builder may not make silently. Evidence: scope and retry-after-deny at component level (test_approvals.py); the third denial suspends the run on the composed run API: a scheduler-leased run on ControlPlane.run_endpoints with B's policy engine over the signed base bundle and a SQLite store repeats one denied tool call; the third DENY applies K2 T07 coupled with R05 (task and run SUSPENDED, reason REJECTION_LIMIT_REACHED, the DENY decision ids in the T07 payload), the lease and fencing token are released, the runtime is told to stop (heartbeat 409 lease reason) and R05 sandbox.pause_or_destroy destroys the sandbox through the C19 manager; every later tool call, result and proposal is refused, before the suspension is applied and when T07 is refused too; cold review 26 (cp26-c1): a suspension T07 refuses (the checkpoint port raises or is absent) falls back to K2 T10 (policy.denied, class POLICY: FAILED_TERMINAL, owner ESCALATION, lease revoked, run cancelled by R09), so the task is never re-leased to a fresh run with a zero count after lease expiry, the reaper and a tick, also after a restart; the lease reaper fails a run at its limit by T10 instead of R14 + T08, and a malformed result at the limit is not R13 + T09; with T10 refused too, the reaper holds the project with an owner ESCALATION and restarts nothing; state survives reopening the store; under the limit the run continues",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "CR-0027 (owner decision 2026-12-20 on cp26-CR-DRAFT-FR-POL-08-suspension.md: Option A with the complete T10 fail-safe addendum; the no-retry key retained) is implemented: K2 T07's trigger names policy.rejection_limit (overlay asmh/core/contracts/CR-0027.k2-t07-rejection-limit.yaml applied by asmh.core.statemachines.k2() and tools/gen_k2_tables.py; the baseline copy stays verbatim; a stale, altered or misdirected overlay is refused) and the rejection limit applies T07 with that cause only when K2 names it, else T10. Evidence for each owner item on the composed run API (scheduler-leased run, ControlPlane.run_endpoints, B's policy engine over the signed base bundle, SQLite store, B's SandboxManager, C's AdapterManager, the K4 API): scope and retry-after-deny (test_approvals.py, component); actual suspension: the third DENY applies T07 coupled with R05 (task and run SUSPENDED, reason REJECTION_LIMIT_REACHED, cause policy.rejection_limit, the DENY decision ids); lease handling: the lease is released and the old fencing token is refused by lease renewal, the run-token issuer and the run API; sandbox termination: R05 destroys the sandbox, and on the T10 fail-safe path R09's runtime.cancel reaches the adapter and R11 destroys it, or, when the cancel is never answered, the cancellation job destroys it at the cancel deadline and applies R11 cancel.timeout (fixed in checkpoint 26: the run stayed CANCELLING with its sandbox alive); persistent recovery: suspension, escalation and refusals survive reopening the store, and the run's configured limit is recorded for the run (record:rejection_limit) so a restarted reaper judges it by that limit, not the default 3 (fixed: both directions); prevention of unauthorized restart: an agent (also one with the owner role in the directory), a service, a human without owner/operator and the run's own token cannot resume or reopen; the scheduler never leases a SUSPENDED or FAILED_TERMINAL task; the owner's K4 resume (fixed: K4 resume never carried the human session, so even the owner was refused) starts a RESTART run with a zero count, and T17 reopens only on the owner's GRANTED escalation. CR approval is not requirement acceptance: builder verdict only, for independent re-review.",
      "independent_verdict": null,
      "limitations": [
-      "the run's start transitions R01/R03/T04 are fired by the test platform (adapter manager not composed), as in every Platform test; the sandbox backend is a recording stand-in behind B's real SandboxManager",
-      "K2 T07's trigger text does not name the rejection limit (budget.exhausted | approval.ask | consultation | loop.detected | human.pause): T07 is used with trigger suspend.requested and reason REJECTION_LIMIT_REACHED; CR draft impl/phase1-ws-a/cp26/cp26-CR-DRAFT-FR-POL-08-suspension.md asks to add policy.rejection_limit",
-      "LLD C04.1 keys the no-retry rule on (run, action_type, params_digest) without the target: a different tool with the same params as a denied one is also DENY retry_after_deny (frozen behaviour, fail safe)"
+      "the run's start transitions R01/R03/T04 are fired by the test platform (the adapter manager is composed only for the cancel path); the sandbox backend is a recording stand-in behind B's real SandboxManager",
+      "no-retry key retained by the owner (CR-0027): LLD C04.1 keys retry-after-deny on (run, action_type, params_digest) without the target, so a different tool with the same params as a denied one is also DENY retry_after_deny and counts toward the limit (fail safe, broader than 'the denied action')",
+      "a session RESUME (R06) would keep the run id and its denial count; no phase 1 adapter declares resume: session, so a resumed task always starts a RESTART run (R08) whose count starts at zero (CR-0027 residual for a later phase)",
+      "the limit bound to a run is the one its endpoints applied at the run's first request; a run whose DENYs were logged without any run-endpoint request (not a phase 1 path) is judged by the composed limit, else the default 3",
+      "an ASK does not suspend a run by itself (FR-POL-05 'only if it cannot continue'); unchanged by CR-0027",
+      "design/overlays/CR-0027.k2-t07-rejection-limit.yaml and governance/change-requests/CR-0027.md (with the LLD C04.1 / C03.5 text) are written by the integration owner; the runtime overlay copy must stay byte-identical to the design overlay"
      ],
-     "blocked_on": "CR",
-     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; CP26: test_cp26_pol08_suspension.py read against the pass condition (all assertions marked); cp26-c1: the T07-refused fallback tests read against the pass condition (all assertions marked)",
+     "blocked_on": null,
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; CP26: test_cp26_pol08_suspension.py read against the pass condition (all assertions marked); cp26-c1: the T07-refused fallback tests read against the pass condition (all assertions marked); CR-0027 (cp26-d2): test_cp26_pol08_cr0027.py read against the pass condition and the five owner items (all assertions marked)",
      "unreviewed_candidates": [
       "tests/dev/test_approvals.py::test_approval_request_effect_binds_the_transitioning_entity",
       "tests/dev/test_approvals.py::test_at_fr_gt_04_enabled_waiver_records_everything_and_expires",
@@ -11785,7 +11999,7 @@
      "pass_condition": "Gateway blocks seeded production data in prompts.",
      "evidence_kind": "TEST",
      "required_level": "COMPONENT",
-     "provided_level": "COMPONENT",
+     "provided_level": "COMPOSED",
      "nodes": [
       {
        "id": "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models",
@@ -11803,6 +12017,56 @@
        "basis": "HAND_CHECKED",
        "level": "COMPOSED",
        "reason": "the SRS policy exception: the seeded prompt reaches only the private route that allows the class"
+      },
+      {
+       "id": "tests/dev/test_cp25_at_nfr_pr_06.py::test_seeded_production_data_in_a_tool_transcript_follows_the_run_class",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "alternate path: the seeded record in a tool transcript and the system prompt follows the run's class (public refused, private only)"
+      },
+      {
+       "id": "tests/dev/test_cp25_at_nfr_pr_06.py::test_missing_data_class_is_refused_fail_closed",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "absent/empty class: no route may receive the seeded prompt (refused, zero upstream bytes)"
+      },
+      {
+       "id": "tests/dev/test_cp25_at_nfr_pr_06.py::test_incorrect_or_malformed_committed_class_is_refused_never_dropped",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "malformed or non-K5 committed classes are refused, never dropped"
+      },
+      {
+       "id": "tests/dev/test_cp25_at_nfr_pr_06.py::test_a_declared_non_k5_class_is_refused",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "a non-K5 class declared by the composer is refused"
+      },
+      {
+       "id": "tests/dev/test_cp25_at_nfr_pr_06.py::test_personal_data_is_kept_out_of_a_public_prompt_in_every_position",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "personal data of the seeded record is redacted from every position of a public prompt"
+      },
+      {
+       "id": "tests/dev/test_cp26_nfr_pr_06_cr0025.py::test_customer_data_run_gets_no_model_gateway_while_phase1_data_protection_is_unproved",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_nfr_pr_06_cr0025.py::test_never_checked_and_a_per_call_stand_in_do_not_open_the_gate",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_nfr_pr_06_cr0025.py::test_synthetic_or_public_classes_still_run_on_the_unproved_plane",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_nfr_pr_06_cr0025.py::test_once_the_composed_check_proves_protection_the_policy_exception_applies",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
@@ -11814,6 +12078,26 @@
       {
        "node": "tests/dev/test_cp25_at_nfr_pr_06.py::test_explicit_private_route_policy_exception_allows_seeded_data_only_to_that_route",
        "scenario": "seeded-data-forwarded-only-to-allowed-private-route",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp25_at_nfr_pr_06.py::test_seeded_production_data_in_a_tool_transcript_follows_the_run_class",
+       "scenario": "tool-transcript-data-forwarded-only-to-allowed-route",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp25_at_nfr_pr_06.py::test_personal_data_is_kept_out_of_a_public_prompt_in_every_position",
+       "scenario": "non-personal-fields-still-forwarded",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_nfr_pr_06_cr0025.py::test_synthetic_or_public_classes_still_run_on_the_unproved_plane",
+       "scenario": "non-sensitive-run-proceeds-on-unproved-plane",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_nfr_pr_06_cr0025.py::test_once_the_composed_check_proves_protection_the_policy_exception_applies",
+       "scenario": "sensitive-class-only-to-its-route-once-protection-proved",
        "case": null
       }
      ],
@@ -11827,19 +12111,72 @@
        "node": "tests/dev/test_cp25_at_nfr_pr_06.py::test_seeded_production_data_to_a_public_route_is_refused_with_no_upstream_bytes",
        "scenario": "seeded-production-data-to-public-route-refused",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp25_at_nfr_pr_06.py::test_seeded_production_data_in_a_tool_transcript_follows_the_run_class",
+       "scenario": "seeded-data-in-tool-transcript-refused-on-public-route",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp25_at_nfr_pr_06.py::test_missing_data_class_is_refused_fail_closed",
+       "scenario": "missing-data-class-refused",
+       "case": "declared0"
+      },
+      {
+       "node": "tests/dev/test_cp25_at_nfr_pr_06.py::test_missing_data_class_is_refused_fail_closed",
+       "scenario": "missing-data-class-refused",
+       "case": "None"
+      },
+      {
+       "node": "tests/dev/test_cp25_at_nfr_pr_06.py::test_incorrect_or_malformed_committed_class_is_refused_never_dropped",
+       "scenario": "malformed-committed-class-refused",
+       "case": "recorded6"
+      },
+      {
+       "node": "tests/dev/test_cp25_at_nfr_pr_06.py::test_incorrect_or_malformed_committed_class_is_refused_never_dropped",
+       "scenario": "malformed-committed-class-refused",
+       "case": "recorded0"
+      },
+      {
+       "node": "tests/dev/test_cp25_at_nfr_pr_06.py::test_a_declared_non_k5_class_is_refused",
+       "scenario": "non-k5-declared-class-refused",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp25_at_nfr_pr_06.py::test_personal_data_is_kept_out_of_a_public_prompt_in_every_position",
+       "scenario": "personal-data-removed-from-public-prompt",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_nfr_pr_06_cr0025.py::test_customer_data_run_gets_no_model_gateway_while_phase1_data_protection_is_unproved",
+       "scenario": "sensitive-class-refused-while-phase1-data-protection-unproved",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_nfr_pr_06_cr0025.py::test_never_checked_and_a_per_call_stand_in_do_not_open_the_gate",
+       "scenario": "per-call-stand-in-does-not-open-the-sensitive-gate",
+       "case": null
       }
      ],
      "artefacts": [],
      "code_paths": [
+      "asmh/sched/composition.py",
+      "asmh/security/data_protection.py",
       "asmh/security/gateway.py",
       "asmh/security/model_routes.py"
      ],
-     "builder_verdict": "PARTIAL",
-     "verdict_reason": "CP25: seeded production data in a prompt is now refused on the composed gateway for a classified run (test_cp25_at_nfr_pr_06; missing/malformed class fails closed). Stays PARTIAL: production data the run does not classify and that is not personal-data shaped is not content-detected; raised as CR draft cp25-CR-DRAFT-NFR-PR-06-content-classification.md",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "CR-0025 (owner decision 2026-12-20 on cp25-CR-DRAFT-NFR-PR-06-content-classification.md: Option A) reads AT-NFR-PR-06 as classification-based: production data = data classified CUSTOMER_DATA, seeded into the run's classified context. Proved on the composed plane (ControlPlane.model_gateway_for -> RoutedGateway -> choose_route/redact_request -> ModelGateway, offline transports recording every upstream request): a run classified CUSTOMER_DATA whose prompt (user turn, system prompt or tool transcript) carries a seeded production record is refused on a public-only route table with zero upstream bytes, also when the composer under-declares; the explicit policy exception (a route naming the class) receives it and only it; missing, empty, malformed and non-K5 classes are refused; personal-data-shaped values are removed from every position of a public prompt. Phase 1 restriction enforced, not only written (checkpoint 26): on a plane with composed data protection the model gateway of a CUSTOMER_DATA run is refused while the plane's own composed data-protection check is not proved (the same gate that refuses CUSTOMER_DATA store writes, Fpolicy-08; a caller's per-call stand-in does not open it), while synthetic/public classes run on. CR approval is not requirement acceptance: builder verdict only, for independent re-review.",
      "independent_verdict": null,
-     "limitations": [],
-     "blocked_on": "CR",
-     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
+     "limitations": [
+      "CR-0025: phase 1 is restricted to synthetic or public data (owner decisions 2026-12-18 and 2026-12-20); no protection is claimed against arbitrary unclassified production data, e.g. an unclassified production export a SOURCE_CODE run reads from its workspace and returns to the model as a tool result: the gateway forwards it (only secret- and personal-data-shaped text is redacted)",
+      "Option B (gateway-side fingerprint check of CUSTOMER_DATA records held by the plane) is tracked for phase 2; Option C (workspace/tool-output data-class scan in the K1 runtime) is to be evaluated for production-grade data provenance",
+      "the sensitive-class gate applies on a plane that composes data protection (ControlPlane.compose_data_protection); a development plane without it is not gated at the model gateway (qualified trials refuse such a plane: data_protection_problems, asmh.evals.production), so there the synthetic/public restriction is a deployment obligation",
+      "once the composed encryption check proves the data-protection boundary, the gate opens and a route that names CUSTOMER_DATA receives it (Fpolicy-08 semantics); keeping real customer data out for the whole of phase 1 remains the owner's deployment rule, not a code-enforced provenance check",
+      "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models is supporting unit evidence only"
+     ],
+     "blocked_on": null,
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; CR-0025 (cp26-d2): test_cp25_at_nfr_pr_06.py (all 7 functions, markers added) and test_cp26_nfr_pr_06_cr0025.py read against the classification reading of the pass condition",
      "unreviewed_candidates": [
       "tests/dev/test_gateway_run_budget.py::test_a_run_budget_needs_its_run_id",
       "tests/dev/test_gateway_run_budget.py::test_exhausted_run_budget_suspends_the_task_and_forwards_nothing",

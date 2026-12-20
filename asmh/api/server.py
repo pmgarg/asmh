@@ -425,9 +425,15 @@ class ApiApp:
                           payload={"reason": req.body["reason"]})
 
     def h_post_v1_projects_projectid_tasks_id_resume(self, req: Request) -> Response:
+        """K2 T11/T22 human.resume. The command carries `session` only for the human principal this request was
+        authenticated and admitted for (ControlPredicates.suspension_resolved then checks the owner or operator role
+        in the directory); the request body can never set it (checkpoint 26, CR-0027: before, no K4 resume could
+        resolve a suspension that needs a human resume, e.g. REJECTION_LIMIT_REACHED or LOOP_DETECTED)."""
         t = self._get("task", req.params["id"], req.project_id)
         tid = "T22" if t.data.get("suspended_from") == "VERIFYING" else "T11"
-        return self._fire("task", t.entity_id, tid, req, guard_inputs={"human_resume": True, **dict(req.body)},
+        human = req.auth.principal.get("kind") == "human"
+        return self._fire("task", t.entity_id, tid, req,
+                          guard_inputs={**dict(req.body), "human_resume": True, "session": human},
                           payload=dict(req.body))
 
     def h_post_v1_projects_projectid_tasks_id_reopen(self, req: Request) -> Response:

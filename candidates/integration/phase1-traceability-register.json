@@ -7,9 +7,7 @@
   "S1.13.1",
   "S1.13.4",
   "S1.17.7",
-  "S1.3.1",
-  "S1.4.3",
-  "S1.5.4"
+  "S1.3.1"
  ],
  "bad_holds": [],
  "classes": {
@@ -19,10 +17,10 @@
  },
  "evidence_readiness": {
   "COMPONENT_ONLY": 4,
-  "COMPOSED_EVIDENCED": 49,
+  "COMPOSED_EVIDENCED": 51,
   "EXECUTION_EVIDENCED": 21,
   "NO_EVIDENCE": 2,
-  "OPEN_INTEGRATION": 29
+  "OPEN_INTEGRATION": 27
  },
  "rows": [
   {
@@ -1940,29 +1938,16 @@
    ],
    "evidence_scope": "INTEGRATED",
    "ledger_status": "CANDIDATE_READY",
-   "builder_holds": [
-    {
-     "item": "FR-POL-08: the per-run rejection limit now suspends the run through K2 T07/R05 on the composed run API (checkpoint 26, 3a2b502, tests/dev/test_cp26_pol08_suspension.py), but K2 T07's frozen trigger list does not name the rejection limit; the row stays PARTIAL until the owner decides cp26-CR-DRAFT-FR-POL-08-suspension.md.",
-     "source": "checkpoint 25 re-review CP25-04 (FR-POL-08 actual suspension not proved; downgrade to PARTIAL)",
-     "since": "2026-12-20",
-     "reopen": false,
-     "ledger_edit": "S1.4.3 keeps its status; add this open CR item"
-    }
-   ],
+   "builder_holds": [],
    "candidate": {
     "branch": "phase1/ws-b-cp42",
     "commit": "4d14cbdd602284a5763b4404c165b5edcc2235bb",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49985718535"
    },
-   "open_integration": [
-    "[builder hold 2026-12-20, checkpoint 25 re-review CP25-04 (FR-POL-08 actual suspension not proved; downgrade to PARTIAL)] FR-POL-08: the per-run rejection limit now suspends the run through K2 T07/R05 on the composed run API (checkpoint 26, 3a2b502, tests/dev/test_cp26_pol08_suspension.py), but K2 T07's frozen trigger list does not name the rejection limit; the row stays PARTIAL until the owner decides cp26-CR-DRAFT-FR-POL-08-suspension.md."
-   ],
+   "open_integration": [],
    "limitations": null,
    "class": "CANDIDATE_READY",
-   "class_reasons": [
-    "1 open integration item(s)",
-    "1 builder hold(s) pending the owner's ledger update"
-   ],
+   "class_reasons": [],
    "evidence_kinds": {
     "COMPONENT": [
      "tests/dev/test_approvals.py::test_approval_request_effect_binds_the_transitioning_entity",
@@ -2035,7 +2020,7 @@
      "tests/dev/test_integration_flow.py::test_maintenance_job_expires_unanswered_approvals"
     ]
    },
-   "evidence_readiness": "OPEN_INTEGRATION"
+   "evidence_readiness": "COMPOSED_EVIDENCED"
   },
   {
    "story": "S1.4.4",
@@ -2630,29 +2615,16 @@
    ],
    "evidence_scope": "INTEGRATED",
    "ledger_status": "CANDIDATE_READY",
-   "builder_holds": [
-    {
-     "item": "AT-NFR-PR-06 'gateway blocks seeded production data in prompts': seeded data in a classified run is refused on the composed gateway and missing/malformed classes fail closed (tests/dev/test_cp25_at_nfr_pr_06.py), but production data a run does not classify and that is not personal-data shaped is not content-detected. Needs an owner decision on CR draft cp25-CR-DRAFT-NFR-PR-06-content-classification.",
-     "source": "checkpoint 24 re-review CP24-04 (NFR-PR-06 validated by an inadequate test)",
-     "since": "2026-12-20",
-     "reopen": false,
-     "ledger_edit": "S1.5.4: add this integration item (waits on CR); the implementation is in place, so the status stays CANDIDATE_READY with the item open"
-    }
-   ],
+   "builder_holds": [],
    "candidate": {
     "branch": "phase1/ws-b-cp43",
     "commit": "5e876dd8931f01926d01a552f9e03e7b13e4081a",
     "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50092546168"
    },
-   "open_integration": [
-    "[builder hold 2026-12-20, checkpoint 24 re-review CP24-04 (NFR-PR-06 validated by an inadequate test)] AT-NFR-PR-06 'gateway blocks seeded production data in prompts': seeded data in a classified run is refused on the composed gateway and missing/malformed classes fail closed (tests/dev/test_cp25_at_nfr_pr_06.py), but production data a run does not classify and that is not personal-data shaped is not content-detected. Needs an owner decision on CR draft cp25-CR-DRAFT-NFR-PR-06-content-classification."
-   ],
+   "open_integration": [],
    "limitations": null,
    "class": "CANDIDATE_READY",
-   "class_reasons": [
-    "1 open integration item(s)",
-    "1 builder hold(s) pending the owner's ledger update"
-   ],
+   "class_reasons": [],
    "evidence_kinds": {
     "COMPONENT": [
      "tests/dev/test_gateway_run_budget.py::test_a_run_budget_needs_its_run_id",
@@ -2675,7 +2647,7 @@
      "tests/dev/test_pi_composed.py::test_a_real_pi_run_drives_the_build_task_to_verifying_on_the_composed_control_plane"
     ]
    },
-   "evidence_readiness": "OPEN_INTEGRATION"
+   "evidence_readiness": "COMPOSED_EVIDENCED"
   },
   {
    "story": "S1.5.5",

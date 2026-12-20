@@ -63,6 +63,9 @@ _EVIDENCE_AUDIT = (
 EVENT_SUBJECT_CLASSES: Mapping[str, str] = {"policy_decision": "EVIDENCE_AUDIT"}
 # checkpoint 23 F-core-01 / Fcold-02: the store's genesis (its identity) and the owner's parked-effect disposition
 _EVIDENCE_AUDIT += ("store_genesis", "parked_effect_disposition")
+# checkpoint 26 CR-0027 (FR-POL-08): the rejection limit bound to a run (asmh.sched.rejection_limit) and the deadline
+# of a run cancelled by a task's own failure (asmh.sched.cancellation, K2 R09 coupled to T10/T20)
+_EVIDENCE_AUDIT += ("rejection_limit", "run_cancel")
 RECORD_CLASSES: Mapping[str, str] = {
     **{n: "SPEC" for n in _SPEC}, **{n: "PROMPT_TRACE" for n in _PROMPT_TRACE},
     **{n: "PROJECT_MEMORY" for n in _PROJECT_MEMORY}, **{n: "TEST_DATA" for n in _TEST_DATA},

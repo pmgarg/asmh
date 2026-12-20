@@ -494,6 +494,7 @@ class SerializedRunEndpoints(RunEndpoints):
         super().__init__(**kw)
         self.mutations = mutations
         self.rejection = rejection
+        self._bound: set[str] = set()            # runs whose limit is recorded (record:rejection_limit)
 
     def _once(self, endpoint: str, run: Any, body: Mapping[str, Any], scope: str):
         """FR-POL-08 (CP25-04): after authentication and the lease check, a run at its rejection limit (its DENYs in
@@ -507,6 +508,9 @@ class SerializedRunEndpoints(RunEndpoints):
         lim = self.rejection
         if lim is None or endpoint not in self.AT_LIMIT_REFUSED:
             return super()._once(endpoint, run, body, scope)
+        if run.run_id not in self._bound:        # CR-0027: the run's limit, recorded before its first decision
+            lim.bind(run.run_id, task_id=run.task_id, project_id=run.project_id)
+            self._bound.add(run.run_id)
         if lim.reached(run.run_id):
             self._suspend_at_limit(endpoint, run)
             return self._refuse_at_limit(endpoint, run, body)
@@ -2209,6 +2213,7 @@ class ControlPlane:
             raise PolicyDenied(f"run {run_id}: the composer declared no data-class requirements for its prompts "
                                f"(fail closed, NFR-PR-06)")
         if run is None:
+            self._sensitive_prompt_gate(run_id, req)
             return req, risk_class
         committed_risk = (project.data.get("risk_class") if project is not None else None)
         if committed_risk not in RISK_ORDER:
@@ -2227,7 +2232,27 @@ class ControlPlane:
         classes = frozenset(recorded or ())
         if classes - frozenset(req.data_classes):
             req = _replace(req, data_classes=frozenset(req.data_classes) | classes)
+        self._sensitive_prompt_gate(run_id, req)
         return req, risk
+
+    def _sensitive_prompt_gate(self, run_id: Any, req: Any) -> None:
+        """CR-0025 (owner decision 2026-12-20, NFR-PR-06 Option A; phase 1 restricted to synthetic or public data,
+        owner decision 2026-12-18 / Fpolicy-08): a run whose prompts are classified with a sensitive class
+        (SENSITIVE_CLASSES: CUSTOMER_DATA) gets no model gateway on a plane whose data protection is composed but not
+        proved (`data_protection_problems()` not checked or non-empty), exactly as the plane's stores refuse such a
+        write (compose_data_protection's sensitive_gate). Before, the store refused a CUSTOMER_DATA record while the
+        same class still reached a model through a route that names it. A plane without composed data protection is a
+        development plane (qualified trials refuse it, asmh.evals.production); it is not gated here."""
+        if self._data_protection is None:
+            return
+        from asmh.security.api import SENSITIVE_CLASSES
+        sensitive = sorted(frozenset(getattr(req, "data_classes", ()) or ()) & SENSITIVE_CLASSES)
+        problems = self.__dict__.get("_dp_problems")
+        if sensitive and problems != []:
+            why = (problems or ["data protection not checked yet (data_protection_problems)"])[0]
+            raise PolicyDenied(f"run {run_id}: prompts classified {', '.join(sensitive)} refused: data protection is "
+                               f"not proved on this plane ({why}); phase 1 runs on synthetic or public data only "
+                               f"(CR-0025, Fpolicy-08)")
 
     def model_inventory_problems(self) -> list[str]:
         """Why this plane's model path does not enforce the model inventory (S1.17.3, FR-POL-12) and the supplier
@@ -2661,8 +2686,10 @@ class ControlPlane:
         """The lease reaper's `at_expiry` hook (cold review 26, FR-POL-08): a run whose lease expired at its rejection
         limit (its DENYs in this plane's durable decision log) is never restarted. Its task goes through K2 T10
         (RejectionLimitSuspension.at_expiry: class POLICY, owner ESCALATION by T10's effects). The limit is the one
-        the run endpoints were composed with (`self.rejection`), else the policy default (a reaper pass at startup,
-        before the run endpoints are composed). Should T10 itself be refused, the task is still not restarted: its
+        the run's bound limit (CR-0027: record:rejection_limit, written when its endpoints first served it), else the
+        one the run endpoints were composed with (`self.rejection`), else the policy default (a reaper pass at startup,
+        before the run endpoints are composed, for a run no endpoint ever served). Should T10 itself be refused, the
+        task is still not restarted: its
         project is held with an owner ESCALATION (WaitBounds), the design's path for a result K2 has no transition
         for; only if that also fails does the reaper pass stop (the refusal propagates, nothing is restarted)."""
         if self.policy_engine is None:
@@ -2682,7 +2709,7 @@ class ControlPlane:
                                 f"run {run_id} reached its rejection limit and its lease expired; T10 refused: "
                                 f"{type(e).__name__}: {e.detail}",
                                 details={"task_id": task.entity_id, "run_id": run_id,
-                                         "reason": REJECTION_LIMIT_REACHED, "limit": lim.limit,
+                                         "reason": REJECTION_LIMIT_REACHED, "limit": lim.limit_for(run_id),
                                          "denials": lim.denials(run_id)})
             return True
 
@@ -2745,11 +2772,16 @@ class ControlPlane:
         svc.handle(item)
 
     def _cancel_pending(self, project_id: str) -> bool:
-        """A task of the project with a cancel request that still holds its lease (the cancellation job is due)."""
+        """A task of the project with a cancel request that still holds its lease, or a run of the project left
+        CANCELLING by its task's own exit (K2 R09 coupled to T10/T20, CR-0027 T10 fail-safe; CancellationController
+        orphans): the cancellation job is due."""
         with self.store.read() as u:
-            return any(t.data.get("cancel_requested") and t.data.get("project_id") == project_id
-                       and t.state not in ("CANCELLED", "SUCCEEDED", "FAILED_TERMINAL", "INVALIDATED")
-                       for t in u.projections.list("task"))
+            if any(t.data.get("cancel_requested") and t.data.get("project_id") == project_id
+                   and t.state not in ("CANCELLED", "SUCCEEDED", "FAILED_TERMINAL", "INVALIDATED")
+                   for t in u.projections.list("task")):
+                return True
+            return any(r.state == "CANCELLING" and r.data.get("project_id") == project_id
+                       for r in u.projections.list("execution_run"))
 
     def maintenance(self, project_id: str, *, restore: Callable[[], Any] | None = None,
                     restore_every_s: float = 30 * 86400.0) -> MaintenanceJobs:
