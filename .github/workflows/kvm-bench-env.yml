@@ -119,7 +119,7 @@ jobs:
       - name: "Hash-pinned wheels of uv.lock (USD 0, CP22-02): content-addressed store, every artifact verified against the lock before it is kept"
         run: .venv/bin/python -I -S -B -X pycache_prefix="$(mktemp -d)" tools/execution_gate.py fetch --wheels "$HOME/.cache/asmh-wheels"
       - name: "Execution identity (USD 0, CP21-04, cold review 1 C1-02): a clean immutable checkout and an interpreter and environment loading nothing outside it, before anything of the checkout runs or reads the key"
-        run: .venv/bin/python -I -S -X pycache_prefix="$RUNNER_TEMP/pyc-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py --wheels "$HOME/.cache/asmh-wheels"
+        run: .venv/bin/python -I -S -B -X pycache_prefix="$RUNNER_TEMP/pyc-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py --wheels "$HOME/.cache/asmh-wheels"
       - name: Host prerequisites
         run: |
           ls -l /dev/kvm && test -r /dev/kvm && test -w /dev/kvm
@@ -128,7 +128,7 @@ jobs:
           command -v debugfs
       - name: Gateway key on this host is private and accepted (free GET /v1/models; key never printed)
         if: github.event_name == 'workflow_dispatch'
-        run: .venv/bin/python -I -S -X pycache_prefix="$RUNNER_TEMP/pyc-key-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/trusted_run.py --wheels "$HOME/.cache/asmh-wheels" tools/bench_env.py check-key
+        run: .venv/bin/python -I -S -B -X pycache_prefix="$RUNNER_TEMP/pyc-key-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/trusted_run.py --wheels "$HOME/.cache/asmh-wheels" tools/bench_env.py check-key
       - name: Pinned Firecracker and guest kernel (SHA-256 checked)
         run: uv run --frozen python tools/bench_env.py fetch "$HOME/.cache/asmh-bench"
       - name: Trial rootfs
@@ -157,8 +157,9 @@ jobs:
           ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
         run: |
           if [ -n "$TRIAL" ] && [ -n "$BASELINE" ]; then echo "refused: one paid step per dispatch (a reservation is claimed by one process)"; exit 2; fi
-          python3 -I tools/model_budget.py check --reservation "$LEDGER_RUN" --usd "${TRIAL:-$BASELINE}" --purpose benchmark --ledger "$ASMH_MODEL_LEDGER"
+          python3 -I -B tools/model_budget.py check --reservation "$LEDGER_RUN" --usd "${TRIAL:-$BASELINE}" --purpose benchmark --ledger "$ASMH_MODEL_LEDGER"
       - name: Replay current checks over archived real agent output (USD 0; no paid run if it fails; checkpoint 22 FEVALS-05)
+        id: replay_trial
         # a regression, a NEW check refusing a bound positive, or an incomplete archive fails; a pass is recorded for
         # this commit and run and the paid tool requires it (asmh.evals.replay_gate); prints no test body
         if: github.event_name == 'workflow_dispatch' && inputs.trial_budget_usd != ''
@@ -167,17 +168,50 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
           ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
         run: PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --frozen python -B tools/replay_checks.py "$HOME/asmh-run-archive"
+      - name: Archive chain checkpoint request for the owner (USD 0; only when the replay gate above failed)
+        # checkpoint 23 pass 3 Info 4: a first bootstrap (NO_CHECKPOINT), or a chain grown past the owner's last signed
+        # head (CHECKPOINT_STALE) or an expired checkpoint, fails the replay gate until the owner signs a checkpoint of
+        # this runner's archive chain head. This dry run writes only the request file and prints it; the owner signs it
+        # with tools/reviewer_cli.py archive-checkpoint against THEIR OWN copy of the governance checkpoint list and
+        # register (the CLI checks that the chain extends every earlier checkpoint itself and never trusts the
+        # runner's "extends"), adds the record to governance/archive-chain-checkpoints.json on
+        # governance/phase1-controls and dispatches again (candidates/integration/cp23-functional-sdlc-trial-plan.md)
+        if: failure() && steps.replay_trial.outcome == 'failure'
+        env:
+          ASMH_ARCHIVE_CHECKPOINTS: ${{ runner.temp }}/archive-chain-checkpoints.json
+          PYTHONDONTWRITEBYTECODE: "1"
+          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
+          REQUEST: ${{ runner.temp }}/archive-chain-checkpoint-request.json
+        run: |
+          rm -f "$REQUEST"
+          PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --frozen python -B tools/replay_checks.py --checkpoint-request --out "$REQUEST" "$HOME/asmh-run-archive"
+          if grep -Eq 'NO_CHECKPOINT|CHECKPOINT_STALE|CHECKPOINT_EXPIRED' "$REQUEST"; then
+            echo "::notice::the replay gate needs the owner's archive chain checkpoint: the request is printed above and uploaded as artifact archive-chain-checkpoint-request-${{ github.run_id }}-${{ github.run_attempt }}-trial"
+          else
+            echo "the replay gate did not fail for want of an owner checkpoint: no checkpoint request for the owner"
+            rm -f "$REQUEST"
+          fi
+      - name: The archive chain checkpoint request, for the owner
+        if: failure() && steps.replay_trial.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: archive-chain-checkpoint-request-${{ github.run_id }}-${{ github.run_attempt }}-trial
+          path: ${{ runner.temp }}/archive-chain-checkpoint-request.json
+          if-no-files-found: ignore
       - name: "Execution identity again just before the paid trial (USD 0, CP21-04, C1-02): earlier steps left nothing in the checkout or the environment"
         if: github.event_name == 'workflow_dispatch' && inputs.trial_budget_usd != ''
-        run: .venv/bin/python -I -S -X pycache_prefix="$RUNNER_TEMP/pyc-gate2-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py --wheels "$HOME/.cache/asmh-wheels"
+        run: .venv/bin/python -I -S -B -X pycache_prefix="$RUNNER_TEMP/pyc-gate2-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py --wheels "$HOME/.cache/asmh-wheels"
       - name: One real agent trial through the gateway (manual dispatch with a budget only; spends money)
         if: github.event_name == 'workflow_dispatch' && inputs.trial_budget_usd != ''
         env:
           BUDGET: ${{ inputs.trial_budget_usd }}
           ASMH_LEDGER_RUN: ${{ inputs.ledger_run }}
           ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
+          # CP23-06: the replay gate re-derives the governance (register, owner checkpoint) the replay ran under
+          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
+          ASMH_ARCHIVE_CHECKPOINTS: ${{ runner.temp }}/archive-chain-checkpoints.json
         run: |
-          .venv/bin/python -I -S -X pycache_prefix="$RUNNER_TEMP/pyc-trial-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/trusted_run.py --wheels "$HOME/.cache/asmh-wheels" tools/bench_env.py trial --artefacts "$HOME/.cache/asmh-bench" \
+          .venv/bin/python -I -S -B -X pycache_prefix="$RUNNER_TEMP/pyc-trial-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/trusted_run.py --wheels "$HOME/.cache/asmh-wheels" tools/bench_env.py trial --artefacts "$HOME/.cache/asmh-bench" \
             --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$RUNNER_TEMP/trial" --net-slot 1 --budget-usd "$BUDGET"
       - name: Trial console log
         if: always() && github.event_name == 'workflow_dispatch' && inputs.trial_budget_usd != ''
@@ -214,11 +248,12 @@ jobs:
             src="${pair%%=*}"; run="${pair#*=}"
             case "$run" in *[!0-9]*) echo "run id must be numeric"; exit 2;; esac
             echo "-----BEGIN USAGE SUMMARY $src-----"
-            uv run --frozen python -I tools/usage_summary.py --run-dir "$HOME/asmh-runs/baseline-$run" --run-id "$run" --source "$src" || rc=1
+            uv run --frozen python -I -B tools/usage_summary.py --run-dir "$HOME/asmh-runs/baseline-$run" --run-id "$run" --source "$src" || rc=1
             echo "-----END USAGE SUMMARY $src-----"
           done
           exit $rc
       - name: Replay current checks over archived real agent output (USD 0; no paid run if it fails; checkpoint 22 FEVALS-05)
+        id: replay_baseline
         # a regression, a NEW check refusing a bound positive, or an incomplete archive fails; a pass is recorded for
         # this commit and run and the paid tool requires it (asmh.evals.replay_gate); prints no test body
         if: github.event_name == 'workflow_dispatch' && inputs.baseline_budget_usd != ''
@@ -227,9 +262,39 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
           ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
         run: PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --frozen python -B tools/replay_checks.py "$HOME/asmh-run-archive"
+      - name: Archive chain checkpoint request for the owner (USD 0; only when the replay gate above failed)
+        # checkpoint 23 pass 3 Info 4: a first bootstrap (NO_CHECKPOINT), or a chain grown past the owner's last signed
+        # head (CHECKPOINT_STALE) or an expired checkpoint, fails the replay gate until the owner signs a checkpoint of
+        # this runner's archive chain head. This dry run writes only the request file and prints it; the owner signs it
+        # with tools/reviewer_cli.py archive-checkpoint against THEIR OWN copy of the governance checkpoint list and
+        # register (the CLI checks that the chain extends every earlier checkpoint itself and never trusts the
+        # runner's "extends"), adds the record to governance/archive-chain-checkpoints.json on
+        # governance/phase1-controls and dispatches again (candidates/integration/cp23-functional-sdlc-trial-plan.md)
+        if: failure() && steps.replay_baseline.outcome == 'failure'
+        env:
+          ASMH_ARCHIVE_CHECKPOINTS: ${{ runner.temp }}/archive-chain-checkpoints.json
+          PYTHONDONTWRITEBYTECODE: "1"
+          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
+          REQUEST: ${{ runner.temp }}/archive-chain-checkpoint-request.json
+        run: |
+          rm -f "$REQUEST"
+          PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --frozen python -B tools/replay_checks.py --checkpoint-request --out "$REQUEST" "$HOME/asmh-run-archive"
+          if grep -Eq 'NO_CHECKPOINT|CHECKPOINT_STALE|CHECKPOINT_EXPIRED' "$REQUEST"; then
+            echo "::notice::the replay gate needs the owner's archive chain checkpoint: the request is printed above and uploaded as artifact archive-chain-checkpoint-request-${{ github.run_id }}-${{ github.run_attempt }}-baseline"
+          else
+            echo "the replay gate did not fail for want of an owner checkpoint: no checkpoint request for the owner"
+            rm -f "$REQUEST"
+          fi
+      - name: The archive chain checkpoint request, for the owner
+        if: failure() && steps.replay_baseline.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: archive-chain-checkpoint-request-${{ github.run_id }}-${{ github.run_attempt }}-baseline
+          path: ${{ runner.temp }}/archive-chain-checkpoint-request.json
+          if-no-files-found: ignore
       - name: "Execution identity again just before the paid baseline (USD 0, CP21-04, C1-02): earlier steps left nothing in the checkout or the environment"
         if: github.event_name == 'workflow_dispatch' && inputs.baseline_budget_usd != ''
-        run: .venv/bin/python -I -S -X pycache_prefix="$RUNNER_TEMP/pyc-gate3-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py --wheels "$HOME/.cache/asmh-wheels"
+        run: .venv/bin/python -I -S -B -X pycache_prefix="$RUNNER_TEMP/pyc-gate3-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/execution_gate.py --wheels "$HOME/.cache/asmh-wheels"
       - name: CR-0006 pipeline baseline (manual dispatch with an owner-approved cap only; spends money)
         if: github.event_name == 'workflow_dispatch' && inputs.baseline_budget_usd != ''
         env:
@@ -239,6 +304,9 @@ jobs:
           PAR: ${{ inputs.parallel }}
           ASMH_LEDGER_RUN: ${{ inputs.ledger_run }}
           ASMH_MODEL_LEDGER: ${{ runner.temp }}/model-spend.json
+          # CP23-06: the replay gate re-derives the governance (register, owner checkpoint) the replay ran under
+          ASMH_REVIEWER_REGISTER: ${{ runner.temp }}/reviewer-register.json
+          ASMH_ARCHIVE_CHECKPOINTS: ${{ runner.temp }}/archive-chain-checkpoints.json
         timeout-minutes: 1380
         run: |
           case "$MODE" in calibrate|run) ;; *) echo "baseline_mode must be calibrate or run"; exit 2;; esac
@@ -247,7 +315,7 @@ jobs:
           EXTRA=""
           [ "$MODE" = run ] && EXTRA="--parallel $PAR"
           # shellcheck disable=SC2086
-          .venv/bin/python -I -S -X pycache_prefix="$RUNNER_TEMP/pyc-baseline-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/trusted_run.py --wheels "$HOME/.cache/asmh-wheels" tools/pipeline_baseline.py "$MODE" --artefacts "$HOME/.cache/asmh-bench" \
+          .venv/bin/python -I -S -B -X pycache_prefix="$RUNNER_TEMP/pyc-baseline-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" tools/trusted_run.py --wheels "$HOME/.cache/asmh-wheels" tools/pipeline_baseline.py "$MODE" --artefacts "$HOME/.cache/asmh-bench" \
             --rootfs "$RUNNER_TEMP/rootfs/rootfs.ext4" --out "$OUT" --budget-usd "$BUDGET" $ARGS $EXTRA
           [ "$MODE" = run ] || exit 0
           bash tools/print_baseline_report.sh "$OUT/report.json"

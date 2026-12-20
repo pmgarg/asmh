@@ -30,6 +30,18 @@ jobs:
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # checkpoint 24 / CP23-05: this FREE (push-triggered, branch-code) job proves it cannot open the PAID runner's
+      # state or credentials. Opens only (lstat, open/scandir/O_EXCL create expecting PermissionError or absence);
+      # never reads or prints content. Owner step: set the protected variable ASMH_PAID_STATE_PATHS (':'-separated
+      # absolute paths: the paid account's $HOME, ~/.config/asmh and each file in it, the trial state root, every
+      # archive root, the witness). Unset, run as root, or nothing checkable -> exit 3 (fail closed); the same uid as
+      # the paid state -> exit 1. A pass means something only once the paid runner runs as its own OS user and $HOME.
+      - name: Free runner cannot reach the paid runner's state (separation canary; no content read)
+        env:
+          ASMH_PAID_STATE_PATHS: ${{ vars.ASMH_PAID_STATE_PATHS }}
+        run: |
+          test -f tools/runner_separation_canary.py || { echo "refused: the separation canary is not on this commit (fail closed)"; exit 3; }
+          python3 -I -B tools/runner_separation_canary.py
       - name: KVM trial present on this commit
         id: tool
         run: |
@@ -39,6 +51,11 @@ jobs:
         if: steps.tool.outputs.present == 'true'
       - run: uv sync --frozen
         if: steps.tool.outputs.present == 'true'
+      - name: KVM evidence provenance (CP25-06; the checkout's commit, tree and run, taken before any test runs)
+        if: steps.tool.outputs.present == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/kvm-results"
+          uv run --frozen python -I -B tools/requirement_execution.py provenance --out "$RUNNER_TEMP/kvm-results/provenance.json"
       - name: Host prerequisites
         if: steps.tool.outputs.present == 'true'
         run: ls -l /dev/kvm && test -r /dev/kvm && test -w /dev/kvm && docker version --format '{{.Server.Version}}'
@@ -59,11 +76,21 @@ jobs:
           ASMH_REQUIRE_GRADER: "1"
         run: |
           export ASMH_BENCH_ARTEFACTS="$HOME/.cache/asmh-bench" ASMH_TRIAL_ROOTFS="$RUNNER_TEMP/rootfs/rootfs.ext4"
-          export ASMH_KVM_REPORT="$RUNNER_TEMP/kvm-eval-trial.json"
-          uv run --frozen python -m pytest -q -p no:cacheprovider tests/dev/kvm_eval_trial.py
+          export ASMH_KVM_REPORT="$RUNNER_TEMP/kvm-results/kvm-eval-trial.json"
+          uv run --frozen python -m pytest -q -p no:cacheprovider --junitxml="$RUNNER_TEMP/kvm-results/kvm-eval-trial.xml" \
+            -p tests.dev.scenario_hits tests/dev/kvm_eval_trial.py
           grep -q '"KVM_EVAL_TRIAL_MICROVM_OK"' "$ASMH_KVM_REPORT"
       - name: Trial report
         if: always() && steps.tool.outputs.present == 'true'
         run: |
-          cat "$RUNNER_TEMP/kvm-eval-trial.json" 2>/dev/null || true
-          cat "$RUNNER_TEMP/kvm-eval-trial.store-probe.json" 2>/dev/null || true
+          cat "$RUNNER_TEMP/kvm-results/kvm-eval-trial.json" 2>/dev/null || true
+          cat "$RUNNER_TEMP/kvm-results/kvm-eval-trial.store-probe.json" 2>/dev/null || true
+      # CP25-06: the machine-readable KVM result (provenance.json + this workflow's own reports), ingested by
+      # `tools/requirement_execution.py ingest-kvm RUN_ID` after the GitHub API shows the run, job, runner and digest
+      - name: KVM evidence artifact
+        if: always() && steps.tool.outputs.present == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: kvm-results-kvm-eval-trial
+          path: ${{ runner.temp }}/kvm-results
+          if-no-files-found: error
