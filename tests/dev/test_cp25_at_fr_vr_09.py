@@ -65,7 +65,7 @@ def test_at_fr_vr_09_a_seeded_regression_restores_the_last_good_checkpoint(store
                                                                                        verified["seq"])
     shown = subprocess.run(["git", "-C", str(repo), "show", f"{verified['workspace_commit']}:calc.py"],
                            capture_output=True, text=True, check=True).stdout
-    assert shown == "def add(a, b):\n    return a + b\n"                # the restored tree is the verified one
+    assert shown == "def add(a, b):\n    return a + b\n"                # the restored tree is the verified one; AT-FR-VR-09: POSITIVE seeded-regression-restores-last-good-tree
 
 
 def test_at_fr_vr_09_dependants_of_a_regressed_task_stay_unleased_until_it_succeeds():
@@ -84,7 +84,7 @@ def test_at_fr_vr_09_dependants_of_a_regressed_task_stay_unleased_until_it_succe
         for _ in range(3):
             w.sched.tick()
             assert w.state("task", dep) in ("BLOCKED", "PENDING"), state
-    assert w.state("task", a) == "LEASED"                               # the repair is leased, the dependant is not
+    assert w.state("task", a) == "LEASED"                               # the repair is leased, the dependant is not; AT-FR-VR-09: NEGATIVE dependant-unleased-while-regressed-task-repairs
     w.sched.tick()
     assert w.state("task", dep) in ("BLOCKED", "PENDING")
     w.set("task", a, "SUCCEEDED")

@@ -582,9 +582,16 @@ def test_the_committed_map_uses_named_assertions_and_nothing_is_done_without_a_v
                     assert any(x["scenario"] for x in a[pol]), (rid, pol)
             else:
                 assert a["builder_verdict"] in ("PARTIAL", "DOES_NOT_PROVE") and len(a["verdict_reason"]) > 60, rid
-    assert len(proves) == 27, proves
-    for rid in ("NFR-PR-06", "FR-TG-02", "FR-TG-07", "FR-VR-09"):       # strict re-read: no assertion proves it all
+    assert len(proves) == 28, proves
+    for rid in ("NFR-PR-06", "FR-TG-02", "FR-VR-09"):                   # strict re-read: no assertion proves it all
         assert rows[rid]["acceptance_tests"][0]["builder_verdict"] == "PARTIAL", rid
+    # FR-TG-07 was PARTIAL ("and complete" unasserted); it PROVES only through the named SUCCEEDED assertion of the
+    # trial conductor on a new project (CP25 row audit), never on the leasing test alone
+    tg07 = rows["FR-TG-07"]["acceptance_tests"][0]
+    assert tg07["builder_verdict"] == "PROVES" and {"node": "tests/dev/test_integration_flow.py::"
+                                                    "test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
+                                                    "scenario": "pre-spec-tasks-reach-succeeded",
+                                                    "case": "sqlite"} in tg07["positive"]
     live = RC.checklist("1")
     for r in live:                                       # BUILDER_VALIDATED only with identified assertions
         if r["reached"] in BUILDER_OR_DONE:

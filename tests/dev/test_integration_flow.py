@@ -3831,7 +3831,7 @@ def test_trial_conductor_runs_the_whole_loop_to_a_verified_increment(store, evid
     # here; test_trial_on_the_real_runtime_* runs the same loop on PiTrial with none
     assert used == set(RUNTIME_GUARDS), f"the loop ran on other stand-ins: {sorted(used - set(RUNTIME_GUARDS))}"
     kinds = {t.data.get("kind"): t.state for t in p.tasks()}
-    assert kinds == dict.fromkeys(("DISCOVERY", "ELICITATION", "RESEARCH", "DESIGN", "VERIFICATION_JOB", "PLANNING",
+    assert kinds == dict.fromkeys(("DISCOVERY", "ELICITATION", "RESEARCH", "DESIGN", "VERIFICATION_JOB", "PLANNING",  # AT-FR-TG-07: POSITIVE pre-spec-tasks-reach-succeeded
                                    "IMPLEMENTATION"), "SUCCEEDED"), kinds
     assert all(st == "ACCEPTED" for _, _, st, _ in agents.acks), agents.acks
     decided = [(d.kind, d.outcome) for d in op.log]

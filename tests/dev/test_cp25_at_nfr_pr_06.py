@@ -122,7 +122,7 @@ def test_seeded_production_data_to_a_public_route_is_refused_with_no_upstream_by
     _classify_task(p, task, ["CUSTOMER_DATA"])
     ups = {"public": Offline()}
     gateway_for = _gateway_for(p, (PUBLIC,), ups, RunRequirements(frozenset({"SOURCE_CODE"})))
-    with pytest.raises(PolicyDenied, match="CUSTOMER_DATA"):
+    with pytest.raises(PolicyDenied, match="CUSTOMER_DATA"):  # AT-NFR-PR-06: NEGATIVE seeded-production-data-to-public-route-refused
         gw = gateway_for({"run_id": run})
         gw.handle("/v1/messages", {}, _body("claude-haiku-5-5"))
     assert _no_upstream_bytes(ups)
@@ -140,7 +140,7 @@ def test_explicit_private_route_policy_exception_allows_seeded_data_only_to_that
     st, _ct, _out = gw.handle("/v1/messages", {}, _body("local-coder-1"))
     assert st == 200
     assert len(ups["private"].requests) == 1 and not ups["public"].requests
-    assert MARKER.encode() in ups["private"].requests[0][2]           # the allowed class reached the allowed route
+    assert MARKER.encode() in ups["private"].requests[0][2]           # the allowed class reached the allowed route; AT-NFR-PR-06: POSITIVE seeded-data-forwarded-only-to-allowed-private-route
     assert gw.handle("/v1/messages", {}, _body("claude-haiku-5-5"))[0] == 403    # ALTERNATE PATH: public model id
     assert len(ups["private"].requests) == 1 and not ups["public"].requests
 

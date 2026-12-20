@@ -2490,6 +2490,12 @@
        "id": "tests/dev/test_at_core.py::test_at_fr_tg_07_pre_specification_tasks_run_on_a_new_project_and_may_not_merge_add_dependencies_or_build",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "'and complete': on a new project the DISCOVERY and ELICITATION tasks reach SUCCEEDED (CP25 row audit)"
       }
      ],
      "positive": [
@@ -2507,6 +2513,11 @@
        "node": "tests/dev/test_at_core.py::test_at_fr_tg_07_pre_specification_tasks_run_on_a_new_project_and_may_not_merge_add_dependencies_or_build",
        "scenario": "elicitation-draft-accepted",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_integration_flow.py::test_trial_conductor_runs_the_whole_loop_to_a_verified_increment",
+       "scenario": "pre-spec-tasks-reach-succeeded",
+       "case": "sqlite"
       }
      ],
      "negative": [
@@ -2531,8 +2542,8 @@
       "asmh/sched/admission.py",
       "asmh/sched/scheduler.py"
      ],
-     "builder_verdict": "PARTIAL",
-     "verdict_reason": "CP25 strict re-read: DISCOVERY and ELICITATION tasks are leased and their proposals accepted, the merge/dependency proposals and the requirement-less IMPLEMENTATION task are refused; that the DISCOVERY and ELICITATION tasks finish (reach SUCCEEDED) is not asserted",
+     "builder_verdict": "PROVES",
+     "verdict_reason": "every clause asserted: pre-spec tasks leased and accepted (test_at_core), and reach SUCCEEDED on a new project (trial conductor); merge/dependency proposals and the requirement-less IMPLEMENTATION task refused",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -6367,6 +6378,12 @@
        "id": "tests/dev/test_requirements_composed.py::test_child_within_scope_waits_for_the_independent_scope_review",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp25_at_fr_rq_11.py::test_at_fr_rq_11_a_design_runs_requirement_draft_is_rejected_on_the_composed_run_api",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "clause 1 (requirement.draft from a DESIGN task rejected) on the composed run API; replaces the component-level node as the proof of clause 1 (CP25 row audit)"
       }
      ],
      "positive": [
@@ -6401,6 +6418,11 @@
        "node": "tests/dev/test_requirements.py::test_design_task_cannot_submit_requirement_draft",
        "scenario": "design-task-draft-rejected",
        "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp25_at_fr_rq_11.py::test_at_fr_rq_11_a_design_runs_requirement_draft_is_rejected_on_the_composed_run_api",
+       "scenario": "design-run-requirement-draft-rejected",
+       "case": null
       }
      ],
      "artefacts": [],
@@ -7403,6 +7425,18 @@
        "id": "tests/dev/test_checkpoints.py::test_a_regression_repair_restarts_from_the_last_good_checkpoint",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp25_at_fr_vr_09.py::test_at_fr_vr_09_a_seeded_regression_restores_the_last_good_checkpoint",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "REGRESSION diagnosis from D's DiagnosisBook -> RESTART from the last-good checkpoint whose commit holds the verified tree"
+      },
+      {
+       "id": "tests/dev/test_cp25_at_fr_vr_09.py::test_at_fr_vr_09_dependants_of_a_regressed_task_stay_unleased_until_it_succeeds",
+       "basis": "HAND_CHECKED",
+       "level": "COMPONENT",
+       "reason": "dependants stay unleased while the regressed task is FAILED_RETRYABLE / READY / LEASED for repair; leased only after SUCCEEDED"
       }
      ],
      "positive": [
@@ -7410,12 +7444,17 @@
        "node": "tests/dev/test_checkpoints.py::test_a_regression_repair_restarts_from_the_last_good_checkpoint",
        "scenario": "regression-restarts-from-last-good-checkpoint",
        "case": "sqlite"
+      },
+      {
+       "node": "tests/dev/test_cp25_at_fr_vr_09.py::test_at_fr_vr_09_a_seeded_regression_restores_the_last_good_checkpoint",
+       "scenario": "seeded-regression-restores-last-good-tree",
+       "case": "sqlite"
       }
      ],
      "negative": [
       {
-       "node": "tests/dev/test_checkpoints.py::test_a_regression_repair_restarts_from_the_last_good_checkpoint",
-       "scenario": null,
+       "node": "tests/dev/test_cp25_at_fr_vr_09.py::test_at_fr_vr_09_dependants_of_a_regressed_task_stay_unleased_until_it_succeeds",
+       "scenario": "dependant-unleased-while-regressed-task-repairs",
        "case": null
       }
      ],
@@ -7427,10 +7466,10 @@
       "asmh/sched/task_effects.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "CP25 strict re-read: the next run after a REGRESSION diagnosis restarts from the last-good checkpoint; that the regression blocks dependants is not asserted by any mapped test, and no refusing case is mapped",
+     "verdict_reason": "CP25: restore of the last-good tree and blocked dependants are now asserted (test_cp25_at_fr_vr_09); stays PARTIAL: a controller-observed regression is diagnosed LOCAL_DEFECT, not REGRESSION (RULE_FIRST order; no observed class maps to PASS_TO_PASS_BROKEN), so 'seeded regression triggers' is not shown end to end from controller observations; design residual raised as CR draft cp25-CR-DRAFT-FR-VR-09-regression-diagnosis.md",
      "independent_verdict": null,
      "limitations": [],
-     "blocked_on": null,
+     "blocked_on": "CR",
      "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_checkpoints.py::test_a_checkpoint_captures_the_whole_work_tree_on_a_shadow_ref_and_touches_nothing",
@@ -11521,6 +11560,18 @@
        "id": "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models",
        "basis": "REFERENCES_AT",
        "level": "COMPONENT"
+      },
+      {
+       "id": "tests/dev/test_cp25_at_nfr_pr_06.py::test_seeded_production_data_to_a_public_route_is_refused_with_no_upstream_bytes",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "production record seeded in the prompt of a CUSTOMER_DATA-classified run; composed gateway with only a public route refuses, zero upstream bytes"
+      },
+      {
+       "id": "tests/dev/test_cp25_at_nfr_pr_06.py::test_explicit_private_route_policy_exception_allows_seeded_data_only_to_that_route",
+       "basis": "HAND_CHECKED",
+       "level": "COMPOSED",
+       "reason": "the SRS policy exception: the seeded prompt reaches only the private route that allows the class"
       }
      ],
      "positive": [
@@ -11528,12 +11579,22 @@
        "node": "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models",
        "scenario": "customer-data-on-private-route",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp25_at_nfr_pr_06.py::test_explicit_private_route_policy_exception_allows_seeded_data_only_to_that_route",
+       "scenario": "seeded-data-forwarded-only-to-allowed-private-route",
+       "case": null
       }
      ],
      "negative": [
       {
        "node": "tests/dev/test_model_routes.py::test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models",
        "scenario": "public-model-refused-on-private-route",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp25_at_nfr_pr_06.py::test_seeded_production_data_to_a_public_route_is_refused_with_no_upstream_bytes",
+       "scenario": "seeded-production-data-to-public-route-refused",
        "case": null
       }
      ],
@@ -11543,10 +11604,10 @@
       "asmh/security/model_routes.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "CP24 review (CP24-01) found it inadequate: the test routes customer data to the private route and refuses the public model there; it does not seed production data in a prompt and show the gateway blocks it (re-audit by worker a4)",
+     "verdict_reason": "CP25: seeded production data in a prompt is now refused on the composed gateway for a classified run (test_cp25_at_nfr_pr_06; missing/malformed class fails closed). Stays PARTIAL: production data the run does not classify and that is not personal-data shaped is not content-detected; raised as CR draft cp25-CR-DRAFT-NFR-PR-06-content-classification.md",
      "independent_verdict": null,
      "limitations": [],
-     "blocked_on": null,
+     "blocked_on": "CR",
      "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case",
      "unreviewed_candidates": [
       "tests/dev/test_gateway_run_budget.py::test_a_run_budget_needs_its_run_id",

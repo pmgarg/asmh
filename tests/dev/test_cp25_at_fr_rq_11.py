@@ -42,7 +42,7 @@ def test_at_fr_rq_11_a_design_runs_requirement_draft_is_rejected_on_the_composed
     r = _b2_call(p, b2, "proposals", run, bearer, {"task_id": tid, "proposal_id": new_id("prp"),
                                                    "kind": "requirement.draft", "target": {"entity": "artifact"},
                                                    "body": draft})
-    assert r.status == 202 and r.body["status"] == "REJECTED", r.body
+    assert r.status == 202 and r.body["status"] == "REJECTED", r.body  # AT-FR-RQ-11: NEGATIVE design-run-requirement-draft-rejected
     assert "not permitted" in r.body["errors"][0]["message"], r.body
     assert requirements() == before                                  # nothing committed
 
