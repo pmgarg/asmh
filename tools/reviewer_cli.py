@@ -189,6 +189,18 @@ def _write_new(path: str, body: dict) -> None:
         f.write("\n")
 
 
+def _publish_new(partial, out) -> None:
+    """Put the complete file `partial` at `out` without ever replacing a file there (checkpoint 26, equivalent-defect
+    audit of CP25-02: ``link`` fails when `out` exists, where the earlier exists-check followed by ``rename`` replaced
+    a file created in between); the staged name is then removed."""
+    try:
+        os.link(partial, out)
+    except FileExistsError:
+        os.unlink(partial)
+        raise ValidationError(f"{out} exists: nothing written") from None
+    os.unlink(partial)
+
+
 def _read_json(path: str):
     try:
         return json.loads(Path(path).read_text(encoding="utf-8"))
@@ -740,7 +752,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             if Path(args.out).exists():
                 raise ValidationError(f"{args.out} exists: nothing written")
             _write_new(args.out + ".partial", signed)        # a running trial reads only the complete file
-            os.rename(args.out + ".partial", args.out)
+            _publish_new(args.out + ".partial", args.out)
             print(f"signed source review written to {args.out}")
         elif args.cmd == "test-review-verify":
             from asmh.evals.test_review_packet import verify_decision as verify_tests
@@ -757,7 +769,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
                 raise ValidationError(f"{args.out} exists: nothing written")
             # a running trial reads only the complete file (it refuses a file at this name that stays malformed)
             _write_new(args.out + ".partial", signed)
-            os.rename(args.out + ".partial", args.out)
+            _publish_new(args.out + ".partial", args.out)
             print(f"signed test review written to {args.out}")
         elif args.cmd in ("requirement-review", "stakeholder-map"):
             cred = load_credential(_cred_path(args))
@@ -767,7 +779,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             if Path(args.out).exists():
                 raise ValidationError(f"{args.out} exists: nothing written")
             _write_new(args.out + ".partial", signed)       # the controller reads only the complete file
-            os.rename(args.out + ".partial", args.out)
+            _publish_new(args.out + ".partial", args.out)
             print(f"signed {args.cmd} written to {args.out}")
         elif args.cmd == "export-request":
             from asmh.evals import owner_decision as OD
@@ -855,7 +867,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             signed = reconcile(load_credential(_cred_path(args)), Path(args.state), reason=args.reason,
                                lost_process_charged_usd=args.lost_process_charged_usd, confirm=confirm)
             _write_new(str(out) + ".partial", signed)        # a resume reads only the complete file
-            os.rename(str(out) + ".partial", out)
+            _publish_new(str(out) + ".partial", out)
             print(f"signed trial reconciliation written to {out}")
         elif args.cmd == "sign":
             cred = load_credential(_cred_path(args))
