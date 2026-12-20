@@ -26,7 +26,23 @@ Sources, and what each one trusts (who can write it):
          (ci-<run>-<N>.xml) in the evidence directory and records run id, attempt, job, artifact id, digest and the
          report's SHA-256. GitHub (the Actions runner that uploaded the artifact, and the API that reports its digest)
          is the trust anchor; the builder can write neither.
-Offline (the checklist) a CI record is re-checked against its stored zip: zip SHA-256 = recorded digest, report =
+  KVM    `ingest-kvm RUN_ID` only (CP25-06). Through the GitHub API it checks that the run is a finished push or
+         workflow_dispatch run of pmgarg/asmh (repository and head repository) of one of the KVM workflows
+         (KVM_WORKFLOWS: .github/workflows/kvm-eval-trial.yml, kvm-verify-executor.yml, kvm-role-sandbox.yml), that
+         its head_sha is the candidate (or an outputs-only ancestor), that the workflow's job of the run's attempt
+         concluded success on the self-hosted KVM runner class (job labels self-hosted, linux, kvm, asmh-free; runner
+         name and group not GitHub-hosted), and that exactly one artifact kvm-results-<workflow> belongs to that run;
+         it downloads the zip, requires its SHA-256 to equal the digest GitHub reports, requires provenance.json
+         (written by `provenance` in the workflow before the tests) to name that commit, its tree, a clean tree and that
+         run id / attempt / repository / workflow, and re-derives the cells from the workflow's own reports (the
+         eval trial's JUnit of tests/dev/kvm_*.py, the verification executor's selftest cells, the role sandbox's
+         per-AT verdicts) with the receipt verdict (KVM_EVAL_TRIAL_MICROVM_OK / MICROVM_VERIFICATION_EXECUTOR_OK /
+         PASS). It stores the zip (kvm-<run>-<workflow>.zip) and records SHA, workflow, attempt, job, runner (id,
+         name, group, labels, class), artifact id, digest, member digests, receipts, cells and the earlier attempts'
+         job conclusions. A workflow run that uploads no kvm-results artifact is refused (BLOCKED KVM): the protected
+         patch cp26-kvm-evidence-upload.patch makes the three workflows upload it. A map node kvm:<workflow>:<cell>
+         is executed only by a passing KVM record; LOCAL and CI records never execute a KVM-only node.
+Offline (the checklist) a CI or KVM record is re-checked against its stored zip: zip SHA-256 = recorded digest, report =
 the zip's member, embedded run id / repository = recorded. A builder who forges report, zip and record together is
 NOT detectable offline; `verify-ci` re-reads each artifact's metadata from GitHub (id, name, digest, run, head_sha,
 job conclusion; `--download` re-downloads and compares the bytes) and is what an independent reviewer runs. The
@@ -37,7 +53,9 @@ run of the candidate.
   python tools/requirement_execution.py run    [--map ...] [--files-per-batch 8]   # LOCAL run of the mapped nodes
   python tools/requirement_execution.py ingest JUNIT                              # LOCAL report
   python tools/requirement_execution.py ingest-ci RUN_ID [--shards 0 1 2 3] [--candidate SHA]
-  python tools/requirement_execution.py verify-ci [--download]
+  python tools/requirement_execution.py ingest-kvm RUN_ID [--candidate SHA]           # a KVM workflow run
+  python tools/requirement_execution.py provenance --out PATH                     # in a KVM workflow, before tests
+  python tools/requirement_execution.py verify-ci [--download]                    # CI and KVM records vs GitHub
 """
 from __future__ import annotations
 
@@ -153,8 +171,12 @@ def _node_file(classname: str, root: Path) -> tuple[str, list[str]] | None:
 
 def outcomes(junit: Path, root: Path = ROOT) -> dict[str, str]:
     """pytest node id -> passed | failed | error | skipped, from a JUnit report."""
+    return _outcomes(ET.parse(junit).getroot(), root)
+
+
+def _outcomes(root_el: ET.Element, root: Path = ROOT) -> dict[str, str]:
     out: dict[str, str] = {}
-    for tc in ET.parse(junit).getroot().iter("testcase"):
+    for tc in root_el.iter("testcase"):
         loc = _node_file(tc.get("classname") or "", root)
         if loc is None:
             continue
@@ -203,8 +225,8 @@ def ingest(junit: Path, root: Path = ROOT, record_path: Path | None = None) -> d
     """Record a LOCAL JUnit report (builder-attested): its digest, its embedded provenance and its per-node outcomes.
     There is no way to label a report CI here: CI records come from ingest_ci only."""
     rel = _evidence_file(Path(junit), root)
-    if Path(junit).name.startswith("ci-"):
-        raise ValueError(f"{rel}: the ci-* names are reserved for reports downloaded by ingest-ci")
+    if Path(junit).name.startswith(("ci-", "kvm-")):
+        raise ValueError(f"{rel}: the ci-* / kvm-* names are reserved for artifacts downloaded by ingest-ci / ingest-kvm")
     prov = _complete_provenance(Path(junit), rel)
     rec = {"junit": rel, "sha256": sha256(Path(junit)), "source": "LOCAL", "ci_run": None,
            "commit": prov["asmh.commit"], "tree": prov["asmh.tree"], "dirty": prov["asmh.dirty"] == "true",
@@ -254,18 +276,23 @@ def verify(root: Path = ROOT, record_path: Path | None = None) -> tuple[dict[str
         if why:
             problems.append(f"{rec.get('junit')}: {why}")
             continue
-        ci = rec.get("ci") or {}
+        ci, kv = rec.get("ci") or {}, rec.get("kvm") or {}
         ref = {"junit": rec["junit"], "junit_sha256": rec["sha256"], "commit": rec["commit"], "tree": rec["tree"],
                "source": rec["source"], "ci_run": rec.get("ci_run"),
                "ci": {k: ci[k] for k in ("run_id", "run_attempt", "shard", "artifact_id", "artifact_digest")} if ci
                else None,
-               "verification": CI_VERIFY_NOTE if rec["source"] == "CI" else "LOCAL (builder-attested)"}
+               "kvm": {k: kv[k] for k in ("workflow", "run_id", "run_attempt", "job_id", "job_name", "runner_name",
+                                          "runner_class", "artifact_id", "artifact_digest")} if kv else None,
+               "verification": {"CI": CI_VERIFY_NOTE, "KVM": KVM_VERIFY_NOTE}.get(rec["source"],
+                                                                                  "LOCAL (builder-attested)")}
         for node, res in rec["nodes"].items():
             passed.setdefault(node, []).append({**ref, "outcome": res})
     return passed, problems, candidate
 
 
 def _check_record(rec: dict, root: Path, candidate: str) -> str | None:
+    if rec.get("source") == "KVM":
+        return _check_kvm_offline(rec, root, candidate)
     try:
         p = root / rec["junit"]
         _evidence_file(p, root)
@@ -289,7 +316,8 @@ def _check_record(rec: dict, root: Path, candidate: str) -> str | None:
         why = _check_ci_offline(rec, root, p)
         if why:
             return why
-    elif rec.get("source") != "LOCAL" or rec.get("ci_run") or rec.get("ci") or p.name.startswith("ci-"):
+    elif rec.get("source") != "LOCAL" or rec.get("ci_run") or rec.get("ci") or rec.get("kvm") \
+            or p.name.startswith(("ci-", "kvm-")):
         return "source is neither LOCAL (builder-attested) nor CI with its GitHub artifact binding"
     if outcomes(p, root) != rec.get("nodes"):
         return "recorded node outcomes do not match its junit (fabricated record)"
@@ -299,7 +327,7 @@ def _check_record(rec: dict, root: Path, candidate: str) -> str | None:
 def node_result(node: str, passed: dict[str, list[dict]], source: str | None = None) -> tuple[bool, list[dict]]:
     """Did every recorded run of the node (and of each of its parametrised instances) pass, and did at least one run?
     A failure in any valid record of the candidate outweighs a pass in another. With `source`, only records of that
-    source (LOCAL or CI) are counted as runs; a failure of any source still outweighs."""
+    source (LOCAL, CI or KVM) are counted as runs; a failure of any source still outweighs."""
     recs = [r for k, v in passed.items() if k == node or k.startswith(node + "[") for r in v]
     ok = bool(recs) and all(r["outcome"] == "passed" for r in recs)
     if source is not None:
@@ -533,12 +561,22 @@ def _ingest_shard(n: int, jobs: list[dict], arts: list[dict], run: dict, ci_base
 
 def verify_ci(root: Path = ROOT, record_path: Path | None = None, fetch: Callable[[str], bytes] = gh_api,
               download: bool = False) -> dict:
-    """The reviewer's check: every CI record re-checked offline and against GitHub as it is now (run, job, artifact
-    id, name, digest, head_sha; with download, the artifact bytes against the stored zip)."""
+    """The reviewer's check: every CI and KVM record re-checked offline and against GitHub as it is now (run, job,
+    runner, artifact id, name, digest, head_sha; with download, the artifact bytes against the stored zip)."""
     record_path = record_path or root / RECORD
     d = _read_record(record_path)
     candidate = git(root, "rev-parse", "HEAD") or ""
     problems: list[str] = []
+    for rec in [r for r in d.get("records") or [] if r.get("source") == "KVM"]:
+        why = _check_record(rec, root, candidate)
+        if not why:
+            try:
+                _verify_kvm_online(rec, root, fetch, download)
+            except CIRefused as ex:
+                why = str(ex)
+        if why:
+            problems.append(f"{rec.get('junit')}: {why}")
+    kvm = sum(1 for r in d.get("records") or [] if r.get("source") == "KVM")
     recs = [r for r in d.get("records") or [] if r.get("source") == "CI"]
     for rec in recs:
         name = rec.get("junit")
@@ -577,7 +615,377 @@ def verify_ci(root: Path = ROOT, record_path: Path | None = None, fetch: Callabl
                     raise CIRefused("the downloaded artifact differs from the recorded digest or the stored zip")
         except CIRefused as ex:
             problems.append(f"{name}: {ex}")
-    return {"checked": len(recs), "problems": problems}
+    out = {"checked": len(recs), "problems": problems}
+    if kvm:
+        out["checked_kvm"] = kvm
+    return out
+
+
+# --------------------------------------------------------------------------------------------- KVM evidence (GitHub)
+# CP25-06: the KVM workflows run on the owner's self-hosted KVM runner (labels self-hosted, linux, kvm, asmh-free; the
+# asmh-free label keeps them off the asmh-paid runner). Each uploads ONE artifact kvm-results-<workflow> (protected
+# workflow patch cp26-kvm-evidence-upload.patch): provenance.json (`requirement_execution.py provenance`, written
+# before the tests run) and the workflow's own reports. The cells a record holds are re-derived from those reports:
+#   kvm-eval-trial       the pytest JUnit of tests/dev/kvm_*.py (node ids as in CI) + kvm:kvm-eval-trial:verdict
+#                        (receipt kvm-eval-trial.json verdict KVM_EVAL_TRIAL_MICROVM_OK)
+#   kvm-verify-executor  kvm:kvm-verify-executor:<selftest cell> (ok) + kvm:kvm-verify-executor:verdict
+#                        (receipt microvm-selftest.json verdict MICROVM_VERIFICATION_EXECUTOR_OK)
+#   kvm-role-sandbox     kvm:kvm-role-sandbox:<AT id> (summary.json acceptance_tests[AT].verdict PASS over all Z4
+#                        roles; a partial run's cells are `skipped`) + kvm:kvm-role-sandbox:verdict (receipt summary.json)
+KVM_WORKFLOWS: dict[str, dict] = {
+    "kvm-eval-trial": {"job": "eval-trial", "junit": "kvm-eval-trial.xml",
+                       "receipt": ("kvm-eval-trial.json", "KVM_EVAL_TRIAL_MICROVM_OK")},
+    "kvm-verify-executor": {"job": "verify-executor", "junit": None,
+                            "receipt": ("microvm-selftest.json", "MICROVM_VERIFICATION_EXECUTOR_OK")},
+    "kvm-role-sandbox": {"job": "role-sandbox", "junit": None, "receipt": ("role-sandbox/summary.json", "PASS")},
+}
+KVM_LABELS = ("asmh-free", "kvm", "linux", "self-hosted")
+KVM_RUNNER_CLASS = "self-hosted-kvm-asmh-free"
+KVM_EVENTS = ("push", "workflow_dispatch")        # a pull_request run tests GitHub's merge commit, never the candidate
+HOSTED_RUNNER = ("GitHub Actions", "Hosted Agent")   # the runner name / group prefixes of a GitHub-hosted runner
+KVM_PROVENANCE = "provenance.json"
+KVM_TEST_PREFIX = "tests/dev/kvm_"                # pytest files only a KVM workflow runs (CI does not collect them)
+KVM_NODE = re.compile(r"kvm:(kvm-[a-z0-9-]+):([A-Za-z0-9][A-Za-z0-9_.:/-]{0,200})")
+KVM_FIELDS = ("repository", "workflow", "workflow_name", "run_id", "run_attempt", "head_sha", "event", "job_id",
+              "job_name", "job_conclusion", "runner_id", "runner_name", "runner_group_name", "runner_labels",
+              "runner_class", "artifact_id", "artifact_name", "artifact_digest", "zip", "members", "receipts")
+KVM_VERIFY_NOTE = "KVM (verify with tools/requirement_execution.py verify-ci)"
+KVM_MAX_MEMBERS = 4000
+
+
+class KVMRefused(CIRefused):
+    """A KVM workflow run, artifact or record that is not REAL evidence of the candidate."""
+
+
+def kvm_workflow_path(name: str) -> str:
+    return f".github/workflows/{name}.yml"
+
+
+def kvm_artifact_name(name: str) -> str:
+    return f"kvm-results-{name}"
+
+
+def kvm_node(node: str) -> tuple[str, str] | None:
+    """(workflow, cell) of a map node `kvm:<workflow>:<cell>` naming a cell of a known KVM workflow, else None."""
+    m = KVM_NODE.fullmatch(str(node))
+    return (m.group(1), m.group(2)) if m and m.group(1) in KVM_WORKFLOWS else None
+
+
+def kvm_hint(node: str) -> str:
+    """How a KVM-only node gets its record (for the checklist's reasons)."""
+    k = kvm_node(node)
+    wfs = [k[0]] if k else ["kvm-eval-trial"] if node.startswith(KVM_TEST_PREFIX) else sorted(KVM_WORKFLOWS)
+    return (f"a passing KVM record of the candidate: a {' or '.join(kvm_workflow_path(w) for w in wfs)} run on the "
+            f"self-hosted KVM runner that uploads {' / '.join(kvm_artifact_name(w) for w in wfs)}, ingested with "
+            "`tools/requirement_execution.py ingest-kvm RUN_ID`")
+
+
+def _kvm_zip_path(run_id, name) -> str:
+    return f"{EVIDENCE_DIR}/kvm-{run_id}-{name}.zip"
+
+
+def _kvm_runner_problem(j: dict) -> str | None:
+    """None when the job ran on the self-hosted KVM runner class (all KVM labels, a self-hosted runner group and
+    name), else why not. GitHub schedules a job only on a runner carrying every label of its runs-on."""
+    labels = j.get("labels") if isinstance(j.get("labels"), list) else j.get("runner_labels")
+    labels = set(labels) if isinstance(labels, list) else set()
+    name, group = str(j.get("runner_name") or ""), str(j.get("runner_group_name") or "")
+    if not set(KVM_LABELS) <= labels:
+        return (f"runner labels {sorted(labels)} lack {sorted(set(KVM_LABELS) - labels)}: not the self-hosted KVM "
+                "runner class (self-hosted, linux, kvm, asmh-free)")
+    if not name or not group or any(x.startswith(h) for x in (name, group) for h in HOSTED_RUNNER):
+        return f"runner {name!r} in group {group!r} is a GitHub-hosted runner (or unnamed), not the self-hosted KVM runner"
+    if not isinstance(j.get("runner_id"), int):
+        return "the job names no runner id"
+    return None
+
+
+def _check_kvm_run(run: dict, run_id: int) -> str:
+    """The KVM workflow name of a finished run of pmgarg/asmh (else KVMRefused)."""
+    if run.get("id") != run_id:
+        raise KVMRefused(f"KVM run {run_id}: GitHub returned run {run.get('id')}")
+    for k in ("repository", "head_repository"):
+        name = (run.get(k) or {}).get("full_name")
+        if name != CI_REPO:
+            raise KVMRefused(f"KVM run {run_id}: {k.replace('_', ' ')} {name} is not the repository {CI_REPO}")
+    wf = next((w for w in KVM_WORKFLOWS if kvm_workflow_path(w) == run.get("path")), None)
+    if wf is None:
+        raise KVMRefused(f"KVM run {run_id}: workflow {run.get('path')} is not a KVM workflow "
+                         f"({', '.join(kvm_workflow_path(w) for w in KVM_WORKFLOWS)})")
+    if run.get("status") != "completed":
+        raise KVMRefused(f"KVM run {run_id} ({wf}): not finished (status {run.get('status')})")
+    if run.get("event") not in KVM_EVENTS:
+        raise KVMRefused(f"KVM run {run_id} ({wf}): event {run.get('event')} is not one of {KVM_EVENTS} (a "
+                         "pull_request run tests a merge commit, never the candidate)")
+    if not isinstance(run.get("run_attempt"), int) or not re.fullmatch(r"[0-9a-f]{40}", str(run.get("head_sha"))):
+        raise KVMRefused(f"KVM run {run_id} ({wf}): no run attempt or head_sha")
+    return wf
+
+
+def _kvm_members(z: bytes) -> dict[str, bytes]:
+    try:
+        with zipfile.ZipFile(io.BytesIO(z)) as zf:
+            infos = [i for i in zf.infolist() if not i.is_dir()]
+            names = [i.filename for i in infos]
+            if len(infos) > KVM_MAX_MEMBERS or sum(i.file_size for i in infos) > MAX_ARTIFACT:
+                raise KVMRefused(f"artifact holds more than {KVM_MAX_MEMBERS} members or {MAX_ARTIFACT} bytes")
+            bad = [n for n in names if n.startswith("/") or "\\" in n or ".." in n.split("/")]
+            if bad or len(set(names)) != len(names):
+                raise KVMRefused(f"artifact member names {bad[:3] or 'duplicated'} are not plain relative paths")
+            return {i.filename: zf.read(i) for i in infos}
+    except (zipfile.BadZipFile, OSError, EOFError) as ex:
+        raise KVMRefused(f"artifact zip unreadable ({ex})") from None
+
+
+def _json_member(members: dict[str, bytes], name: str, wf: str) -> dict:
+    if name not in members:
+        raise KVMRefused(f"{wf}: the artifact has no member {name} (missing member {name})")
+    try:
+        d = json.loads(members[name])
+    except ValueError:
+        raise KVMRefused(f"{wf}: member {name} is not a JSON report") from None
+    if not isinstance(d, dict):
+        raise KVMRefused(f"{wf}: member {name} is not a JSON report object")
+    return d
+
+
+def kvm_cells(wf: str, members: dict[str, bytes], head: str, root: Path = ROOT) -> tuple[dict[str, str], dict]:
+    """(node -> passed | failed | skipped | error, receipts) re-derived from a KVM artifact's own reports (see the
+    table above); KVMRefused when a report is missing, empty, of another commit or names no cell."""
+    spec = KVM_WORKFLOWS[wf]
+    rname, want = spec["receipt"]
+    rec = _json_member(members, rname, wf)
+    if rec.get("verdict") != want:
+        raise KVMRefused(f"{wf}: receipt {rname} verdict {rec.get('verdict')!r} is not {want!r}")
+    if rec.get("commit") not in (None, head):
+        raise KVMRefused(f"{wf}: receipt {rname} names commit {str(rec.get('commit'))[:12]}, not the run's head_sha")
+    receipts = {rname: {"sha256": hashlib.sha256(members[rname]).hexdigest(), "verdict": rec.get("verdict")}}
+    cells: dict[str, str] = {}
+    verdict = "passed"
+    if wf == "kvm-eval-trial":
+        if spec["junit"] not in members:
+            raise KVMRefused(f"{wf}: the artifact has no member {spec['junit']} (missing member {spec['junit']})")
+        try:
+            got = _outcomes(ET.fromstring(members[spec["junit"]]), root)
+        except ET.ParseError:
+            raise KVMRefused(f"{wf}: member {spec['junit']} is not a JUnit report") from None
+        cells = {n: v for n, v in got.items() if n.startswith(KVM_TEST_PREFIX)}
+        if not cells:
+            raise KVMRefused(f"{wf}: the JUnit report names no test of {KVM_TEST_PREFIX}*.py")
+    elif wf == "kvm-verify-executor":
+        cs = rec.get("cells")
+        if not isinstance(cs, dict) or not cs:
+            raise KVMRefused(f"{wf}: receipt {rname} names no cell")
+        for name, v in cs.items():
+            node = f"kvm:{wf}:{name}"
+            if not kvm_node(node) or name == "verdict":
+                raise KVMRefused(f"{wf}: cell name {name!r} is not a plain cell name")
+            cells[node] = "passed" if isinstance(v, dict) and v.get("ok") is True else "failed"
+    else:
+        ats = rec.get("acceptance_tests")
+        if not isinstance(ats, dict) or not ats:
+            raise KVMRefused(f"{wf}: receipt {rname} names no acceptance test")
+        full = str(rec.get("acceptance_tests_scope") or "").startswith("all Z4 roles")
+        for at, v in ats.items():
+            if not re.fullmatch(r"AT-(?:FR|NFR)-[A-Z]+-[0-9]+[a-z]?", str(at)):
+                raise KVMRefused(f"{wf}: acceptance test id {at!r} is malformed")
+            ok = isinstance(v, dict) and v.get("verdict") == "PASS"
+            cells[f"kvm:{wf}:{at}"] = ("passed" if ok else "failed") if full else "skipped"
+        verdict = "passed" if full else "skipped"
+    cells[f"kvm:{wf}:verdict"] = verdict
+    return dict(sorted(cells.items())), receipts
+
+
+def _kvm_provenance(members: dict[str, bytes], wf: str, b: dict, tree_of_commit: str | None) -> dict:
+    prov = _json_member(members, KVM_PROVENANCE, wf)
+    if not all(isinstance(v, str) for v in prov.values()):
+        raise KVMRefused(f"{wf}: {KVM_PROVENANCE} is not the provenance requirement_execution.py writes")
+    why = _check_embedded(prov, b, tree_of_commit)
+    if not why and prov.get("asmh.github_workflow") != wf:
+        why = f"the provenance names workflow {prov.get('asmh.github_workflow')!r}, not {wf!r}"
+    if why:
+        raise KVMRefused(f"{wf}: {KVM_PROVENANCE}: {why}")
+    return prov
+
+
+def ingest_kvm(run_id: int | str, root: Path = ROOT, record_path: Path | None = None,
+               fetch: Callable[[str], bytes] | None = None, candidate: str | None = None) -> dict:
+    """Download and record the kvm-results artifact of one KVM workflow run of the candidate (CP25-06; see the
+    module docstring). Any refusal raises KVMRefused and stores nothing."""
+    fetch = fetch or gh_api
+    run_id = int(run_id)
+    candidate = candidate or git(root, "rev-parse", "HEAD") or ""
+    run = _json(fetch, f"repos/{CI_REPO}/actions/runs/{run_id}")
+    wf = _check_kvm_run(run, run_id)
+    spec, head, attempt = KVM_WORKFLOWS[wf], run["head_sha"], run["run_attempt"]
+    tag = f"KVM run {run_id} ({wf})"
+    why = candidate_equivalent(head, candidate, root) if candidate else "no candidate commit"
+    if why:
+        raise KVMRefused(f"{tag}: head_sha {head[:12]} is not the candidate {candidate[:12]} ({why})")
+    jobs = _json(fetch, f"repos/{CI_REPO}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100").get("jobs") or []
+    mine = [j for j in jobs if j.get("name") == spec["job"]]
+    if len(mine) != 1:
+        raise KVMRefused(f"{tag}: {len(mine)} {spec['job']} jobs in attempt {attempt} (want exactly one; jobs "
+                         f"{[j.get('name') for j in jobs][:5]})")
+    j = mine[0]
+    if j.get("conclusion") != "success":
+        raise KVMRefused(f"{tag}: job {j.get('name')} concluded {j.get('conclusion')} (only a successful KVM job "
+                         "is evidence)")
+    if j.get("run_id") != run_id or j.get("head_sha") != head or j.get("run_attempt") != attempt:
+        raise KVMRefused(f"{tag}: job {j.get('id')} is not a job of run {run_id} attempt {attempt} at {head[:12]}")
+    rwhy = _kvm_runner_problem(j)
+    if rwhy:
+        raise KVMRefused(f"{tag}: {rwhy}")
+    history = []
+    for k in range(1, attempt):
+        prev = _json(fetch, f"repos/{CI_REPO}/actions/runs/{run_id}/attempts/{k}/jobs?per_page=100").get("jobs") or []
+        history.append({"attempt": k, "conclusions": sorted(str(x.get("conclusion")) for x in prev
+                                                            if x.get("name") == spec["job"])})
+    arts = _json(fetch, f"repos/{CI_REPO}/actions/runs/{run_id}/artifacts?per_page=100").get("artifacts") or []
+    aname = kvm_artifact_name(wf)
+    named = [a for a in arts if a.get("name") == aname]
+    if not named:
+        raise KVMRefused(f"{tag}: no artifact {aname} (the workflow uploads no KVM result; protected patch "
+                         "cp26-kvm-evidence-upload.patch adds it): BLOCKED KVM until it exists")
+    if len(named) != 1:
+        raise KVMRefused(f"{tag}: {len(named)} artifacts named {aname} (a re-run: which attempt produced which is "
+                         "not shown; want exactly one)")
+    a = _json(fetch, f"repos/{CI_REPO}/actions/artifacts/{named[0].get('id')}")
+    wr = a.get("workflow_run") or {}
+    if a.get("name") != aname or a.get("id") != named[0].get("id"):
+        raise KVMRefused(f"{tag}: artifact {named[0].get('id')} is not {aname}")
+    if wr.get("id") != run_id or wr.get("head_sha") != head or wr.get("repository_id") != run["repository"].get("id"):
+        raise KVMRefused(f"{tag}: artifact {a.get('id')} does not belong to KVM run {run_id} of {CI_REPO} at "
+                         f"{head[:12]}")
+    if a.get("expired"):
+        raise KVMRefused(f"{tag}: artifact {a['id']} has expired")
+    digest = a.get("digest")
+    if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise KVMRefused(f"{tag}: artifact {a['id']}: GitHub reports no sha256 digest ({digest!r})")
+    try:
+        z = fetch(f"repos/{CI_REPO}/actions/artifacts/{a['id']}/zip")
+    except CIRefused:
+        raise
+    except Exception as ex:   # noqa: BLE001
+        raise KVMRefused(f"{tag}: artifact {a['id']}: download failed ({ex})") from None
+    if len(z) > MAX_ARTIFACT:
+        raise KVMRefused(f"{tag}: artifact {a['id']} is larger than {MAX_ARTIFACT} bytes")
+    zsha = hashlib.sha256(z).hexdigest()
+    if zsha != digest[7:]:
+        raise KVMRefused(f"{tag}: artifact {a['id']}: zip SHA-256 {zsha[:16]} differs from the digest GitHub reports "
+                         f"{digest[7:23]}")
+    try:
+        members = _kvm_members(z)
+        tree = git(root, "rev-parse", f"{head}^{{tree}}")
+        prov = _kvm_provenance(members, wf, {"head_sha": head, "run_id": run_id, "run_attempt": attempt}, tree)
+        cells, receipts = kvm_cells(wf, members, head, root)
+    except KVMRefused as ex:
+        raise KVMRefused(f"{tag}: {ex}") from None
+    zip_rel = _kvm_zip_path(run_id, wf)
+    b = {"repository": CI_REPO, "workflow": kvm_workflow_path(wf), "workflow_name": wf, "run_id": run_id,
+         "run_attempt": attempt, "head_sha": head, "event": run["event"], "job_id": j["id"], "job_name": j["name"],
+         "job_conclusion": j["conclusion"], "runner_id": j["runner_id"], "runner_name": j["runner_name"],
+         "runner_group_name": j["runner_group_name"], "runner_labels": sorted(j["labels"]),
+         "runner_class": KVM_RUNNER_CLASS, "artifact_id": a["id"], "artifact_name": aname, "artifact_digest": digest,
+         "zip": zip_rel, "members": {n: hashlib.sha256(d).hexdigest() for n, d in sorted(members.items())},
+         "receipts": receipts, "attempt_history": history}
+    rec = {"junit": zip_rel, "sha256": zsha, "source": "KVM", "ci_run": _run_url(run_id, attempt), "commit": head,
+           "tree": prov["asmh.tree"], "dirty": False,
+           "github": {k[5:]: v for k, v in prov.items() if k.startswith("asmh.github_")}, "nodes": cells, "kvm": b}
+    p = root / zip_rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if p.is_symlink() or p.exists():
+        p.unlink()                                          # never write through a planted symlink
+    p.write_bytes(z)
+    record_path = record_path or root / RECORD
+    d = _read_record(record_path)
+    d["records"] = [r for r in d.get("records") or [] if r.get("junit") != zip_rel] + [rec]
+    _write_record(record_path, d)
+    return {"run_id": run_id, "workflow": wf, "run_attempt": attempt, "head_sha": head, "recorded": rec}
+
+
+def _check_kvm_offline(rec: dict, root: Path, candidate: str) -> str | None:
+    """A KVM record re-checked without the network: its binding, the runner class, the stored zip against the
+    recorded artifact digest, every member digest, the provenance, the re-derived cells and receipts. A consistent
+    forgery of zip and record together is only caught by verify_ci (GitHub's digest)."""
+    b = rec.get("kvm")
+    if not isinstance(b, dict) or any(b.get(k) in (None, "") for k in KVM_FIELDS):
+        return "a KVM record without its GitHub run/job/artifact binding (only ingest-kvm writes KVM records)"
+    wf = b["workflow_name"]
+    if wf not in KVM_WORKFLOWS or b["workflow"] != kvm_workflow_path(wf) or b["repository"] != CI_REPO:
+        return f"a KVM record of {b['repository']} {b['workflow']}, not a KVM workflow of {CI_REPO}"
+    spec = KVM_WORKFLOWS[wf]
+    if b["job_name"] != spec["job"] or b["job_conclusion"] != "success":
+        return f"the KVM job {b['job_name']} concluded {b['job_conclusion']} (only a successful {spec['job']} counts)"
+    if b["event"] not in KVM_EVENTS:
+        return f"a KVM record of a {b['event']} run"
+    if b["runner_class"] != KVM_RUNNER_CLASS:
+        return f"runner class {b['runner_class']} is not {KVM_RUNNER_CLASS}"
+    why = _kvm_runner_problem(b)
+    if why:
+        return why
+    zip_rel = _kvm_zip_path(b["run_id"], wf)
+    if rec.get("junit") != zip_rel or b["zip"] != zip_rel or b["artifact_name"] != kvm_artifact_name(wf):
+        return f"a KVM artifact is stored as {zip_rel} (found {rec.get('junit')}, {b['zip']}, {b['artifact_name']})"
+    if rec.get("ci_run") != _run_url(b["run_id"], b["run_attempt"]):
+        return "the recorded run URL is not the recorded run id and attempt"
+    if b["head_sha"] != rec.get("commit") or b["artifact_digest"] != "sha256:" + str(rec.get("sha256")):
+        return "the KVM binding (head_sha, artifact digest) differs from the record"
+    zp = root / zip_rel
+    try:
+        _evidence_file(zp, root)
+    except ValueError as ex:
+        return f"the artifact zip is absent or not a regular file in the evidence directory ({ex})"
+    z = zp.read_bytes()
+    if hashlib.sha256(z).hexdigest() != b["artifact_digest"][7:]:
+        return "the stored zip does not hash to the recorded artifact digest"
+    try:
+        members = _kvm_members(z)
+        if {n: hashlib.sha256(d).hexdigest() for n, d in members.items()} != b["members"]:
+            return "the stored zip's members differ from the recorded member digests"
+        tree = git(root, "rev-parse", f"{b['head_sha']}^{{tree}}")
+        prov = _kvm_provenance(members, wf, b, tree)
+        cells, receipts = kvm_cells(wf, members, b["head_sha"], root)
+    except KVMRefused as ex:
+        return str(ex)
+    if prov["asmh.tree"] != rec.get("tree") or rec.get("dirty"):
+        return "the recorded tree differs from the artifact's provenance"
+    if cells != rec.get("nodes") or receipts != b["receipts"]:
+        return "recorded KVM cells or receipts do not match the artifact's reports (fabricated record)"
+    return candidate_equivalent(rec["commit"], candidate, root)
+
+
+def _verify_kvm_online(rec: dict, root: Path, fetch: Callable[[str], bytes], download: bool) -> None:
+    b = rec["kvm"]
+    run = _json(fetch, f"repos/{CI_REPO}/actions/runs/{b['run_id']}")
+    if _check_kvm_run(run, b["run_id"]) != b["workflow_name"] or run["head_sha"] != b["head_sha"]:
+        raise KVMRefused(f"run {b['run_id']} on GitHub is not the recorded {b['workflow_name']} run at "
+                         f"{b['head_sha'][:12]} (head_sha {run['head_sha'][:12]})")
+    jobs = _json(fetch, f"repos/{CI_REPO}/actions/runs/{b['run_id']}/attempts/{b['run_attempt']}/jobs"
+                        "?per_page=100").get("jobs") or []
+    j = next((x for x in jobs if x.get("id") == b["job_id"]), None)
+    if j is None or j.get("name") != b["job_name"] or j.get("conclusion") != "success":
+        raise KVMRefused(f"job {b['job_id']} is not a successful {b['job_name']} of the recorded attempt")
+    why = _kvm_runner_problem(j)
+    if why or sorted(j.get("labels") or []) != b["runner_labels"] or j.get("runner_name") != b["runner_name"]:
+        raise KVMRefused(f"job {b['job_id']} ran on another runner than recorded ({why or j.get('runner_name')})")
+    a = _json(fetch, f"repos/{CI_REPO}/actions/artifacts/{b['artifact_id']}")
+    wr = a.get("workflow_run") or {}
+    if a.get("id") != b["artifact_id"] or a.get("name") != b["artifact_name"]:
+        raise KVMRefused(f"artifact {b['artifact_id']} is not {b['artifact_name']}")
+    if a.get("digest") != b["artifact_digest"]:
+        raise KVMRefused(f"artifact digest on GitHub {a.get('digest')} differs from the recorded {b['artifact_digest']}")
+    if wr.get("id") != b["run_id"] or wr.get("head_sha") != b["head_sha"]:
+        raise KVMRefused("the artifact's run or head_sha on GitHub differs from the record")
+    if a.get("expired"):
+        raise KVMRefused(f"artifact {b['artifact_id']} has expired on GitHub (it can no longer be re-verified)")
+    if download:
+        try:
+            z = fetch(f"repos/{CI_REPO}/actions/artifacts/{b['artifact_id']}/zip")
+        except Exception as ex:   # noqa: BLE001
+            raise KVMRefused(f"download failed ({ex})") from None
+        if hashlib.sha256(z).hexdigest() != b["artifact_digest"][7:] or z != (root / b["zip"]).read_bytes():
+            raise KVMRefused("the downloaded artifact differs from the recorded digest or the stored zip")
 
 
 # --------------------------------------------------------------------------------------------- local run
@@ -627,7 +1035,12 @@ def main(argv: list[str]) -> int:
     c.add_argument("run_id", type=int)
     c.add_argument("--shards", type=int, nargs="*", default=None)
     c.add_argument("--candidate", default=None, help="candidate commit (default HEAD)")
-    v = sub.add_parser("verify-ci", help="re-check every CI record against GitHub (the reviewer's check)")
+    k = sub.add_parser("ingest-kvm", help="download and record the kvm-results artifact of a KVM workflow run")
+    k.add_argument("run_id", type=int)
+    k.add_argument("--candidate", default=None, help="candidate commit (default HEAD)")
+    pv = sub.add_parser("provenance", help="write the provenance of the checkout (a KVM workflow step, before tests)")
+    pv.add_argument("--out", type=Path, required=True)
+    v = sub.add_parser("verify-ci", help="re-check every CI and KVM record against GitHub (the reviewer's check)")
     v.add_argument("--download", action="store_true", help="also re-download each artifact and compare the bytes")
     a = ap.parse_args(argv)
     if a.cmd == "ingest":
@@ -643,8 +1056,22 @@ def main(argv: list[str]) -> int:
                            for r in out["recorded"]]
         print(json.dumps(out, indent=1))
         return 1 if out["refused"] or not out["recorded"] else 0
+    if a.cmd == "ingest-kvm":
+        try:
+            out = ingest_kvm(a.run_id, ROOT, candidate=a.candidate, fetch=gh_api)
+        except CIRefused as ex:
+            print(json.dumps({"run_id": a.run_id, "refused": str(ex)}, indent=1))
+            return 1
+        out["recorded"] = {k: v for k, v in out["recorded"].items() if k != "nodes"} | {
+            "nodes": out["recorded"]["nodes"]}
+        print(json.dumps(out, indent=1))
+        return 0
+    if a.cmd == "provenance":
+        a.out.parent.mkdir(parents=True, exist_ok=True)
+        a.out.write_text(json.dumps(provenance(ROOT), indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        return 0
     if a.cmd == "verify-ci":
-        out = verify_ci(ROOT, download=a.download)
+        out = verify_ci(ROOT, download=a.download, fetch=gh_api)
         print(json.dumps(out, indent=1))
         return 1 if out["problems"] else 0
     sys.path.insert(0, str(ROOT / "tools"))

@@ -106,15 +106,23 @@ def _code_files(root: Path, paths: list[str]) -> dict[str, str | None]:
 
 
 def ci_records(a: dict, results: dict) -> list[dict]:
-    """The CI records that show the AT's mapped nodes passed on the candidate (the execution evidence the verdict
-    binds)."""
+    """The CI and KVM records that show the AT's mapped nodes passed on the candidate (the execution evidence the
+    verdict binds). A KVM record (CP25-06) binds its workflow, run, attempt, job, runner, artifact and digest."""
     recs: dict[str, dict] = {}
     for n in a.get("nodes") or []:
         nid = n.get("id") if isinstance(n, dict) else None
         if not isinstance(nid, str):
             continue
-        for r in RE.node_result(nid, results, "CI")[1]:
-            if r.get("source") == "CI":
+        for r in RE.node_result(nid, results)[1]:
+            kv = r.get("kvm") or {}
+            if r.get("source") == "KVM":
+                recs[r["junit"]] = {"source": "KVM", "junit": r["junit"], "junit_sha256": r["junit_sha256"],
+                                    "commit": r["commit"], "workflow": kv.get("workflow"), "run_id": kv.get("run_id"),
+                                    "run_attempt": kv.get("run_attempt"), "job_id": kv.get("job_id"),
+                                    "job_name": kv.get("job_name"), "runner_name": kv.get("runner_name"),
+                                    "runner_class": kv.get("runner_class"), "artifact_id": kv.get("artifact_id"),
+                                    "artifact_digest": kv.get("artifact_digest")}
+            elif r.get("source") == "CI":
                 ci = r.get("ci") or {}
                 recs[r["junit"]] = {"junit": r["junit"], "junit_sha256": r["junit_sha256"], "commit": r["commit"],
                                     "run_id": ci.get("run_id"), "run_attempt": ci.get("run_attempt"),
@@ -125,8 +133,10 @@ def ci_records(a: dict, results: dict) -> list[dict]:
 def request(root: Path, rid: str, a: dict, frozen_req: dict, frozen_at: dict, composition_roots, results: dict,
             candidate: str) -> dict:
     """The digest-bound verdict request of one AT (no key; the builder may write it)."""
-    node_files = sorted({n["id"].split("::", 1)[0] for n in a.get("nodes") or [] if isinstance(n, dict)
-                         and isinstance(n.get("id"), str)})
+    ids = [n["id"] for n in a.get("nodes") or [] if isinstance(n, dict) and isinstance(n.get("id"), str)]
+    node_files = sorted({i.split("::", 1)[0] for i in ids if not i.startswith("kvm:")})
+    # a KVM cell's test definition is its (protected) workflow file (CP25-06)
+    kvm_files = sorted({RE.kvm_workflow_path(RE.kvm_node(i)[0]) for i in ids if RE.kvm_node(i)})
     return {
         "format": REQUEST_FORMAT, "requirement": rid, "at": a.get("id"),
         "frozen": {"clause": frozen_req["requirement"], "method": frozen_at["method"],
@@ -135,7 +145,7 @@ def request(root: Path, rid: str, a: dict, frozen_req: dict, frozen_at: dict, co
         "requirement_clause_digest": digest(frozen_req["requirement"].encode("utf-8")),
         "manifest_entry": a, "manifest_entry_digest": digest(a),
         "composition_roots": sorted(x for x in composition_roots or [] if isinstance(x, str)),
-        "test_files": {f: _file_digest(root, f) for f in _helper_closure(root, node_files)},
+        "test_files": {f: _file_digest(root, f) for f in _helper_closure(root, node_files) + kvm_files},
         "code_files": _code_files(root, [c for c in a.get("code_paths") or [] if isinstance(c, str)]),
         "candidate": candidate, "ci_records": ci_records(a, results)}
 

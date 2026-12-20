@@ -23,7 +23,9 @@ Tiers, cumulative (a row reaches a tier only when it meets every lower one):
                    source; at least one only in a LOCAL record (the builder's own run: builder-attested, never more)
   EXECUTED         every mapped node passed in a valid CI record of the candidate (a GitHub Actions shard artifact
                    downloaded and digest-checked by tools/requirement_execution.py ingest-ci; offline this checks the
-                   stored artifact zip, report and record agree; `requirement_execution.py verify-ci` re-asks GitHub)
+                   stored artifact zip, report and record agree; `requirement_execution.py verify-ci` re-asks GitHub);
+                   a node CI does not collect (a KVM cell kvm:<workflow>:<cell> or a tests/dev/kvm_*.py test) counts
+                   only when it passed in a KVM record (`requirement_execution.py ingest-kvm`, CP25-06)
   BUILDER_VALIDATED  the builder's complete claim (checkpoint 24 review CP24-01: it is NOT done): executed in CI,
                    and for every AT: builder verdict PROVES; at least one positive and one negative case, each naming a
                    test node AND one marked assertion inside it (`# AT-..: POSITIVE|NEGATIVE <scenario>` on the assert
@@ -236,10 +238,13 @@ def _measured_problem(art: dict, results: dict, root: Path) -> str | None:
     cands = []
     for v in results.values():
         for r in v:
-            ci = r.get("ci") or {}
+            ci, kv = r.get("ci") or {}, r.get("kvm") or {}
             if r.get("source") == "CI" and pb.get("workflow") == RE.CI_WORKFLOW \
                     and pb.get("artifact_name") == f"test-results-{ci.get('shard')}":
                 cands.append(RE._ci_paths(ci.get("run_id"), ci.get("shard")))
+            elif r.get("source") == "KVM" and pb.get("workflow") == kv.get("workflow") \
+                    and pb.get("artifact_name") == RE.kvm_artifact_name(Path(str(kv.get("workflow"))).stem):
+                cands.append((RE.KVM_PROVENANCE, r["junit"]))       # the provenance is not measured data either
     if not cands:
         return (f"measured data {art.get('path')} is not produced by a valid CI/KVM record of the candidate "
                 f"(produced_by {pb or None})")
@@ -283,18 +288,31 @@ def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool, *, root: Pa
     if not nodes:
         reasons.append(f"{aid}: no executable test mapped (no test function is recorded as proving it)")
     executed, ci_executed, local_only, unexecuted, collected, records = [], [], [], [], [], {}
+    rec_keys = ("junit", "junit_sha256", "commit", "tree", "source", "ci_run", "ci", "kvm", "verification")
     for n in nodes:
         if not funcs.get(n.split("[", 1)[0], {}).get("collected"):
+            # CP25-06: a KVM cell or a tests/dev/kvm_*.py test runs only in its KVM workflow on the self-hosted KVM
+            # runner; only an ingested KVM record (GitHub-attested, like CI) executes it, never a LOCAL or CI record
+            kvm_ok, recs = RE.node_result(n, results, "KVM")
+            for r in recs:
+                if r["source"] == "KVM":
+                    records[r["junit"]] = {k: r.get(k) for k in rec_keys}
+            if kvm_ok:
+                executed.append(n)
+                ci_executed.append(n)
+                continue
             unexecuted.append(n)
-            reasons.append(f"{aid}: {n} is not collected by the CI test run (it needs its own workflow run, "
-                           "e.g. kvm-*); not executed")
+            blockers.append("KVM")
+            outs = sorted({r["outcome"] for r in recs if r["source"] == "KVM"})
+            reasons.append(f"{aid}: {n} is not collected by the CI test run; it needs {RE.kvm_hint(n)}"
+                           + (f"; it did not pass in the KVM records ({', '.join(outs)})" if outs
+                              else "; no KVM record of the candidate shows it (not executed)"))
             continue
         collected.append(n)
         passed, recs = RE.node_result(n, results)
         ci_passed, _ = RE.node_result(n, results, "CI")
         for r in recs:
-            records[r["junit"]] = {k: r[k] for k in ("junit", "junit_sha256", "commit", "tree", "source", "ci_run",
-                                                     "ci", "verification")}
+            records[r["junit"]] = {k: r.get(k) for k in rec_keys}
         if passed:
             executed.append(n)
             (ci_executed if ci_passed else local_only).append(n)
@@ -359,8 +377,9 @@ def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool, *, root: Pa
                 reasons.append(f"{aid}: {pol} case {target} is not in the candidate's execution results "
                                "(missing parametrised case)")
                 continue
-            if not RE.node_result(target, results, "CI")[0]:
-                reasons.append(f"{aid}: {pol} case {target} did not pass in a CI record of the candidate")
+            src = "CI" if funcs.get(node.split("[", 1)[0], {}).get("collected") else "KVM"
+            if not RE.node_result(target, results, src)[0]:
+                reasons.append(f"{aid}: {pol} case {target} did not pass in a {src} record of the candidate")
                 continue
             lv = eff.get(node)
             if lv in LEVEL_RANK and (best is None or LEVEL_RANK[lv] > LEVEL_RANK[best]):
@@ -487,7 +506,10 @@ def render(rows: list[dict], phase: str, execution: dict | None = None, register
     if execution:
         lines += ["## Execution provenance", "", f"Candidate commit {execution['candidate']}.", ""]
         by = execution.get("records_by_source") or {}
-        lines += [f"Records: CI {by.get('CI', 0)}, LOCAL {by.get('LOCAL', 0)}. A LOCAL record is the builder's own "
+        lines += [f"Records: CI {by.get('CI', 0)}, KVM {by.get('KVM', 0)}, LOCAL {by.get('LOCAL', 0)}. A KVM record is "
+                  "the kvm-results artifact of a KVM workflow run of the candidate on the self-hosted KVM runner "
+                  "(`tools/requirement_execution.py ingest-kvm RUN_ID`, digest-checked like CI; "
+                  f"\"{RE.KVM_VERIFY_NOTE}\"). A LOCAL record is the builder's own "
                   "run (builder-attested: it can give EXECUTED_LOCAL, never EXECUTED or BUILDER_VALIDATED). A CI record is a "
                   "GitHub Actions shard artifact test-results-N of the candidate commit, downloaded by "
                   "`tools/requirement_execution.py ingest-ci RUN_ID` and checked against the artifact digest GitHub "
@@ -495,10 +517,15 @@ def render(rows: list[dict], phase: str, execution: dict | None = None, register
                   f"\"{RE.CI_VERIFY_NOTE}\".", ""]
         lines += ["| JUnit | Source | Commit | Tree | SHA-256 | Nodes passed / recorded |", "|---|---|---|---|---|---|"]
         for r in execution["records"]:
-            ci = r.get("ci") or {}
+            ci, kv = r.get("ci") or {}, r.get("kvm") or {}
             src = (f"CI run {ci.get('run_id')} attempt {ci.get('run_attempt')}, artifact {ci.get('artifact_name')} "
                    f"{ci.get('artifact_id')} {str(ci.get('artifact_digest'))[:23]}; {RE.CI_VERIFY_NOTE}"
-                   if r["source"] == "CI" else "LOCAL (builder-attested)" if r["source"] == "LOCAL" else r["source"])
+                   if r["source"] == "CI" else
+                   f"KVM {kv.get('workflow_name')} run {kv.get('run_id')} attempt {kv.get('run_attempt')} job "
+                   f"{kv.get('job_name')} on {kv.get('runner_name')} ({kv.get('runner_class')}), artifact "
+                   f"{kv.get('artifact_name')} {kv.get('artifact_id')} {str(kv.get('artifact_digest'))[:23]}; "
+                   f"{RE.KVM_VERIFY_NOTE}" if r["source"] == "KVM" else
+                   "LOCAL (builder-attested)" if r["source"] == "LOCAL" else r["source"])
             lines.append(f"| {r['junit']} | {_cell(src)} | {r['commit'][:12]} | {r['tree'][:12]} | {r['sha256'][:16]} | "
                          f"{r['passed']} / {r['recorded']} |")
         for p in execution.get("problems") or []:
@@ -549,7 +576,9 @@ def execution_summary() -> dict:
              "tree": r["tree"], "sha256": r["sha256"], "recorded": len(r["nodes"]),
              "passed": sum(1 for v in r["nodes"].values() if v == "passed"),
              "ci": {k: v for k, v in (r.get("ci") or {}).items() if k != "nodes"} or None,
-             "verification": RE.CI_VERIFY_NOTE if r["source"] == "CI" else "LOCAL (builder-attested)"}
+             "kvm": {k: v for k, v in (r.get("kvm") or {}).items() if k != "members"} or None,
+             "verification": {"CI": RE.CI_VERIFY_NOTE, "KVM": RE.KVM_VERIFY_NOTE}.get(r["source"],
+                                                                                    "LOCAL (builder-attested)")}
             for r in d.get("records") or []]
     return {"candidate": cand, "records": recs, "problems": problems,
             "records_by_source": dict(Counter(r["source"] for r in recs)),
