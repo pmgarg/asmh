@@ -244,16 +244,16 @@ def test_at_nfr_se_08_signer_identities_and_isolation_check(identity_keys):
     import validate_contracts as V
     M = V.load_model(str(ROOT / "design/baseline"))
     M["tz"] = thaw(trust_zones())
-    assert V.chk12(M) == []                                             # ISO-1..ISO-5 on the packaged trust zones
+    assert V.chk12(M) == []                                             # ISO-1..ISO-5 on the packaged trust zones | AT-NFR-SE-08: POSITIVE chk12-passes-on-packaged-trust-zones
     bad = copy.deepcopy(M)
     next(p for p in bad["tz"]["profiles"] if p["id"] == "builder")["routes"].append("signer")
     assert V.chk12(bad)                                                 # a Z4 route to the signer is caught
     log = []
     svc = SigningService({k: v for k, v in identity_keys.items() if k != "run-identity"}, trust_policy=TRUST,
                          on_log=log.append)
-    with pytest.raises(PolicyDenied):
+    with pytest.raises(PolicyDenied):  # AT-NFR-SE-08: NEGATIVE run-identity-signature-refused
         svc.sign("run-workload", b"{}", "application/vnd.in-toto+json")
-    assert log[-1].requester == "run-workload" and log[-1].result != "SIGNED"
+    assert log[-1].requester == "run-workload" and log[-1].result != "SIGNED"  # AT-NFR-SE-08: NEGATIVE refusal-logged-with-requester
     assert record_digest({}) and "run-workload" not in trust_zones()["services"]["signer"]["accepts_identities"]
 
 

@@ -394,8 +394,8 @@ def test_at_fr_rt_05_resume_impossible_and_lease_expiry_restart_from_the_checkpo
             w.fire("task", t, "T03")
         new_id_ = w.get("task", t).data["current_run_id"]
         new = w.get("execution_run", new_id_)
-        assert new_id_ != old and new.data["mode"] == "RESTART" and new.data["restart_of"] == old
-        assert new.data["checkpoint_seq"] == cp["seq"] == 1
+        assert new_id_ != old and new.data["mode"] == "RESTART" and new.data["restart_of"] == old  # AT-FR-RT-05: POSITIVE lease-expiry-restarts-from-checkpoint
+        assert new.data["checkpoint_seq"] == cp["seq"] == 1  # AT-FR-RT-05: POSITIVE restart-from-checkpointed-workspace
         task = dict(w.get("task", t).data)
         impl = k5_task(kind="IMPLEMENTATION")              # a K5 build task is authorised by approved requirements
         task.update({k: impl[k] for k in ("authorization_basis", "requirement_refs", "acceptance_criteria_refs")})

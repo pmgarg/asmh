@@ -2196,22 +2196,22 @@ def test_au7_h09_worker_actions_are_refused_at_and_after_lease_expiry_on_the_com
     bearer, egress = issue("control_plane_run_api"), issue("egress_proxy")
     p.clock.advance(seconds=exp - p.clock.ts() - 1)
     r = _b2_call(p, b2, "proposals", run, bearer, _proposal(impl))
-    assert r.status == 202                                                       # AU7-H09p
+    assert r.status == 202                                                       # AU7-H09p | AT-FR-CP-15: POSITIVE h09p-accepted-one-tick-before-expiry
     assert ids.verify_claims(egress, "egress_proxy")["run_id"] == run
     p.clock.advance(seconds=1)                                                   # exactly at expiry
     assert p.proj("task", impl).data["lease_id"] is not None                     # revocation not yet processed
     r = _b2_call(p, b2, "proposals", run, bearer, _proposal(impl))
-    assert (r.status, r.body["reason"]) == (409, "LEASE_EXPIRED")                # AU7-H09n
+    assert (r.status, r.body["reason"]) == (409, "LEASE_EXPIRED")                # AU7-H09n | AT-FR-CP-15: NEGATIVE h09n-refused-at-expiry
     with store.read() as u:
         acks = len(list(u.projections.list("record:proposal_ack")))
     p.clock.advance(seconds=1)
     r = _b2_call(p, b2, "proposals", run, bearer, _proposal(impl))
-    assert r.status in (401, 409)                                                # AU7-H09n2
+    assert r.status in (401, 409)                                                # AU7-H09n2 | AT-FR-CP-15: NEGATIVE h09n2-proposal-after-expiry-refused
     with store.read() as u:
         assert len(list(u.projections.list("record:proposal_ack"))) == acks      # nothing recorded
-    with pytest.raises(Conflict, match="LEASE_EXPIRED"):                         # AU7-H09n3
+    with pytest.raises(Conflict, match="LEASE_EXPIRED"):                         # AU7-H09n3 | AT-FR-CP-15: NEGATIVE h09n3-checkpoint-after-expiry-refused
         p.cp.checkpoints.write(run_id=run, context_bundle_digest="sha256:" + "e" * 64, workspace=_workspace(tmp_path))
-    with pytest.raises((PolicyDenied, Conflict)):                                # AU7-H09n4
+    with pytest.raises((PolicyDenied, Conflict)):                                # AU7-H09n4 | AT-FR-CP-15: NEGATIVE h09n4-tool-fetch-after-expiry-refused
         ids.verify_claims(egress, "egress_proxy")
     hb = _b2_call(p, b2, "heartbeat", run, bearer, {"ts": p.clock.iso()})
     assert hb.status in (401, 409) and p.proj("task", impl).data["lease_expires"] == exp   # no renewal after expiry
@@ -2229,7 +2229,7 @@ def test_au7_h09p2_a_lease_renewed_before_expiry_keeps_authority(store):
     assert new > exp
     renewed = ids.renew(bearer, "control_plane_run_api").token                  # before the old token's exp
     p.clock.advance(seconds=6)
-    assert _b2_call(p, b2, "proposals", run, renewed, _proposal(impl)).status == 202
+    assert _b2_call(p, b2, "proposals", run, renewed, _proposal(impl)).status == 202  # AT-FR-CP-15: POSITIVE h09p2-renewed-lease-proposal-accepted
 
 
 def test_a_stale_fencing_token_or_a_forged_bearer_is_refused_on_the_composed_run_api(store):

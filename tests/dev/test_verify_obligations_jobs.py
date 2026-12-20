@@ -60,7 +60,7 @@ def test_missing_evidence_variant_fails_verification():
     Proves AT-FR-VR-23: the missing_evidence variant fails verification (component; composed: test_at_gates_api.py)."""
     exp = expected_obligations(COMP, CRIT)
     r = verification_outcome(exp, [obs("TO-ADD", n=1), obs("TO-UNIT", n=2)], "IMPLEMENTATION")
-    assert r.outcome == "FAIL" and r.guards["obligations_complete"] is False and "TO-ADD-NEG" in r.reasons[0]
+    assert r.outcome == "FAIL" and r.guards["obligations_complete"] is False and "TO-ADD-NEG" in r.reasons[0]  # AT-FR-VR-23: NEGATIVE missing-evidence-fails-component
     full = verification_outcome(exp, [obs("TO-ADD", n=1), obs("TO-UNIT", n=2), obs("TO-ADD-NEG", n=3)],
                                 "IMPLEMENTATION")
     assert full.outcome == "PASS" and all(full.guards.values())
@@ -123,7 +123,7 @@ def test_obligations_property_matches_reference_kernel(e, o):
                 for k, (i, out, cur, ch) in enumerate(o)]
     mine = derive_obligations(expected, observed)
     ref = REF.derive_obligations({"expected": expected, "observed": observed})
-    assert (list(mine.missing), mine.complete, mine.mandatory_pass) == (ref["missing"], ref["complete"],
+    assert (list(mine.missing), mine.complete, mine.mandatory_pass) == (ref["missing"], ref["complete"],  # AT-FR-VR-23: POSITIVE obligations-property-matches-reference
                                                                          ref["mandatory_pass"])
 
 

@@ -46,7 +46,7 @@ def test_web_saas_matrix_loads_and_is_digest_pinned():
 ])
 def test_at_fr_pol_11_loosening_or_malformed_rows_refused_at_load(tmp_path, row, why):
     base = {"id": "r1", "task_kind": "*", "action_type": "deploy", "risk_class": "*", "decision": "DENY"}
-    with pytest.raises(MatrixRefused) as e:
+    with pytest.raises(MatrixRefused) as e:  # AT-FR-POL-11: NEGATIVE loosening-row-refused-at-load
         load_matrix(write(tmp_path, [{**base, **row}]))
     assert why in str(e.value)
 
@@ -76,7 +76,7 @@ def matrix_registry(policy_trust, policy_keys, tmp_path):
 def test_at_fr_pol_11_decisions_cite_the_matrix_entry(matrix_registry):
     eng = PolicyEngine(matrix_registry, InMemoryStateStore())
     d = eng.decide(action_input("tool.call", "read_file", {"path": "src/a.py"}, subject=DESIGN))
-    assert d["decision"] == "DENY" and "autonomy_matrix:design-no-shell" in d["reasons"]
+    assert d["decision"] == "DENY" and "autonomy_matrix:design-no-shell" in d["reasons"]  # AT-FR-POL-11: POSITIVE decision-cites-matrix-entry
     d = eng.decide(action_input("spend.reserve", "acct", {"amount_usd": 1}, subject=DESIGN))
     assert d["decision"] == "ASK" and "autonomy_matrix:design-ask-spend" in d["reasons"]
     assert d["ask"] == {"approval_kind": "ASK", "required_role": "owner", "expires_in_s": 86400}

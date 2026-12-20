@@ -164,7 +164,7 @@ def test_at_fr_rq_06_consultation_carries_the_requirement_id_and_the_answer_is_a
     q = {"requirement_ref": {"id": rid, "version": 1}, "criterion_ref": crit_id,
          "question": "Can a manager approve their own expense?", "options": ["no", "yes, below 50 EUR"],
          "blocking": True}
-    with pytest.raises((NotFound, ValidationError)):
+    with pytest.raises((NotFound, ValidationError)):  # AT-FR-RQ-06: NEGATIVE unknown-requirement-consultation-refused
         p.c["consultation.request"](ctx(p, elic, "consultation.request",
                                         {**q, "requirement_ref": {"id": new_id("req"), "version": 1}}))
     for bad, why in (
@@ -177,7 +177,7 @@ def test_at_fr_rq_06_consultation_carries_the_requirement_id_and_the_answer_is_a
     p.c["consultation.request"](ctx(p, elic, "consultation.request", q, key="q1"))
     assert p.state("task", elic) == "SUSPENDED"
     ((cid, rec),) = thaw(p.proj("task", elic).data)["consultations"].items()
-    assert rec["requirement_ref"] == {"id": rid, "version": 1} and rec["criterion_ref"] == crit_id
+    assert rec["requirement_ref"] == {"id": rid, "version": 1} and rec["criterion_ref"] == crit_id  # AT-FR-RQ-06: POSITIVE consultation-carries-requirement-id
     before = spec_binding(p.proj("requirement", rid).data)
     with pytest.raises(ValidationError, match="ANSWERED"):           # no answer, no clarification
         p.c["requirement.clarify"](ctx(p, elic, "requirement.clarify", {
@@ -190,7 +190,7 @@ def test_at_fr_rq_06_consultation_carries_the_requirement_id_and_the_answer_is_a
         "requirement_ref": {"id": rid, "version": 1}, "criterion_ref": crit_id, "consultation_id": cid,
         "clarification": "Self-approval is refused."}, key="cl1"))
     (clar,) = thaw(p.proj("requirement", rid).data)["clarifications"]
-    assert clar == {"consultation": cid, "answer": "no", "text": "Self-approval is refused.", "criterion": crit_id,
+    assert clar == {"consultation": cid, "answer": "no", "text": "Self-approval is refused.", "criterion": crit_id,  # AT-FR-RQ-06: POSITIVE answer-creates-linked-clarification
                     "by_task": elic}
     assert thaw(p.proj("task", elic).data)["consultations"][cid]["answered_by"] == OWNER
     assert spec_binding(p.proj("requirement", rid).data) != before     # the SPEC approval binds the clarification
@@ -323,11 +323,11 @@ def test_at_fr_rq_10_requirements_only_after_a_discovery_approval_bound_to_a_sch
     p.tick()
     disc = p.task_of("DISCOVERY")
     task = {**thaw(disc.data), "id": disc.entity_id}
-    with pytest.raises(PreconditionFailed):
+    with pytest.raises(PreconditionFailed):  # AT-FR-RQ-10: NEGATIVE p02-refused-without-report
         fire_project(p.eng, p.prj, "P02", actor=SVC, key="p02-no-report")
     bad = discovery_report(p.prj)
     bad["report"].pop("success_metrics")
-    with pytest.raises(ValidationError, match="discovery report invalid|body invalid"):
+    with pytest.raises(ValidationError, match="discovery report invalid|body invalid"):  # AT-FR-RQ-10: NEGATIVE schema-invalid-report-refused
         p.req.submit_discovery(task, bad, brownfield=False)
     brown = discovery_report(p.prj)
     brown["report"].pop("brownfield_baseline", None)
@@ -338,7 +338,7 @@ def test_at_fr_rq_10_requirements_only_after_a_discovery_approval_bound_to_a_sch
     good = discovery_report(p.prj)
     apr = p.req.submit_discovery(task, good, brownfield=False)
     rec = p.approvals.record(apr)
-    assert rec["kind"] == "DISCOVERY" and thaw(rec["binds"])["artifact_digests"] == [record_digest(good["report"])]
+    assert rec["kind"] == "DISCOVERY" and thaw(rec["binds"])["artifact_digests"] == [record_digest(good["report"])]  # AT-FR-RQ-10: POSITIVE approval-bound-to-report-digest
     assert p.proj("project", p.prj).data["discovery_report_digest"] == record_digest(good["report"])
     with pytest.raises(PreconditionFailed):
         fire_project(p.eng, p.prj, "P02", actor=SVC, key="p02-requested")
@@ -348,7 +348,7 @@ def test_at_fr_rq_10_requirements_only_after_a_discovery_approval_bound_to_a_sch
     assert p.state("project", p.prj) == "DISCOVERY"
     p.grant(apr)
     fire_project(p.eng, p.prj, "P02", actor=SVC, key="p02")
-    assert p.state("project", p.prj) == "REQUIREMENTS"
+    assert p.state("project", p.prj) == "REQUIREMENTS"  # AT-FR-RQ-10: POSITIVE requirements-reached-after-approval
     with pytest.raises(ValidationError, match="frozen"):
         p.req.submit_discovery(task, good, brownfield=False)
 
@@ -418,18 +418,18 @@ def test_at_fr_vr_02_each_role_sees_exactly_its_tiers(tmp_path):
     tz = yaml.safe_load((ROOT / "asmh/core/contracts/trust-zones.yaml").read_text())
     tier = {"protected_test_store", "expected_answers", "sealed_eval_store"}
     profiles = {pr["id"]: pr for pr in tz["profiles"]}
-    assert {"store": "workspace", "mode": "rw"} in profiles["builder"]["mounts"]
+    assert {"store": "workspace", "mode": "rw"} in profiles["builder"]["mounts"]  # AT-FR-VR-02: POSITIVE builder-mounts-workspace-rw
     for pr in profiles.values():
         mounted = {m["store"] for m in pr.get("mounts", [])}
         if pr["zone"] == "Z4":
-            assert not mounted & tier, pr["id"]
+            assert not mounted & tier, pr["id"]  # AT-FR-VR-02: NEGATIVE no-agent-profile-mounts-tier-2-or-3
             assert "test_subset_per_criterion" not in mounted or pr["id"] == "candidate_in_process"
     assert [pr["id"] for pr in profiles.values() if "sealed_eval_store" in {m["store"] for m in pr.get("mounts", [])}] \
         == ["eval_runner"]
 
     s = P.store()
     h = P.admit(s)
-    assert s.read_body(P.CONTROLLER, h, purpose="level 2") == P.BODY
+    assert s.read_body(P.CONTROLLER, h, purpose="level 2") == P.BODY  # AT-FR-VR-02: POSITIVE controller-reads-protected-body
     assert s.manifest(P.CONTROLLER, suite_id="s1", version=1, created_at="2026-12-12T10:00:00Z", purpose="audit")
     assert s.criterion_subset(P.CONTROLLER, P.CRIT, purpose="in-process run")
     assert s.read_body(P.ALICE, h, purpose="TEST_REVIEW") == P.BODY
@@ -437,7 +437,7 @@ def test_at_fr_vr_02_each_role_sees_exactly_its_tiers(tmp_path):
     for call in (lambda: s.criterion_subset(P.ALICE, P.CRIT, purpose="copy"),
                  lambda: s.admit(P.ALICE, P.ptest(), P.BODY, obligation=P.obligation(), approved_criteria=[P.CRIT],
                                  critical=False)):
-        with pytest.raises(PolicyDenied):
+        with pytest.raises(PolicyDenied):  # AT-FR-VR-02: NEGATIVE unauthorised-role-read-refused
             call()
     eval_service = {"id": EVALUATION_SERVICE, "kind": "service"}
     for who in P.AGENTS + [P.OTHER_SERVICE, P.MALLORY, eval_service]:

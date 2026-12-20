@@ -299,7 +299,7 @@ def test_exhausted_budget_refuses_the_model_call_before_it_is_made(pi_image, tmp
         env.seed({"calc.py": "x = 1\n"})
         assert env.start()["status"] == "STARTED"
         logs = env.wait()
-        assert env.model.requests == [], logs
+        assert env.model.requests == [], logs  # AT-FR-RT-16: NEGATIVE budget-block-before-model-call
         assert ("result", env.view.run_id, "COMPLETED") not in env.sink.calls, (env.sink.calls, logs)
     finally:
         env.close()
@@ -387,9 +387,9 @@ def test_hung_command_is_killed_and_output_capped_and_secrets_redacted(pi_image,
         logs = env.wait()
         r = env.model.tool_results()
         assert len(r) == 3, (r, logs)
-        assert "command killed after idle timeout" in r[0]
-        assert "exceeds the cap" in r[1] and len(r[1]) < 3000
-        assert CANARY not in r[2] and "redacted" in r[2]
+        assert "command killed after idle timeout" in r[0]  # AT-FR-RT-11: NEGATIVE pi-hung-command-killed
+        assert "exceeds the cap" in r[1] and len(r[1]) < 3000  # AT-FR-RT-11: POSITIVE pi-large-output-names-workspace-file
+        assert CANARY not in r[2] and "redacted" in r[2]  # AT-FR-RT-16: NEGATIVE secret-redacted
         assert list((env.ws / ".asmh" / "outputs").iterdir())
         # AT-FR-RT-11: the capped preview names the workspace file that holds the full output
         rel = re.search(r"full output in (\.asmh/outputs/[^\]\s]+)", r[1])
@@ -407,7 +407,7 @@ def test_policy_denial_blocks_the_tool_before_it_runs(pi_image, tmp_path):
         env.start()
         logs = env.wait()
         r = env.model.tool_results()
-        assert r and "policy DENY" in r[0], (r, logs)
+        assert r and "policy DENY" in r[0], (r, logs)  # AT-FR-RT-16: NEGATIVE policy-block-before-tool-runs
         assert not (env.ws / "x.txt").exists()
     finally:
         env.close()
@@ -420,7 +420,7 @@ def test_start_refused_without_a_bound_middleware_manifest(pi_image, tmp_path):
     env = Env(tmp_path, [], manifest=bad)
     try:
         ack = env.start()
-        assert ack["status"] == "REFUSED" and "MIDDLEWARE_MANIFEST_REJECTED" in ack["reason"]
+        assert ack["status"] == "REFUSED" and "MIDDLEWARE_MANIFEST_REJECTED" in ack["reason"]  # AT-FR-RT-16: NEGATIVE start-refused-without-bound-manifest
         assert not env.adapter.alive(env.view.run_id)
     finally:
         env.close()
@@ -520,7 +520,7 @@ def test_adapter_manifest_passes_sr22_and_matches_the_reference_kernel():
     finally:
         sys.path.pop(0)
     base = yaml.safe_load(middleware.baseline_bytes())
-    assert middleware.sr22_problems(MANIFEST) == [] and S.sr22_middleware(MANIFEST, base) == []
+    assert middleware.sr22_problems(MANIFEST) == [] and S.sr22_middleware(MANIFEST, base) == []  # AT-FR-RT-16: POSITIVE sr22-manifest-passes
     mutations = {
         "missing": lambda m: m["entries"].pop(1),
         "unprotected": lambda m: m["entries"][0].update(protected=False),
@@ -543,8 +543,8 @@ def test_adapter_manifest_passes_sr22_and_matches_the_reference_kernel():
 
 def test_sr23_rejects_changes_to_mandatory_implementation_paths():
     """Proves AT-FR-RT-16: the SR-23 rule test passes (a change to a mandatory implementation path is rejected)."""
-    assert middleware.sr23_problems(["harness/middleware/policy.py", "README.md"])
-    assert middleware.sr23_problems(["asmh/adapters/pi/runtime.py"]) == []
+    assert middleware.sr23_problems(["harness/middleware/policy.py", "README.md"])  # AT-FR-RT-16: NEGATIVE sr23-mandatory-path-change-rejected
+    assert middleware.sr23_problems(["asmh/adapters/pi/runtime.py"]) == []  # AT-FR-RT-16: POSITIVE sr23-other-path-allowed
 
 
 def test_the_builder_is_never_pointed_at_a_harness_path():

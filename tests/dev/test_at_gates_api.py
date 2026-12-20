@@ -390,8 +390,8 @@ def test_at_design_checks_and_negative_tests_named_by_the_acceptance_tests(tmp_p
                        capture_output=True, text=True, timeout=900)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]
     res = json.loads(out.read_text())
-    assert {c["id"]: c["status"] for c in res["checks"]} == {c: "PASS" for c in AT_CHECKS}
-    assert {n["id"]: n["detected"] for n in res["negative_tests"]} == {n: True for n in AT_NEGATIVES}
+    assert {c["id"]: c["status"] for c in res["checks"]} == {c: "PASS" for c in AT_CHECKS}  # AT-FR-RT-16: POSITIVE design-checks-pass
+    assert {n["id"]: n["detected"] for n in res["negative_tests"]} == {n: True for n in AT_NEGATIVES}  # AT-FR-RT-16: NEGATIVE nt-g09b-and-nt-g09c-detected
 
 
 # ============================================================================================ AT-FR-AD-02 (S1.11.1)
@@ -461,7 +461,7 @@ def test_at_fr_rq_11_cx_1_a_child_citing_a_parent_criterion_but_adding_behaviour
         c = p.proj("requirement", child)
         assert c.state == "DRAFT" and c.data["needs_spec_approval"] is True
         assert c.data["derived_from"]["adds_behaviour"] is True
-        with pytest.raises(PreconditionFailed):
+        with pytest.raises(PreconditionFailed):  # AT-FR-RQ-11: NEGATIVE cx1-behaviour-adding-child-not-approved
             p.eng.transition(Command("requirement", child, "Q06", c.version, SVC, f"q06b-{n}", p.prj))
         children.append(child)
     assert all(p.state("requirement", ch) != "APPROVED" for ch in children)
@@ -495,7 +495,7 @@ def test_at_fr_vr_23_missing_evidence_variant_ends_in_a_failed_verification_on_t
                                               "observed": [obs("OB-1", e1)], "candidate": IF.C1})
     with pytest.raises(PreconditionFailed) as exc:
         p.fire("task", impl, "T12", IF.VERIFIER)
-    assert "obligations_complete" in IF.failed_guards(exc)
+    assert "obligations_complete" in IF.failed_guards(exc)  # AT-FR-VR-23: NEGATIVE missing-evidence-fails-verification
     assert p.state("task", impl) == "VERIFYING"
     p.report_defect(impl)
     p.fire("task", impl, "T13", IF.VERIFIER, guard_inputs={"failure_class": "TEST_ASSERTION"})
@@ -511,7 +511,7 @@ def test_at_fr_vr_23_missing_evidence_variant_ends_in_a_failed_verification_on_t
     p.controller_record(impl, obligation_set={"by": IF.VERIFIER["id"], "expected": expected,
                                               "observed": [obs("OB-1", e1), obs("OB-2", e2)], "candidate": IF.C1})
     p.fire("task", impl, "T12", IF.VERIFIER)
-    assert p.state("task", impl) == "SUCCEEDED"
+    assert p.state("task", impl) == "SUCCEEDED"  # AT-FR-VR-23: POSITIVE complete-evidence-verifies
 
 
 # ============================================================================================ AT-FR-VR-22 (S1.16.3)
@@ -524,12 +524,12 @@ def test_at_fr_vr_22_a_job_proposal_from_a_builder_or_planner_is_rejected(who):
     from asmh.core.api import PolicyDenied
     from asmh.verify.api import order_verification_job, refuse_job_proposal
     from tests.dev.test_verify_obligations_jobs import CTRL, JOB
-    with pytest.raises(PolicyDenied):
+    with pytest.raises(PolicyDenied):  # AT-FR-VR-22: NEGATIVE builder-or-planner-job-order-refused
         order_verification_job(ordered_by=who, assurance_type="TEST_AUTHORING", **JOB)
     adds = [{"id": "x1", "kind": "VERIFICATION_JOB"},
             {"id": "x2", "kind": "IMPLEMENTATION", "authorization_basis": {"kind": "ASSURANCE_ORDER"}}]
     assert len(refuse_job_proposal(who, adds)) == 2
-    assert order_verification_job(ordered_by=CTRL, assurance_type="TEST_AUTHORING", **JOB)["kind"] == "VERIFICATION_JOB"
+    assert order_verification_job(ordered_by=CTRL, assurance_type="TEST_AUTHORING", **JOB)["kind"] == "VERIFICATION_JOB"  # AT-FR-VR-22: POSITIVE controller-job-order-accepted
 
 
 # ============================================================================================ AT-FR-SM-12 RX3-01

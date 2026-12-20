@@ -84,11 +84,11 @@ def test_hand_written_local_junit_with_perfect_provenance_is_never_validated(rep
     assert a["ci_executed_nodes"] == [] and sorted(a["executed_nodes"]) == sorted(a["nodes"])
     assert [e["source"] for e in a["execution"]] == ["LOCAL"]
     c = RC.counts(list(repo.rows().values()))
-    assert c["all"]["VALIDATED"] == c["all"]["DONE"] == 0 and c["all"]["EXECUTED"] == 0
+    assert c["all"]["BUILDER_VALIDATED"] == c["all"]["DONE"] == 0 and c["all"]["EXECUTED"] == 0
     assert c["all"]["EXECUTED_LOCAL"] == 1 and c["all"]["reached"]["EXECUTED_LOCAL"] == 1
     assert c["all"]["reached"]["EXECUTED"] == 0
     text = RC.render(list(repo.rows().values()), "1", RC.execution_summary())
-    assert "EXECUTED_LOCAL 1" in text and "VALIDATED 0" in text and "LOCAL (builder-attested)" in text
+    assert "EXECUTED_LOCAL 1" in text and "BUILDER_VALIDATED 0" in text and "LOCAL (builder-attested)" in text
 
 
 def test_a_record_labelled_ci_by_hand_is_refused(repo):
@@ -124,16 +124,17 @@ def test_genuine_ci_record_of_the_candidate_is_validated_and_verify_ci_confirms_
     assert (repo.root / ci["zip"]).read_bytes() == gh.zips[ci["artifact_id"]]
     assert RE.provenance(repo.root)["asmh.dirty"] == "false"            # the stored evidence is an output, not code
     r = repo.rows()["FR-XX-01"]
-    assert r["status"] == "VALIDATED" and r["reached"] == "VALIDATED" and r["blocked_on"] is None, r["reasons"]
+    assert r["status"] == "BUILDER_VALIDATED" and r["reached"] == "BUILDER_VALIDATED" and r["blocked_on"] == "REVIEW", \
+        r["reasons"]
     a = r["acceptance_tests"][0]
     assert sorted(a["ci_executed_nodes"]) == sorted(a["nodes"])
     assert all(e["source"] == "CI" and e["verification"] == RE.CI_VERIFY_NOTE for e in a["execution"])
     c = RC.counts(list(repo.rows().values()))
-    assert c["all"]["VALIDATED"] == c["all"]["DONE"] == 1 and c["all"]["reached"]["EXECUTED"] == 1
+    assert c["all"]["BUILDER_VALIDATED"] == 1 and c["all"]["DONE"] == 0 and c["all"]["reached"]["EXECUTED"] == 1
     assert RE.verify_ci(repo.root, repo.root / EXEC, fetch=gh) == {"checked": 2, "problems": []}
     assert RE.verify_ci(repo.root, repo.root / EXEC, fetch=gh, download=True) == {"checked": 2, "problems": []}
     repo.commit("evidence")                                             # the outputs commit keeps it the candidate's
-    assert repo.rows()["FR-XX-01"]["status"] == "VALIDATED"
+    assert repo.rows()["FR-XX-01"]["status"] == "BUILDER_VALIDATED"
     text = RC.render(list(repo.rows().values()), "1", RC.execution_summary())
     assert "CI run 501 attempt 1" in text and RE.CI_VERIFY_NOTE in text
 
@@ -297,7 +298,7 @@ def test_verify_ci_detects_what_the_offline_checklist_cannot(repo):
     rec["sha256"] = rec["ci"]["xml_sha256"] = hashlib.sha256(xml + b"\n").hexdigest()
     rec["ci"]["artifact_digest"] = "sha256:" + hashlib.sha256(z).hexdigest()
     (repo.root / EXEC).write_text(json.dumps(d))
-    assert repo.rows()["FR-XX-01"]["status"] == "VALIDATED"           # offline: consistent (named residual) ...
+    assert repo.rows()["FR-XX-01"]["status"] == "BUILDER_VALIDATED"           # offline: consistent (named residual) ...
     probs = RE.verify_ci(repo.root, repo.root / EXEC, fetch=gh)["problems"]
     assert len(probs) == 1 and "digest" in probs[0], probs              # ... GitHub disagrees
     # the genuine files back; then GitHub's side changes
@@ -332,7 +333,7 @@ def test_ci_evidence_trust_anchor_probes(repo, tmp_path):
     base = json.loads((repo.root / EXEC).read_text())
     xml, zp = repo.root / EVD / "ci-511-0.xml", repo.root / EVD / "ci-511-0.zip"
     xb, zb = xml.read_bytes(), zp.read_bytes()
-    assert repo.rows()["FR-XX-01"]["status"] == "VALIDATED"           # positive control
+    assert repo.rows()["FR-XX-01"]["status"] == "BUILDER_VALIDATED"           # positive control
     zp.unlink()
     assert any("zip" in x for x in repo.rows()["FR-XX-01"]["reasons"])  # absent zip
     zp.write_bytes(zb)
@@ -341,7 +342,7 @@ def test_ci_evidence_trust_anchor_probes(repo, tmp_path):
     xml.write_bytes(b"")
     _not_done(repo.rows()["FR-XX-01"])                                  # empty
     xml.write_bytes(xb)
-    assert repo.rows()["FR-XX-01"]["status"] == "VALIDATED"
+    assert repo.rows()["FR-XX-01"]["status"] == "BUILDER_VALIDATED"
     alt = repo.root / EVD / "renamed.xml"                               # alternate path inside the directory
     alt.write_bytes(xb)
     d = json.loads(json.dumps(base))
@@ -356,7 +357,7 @@ def test_ci_evidence_trust_anchor_probes(repo, tmp_path):
     _not_done(repo.rows()["FR-XX-01"])
     zp.unlink()
     zp.write_bytes(zb)
-    assert repo.rows()["FR-XX-01"]["status"] == "VALIDATED"
+    assert repo.rows()["FR-XX-01"]["status"] == "BUILDER_VALIDATED"
     (repo.root / "asmh/x.py").write_text("X = 8\n", encoding="utf-8")   # older copy: the code moves on
     repo.commit("next")
     r = repo.rows()["FR-XX-01"]

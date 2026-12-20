@@ -210,7 +210,7 @@ def test_at_fr_cp_02_a_kill_between_event_append_and_projection_update_restarts_
     assert rebuild(q.store) == live                         # projections == replay of the log
     q.tick()                                                # the restarted plane completes the step
     t = q.proj("task", impl)
-    assert t.state == "LEASED" and t.data["lease_token"] == 1
+    assert t.state == "LEASED" and t.data["lease_token"] == 1  # AT-FR-CP-02: POSITIVE kill-restart-reaches-post-event-state
     with q.store.read() as u:
         assert len([e for e in u.events.since(0) if e.subject_id == impl and e.transition_id == "T03"]) == 1
     leased_version = t.version
@@ -233,7 +233,7 @@ def test_at_fr_cp_02_a_kill_between_event_append_and_projection_update_restarts_
     out = r.cp.start()
     assert out.chain_ok and not out.read_only and out.rebuilt and out.stale_projections == 1
     t = r.proj("task", impl)
-    assert (t.state, t.version, t.data["lease_token"]) == ("LEASED", leased_version, 1)   # the post-event state
+    assert (t.state, t.version, t.data["lease_token"]) == ("LEASED", leased_version, 1)   # the post-event state | AT-FR-CP-02: POSITIVE lost-projection-rebuilt-to-post-event-state
     s.close()
 
 
@@ -261,10 +261,10 @@ def test_at_fr_cp_02_tampering_with_any_stored_event_breaks_chain_verification(t
         raw.executescript(f"DROP TRIGGER events_no_update; UPDATE events SET {column[0]}={column[1]} WHERE seq={seq};")
         raw.close()
         s = SqliteStateStore(copy)
-        assert not s.verify_chain().ok and s.read_only, seq
+        assert not s.verify_chain().ok and s.read_only, seq  # AT-FR-CP-02: NEGATIVE tampered-event-breaks-chain-verification
         q = Platform(s, clock)
         q.prj = prj
-        with pytest.raises(Unavailable):
+        with pytest.raises(Unavailable):  # AT-FR-CP-02: NEGATIVE tampered-store-plane-refuses-to-start
             q.cp.start()
         s.close()
         copy.unlink()
@@ -468,7 +468,7 @@ def test_at_fr_sm_09_the_same_command_delivered_twice_concurrently_commits_one_e
         leases = [e for e in u.events.since(0) if e.subject_id == t and e.transition_id == "T03"]
         runs = [r for r in u.projections.list("execution_run") if r.data.get("task_id") == t]
         task = u.projections.get("task", t)
-    assert len(leases) == 1 and len(runs) == 1 and task.state == "LEASED" and task.data["lease_token"] == 1
+    assert len(leases) == 1 and len(runs) == 1 and task.state == "LEASED" and task.data["lease_token"] == 1  # AT-FR-SM-09: NEGATIVE duplicate-lease-command-one-lease
     assert s.verify_chain().ok
     s.close()
 
@@ -508,14 +508,14 @@ def test_at_fr_sm_09_a_run_result_delivered_twice_concurrently_commits_one_effec
         assert replies[0].body == replies[1].body, replies
         new = [e for e in p.store.iter_events()][before:]
         if endpoint == "proposals":
-            assert replies[0].body.get("status") == "ACCEPTED", replies[0].body
+            assert replies[0].body.get("status") == "ACCEPTED", replies[0].body  # AT-FR-SM-09: POSITIVE first-delivery-accepted
             acks = [e for e in new if e.subject_id == pid]
             assert len({(e.payload["projection"]["version"]) for e in acks}) == len(acks) == 1
             committed = replies[0].body["committed"]["id"]
-            assert len([e for e in new if e.subject_id == committed]) == 1
+            assert len([e for e in new if e.subject_id == committed]) == 1  # AT-FR-SM-09: NEGATIVE duplicate-proposal-commits-no-second-effect
         else:
             assert replies[0].body.get("status") == "ACCEPTED", replies[0].body
-            assert len([e for e in new if e.subject_id == rid and e.transition_id == "R12"]) == 1
+            assert len([e for e in new if e.subject_id == rid and e.transition_id == "R12"]) == 1  # AT-FR-SM-09: NEGATIVE duplicate-result-commits-one-r12
             assert p.state("execution_run", rid) == "COMPLETED"
 
 
@@ -662,9 +662,9 @@ def test_at_fr_tg_03_concurrent_lease_requests_for_two_builders_on_one_tree_give
     with s.read() as u:
         states = {t: u.projections.get("task", t).state for t in (a, b)}
         leases = [e for e in u.events.since(0) if e.subject_id in (a, b) and e.transition_id == "T03"]
-    assert sorted(states.values()) == ["LEASED", "READY"] and len(leases) == 1, (states, answers)
+    assert sorted(states.values()) == ["LEASED", "READY"] and len(leases) == 1, (states, answers)  # AT-FR-TG-03: POSITIVE one-lease-for-one-tree
     if how == "T03":
-        assert sorted(x[0] for x in answers) == ["leased", "refused"], answers
+        assert sorted(x[0] for x in answers) == ["leased", "refused"], answers  # AT-FR-TG-03: NEGATIVE second-concurrent-lease-refused
     with s.read() as u:
         assert u.projections.get("task", other).state == ("LEASED" if how == "tick" else "READY")
     assert s.verify_chain().ok
@@ -743,10 +743,10 @@ def test_at_fr_tg_02_and_tg_05_the_scheduler_never_leases_a_task_violating_any_g
             moved = w.sched.tick()
             for t in moved["T03"]:
                 leased_total += 1
-                assert oracle_may_lease(before, t), (t, before["task"][t])
-                assert all(w.flags.get(t, {}).get(n, True) for n in FOREIGN_LEASE_GUARDS), (t, w.flags.get(t))
+                assert oracle_may_lease(before, t), (t, before["task"][t])  # AT-FR-TG-02: NEGATIVE leased-task-satisfied-every-guard
+                assert all(w.flags.get(t, {}).get(n, True) for n in FOREIGN_LEASE_GUARDS), (t, w.flags.get(t))  # AT-FR-TG-02: NEGATIVE leased-task-passed-foreign-lease-guards
                 deps = before["task"][t]["data"]["depends_on"]
-                assert not [d for d in deps if before["task"][d]["state"] in FAILED], (t, deps)   # AT-FR-TG-05
+                assert not [d for d in deps if before["task"][d]["state"] in FAILED], (t, deps)   # AT-FR-TG-05 | AT-FR-TG-05: NEGATIVE no-leased-task-has-a-failed-dependency
             after = snapshot(w)
             writers = [(d["data"]["project_id"], d["data"].get("tree", "main")) for d in after["task"].values()
                        if d["state"] in ("LEASED", "RUNNING") and d["data"]["role"] == "builder"
@@ -793,13 +793,13 @@ def test_at_fr_tg_05_dependants_of_a_failed_task_are_never_leased():
         w.set("task", a, failed)
         for _ in range(3):
             w.sched.tick()
-            assert w.state("task", b) == "BLOCKED", failed
+            assert w.state("task", b) == "BLOCKED", failed  # AT-FR-TG-05: NEGATIVE dependant-of-failed-task-blocked
     w.set("task", a, "READY")
     w.sched.tick()
     assert w.state("task", a) == "LEASED" and w.state("task", b) == "BLOCKED"
     w.set("task", a, "SUCCEEDED")
     w.sched.tick()
-    assert w.state("task", b) == "LEASED"
+    assert w.state("task", b) == "LEASED"  # AT-FR-TG-05: POSITIVE dependant-leased-after-dependency-succeeds
 
 
 # ------------------------------------------------------------------------------------------------ AT-FR-TG-07
@@ -850,7 +850,7 @@ def test_at_fr_tg_07_pre_specification_tasks_run_on_a_new_project_and_may_not_me
                             pipeline=p.cp.proposal_pipeline(decide=ProposalDecider()))
 
     def start(task_id):
-        assert p.state("task", task_id) == "LEASED"
+        assert p.state("task", task_id) == "LEASED"  # AT-FR-TG-07: POSITIVE pre-spec-task-leased
         tok = run_task(p, task_id)
         run = p.proj("task", task_id).data["current_run_id"]
         return run, ids.issue(run_id=run, task_id=task_id, project_id=p.prj, fencing_token=tok,
@@ -868,7 +868,7 @@ def test_at_fr_tg_07_pre_specification_tasks_run_on_a_new_project_and_may_not_me
                    {"direct": True, "ecosystem": "pypi", "name": "requests", "version": "2.32.3",
                     "integrity_hash": "sha256:" + "0" * 64, "registry": "pypi.org", "reason": "http client"})
         for r in (merge, dep):
-            assert r.status == 202 and r.body["status"] == "REJECTED", r.body
+            assert r.status == 202 and r.body["status"] == "REJECTED", r.body  # AT-FR-TG-07: NEGATIVE merge-and-dependency-proposals-rejected
             assert "not permitted" in r.body["errors"][0]["message"], r.body
         after = {m: {e.entity_id: e.version for e in p.listing(m)} for m in ("task", "project", "requirement")}
         assert after == before
@@ -881,7 +881,7 @@ def test_at_fr_tg_07_pre_specification_tasks_run_on_a_new_project_and_may_not_me
     assert p.state("task", ghost) != "LEASED"
     run, bearer = start(disc)
     r = post(disc, run, bearer, "discovery_report.submit", "artifact", discovery_report(p.prj))
-    assert r.body["status"] == "ACCEPTED", r.body
+    assert r.body["status"] == "ACCEPTED", r.body  # AT-FR-TG-07: POSITIVE discovery-report-accepted
     forbidden(disc, run, bearer)
     graph = {"objectives": ["o1"], "remove_task_ids": [],
              "add_tasks": [{"client_ref": "impl-1", "objective": "o1", "completion_check": "tests pass",
@@ -890,7 +890,7 @@ def test_at_fr_tg_07_pre_specification_tasks_run_on_a_new_project_and_may_not_me
                             "risk_class": "LOW", "budget": {"tokens": 1000, "cost_usd": 0.1, "wall_seconds": 600}}]}
     n_tasks = len(p.tasks())
     r = post(disc, run, bearer, "task_graph.update", "task", graph)
-    assert r.body["status"] == "REJECTED" and len(p.tasks()) == n_tasks, r.body
+    assert r.body["status"] == "REJECTED" and len(p.tasks()) == n_tasks, r.body  # AT-FR-TG-07: NEGATIVE implementation-graph-without-requirements-rejected
     why = r.body["errors"][0]["message"]
     assert "links no approved requirement version" in why and "needs acceptance criteria" in why, why
     (apr,) = [a for a in p.listing("approval") if a.data.get("kind") == "DISCOVERY"]
@@ -903,11 +903,11 @@ def test_at_fr_tg_07_pre_specification_tasks_run_on_a_new_project_and_may_not_me
             "priority": "MANDATORY", "acceptance_criteria": [crit()],
             "source_refs": [{"source_id": "request", "kind": "SECTION", "value": "S1"}], "assumption_ids": []}
     r = post(elic, run, bearer, "requirement.draft", "artifact", body)
-    assert r.body["status"] == "ACCEPTED" and p.state("requirement", r.body["committed"]["id"]) == "DRAFT", r.body
+    assert r.body["status"] == "ACCEPTED" and p.state("requirement", r.body["committed"]["id"]) == "DRAFT", r.body  # AT-FR-TG-07: POSITIVE elicitation-draft-accepted
     forbidden(elic, run, bearer)
     for _ in range(3):
         p.tick()
-        assert p.state("task", ghost) in ("PENDING", "BLOCKED")            # never leased
+        assert p.state("task", ghost) in ("PENDING", "BLOCKED")            # never leased | AT-FR-TG-07: NEGATIVE implementation-task-never-leased
 
 
 # ------------------------------------------------------------------------------------------------ AT-FR-RQ-03
@@ -932,7 +932,7 @@ def test_at_fr_rq_03_specification_bound_tasks_need_approved_current_versions_an
         tasks[case] = (r, w.task(kind, refs=[REF(r, 1)], criteria=crit, tree=f"t{n}"))
     for _ in range(2):
         w.sched.tick()
-        assert {c: w.state("task", t) for c, (_, t) in tasks.items()} == dict.fromkeys(cases, "BLOCKED")
+        assert {c: w.state("task", t) for c, (_, t) in tasks.items()} == dict.fromkeys(cases, "BLOCKED")  # AT-FR-RQ-03: NEGATIVE unapproved-or-stale-trace-blocked
     for case, (r, t) in tasks.items():                                    # approve the exact version traced to
         w.set("requirement", r, "APPROVED", stale=False, version=1)
         w.sched.tick()
@@ -944,7 +944,7 @@ def test_at_fr_rq_03_specification_bound_tasks_need_approved_current_versions_an
     fresh.sched.tick()
     with fresh.store.read() as u:
         assert not [r for r in u.projections.list("requirement")]
-    assert {k: fresh.state("task", t) for k, t in pre.items()} == dict.fromkeys(pre, "LEASED")
+    assert {k: fresh.state("task", t) for k, t in pre.items()} == dict.fromkeys(pre, "LEASED")  # AT-FR-RQ-03: POSITIVE pre-spec-tasks-leased-without-approved-requirement
 
 
 # ------------------------------------------------------------------------------------------------ AT-FR-TG-06
@@ -969,7 +969,7 @@ def test_at_fr_tg_06_planner_proposals_over_the_objective_bound_or_without_compl
         assert set(w.tasks()) == before
         return " ".join(e.value.reasons)
 
-    assert refused([w.item("a")], ["o1", "o2", "o3", "o4"])                         # default bound 3
+    assert refused([w.item("a")], ["o1", "o2", "o3", "o4"])                         # default bound 3 | AT-FR-TG-06: NEGATIVE objectives-over-default-bound-rejected
     narrow = PlannerAdmission(w.eng, w.leases, max_objectives=2)
     assert "exceed the bound 2" in refused([w.item("a")], ["o1", "o2", "o3"], narrow)
     for check in (None, "", "   "):
@@ -979,8 +979,8 @@ def test_at_fr_tg_06_planner_proposals_over_the_objective_bound_or_without_compl
         else:
             item["completion_check"] = check
         why = refused([item], ["o1"])
-        assert "completion check" in why or "completion_check" in why, why
-    assert w.submit([w.item("a")], objectives=("o1",))                              # within the bounds: accepted
+        assert "completion check" in why or "completion_check" in why, why  # AT-FR-TG-06: NEGATIVE task-without-completion-check-rejected
+    assert w.submit([w.item("a")], objectives=("o1",))                              # within the bounds: accepted | AT-FR-TG-06: POSITIVE proposal-within-bounds-accepted
     w.store.close()
 
 
@@ -1268,7 +1268,7 @@ def test_at_fr_cp_06_failures_between_execution_and_confirmation_reconcile_to_th
         st = p.state("side_effect_intent", iid)
         p.tick()
         if st in ("INTENDED", "EXECUTING", "UNKNOWN", "MISMATCH"):              # unreconciled at the tick
-            assert p.state("task", dep) not in ("LEASED", "RUNNING"), f"{where}: dependant leased with intent {st}"
+            assert p.state("task", dep) not in ("LEASED", "RUNNING"), f"{where}: dependant leased with intent {st}"  # AT-FR-CP-06: NEGATIVE dependant-not-leased-while-unreconciled
         return st
     assert held("authorised") == "INTENDED"
 
@@ -1317,8 +1317,8 @@ def test_at_fr_cp_06_failures_between_execution_and_confirmation_reconcile_to_th
         p.cp.dispatcher.drain()
         held("while reconciling")
     it = thaw(p.proj("side_effect_intent", iid).data)
-    assert p.state("side_effect_intent", iid) == final, (case, it["receipts"])
-    assert len(performed) <= 1 and (len(performed) == 1) == (truth == "PRESENT")   # at most once, never repeated
+    assert p.state("side_effect_intent", iid) == final, (case, it["receipts"])  # AT-FR-CP-06: POSITIVE intent-reconciled-to-true-external-state
+    assert len(performed) <= 1 and (len(performed) == 1) == (truth == "PRESENT")   # at most once, never repeated | AT-FR-CP-06: NEGATIVE merge-performed-at-most-once-never-repeated
     obs = [r for r in it["receipts"] if r["kind"] == "OBSERVATION"]
     if then != "crash_at_i02" or obs:
         assert obs and all(r["observed"] == truth for r in obs[-1:]), it["receipts"]
@@ -1334,7 +1334,7 @@ def test_at_fr_cp_06_failures_between_execution_and_confirmation_reconcile_to_th
             held("mismatch escalated to the owner")
         return
     p.tick()                                                             # reconciled: dependent work continues
-    assert p.state("task", dep) == "LEASED", p.proj("task", dep).data
+    assert p.state("task", dep) == "LEASED", p.proj("task", dep).data  # AT-FR-CP-06: POSITIVE dependant-leased-once-reconciled
 
 
 # ============================================================================================ AT-FR-CP-07 (S1.3.4)
@@ -1509,7 +1509,7 @@ def test_at_fr_cp_08_budget_exhaustion_at_each_lifecycle_step_suspends_escalates
     with p.store.read() as u:
         reservations = len(list(u.projections.list("record:budget_reservation")))
     if from_state == "RUNNING":
-        with pytest.raises(BudgetExhausted) as exc:
+        with pytest.raises(BudgetExhausted) as exc:  # AT-FR-CP-08: NEGATIVE exhausted-call-refused-nothing-reserved
             p.cp.budget.reserve_or_suspend(run, call, purpose="model", idempotency_key="over")
         assert exc.value.extensions["suspended"] is True
         assert any(account in r for r in exc.value.extensions["reasons"]), exc.value.extensions["reasons"]
@@ -1517,16 +1517,16 @@ def test_at_fr_cp_08_budget_exhaustion_at_each_lifecycle_step_suspends_escalates
         p.cp.budget.exhausted(tid, reasons=[f"{account} budget exhausted during verification"], need=call)
     after = _all_states(p)
     task = p.proj("task", tid)
-    assert task.state == "SUSPENDED" and task.data["suspended_from"] == from_state
+    assert task.state == "SUSPENDED" and task.data["suspended_from"] == from_state  # AT-FR-CP-08: POSITIVE task-suspended-from-its-step
     if from_state == "RUNNING":
         assert p.state("execution_run", run) == "SUSPENDED" and task.data.get("lease_id") is None
     esc = [a for a in p.listing("approval") if a.data.get("kind") == "ESCALATION"]
-    assert len(esc) == 1 and esc[0].state == "REQUESTED" and thaw(esc[0].data)["subject"]["id"] == tid
+    assert len(esc) == 1 and esc[0].state == "REQUESTED" and thaw(esc[0].data)["subject"]["id"] == tid  # AT-FR-CP-08: POSITIVE suspended-with-one-owner-escalation
     changed = {k for k in after if before.get(k) != after[k]}
     allowed = {("task", tid), ("execution_run", run), ("approval", esc[0].entity_id)}
     unexpected = {k for k in changed - allowed
                   if k[0] not in ("record:budget_account", "record:budget_reservation", "record:checkpoint")}
-    assert unexpected == set(), unexpected                 # no gate, project, requirement, evidence or approval moved
+    assert unexpected == set(), unexpected                 # no gate, project, requirement, evidence or approval moved | AT-FR-CP-08: NEGATIVE no-gate-or-other-state-change
     with p.store.read() as u:
         assert len(list(u.projections.list("record:budget_reservation"))) == reservations   # the call reserved nothing
     p.tick()
@@ -1618,7 +1618,7 @@ def test_at_fr_cp_11_static_ownership_holds_and_killing_the_executor_at_every_st
     from tests.dev.test_side_effects import CTRL, PRJ, intent_state, setup
     from asmh.core.intents import recover_intents, submit_intent
     from tests.dev.test_combined_machines import V, M
-    assert V.chk10(M) == []                                                   # (1) CHK-10 on the production contract
+    assert V.chk10(M) == []                                                   # (1) CHK-10 on the production contract | AT-FR-CP-11: POSITIVE chk10-static-ownership-passes
     from asmh.core.outbox import OutboxDispatcher
     from asmh.core.api import Conflict, ValidationError
     d0 = OutboxDispatcher(InMemoryStateStore())
@@ -1658,8 +1658,8 @@ def test_at_fr_cp_11_static_ownership_holds_and_killing_the_executor_at_every_st
         d2.reconciler.reconcile_pending()
     final = intent_state(s2, iid)
     performed = target.journal().count(iid)
-    assert performed <= 1, f"{step}: performed {performed} times"            # at most once per intent
-    assert final in ("CONFIRMED", "ABORTED", "MISMATCH"), (step, final)
+    assert performed <= 1, f"{step}: performed {performed} times"            # at most once per intent | AT-FR-CP-11: NEGATIVE operation-performed-at-most-once-per-intent
+    assert final in ("CONFIRMED", "ABORTED", "MISMATCH"), (step, final)  # AT-FR-CP-11: POSITIVE every-intent-confirmed-aborted-or-escalated
     if performed:
         assert final == "CONFIRMED", (step, final)                           # the true external state
     elif step == "after_claim":
@@ -1705,7 +1705,7 @@ def test_at_fr_cp_11_an_intent_the_target_cannot_settle_is_escalated_never_retri
     recover_intents(eng2)
     for _ in range(2):
         d2.drain()
-    assert intent_state(s2, iid) == "MISMATCH" and target.journal().count(iid) == 1
+    assert intent_state(s2, iid) == "MISMATCH" and target.journal().count(iid) == 1  # AT-FR-CP-11: NEGATIVE unsettleable-intent-escalated-never-retried
     evs = [e for e in s2.iter_events() if e.envelope["subject"]["id"] == iid and e.transition_id]
     assert evs[-1].transition_id == "I09"                                      # effects: escalation.create
     s2.close()

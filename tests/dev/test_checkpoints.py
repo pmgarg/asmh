@@ -214,7 +214,7 @@ def test_a_run_checkpoint_needs_the_current_lease_and_token(store, repo, patch, 
     t = w.task("RUNNING", "RUNNING", lease_token=1)
     r = w.get("task", t).data["current_run_id"]
     w.put("task", t, "RUNNING", patch)
-    with pytest.raises(Conflict, match=reason):
+    with pytest.raises(Conflict, match=reason):  # AT-FR-RT-16: NEGATIVE stale-token-checkpoint-blocked
         cps.write(run_id=r, context_bundle_digest=CTX)
     with store.read() as u:
         assert not list(u.projections.list("record:checkpoint"))
@@ -271,7 +271,7 @@ def test_a_regression_repair_restarts_from_the_last_good_checkpoint(store, repo)
     t, good = _regressed(w, cps, repo, "REGRESSION")
     w.fire("task", t, "T03")
     new = w.get("execution_run", w.get("task", t).data["current_run_id"])
-    assert (new.data["mode"], new.data["restart_of"], new.data["checkpoint_seq"]) == ("RESTART", good, 2)
+    assert (new.data["mode"], new.data["restart_of"], new.data["checkpoint_seq"]) == ("RESTART", good, 2)  # AT-FR-VR-09: POSITIVE regression-restarts-from-last-good-checkpoint
 
 
 def test_a_local_defect_repair_is_not_restored_to_last_good(store, repo):  # noqa: F811

@@ -72,7 +72,7 @@ def test_at_fr_vr_22_every_clause_on_the_composed_plane():
     n = len(p.tasks())
     r = post(planner, run, bearer, "task_graph.update", "task",
              {"objectives": ["o1"], "add_tasks": [_job_item(rid)], "remove_task_ids": []})
-    assert r.status == 202 and r.body["status"] == "REJECTED", r.body
+    assert r.status == 202 and r.body["status"] == "REJECTED", r.body  # AT-FR-VR-22: NEGATIVE planner-job-proposal-rejected
     assert "AUTH-4" in str(r.body) and "VERIFICATION_JOB is created only by the verification controller" in str(r.body)
     assert len(p.tasks()) == n and not p.tasks("VERIFICATION_JOB")
     # a task claiming the controller's ASSURANCE_ORDER basis is not even a valid planner proposal (K1 refuses the field)
@@ -90,7 +90,7 @@ def test_at_fr_vr_22_every_clause_on_the_composed_plane():
     n = len(p.tasks())
     r = post(impl, brun, bbearer, "task_graph.update", "task",
              {"objectives": ["o1"], "add_tasks": [_job_item(rid, "job-2")], "remove_task_ids": []})
-    assert r.status == 202 and r.body["status"] == "REJECTED" and "not permitted" in str(r.body), r.body
+    assert r.status == 202 and r.body["status"] == "REJECTED" and "not permitted" in str(r.body), r.body  # AT-FR-VR-22: NEGATIVE builder-job-proposal-rejected
     assert len(p.tasks()) == n and not p.tasks("VERIFICATION_JOB")
     # ---------------------------------------------------------------- (3) unauthorized changes through the run API
     test = TPS.ptest(project_id=p.prj, created_at="2026-12-12T10:00:00.000Z", criterion=f"{rid}.AC1",
@@ -104,7 +104,7 @@ def test_at_fr_vr_22_every_clause_on_the_composed_plane():
     # direct writes to the plane's protected store: only the controller
     for who in TPS.AGENTS + [{"id": "olivia", "kind": "human"}, {"id": "asmh-integration-controller",
                                                                  "kind": "service"}]:
-        with pytest.raises(PolicyDenied):
+        with pytest.raises(PolicyDenied):  # AT-FR-VR-22: NEGATIVE unauthorized-protected-test-change-refused
             store.admit(who, TPS.ptest(project_id=p.prj), TPS.BODY, obligation=TPS.obligation(),
                         approved_criteria=[TPS.CRIT], critical=False)
         last = store.access_log()[-1]
@@ -128,7 +128,7 @@ def test_at_fr_vr_22_every_clause_on_the_composed_plane():
     assert ordered, ("the plane's verification controller orders the TEST_AUTHORING job (the control)", acts)
     for t in ordered:
         d = thaw(t.data)
-        assert d["created_by"] == dict(CONTROLLER) and d["authorization_basis"]["kind"] == "ASSURANCE_ORDER"
+        assert d["created_by"] == dict(CONTROLLER) and d["authorization_basis"]["kind"] == "ASSURANCE_ORDER"  # AT-FR-VR-22: POSITIVE controller-orders-test-authoring-job
         assert d["assurance_type"] == "TEST_AUTHORING"
     p.tick()
     job = next(t for t in p.tasks("VERIFICATION_JOB") if t.state == "LEASED")
@@ -143,4 +143,4 @@ def test_at_fr_vr_22_every_clause_on_the_composed_plane():
     # ISO-5 in CHK-12: the frozen validator, unmodified, on a scratch copy of the baseline
     r = subprocess.run([sys.executable, "tools/run_contract_validator.py", "--checks", "CHK-12"], cwd=ROOT,
                        capture_output=True, text=True, timeout=600)
-    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]  # AT-FR-VR-22: POSITIVE iso5-chk12-passes

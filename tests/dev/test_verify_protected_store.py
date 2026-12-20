@@ -84,7 +84,7 @@ def test_controller_admits_and_reads():
 def test_only_controller_writes(who):
     """Proves AT-FR-VR-22 (variant unauthorized_changes): a write to the protected test store by anyone but the controller is rejected and logged."""
     s = store()
-    with pytest.raises(PolicyDenied):
+    with pytest.raises(PolicyDenied):  # AT-FR-VR-22: NEGATIVE non-controller-store-write-refused
         s.admit(who, ptest(), BODY, obligation=obligation(), approved_criteria=[CRIT], critical=False)
     assert s.access_log()[-1].allowed is False and s.access_log()[-1].action == "admit"
 

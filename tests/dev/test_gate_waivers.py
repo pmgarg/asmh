@@ -95,7 +95,7 @@ def _gate_at(now, waiver):
 def test_clock_advance_turns_waived_into_fail_at_expiry():
     w = WaiverView("apr_01J00000000000000000000003", "REGRESSION", ("RGR-1",), "ACTIVE", EXP.isoformat(), True)
     before = _gate_at(EXP - timedelta(seconds=1), w)
-    assert before.state == "WAIVED" and before.waiver_ids == (w.waiver_id,)
+    assert before.state == "WAIVED" and before.waiver_ids == (w.waiver_id,)  # AT-FR-GT-04: POSITIVE waived-before-expiry
     assert transition_for("FAIL", before, "waiver.activated") == ("G06",)
     assert next_expiry([w]) == EXP.isoformat()
     assert due_expiries([w], EXP - timedelta(seconds=1)) == []
@@ -103,7 +103,7 @@ def test_clock_advance_turns_waived_into_fail_at_expiry():
     due = due_expiries([w], EXP)
     assert [(d.waiver_id, d.transition) for d in due] == [(w.waiver_id, "W03")]
     at = _gate_at(EXP, w)                           # even with the record still ACTIVE (job late), expiry is checked
-    assert at.state == "FAIL" and transition_for("WAIVED", at, "waiver.expired") == ("G08",)
+    assert at.state == "FAIL" and transition_for("WAIVED", at, "waiver.expired") == ("G08",)  # AT-FR-GT-04: NEGATIVE waived-turns-fail-at-expiry
     expired = WaiverView(w.waiver_id, w.gate, w.items, "EXPIRED", w.expires_at, True)
     assert _gate_at(EXP + timedelta(hours=1), expired).state == "FAIL"
 

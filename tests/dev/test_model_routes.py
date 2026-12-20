@@ -66,8 +66,8 @@ def test_at_nfr_se_05_route_per_data_class_and_private_route():
 def test_at_nfr_pr_06_customer_data_goes_only_to_the_private_route_and_pinned_models():
     up = {"private": Upstream(), "public": Upstream()}
     g = RoutedGateway(RUN, RunRequirements(frozenset({"CUSTOMER_DATA"})), (PUBLIC, PRIVATE), LEDGER, up)
-    assert g.handle("/v1/messages", {}, req("local-coder-1"))[0] == 200
-    assert g.handle("/v1/messages", {}, req("claude-haiku-5-5"))[0] == 403   # the public model is not on this route
+    assert g.handle("/v1/messages", {}, req("local-coder-1"))[0] == 200  # AT-NFR-PR-06: POSITIVE customer-data-on-private-route
+    assert g.handle("/v1/messages", {}, req("claude-haiku-5-5"))[0] == 403   # the public model is not on this route | AT-NFR-PR-06: NEGATIVE public-model-refused-on-private-route
     assert len(up["private"].calls) == 1 and not up["public"].calls
 
 

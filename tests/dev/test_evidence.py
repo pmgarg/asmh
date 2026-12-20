@@ -84,7 +84,7 @@ def test_signer_refuses_and_logs_other_identities(signer, identity_keys):
         with pytest.raises(PolicyDenied):
             signer.sign(who, b"{}", IN_TOTO_PAYLOAD_TYPE)
     refused = signer.log[n:]
-    assert [e.result for e in refused] == ["REFUSED"] * 4 and all(e.payload_digest.startswith("sha256:")
+    assert [e.result for e in refused] == ["REFUSED"] * 4 and all(e.payload_digest.startswith("sha256:")  # AT-NFR-SE-08: NEGATIVE non-signing-identities-refused-and-logged
                                                                   for e in refused)
     with pytest.raises(ValidationError):
         SigningService({"run-identity": identity_keys["run-identity"]}, trust_policy=TRUST)       # cannot even be configured
@@ -146,7 +146,7 @@ def test_verifier_rejects(signer, verifier, identity_keys, case):
         env = dict(env, payload=__import__("base64").b64encode(canonical_json(st_)).decode())
     elif case == "no_signature":
         env = dict(_forge(signer, "asmh-verification-controller", st_), signatures=[])
-    with pytest.raises(EvidenceRejected):
+    with pytest.raises(EvidenceRejected):  # AT-FR-VR-16: NEGATIVE evidence-signed-by-other-identity-rejected
         verifier.verify_evidence(env)
 
 

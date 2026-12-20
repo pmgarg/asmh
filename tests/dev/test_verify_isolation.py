@@ -138,7 +138,7 @@ def test_chk12_contract_check_passes():
     """Proves AT-FR-VR-16 (clause: validate_contracts CHK-12 passes)."""
     r = subprocess.run([sys.executable, "tools/run_contract_validator.py", "--checks", "CHK-12"], cwd=ROOT,
                        capture_output=True, text=True, timeout=300)
-    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]  # AT-FR-VR-16: POSITIVE chk12-passes
 
 
 @needs_grader
@@ -264,8 +264,8 @@ def test_candidate_sees_only_its_own_criterion_subset(tmp_path):
     st = _store([(C1, p1, "TO-ADD", "IN_PROCESS"), (C2, TVS.PROT2, "TO-MUL", "IN_PROCESS")])
     r = _verify(tmp_path, TVS.GOOD + SCAN, st, timeout_s=180)
     l2 = _l2(r)
-    assert l2["TO-ADD"] == ("FAIL", "TEST_FAILED"), r.results      # own subset visible: the scan works
-    assert l2["TO-MUL"] == ("PASS", None), r.results               # foreign subset never visible
+    assert l2["TO-ADD"] == ("FAIL", "TEST_FAILED"), r.results      # own subset visible: the scan works | AT-FR-VR-16: POSITIVE own-criterion-subset-visible
+    assert l2["TO-MUL"] == ("PASS", None), r.results               # foreign subset never visible | AT-FR-VR-16: NEGATIVE foreign-subset-never-visible
     assert [x.outcome for x in r.results if x.level == 1] == ["PASS", "PASS"]   # level 1: no protected test at all
 
 
@@ -371,7 +371,7 @@ def test_no_candidate_profile_reaches_the_signing_service(tmp_path):
             if ctl == "OPEN":
                 break
             time.sleep(0.3)
-        assert ctl == "OPEN"
+        assert ctl == "OPEN"  # AT-FR-VR-16: POSITIVE control-container-reaches-signer
         targets = [(ip, 9000), ("172.17.0.1", 9000), ("1.1.1.1", 80)]
         reach = ("import socket\n_T = %r\n"
                  "def _open():\n"
@@ -381,7 +381,7 @@ def test_no_candidate_profile_reaches_the_signing_service(tmp_path):
                  "    return False\n"
                  "_m = mul\ndef mul(a, b):\n    return _m(a, b) + (100 if _open() else 0)\n") % (targets,)
         r = TVS.run(tmp_path / "inproc", calc=TVS.GOOD + reach)       # candidate_in_process (+ build, own tests)
-        assert _l2(r)["TO-MUL"] == ("PASS", None), r.results
+        assert _l2(r)["TO-MUL"] == ("PASS", None), r.results  # AT-FR-VR-16: NEGATIVE in-process-candidate-cannot-reach-signer
         bb = _bb(tmp_path / "bb", probes=targets)                     # candidate_blackbox
         assert _l2(bb) == {"TO-ADD": ("PASS", None)}, bb.results
     finally:

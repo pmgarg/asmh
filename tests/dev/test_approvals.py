@@ -359,7 +359,7 @@ def test_at_fr_pol_05_deny_and_expiry_and_expired_cannot_be_granted(w):
     assert w.svc.record(a)["state"] == "DENIED" and w.svc.record(a)["approver"] == H("olivia")
     b, _ = w.ask("SPEC", expires_in_s=60)
     w.clock.advance(seconds=61)
-    with pytest.raises(Conflict, match="expired"):
+    with pytest.raises(Conflict, match="expired"):  # AT-FR-POL-05: NEGATIVE expired-ask-cannot-be-granted
         w.svc.grant(b, H("olivia"), w.svc.record(b)["binds_digest"])
     assert w.svc.expire_due() == [b] and w.svc.record(b)["state"] == "EXPIRED"
     assert w.svc.expire_due() == []
@@ -528,7 +528,7 @@ def test_at_fr_gt_04_enabled_waiver_records_everything_and_expires(store):
         w.svc.grant(rid, H("pat"), w.svc.record(rid, "waiver")["binds_digest"], machine="waiver")
     w.svc.grant(rid, H("wally"), w.svc.record(rid, "waiver")["binds_digest"], machine="waiver")
     rec = w.svc.record(rid, "waiver")
-    assert rec["state"] == "ACTIVE" and rec["approver"] == H("wally")
+    assert rec["state"] == "ACTIVE" and rec["approver"] == H("wally")  # AT-FR-GT-04: POSITIVE enabled-waiver-active-with-record
     assert {"authority", "reason", "risk_accepted", "compensating_controls"} <= set(rec["waiver"])
     with w.store.read() as u:
         assert [i.effect for i in u.outbox.items()] == ["gate.evaluate"]   # the gate re-evaluates (D)
@@ -572,7 +572,7 @@ def test_at_fr_pol_05_ask_flow_grant(pep_world):
     with pytest.raises(PreconditionFailed):                            # the requesting agent cannot grant it
         w.svc.grant(rid, {"id": "builder-1", "kind": "agent_role"}, rec["binds_digest"])
     w.svc.grant(rid, H("sec"), rec["binds_digest"])
-    assert pep.enforce(dep_add(), lambda a: a["target"]) == "r"
+    assert pep.enforce(dep_add(), lambda a: a["target"]) == "r"  # AT-FR-POL-05: POSITIVE granted-ask-runs-the-action
 
 
 def test_at_fr_pol_05_ask_flow_deny_and_expiry_deny(pep_world):
@@ -580,13 +580,13 @@ def test_at_fr_pol_05_ask_flow_deny_and_expiry_deny(pep_world):
     with pytest.raises(ApprovalRequired) as e:
         pep.enforce(dep_add("2.0"), lambda a: a)
     w.svc.deny(e.value.extensions["approval_id"], H("sec"))
-    with pytest.raises(PolicyDenied, match="denied"):
+    with pytest.raises(PolicyDenied, match="denied"):  # AT-FR-POL-05: NEGATIVE denied-ask-denies | AT-FR-POL-08: NEGATIVE retry-after-deny-denied
         pep.enforce(dep_add("2.0"), lambda a: a)
     with pytest.raises(ApprovalRequired) as e2:
         pep.enforce(dep_add("3.0"), lambda a: a)
     w.clock.advance(days=2)
     w.svc.expire_due()
-    with pytest.raises(PolicyDenied, match="expired"):
+    with pytest.raises(PolicyDenied, match="expired"):  # AT-FR-POL-05: NEGATIVE expired-ask-denies
         pep.enforce(dep_add("3.0"), lambda a: a)
     assert w.svc.record(e2.value.extensions["approval_id"])["state"] == "EXPIRED"
 
@@ -597,9 +597,9 @@ def test_at_fr_pol_08_grant_covers_only_its_scope(pep_world):
         pep.enforce(dep_add("4.0"), lambda a: a)
     rid = e.value.extensions["approval_id"]
     w.svc.grant(rid, H("sec"), w.svc.record(rid)["binds_digest"])
-    assert pep.enforce(dep_add("4.0"), lambda a: "ran") == "ran"
+    assert pep.enforce(dep_add("4.0"), lambda a: "ran") == "ran"  # AT-FR-POL-08: POSITIVE grant-covers-its-own-scope
     for widened in (dep_add("4.1"), dep_add("4.0", target="other")):  # other params, other target: not covered
-        with pytest.raises(ApprovalRequired) as e3:
+        with pytest.raises(ApprovalRequired) as e3:  # AT-FR-POL-08: NEGATIVE widened-scope-not-covered
             pep.enforce(widened, lambda a: a)
         assert e3.value.extensions["approval_id"] != rid
 
@@ -612,7 +612,7 @@ def test_at_fr_pol_08_third_denial_suspends_the_run(pep_world):
         assert not isinstance(e.value, RejectionLimitReached)
     with pytest.raises(RejectionLimitReached) as e:
         pep.enforce(action_input("net.egress", "e2.com", {"host": "e2.com", "port": 443}), lambda a: a)
-    assert e.value.extensions["suspend_run"] is True and e.value.extensions["run_id"] == RUN
+    assert e.value.extensions["suspend_run"] is True and e.value.extensions["run_id"] == RUN  # AT-FR-POL-08: NEGATIVE third-denial-suspends-the-run
     assert eng.run_denials(RUN) == 3
 
 

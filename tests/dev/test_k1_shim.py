@@ -141,7 +141,7 @@ def test_idle_timeout_kills_the_process_group_including_grandchildren(env):
             "print('started', flush=True)\ntime.sleep(60)\n")
     t0 = time.monotonic()
     out = shim.run_command([sys.executable, "-c", code], idle_s=0.5, absolute_s=30)
-    assert out.killed == "IDLE_TIMEOUT" and out.exit_code is None
+    assert out.killed == "IDLE_TIMEOUT" and out.exit_code is None  # AT-FR-RT-11: NEGATIVE hung-command-killed-at-idle-timeout
     assert time.monotonic() - t0 < 10
     assert "started" in out.output and "killed after idle timeout" in out.output
 
@@ -151,7 +151,7 @@ def test_absolute_timeout_kills_a_chatty_command(env):
     shim = env["make"]()
     code = "import time\nwhile True:\n    print('tick', flush=True)\n    time.sleep(0.05)\n"
     out = shim.run_command([sys.executable, "-c", code], idle_s=5, absolute_s=0.6)
-    assert out.killed == "ABSOLUTE_TIMEOUT"
+    assert out.killed == "ABSOLUTE_TIMEOUT"  # AT-FR-RT-11: NEGATIVE chatty-command-killed-at-absolute-timeout
 
 
 def test_processes_left_behind_by_a_finished_command_are_killed(env):
@@ -173,7 +173,7 @@ def test_output_above_the_cap_is_offloaded_with_a_preview(env):
     assert out.offloaded_to == ".asmh/outputs/1.txt"
     full = (env["tmp"] / out.offloaded_to).read_text()
     assert full.startswith("x" * 5000)
-    assert len(out.output) < 700 and "full output in .asmh/outputs/1.txt" in out.output
+    assert len(out.output) < 700 and "full output in .asmh/outputs/1.txt" in out.output  # AT-FR-RT-11: POSITIVE large-output-capped-preview-with-file-path
     small = shim.run_command([sys.executable, "-c", "print('ok')"])
     assert small.output == "ok\n" and small.offloaded_to is None
 
