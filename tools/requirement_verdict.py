@@ -45,6 +45,7 @@ import requirement_map as M  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUEST_FORMAT = "asmh-requirement-verdict-request/1"
+RECORDER_FILES = ("tests/dev/scenario_hits.py", "tools/run_tests.py")
 VERDICT_FORMAT = "asmh-requirement-verdict/1"
 VERDICT_DIR = "candidates/integration/phase1-requirement-verdicts"
 REGISTER = "governance/reviewers/register.json"
@@ -147,7 +148,10 @@ def request(root: Path, rid: str, a: dict, frozen_req: dict, frozen_at: dict, co
         "composition_roots": sorted(x for x in composition_roots or [] if isinstance(x, str)),
         "test_files": {f: _file_digest(root, f) for f in _helper_closure(root, node_files) + kvm_files},
         "code_files": _code_files(root, [c for c in a.get("code_paths") or [] if isinstance(c, str)]),
-        "candidate": candidate, "ci_records": ci_records(a, results)}
+        "candidate": candidate, "ci_records": ci_records(a, results),
+        # CP25-03: the code that produced the runtime scenario evidence inside those CI reports (builder-writable: the
+        # verdict binds its digests, so a changed recorder needs a new independent verdict)
+        "evidence_recorder": {f: _file_digest(root, f) for f in RECORDER_FILES}}
 
 
 def confirmation_phrase(body: dict) -> str:

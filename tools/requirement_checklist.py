@@ -30,10 +30,13 @@ Tiers, cumulative (a row reaches a tier only when it meets every lower one):
                    and for every AT: builder verdict PROVES; at least one positive and one negative case, each naming a
                    test node AND one marked assertion inside it (`# AT-..: POSITIVE|NEGATIVE <scenario>` on the assert
                    / pytest.raises line; positive and negative on different assertions; the exact case id of a
-                   parametrised node, present and passed in the CI results) that passed in CI at the required level;
+                   parametrised node, present and passed in the CI results) that passed in CI at the required level
+                   and whose marked assertion EXECUTED in that node in every CI record of it (the runtime scenario-hit
+                   record of tests/dev/scenario_hits.py inside the CI report, made on the candidate's test file: CP25-03);
                    the level counted is what the test composes (COMPOSED: the function, a fixture it requests or a
-                   helper it calls uses a production composition-root symbol of the map; REAL: also a passing KVM
-                   workflow record), never the label; production code paths named; an Analysis AT has a measured-data
+                   helper it calls uses a production composition-root symbol of the map in reachable code, AND a CI
+                   record's runtime record shows the test called that root; REAL: also a passing KVM workflow record),
+                   never the label; production code paths named; an Analysis AT has a measured-data
                    file that is a member of the candidate's CI/KVM artifact; no builder hold and no story with an open
                    integration item in the register.
   INDEPENDENTLY_VERIFIED  BUILDER_VALIDATED and, for every AT, a VERIFIED verdict signed by an ACTIVE
@@ -334,6 +337,11 @@ def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool, *, root: Pa
     for n in nodes:
         lvl, why = M.effective_level(n, level_of.get(n), funcs, root, composition_roots,
                                      RE.node_result(n, results, "KVM")[0])
+        if lvl in ("COMPOSED", "REAL") and RE.node_result(n, results, "CI")[1]:
+            # CP25-03: the static reach must be matched by the CI run's record of a composition-root call
+            rwhy = RE.composition_call_problem(n, results, composition_roots, every=False)
+            if rwhy:
+                lvl, why = "COMPONENT", f"claimed {level_of.get(n)}, capped at COMPONENT: {rwhy}"
         eff[n] = lvl
         if why:
             caps.append(f"{n}: {why}")
@@ -381,7 +389,22 @@ def _assess_at(a: dict, funcs: dict, results: dict, mandatory: bool, *, root: Pa
             if not RE.node_result(target, results, src)[0]:
                 reasons.append(f"{aid}: {pol} case {target} did not pass in a {src} record of the candidate")
                 continue
+            # CP25-03: the marked assertion must have EXECUTED in that node in every CI record (runtime hit record)
+            word, sc = M.POLARITY[pol], x["scenario"]
+            lines = M.assertions_of(node, funcs, root)[0].get((aid, word, sc), [])
+            if len(lines) != 1:
+                continue                                    # the evidence error above says why
+            hwhy = RE.scenario_hit_problem(target, funcs[node.split("[", 1)[0]]["file"], lines[0], f"{aid}: {word} {sc}",
+                                           results, root)
+            if hwhy:
+                reasons.append(f"{aid}: {pol} case {target} ({sc}): the marked assertion is not proved executed: {hwhy}")
+                continue
             lv = eff.get(node)
+            if lv in ("COMPOSED", "REAL"):
+                cwhy = RE.composition_call_problem(target, results, composition_roots, every=True)
+                if cwhy:
+                    reasons.append(f"{aid}: {pol} case {target} ({sc}) counts at COMPONENT: {cwhy}")
+                    lv = "COMPONENT"
             if lv in LEVEL_RANK and (best is None or LEVEL_RANK[lv] > LEVEL_RANK[best]):
                 best = lv
         pol_level[pol] = best
