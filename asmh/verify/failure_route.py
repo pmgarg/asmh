@@ -12,9 +12,11 @@ for the task's current run, on the obligation set the controller recorded for th
    and the failing own test files (the builder's files, nothing protected).
 2. Candidate failure: the failure is diagnosed by rule labels (DiagnosisBook, persisted on the task, bound to the failure
    key task + attempt + candidate + observed classes) and ``last_failure`` / ``last_failure_class`` are recorded, which
-   A's T14-T16 guards read. A repairable recovery class (LOCAL_DEFECT, REGRESSION) gets ONE sanitized defect report
-   through `DefectReportDesk.deliver` (the only builder-facing path; minimal report: requirement, criterion, failure
-   class, never test text) and then K2 T13 (VERIFYING -> FAILED_RETRYABLE, trigger verifier.done, failure class =
+   A's T14-T16 guards read. CR-0026: a protected test that passed on the task's last-good verified candidate is observed
+   PASS_TO_PASS_FAILED instead of TEST_FAILED (asmh.verify.regression), which diagnoses REGRESSION (restore last-good).
+   A repairable recovery class (LOCAL_DEFECT, REGRESSION) gets ONE sanitized defect report through
+   `DefectReportDesk.deliver` (the only builder-facing path; minimal report: requirement, criterion, failure class,
+   never test text) and then K2 T13 (VERIFYING -> FAILED_RETRYABLE, trigger verifier.done, failure class =
    the recovery class) whose outbox effect ``defect_report.deliver`` hands the report to the task's next run.
    At the cap the desk itself moves the task to FAILED_TERMINAL (T10, UNRECOVERABLE, escalation).
 3. Anything else (no FAIL observation: missing or unverifiable obligations, unsupported-claim gaps, evidence that does
@@ -37,6 +39,7 @@ from asmh.verify.enforcement import DEFECTS, DefectReportDesk
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.obligations import BUILD_TASK_KINDS, derive_obligations
 from asmh.verify.recovery import DiagnosisBook, FailureFacts
+from asmh.verify.regression import observe_pass_to_pass, with_pass_to_pass
 from asmh.verify.sanitizer import CapReached, Observation, ProtectedMaterial
 from asmh.verify.service import LEVEL4_AWAITING_PREFIX
 
@@ -255,7 +258,9 @@ def _t10(engine: Any, p: Any, failure_class: str, why: str, clock: Callable[[], 
 
 
 def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDesk, clock: Callable[[], str],
-                              refusal: str = "", store: Any = None) -> dict:
+                              refusal: str = "", store: Any = None, evidence_store: Any = None) -> dict:
+    """``evidence_store``: B's signed evidence store of the task's project (CR-0026: the controller's verified history
+    PASS_TO_PASS_FAILED is computed from; None: no history is confirmed and a failing test stays TEST_FAILED)."""
     p = _task(engine, task_id)
     d = thaw(p.data)
     run_id = d.get("current_run_id")
@@ -283,6 +288,11 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
                 return again
         return _t10(engine, p, "UNRECOVERABLE", "verification refused without a failing obligation of the candidate "
                     f"(missing, unverifiable, unsupported claim or evidence not current): {refusal}", clock)
+    # CR-0026 (FR-VR-09 Option A): a protected test that passed on the task's last-good verified candidate and fails
+    # on this one is observed PASS_TO_PASS_FAILED instead of TEST_FAILED, from the controller's own verified history
+    # (asmh.verify.regression), BEFORE disputes: a test the last-good candidate passed is satisfiable, so it is never
+    # disputed away (only obligations whose classes are exactly TEST_FAILED are counted there)
+    failed = with_pass_to_pass(failed, obs, observe_pass_to_pass(engine, task_id, obs, evidence_store=evidence_store))
     p, _ = _dispute_tests(engine, p, failed, obs, store, clock)
     # the disputes raised on THIS run (idempotent: a repeated step after a crash finds the committed records)
     disputed = sorted({r["obligation_id"] for r in _disputed_records(engine, d["project_id"])
@@ -326,6 +336,10 @@ def _repair(engine: Any, p: Any, obs: Mapping, failed: list[dict], own: list[dic
             "last_failure": {"attempt": attempt, "candidate": obs.get("candidate"), "observed": list(classes),
                              "run_id": run_id, "key": facts.key, "source": "verification",
                              "obligations": [f["obligation_id"] for f in failed],
+                             # CR-0026: the regressed protected tests (opaque handles and body digests, never test text)
+                             **({"pass_to_pass": {f["obligation_id"]: f["pass_to_pass"] for f in failed
+                                                  if f.get("pass_to_pass")}}
+                                if any(f.get("pass_to_pass") for f in failed) else {}),
                              **({} if failed else {"own_tests": sorted({f["check"] for f in own})})},
             "last_failure_class": rclass if rclass != "UNKNOWN" else "UNKNOWN"},
             expected_version=p.version, project_id=d["project_id"], actor=dict(CONTROLLER),

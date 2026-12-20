@@ -614,7 +614,8 @@ class VerificationController:
         desk = self.defects if self.defects is not None else DefectReportDesk(self.engine, self.clock)
         try:
             return route_failed_verification(self.engine, task_id, desk=desk, clock=self.clock, refusal=refusal,
-                                             store=getattr(self.verifier, "store", None))
+                                             store=getattr(self.verifier, "store", None),
+                                             evidence_store=getattr(self.publisher, "store", None))   # CR-0026
         except (Conflict, PreconditionFailed, ValidationError) as e:
             return {"task": task_id, "action": "ROUTE_ERROR", "reason": f"{type(e).__name__}: {e}"}
 

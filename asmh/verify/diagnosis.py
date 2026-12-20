@@ -4,7 +4,8 @@ Diagnosis is separate from recovery. Labels come from rules first (compile, asse
 from a calibrated classifier or a human. `map_diagnosis` is the one deterministic mapping of the C13.10 table:
 
 * RULE labels and HUMAN labels with confidence >= 0.7 drive recovery first, in table order; a label drives recovery
-  only with evidence.
+  only with evidence. CR-0026: a confirmed regression (RULE PASS_TO_PASS_BROKEN from the controller observation
+  PASS_TO_PASS_FAILED) drives recovery before the other deterministic labels (mapping rule CONFIRMED_REGRESSION).
 * Without one, a classifier label needs evidence, confidence >= 0.7 and no rival classifier label within 0.1 that maps
   to a different recovery class; otherwise the result is UNKNOWN.
 * The five MAST modes without a row (FM-1.2, FM-2.1, FM-2.3, FM-2.4, FM-2.5) are recorded but never drive recovery.
@@ -49,6 +50,19 @@ RULE_LABELS = frozenset({"COMPILE_ERROR", "SYNTAX_ERROR", "TEST_ASSERTION", "RUN
                          "POLICY_DENIAL", "MONITOR_MATCH", "SCHEMA_INVALID", "INTERFACE_MISMATCH",
                          "PERFORMANCE_TARGET_MISSED"})
 VERIFIER_MISS_LABELS = frozenset({"FM-3.1", "FM-3.2", "FM-3.3"})
+# CR-0026 (FR-VR-09 Option A; overlay design/overlays/CR-0026.regression-observation.md): a CONFIRMED regression is the
+# RULE label PASS_TO_PASS_BROKEN carrying the controller observation PASS_TO_PASS_FAILED (asmh.verify.recovery
+# rule_labels writes exactly this evidence; asmh.verify.regression computes the observation from the controller's own
+# verified history). It drives recovery before every other deterministic label, so a concurrent ordinary failure of the
+# same candidate (TEST_FAILED -> TEST_ASSERTION, BUILD_ERROR -> COMPILE_ERROR: row 0, LOCAL_DEFECT) cannot mask it and
+# the task is repaired from its last-good checkpoint. The table order is unchanged for every other case (a HUMAN or
+# classifier PASS_TO_PASS_BROKEN, or a RULE one without the controller observation, still loses to row 0).
+CONFIRMED_REGRESSION_LABEL, CONFIRMED_REGRESSION_EVIDENCE = "PASS_TO_PASS_BROKEN", "controller:PASS_TO_PASS_FAILED"
+
+
+def confirmed_regression(label: Mapping) -> bool:
+    return label.get("source") == "RULE" and label.get("label") == CONFIRMED_REGRESSION_LABEL \
+        and CONFIRMED_REGRESSION_EVIDENCE in (label.get("evidence") or ())
 
 
 def _row(label):
@@ -77,7 +91,10 @@ def map_diagnosis(labels: Iterable[Mapping], *, contract_unmeetable: bool = Fals
     det = [l for l in labels if _row(l.get("label")) and l.get("evidence") and
            (l.get("source") == "RULE" or (l.get("source") == "HUMAN" and float(l["confidence"]) >= DIAG_CONFIDENCE))]
     chosen = why = None
-    if det:
+    confirmed = [l for l in det if confirmed_regression(l)]
+    if confirmed:
+        chosen, why = confirmed[0], "CONFIRMED_REGRESSION"              # CR-0026: never masked by row 0
+    elif det:
         chosen, why = min(det, key=lambda l: (_row(l["label"])[0], l["label"])), "RULE_FIRST"
     else:
         llm = sorted((l for l in labels if classifier_calibrated and l.get("source") == "LLM_CLASSIFIER"
