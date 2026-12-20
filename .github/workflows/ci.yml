@@ -118,7 +118,13 @@ jobs:
         run: uv run --frozen python tools/run_tests.py --shard ${{ matrix.shard }}/4
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: "test-results-${{ matrix.shard }}", path: "test-results-${{ matrix.shard }}.xml" }
+        # CP25-03: the report carries each node's scenario-hit record; the sidecar copy is uploaded with it (optional:
+        # tools/requirement_execution.py accepts the artifact with or without it, and the report's records are the evidence)
+        with:
+          name: "test-results-${{ matrix.shard }}"
+          path: |
+            test-results-${{ matrix.shard }}.xml
+            test-results-${{ matrix.shard }}.scenario-hits.json
   python:
     # The required check: every shard of the suite green (a cancelled, skipped or failed shard fails it).
     name: ${{ github.event_name == 'push' && 'python [push]' || 'python' }}
