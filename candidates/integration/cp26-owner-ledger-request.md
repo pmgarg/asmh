@@ -10,7 +10,7 @@ CANDIDATE_READY only where every item is exercised, and move DOWN to IN_PROGRESS
 (S1.13.1, S1.13.4, S1.17.7). New in checkpoint 26 (owner CR decisions 2026-12-20 17:43 UTC): S1.5.4's NFR-PR-06 item is
 exercised under CR-0025 with its phase 1 limitation stated; S1.4.3 gains the FR-POL-08 suspension item, exercised under
 CR-0027; S1.3.1's FR-VR-09 item now waits only on the owner's ruling on the CR-0026 addendum (start baseline). Candidate
-commit `0c0413f4d312e5cc68d15baf8eb1d598d66f3cca`, CI https://github.com/pmgarg/asmh/actions/runs/50669834019. Checkpoint 24's per-item reasons: `cp24-ledger-reconciliation.md`.
+commit `261db98d9c12cb4c8539950a9a774d0de77e8a9d`, CI https://github.com/pmgarg/asmh/actions/runs/50677593156. Checkpoint 24's per-item reasons: `cp24-ledger-reconciliation.md`.
 
 CANDIDATE_READY is the builder's evidence class, not acceptance; the requirement checklist's DONE still needs a
 reviewer-signed verdict.
@@ -67,8 +67,8 @@ as a pull request to `main` for the owner to review and merge (no auto-merge); t
 Apply on `main` with `git apply` from the repository root:
 
 ```diff
---- a/governance/implementation-ledger.json	2026-12-20 20:35:27.658465763 +0000
-+++ b/governance/implementation-ledger.json	2026-12-20 20:35:27.659104160 +0000
+--- a/governance/implementation-ledger.json	2026-12-20 21:42:23.546624364 +0000
++++ b/governance/implementation-ledger.json	2026-12-20 21:42:23.547275345 +0000
 @@ -2912,13 +2912,19 @@
      "tests/dev/test_invalidation_fanout.py::test_approvals_and_waivers_go_stale_only_when_their_owner_guard_says_so",
      "tests/dev/test_invalidation_fanout.py::test_any_failure_rolls_back_the_version_change_and_every_mark",
@@ -83,8 +83,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "commit": "aa33369786e032bcf1331f29ed10eef7570c35dd",
 -    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49027716130"
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-a-core",
 +     "handoff": "governance/handoffs/phase1-ws-a-batch-11.md",
@@ -136,8 +136,8 @@ Apply on `main` with `git apply` from the repository root:
 -     "https://github.com/pmgarg/asmh/actions/runs/49405294161"
 -    ]
 +    "branch": "phase1/ws-exit-integration",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-a-core",
 +     "handoff": "governance/handoffs/phase1-ws-a-batch-37.md",
@@ -160,8 +160,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "commit": "7fdf186a08203485fbfef2e5a0f12f486a330210",
 -    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49079708970"
 +    "branch": "phase1/ws-exit-integration",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-a-core",
 +     "handoff": "governance/handoffs/phase1-ws-a-batch-20.md",
@@ -207,8 +207,8 @@ Apply on `main` with `git apply` from the repository root:
 -     "https://github.com/pmgarg/asmh/actions/runs/49444243324"
 -    ]
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-b-policy",
 +     "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
@@ -270,8 +270,8 @@ Apply on `main` with `git apply` from the repository root:
 -     "https://github.com/pmgarg/asmh/actions/runs/49444243324"
 -    ]
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-b-policy",
 +     "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
@@ -310,7 +310,7 @@ Apply on `main` with `git apply` from the repository root:
      {
 -     "item": "CP18 section 10: CI step `PATH=/usr/bin:/bin sh tools/check_bundle_digest.sh asmh/policy/bundles/base` is on governance/phase1-controls 68b15c0 (baseline-integrity); it only runs where the branch also has the script (from ws-b f09a7f5), so no CI run has executed it yet"
 +     "item": "CP18 section 10: CI step `PATH=/usr/bin:/bin sh tools/check_bundle_digest.sh asmh/policy/bundles/base` is on governance/phase1-controls 68b15c0 (baseline-integrity); it only runs where the branch also has the script (from ws-b f09a7f5), so no CI run has executed it yet",
-+     "exercised": "tests/dev/test_at_bundle_digest_ci.py::test_at_fr_pol_04_the_ci_bundle_digest_step_runs_and_passes_on_this_branch, tests/dev/test_at_bundle_digest_ci.py::test_at_fr_pol_09_an_altered_bundle_fails_the_ci_step (cp24: the ci.yml step's exact command line run from the repository root; the script is on the branch, so the presence guard does not skip it). The step itself executes in the cp24 exact-head CI run https://github.com/pmgarg/asmh/actions/runs/50669834019 (integrator: confirm the 'Base policy bundle digest' step log prints OK)"
++     "exercised": "tests/dev/test_at_bundle_digest_ci.py::test_at_fr_pol_04_the_ci_bundle_digest_step_runs_and_passes_on_this_branch, tests/dev/test_at_bundle_digest_ci.py::test_at_fr_pol_09_an_altered_bundle_fails_the_ci_step (cp24: the ci.yml step's exact command line run from the repository root; the script is on the branch, so the presence guard does not skip it). The step itself executes in the cp24 exact-head CI run https://github.com/pmgarg/asmh/actions/runs/50677593156 (integrator: confirm the 'Base policy bundle digest' step log prints OK)"
      }
     ],
 -   "limitations": "Integration (CP18-08): The recorded digest is reproduced in the python test job (test_bundle_digest_reproduction.py). Missing: one CI run executing the POSIX-only step on a commit holding both the step and the script. Signing itself is the owner's (not an integration item)."
@@ -328,8 +328,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "commit": "4d14cbdd602284a5763b4404c165b5edcc2235bb",
 -    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49985718535"
 +    "branch": "phase1/ws-exit-integration",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-b-cp42",
 +     "handoff": "governance/handoffs/phase1-ws-b-review-18.md",
@@ -405,8 +405,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50092546168",
 -    "extra_runs": []
 +    "branch": "phase1/ws-exit-integration",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-b-cp43",
 +     "handoff": "governance/handoffs/phase1-ws-b-review-19.md",
@@ -449,8 +449,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "commit": "26da4a554964f806903c313646e68bbb739bb377",
 -    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48959463446"
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-b-policy",
 +     "handoff": "governance/handoffs/phase1-ws-b-batch-05a.md",
@@ -516,8 +516,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "branch": "phase1/ws-c-batch-18",
 -    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-c-batch-18",
 +     "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
@@ -570,8 +570,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "branch": "phase1/ws-c-batch-18",
 -    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-c-batch-18",
 +     "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
@@ -618,8 +618,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "branch": "phase1/ws-c-batch-18",
 -    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-c-batch-18",
 +     "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
@@ -664,8 +664,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "branch": "phase1/ws-d-batch-47",
 -    "handoff": "governance/handoffs/phase1-ws-d-batch-47.md"
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-d-batch-47",
 +     "handoff": "governance/handoffs/phase1-ws-d-batch-47.md"
@@ -723,8 +723,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "branch": "phase1/ws-d-batch-41",
 -    "handoff": "governance/handoffs/phase1-ws-d-batch-41.md"
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-d-batch-41",
 +     "handoff": "governance/handoffs/phase1-ws-d-batch-41.md"
@@ -758,8 +758,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
 -    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-d-batch-19",
 +     "handoff": "governance/handoffs/phase1-ws-d-batch-19.md",
@@ -849,8 +849,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "branch": "phase1/ws-d-batch-47",
 -    "handoff": "governance/handoffs/phase1-ws-d-batch-47.md"
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-d-batch-47",
 +     "handoff": "governance/handoffs/phase1-ws-d-batch-47.md"
@@ -880,8 +880,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
 -    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
 +    "branch": "phase1/ws-exit-integration",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-d-batch-19",
 +     "handoff": "governance/handoffs/phase1-ws-d-batch-19.md",
@@ -990,8 +990,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
 -    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-d-batch-19",
 +     "handoff": "governance/handoffs/phase1-ws-d-batch-19.md",
@@ -1051,8 +1051,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "commit": "506f94e0d1029151cfe4e9802a394d191cdf0a52",
 -    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49095255453"
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-b-policy",
 +     "handoff": "governance/handoffs/phase1-ws-b-batch-10.md",
@@ -1110,8 +1110,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
 -    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
 +    "branch": "phase1/ws-exit-integration",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-b-policy",
 +     "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
@@ -1189,8 +1189,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
 -    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
 +    "branch": "phase1/ws-exit-integration",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-b-policy",
 +     "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
@@ -1252,8 +1252,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "commit": "43e2cf951469396bec71d7fe8f6d634f730574c1",
 -    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48971128746"
 +    "branch": "phase1/ws-exit-integration",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-b-policy",
 +     "handoff": "governance/handoffs/phase1-ws-b-batch-06.md",
@@ -1351,8 +1351,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "branch": "phase1/ws-d-batch-27",
 -    "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
 +    "branch": "phase1/ws-exit-integration",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-d-batch-27",
 +     "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
@@ -1390,8 +1390,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "branch": "phase1/ws-c-batch-18",
 -    "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-c-batch-18",
 +     "handoff": "governance/handoffs/phase1-ws-c-batch-18.md"
@@ -1447,8 +1447,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "branch": "phase1/ws-d-batch-47",
 -    "handoff": "governance/handoffs/phase1-ws-d-batch-47.md"
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-d-batch-47",
 +     "handoff": "governance/handoffs/phase1-ws-d-batch-47.md"
@@ -1501,8 +1501,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "commit": "941575acdbd55588f03d92548ce6457175cb8376",
 -    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48976802699"
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-b-policy",
 +     "handoff": "governance/handoffs/phase1-ws-b-batch-07.md",
@@ -1561,8 +1561,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
 -    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-d-batch-19",
 +     "handoff": "governance/handoffs/phase1-ws-d-batch-19.md",
@@ -1614,8 +1614,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "commit": "941575acdbd55588f03d92548ce6457175cb8376",
 -    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/48976802699"
 +    "branch": "phase1/ws-exit-integration",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-b-policy",
 +     "handoff": "governance/handoffs/phase1-ws-b-batch-07.md",
@@ -1674,8 +1674,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "commit": "25d830110e76b59e35de39ed0dfe5c8c0d8e409a",
 -    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/49065115349"
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-d-batch-19",
 +     "handoff": "governance/handoffs/phase1-ws-d-batch-19.md",
@@ -1769,8 +1769,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "branch": "phase1/ws-d-batch-27",
 -    "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
 +    "branch": "phase1/ws-exit-integration",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-d-batch-27",
 +     "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
@@ -1799,8 +1799,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "branch": "phase1/ws-d-batch-47",
 -    "handoff": "governance/handoffs/phase1-ws-d-batch-47.md"
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-d-batch-47",
 +     "handoff": "governance/handoffs/phase1-ws-d-batch-47.md"
@@ -1857,8 +1857,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "branch": "phase1/ws-d-batch-19",
 -    "handoff": "governance/handoffs/phase1-ws-d-batch-19.md"
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-d-batch-19",
 +     "handoff": "governance/handoffs/phase1-ws-d-batch-19.md"
@@ -1896,8 +1896,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "branch": "phase1/ws-d-batch-45",
 -    "handoff": "governance/handoffs/phase1-ws-d-batch-45.md"
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-d-batch-45",
 +     "handoff": "governance/handoffs/phase1-ws-d-batch-45.md"
@@ -1910,7 +1910,7 @@ Apply on `main` with `git apply` from the repository root:
       "item": "CI step `bash asmh/verify/images/browser/build.sh` before the python tests (tests build the image on demand otherwise); compose ProductValidationService with the default browser_image (asmh.verify.api.BROWSER_IMAGE)",
 -     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit"
 +     "exercise": "exercise in the A-B-C-D integration checkpoint (tools/integration_checkpoint.py, tests/dev/test_integration_flow.py) before phase 1 exit",
-+     "exercised": "tests/dev/test_product_loop.py::test_requirements_view_and_environment_come_from_committed_records (cp24: ProductValidation, composed by asmh.sched.integration.plane.verification_plane with its default browser_image, picks the browser image for a UI design on the composed Platform and none for an API-only one); real browser sessions: tests/dev/test_at_audit_product.py::test_at_fr_vr_33_apv02_to_06_caught_by_journeys_and_by_exploration, ::test_at_fr_vr_35_runtime_evidence_is_bound_and_anything_else_is_not_current. The ci.yml step (presence-guarded, script present) runs in the cp24 CI https://github.com/pmgarg/asmh/actions/runs/50669834019"
++     "exercised": "tests/dev/test_product_loop.py::test_requirements_view_and_environment_come_from_committed_records (cp24: ProductValidation, composed by asmh.sched.integration.plane.verification_plane with its default browser_image, picks the browser image for a UI design on the composed Platform and none for an API-only one); real browser sessions: tests/dev/test_at_audit_product.py::test_at_fr_vr_33_apv02_to_06_caught_by_journeys_and_by_exploration, ::test_at_fr_vr_35_runtime_evidence_is_bound_and_anything_else_is_not_current. The ci.yml step (presence-guarded, script present) runs in the cp24 CI https://github.com/pmgarg/asmh/actions/runs/50677593156"
      }
 -   ]
 +   ],
@@ -1926,8 +1926,8 @@ Apply on `main` with `git apply` from the repository root:
 -    "branch": "phase1/ws-d-batch-52",
 -    "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
 +    "branch": "phase1/ws-exit-cp24-wip",
-+    "commit": "0c0413f4d312e5cc68d15baf8eb1d598d66f3cca",
-+    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50669834019",
++    "commit": "261db98d9c12cb4c8539950a9a774d0de77e8a9d",
++    "ci_run": "https://github.com/pmgarg/asmh/actions/runs/50677593156",
 +    "previous": {
 +     "branch": "phase1/ws-d-batch-52",
 +     "handoff": "governance/handoffs/phase1-ws-d-batch-27.md"
