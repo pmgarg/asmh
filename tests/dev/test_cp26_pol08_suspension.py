@@ -230,29 +230,70 @@ def test_at_fr_pol_08_a_call_in_the_window_before_the_suspension_is_applied_is_d
 
 
 def test_at_fr_pol_08_a_suspension_t07_refuses_still_leaves_the_run_unable_to_act(leased_run):
-    """No run-checkpoint port: T07's checkpoint_current refuses the suspension (logged request.rejected). The run is
-    still RUNNING on paper but at its limit, so every later request is refused: a tool call DENY, a heartbeat REVOKED
-    (the shim stops the runtime, and the lease is not renewed), a result 409 REJECTION_LIMIT_REACHED (the task is not
-    completed), each refusal logged."""
+    """No run-checkpoint port: T07's checkpoint_current refuses the suspension (logged request.rejected). Cold review
+    26: the run is no longer left RUNNING on paper (only starved until its lease expires, then restarted by R14 + T08
+    with a fresh run whose denial count starts at zero): the rejection limit falls back to K2 T10 (policy.denied,
+    class POLICY): FAILED_TERMINAL with the owner's ESCALATION, lease revoked, the live run cancelled (R09). Every
+    later request of the run is refused (a lost lease for the shim: it stops the runtime), the task is not completed,
+    each refusal logged."""
     p, b2, impl, run, bearer, tok, _, _ = leased_run
+    lease = (p.proj("task", impl).data["lease_id"], tok)
     p.cp.run_checkpoint = None
     p.cp.requirements.checkpoint = None
+    for _ in range(3):
+        ask(p, b2, run, bearer, DENIED)
+    settle(p)
+    assert suspensions(p.store, impl) == [] and len(terminal_failures(p.store, impl)) == 1
+    assert p.state("task", impl) == "FAILED_TERMINAL" and len(escalations(p.store, impl)) == 1
+    assert p.state("execution_run", run) in ("CANCELLING", "CANCELLED")
+    r = ask(p, b2, run, bearer, ALLOWED, lease)
+    assert r.status == 409 and lease_lost(r.status, r.body), r.body
+    hb = call(b2, "heartbeat", run, bearer, lease, {"ts": p.clock.iso()})
+    assert lease_lost(hb.status, hb.body) or hb.body.get("status") == "REVOKED", hb.body  # AT-FR-POL-08: NEGATIVE refused-suspension-run-told-to-stop
+    assert p.proj("task", impl).data.get("lease_expires") is None            # nothing to renew
+    res = call(b2, "result", run, bearer, lease, result_body(impl))
+    assert res.status == 409 and lease_lost(res.status, res.body), res.body  # AT-FR-POL-08: NEGATIVE refused-suspension-result-refused
+    assert p.state("task", impl) == "FAILED_TERMINAL"
+    refused = [e.payload for e in p.store.iter_events() if e.type == "request.rejected" and e.subject_id == run]
+    assert {"heartbeat", "permission", "result"} <= {x.get("endpoint") for x in refused}, refused
+
+
+def test_cp26c1_t07_and_t10_both_refused_the_run_cannot_act_and_the_reaper_does_not_restart_it(leased_run, tmp_path,
+                                                                                                base_registry):
+    """AT-FR-POL-08 (cold review 26).
+    Last line: should T10 be refused as well (here its terminal_condition guard is made to refuse in the test's
+    engine), the run is still at its limit, so every request is refused (DENY rejection_limit_reached, heartbeat
+    REVOKED, result 409 REJECTION_LIMIT_REACHED) and its lease is not renewed. At lease expiry the reaper does not
+    restart it (no R14 + T08): its project is held with the owner's ESCALATION (WaitBounds), durably."""
+    p, b2, impl, run, bearer, tok, _, clock = leased_run
+    p.cp.run_checkpoint = None
+    p.cp.requirements.checkpoint = None
+    p.cp.engine.guards["terminal_condition"] = lambda ctx: (False, "test: T10 refused")
     exp = p.proj("task", impl).data["lease_expires"]
     for _ in range(3):
         ask(p, b2, run, bearer, DENIED)
     settle(p)
     assert p.state("task", impl) == "RUNNING" and suspensions(p.store, impl) == []
+    assert terminal_failures(p.store, impl) == []
     r = ask(p, b2, run, bearer, ALLOWED)
     assert r.body["decision"] == "DENY" and r.body["reasons"] == ["rejection_limit_reached"], r.body
     hb = _b2_call(p, b2, "heartbeat", run, bearer, {"ts": p.clock.iso()})
-    assert hb.status == 200 and hb.body["status"] == "REVOKED", hb.body  # AT-FR-POL-08: NEGATIVE refused-suspension-run-told-to-stop
+    assert hb.status == 200 and hb.body["status"] == "REVOKED", hb.body
     assert p.proj("task", impl).data["lease_expires"] == exp               # not renewed
     res = _b2_call(p, b2, "result", run, bearer, result_body(impl))
-    assert res.status == 409 and res.body["reason"] == "REJECTION_LIMIT_REACHED", res.body  # AT-FR-POL-08: NEGATIVE refused-suspension-result-refused
-    assert p.state("task", impl) == "RUNNING" and p.state("execution_run", run) == "RUNNING"
+    assert res.status == 409 and res.body["reason"] == "REJECTION_LIMIT_REACHED", res.body
     refused = [e.payload for e in p.store.iter_events() if e.type == "request.rejected"
                and e.subject_id == run and e.payload.get("reason") == "REJECTION_LIMIT_REACHED"]
     assert sorted(x["endpoint"] for x in refused) == ["heartbeat", "permission", "result"]
+    _expire_reap_tick(p, clock)
+    assert p.state("task", impl) == "RUNNING" and runs_of(p.store, impl) == [run]  # AT-FR-POL-08: NEGATIVE both-refused-run-not-restarted
+    with p.store.read() as u:
+        esc = [a for a in u.projections.list("approval") if a.data.get("kind") == "ESCALATION"
+               and a.data.get("project_id") == p.prj and a.state == "REQUESTED"]
+    assert len(esc) == 1, esc  # AT-FR-POL-08: NEGATIVE both-refused-owner-escalation
+    assert p.cp.waits.record(p.prj, f"rejection-limit:{run}")["escalation"]["details"]["reason"] == \
+        "REJECTION_LIMIT_REACHED"
+    assert p.proj("project", p.prj).data.get("on_hold")
 
 
 # ------------------------------------------------------------------------------------------------ trust anchor probes
@@ -385,3 +426,177 @@ def test_every_r05_suspension_tears_the_sandbox_down(leased_run):
     assert (run, "execution_run.R05") in backend.destroyed
     with p.store.read() as u:
         assert u.projections.get("record:sandbox", run).data["status"] == "DESTROYED"
+
+
+# ------------------------------------------------------------------------------------------------ cold review 26: T07 refused
+# A run that reached its rejection limit must never be silently replaced by a fresh run whose denial count starts at
+# zero. When T07 cannot be applied (the plane's production run-checkpoint port raises: no recorded start context
+# bundle, no checkpointable work tree), the rejection limit falls back to K2 T10 (trigger policy.denied, failure class
+# POLICY): FAILED_TERMINAL, the owner's ESCALATION (T10 escalation.create), dependants blocked, lease revoked, and the
+# live run cancelled (R09). FAILED_TERMINAL is left only by an owner decision (T17 human.reopen) or a cancel.
+
+def _production_checkpoint_port(p):
+    """The plane's production run-checkpoint port (C's run_checkpointer over A's Checkpoints.write): the test run has
+    no recorded start context bundle and no work tree, so it raises Conflict, as it does in production for such a run."""
+    from asmh.adapters.runflow import run_checkpointer
+    return run_checkpointer(p.cp.engine, p.cp.checkpoints.write, workspace_path_of=lambda r: None)
+
+
+def escalations(store, impl):
+    with store.read() as u:
+        return [a for a in u.projections.list("approval") if a.data.get("kind") == "ESCALATION"
+                and (a.data.get("subject") or {}).get("id") == impl]
+
+
+def terminal_failures(store, impl):
+    return [e for e in store.iter_events() if e.type.startswith("task.") and e.subject_id == impl
+            and e.payload.get("command", {}).get("transition_id") == "T10"]
+
+
+def runs_of(store, impl):
+    with store.read() as u:
+        return sorted(r.entity_id for r in u.projections.list("execution_run") if r.data.get("task_id") == impl)
+
+
+def _expire_reap_tick(p, clock):
+    clock.advance(hours=2)
+    p.cp.leases.reap()
+    p.tick()
+    p.cp.leases.reap()
+    p.tick()
+
+
+def test_cp26c1_checkpoint_port_raises_the_limit_fails_the_task_with_an_owner_escalation_never_re_leased(
+        leased_run, tmp_path, base_registry):
+    """AT-FR-POL-08 (cold review 26): the plane's production checkpoint port raises, T07 is refused; the task goes
+    through T10 with the owner's ESCALATION and is never leased to a new run (lease expiry, reaper, tick, restart)."""
+    p, b2, impl, run, bearer, tok, _, clock = leased_run
+    lease = (p.proj("task", impl).data["lease_id"], tok)           # what the runtime was started under
+    p.cp.run_checkpoint = _production_checkpoint_port(p)
+    with pytest.raises(Exception):
+        p.cp.run_checkpoint(run)                                    # the port really refuses for this run
+    for _ in range(3):
+        ask(p, b2, run, bearer, DENIED)
+    settle(p)
+    assert suspensions(p.store, impl) == []                         # T07 refused: no checkpoint
+    # the fallback: K2 T10 (policy.denied, class POLICY) with the owner's ESCALATION, durably in the store
+    esc = escalations(p.store, impl)
+    assert len(esc) == 1 and esc[0].state == "REQUESTED", esc  # AT-FR-POL-08: NEGATIVE refused-suspension-escalates-to-owner
+    t = p.proj("task", impl)
+    assert t.state == "FAILED_TERMINAL", t.state
+    assert t.data["escalation"]["transition"] == "T10"
+    assert t.data.get("lease_id") is None and t.data.get("lease_expires") is None
+    (ev,) = terminal_failures(p.store, impl)
+    cmd = thaw(ev.payload["command"]["payload"])
+    assert cmd["reason"] == "REJECTION_LIMIT_REACHED" and cmd["run_id"] == run and cmd["denials"] == 3
+    assert sorted(cmd["decision_ids"]) == sorted(d["decision_id"] for d in denials(p, run))
+    assert "checkpoint" in cmd["suspension_refused"]
+    assert t.data["last_failure_class"] == "POLICY" and t.data["last_failure"]["source"] == "rejection_limit"
+    assert p.state("execution_run", run) in ("CANCELLING", "CANCELLED")
+    hb = call(b2, "heartbeat", run, bearer, lease, {"ts": p.clock.iso()})
+    assert lease_lost(hb.status, hb.body) or hb.body.get("status") == "REVOKED", hb.body
+    res = call(b2, "result", run, bearer, lease, result_body(impl))
+    assert res.status == 409, res.body
+
+    # lease expiry, the reaper and the scheduler: the task is NOT leased to a new run with a zero count
+    _expire_reap_tick(p, clock)
+    assert p.state("task", impl) == "FAILED_TERMINAL"  # AT-FR-POL-08: NEGATIVE refused-suspension-task-not-re-leased
+    assert runs_of(p.store, impl) == [run]
+    assert p.proj("task", impl).data["current_run_id"] == run
+    assert len(escalations(p.store, impl)) == 1
+
+    # restart: a new plane on the reopened store keeps it, and its reaper and scheduler do not re-lease it
+    q = _plane(tmp_path / "plane.db", clock, base_registry, prj=p.prj)
+    q.cp.run_checkpoint = _production_checkpoint_port(q)
+    assert q.state("task", impl) == "FAILED_TERMINAL"
+    _endpoints(q)
+    _expire_reap_tick(q, clock)
+    assert q.state("task", impl) == "FAILED_TERMINAL"  # AT-FR-POL-08: NEGATIVE refused-suspension-survives-restart
+    assert runs_of(q.store, impl) == [run]
+    assert [a.state for a in escalations(q.store, impl)] == ["REQUESTED"]
+
+
+def test_cp26c1_limit_reached_but_never_applied_the_reaper_fails_the_task_instead_of_restarting_it(
+        leased_run, tmp_path, base_registry):
+    """AT-FR-POL-08 (cold review 26).
+    Equivalent defect: the run's DENYs reached the limit in the durable decision log but no suspension was applied
+    (the plane stopped before the deferred suspension ran, and the runtime never called again). At lease expiry the
+    reaper would apply R14 + T08 and the next tick would lease a fresh run with a zero count. The reaper reads the
+    same decision log: a run at its limit is failed by T10 (owner escalation), not restarted."""
+    p, b2, impl, run, bearer, tok, _, clock = leased_run
+    _endpoints(p)
+    eng = p.cp.policy_engine
+    for i in range(3):                                      # three DENYs of this run in the plane's decision log
+        params = {"host": f"z{i}.com", "port": 443}
+        eng.decide({"action": {"type": "net.egress", "target": f"z{i}.com", "params": params,
+                               "params_digest": record_digest(params)},
+                    "subject": {"principal": run, "kind": "agent_role", "role": "builder", "run_id": run,
+                                "task_id": impl, "task_kind": "IMPLEMENTATION", "fencing_token": tok},
+                    "project": {"id": p.prj, "profile": [], "risk_class": "MEDIUM", "lifecycle_state": "IMPLEMENTATION"},
+                    "data_classes": [], "context": {"time": p.clock.iso()}, "history": {"prior_denials_same_params": 0}})
+    assert eng.run_denials(run) == 3
+    assert p.state("task", impl) == "RUNNING"
+    q = _plane(tmp_path / "plane.db", clock, base_registry, prj=p.prj)     # restart: nothing deferred survives
+    _expire_reap_tick(q, clock)
+    assert q.state("task", impl) == "FAILED_TERMINAL", q.state("task", impl)  # AT-FR-POL-08: NEGATIVE limit-reached-run-not-restarted-by-reaper
+    assert runs_of(q.store, impl) == [run]
+    assert [a.state for a in escalations(q.store, impl)] == ["REQUESTED"]
+    (ev,) = terminal_failures(q.store, impl)
+    assert thaw(ev.payload["command"]["payload"])["reason"] == "REJECTION_LIMIT_REACHED"
+
+
+def test_cp26c1_positive_control_checkpoint_works_t07_suspends_and_the_reaper_leaves_it_alone(leased_run):
+    """AT-FR-POL-08 (cold review 26).
+    Positive control: with a working checkpoint port the third denial suspends the run by T07 as before (no T10),
+    and a later reaper pass and tick neither fail nor re-lease the suspended task."""
+    p, b2, impl, run, bearer, tok, _, clock = leased_run
+    for _ in range(3):
+        ask(p, b2, run, bearer, DENIED)
+    settle(p)
+    assert p.state("task", impl) == "SUSPENDED"  # AT-FR-POL-08: POSITIVE working-checkpoint-still-suspends-by-t07
+    assert len(suspensions(p.store, impl)) == 1 and terminal_failures(p.store, impl) == []
+    assert [a.data["kind"] for a in escalations(p.store, impl)] == ["ESCALATION"]
+    _expire_reap_tick(p, clock)
+    assert p.state("task", impl) == "SUSPENDED" and runs_of(p.store, impl) == [run]
+    assert terminal_failures(p.store, impl) == []
+
+
+def test_cp26c1_positive_control_a_run_under_its_limit_still_restarts_after_lease_expiry(leased_run):
+    """AT-FR-POL-08 (cold review 26).
+    Positive control for the reaper: two denials (under the limit) and an expired lease: R14 + T08 and the next
+    tick leases a RESTART run as before (LLD C03.3)."""
+    p, b2, impl, run, bearer, tok, _, clock = leased_run
+    for _ in range(2):
+        ask(p, b2, run, bearer, DENIED)
+    settle(p)
+    clock.advance(hours=2)
+    p.cp.leases.reap()
+    assert p.state("execution_run", run) == "EXPIRED"
+    p.tick()
+    assert p.state("task", impl) in ("LEASED", "RUNNING")  # AT-FR-POL-08: POSITIVE under-limit-run-restarts-after-expiry
+    assert p.proj("task", impl).data["current_run_id"] != run and terminal_failures(p.store, impl) == []
+
+
+def test_cp26c1_malformed_result_from_a_run_at_its_limit_is_not_a_retryable_failure(leased_run):
+    """AT-FR-POL-08 (cold review 26).
+    Equivalent defect: malformed output from the run's lease holder is R13 OUTPUT_INVALID, which couples T09
+    (FAILED_RETRYABLE, then T14 READY and a fresh run whose denial count starts at zero). A run at its limit whose
+    suspension was not applied (its DENYs are in the decision log; the deferred suspension never ran) sends a
+    malformed result: the rejection limit decides the task (T07 here: the checkpoint port works), not R13 + T09."""
+    p, b2, impl, run, bearer, tok, _, clock = leased_run
+    lease = (p.proj("task", impl).data["lease_id"], tok)
+    eng = p.cp.policy_engine
+    for i in range(3):
+        params = {"host": f"m{i}.com", "port": 443}
+        eng.decide({"action": {"type": "net.egress", "target": f"m{i}.com", "params": params,
+                               "params_digest": record_digest(params)},
+                    "subject": {"principal": run, "kind": "agent_role", "role": "builder", "run_id": run,
+                                "task_id": impl, "task_kind": "IMPLEMENTATION", "fencing_token": tok},
+                    "project": {"id": p.prj, "profile": [], "risk_class": "MEDIUM", "lifecycle_state": "IMPLEMENTATION"},
+                    "data_classes": [], "context": {"time": p.clock.iso()}, "history": {"prior_denials_same_params": 0}})
+    assert p.state("task", impl) == "RUNNING"
+    res = call(b2, "result", run, bearer, lease, {"task_id": impl, "status": "COMPLETED"})   # fails runtime/run-result
+    assert res.status == 400, res.body
+    assert p.state("execution_run", run) != "FAILED"
+    assert p.state("task", impl) in ("SUSPENDED", "FAILED_TERMINAL"), p.state("task", impl)  # AT-FR-POL-08: NEGATIVE malformed-result-at-limit-not-retryable
+    assert len(escalations(p.store, impl)) == 1

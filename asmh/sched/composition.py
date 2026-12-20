@@ -515,6 +515,17 @@ class SerializedRunEndpoints(RunEndpoints):
             self._suspend_at_limit(endpoint, run)
         return reply
 
+    def _fail_output(self, run: Any, endpoint: str, body: Mapping[str, Any], issues: list) -> None:
+        """Cold review 26 (FR-POL-08, equivalent defect): malformed output from a run at its rejection limit is not
+        R13 (OUTPUT_INVALID couples T09: FAILED_RETRYABLE, then T14 READY and a fresh run whose denial count starts
+        at zero). The rejection limit decides the task instead (T07, else T10 with the owner's escalation); the result
+        endpoint already holds the plane lock. Under the limit: R13 as before."""
+        lim = self.rejection
+        if lim is not None and lim.reached(run.run_id):
+            lim.suspend(run.run_id)
+            return
+        super()._fail_output(run, endpoint, body, issues)
+
     def _suspend_at_limit(self, endpoint: str, run: Any) -> None:
         lim = self.rejection
         if endpoint in self.UNSERIALIZED:        # K1 250 ms: never wait for the plane lock (N4-05)
@@ -892,6 +903,10 @@ class ControlPlane:
         # checkpoint 23 B7: bounded persistent waits; a deferred effect parked after its bounded retries (C02.8) is a
         # terminal disposition escalated to the owner (alert at park time, and the parked_effects sweep after a crash)
         self.waits = WaitBounds(self.engine, clock=self.clock.dt)
+        # cold review 26 (FR-POL-08): an expired lease of a run at its rejection limit fails the task (T10, owner
+        # escalation) instead of restarting it with a fresh run whose denial count starts at zero
+        self.rejection: RejectionLimitSuspension | None = None
+        self.leases.at_expiry = self._rejection_limit_at_expiry
         self.capabilities.waits = self.waits    # checkpoint 23 pass 3: the convergence STALLED ask is a bounded wait
         self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt,   # reviews, ADRs, checks
                                                  escalate=self._escalate,   # CR-0022 condition 12: capability gaps
@@ -2642,6 +2657,35 @@ class ControlPlane:
         locate, rid = self.run_work_tree_of, (run or {}).get("id")
         return locate(rid) if locate is not None and isinstance(rid, str) else None
 
+    def _rejection_limit_at_expiry(self, task: Any, run: Any) -> bool:
+        """The lease reaper's `at_expiry` hook (cold review 26, FR-POL-08): a run whose lease expired at its rejection
+        limit (its DENYs in this plane's durable decision log) is never restarted. Its task goes through K2 T10
+        (RejectionLimitSuspension.at_expiry: class POLICY, owner ESCALATION by T10's effects). The limit is the one
+        the run endpoints were composed with (`self.rejection`), else the policy default (a reaper pass at startup,
+        before the run endpoints are composed). Should T10 itself be refused, the task is still not restarted: its
+        project is held with an owner ESCALATION (WaitBounds), the design's path for a result K2 has no transition
+        for; only if that also fails does the reaper pass stop (the refusal propagates, nothing is restarted)."""
+        if self.policy_engine is None:
+            return False
+        lim = self.rejection or RejectionLimitSuspension(self.engine, self.policy_engine,
+                                                         limit=DEFAULT_REJECTION_LIMIT, checkpoint=None)
+        run_id, project_id = getattr(run, "entity_id", ""), task.data.get("project_id")
+        key = f"rejection-limit:{run_id}"
+        if self.waits.held(project_id, key):    # already escalated and held: nothing restarted, nothing re-tried
+            return True
+        try:
+            return lim.at_expiry(task, run)
+        except AsmhError as e:
+            if not lim.reached(run_id):
+                raise
+            self.waits.escalate(project_id, key,
+                                f"run {run_id} reached its rejection limit and its lease expired; T10 refused: "
+                                f"{type(e).__name__}: {e.detail}",
+                                details={"task_id": task.entity_id, "run_id": run_id,
+                                         "reason": REJECTION_LIMIT_REACHED, "limit": lim.limit,
+                                         "denials": lim.denials(run_id)})
+            return True
+
     def _checkpoint_run(self, run_id: str) -> Any:
         """The plane's run-checkpoint port for control-plane suspensions: `run_checkpoint` when composed, else the
         port the requirements consultation was given (C's run_checkpointer). None composed: Conflict (fail closed,
@@ -3462,6 +3506,7 @@ class ControlPlane:
                                                                                 DEFAULT_REJECTION_LIMIT)
             rejection = RejectionLimitSuspension(self.engine, self.policy_engine, limit=limit,
                                                  checkpoint=self._checkpoint_run)
+            self.rejection = rejection          # the lease reaper's at_expiry uses the same limit
         # CP19-01: every state-changing request runs under the plane's mutation lock (SerializedRunEndpoints)
         return SerializedRunEndpoints(mutations=self.mutations, store=self.store, sink=sink, policy=decider,
                                       clock=self.clock.dt, runs=runs, rejection=rejection)

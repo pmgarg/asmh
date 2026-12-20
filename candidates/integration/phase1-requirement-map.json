@@ -3859,6 +3859,36 @@
        "id": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_probe_an_older_copy_of_the_store_is_a_store_rollback",
        "basis": "REFERENCES_AT",
        "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_t07_and_t10_both_refused_the_run_cannot_act_and_the_reaper_does_not_restart_it",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_checkpoint_port_raises_the_limit_fails_the_task_with_an_owner_escalation_never_re_leased",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_limit_reached_but_never_applied_the_reaper_fails_the_task_instead_of_restarting_it",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_positive_control_checkpoint_works_t07_suspends_and_the_reaper_leaves_it_alone",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_positive_control_a_run_under_its_limit_still_restarts_after_lease_expiry",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
+      },
+      {
+       "id": "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_malformed_result_from_a_run_at_its_limit_is_not_a_retryable_failure",
+       "basis": "REFERENCES_AT",
+       "level": "COMPOSED"
       }
      ],
      "positive": [
@@ -3885,6 +3915,16 @@
       {
        "node": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_probe_another_runs_denials_do_not_suspend_this_run",
        "scenario": "other-runs-denials-do-not-count",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_positive_control_checkpoint_works_t07_suspends_and_the_reaper_leaves_it_alone",
+       "scenario": "working-checkpoint-still-suspends-by-t07",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_positive_control_a_run_under_its_limit_still_restarts_after_lease_expiry",
+       "scenario": "under-limit-run-restarts-after-expiry",
        "case": null
       }
      ],
@@ -3958,6 +3998,41 @@
        "node": "tests/dev/test_cp26_pol08_suspension.py::test_at_fr_pol_08_probe_an_older_copy_of_the_store_is_a_store_rollback",
        "scenario": "rolled-back-store-suspends-at-the-next-denial",
        "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_t07_and_t10_both_refused_the_run_cannot_act_and_the_reaper_does_not_restart_it",
+       "scenario": "both-refused-run-not-restarted",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_t07_and_t10_both_refused_the_run_cannot_act_and_the_reaper_does_not_restart_it",
+       "scenario": "both-refused-owner-escalation",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_checkpoint_port_raises_the_limit_fails_the_task_with_an_owner_escalation_never_re_leased",
+       "scenario": "refused-suspension-escalates-to-owner",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_checkpoint_port_raises_the_limit_fails_the_task_with_an_owner_escalation_never_re_leased",
+       "scenario": "refused-suspension-task-not-re-leased",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_checkpoint_port_raises_the_limit_fails_the_task_with_an_owner_escalation_never_re_leased",
+       "scenario": "refused-suspension-survives-restart",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_limit_reached_but_never_applied_the_reaper_fails_the_task_instead_of_restarting_it",
+       "scenario": "limit-reached-run-not-restarted-by-reaper",
+       "case": null
+      },
+      {
+       "node": "tests/dev/test_cp26_pol08_suspension.py::test_cp26c1_malformed_result_from_a_run_at_its_limit_is_not_a_retryable_failure",
+       "scenario": "malformed-result-at-limit-not-retryable",
+       "case": null
       }
      ],
      "artefacts": [],
@@ -3970,11 +4045,12 @@
       "asmh/policy/run_permissions.py",
       "asmh/policy/waiver_authority.py",
       "asmh/sched/composition.py",
+      "asmh/sched/leases.py",
       "asmh/sched/rejection_limit.py",
       "asmh/security/run_effects.py"
      ],
      "builder_verdict": "PARTIAL",
-     "verdict_reason": "CP26 (CP25-04): behaviour proved on the composed run API (see limitations), but PARTIAL until the owner decides CR draft cp26-CR-DRAFT-FR-POL-08-suspension.md: K2 T07's frozen trigger list does not name the rejection limit, so the suspension uses trigger suspend.requested with reason REJECTION_LIMIT_REACHED; using a frozen transition for an unlisted cause is a normative change the builder may not make silently. Evidence: scope and retry-after-deny at component level (test_approvals.py); the third denial suspends the run on the composed run API: a scheduler-leased run on ControlPlane.run_endpoints with B's policy engine over the signed base bundle and a SQLite store repeats one denied tool call; the third DENY applies K2 T07 coupled with R05 (task and run SUSPENDED, reason REJECTION_LIMIT_REACHED, the DENY decision ids in the T07 payload), the lease and fencing token are released, the runtime is told to stop (heartbeat 409 lease reason) and R05 sandbox.pause_or_destroy destroys the sandbox through the C19 manager; every later tool call, result and proposal is refused, before the suspension is applied and when T07 is refused too; state survives reopening the store; under the limit the run continues",
+     "verdict_reason": "CP26 (CP25-04): behaviour proved on the composed run API (see limitations), but PARTIAL until the owner decides CR draft cp26-CR-DRAFT-FR-POL-08-suspension.md: K2 T07's frozen trigger list does not name the rejection limit, so the suspension uses trigger suspend.requested with reason REJECTION_LIMIT_REACHED; using a frozen transition for an unlisted cause is a normative change the builder may not make silently. Evidence: scope and retry-after-deny at component level (test_approvals.py); the third denial suspends the run on the composed run API: a scheduler-leased run on ControlPlane.run_endpoints with B's policy engine over the signed base bundle and a SQLite store repeats one denied tool call; the third DENY applies K2 T07 coupled with R05 (task and run SUSPENDED, reason REJECTION_LIMIT_REACHED, the DENY decision ids in the T07 payload), the lease and fencing token are released, the runtime is told to stop (heartbeat 409 lease reason) and R05 sandbox.pause_or_destroy destroys the sandbox through the C19 manager; every later tool call, result and proposal is refused, before the suspension is applied and when T07 is refused too; cold review 26 (cp26-c1): a suspension T07 refuses (the checkpoint port raises or is absent) falls back to K2 T10 (policy.denied, class POLICY: FAILED_TERMINAL, owner ESCALATION, lease revoked, run cancelled by R09), so the task is never re-leased to a fresh run with a zero count after lease expiry, the reaper and a tick, also after a restart; the lease reaper fails a run at its limit by T10 instead of R14 + T08, and a malformed result at the limit is not R13 + T09; with T10 refused too, the reaper holds the project with an owner ESCALATION and restarts nothing; state survives reopening the store; under the limit the run continues",
      "independent_verdict": null,
      "limitations": [
       "the run's start transitions R01/R03/T04 are fired by the test platform (adapter manager not composed), as in every Platform test; the sandbox backend is a recording stand-in behind B's real SandboxManager",
@@ -3982,7 +4058,7 @@
       "LLD C04.1 keys the no-retry rule on (run, action_type, params_digest) without the target: a different tool with the same params as a denied one is also DENY retry_after_deny (frozen behaviour, fail safe)"
      ],
      "blocked_on": "CR",
-     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; CP26: test_cp26_pol08_suspension.py read against the pass condition (all assertions marked)",
+     "review": "docstring and assertions of each mapped function read against the pass condition; CP25 (CP24-01): every positive/negative case names its marked assertion (# AT-..: POSITIVE|NEGATIVE <scenario>) and the parametrised case; CP26: test_cp26_pol08_suspension.py read against the pass condition (all assertions marked); cp26-c1: the T07-refused fallback tests read against the pass condition (all assertions marked)",
      "unreviewed_candidates": [
       "tests/dev/test_approvals.py::test_approval_request_effect_binds_the_transitioning_entity",
       "tests/dev/test_approvals.py::test_at_fr_gt_04_enabled_waiver_records_everything_and_expires",
