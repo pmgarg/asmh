@@ -45,6 +45,12 @@ BENCH_P = "phase 1 benchmark arms A-F, batch 1 (asmh/evals/arm_runner.py)"
 PURPOSE_OF = {"trial": RESERVATION_TRIAL, "smoke": RESERVATION_SMOKE, "benchmark": RESERVATION_BENCHMARK}
 
 
+# checkpoint 24 review CP23-06 residual: every paid composition now needs a current $0 replay gate pass; these tests
+# exercise the layers below that gate with recording fakes (conftest.replay_gate_stand_in; the gate's own tests:
+# test_cp25_paid_composition_gate.py, test_cp24_replay_authority.py, test_cp22d_replay_gate.py)
+pytestmark = pytest.mark.usefixtures("replay_gate_stand_in")
+
+
 def t(run, reserved, usd=None, ws="A", purpose=TRIAL_P):
     return {"run": run, "purpose": purpose, "workstream": ws, "reserved_usd": reserved, "usd": usd}
 

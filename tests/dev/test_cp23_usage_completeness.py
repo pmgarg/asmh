@@ -60,6 +60,12 @@ CAP = 0.05
 MAX_PER_CALL = 0.03524875
 
 
+# checkpoint 24 review CP23-06 residual: every paid composition now needs a current $0 replay gate pass; these tests
+# exercise the layers below that gate with recording fakes (conftest.replay_gate_stand_in; the gate's own tests:
+# test_cp25_paid_composition_gate.py, test_cp24_replay_authority.py, test_cp22d_replay_gate.py)
+pytestmark = pytest.mark.usefixtures("replay_gate_stand_in")
+
+
 def req(max_tokens=6000) -> bytes:
     """The probe's request: 103 bytes, max_tokens 6000 -> maximum USD 0.03524875 at 1/5 per MTok."""
     return json.dumps({"model": MODEL, "max_tokens": max_tokens,
@@ -508,6 +514,8 @@ from pathlib import Path
 from asmh.core.interfaces import PolicyDenied
 from asmh.security.api import RESERVATION_TRIAL, ModelRoute, RoutedGateway, RunRequirements
 from asmh.security.gateway import GatewayConfig, Price
+from asmh.evals import replay_gate as RG    # the parent test's stand-in for a current replay gate pass (conftest.replay_gate_stand_in)
+RG.require_gate_pass = lambda **kw: {"stand-in": "current replay gate pass", "reservation": kw.get("reservation")}
 from asmh.security import reservation_registry as RR
 RR.WITNESS_ROOT = Path(os.environ["CP22_TEST_WITNESS_ROOT"])
 run, gov, calls, then = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]

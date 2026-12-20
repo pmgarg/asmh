@@ -152,8 +152,10 @@ PROBE = textwrap.dedent("""
 """)
 
 
-def _probe(rt, tmp_path, mode: str) -> dict:
+def _probe(rt, tmp_path, mode: str, *, gate: bool = False) -> dict:
     env = _paid_env(tmp_path)
+    if gate:            # checkpoint 24 review CP23-06: benchmark_gateway composes only under a current replay pass
+        env = _gate_pass(rt, env)
     r = _run(rt, ["-c", PROBE, mode, env["ASMH_MODEL_LEDGER"]], env=env)
     lines = [x for x in r.stdout.splitlines() if x.startswith("RESULT ")]
     assert lines, r.stdout[-3000:] + r.stderr[-3000:]
@@ -165,8 +167,12 @@ def test_c1_02_reviewer_probe_an_untracked_module_stops_the_benchmark_gateway_an
     """/tmp/w22-rev-probe/p04_bench.py in the fixture runtime: with an untracked module imported, the benchmark tool's
     identity check refuses and its paid gateway is never composed (before: status 200, one provider call); the same
     process on the clean checkout passes the check and its gateway forwards (zero-network provider)."""
-    clean = _probe(rt, tmp_path / "a", "clean")
+    clean = _probe(rt, tmp_path / "a", "clean", gate=True)
     assert clean == {"status": 200, "calls": 1}, clean
+    # CP23-06 residual (checkpoint 25): the same clean process without a current replay gate pass is refused at the
+    # benchmark gateway's composition, before any call
+    ungated = _probe(rt, tmp_path / "c", "clean")
+    assert ungated["calls"] == 0 and "status" not in ungated and "replay gate" in ungated["refused"], ungated
     (rt.checkout / INJECTED).write_text("MARK = 'untracked module loaded into the paid process'\n")
     bad = _probe(rt, tmp_path / "b", "inject")
     assert bad["calls"] == 0 and "status" not in bad, bad

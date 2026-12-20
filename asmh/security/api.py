@@ -66,11 +66,11 @@ from asmh.security.gateway import (Budget, GatewayConfig, ModelGateway, PinnedHT
                                    Transport, UsageRecord)
 from asmh.security.model_routes import (ModelRoute, RoutedGateway, RunRequirements,  # noqa: F401,E402
                                         ScriptedTransport, choose_route, load_ledger, redact_request,
-                                        reservation_cover, transport_paid)
+                                        require_paid_composition, reservation_cover, transport_paid)
 
 __all__ += ["Budget", "GatewayConfig", "ModelGateway", "PinnedHTTPS", "Price", "Transport", "UsageRecord",
             "ModelRoute", "RoutedGateway", "RunRequirements", "ScriptedTransport", "choose_route", "load_ledger",
-            "redact_request", "reservation_cover", "transport_paid"]
+            "redact_request", "require_paid_composition", "reservation_cover", "transport_paid"]
 # cold review 2 N2-10: the runner-local consumed-reservation registry (runtime single use, every purpose)
 from asmh.security.reservation_registry import claim as claim_reservation  # noqa: F401,E402
 # checkpoint 22 CP21-05: the reservation's one aggregate account (read-only view) and the rules' aggregate allowance
