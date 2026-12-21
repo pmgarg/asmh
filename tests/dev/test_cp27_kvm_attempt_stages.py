@@ -14,10 +14,11 @@ authenticated job listing verify-ci re-fetches and compares):
   TEST_FAILED          any other failure, and fail closed: a failed job whose step list is absent, empty, malformed or
                        does not hold the workflow's test step, or where any test step started
 Every attempt stays in the inventory and in the checklist with its stage. Policy (KVM_PRECONDITION_POLICY):
-  B (default; current approved semantics): ANY failed execution, PRECONDITION_FAILED included, is a failed outcome
+  B (the default until CR-0031): ANY failed execution, PRECONDITION_FAILED included, is a failed outcome
     of every cell of the workflow for that SHA: a later same-SHA green run never makes the history clean;
-  A (only after an owner-approved CR: draft cp27/CR-DRAFT-kvm-precondition-failures.md): a PRECONDITION_FAILED
-    execution does not count against the cells but stays listed and stated.
+  A (CR-0031, approved 2026-12-21, the default now, guarded by its step allow-list; see
+    tests/dev/test_cp27_cr0031_kvm_precondition.py): a PRECONDITION_FAILED execution at an allow-listed pre-test step
+    does not count against the cells but stays listed and stated.
 A recorded stage that the recorded steps do not give is refused (inventory problem); a recorded inventory that
 differs from GitHub's is reported by verify-ci (steps included).
 
@@ -116,9 +117,11 @@ def cell_counted_failed(r: dict) -> bool:
 
 
 # ------------------------------------------------------------------------------------------- the review's history
-def test_canary_failure_is_recorded_as_precondition_failed_and_still_blocks_clean_evidence_under_policy_b(repo):
+def test_canary_failure_is_recorded_as_precondition_failed_and_still_blocks_clean_evidence_under_policy_b(repo,
+                                                                                                         monkeypatch):
     """The review's KVM history: run BAD failed at the separation canary (no test ran), run GOOD of the same SHA
-    passed. Stage PRECONDITION_FAILED is recorded and shown; under the current policy (B) the SHA is still not clean."""
+    passed. Stage PRECONDITION_FAILED is recorded and shown; under policy B the SHA is still not clean. (Policy B was
+    the default until CR-0031 made it A with an allow-list: tests/dev/test_cp27_cr0031_kvm_precondition.py.)"""
     c = role_map(repo)
     gh = FakeKVMGitHub()
     good_run(repo, gh)
@@ -127,7 +130,7 @@ def test_canary_failure_is_recorded_as_precondition_failed_and_still_blocks_clea
     assert job(repo, BAD)["stage"] == "PRECONDITION_FAILED", job(repo, BAD)          # before: no stage at all
     assert job(repo, BAD)["failed_step"] == CANARY
     assert job(repo, GOOD)["stage"] == "SUCCESS"
-    assert RE.KVM_PRECONDITION_POLICY == "B"
+    monkeypatch.setattr(RE, "KVM_PRECONDITION_POLICY", "B")
     r = repo.rows()["FR-XX-01"]
     assert cell_counted_failed(r), r["reasons"]                                       # policy B: still blocks
     text = render(repo)

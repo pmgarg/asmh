@@ -58,9 +58,11 @@ Sources, and what each one trusts (who can write it):
          STAGE (CP26 re-review: SUCCESS / CANCELLED / PRECONDITION_FAILED: a step before the workflow's first test
          step failed and no test step ran, e.g. the separation canary / TEST_FAILED: anything else, fail closed; see
          kvm_stage). A KVM record counts only as an execution its inventory lists as successful; any failed attempt or
-         run of the candidate is a failed outcome of every cell of that workflow (FLAKY beside a pass), a
-         PRECONDITION_FAILED one included under KVM_PRECONDITION_POLICY "B" (the default, current approved semantics;
-         "A" only after an approved CR); a cancelled/skipped job is listed, not a failure.
+         run of the candidate is a failed outcome of every cell of that workflow (FLAKY beside a pass), except, under
+         KVM_PRECONDITION_POLICY "A" (CR-0031, approved 2026-12-21), a job that failed in one of the CR-0031
+         allow-listed pre-test steps of its workflow with no test step run (kvm_precondition_exclusion): listed in the
+         inventory, the checklist and the verdict request with stage, failed step and CR-0031, not counted. A
+         cancelled/skipped job is listed, not a failure.
          `ingest-kvm` of a failed run records its inventory (and no evidence record). verify-ci re-fetches the
          inventories. A workflow run that uploads no kvm-results artifact is refused (BLOCKED KVM): the protected
          patch cp26-kvm-evidence-upload.patch makes the three workflows upload it. A map node kvm:<workflow>:<cell>
@@ -492,6 +494,11 @@ def verify(root: Path = ROOT, record_path: Path | None = None) -> tuple[dict[str
             passed.setdefault(node, []).append({**ref, "outcome": res, "node": node, "scenario": hits.get(node)})
     _attempt_failures(inventories, d.get("records") or [], passed, root)
     _kvm_attempt_failures(kvm_inventories, d.get("records") or [], passed, root)
+    if KVM_PRECONDITION_POLICY == "A" and kvm_inventories:
+        why = kvm_precondition_allow_list()[1]
+        if why:
+            problems.append(f"{KVM_PRECONDITION_CR} KVM precondition allow-list refused ({why}): no failed KVM "
+                            "execution is excluded (fail closed)")
     return passed, problems, candidate
 
 
@@ -1268,12 +1275,15 @@ def verify_ci(root: Path = ROOT, record_path: Path | None = None, fetch: Callabl
 KVM_WORKFLOWS: dict[str, dict] = {
     "kvm-eval-trial": {"job": "eval-trial", "junit": "kvm-eval-trial.xml",
                        "receipt": ("kvm-eval-trial.json", "KVM_EVAL_TRIAL_MICROVM_OK"),
-                       "first_test_step": "Composed trial, agent runs and verification in microVMs (no model spend)"},
+                       "first_test_step": "Composed trial, agent runs and verification in microVMs (no model spend)",
+                       "report_steps": ("Trial report", "KVM evidence artifact")},
     "kvm-verify-executor": {"job": "verify-executor", "junit": None,
                             "receipt": ("microvm-selftest.json", "MICROVM_VERIFICATION_EXECUTOR_OK"),
-                            "first_test_step": "MicroVM verification executor selftest (in-guest cells)"},
+                            "first_test_step": "MicroVM verification executor selftest (in-guest cells)",
+                            "report_steps": ("Executor reports", "KVM evidence artifact")},
     "kvm-role-sandbox": {"job": "role-sandbox", "junit": None, "receipt": ("role-sandbox/summary.json", "PASS"),
-                         "first_test_step": "One microVM per Z4 role, role probe inside each (no model spend)"},
+                         "first_test_step": "One microVM per Z4 role, role probe inside each (no model spend)",
+                         "report_steps": ("Role sandbox report", "KVM evidence artifact")},
 }
 # Checkpoint 26 re-review (section 1, plan item 3): stage-specific KVM outcomes, from the step list of the job as the
 # GitHub API returns it (the authenticated job listing that verify-ci re-fetches; the runner writes the steps of the
@@ -1282,19 +1292,34 @@ KVM_WORKFLOWS: dict[str, dict] = {
 #   CANCELLED            conclusion cancelled / skipped (listed, stated, not a failure, not a pass)
 #   PRECONDITION_FAILED  any other conclusion, the step list well formed and holding the workflow's first test step
 #                        (`first_test_step` above, the step that starts the KVM tests), a step BEFORE it failed and
-#                        the first test step and every later step except GitHub's own post steps were skipped
-#                        (e.g. the separation canary, host prerequisites, the pinned Firecracker fetch, the rootfs);
-#                        an attempt that failed with no KVM job at all (its job never started)
+#                        the first test step and every later step were skipped, except GitHub's own post steps and
+#                        the workflow's `if: always()` report steps (`report_steps` above: they run after any failure
+#                        once the "present" output is set and run no test; CR-0031) (e.g. the separation canary, host
+#                        prerequisites, the pinned Firecracker fetch, the rootfs); an attempt that failed with no KVM
+#                        job at all (its job never started)
 #   TEST_FAILED          every other failure, fail closed: steps absent / empty / malformed, the test step missing
 #                        (renamed), any test step that started, a failure only after the test step
 # Every execution stays in the inventory with its stage and in the checklist. KVM_PRECONDITION_POLICY decides what a
 # PRECONDITION_FAILED execution does to the cells:
-#   "B"  (current approved semantics, the default) any failed execution, PRECONDITION_FAILED included, is a failed
-#        outcome of every cell of the workflow for that SHA: a same-SHA green run never makes the history clean;
-#   "A"  a PRECONDITION_FAILED execution is listed and stated but not a failed outcome of the cells (no test step ran).
-# A needs an owner-approved CR (draft: impl/phase1-ws-a/cp27/CR-DRAFT-kvm-precondition-failures.md); until then this
-# stays "B". It is a constant of this (to-be-protected) file, never read from builder-writable data.
-KVM_PRECONDITION_POLICY = "B"
+#   "B"  (the semantics until CR-0031) any failed execution, PRECONDITION_FAILED included, is a failed outcome of every
+#        cell of the workflow for that SHA: a same-SHA green run never makes the history clean;
+#   "A"  (CR-0031, owner-approved 2026-12-21 11:07:47 UTC, "Exclude listed setup failures"; A guarded by the draft's
+#        option C step allow-list) an execution is EXCLUDED - listed and stated in the inventory, the checklist and the
+#        verdict request (stage, failed step, CR-0031), not a failed outcome of the cells - only when
+#        kvm_precondition_exclusion shows, from its GitHub step list, exactly one failed step, that step one of the
+#        CR-0031 allow-listed pre-test steps of THAT workflow, every earlier step successful, every test step skipped
+#        and nothing after it run but the listed report steps and GitHub's post steps. Anything else still counts.
+# The allow-list is the normative overlay beside the CR record (governance/change-requests/, a protected path), read
+# only from this tool's own checkout, pinned here by sha256 and named with that digest in the APPROVED record
+# CR-0031.md; it must agree with KVM_WORKFLOWS and the protected workflow files. Absent, empty, altered or not pinned:
+# nothing is excluded (fail closed) and verify() states why. Any other policy value behaves as "B".
+KVM_PRECONDITION_POLICY = "A"
+KVM_PRECONDITION_CR = "CR-0031"
+KVM_PRECONDITION_OVERLAY = ROOT / "governance/change-requests/CR-0031.kvm-precondition-steps.json"
+KVM_PRECONDITION_RECORD = ROOT / "governance/change-requests/CR-0031.md"
+KVM_PRECONDITION_OVERLAY_SHA256 = "3f08f9ef8a6a3552aafcb9ffc1b1cd2fb41e22e93be9178c4daac02fc5acb953"
+KVM_OVERLAY_KEYS = ("cr", "title", "policy", "workflows")
+KVM_OVERLAY_WF_KEYS = ("workflow", "job", "precondition_steps", "test_steps", "after_failure_steps")
 KVM_STAGES = ("SUCCESS", "CANCELLED", "PRECONDITION_FAILED", "TEST_FAILED", "NOT_RUN")
 KVM_STEP_FIELDS = ("number", "name", "status", "conclusion", "started_at", "completed_at")
 KVM_POST_STEPS = ("Complete job",)      # GitHub's own post-job step (and `Post <action>` steps) run after a failure
@@ -1466,8 +1491,9 @@ def kvm_stage(wf: str, job: dict) -> tuple[str, str | None]:
     if not failed:
         return "TEST_FAILED", next((x["name"] for x in after if x.get("conclusion") not in ("success", "skipped")),
                                    None)
+    reports = (KVM_WORKFLOWS.get(wf) or {}).get("report_steps") or ()
     ran = [x for x in after if x.get("conclusion") != "skipped"
-           and not (x["name"] in KVM_POST_STEPS or x["name"].startswith("Post "))]
+           and not (x["name"] in KVM_POST_STEPS or x["name"].startswith("Post ") or x["name"] in reports)]
     if ran:
         return "TEST_FAILED", failed[0]["name"]           # a test step (or a later step) ran after the failure
     return "PRECONDITION_FAILED", failed[0]["name"]
@@ -1484,14 +1510,125 @@ def kvm_attempt_stage(conclusion, jobs: list) -> str | None:
     return "PRECONDITION_FAILED"                            # failed before its KVM job started: no test step ran
 
 
-def kvm_counts_against_cells(stage: str, policy: str | None = None) -> bool:
-    """Whether a KVM execution of this stage is a failed outcome of the workflow's cells under the policy."""
-    policy = KVM_PRECONDITION_POLICY if policy is None else policy
-    if stage == "TEST_FAILED":
-        return True
-    if stage == "PRECONDITION_FAILED":
-        return policy != "A"                               # B (default) and anything unknown: it counts
-    return False
+def _names(x) -> bool:
+    return isinstance(x, list) and bool(x) and all(isinstance(n, str) and n for n in x) and len(set(x)) == len(x)
+
+
+def kvm_precondition_allow_list() -> tuple[dict | None, str | None]:
+    """(the CR-0031 allow-list, None) when the overlay is exactly the approved one; (None, why) otherwise (nothing is
+    then excluded). Trusted: the overlay and the record in governance/change-requests/ of THIS tool's checkout
+    (protected path) and the pin KVM_PRECONDITION_OVERLAY_SHA256 of this file; all three must agree, and the lists must
+    agree with KVM_WORKFLOWS and the protected workflow files (each pre-test step before the first test step)."""
+    cr, pin = KVM_PRECONDITION_CR, KVM_PRECONDITION_OVERLAY_SHA256
+    over, rec = Path(KVM_PRECONDITION_OVERLAY), Path(KVM_PRECONDITION_RECORD)
+    for f in (over, rec):
+        if f.is_symlink() or not f.is_file():
+            return None, f"{f.name} is absent or not a regular file"
+    data = over.read_bytes()
+    got = hashlib.sha256(data).hexdigest()
+    if got != pin:
+        return None, (f"{over.name} has sha256 {got[:16]}, not the pinned {str(pin)[:16]} (altered, emptied, an older "
+                      "or another copy)")
+    text = rec.read_text(encoding="utf-8", errors="replace")
+    head = (text.splitlines() or [""])[0]
+    if not head.startswith(f"# {cr} ") or "(APPROVED)" not in head:
+        return None, f"{rec.name} is not the APPROVED {cr} record"
+    if pin not in text:
+        return None, f"{rec.name} does not name the overlay digest {str(pin)[:16]}"
+    try:
+        d = json.loads(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None, f"{over.name} is not JSON"
+    if not isinstance(d, dict) or set(d) != set(KVM_OVERLAY_KEYS) or d.get("cr") != cr or d.get("policy") != "A" \
+            or not isinstance(d.get("workflows"), dict) or set(d["workflows"]) != set(KVM_WORKFLOWS):
+        return None, f"{over.name} is not the {cr} allow-list of every KVM workflow"
+    for wf, spec in d["workflows"].items():
+        ws = KVM_WORKFLOWS[wf]
+        if not isinstance(spec, dict) or set(spec) != set(KVM_OVERLAY_WF_KEYS) \
+                or spec["workflow"] != kvm_workflow_path(wf) or spec["job"] != ws["job"] \
+                or not all(_names(spec[k]) for k in KVM_OVERLAY_WF_KEYS[2:]):
+            return None, f"{over.name}: the entry of {wf} is malformed"
+        pre, tests, after = spec["precondition_steps"], spec["test_steps"], spec["after_failure_steps"]
+        listed = pre + tests + after
+        if len(set(listed)) != len(listed) or tests[0] != ws["first_test_step"] \
+                or after != list(ws.get("report_steps") or ()):
+            return None, f"{over.name}: the lists of {wf} disagree with KVM_WORKFLOWS (or overlap)"
+        missing = [n for n in listed if f"`{n}`" not in text]
+        if missing:
+            return None, f"{rec.name} does not name {wf} step {missing[0]!r}"
+        wpath = ROOT / kvm_workflow_path(wf)
+        if wpath.is_symlink() or not wpath.is_file():
+            return None, f"{kvm_workflow_path(wf)} is absent"
+        named = re.findall(r"(?m)^\s+- name: (.+?)\s*$", wpath.read_text(encoding="utf-8", errors="replace"))
+        if any(named.count(n) != 1 for n in listed):
+            return None, f"{over.name}: a listed {wf} step is not exactly once a step of {kvm_workflow_path(wf)}"
+        at = [named.index(n) for n in listed]
+        if at != sorted(at) or max(at[:len(pre)]) >= named.index(tests[0]):
+            return None, (f"{over.name}: the {wf} steps are not in the workflow's order, or a listed pre-test step is "
+                          "not before the first test step")
+    return d, None
+
+
+def _kvm_exclusion(wf: str, j: dict | None, allow: dict | None, why: str | None) -> tuple[dict | None, str]:
+    """(the CR-0031 exclusion of one failed KVM job execution, "") or (None, why it counts against the cells)."""
+    cr = KVM_PRECONDITION_CR
+    if KVM_PRECONDITION_POLICY != "A":
+        return None, f"policy {KVM_PRECONDITION_POLICY}"
+    if allow is None:
+        return None, f"{cr} allow-list refused: {why}"
+    if j is None:
+        return None, f"no KVM job ran: no failed step to show it was an allow-listed {cr} pre-test step"
+    spec = allow["workflows"].get(wf)
+    stage, failed = kvm_stage(wf, j)
+    if spec is None or j.get("conclusion") != "failure" or stage != "PRECONDITION_FAILED":
+        return None, f"{stage} ({j.get('conclusion')}): not a pre-test failure {cr} excludes"
+    if failed not in spec["precondition_steps"]:
+        return None, f"step '{failed}' is not an allow-listed {cr} pre-test step of {wf}"
+    steps = sorted(j["steps"], key=lambda x: x["number"])        # well formed: kvm_stage checked it
+    if any(x.get("status") != "completed" or x.get("conclusion") not in ("success", "failure", "skipped")
+           for x in steps):
+        return None, f"a step is not completed with success, failure or skipped (inconsistent step list; {cr})"
+    names = [x["name"] for x in steps]
+    listed = spec["precondition_steps"] + spec["test_steps"] + spec["after_failure_steps"]
+    if any(names.count(n) != 1 for n in listed):
+        return None, f"the step list does not hold every {cr}-listed step of {wf} exactly once (renamed or missing)"
+    at = [names.index(n) for n in listed]
+    if at != sorted(at):
+        return None, f"the {cr}-listed steps of {wf} are out of order in the step list"
+    bad = [i for i, x in enumerate(steps) if x["conclusion"] == "failure"]
+    if len(bad) != 1 or names[bad[0]] != failed:
+        return None, f"{len(bad)} failed steps (not exactly the one allow-listed step; {cr})"
+    if any(x["conclusion"] != "success" for x in steps[:bad[0]]):
+        return None, f"a step before '{failed}' did not succeed ({cr})"
+    if any(steps[names.index(n)]["conclusion"] != "skipped" for n in spec["test_steps"]):
+        return None, f"a test step of {wf} started ({cr})"
+    for x in steps[bad[0] + 1:]:
+        if x["conclusion"] != "skipped" and not (x["name"] in spec["after_failure_steps"]
+                                                 or x["name"] in KVM_POST_STEPS or x["name"].startswith("Post ")):
+            return None, f"step '{x['name']}' ran after the failure ({cr})"
+    return {"cr": cr, "policy": "A", "stage": stage, "failed_step": failed,
+            "allow_list_sha256": "sha256:" + KVM_PRECONDITION_OVERLAY_SHA256}, ""
+
+
+def kvm_precondition_exclusion(wf: str, a: dict | None, j: dict | None) -> dict | None:
+    """The CR-0031 exclusion of one failed KVM execution (attempt `a`, job entry `j`; None: an attempt with no job,
+    never excluded), or None when it counts against the workflow's cells."""
+    allow, why = kvm_precondition_allow_list() if KVM_PRECONDITION_POLICY == "A" else (None, None)
+    return _kvm_exclusion(wf, j, allow, why)[0]
+
+
+def kvm_precondition_decision(wf: str, a: dict | None, j: dict | None) -> tuple[dict | None, str]:
+    """(CR-0031 exclusion, "") or (None, why a failed execution counts against the cells); for the checklist."""
+    allow, why = kvm_precondition_allow_list() if KVM_PRECONDITION_POLICY == "A" else (None, None)
+    return _kvm_exclusion(wf, j, allow, why)
+
+
+def kvm_counts_against_cells(wf: str, a: dict, j: dict | None) -> bool:
+    """Whether a KVM execution is a failed outcome of the workflow's cells: it failed and CR-0031 does not exclude
+    it."""
+    out = kvm_outcome(j.get("conclusion")) if j is not None else \
+        ("not run" if a.get("conclusion") == "success" else kvm_outcome(a.get("conclusion")))
+    return out == "failed" and kvm_precondition_exclusion(wf, a, j) is None
 
 
 def kvm_outcome(conclusion) -> str:
@@ -1537,17 +1674,16 @@ def _kvm_not_covered(rec: dict, inventories: dict[tuple[str, str], dict]) -> str
             f"{b.get('run_attempt')} job {b.get('job_id')})")
 
 
-def _kvm_attempt_failures(inventories: dict[tuple[str, str], dict], records: list, passed: dict[str, list[dict]],
-                          root: Path) -> None:
-    """Every failed execution in a candidate-equivalent KVM attempt inventory is a failed outcome of every cell of that
-    workflow (the cells its KVM records of the head name, and its verdict cell): a passing re-run or another passing
-    run never hides it (FLAKY)."""
+def _kvm_failed_executions(inventories: dict[tuple[str, str], dict], records: list, root: Path):
+    """(workflow, workflow path, head, cells, run, attempt, job or None, stage, failed step, CR-0031 exclusion or None,
+    why it counts) of every failed execution in a candidate-equivalent KVM attempt inventory. The cells are those its
+    KVM records of the head name, and the workflow's verdict cell."""
     candidate = git(root, "rev-parse", "HEAD") or ""
+    allow, why = kvm_precondition_allow_list() if KVM_PRECONDITION_POLICY == "A" else (None, None)
     for (wfp, head), inv in inventories.items():
         if candidate_equivalent(head, candidate, root):
             continue
         wf = Path(wfp).stem
-        tree = git(root, "rev-parse", f"{head}^{{tree}}") or ""
         cells = {f"kvm:{wf}:verdict"}
         for r in records:
             if not isinstance(r, dict):
@@ -1560,23 +1696,56 @@ def _kvm_attempt_failures(inventories: dict[tuple[str, str], dict], records: lis
             if out != "failed":
                 continue
             stage = _kvm_execution_stage(wf, a, j)
-            if not kvm_counts_against_cells(stage):
-                continue                       # policy A only: a pre-test failure is listed, not a cell failure
-            failed_step = kvm_stage(wf, j)[1] if j else None
-            j = j or {}
-            conclusion = j.get("conclusion") if j else a.get("conclusion")
-            ref = {"junit": f"{EVIDENCE_DIR}/kvm-{run['run_id']}-a{a.get('attempt')}-{wf}.attempt", "junit_sha256": "",
-                   "commit": head, "tree": tree, "source": "KVM", "ci_run": _run_url(run["run_id"], a.get("attempt")),
-                   "ci": None,
-                   "kvm": {"workflow": wfp, "workflow_name": wf, "run_id": run["run_id"], "run_attempt": a.get("attempt"),
-                           "job_id": j.get("job_id"), "job_name": j.get("job_name"), "runner_name": j.get("runner_name"),
-                           "runner_class": None, "artifact_id": None, "artifact_digest": None},
-                   "verification": KVM_VERIFY_NOTE, "outcome": "failed",
-                   "attempt_failure": {"workflow": wf, "run_id": run["run_id"], "attempt": a.get("attempt"),
-                                       "job_id": j.get("job_id"), "conclusion": conclusion, "stage": stage,
-                                       "failed_step": failed_step, "policy": KVM_PRECONDITION_POLICY}}
-            for c in sorted(cells):
-                passed.setdefault(c, []).append(dict(ref))
+            excl, counts_why = _kvm_exclusion(wf, j, allow, why)
+            yield wf, wfp, head, cells, run, a, j, stage, (kvm_stage(wf, j)[1] if j else None), excl, counts_why
+
+
+def _kvm_attempt_failures(inventories: dict[tuple[str, str], dict], records: list, passed: dict[str, list[dict]],
+                          root: Path) -> None:
+    """Every failed execution in a candidate-equivalent KVM attempt inventory is a failed outcome of every cell of that
+    workflow (the cells its KVM records of the head name, and its verdict cell): a passing re-run or another passing
+    run never hides it (FLAKY); except a CR-0031 exclusion (listed in the inventory, the checklist and the verdict
+    request; kvm_precondition_exclusions)."""
+    for wf, wfp, head, cells, run, a, j, stage, failed_step, excl, why in \
+            _kvm_failed_executions(inventories, records, root):
+        if excl:
+            continue                       # CR-0031: a listed pre-test failure, listed, not a cell failure
+        tree = git(root, "rev-parse", f"{head}^{{tree}}") or ""
+        j = j or {}
+        conclusion = j.get("conclusion") if j else a.get("conclusion")
+        ref = {"junit": f"{EVIDENCE_DIR}/kvm-{run['run_id']}-a{a.get('attempt')}-{wf}.attempt", "junit_sha256": "",
+               "commit": head, "tree": tree, "source": "KVM", "ci_run": _run_url(run["run_id"], a.get("attempt")),
+               "ci": None,
+               "kvm": {"workflow": wfp, "workflow_name": wf, "run_id": run["run_id"], "run_attempt": a.get("attempt"),
+                       "job_id": j.get("job_id"), "job_name": j.get("job_name"), "runner_name": j.get("runner_name"),
+                       "runner_class": None, "artifact_id": None, "artifact_digest": None},
+               "verification": KVM_VERIFY_NOTE, "outcome": "failed",
+               "attempt_failure": {"workflow": wf, "run_id": run["run_id"], "attempt": a.get("attempt"),
+                                   "job_id": j.get("job_id"), "conclusion": conclusion, "stage": stage,
+                                   "failed_step": failed_step, "policy": KVM_PRECONDITION_POLICY,
+                                   "counted_because": why}}
+        for c in sorted(cells):
+            passed.setdefault(c, []).append(dict(ref))
+
+
+def kvm_precondition_exclusions(root: Path = ROOT, record_path: Path | None = None) -> list[dict]:
+    """Every CR-0031-excluded KVM execution of the candidate's recorded (well-formed, candidate-equivalent) KVM attempt
+    inventories, with the cells it would have failed: listed in the verdict request and the checklist."""
+    record_path = record_path or root / RECORD
+    try:
+        d = json.loads(record_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(d, dict) or d.get("format") != FORMAT:
+        return []
+    out = []
+    for wf, wfp, head, cells, run, a, j, stage, step, excl, _ in \
+            _kvm_failed_executions(_kvm_inventories(d)[0], d.get("records") or [], root):
+        if excl:
+            out.append({"workflow": wfp, "head_sha": head, "run_id": run["run_id"], "run_attempt": a.get("attempt"),
+                        "job_id": (j or {}).get("job_id"), "job_name": (j or {}).get("job_name"),
+                        "conclusion": (j or {}).get("conclusion"), **excl, "cells": sorted(cells)})
+    return out
 
 
 def _store_kvm_inventory(d: dict, inv: dict) -> None:
@@ -1693,7 +1862,7 @@ def ingest_kvm(run_id: int | str, root: Path = ROOT, record_path: Path | None = 
     record_path = record_path or root / RECORD
     if j.get("conclusion") != "success":
         # the run's outcome is part of the candidate's history whatever it contributes: its inventory is recorded (a
-        # failed attempt makes the workflow's cells FLAKY), no evidence record is
+        # failed attempt makes the workflow's cells FLAKY unless CR-0031 excludes it), no evidence record is
         inv = _kvm_listed_history(wf, head, run_id, attempt, fetch, tag)
         d = _read_record(record_path)
         _store_kvm_inventory(d, inv)
@@ -1775,7 +1944,9 @@ def ingest_kvm(run_id: int | str, root: Path = ROOT, record_path: Path | None = 
             "inventory": {"digest": inv["digest"], "runs": [r["run_id"] for r in inv["runs"]],
                           "executions": [{"run_id": r["run_id"], "attempt": a["attempt"],
                                           "job_id": (j or {}).get("job_id"), "outcome": o,
-                                          "stage": _kvm_execution_stage(wf, a, j)}
+                                          "stage": _kvm_execution_stage(wf, a, j),
+                                          "excluded": (kvm_precondition_exclusion(wf, a, j) or {}).get("cr")
+                                          if o == "failed" else None}
                                          for r, a, j, o in _kvm_executions(inv)]}}
 
 
