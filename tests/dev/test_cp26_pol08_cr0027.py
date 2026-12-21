@@ -36,7 +36,8 @@ import pytest
 import yaml
 
 from asmh.adapters.sdk import lease_lost
-from asmh.core.api import Command, Conflict, PolicyDenied, PreconditionFailed, SqliteStateStore, new_id, thaw
+from asmh.core.api import (Command, Conflict, PolicyDenied, PreconditionFailed, SqliteStateStore, ValidationError,
+                           new_id, thaw)
 from asmh.core.statemachines import K2_OVERLAYS, apply_overlay, k2, parse
 from asmh.policy.api import HumanToken, openapi
 from tests.dev.test_cp26_pol08_suspension import (ALLOWED, DENIED, WORK, Backend, ask, backup, call, denials,
@@ -370,9 +371,14 @@ def test_cr0027_bound_limit_trust_anchor_probes(tmp_path, base_registry):
     assert lim.limit_for(forged) == 3                                                          # ALTERED
     a = RejectionLimitSuspension(eng, w.p.cp.policy_engine, limit=2)
     b = RejectionLimitSuspension(eng, w.p.cp.policy_engine, limit=7)
-    assert a.bind(other, task_id=w.impl, project_id=w.p.prj) == 2
-    assert b.bind(other, task_id=w.impl, project_id=w.p.prj) == 2                             # first write wins
-    assert b.limit_for(other) == 2 and b.limit_for(new_id("run")) == 7  # AT-FR-POL-08: NEGATIVE bound-limit-not-rewritten-or-borrowed
+    # checkpoint 27 (CP26-03): a binding is trusted only for the committed run it names (its run, task and project),
+    # so the first-write-wins probe binds the World's own run (it has decided nothing yet), not a run id with no
+    # committed execution run (bind refuses that now)
+    with pytest.raises(ValidationError):
+        a.bind(other, task_id=w.impl, project_id=w.p.prj)
+    assert a.bind(w.run, task_id=w.impl, project_id=w.p.prj) == 2
+    assert b.bind(w.run, task_id=w.impl, project_id=w.p.prj) == 2                             # first write wins
+    assert b.limit_for(w.run) == 2 and b.limit_for(new_id("run")) == 7  # AT-FR-POL-08: NEGATIVE bound-limit-not-rewritten-or-borrowed
 
 
 # ------------------------------------------------------------------------------------------------ unauthorized restart

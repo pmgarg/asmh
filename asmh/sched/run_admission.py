@@ -1,0 +1,199 @@
+"""The common fail-closed run admission barrier (FR-POL-08, CR-0027; checkpoint 27, finding CP26-03).
+
+The checkpoint 26 independent re-review found that only the run endpoints refused a run at its rejection limit: B's
+PEP executed an ALLOW/MODIFY before it looked at the run's denials, the plane's dependency controller (its own PEP) and
+the model gateway's budget reservation admitted new work in the window before K2 T07 committed (and after a crash in
+that window), and the run's limit binding (record:rejection_limit) was trusted as any well-formed projection, so a
+same-run rewrite to 99 left a run with three denials admitted.
+
+`RunAdmission` is the one barrier every new action and every model reservation of a run passes:
+
+* every action of a run is decided in B's decision log (PolicyEngine.decide / derived_deny: tool calls through the
+  run endpoints, proposal.commit, dep.add through the dependency controller's PEP, an ASK's grant). The engine calls
+  `in_decision_log` INSIDE the log's transaction: a stopped run gets no ALLOW/MODIFY/ASK/DEFER logged (the decision is
+  logged as DENY `rejection_limit_reached`), and `after_denial` writes the run's write-once stop flag
+  (record:run_admission_stop) in the SAME transaction as the DENY that reaches the limit, so no committed state has the
+  limit reached and no stop flag (a crash rolls both back). The first decision of a run also records its limit
+  binding there when none exists yet.
+* B's PEP asks `refusal_now` before it decides and again immediately before `execute` (PolicyEngine.admission_refusal).
+* every model reservation (BudgetLedger.reserve, the model gateway's only reservation path for a run) asks
+  `in_reservation` inside the reservation's committing transaction; the gateway forwards nothing when it is refused.
+* the run endpoints (SerializedRunEndpoints) refuse and suspend a stopped run (RejectionLimitSuspension.reached uses
+  the same rules).
+
+Settling or releasing a reservation, cancelling a run and the suspension itself (T07/T10) are not admissions and are
+never refused here.
+
+Trust anchor (what this barrier trusts and who can write it):
+* the decision log: `policy.decided` events in the hash-chained event log of the state store, written by B's policy
+  engine only (counted by its index, refreshed from the durable log);
+* the limit binding `record:rejection_limit` (id = run id): trusted only as a FIRST and ONLY version written by the
+  control plane's service identity (asmh-control-plane) through the engine, whose event matches its own hash and
+  payload digest and the link of the next event of its project (ReadView.record_provenance), whose live projection is
+  exactly that event's after-state, and whose run, task and project are the committed execution_run's. Absent: the
+  instance's configured limit (and the run's first decision records it). Anything else (a second version, even one
+  restoring older values; a projection without its event or an event without its projection; another writer; a
+  rewritten event; another run's record) is REFUSED and the run is stopped (fail closed): a limit is never raised
+  after the run's first decision, also not on restart.
+* the stop flag `record:run_admission_stop` (id = run id): write-once by the control plane; any record or event under
+  the run's id, valid or not, stops the run (a forged stop only ever refuses more).
+Residual (named): a store-level writer that holds the database file can write a well-formed FIRST binding with the
+service identity before the run's first decision, or roll the whole store back to before the denials; those are the
+whole-store rollback / external anchor class (signed log anchor, CP22-03), not something a record can prove.
+"""
+from __future__ import annotations
+
+from typing import Any, Callable, Mapping
+
+from asmh.core.api import Conflict, ReadView, thaw
+from asmh.policy.api import RejectionLimitReached
+
+LIMIT_RECORD = "rejection_limit"              # record:rejection_limit, id = run id: the limit bound to the run
+STOP_RECORD = "run_admission_stop"            # record:run_admission_stop, id = run id: the run admits nothing new
+ACTOR = {"id": "asmh-control-plane", "kind": "service"}
+REJECTION_LIMIT_REACHED = "REJECTION_LIMIT_REACHED"
+BINDING_REFUSED = "REJECTION_LIMIT_BINDING_REFUSED"
+
+
+def _int_limit(v: Any) -> int | None:
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 1 else None
+
+
+class RunAdmission:
+    """`limit_of()`: the instance's configured limit (the composed run endpoints', else the policy default), used for
+    a run with no binding yet and written as its binding at its first decision."""
+
+    def __init__(self, engine: Any, policy_engine: Any, *, limit_of: Callable[[], int],
+                 actor: Mapping[str, str] = ACTOR):
+        self.engine, self.policy_engine, self.limit_of, self.actor = engine, policy_engine, limit_of, dict(actor)
+
+    # ------------------------------------------------------------------ the limit binding (trust anchor)
+    def binding(self, view: ReadView, run_id: str) -> tuple[int | None, str | None]:
+        """(limit, None) for a trusted binding; (None, None) when the run has none; (None, why) when it is refused."""
+        etype = f"record:{LIMIT_RECORD}"
+        proj = view.projection(etype, run_id)
+        try:
+            events = view.record_provenance(etype, run_id)
+        except Conflict as e:
+            return None, f"binding event refused: {e.detail}"
+        if proj is None and not events:
+            return None, None
+        if len(events) != 1:
+            return None, (f"binding has {len(events)} recorded versions (write-once: only the first, by the control "
+                          f"plane, is trusted)")
+        if proj is None:
+            return None, "binding projection is absent while its event exists"
+        env = events[0].envelope
+        if thaw(env["actor"]) != self.actor:
+            return None, f"binding written by {thaw(env['actor'])}, not by the control plane"
+        after = thaw(events[0].payload).get("projection") or {}
+        if proj.version != 1 or after.get("version") != 1 or proj.last_seq != events[0].seq \
+                or thaw(proj.data) != after.get("data") or after.get("entity_id") != run_id:
+            return None, "binding projection is not the first and only version its event recorded"
+        d = thaw(proj.data)
+        run = view.projection("execution_run", run_id)
+        if run is None:
+            return None, "binding names no committed execution run"
+        if d.get("run_id") != run_id or d.get("task_id") != run.data.get("task_id") \
+                or d.get("project_id") != run.data.get("project_id") or env["project_id"] != run.data.get("project_id"):
+            return None, "binding's run, task or project is not the committed run's"
+        lim = _int_limit(d.get("limit"))
+        if lim is None:
+            return None, f"binding limit {d.get('limit')!r} is not a positive integer"
+        return lim, None
+
+    def limit_for(self, view: ReadView, run_id: str) -> int:
+        """The run's trusted bound limit, else (no binding, or a refused one) the instance's configured limit."""
+        lim, _ = self.binding(view, run_id)
+        return lim if lim is not None else self.limit_of()
+
+    # ------------------------------------------------------------------ the stop flag
+    def stop_flag(self, view: ReadView, run_id: str) -> str | None:
+        etype = f"record:{STOP_RECORD}"
+        proj = view.projection(etype, run_id)
+        try:
+            events = view.record_provenance(etype, run_id)
+        except Conflict as e:                       # a rewritten stop record still stops the run
+            return f"stop record altered: {e.detail}"
+        if proj is None and not events:
+            return None
+        d = thaw(proj.data) if proj is not None else (thaw(events[-1].payload).get("projection") or {}).get("data", {})
+        return str(d.get("reason") or "stopped")
+
+    # ------------------------------------------------------------------ the barrier
+    def refusal(self, view: ReadView, run_id: str, *, denials: int) -> str | None:
+        """Why the run admits no new action, read in `view` (the caller's transaction), or None."""
+        if not isinstance(run_id, str) or not run_id:
+            return None
+        flag = self.stop_flag(view, run_id)
+        if flag is not None:
+            return flag
+        lim, why = self.binding(view, run_id)
+        if why is not None:
+            return f"{BINDING_REFUSED}: {why}"
+        lim = lim if lim is not None else self.limit_of()
+        if denials >= lim:
+            return f"{REJECTION_LIMIT_REACHED}: {denials} denials, limit {lim}"
+        return None
+
+    def refusal_now(self, run_id: str, *, denials: int | None = None) -> str | None:
+        """`refusal` in a read of its own, the run's denials from the decision log brought up to date first."""
+        if denials is None:
+            self.policy_engine.refresh()
+            denials = int(self.policy_engine.run_denials(run_id))
+        with self.engine.store.read() as u:
+            return self.refusal(ReadView(u), run_id, denials=denials)
+
+    def admit(self, run_id: str, what: str) -> None:
+        why = self.refusal_now(run_id)
+        if why is not None:
+            raise RejectionLimitReached(f"{what}: run {run_id} is stopped and admits no new action ({why})",
+                                        run_id=run_id, suspend_run=True, reason=why)
+
+    # ------------------------------------------------------------------ hooks (in the caller's transaction)
+    def in_decision_log(self, uow: Any, run_id: str, *, denials: int) -> str | None:
+        """PolicyEngine._log, before the decision is appended: bind an unbound committed run (its first decision; the
+        instance's limit, write-once), then the barrier. A stopped run that has no stop flag yet gets it here."""
+        view = ReadView(uow)
+        run = view.projection("execution_run", run_id)
+        if run is not None and view.projection(f"record:{LIMIT_RECORD}", run_id) is None \
+                and not view.record_provenance(f"record:{LIMIT_RECORD}", run_id):
+            self.engine.put_record_in(uow, LIMIT_RECORD, run_id,
+                                      {"run_id": run_id, "task_id": run.data.get("task_id"),
+                                       "limit": int(self.limit_of())},
+                                      project_id=run.data.get("project_id"), actor=self.actor,
+                                      note="the run's rejection limit, bound at its first decision (CR-0027)")
+        why = self.refusal(view, run_id, denials=denials)
+        if why is not None and run is not None and self.stop_flag(view, run_id) is None:
+            self._stop(uow, view, run, why, denials=denials, decision_id=None)
+        return why
+
+    def after_denial(self, uow: Any, run_id: str, *, denials: int, decision_id: str) -> None:
+        """PolicyEngine._log, after a DENY of the run was appended: at the limit, the run's stop flag, in the same
+        transaction (write-once)."""
+        view = ReadView(uow)
+        run = view.projection("execution_run", run_id)
+        if run is None or self.stop_flag(view, run_id) is not None:
+            return
+        why = self.refusal(view, run_id, denials=denials)
+        if why is not None:
+            self._stop(uow, view, run, why, denials=denials, decision_id=decision_id)
+
+    def _stop(self, uow: Any, view: ReadView, run: Any, why: str, *, denials: int, decision_id: str | None) -> None:
+        self.engine.put_record_in(uow, STOP_RECORD, run.entity_id,
+                                  {"run_id": run.entity_id, "task_id": run.data.get("task_id"), "reason": why,
+                                   "denials": denials, "limit": self.limit_for(view, run.entity_id),
+                                   "decision_id": decision_id},
+                                  project_id=run.data.get("project_id"), actor=self.actor,
+                                  note=f"run admission stopped: {why[:300]}")
+
+    def in_reservation(self, view: ReadView, run_id: str) -> None:
+        """BudgetLedger.reserve, inside the reservation's transaction: the stop flag (written with the DENY that
+        reached the limit) and the binding read in that transaction; the denial count from the decision-log index."""
+        why = self.refusal(view, run_id, denials=int(self.policy_engine.run_denials(run_id)))
+        if why is not None:
+            raise RejectionLimitReached(f"model reservation refused: run {run_id} is stopped and admits no new "
+                                        f"action ({why})", run_id=run_id, suspend_run=True, reason=why)
+
+
+__all__ = ["ACTOR", "BINDING_REFUSED", "LIMIT_RECORD", "REJECTION_LIMIT_REACHED", "RunAdmission", "STOP_RECORD"]

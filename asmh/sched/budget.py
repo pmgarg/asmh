@@ -23,8 +23,8 @@ from contextlib import nullcontext
 from typing import Any, Callable, Mapping
 
 from asmh.core.api import BUDGET_DIMENSIONS as DIMENSIONS
-from asmh.core.api import (AsmhError, BudgetExhausted, BudgetLedger, Command, Conflict, GuardContext, ReadView, ValidationError,
-                           budget_amounts as amounts, budget_headroom as headroom)
+from asmh.core.api import (AsmhError, BudgetExhausted, BudgetLedger, Command, Conflict, GuardContext, PolicyDenied,
+                           ReadView, ValidationError, budget_amounts as amounts, budget_headroom as headroom)
 
 FIRST_CALL_FLOOR = {"tokens": 1, "cost_usd": 0, "wall_seconds": 1}     # a lease must leave room for some work
 BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED"
@@ -52,6 +52,15 @@ class BudgetControl:
         # model-channel thread; a refused reservation suspends the task (read, checkpoint, T07) in several
         # transactions, which must not interleave with a conductor turn. None: no lock (a single-threaded caller)
         self.serial = serial if serial is not None else nullcontext()
+        # checkpoint 27 (CP26-03, FR-POL-08): the plane's run admission barrier (asmh.sched.run_admission RunAdmission).
+        # It is checked before the reservation and again inside its transaction (BudgetLedger.admission); a refusal
+        # forwards nothing, and `stopped(run_id)` (the plane's suspension of a stopped run) runs under the plane lock.
+        self.admission: Any = None
+        self.stopped: Callable[[str], Any] | None = None
+
+    def compose_admission(self, admission: Any, stopped: Callable[[str], Any] | None = None) -> None:
+        self.admission, self.stopped = admission, stopped
+        self.ledger.admission = None if admission is None else admission.in_reservation
 
     @staticmethod
     def guards() -> dict:
@@ -65,20 +74,38 @@ class BudgetControl:
 
     def _reserve_or_suspend(self, run_id: str, maximum: Mapping[str, Any], *, purpose: str,
                             idempotency_key: str) -> str:
+        if self.admission is not None:
+            try:                                    # CP26-03: the barrier first (the count brought up to date) ...
+                self.admission.admit(run_id, f"{purpose} reservation")
+                # ... and again inside the reservation's transaction (BudgetLedger.admission: the stop flag)
+                return self.ledger.reserve(run_id, maximum, purpose=purpose, idempotency_key=idempotency_key)
+            except PolicyDenied as exc:
+                if exc.extensions.get("suspend_run") and self.stopped is not None:
+                    try:
+                        self.stopped(run_id)        # the run's suspension (T07, else the T10 fail-safe)
+                    except AsmhError:               # refused: the reservation stays refused regardless
+                        pass
+                raise
+            except BudgetExhausted as exc:
+                return self._exhausted_reraise(exc, maximum)
         try:
             return self.ledger.reserve(run_id, maximum, purpose=purpose, idempotency_key=idempotency_key)
         except BudgetExhausted as exc:
-            task_id = exc.extensions.get("task_id")
-            if isinstance(task_id, str):
-                try:
-                    self.exhausted(task_id, reasons=exc.extensions.get("reasons") or [exc.detail],
-                                   need=amounts(maximum))
-                    exc.extensions["suspended"] = True
-                except AsmhError as why:          # e.g. no current checkpoint: the call stays refused regardless
-                    exc.extensions["suspended"] = False
-                    exc.extensions["suspension_refused"] = f"{type(why).__name__}: {why.detail}"
-                    exc.extensions["suspension_failed"] = list(why.extensions.get("failed") or [])
-            raise
+            return self._exhausted_reraise(exc, maximum)
+
+    def _exhausted_reraise(self, exc: BudgetExhausted, maximum: Mapping[str, Any]) -> str:
+        """The run's budget reservation was refused: suspend its task for budget (T07), then re-raise."""
+        task_id = exc.extensions.get("task_id")
+        if isinstance(task_id, str):
+            try:
+                self.exhausted(task_id, reasons=exc.extensions.get("reasons") or [exc.detail],
+                               need=amounts(maximum))
+                exc.extensions["suspended"] = True
+            except AsmhError as why:          # e.g. no current checkpoint: the call stays refused regardless
+                exc.extensions["suspended"] = False
+                exc.extensions["suspension_refused"] = f"{type(why).__name__}: {why.detail}"
+                exc.extensions["suspension_failed"] = list(why.extensions.get("failed") or [])
+        raise exc
 
     def exhausted(self, task_id: str, *, reasons: list[str], need: Mapping[str, Any] | None = None) -> dict:
         """`need`: the reservation that was refused. T07 records it on the task (`suspension_need`), and the T11/T22

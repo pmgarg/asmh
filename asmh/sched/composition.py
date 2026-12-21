@@ -74,6 +74,7 @@ from asmh.sched.design_stage import (DesignStageController, DesignStagePredicate
                                     approved_criterion_texts, artifact_binds, compilation_of)
 from asmh.arch.api import current_design_record
 from asmh.sched.rejection_limit import REJECTION_LIMIT_REACHED, RejectionLimitSuspension
+from asmh.sched.run_admission import RunAdmission
 from asmh.sched.proposals import ProposalPipeline, committed_profiles, design_committers, planner_committers
 from asmh.sched.trace_nodes import trace_node_versions
 from asmh.sched.triggers import TriggerRouter
@@ -911,6 +912,18 @@ class ControlPlane:
         # escalation) instead of restarting it with a fresh run whose denial count starts at zero
         self.rejection: RejectionLimitSuspension | None = None
         self.leases.at_expiry = self._rejection_limit_at_expiry
+        # checkpoint 27 (CP26-03, FR-POL-08): ONE run admission barrier for every new action and every model
+        # reservation of a run: evaluated inside B's decision-log transaction (no ALLOW/MODIFY/ASK logged for a stopped
+        # run; the DENY that reaches the limit commits with the run's stop flag), by B's PEP before deciding and before
+        # executing (the dependency controller's PEP included), inside every budget reservation's transaction (the
+        # model gateway), and by the run endpoints. Its instance limit is the run endpoints' (else the default 3)
+        self.run_admission: RunAdmission | None = None
+        if self.policy_engine is not None and getattr(self.policy_engine, "store", None) is self.store:
+            self.run_admission = RunAdmission(
+                self.engine, self.policy_engine,
+                limit_of=lambda: self.rejection.limit if self.rejection is not None else DEFAULT_REJECTION_LIMIT)
+            self.policy_engine.run_admission = self.run_admission
+            self.budget.compose_admission(self.run_admission, stopped=self._suspend_stopped_run)
         self.capabilities.waits = self.waits    # checkpoint 23 pass 3: the convergence STALLED ask is a bounded wait
         self.design_stage = DesignStageController(self.engine, self.approvals, self.clock.dt,   # reviews, ADRs, checks
                                                  escalate=self._escalate,   # CR-0022 condition 12: capability gaps
@@ -2716,6 +2729,29 @@ class ControlPlane:
                                          "denials": lim.denials(run_id)})
             return True
 
+    def _suspend_stopped_run(self, run_id: str) -> Any:
+        """Checkpoint 27 (CP26-03): a run refused by the admission barrier on a path other than its endpoints (a model
+        reservation) is suspended at once, as the endpoints do (RejectionLimitSuspension.suspend: K2 T07, else the
+        T10 fail-safe); the caller holds the plane lock (BudgetControl.serial)."""
+        lim = self.rejection or RejectionLimitSuspension(self.engine, self.policy_engine,
+                                                         limit=DEFAULT_REJECTION_LIMIT, checkpoint=self._checkpoint_run)
+        return lim.suspend(run_id)
+
+    def suspend_expired_asks(self, project_id: str) -> list[str]:
+        """Checkpoint 27 (FR-POL-05, SRS: "the action shall wait (the run SUSPENDED if it cannot continue) until the
+        request is granted, denied or expires; expiry shall count as deny"): the plane's maintenance job ask_expiry
+        (asmh.sched.ask_waits.AskExpiry): an ASK of a RUNNING run of the project whose approval request EXPIRED or
+        was DENIED is logged as the run's DENY at once (counted toward its rejection limit), without waiting for the
+        run's next decision; a run still WAITING for it (its last own decision is that ASK, never answered) when it
+        expires cannot continue and is SUSPENDED (K2 T07, cause approval.ask, reason ASK_EXPIRED; a human resume
+        ends it), or, at its rejection limit, suspended by the limit. Returns the runs suspended."""
+        if self.policy_engine is None:
+            return []
+        from asmh.sched.ask_waits import AskExpiry
+        return AskExpiry(self.engine, self.policy_engine, self.approvals, checkpoint=self._checkpoint_run,
+                         stopped=lambda r: self._suspend_stopped_run(r) if self.run_admission is not None
+                         and self.run_admission.refusal_now(r) is not None else None).tick(project_id)
+
     def _checkpoint_run(self, run_id: str) -> Any:
         """The plane's run-checkpoint port for control-plane suspensions: `run_checkpoint` when composed, else the
         port the requirements consultation was given (C's run_checkpointer). None composed: Conflict (fail closed,
@@ -2799,6 +2835,8 @@ class ControlPlane:
         jobs.register("lease_reap", HEARTBEAT, lambda: self.leases.reap(project_id),
                       due=lambda now: self.leases.expiry_due(project_id, now))
         jobs.register("approval_expiry", 60.0, self.approvals.expire_due)
+        if self.policy_engine is not None:      # checkpoint 27 (FR-POL-05): an unanswered ASK's expiry, independently
+            jobs.register("ask_expiry", HEARTBEAT, lambda: len(self.suspend_expired_asks(project_id)))
         jobs.register("parked_effects", 60.0, lambda: self.escalate_parked_effects(project_id))    # checkpoint 23 B7
         jobs.register("approval_restale", 60.0, lambda: self.restale_approvals(project_id))   # cp22 Fpolicy-02
         if self.policy_engine is not None:
