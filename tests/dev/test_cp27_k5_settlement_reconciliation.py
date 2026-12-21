@@ -32,6 +32,13 @@ agent in its sandbox cannot). Probes below: ABSENT, EMPTY, OLDER COPY (rollback)
 METADATA, ALTERNATE PATH/ROOT. Residual (class level, named, not corrected): a writer holding the whole store can
 rewrite BOTH the settlement and the ledger record consistently (CP22-03 whole-store rollback / external anchor).
 
+CR-0028 (approved 2026-12-21 11:07:41 UTC, option A): the K5 usage record (draft.4 overlay) now CARRIES the settlement
+and its cost_usd IS the settled amount, so the interim's side record (record:usage_settlement) is no longer written and
+this file's checks apply to the one artifact (stronger: each record is bound to its OWN ledger reservation by id, not
+matched by amount). A 1h-tier write is now represented exactly and reconciles; a maximum-basis (uncertain) charge, an
+overrun, an unrecorded aggregate settlement, a superseded protocol, a record without a settlement and a call the
+producer could not record still fail and block paid runs. See tests/dev/test_cp27_cr0028_usage_settlement.py.
+
 Synthetic prices only (USD 1 / 5 per MTok); offline scripted upstreams; no provider call, no key, no spend."""
 from __future__ import annotations
 
@@ -140,6 +147,17 @@ def reconcile(w, run):
         return reconcile_run(ReadView(u), run)
 
 
+def records_of(w, run):
+    with w.store.read() as u:
+        return usage_records_of(ReadView(u), run)
+
+
+def reservations_of(w, run):
+    with w.store.read() as u:
+        return {p.entity_id: thaw(p.data) for p in u.projections.list("record:budget_reservation")
+                if p.data.get("run_id") == run and p.data.get("purpose") == "model"}
+
+
 def ledger_spend(w, run):
     with w.store.read() as u:
         return U.ledger_model_spend(ReadView(u), run)
@@ -157,8 +175,9 @@ def test_reviewer_probe_unit_figures():
 
 def test_reviewer_probe_end_to_end_report_uses_the_settled_amount(store):  # noqa: F811
     """1,000,000 tokens written at the 1h tier through the composed path. The eval-suite audit's ledger section (an
-    existing report) showed USD 1.25 (the K5 figure); it must show the settled USD 2.0 and fail the reconciliation
-    because the K5 record cannot represent the tier."""
+    existing report) showed USD 1.25 (the K5 figure); it must show the settled USD 2.0. CR-0028: the K5 record now
+    carries the tier and the settled amount, so the section reconciles exactly (the profile figure is kept apart as
+    the estimate)."""
     from asmh.evals.suite_audit import ledger_section
     w, ctl, run = world(store)
     big = body(ttl="1h", text="x" * 1_000_000, max_tokens=10)
@@ -168,18 +187,40 @@ def test_reviewer_probe_end_to_end_report_uses_the_settled_amount(store):  # noq
     with w.store.read() as u:
         sec = ledger_section(ReadView(u), PRJ, [run])
     assert sec["usage_usd"] == pytest.approx(settled, abs=1e-9), sec    # REPORT 1.25 -> settled 2.0
-    assert sec["ok"] is False and any("1h" in p for p in sec["problems"]), sec["problems"]
+    assert sec["runs"][run]["estimated_usage_usd"] == pytest.approx(1.25 + 5e-6, abs=1e-9), sec
+    rec, = records_of(w, run)
+    assert rec["tokens"]["input_cache_write_1h"] == 1_000_000 and rec["cost_usd"] == pytest.approx(settled, abs=1e-12)
+    assert sec["ok"] is True, sec["problems"]
 
 
 # ------------------------------------------------------------------------------------------ no silent drift (< 1%)
 def test_a_1h_write_inside_a_larger_run_is_not_silent_drift(store):  # noqa: F811
     """A 1h write of 1,000 tokens (gateway USD 0.00208, K5 USD 0.00133) beside a USD 0.30001 call: the aggregate
-    difference is 0.25% (< 1%), so reconcile_run answered ok on the old code. Each call is now exact."""
+    difference is 0.25% (< 1%), so reconcile_run answered ok on the old code. Each call is now exact: CR-0028 records
+    the settled 0.00208 itself (each record equals its own ledger reservation), and a record that says the profile
+    figure instead - consistent with itself, a drift of 0.25% of the run - is refused by the exact per-call check."""
     w, ctl, run = world(store)
     forward(w, ctl, run, [(body(), usage(inp=10, out=60_000)), (body(ttl="1h"), usage(w1=1000))])
     rc = reconcile(w, run)
+    assert rc.ok, rc.problems
+    res = reservations_of(w, run)
+    for r in records_of(w, run):                                     # exact, call by call, by reservation id
+        assert r["cost_usd"] == res[r["settlement"]["ledger_reservation_ref"]]["actual"]["cost_usd"]
+    w2, ctl2, run2 = world(store)
+    held = []
+    rec = RunUsageRecorder(w2.eng, ModelProfiles({PROFILE_REF: profile_doc()}))
+    forward(w2, ctl2, run2, [(body(), usage(inp=10, out=60_000)), (body(ttl="1h"), usage(w1=1000))], recorder=rec,
+            feed=lambda i, r: r if i == 0 else held.extend(r) or [])
+    k5 = rec._record(held[0], call_id=f"{run2}/2", run_id=run2, project_id=PRJ, role="builder",
+                     task_id=reservations_of(w2, run2)[held[0].ledger_reservation]["task_id"])
+    drift = {**k5, "cost_usd": k5["estimated_cost_usd"],
+             "settlement": {**k5["settlement"], "charged_usd": k5["estimated_cost_usd"]}}
+    w2.eng.put_record(U.USAGE_RECORD, "art_01JF00000000000000000000D1", drift, project_id=PRJ, actor=U.USAGE_ACTOR,
+                      idempotency_key="probe-drift")
+    rc = reconcile(w2, run2)
     assert rc.ok is False, rc                                         # old code: ok True (drift within 1%)
-    assert any("1h" in p and "cannot represent" in p for p in rc.problems), rc.problems
+    assert rc.by_account["PROJECT"]["relative_diff"] < 0.01           # ... the aggregate alone still hides it
+    assert any("is not the ledger's actual" in p for p in rc.problems), rc.problems
 
 
 def test_a_clean_run_reconciles_exactly_and_reports_the_settled_amount(store):  # noqa: F811
@@ -197,23 +238,31 @@ def test_a_clean_run_reconciles_exactly_and_reports_the_settled_amount(store):  
     assert len(recs) == len(sets) == 3 and rep["ok"] and rep["problems"] == []
     assert rep["total_cost_usd"] == pytest.approx(ledger_spend(w, run), abs=1e-12)
     assert rep["total_cost_usd"] == pytest.approx(sum(s["charged_usd"] for s in sets), abs=1e-12)
-    assert all(s["basis"] == "MEASURED" and s["representable"] for s in sets)
+    assert all(s["basis"] == "MEASURED" for s in sets) and all(U.record_problems(r) == [] for r in recs)
+    res = reservations_of(w, run)
+    assert {s["ledger_reservation_ref"] for s in sets} == set(res)    # one record per reservation, by id
 
 
-def test_a_report_from_k5_records_alone_is_not_authoritative(store):  # noqa: F811
-    """cost_report over K5 records without the settlements says its cost is the profile figure (not authoritative);
-    with them, the settled amount is the cost and an unrepresentable call is named."""
+def test_a_report_from_records_without_a_settlement_is_not_authoritative(store):  # noqa: F811
+    """CR-0028: a cost report over records that carry their settlement reports the settled amount (the 1h write is
+    represented; the profile figure is the estimate, USD 0.00075 lower); a record without a settlement (draft.3) is
+    never authoritative: the report says so and is not ok. (Interim: test_a_report_from_k5_records_alone_is_not_
+    authoritative, which needed a side record for every report.)"""
     w, ctl, run = world(store)
     forward(w, ctl, run, [(body(ttl="1h"), usage(w1=1000))])
     with w.store.read() as u:
         v = ReadView(u)
         recs, sets = usage_records_of(v, run), U.settlements_of(v, run)
-    alone = cost_report(recs)
-    assert alone["ok"] is False and alone["cost_basis"] == "K5_PROFILE_PRICING"
-    settled = cost_report(recs, settlements=sets)
-    assert settled["cost_basis"] == "GATEWAY_SETTLEMENT" and settled["ok"] is False
+    settled = cost_report(recs)
+    assert settled["cost_basis"] == "GATEWAY_SETTLEMENT" and settled["ok"] is True, settled["problems"]
     assert settled["total_cost_usd"] == pytest.approx(sets[0]["charged_usd"], abs=1e-12)
-    assert settled["total_cost_usd"] - settled["k5_total_cost_usd"] == pytest.approx(1000 * 0.75 / 1e6, abs=1e-12)
+    assert settled["total_cost_usd"] - settled["estimated_total_cost_usd"] == pytest.approx(1000 * 0.75 / 1e6,
+                                                                                            abs=1e-12)
+    legacy = {k: v for k, v in recs[0].items() if k not in ("settlement", "estimated_cost_usd")}
+    legacy.update(schema_version="1.0.0-draft.3", cost_usd=recs[0]["estimated_cost_usd"],
+                  tokens={k: recs[0]["tokens"][k] for k in U.TOKEN_KEYS})
+    alone = cost_report([legacy])
+    assert alone["ok"] is False and any("no gateway settlement" in p for p in alone["problems"]), alone
 
 
 # ------------------------------------------------------------------------- reservation vs settlement end to end
@@ -268,17 +317,18 @@ def test_an_open_or_recovered_reservation_fails_reconciliation(store):  # noqa: 
     assert not rc.ok and any("open" in p for p in rc.problems), rc.problems
     ctl.ledger.settle_orphans()
     rc = reconcile(w, run)
-    assert not rc.ok and any("no gateway settlement" in p for p in rc.problems), rc.problems
+    assert not rc.ok and any("on recovery has no usage record" in p for p in rc.problems), rc.problems
 
 
 # ------------------------------------------------------------------------------------------- trust-anchor probes
 def _settlement_projection(w, run):
+    """CR-0028: the call's settlement is in its K5 usage record (record:usage_record), the one artifact."""
     with w.store.read() as u:
-        return [p for p in u.projections.list(f"record:{U.SETTLEMENT_RECORD}") if p.data.get("run_id") == run]
+        return [p for p in u.projections.list(f"record:{U.USAGE_RECORD}") if p.data.get("run_id") == run]
 
 
 def _rewrite(w, p, data):
-    w.eng.put_record(U.SETTLEMENT_RECORD, p.entity_id, data, project_id=PRJ, actor=U.USAGE_ACTOR,
+    w.eng.put_record(U.USAGE_RECORD, p.entity_id, data, project_id=PRJ, actor=U.USAGE_ACTOR,
                      idempotency_key="probe-rewrite", expected_version=p.version)
 
 
@@ -288,7 +338,7 @@ def test_probe_absent_settlement(store):  # noqa: F811
     w, ctl, run = world(store)
     forward(w, ctl, run, [(body(), usage()), (body(), usage())], feed=lambda i, r: r if i == 0 else [])
     rc = reconcile(w, run)
-    assert not rc.ok and any("no gateway settlement" in p for p in rc.problems), rc.problems
+    assert not rc.ok and any("has no usage record" in p for p in rc.problems), rc.problems
 
 
 def test_probe_empty_settlement(store):  # noqa: F811
@@ -307,8 +357,9 @@ def test_probe_older_copy_rollback(store):  # noqa: F811
     w, ctl, run = world(store)
     forward(w, ctl, run, [(body(ttl="1h"), usage(w1=1000))])
     p = _settlement_projection(w, run)[0]
-    old = dict(thaw(p.data), usage_protocol="anthropic-messages/2023-06-01/asmh-cp24")
-    old["tokens"] = {**old["tokens"], "ephemeral_5m_input_tokens": 1000, "ephemeral_1h_input_tokens": 0}
+    old = thaw(p.data)
+    old["settlement"] = {**old["settlement"], "usage_protocol": "anthropic-messages/2023-06-01/asmh-cp24"}
+    old["tokens"] = {**old["tokens"], "input_cache_write_5m": 1000, "input_cache_write_1h": 0}
     _rewrite(w, p, old)
     rc = reconcile(w, run)
     assert not rc.ok and any("rewritten" in x for x in rc.problems) and any("superseded" in x or "protocol" in x
@@ -320,30 +371,38 @@ def test_probe_altered_together_with_its_own_metadata(store):  # noqa: F811
     amount, tier split, K5 cost and representability flag all agree with each other at the K5 figure USD 1.25-per-MTok
     rate. The ledger's own record of the gateway's charge (an independent writer) still says 2.0x: refused."""
     w, ctl, run = world(store)
-    forward(w, ctl, run, [(body(ttl="1h"), usage(w1=1000))], feed=lambda i, r: [])      # producer handed nothing
+    held = []
+    rec = RunUsageRecorder(w.eng, ModelProfiles({PROFILE_REF: profile_doc()}))
+    forward(w, ctl, run, [(body(ttl="1h"), usage(w1=1000))], recorder=rec,
+            feed=lambda i, r: held.extend(r) or [])                                     # producer handed nothing
+    k5 = rec._record(held[0], call_id=f"{run}/1", run_id=run, project_id=PRJ, role="builder",
+                     task_id=reservations_of(w, run)[held[0].ledger_reservation]["task_id"])
     k5_cost = (20 + 1000 * 1.25 + 12 * 5.0) / 1e6
-    forged = {"call_id": f"{run}/1", "run_id": run, "project_id": PRJ, "account": "PROJECT", "model": MODEL,
-              "status": 200, "usage_protocol": U._protocol_version(), "usage_status": "COMPLETE", "basis": "MEASURED",
-              "reserved_usd": 0.4, "charged_usd": k5_cost, "uncertain_usd": 0.0, "over_reservation": False,
-              "settlement_problem": "", "representable": True, "problems": [], "k5_cost_usd": k5_cost,
-              "tokens": {"input_tokens": 20, "output_tokens": 12, "cache_creation_input_tokens": 1000,
-                         "cache_read_input_tokens": 0, "ephemeral_5m_input_tokens": 1000,
-                         "ephemeral_1h_input_tokens": 0}}
-    w.eng.put_record(U.SETTLEMENT_RECORD, "art_01JF00000000000000000000F1", forged, project_id=PRJ,
+    forged = {**k5, "cost_usd": k5_cost, "estimated_cost_usd": k5_cost,
+              "tokens": {**k5["tokens"], "input_cache_write_5m": 1000, "input_cache_write_1h": 0},
+              "settlement": {**k5["settlement"], "charged_usd": k5_cost}}
+    assert U.record_problems(forged) == []                            # consistent with its own metadata
+    w.eng.put_record(U.USAGE_RECORD, "art_01JF00000000000000000000F1", forged, project_id=PRJ,
                      actor=U.USAGE_ACTOR, idempotency_key="probe-forge")
     rc = reconcile(w, run)
     assert not rc.ok and any("ledger" in x for x in rc.problems), rc.problems
 
 
 def test_probe_altered_price_input_with_its_own_digest(store):  # noqa: F811
-    """ALTERED price input: a profile pinned (with its own digest) at cache_write_per_mtok 2.0 makes the K5 figure of
-    a 1h write equal the settlement, but the record still cannot say WHICH tier (a 5m write would then be overstated):
-    the tier rule refuses it whatever the price says."""
+    """ALTERED price input: a profile pinned (with its own digest) at cache_write_per_mtok 2.0. CR-0028: the profile
+    prices only the informative estimate; the record's cost is still the gateway's settlement and its tier split
+    says WHICH tier, and the record pins the altered profile's digest (so the price input is visible). A record that
+    claims the profile figure as its cost while its estimate differs is refused."""
     w, ctl, run = world(store)
-    dear = ModelProfiles({PROFILE_REF: profile_doc({**gateway_pricing(PRICE), "cache_write_per_mtok": 2.0})})
-    forward(w, ctl, run, [(body(ttl="1h"), usage(w1=1000))], recorder=RunUsageRecorder(w.eng, dear))
-    rc = reconcile(w, run)
-    assert not rc.ok and any("1h" in x for x in rc.problems), rc.problems
+    dear_doc = profile_doc({**gateway_pricing(PRICE), "cache_write_per_mtok": 2.0})
+    dear = ModelProfiles({PROFILE_REF: dear_doc})
+    forward(w, ctl, run, [(body(ttl="5m"), usage(w5=1000))], recorder=RunUsageRecorder(w.eng, dear))
+    rec, = records_of(w, run)
+    assert rec["settlement"]["pricing"]["profile_digest"] == validate_profile(dear_doc)
+    assert rec["cost_usd"] == pytest.approx(ledger_spend(w, run), abs=1e-12)          # 5m at 1.25x: settled
+    assert rec["estimated_cost_usd"] > rec["cost_usd"]                                # the altered estimate
+    bad = {**rec, "cost_usd": rec["estimated_cost_usd"]}
+    assert any("not the settled amount" in x for x in U.record_problems(bad))
 
 
 def test_probe_alternate_root_settlement_of_another_run(store):  # noqa: F811
@@ -353,11 +412,11 @@ def test_probe_alternate_root_settlement_of_another_run(store):  # noqa: F811
     forward(w, ctl, run, [(body(), usage())])
     p = _settlement_projection(w, run)[0]
     moved = dict(thaw(p.data), run_id="run_01JF0000000000000000000ZZZ")
-    w.eng.put_record(U.SETTLEMENT_RECORD, "art_01JF00000000000000000000F2", moved, project_id=PRJ,
+    w.eng.put_record(U.USAGE_RECORD, "art_01JF00000000000000000000F2", moved, project_id=PRJ,
                      actor=U.USAGE_ACTOR, idempotency_key="probe-moved")
     _rewrite(w, p, {**thaw(p.data), "run_id": "run_01JF0000000000000000000ZZZ"})
     rc = reconcile(w, run)
-    assert not rc.ok and any("no gateway settlement" in x for x in rc.problems), rc.problems
+    assert not rc.ok and any("has no usage record" in x for x in rc.problems), rc.problems
     with w.store.read() as u:
         probs = U.paid_accounting_problems(ReadView(u))
     assert any("call id" in x for x in probs), probs
@@ -387,14 +446,20 @@ def _paid_build(p, tmp_path):
 
 
 def test_a_paid_run_is_not_authorized_after_an_unrepresentable_settlement(tmp_path):
-    """The first run's 1h write settled at 2.0x and its K5 record says 1.25x; when the run has ended, the plane
-    composes no PAID gateway for any further run (`[ACCOUNTING]`), before any credential, ledger or network."""
+    """CR-0028: a 1h write is now represented exactly and no longer blocks the next paid run. What a record still
+    cannot represent - a gateway charge that is not a finite number - leaves a usage gap: the plane composes no PAID
+    gateway for any further run (`[ACCOUNTING]`), before any credential, ledger or network."""
     p, w, run = _plane_world()
     forward(w, p.cp.budget, run, [(body(ttl="1h"), usage(w1=1000))])
     w.put("execution_run", run, "COMPLETED", {})
     build = _paid_build(p, tmp_path)
+    assert build({"run_id": "run_01JF0000000000000000000NXT"}).paid()
+    q, w2, run2 = _plane_world()
+    forward(w2, q.cp.budget, run2, [(body(ttl="1h"), usage(w1=1000))],
+            feed=lambda i, r: [dataclasses.replace(r[0], charged_usd=float("inf"))])
+    w2.put("execution_run", run2, "COMPLETED", {})
     with pytest.raises(PolicyDenied, match=r"\[ACCOUNTING\]"):        # old code: composed a paid gateway
-        build({"run_id": "run_01JF0000000000000000000NXT"})
+        _paid_build(q, tmp_path)({"run_id": "run_01JF0000000000000000000NXT"})
 
 
 def test_a_paid_run_is_authorized_after_a_clean_run_and_refused_when_its_settlement_is_absent(tmp_path):
@@ -408,16 +473,18 @@ def test_a_paid_run_is_authorized_after_a_clean_run_and_refused_when_its_settlem
     q, w2, run2 = _plane_world()
     forward(w2, q.cp.budget, run2, [(body(), usage())], feed=lambda i, r: [])
     w2.put("execution_run", run2, "COMPLETED", {})
-    with pytest.raises(PolicyDenied, match=r"\[ACCOUNTING\].*no gateway settlement"):
+    with pytest.raises(PolicyDenied, match=r"\[ACCOUNTING\].*has no usage record"):
         _paid_build(q, tmp_path)({"run_id": "run_01JF0000000000000000000NXT"})
 
 
 def test_settlement_figures_are_never_nan_in_the_store(store):  # noqa: F811
-    """A non-finite figure handed by the producer's caller is stored as null with the problem named (JSON never
-    carries NaN), so a later reader sees malformed, never a number."""
+    """A non-finite figure handed by the producer's caller never becomes a usage record (JSON never carries NaN): the
+    producer writes a usage gap naming the figure, so a later reader sees malformed, never a number."""
     w, ctl, run = world(store)
     forward(w, ctl, run, [(body(), usage())],
             feed=lambda i, r: [dataclasses.replace(r[0], charged_usd=float("nan"))])
-    s = _settlement_projection(w, run)[0].data
-    assert s["charged_usd"] is None and any("charged_usd" in x for x in s["problems"])
-    assert not any(isinstance(v, float) and math.isnan(v) for v in s.values())
+    assert _settlement_projection(w, run) == []
+    with w.store.read() as u:
+        gaps = [p.data for p in u.projections.list(f"record:{U.GAP_RECORD}") if p.data.get("run_id") == run]
+    assert len(gaps) == 1 and "charged_usd" in gaps[0]["reason"]
+    assert not any(isinstance(v, float) and math.isnan(v) for v in gaps[0].values())

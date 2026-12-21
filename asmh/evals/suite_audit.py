@@ -4,7 +4,7 @@ runtime's or caller's word.
 
 | AT | clause | check (per trial project, then over the suite) |
 |---|---|---|
-| AT-FR-CP-07 | ledger totals reconcile with model-gateway billing records within 1% | every run: the gateway's settlement (billing) records `record:usage_settlement` and K5 usage records `record:usage_record` against the budget ledger's settled model spend `record:budget_reservation` (asmh.api.usage.reconcile_run: 1% aggregate AND every call exactly, checkpoint 27 CP26-04); no reservation left open; suite totals within 1% |
+| AT-FR-CP-07 | ledger totals reconcile with model-gateway billing records within 1% | every run: the K5 usage records `record:usage_record`, each carrying the model gateway's settlement of its call (CR-0028: `cost_usd` is the settled amount), against the budget ledger's settled model spend `record:budget_reservation` (asmh.api.usage.reconcile_run: 1% aggregate AND every call exactly against its own ledger reservation); no reservation left open; suite totals within 1% |
 | AT-FR-RT-09 / AT-NFR-OB-01 | every run has a complete trace with the required attributes; trace completeness over the suite | asmh.api.telemetry.completeness over every task that ran and every run of the project (one tree per task, the run span under the root, every K1 section 9 attribute, a gen_ai.client span per run) |
 | AT-NFR-PF-02 | control-plane overhead under 10% of total run wall time on the suite | asmh.api.telemetry.overhead per run; the suite ratio is the sum of control-plane time over the sum of run wall time |
 | AT-FR-DT-02 | for every delivered digest a backward query reaches the approved requirement versions, and every MANDATORY requirement reaches PASS evidence | for every commit a record:verified_baseline of the project names (phase 1 delivers verified increments; RELEASE and deployment start in phase 4, so the delivered digest is the verified merged commit), TraceGraph.requirements_for(COMMIT) over VALIDATED links equals the project's approved requirement versions; every approved MANDATORY requirement's criteria each have a VALIDATED verifies link from CURRENT PASS evidence |
@@ -21,7 +21,7 @@ import math
 from typing import Any, Iterable, Mapping
 
 from asmh.api.api import (RECONCILE_TOLERANCE, OVERHEAD_LIMIT, completeness, ledger_model_spend, overhead,
-                          reconcile_run, settlements_of, usage_records_of)
+                          reconcile_run, usage_records_of)
 from asmh.core.api import ReadView, thaw
 
 RECORD = "eval_suite_audit"
@@ -40,20 +40,23 @@ def _runs(view: Any, project_id: str) -> dict[str, str]:
 
 
 def ledger_section(view: Any, project_id: str, runs: Iterable[str]) -> dict[str, Any]:
-    """Checkpoint 27 CP26-04: the usage figure is the gateway's SETTLED amount of each call (record:usage_settlement,
-    the model-gateway billing record), never the K5 records' profile figure (kept as `k5_usage_usd`); each run is
-    reconciled exactly by reconcile_run (every call against its own ledger reservation and K5 record), so a tier the
-    K5 record cannot represent fails the section even when the aggregate difference is under 1%."""
+    """CR-0028: the usage figure is each call's K5 usage record `cost_usd`, which IS the model gateway's settled
+    amount (the record carries the settlement); the profile figure is kept as `estimated_usage_usd` and never summed
+    as cost. Each run is reconciled exactly by reconcile_run (every record against its own ledger reservation), so an
+    uncertain, overrun, unrecorded (draft.3) or missing record fails the section even when the aggregate difference is
+    under 1%."""
     problems, rows, usage_total, ledger_total = [], {}, 0.0, 0.0
     for run in sorted(runs):
-        recs, sets = usage_records_of(view, run), settlements_of(view, run)
+        recs = usage_records_of(view, run)
         led = ledger_model_spend(view, run)
-        used = sum(float(s["charged_usd"]) for s in sets if isinstance(s.get("charged_usd"), (int, float))
-                   and not isinstance(s.get("charged_usd"), bool) and math.isfinite(s["charged_usd"]))
+        used = sum(float(r["cost_usd"]) for r in recs if isinstance(r.get("cost_usd"), (int, float))
+                   and not isinstance(r.get("cost_usd"), bool) and math.isfinite(r["cost_usd"]))
         usage_total, ledger_total = usage_total + used, ledger_total + led
-        rc = reconcile_run(view, run, tolerance=RECONCILE_TOLERANCE) if (recs or sets or led) else None
-        rows[run] = {"usage_usd": used, "k5_usage_usd": sum(float(r.get("cost_usd") or 0) for r in recs),
-                     "ledger_usd": led, "calls": len(recs), "settled_calls": len(sets), "ok": rc is None or rc.ok}
+        has_records = recs or any(p.data.get("run_id") == run for p in view.projections("record:usage_record"))
+        rc = reconcile_run(view, run, tolerance=RECONCILE_TOLERANCE) if (has_records or led) else None
+        rows[run] = {"usage_usd": used, "estimated_usage_usd": sum(float(r.get("estimated_cost_usd") or 0)
+                                                                   for r in recs),
+                     "ledger_usd": led, "calls": len(recs), "ok": rc is None or rc.ok}
         if rc is not None and not rc.ok:
             problems += [f"run {run}: {p}" for p in rc.problems]
     open_res = [p.entity_id for p in view.projections("record:budget_reservation")

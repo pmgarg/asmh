@@ -419,4 +419,5 @@ class RoutedGateway:
             tokens = maximum["tokens"]
         self.run_budget.ledger.settle(rid, {"tokens": tokens, "cost_usd": rec.charged_usd,
                                             "wall_seconds": time.monotonic() - t0})
+        rec.ledger_reservation = rid           # CR-0028: the K5 usage record names the reservation it settled
         return out

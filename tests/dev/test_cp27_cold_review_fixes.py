@@ -97,13 +97,16 @@ def test_the_static_scan_sees_put_record_in_and_put_entity_records(tmp_path):
     found, unresolved = record_types_written(pkg, machines)
     assert unresolved == [] and set(found) == {"probe_stop", "probe_ack"} and set(machines) == {"task"}
     found, unresolved = record_types_written(REPO / "asmh")
-    assert {"run_admission_stop", "owner_decision_ack", "usage_settlement"} <= set(found) <= set(RECORD_CLASSES)
+    # CR-0028: the interim's record:usage_settlement is no longer written (the K5 usage record carries the settlement);
+    # the producer's usage gap is the record type it writes beside usage_record
+    assert {"run_admission_stop", "owner_decision_ack", "usage_gap", "usage_record"} <= set(found) <= set(RECORD_CLASSES)
 
 
 def test_usage_settlement_is_written_on_a_data_protected_plane(dp_plane):  # noqa: F811
     """End to end on a plane composed with data protection: B's RoutedGateway forwards two model calls of a running
-    task, reserving and settling on A's ledger, and the usage producer persists each call's K5 usage record and its
-    gateway settlement. Before: 'unclassified write refused: record:usage_settlement'."""
+    task, reserving and settling on A's ledger, and the usage producer persists each call's K5 usage record carrying
+    its gateway settlement (CR-0028), and a usage gap for a call it cannot record. Before: 'unclassified write
+    refused: record:usage_settlement'."""
     from asmh.api.api import reconcile_run
     from asmh.core.api import ReadView
     from asmh.api import usage as U
@@ -121,6 +124,12 @@ def test_usage_settlement_is_written_on_a_data_protected_plane(dp_plane):  # noq
         sets = U.settlements_of(v, run)
         rc = reconcile_run(v, run)
     assert len(sets) == 2 and rc.ok, rc.problems
+    import dataclasses
+    forward(w, p.cp.budget, run, [(body(), usage())],
+            feed=lambda i, r: [dataclasses.replace(r[0], charged_usd=float("nan"))])
+    with p.store.read() as u:
+        gaps = [g for g in u.projections.list(f"record:{U.GAP_RECORD}") if g.data.get("run_id") == run]
+    assert len(gaps) == 1 and "charged_usd" in gaps[0].data["reason"]
 
 
 def test_owner_decision_ack_is_written_on_a_data_protected_plane(plane):  # noqa: F811

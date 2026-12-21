@@ -75,6 +75,9 @@ _EVIDENCE_AUDIT += ("start_tree",)
 # the gateway settlement of a forwarded model call (asmh.api.usage): unclassified, each was refused on a protected
 # plane (the stop record's refusal rolled the limit-reaching DENY back, so the run never reached its limit)
 _EVIDENCE_AUDIT += ("run_admission_stop", "owner_decision_ack", "usage_settlement")
+# CR-0028: a reserved model call the usage producer could not record as a K5 usage record, and why (asmh.api.usage);
+# record:usage_settlement above stays classified for the stores the checkpoint 27 interim wrote it to
+_EVIDENCE_AUDIT += ("usage_gap",)
 RECORD_CLASSES: Mapping[str, str] = {
     **{n: "SPEC" for n in _SPEC}, **{n: "PROMPT_TRACE" for n in _PROMPT_TRACE},
     **{n: "PROJECT_MEMORY" for n in _PROJECT_MEMORY}, **{n: "TEST_DATA" for n in _TEST_DATA},

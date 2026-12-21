@@ -2195,17 +2195,18 @@ class ControlPlane:
         return build
 
     def require_paid_accounting(self, run_id: Any = None) -> None:
-        """Checkpoint 27 CP26-04 (fail-closed interim until the K5 usage-record CR): the gateway's settled amount is
-        the authoritative cost and the K5 usage record cannot represent every settlement (a 1h cache-write tier, a
-        maximum-basis charge and its uncertainty, an overrun). A PAID run's gateway is composed only while every
-        settlement on this plane is representable and every ended run reconciles exactly with its ledger
-        reservations (asmh.api.usage.paid_accounting_problems); PolicyDenied `[ACCOUNTING]` otherwise."""
+        """CR-0028 (LLD C17.4 as amended; the checkpoint 27 CP26-04 interim's paid-run check, kept): the K5 usage
+        record carries the gateway's settlement and its cost IS the settled amount. A PAID run's gateway is composed
+        only while every usage record on this plane is a clean settlement (not UNRECORDED, uncertain, overrun, with
+        its aggregate settlement recorded, under the pinned protocol, write-once and bound to its run), no reserved
+        call went unrecorded (record:usage_gap) and every ended run reconciles exactly with its ledger reservations
+        (asmh.api.usage.paid_accounting_problems); PolicyDenied `[ACCOUNTING]` otherwise, until the owner resolves it."""
         from asmh.api.api import paid_accounting_problems
         with self.store.read() as u:
             problems = paid_accounting_problems(ReadView(u))
         if problems:
             raise PolicyDenied(f"[ACCOUNTING] no paid run is authorized (run {run_id!r}): the plane's model spend does "
-                               f"not reconcile exactly with its K5 usage records ({len(problems)} problem(s)): "
+                               f"not reconcile exactly with its K5 usage records (CR-0028) ({len(problems)} problem(s)): "
                                + "; ".join(problems[:5])[:2000])
 
     def model_inventory(self, project_id: str) -> Any:

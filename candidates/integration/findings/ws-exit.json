@@ -3930,11 +3930,14 @@
    ],
    "root_cause": "The gateway settles cache writes per TTL tier, maximum-basis charges and overruns; the K5 usage record has one cache-write field priced at the profile rate, so its cost_usd was not the cost and differences under the 1% aggregate tolerance passed silently.",
    "builder_status": "CORRECTED",
-   "correction": "record:usage_settlement written once per reserved call; reports use the settled amount (K5-only reports marked not authoritative); reconcile_run checks every call exactly against its ledger reservation and K5 record; paid gateways are refused while any accounting problem exists. K5 schema change is a CR draft (cp27/CR-DRAFT-cp27-k5-usage-settlement.md).",
+   "correction": "CR-0028 (owner decision 2026-12-21 11:07:41 UTC, option A): the K5 usage record (draft.4 overlay, governance/change-requests/CR-0028.usage-record-settlement.overlay.json, runtime copy asmh/core/overlays/) carries a required settlement and the per-tier cache-write split; cost_usd is the gateway's settled amount, estimated_cost_usd informative. One record per reserved call (MEASURED and MAXIMUM), bound to its own ledger reservation by id; the interim's record:usage_settlement is no longer written and its exact per-call rule is the CR's acceptance check (settlement_problems); unrecordable calls leave a record:usage_gap; draft.3 records are read as settlement.basis UNRECORDED; reports and the suite audit read cost_usd; paid gateways are refused while any accounting problem exists.",
    "code": [
     "asmh/api/usage.py",
     "asmh/evals/suite_audit.py",
-    "asmh/sched/composition.py"
+    "asmh/sched/composition.py",
+    "asmh/schemas/overlays.py",
+    "asmh/security/gateway.py",
+    "asmh/security/model_routes.py"
    ],
    "commits": [
     "7645e0d"
@@ -3943,7 +3946,7 @@
     "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_reviewer_probe_unit_figures",
     "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_reviewer_probe_end_to_end_report_uses_the_settled_amount",
     "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_a_1h_write_inside_a_larger_run_is_not_silent_drift",
-    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_a_report_from_k5_records_alone_is_not_authoritative",
+    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_a_report_from_records_without_a_settlement_is_not_authoritative",
     "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_an_over_reserved_maximum_settlement_fails_reconciliation",
     "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_a_settlement_above_its_reservation_fails_reconciliation",
     "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_a_malformed_or_unrecorded_gateway_settlement_fails_reconciliation",
@@ -3955,21 +3958,45 @@
     "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_probe_altered_price_input_with_its_own_digest",
     "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_probe_alternate_root_settlement_of_another_run",
     "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_a_paid_run_is_not_authorized_after_an_unrepresentable_settlement",
-    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_settlement_figures_are_never_nan_in_the_store"
+    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_settlement_figures_are_never_nan_in_the_store",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_reviewer_probe_the_k5_record_of_a_1h_write_costs_the_settled_amount",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_a_long_context_call_costs_the_long_tier",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_every_reserved_call_has_one_k5_record_even_at_the_maximum",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_a_legacy_record_without_a_settlement_is_unrecorded_and_never_reconciles",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_a_paid_run_is_refused_while_a_call_could_not_be_recorded_even_in_flight",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_overlay_schema_refuses_each_malformed_new_field",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_the_overlay_applies_only_to_the_frozen_base_it_names",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_a_record_whose_cost_is_not_its_settlement_is_refused_and_reported",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_an_overrun_and_an_unrecorded_aggregate_settlement_are_carried_and_reported",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_the_record_token_count_is_the_ledger_token_count",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_probe_absent_record",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_probe_empty_record",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_probe_older_copy_rollback",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_probe_altered_together_with_its_own_metadata",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_probe_alternate_root_reservation_of_another_run",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_two_records_may_not_claim_one_reservation"
    ],
    "positive_tests": [
     "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_a_clean_run_reconciles_exactly_and_reports_the_settled_amount",
-    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_a_paid_run_is_authorized_after_a_clean_run_and_refused_when_its_settlement_is_absent"
+    "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_a_paid_run_is_authorized_after_a_clean_run_and_refused_when_its_settlement_is_absent",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_a_paid_run_is_authorized_after_a_measured_1h_run_and_refused_after_an_uncertain_charge",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_overlay_schema_accepts_a_settled_record_and_the_frozen_schema_does_not",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_the_runtime_overlay_is_the_approved_overlay_and_the_cr_record_names_it",
+    "tests/dev/test_cp27_cr0028_usage_settlement.py::test_reports_and_the_suite_audit_read_the_settled_cost"
    ],
    "production_evidence": [
     {
      "kind": "COMPOSED_TEST",
      "ref": "tests/dev/test_cp27_k5_settlement_reconciliation.py::test_reviewer_probe_unit_figures"
+    },
+    {
+     "kind": "COMPOSED_TEST",
+     "ref": "tests/dev/test_cp27_cr0028_usage_settlement.py::test_a_paid_run_is_authorized_after_a_measured_1h_run_and_refused_after_an_uncertain_charge"
     }
    ],
-   "pre_fix_evidence": "19f0ee5: REPORT_COST 1.25 vs GATEWAY 2.0; end-to-end report assert 1.250005 == 2.000005; 1h write inside a larger run reconciled ok (relative diff 0.00248); paid run DID NOT RAISE PolicyDenied.",
+   "pre_fix_evidence": "19f0ee5: REPORT_COST 1.25 vs GATEWAY 2.0; end-to-end report assert 1.250005 == 2.000005; 1h write inside a larger run reconciled ok (relative diff 0.00248); paid run DID NOT RAISE PolicyDenied. CR-0028 (f011efc): 1h record cost 1.250005 vs settled 2.000005; long-context record 0.00035 vs 0.0007; maximum-basis call had no record (1 == 2); a draft.3 record with its side settlement reconciled ok; a paid run after a measured 1h run was refused [ACCOUNTING].",
    "limitations": [
-    "Checkpoint 27 (builder): fail-closed interim only; any 1h-tier write, maximum-basis charge, overrun or orphan settlement blocks later paid runs on that plane until the K5 CR is decided; a whole-store writer could rewrite settlement and ledger together (CP22-03)."
+    "Checkpoint 27 round 2 (builder, CR-0028): any maximum-basis (uncertain) charge, overrun, unrecorded aggregate settlement, unrecordable call, recovered or orphan reservation, or draft.3 (UNRECORDED) record still blocks later paid runs on that plane (no owner resolution mechanism in code); price_table_digest is recorded, not re-derived; a whole-store writer could rewrite a record and its ledger reservation together (CP22-03)."
    ],
    "equivalent_search": "See the checkpoint 27 report section for this finding (each call site safe / fixed / named residual).",
    "review_source": "Review record: /mnt/project-files/sdlc-harness/impl/phase1-review/checkpoint-26-re-review-result.md (owner upload 2026-12-21 06:30 UTC, ASMH_Phase1_Checkpoint26_Independent_Review.md)"

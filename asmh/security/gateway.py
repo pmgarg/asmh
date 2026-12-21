@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import contextvars
 import functools
+import hashlib
 import http.client
 import json
 import socket
@@ -127,6 +128,11 @@ class UsageRecord:
     basis: str = ""
     usage_protocol: str = ""
     settlement_problem: str = ""
+    # CR-0028 (K5 usage record carries the settlement): the digest of the price entry that settled the call
+    # (price_table_digest) and A's budget-ledger reservation it settled (set by B's RoutedGateway right after the
+    # ledger settled it; "" when no run budget reserved for the call)
+    price_table_digest: str = ""
+    ledger_reservation: str = ""
 
 
 class Budget:
@@ -211,6 +217,16 @@ def request_ttl_tiers(body: bytes) -> frozenset | None:
         elif isinstance(x, list):
             stack.extend(x)
     return frozenset(tiers) if tiers else None
+
+
+def price_table_digest(model: str, price: Price) -> str:
+    """CR-0028: the digest of the gateway price entry that settles a call (base rates, long-context tier, cache-read
+    factor and both cache-write TTL factors), pinned in the call's K5 usage record."""
+    entry = {"model": model, "input_per_mtok": price.input_per_mtok, "output_per_mtok": price.output_per_mtok,
+             "long_input_per_mtok": price.long_input_per_mtok, "long_output_per_mtok": price.long_output_per_mtok,
+             "long_above_tokens": price.long_above_tokens, "cache_read_factor": price.cache_read_factor,
+             "cache_write_factor_5m": CACHE_WRITE_FACTOR, "cache_write_factor_1h": CACHE_WRITE_FACTOR_1H}
+    return "sha256:" + hashlib.sha256(json.dumps(entry, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def worst_case_usd(body: bytes, max_tokens: int, price: Price) -> float:
@@ -1282,7 +1298,8 @@ class ModelGateway:
                                   refused=f"upstream: {type(e).__name__}",
                                   usage_status=TRANSPORT_ERROR, usage_problem=f"transport: {type(e).__name__}",
                                   uncertain_usd=charged, basis=MAXIMUM, usage_protocol=PROTOCOL.version,
-                                  settlement_problem=problem), sink)
+                                  settlement_problem=problem, price_table_digest=price_table_digest(model, price)),
+                      sink)
             return 502, "application/json", json.dumps({"error": {"type": "gateway_upstream_error",
                                                                   "message": type(e).__name__}}).encode()
         # checkpoint 23 CP22-01: below the maximum only on COMPLETE usage; otherwise the maximum (or the valid
@@ -1305,7 +1322,8 @@ class ModelGateway:
         self._log(UsageRecord(time.time(), path, model, status, reserve, charged, usage_reported=verdict.complete,
                               over_reservation=charged > reserve + 1e-12, usage_status=verdict.status,
                               usage_problem=verdict.reason, uncertain_usd=round(uncertain, 12), basis=basis,
-                              usage_protocol=PROTOCOL.version, settlement_problem=problem, **figures), sink)
+                              usage_protocol=PROTOCOL.version, settlement_problem=problem,
+                              price_table_digest=price_table_digest(model, price), **figures), sink)
         return status, ctype, rbody
 
     def _settle_authority(self, authority: "Authority | None", ticket: str | None, charged: float,
