@@ -23,7 +23,7 @@ never show less spend than before it and the reserved headroom is not lost forev
 from __future__ import annotations
 
 import hashlib
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from asmh.core.frozen import thaw
 from asmh.core.interfaces import Conflict, NotFound, PolicyDenied, ValidationError
@@ -155,8 +155,13 @@ def _exhausted(acc: Mapping[str, Any]) -> bool:
 class BudgetLedger:
     """C02.5. `reserve` before a call, then `settle` (actual figures) or `release` (call not made)."""
 
-    def __init__(self, engine: Any):
+    def __init__(self, engine: Any, *, admission: Callable[[Any, str], None] | None = None):
         self.engine = engine
+        # checkpoint 27 (CP26-03, FR-POL-08): the control plane's run admission barrier, evaluated INSIDE every
+        # reservation's committing transaction (admission(view, run_id) raises to refuse): a run that is stopped (its
+        # rejection limit reached, its limit binding refused) gets no new reservation, whatever composed the gateway.
+        # Settling or releasing an existing reservation is not an admission and is never refused.
+        self.admission = admission
 
     def _run_and_task(self, u_view, run_id: str):
         run = u_view.projection("execution_run", run_id)
@@ -183,6 +188,8 @@ class BudgetLedger:
             r, t = self._run_and_task(view, run_id)
             if r.state not in ("REQUESTED", "NEGOTIATING", "STARTING", "RUNNING", "RESUMING"):
                 raise Conflict(f"run {run_id} is {r.state}: no new spend")
+            if self.admission is not None:          # CP26-03: the run admission barrier, in this transaction
+                self.admission(view, run_id)
             proj = view.projection("project", pid)
             pacc = _open(view, "project", pid, _limits(None if proj is None else proj.data.get("budget")), pid)
             racc = _open(view, "run", run_id, _limits(t.data.get("budget")), pid)

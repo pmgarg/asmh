@@ -21,7 +21,7 @@ If the log write fails the decision is not returned (the enforcement point raise
 from __future__ import annotations
 
 import copy
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import re
 import threading
 import time
@@ -68,6 +68,31 @@ def worst_of(*decisions: Mapping[str, Any] | None) -> Mapping[str, Any]:
     return min(ds, key=lambda d: RANK[d["decision"]])
 
 
+@dataclass(frozen=True)
+class RunDecision:
+    """One logged decision of a run (checkpoint 27): its log position and what it decided for which scope."""
+    seq: int
+    decision_id: str
+    decision: str
+    action_type: str
+    target: str | None
+    params_digest: str
+    bundle_digest: str
+    reasons: tuple[str, ...]
+    stage: str
+
+    @classmethod
+    def of(cls, payload: Mapping[str, Any], seq: int) -> "RunDecision":
+        inp = payload.get("input_redacted") if isinstance(payload.get("input_redacted"), Mapping) else {}
+        action = inp.get("action") if isinstance(inp.get("action"), Mapping) else {}
+        target = action.get("target") if isinstance(action.get("target"), str) else None
+        enf = payload.get("enforcement") if isinstance(payload.get("enforcement"), Mapping) else {}
+        return cls(int(seq), str(payload.get("decision_id", "")), str(payload.get("decision", "")),
+                   str(payload.get("action_type", "")), target, str(payload.get("params_digest", "")),
+                   str(payload.get("bundle_digest", "")), tuple(str(r) for r in payload.get("reasons") or ()),
+                   str(enf.get("stage", "unknown")))
+
+
 def _ts(now: datetime) -> str:
     now = now.astimezone(timezone.utc)
     return now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z"
@@ -86,22 +111,34 @@ class PolicyEngine:
         self._decision_validator = k5().validator("policy/decision.schema.json")
         self._lock = threading.Lock()
         self._denied: dict[tuple[str, str, str], int] = {}
+        # checkpoint 27 (CP26-03, FR-POL-05): every logged decision of a run, in log order (RunDecision), so that the
+        # control plane can see what a run is waiting for without scanning the log
+        self._runs: dict[str, list[RunDecision]] = {}
+        # checkpoint 27 (CP26-03, FR-POL-08): the control plane's run admission barrier (asmh.sched RunAdmission),
+        # composed by the ControlPlane over this engine's store. It is evaluated INSIDE the decision log's transaction:
+        # `in_decision_log(uow, run_id, denials=...)` -> the reason the run is stopped (or None), and
+        # `after_denial(uow, run_id, denials=..., decision_id=...)` records the run's write-once stop flag in the SAME
+        # transaction as the DENY that reaches its limit. None: no barrier composed (a bare engine).
+        self.run_admission: Any = None
         self._seq = 0                                      # the last log sequence folded into the index
         with self._lock, store.read() as u:                # build the no-retry index from the durable log
             self._catch_up(u)
 
     # ------------------------------------------------------------------ index of prior denials (FR-POL-08)
-    def _note(self, payload: Mapping[str, Any]) -> None:
+    def _note(self, payload: Mapping[str, Any], seq: int = 0) -> None:
         if payload.get("decision") == "DENY" and payload.get("run_id"):
             k = (payload["run_id"], payload["action_type"], payload["params_digest"])
             self._denied[k] = self._denied.get(k, 0) + 1
+        run = payload.get("run_id")
+        if isinstance(run, str) and run:
+            self._runs.setdefault(run, []).append(RunDecision.of(payload, seq))
 
     def _catch_up(self, u: Any) -> None:
         """cp22 Fpolicy-03 (b): fold every policy.decided event the durable log gained since the last fold, whoever
         wrote it (another engine object or process on the same store), into the index. Caller holds self._lock."""
         for ev in u.events.since(self._seq):
             if ev.type == "policy.decided":
-                self._note(ev.payload)
+                self._note(ev.payload, ev.seq)
             self._seq = max(self._seq, ev.seq)
 
     def refresh(self) -> None:
@@ -113,7 +150,23 @@ class PolicyEngine:
         return self._denied.get((run_id, action_type, params_digest), 0) if run_id else 0
 
     def run_denials(self, run_id: str) -> int:
-        return sum(n for (r, _, _), n in self._denied.items() if r == run_id)
+        # a snapshot of the index (another thread may be folding a decision in: never iterate the live dict)
+        return sum(n for (r, _, _), n in list(self._denied.items()) if r == run_id)
+
+    def run_decisions(self, run_id: str) -> list["RunDecision"]:
+        """Checkpoint 27: the run's logged decisions, oldest first, as of the last refresh."""
+        return list(self._runs.get(run_id, ()))
+
+    def admission_refusal(self, run_id: str | None) -> str | None:
+        """Checkpoint 27 (CP26-03): why the run may not be admitted to any new action now (its stop flag, a refused
+        limit binding, its denials at its limit), from the composed run admission barrier over the durable log
+        brought up to date first; None when it may, or when no barrier is composed (the PEP then applies its own
+        count)."""
+        adm = self.run_admission
+        if not run_id or adm is None:
+            return None
+        self.refresh()
+        return adm.refusal_now(run_id, denials=self.run_denials(run_id))
 
     # ------------------------------------------------------------------ decide
     def deadline_s(self) -> float:
@@ -332,11 +385,27 @@ class PolicyEngine:
                         payload = {**payload, "decision": "DENY", "reasons": out["reasons"],
                                    "enforcement": enforcement("history")}
                         draft = replace(draft, payload=payload)
+                    adm = self.run_admission if isinstance(run_id, str) and run_id else None
+                    # checkpoint 27 (CP26-03, FR-POL-08): the run admission barrier, decided in THIS transaction: a
+                    # stopped run (its stop flag, its limit binding refused, its denials at its limit) gets no ALLOW,
+                    # MODIFY, ASK or DEFER logged, so no path that executes only on a logged decision can act for it
+                    stop = adm.in_decision_log(uow, run_id, denials=self.run_denials(run_id)) if adm else None
+                    if stop and out["decision"] != "DENY":
+                        out = {"decision_id": out["decision_id"], "decision": "DENY",
+                               "reasons": ["rejection_limit_reached"], "obligations": [],
+                               "params_digest": out["params_digest"], "bundle": out["bundle"]}
+                        payload = {**payload, "decision": "DENY", "reasons": out["reasons"],
+                                   "enforcement": enforcement("history")}
+                        draft = replace(draft, payload=payload)
                     ev = uow.events.append(draft)
+                    if adm is not None and payload["decision"] == "DENY":
+                        # the DENY that reaches the run's limit and the run's stop flag commit together or not at all
+                        adm.after_denial(uow, run_id, denials=self.run_denials(run_id) + 1,
+                                         decision_id=out["decision_id"])
             except ValidationError:
                 raise
             except Exception as e:  # noqa: BLE001 - log unavailable: the caller must not execute
                 raise Unavailable(f"decision log write failed: {e}") from e
-            self._note(payload)
+            self._note(payload, ev.seq)
             self._seq = max(self._seq, ev.seq)
         return out
