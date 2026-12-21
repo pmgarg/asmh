@@ -403,21 +403,28 @@ def test_fpolicy08_customer_data_is_refused_while_protection_is_not_proved(w):
     """Probe P9. Pre-fix: with data_protection_problems() non-empty (this volume is not dm-crypt) a CUSTOMER_DATA
     record and a ProtectedStore CUSTOMER_DATA write were accepted."""
     assert w.p.cp.data_protection_problems()                            # real encryption check: not proved here
-    with pytest.raises(PolicyDenied, match="not proved"):
+    # CR-0029 R3-a: in phase 1 the state store and the protected store refuse CUSTOMER_DATA whatever the protection
+    # status (before the data-protection gate is consulted); the gate itself is observed directly
+    with pytest.raises(PolicyDenied, match="phase 1"):
         w.p.eng.put_record("note", new_id("art"), {"project_id": w.a, "data_class": "CUSTOMER_DATA",
                                                    "text": "jane@example.com"},
                            project_id=w.a, actor=_svc(), idempotency_key="cust")
-    with pytest.raises(PolicyDenied, match="not proved"):
+    with pytest.raises(PolicyDenied, match="phase 1"):
         w.dp.store.write(w.a, "CUSTOMER_DATA", b"customer row")
+    with pytest.raises(PolicyDenied, match="not proved"):
+        w.dp.store.sensitive_gate("CUSTOMER_DATA")
     w.p.eng.put_record("note", new_id("art"), {"project_id": w.a, "text": "synthetic"}, project_id=w.a,
                        actor=_svc(), idempotency_key="syn")             # other classes go on
     assert w.p.cp.data_protection_problems(encryption_status=OK_ENC) == []
     with pytest.raises(PolicyDenied, match="not proved"):   # fix wave 2: a per-call stand-in never opens the gate
-        w.dp.store.write(w.a, "CUSTOMER_DATA", b"customer row")
+        w.dp.store.sensitive_gate("CUSTOMER_DATA")
     w.dp.encryption_status = OK_ENC                         # the COMPOSED check port proves it
     assert w.p.cp.data_protection_problems() == []
-    rid = w.dp.store.write(w.a, "CUSTOMER_DATA", b"customer row")       # proved: accepted
-    assert w.dp.store.read(w.a, rid) == b"customer row"
+    w.dp.store.sensitive_gate("CUSTOMER_DATA")              # the gate opens on the composed check only
+    with pytest.raises(PolicyDenied, match="phase 1"):      # CR-0029: proved, still refused in phase 1 (stronger)
+        w.dp.store.write(w.a, "CUSTOMER_DATA", b"customer row")
+    rid = w.dp.store.write(w.a, "TEST_DATA", b"synthetic customer row")
+    assert w.dp.store.read(w.a, rid) == b"synthetic customer row"
 
 
 # ------------------------------------------------------------------------------------------- Fpolicy-09

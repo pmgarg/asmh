@@ -79,7 +79,10 @@ DECISION_FORMAT = "asmh-owner-decision/1"
 MAX_TTL_S = 24 * 3600                       # an exported request is answerable for one day at most
 DEFAULT_TTL_S = 24 * 3600
 STAKEHOLDER_MAP, REQUIREMENT_REVIEW = "stakeholder-map", "requirement-review"
-KINDS = (STAKEHOLDER_MAP, REQUIREMENT_REVIEW)
+# CR-0029 (owner decision 2026-12-21): the owner's signed data-admission statement of a project (the packet is the
+# plane's ControlPlane.data_admission_packet; the delivered decision is the signed statement admit_project_data takes)
+DATA_ADMISSION = "data-admission"
+KINDS = (STAKEHOLDER_MAP, REQUIREMENT_REVIEW, DATA_ADMISSION)
 _ID = re.compile(r"^odr-[0-9a-f]{32}$")
 _RUNNER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 _TS = "%Y-%m-%dT%H:%M:%SZ"
@@ -102,6 +105,9 @@ def _now(now: datetime | None) -> datetime:
 
 def _signer_roles(kind: str) -> tuple[str, ...]:
     from asmh.req.api import MAP_SIGNER_ROLES, REVIEW_SIGNER_ROLES
+    if kind == DATA_ADMISSION:
+        from asmh.core.api import DATA_ADMISSION_SIGNER_ROLES
+        return DATA_ADMISSION_SIGNER_ROLES
     return MAP_SIGNER_ROLES if kind == STAKEHOLDER_MAP else REVIEW_SIGNER_ROLES
 
 
@@ -120,6 +126,10 @@ def scope_of(kind: str, packet: Mapping[str, Any]) -> dict:
             raise ValidationError("not a requirement review packet with an open ask")
         return {"project_id": p["project_id"], "review_id": p["review_id"], "set_digest": p["set_digest"],
                 "binding": p["binding"], "ask": p["ask"], "items_digest": record_digest(sorted(p["items"]))}
+    if kind == DATA_ADMISSION:
+        from asmh.core.api import check_data_packet
+        st = check_data_packet(p)
+        return {"project_id": st["project_id"], "statement_digest": p["statement_digest"]}
     raise ValidationError(f"unknown decision kind {kind!r} (one of {list(KINDS)})")
 
 
@@ -208,6 +218,11 @@ def seal(request: Mapping[str, Any], inner: Mapping[str, Any], credential: Any, 
 
 def _verify_inner(kind: str, packet: Mapping[str, Any], inner: Any, trust: Any) -> dict:
     from asmh.req.api import verify_review_decision, verify_stakeholder_map
+    if kind == DATA_ADMISSION:
+        from asmh.core.api import check_data_packet, verify_data_statement
+        st = check_data_packet(packet)
+        body = verify_data_statement(inner, trust, expect=st)       # every statement field is the exported packet's
+        return dict(body["attested_by"])
     if kind == STAKEHOLDER_MAP:
         body = verify_stakeholder_map(inner, trust, project_id=packet["project_id"])
         if thaw(body["map"]) != thaw(packet["map"]):
@@ -1004,7 +1019,7 @@ def delivery_escalations(ledger: Any, under: Any) -> list[dict]:
 
 __all__ = ["CONSUMED", "DECISION_FORMAT", "DELIVERED", "ESCALATED", "ESC_DELIVERED", "ESC_NOT_DELIVERED",
            "ESC_UNPROVEN", "JOURNAL_FORMAT", "KINDS", "MAX_TTL_S", "PUBLISHED", "RECEIPT_FORMAT", "RECORDED", "REQUEST_FORMAT",
-           "REQUIREMENT_REVIEW", "STAKEHOLDER_MAP",
+           "REQUIREMENT_REVIEW", "STAKEHOLDER_MAP", "DATA_ADMISSION",
            "ESC_NOT_APPLIED", "DeliveryEscalation", "build_request", "check_request", "confirm_with_request",
            "delivery_escalations", "delivery_status",
            "import_decision", "output_bytes", "scope_of", "seal", "summary_lines"]

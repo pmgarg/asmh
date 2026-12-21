@@ -776,6 +776,10 @@ class ControlPlane:
         self._anchored_at: float | None = None  # F-core-01 (cp23): plane-clock time of this process's last anchor
         self._placement_checked = False         # Fcore-07: the state store's placement was audited
         self._require_store_placement()
+        # CR-0029: the governance phase profile is checked when the plane starts (and again at every admission and
+        # use): a profile that is absent, altered or an older copy refuses every data admission of this plane
+        from asmh.core.api import phase_profile_problem
+        self.phase_profile_problem_at_start = phase_profile_problem()
         # CP19-01 pi-runtime drill: the ONE process-wide lock every control-plane mutation of a channel request
         # thread and every conductor turn runs under (PlaneLock)
         self.mutations = PlaneLock(check_order=self.lock_order_check)
@@ -2278,53 +2282,84 @@ class ControlPlane:
             req = _replace(req, data_classes=frozenset(req.data_classes) | classes)
         return req, risk
 
-    # ------------------------------------------------------------------ CP26-02: phase data admission (CR-0025)
-    def admit_project_data(self, project_id: str, *, provenance: str, dataset: Mapping[str, Any],
-                           by: Mapping[str, Any]) -> dict[str, Any]:
-        """CR-0025 (owner decision 2026-12-20: "Maintain the synthetic/public-data-only restriction throughout Phase 1"),
-        checkpoint 27 CP26-02: the project's data are admitted to the runtime phase by a HUMAN OWNER of the project,
-        who attests their provenance (`provenance`: SYNTHETIC_FIXTURE or PUBLIC in phase 1, asmh.core.data_admission)
-        and names the dataset (`dataset`, non-empty: what the fixture or public source is). The record binds the
-        project's committed request and repository at admission (`subject`), so a later change of either un-admits
-        the project; it is written ONCE (the engine refuses a second version, whoever writes it) with the owner as
-        the event's actor. Refused: a principal that is not a human of this plane's trusted directory holding the
-        owner role AND listed among the project's committed owners; a provenance outside the phase profile; an
-        empty dataset; a project already admitted.
-
-        Interim (see the CR draft cp27-CR-DRAFT-phase-data-admission.md): the attesting human is the in-process
-        caller's principal, authenticated by the composition that calls this method (the API's verified token, the
-        operator's console); an owner-SIGNED attestation verified against the owner's register is the draft's
-        recommendation. No agent reaches this method: agents act only through the run endpoints."""
-        from asmh.core.api import ADMISSION_RECORD, RUNTIME_PHASE, provenance_refusal
-        who = dict(by) if isinstance(by, Mapping) else {}
-        pid_by = who.get("id")
-        if who.get("kind") != "human" or not self.directory.is_human(pid_by) \
-                or "owner" not in self.directory.human_roles(pid_by):
-            raise PolicyDenied(f"project {project_id}: data are admitted by a registered human owner only "
-                               f"(not {who or by!r}; CR-0025)")
-        why = provenance_refusal(provenance, RUNTIME_PHASE)
+    # ------------------------------------------------------------------ CP26-02 / CR-0029: phase data admission
+    def data_admission_packet(self, project_id: str, *, provenance: str, dataset: Mapping[str, Any]) -> dict:
+        """CR-0029: what the project's owner signs to admit its data (asmh-data-admission-packet/1), built from the
+        COMMITTED project (its id, the digest of its request_ref, its repository), the provenance and the dataset
+        description the owner states, the runtime phase and the governance phase profile's pinned digest. Writes
+        nothing and holds no key: the owner signs it offline (tools/reviewer_cli.py data-admission or sign-offline)
+        and the plane admits only the signed statement (admit_project_data)."""
+        from asmh.core.api import RUNTIME_PHASE, data_admission_packet, data_statement_of, phase_profile_problem
+        why = phase_profile_problem()
         if why:
             raise PolicyDenied(f"project {project_id}: {why}")
-        if not isinstance(dataset, Mapping) or not dataset or \
-                not all(isinstance(k, str) and isinstance(v, str) and v.strip() for k, v in dataset.items()):
-            raise PolicyDenied(f"project {project_id}: the admitted dataset must be named (non-empty text fields)")
         with self.store.read() as u:
             project = u.projections.get("project", project_id) if isinstance(project_id, str) else None
         if project is None:
             raise PolicyDenied(f"no committed project {project_id}: nothing to admit")
-        if pid_by not in self._project_owner_ids(project):
-            raise PolicyDenied(f"project {project_id}: {pid_by} is not an owner of this project (CR-0025)")
+        return data_admission_packet(data_statement_of(
+            project_id=project_id, request_ref=project.data.get("request_ref"),
+            repository=project.data.get("repository"), provenance=provenance, dataset=dataset, phase=RUNTIME_PHASE))
+
+    def _statement_expect(self, project: Any) -> dict[str, Any]:
+        """The statement fields this plane derives itself from the committed project and the runtime phase."""
+        from asmh.core.api import RUNTIME_PHASE, phase_profile_digest, request_ref_digest
+        return {"project_id": project.entity_id,
+                "request_ref_digest": request_ref_digest(project.data.get("request_ref")),
+                "repository": project.data.get("repository"), "phase": RUNTIME_PHASE,
+                "phase_profile_digest": phase_profile_digest()}
+
+    def _verified_statement(self, project: Any, signed: Any) -> tuple[dict, dict]:
+        """(verified statement body, the signer as a principal) of the owner's signed statement for `project`, or
+        PolicyDenied: no register composed, unsigned, another role, an unregistered, revoked or HMAC key, an altered
+        statement, a statement for another project, request, repository, phase or profile; a signer that is not a
+        human owner of this plane's directory AND a committed owner of the project."""
+        from asmh.core.api import phase_profile_problem, verify_data_statement
+        why = phase_profile_problem()
+        if why:
+            raise PolicyDenied(f"project {project.entity_id}: {why}")
+        body = verify_data_statement(signed, self.reviewer_trust, expect=self._statement_expect(project))
+        sid = body["attested_by"]["identity"]
+        if not self.directory.is_human(sid) or "owner" not in self.directory.human_roles(sid) \
+                or sid not in self._project_owner_ids(project):
+            raise PolicyDenied(f"project {project.entity_id}: the statement's signer {sid!r} is not a human owner of "
+                               f"this project (CR-0029)")
+        return body, {"id": sid, "kind": "human"}
+
+    def admit_project_data(self, project_id: str, signed: Any = None, **unsigned: Any) -> dict[str, Any]:
+        """CR-0025 (owner decision 2026-12-20: "Maintain the synthetic/public-data-only restriction throughout Phase
+        1"), CR-0029 (owner decision 2026-12-21: "You sign a data statement per project with your owner key"): the
+        project's data are admitted to the runtime phase ONLY by the owner's signed data-admission statement (`signed`: what
+        tools/reviewer_cli.py data-admission or sign-offline + import-decision produced from data_admission_packet),
+        verified against this plane's reviewer register (ReviewerTrust: ACTIVE OWNER_APPROVER SSH-ED25519 key) and
+        the committed project: id, request_ref digest, repository, runtime phase and governance phase profile digest
+        must be the plane's own; the signer must be a human owner of the directory and of the project. The record
+        stores the signed statement (re-verified at every use, data_admission) and binds the subject; it is written
+        ONCE (the engine refuses a second version, and an unsigned record) with the signer as the event's actor.
+
+        Refused: no signed statement (a caller-named principal, `provenance=`/`dataset=`/`by=`: the checkpoint 27
+        interim's unsigned path, CR-0029 R1), every refusal of _verified_statement, a project already admitted, a
+        phase profile problem. No agent reaches this method: agents act only through the run endpoints."""
+        from asmh.core.api import ADMISSION_RECORD, RUNTIME_PHASE
+        if signed is None or unsigned:
+            raise PolicyDenied(f"project {project_id}: data are admitted only by the owner's signed data-admission "
+                               f"statement (CR-0029); a caller-named principal attests nothing")
+        with self.store.read() as u:
+            project = u.projections.get("project", project_id) if isinstance(project_id, str) else None
+        if project is None:
+            raise PolicyDenied(f"no committed project {project_id}: nothing to admit")
+        body, who = self._verified_statement(project, signed)
         with self.store.read() as u:
             if u.projections.get(f"record:{ADMISSION_RECORD}", project_id) is not None:
                 raise PolicyDenied(f"project {project_id}: its data were already admitted; an admission is written "
                                    f"once (a different dataset or provenance needs a new project)")
-        body = {"phase": RUNTIME_PHASE, "provenance": provenance, "dataset": dict(dataset),
-                "subject": self._admission_subject(project), "attested_by": {"id": pid_by, "kind": "human"}}
-        body["binding_digest"] = record_digest(body)
-        self.engine.put_record(ADMISSION_RECORD, project_id, body, project_id=project_id,
-                               actor={"id": pid_by, "kind": "human"}, idempotency_key=f"data-admission:{project_id}",
-                               expected_version=0)
-        return {**body, "project_id": project_id}
+        rec = {"phase": RUNTIME_PHASE, "provenance": body["provenance"], "dataset": dict(body["dataset"]),
+               "subject": self._admission_subject(project), "attested_by": who,
+               "statement": {"body": body, "signature": signed["signature"]}}
+        rec["binding_digest"] = record_digest(rec)
+        self.engine.put_record(ADMISSION_RECORD, project_id, rec, project_id=project_id, actor=who,
+                               idempotency_key=f"data-admission:{project_id}", expected_version=0)
+        return {**{k: v for k, v in rec.items() if k != "statement"}, "project_id": project_id}
 
     @staticmethod
     def _project_owner_ids(project: Any) -> set[str]:
@@ -2339,13 +2374,15 @@ class ControlPlane:
 
     def data_admission(self, project_id: Any) -> dict[str, Any]:
         """The project's VERIFIED data admission in the runtime phase, or PolicyDenied (fail closed). Trusted: the
-        runtime phase's profile (code, asmh.core.data_admission) and the project's write-once record:data_admission
-        as its own hash-chained event committed it. Refused: no record (ABSENT); a record that is not version 1, or
-        differs from the after-state of its single event (ALTERED in the store, even with a recomputed digest), or
-        whose event names another project or entity (ALTERNATE ROOT); a writer that is not a human owner of the
-        project in this plane's directory; a phase or provenance outside the profile; an inconsistent binding
-        digest; a project whose committed request or repository changed since admission (OLDER COPY)."""
-        from asmh.core.api import ADMISSION_RECORD, RUNTIME_PHASE, provenance_refusal
+        governance phase profile (governance/phase-profile.json at its pinned digest, CR-0029), this plane's reviewer
+        register (the owner's ACTIVE OWNER_APPROVER key), its directory and the project's write-once
+        record:data_admission as its own hash-chained event committed it. Re-checked at EVERY use: the profile; the
+        stored owner-signed statement against the register NOW (a key revoked or removed since the admission stops
+        every use) and against the committed project (another project, request or repository: OLDER COPY); the record
+        equal to the after-state of its single event (ALTERED in the store, even with a recomputed digest), naming this
+        project (ALTERNATE ROOT), version 1, written by the statement's signer; the record's fields equal to the
+        statement's."""
+        from asmh.core.api import ADMISSION_RECORD, RUNTIME_PHASE, phase_profile_problem, provenance_refusal
         etype = f"record:{ADMISSION_RECORD}"
         with self.store.read() as u:
             project = u.projections.get("project", project_id) if isinstance(project_id, str) else None
@@ -2361,9 +2398,13 @@ class ControlPlane:
         if project is None:
             raise PolicyDenied(f"no project {project_id!r} committed on this plane: no data admission (CR-0025, "
                                f"phase 1)")
+        why = phase_profile_problem()
+        if why:
+            raise PolicyDenied(f"project {project_id}: no data admission is valid: {why}")
         if rec is None:
             raise PolicyDenied(f"project {project_id}: no data admission recorded (phase {RUNTIME_PHASE} admits only "
-                               f"data a human owner attested as synthetic or public; CR-0025)")
+                               f"data its owner attested as synthetic or public in a signed statement; CR-0025, "
+                               f"CR-0029)")
         data = thaw(rec.data)
 
         def refused(why: str) -> PolicyDenied:
@@ -2376,26 +2417,29 @@ class ControlPlane:
             raise refused("the record is not the one its committed event wrote")
         if after.get("data") != data:
             raise refused("the record differs from the after-state of its committed event")
-        writer = env.get("actor") or {}
-        wid = writer.get("id") if isinstance(writer, Mapping) else None
-        if not isinstance(writer, Mapping) or writer.get("kind") != "human" or not self.directory.is_human(wid) \
-                or "owner" not in self.directory.human_roles(wid) or wid not in self._project_owner_ids(project) \
-                or data.get("attested_by") != {"id": wid, "kind": "human"}:
-            raise refused(f"written by {wid!r}, not by a human owner of the project")
-        if data.get("phase") != RUNTIME_PHASE:
-            raise refused(f"admitted for phase {data.get('phase')!r}, the runtime phase is {RUNTIME_PHASE}")
-        why = provenance_refusal(data.get("provenance"), RUNTIME_PHASE)
-        if why:
-            raise refused(why)
-        body = {k: v for k, v in data.items() if k not in ("binding_digest", "project_id")}
-        if data.get("project_id") != project_id or data.get("binding_digest") != record_digest(body) \
-                or not data.get("dataset"):
-            raise refused("its binding digest, project or dataset is inconsistent")
         if data.get("subject") != self._admission_subject(project):
             raise refused("the project's request or repository changed since the admission (re-admission needs a "
                           "new project)")
+        try:
+            body, who = self._verified_statement(project, data.get("statement"))
+        except PolicyDenied as e:
+            raise refused(f"its owner-signed statement does not verify now: {e}") from None
+        writer = env.get("actor") or {}
+        if writer != who or data.get("attested_by") != who:
+            raise refused(f"written by {writer.get('id') if isinstance(writer, Mapping) else writer!r}, not by the "
+                          f"statement's signer {who['id']}")
+        if data.get("phase") != RUNTIME_PHASE or data.get("phase") != body["phase"]:
+            raise refused(f"admitted for phase {data.get('phase')!r}, the runtime phase is {RUNTIME_PHASE}")
+        if data.get("provenance") != body["provenance"] or data.get("dataset") != body["dataset"]:
+            raise refused("its provenance or dataset is not the signed statement's")
+        why = provenance_refusal(data.get("provenance"), RUNTIME_PHASE)
+        if why:
+            raise refused(why)
+        rest = {k: v for k, v in data.items() if k not in ("binding_digest", "project_id")}
+        if data.get("project_id") != project_id or data.get("binding_digest") != record_digest(rest):
+            raise refused("its binding digest or project is inconsistent")
         return {"project_id": project_id, "provenance": data["provenance"], "binding_digest": data["binding_digest"],
-                "seq": rec.last_seq}
+                "seq": rec.last_seq, "signer": dict(body["attested_by"])}
 
     def data_admission_problems(self, project_id: Any) -> list[str]:
         """Why `project_id`'s data are not admitted in the runtime phase ([] = admitted)."""

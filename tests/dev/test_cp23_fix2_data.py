@@ -307,16 +307,20 @@ def test_fpolicy08_artifact_and_evidence_stores_refuse_customer_data_while_unpro
     from asmh.thread.api import EvidenceStore
     assert w.p.cp.data_protection_problems()                           # real check: not proved on this volume
     arts = w.dp.artifact_store(w.a)
-    with pytest.raises(PolicyDenied, match="not proved"):
+    # CR-0029 R3-a: in phase 1 every store refuses CUSTOMER_DATA before the data-protection gate is consulted (whatever
+    # the protection status); the gate itself still refuses the class while protection is not proved
+    with pytest.raises(PolicyDenied, match="phase 1"):
         arts.put(b"customer row jane@example.com", data_class="CUSTOMER_DATA")
     ev = _evidence(w.a, 7)
     ev["rec"]["data_class"] = "CUSTOMER_DATA"
-    with pytest.raises(PolicyDenied, match="not proved"):
+    with pytest.raises(PolicyDenied, match="phase 1"):
         w.dp.evidence_store(w.a, _V()).append_evidence(ev)
     direct = EvidenceStore(w.tmp / "evidence" / "direct.sqlite", _V(), project_id=w.a, cipher=w.dp.cipher)
-    with pytest.raises(PolicyDenied, match="not proved"):              # ALTERNATE: built directly with the cipher
+    with pytest.raises(PolicyDenied, match="phase 1"):                 # ALTERNATE: built directly with the cipher
         direct.append_evidence(ev)
     direct.close()
+    with pytest.raises(PolicyDenied, match="not proved"):              # the cipher's gate every such store applies
+        w.dp.cipher.sensitive_gate("CUSTOMER_DATA")
     assert arts.put(b"synthetic", data_class="TEST_DATA")              # other classes go on
 
 
@@ -325,14 +329,20 @@ def test_fpolicy08_a_stand_in_status_call_never_opens_the_gate(w):
     CUSTOMER_DATA accepted: True | real problems now: 9'."""
     assert w.p.cp.data_protection_problems()
     assert w.p.cp.data_protection_problems(encryption_status=OK_ENC) == []
+    # CR-0029 R3-a: the gate is observed directly (the stores refuse CUSTOMER_DATA in phase 1 before consulting it)
     with pytest.raises(PolicyDenied, match="not proved"):
-        w.dp.store.write(w.a, "CUSTOMER_DATA", b"customer row")
+        w.dp.store.sensitive_gate("CUSTOMER_DATA")
     with pytest.raises(PolicyDenied, match="not proved"):
-        w.dp.artifact_store(w.a).put(b"customer", data_class="CUSTOMER_DATA")
+        w.dp.cipher.sensitive_gate("CUSTOMER_DATA")
     w.dp.encryption_status = OK_ENC                                    # the COMPOSED check port (deployment's)
     assert w.p.cp.data_protection_problems() == []
-    rid = w.dp.store.write(w.a, "CUSTOMER_DATA", b"customer row")
-    assert w.dp.store.read(w.a, rid) == b"customer row"
+    w.dp.store.sensitive_gate("CUSTOMER_DATA")                         # the gate opens only on the composed check
+    with pytest.raises(PolicyDenied, match="phase 1"):                 # CR-0029: still refused in phase 1 (stronger)
+        w.dp.store.write(w.a, "CUSTOMER_DATA", b"customer row")
+    with pytest.raises(PolicyDenied, match="phase 1"):
+        w.dp.artifact_store(w.a).put(b"customer", data_class="CUSTOMER_DATA")
+    rid = w.dp.store.write(w.a, "TEST_DATA", b"synthetic customer row")
+    assert w.dp.store.read(w.a, rid) == b"synthetic customer row"
 
 
 # ------------------------------------------------------------------------------------------- P2-POLICY-CORE-02
@@ -373,6 +383,8 @@ def test_p2_04_a_lost_record_data_key_is_a_key_loss_not_a_shred(w):
         w.dp.store.read(w.a, rid)
     assert any(rid in what for _p, what, _at in w.dp.kms.key_losses())
     with pytest.raises(PolicyDenied, match="not proved"):              # the gate closes on it
+        w.dp.store.sensitive_gate("CUSTOMER_DATA")
+    with pytest.raises(PolicyDenied, match="phase 1"):                 # CR-0029 R3-a: and phase 1 refuses the class
         w.dp.store.write(w.a, "CUSTOMER_DATA", b"x")
 
 

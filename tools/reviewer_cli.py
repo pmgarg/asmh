@@ -128,8 +128,26 @@ builder. No command accepts a key: keys live only in credential files (mode 0600
         (CORRECT_REJECTION); without it the evidence is invalidated. If the test is valid and the check is wrong, do
         not sign: fix the check.
 
-  reviewer_cli.py export-request --kind stakeholder-map|requirement-review --packet PACKET.json --runner NAME
-        [--ttl-hours H] --out REQUEST.json
+  reviewer_cli.py data-admission-packet --project PROJECT.json --provenance SYNTHETIC_FIXTURE|PUBLIC
+        --dataset-description TEXT [--dataset-source TEXT] [--dataset-licence TEXT] --out PACKET.json
+        CR-0029 (owner decision 2026-12-21), ON THE RUNNER OR PLANE HOST (no key): the unsigned data-admission
+        statement of one committed project (PROJECT.json: the K5 project document with its project_id, request_ref and
+        repository, as the plane holds it; ControlPlane.data_admission_packet builds the same packet in process): the
+        project id, the digest of its request_ref, its repository, the provenance and dataset description, runtime
+        phase 1 and the pinned digest of governance/phase-profile.json. The plane re-derives every field from its own
+        committed state when it admits, so a wrong packet only produces a statement the plane refuses
+  reviewer_cli.py data-admission --packet PACKET.json --credential-file PATH --out SIGNED.json
+        CR-0029, ON THE OWNER'S OWN MACHINE: OWNER_APPROVER SSH-ED25519 only. Show the statement, ask for the
+        confirmation phrase and write the owner's signed data-admission statement (asmh-data-admission/1); the plane
+        admits the project with it (ControlPlane.admit_project_data) and re-verifies it at every use. Through a runner,
+        use export-request --kind data-admission / verify-request / sign-offline / import-decision instead (the
+        delivered file is the same signed statement)
+  reviewer_cli.py data-admission-verify --statement SIGNED.json [--packet PACKET.json] [--register PATH]
+        check a signed data-admission statement against the reviewer register (default
+        governance/reviewers/register.json) and, with --packet, against exactly that packet's statement
+
+  reviewer_cli.py export-request --kind stakeholder-map|requirement-review|data-admission --packet PACKET.json
+        --runner NAME [--ttl-hours H] --out REQUEST.json
         Checkpoint 24 / CP23-05, ON THE RUNNER (no key): wrap the packet the trial wrote into an exact, digest-bound
         owner decision REQUEST (kind, packet and its digest, scope, runner, fresh request id, expiry of at most 24 h).
         The runner keeps REQUEST.json (imports are checked against this copy) and prints its digest for the job log
@@ -465,6 +483,24 @@ def requirement_review(cred, packet: dict, *, verdicts: list[str], notes: str, c
     return sign_review_decision(body, cred, confirm)
 
 
+def data_admission(cred, packet: dict, *, confirm) -> dict:
+    """CR-0029: the owner's signed data-admission statement of one project (asmh.core.data_admission): OWNER_APPROVER
+    SSH-ED25519 only, after the confirmation phrase; the packet's digest is checked first."""
+    from asmh.core.api import sign_data_statement
+    return sign_data_statement(packet, cred, confirm)
+
+
+def data_admission_packet_of(project: dict, *, provenance: str, dataset: dict) -> dict:
+    """CR-0029: the unsigned statement packet of a K5 project document (project_id, request_ref, repository)."""
+    from asmh.core.api import RUNTIME_PHASE, data_admission_packet, data_statement_of
+    if not isinstance(project, dict) or not isinstance(project.get("project_id"), str):
+        raise ValidationError("--project: a K5 project document with its project_id")
+    return data_admission_packet(data_statement_of(project_id=project["project_id"],
+                                                   request_ref=project.get("request_ref"),
+                                                   repository=project.get("repository"), provenance=provenance,
+                                                   dataset=dataset, phase=RUNTIME_PHASE))
+
+
 def stakeholder_map(cred, packet: dict, *, confirm) -> dict:
     """The owner's signed confirmation of a project's stakeholder map (see asmh.req.signed_review)."""
     from asmh.req.api import sign_stakeholder_map, stakeholder_map_body
@@ -703,7 +739,7 @@ def main(argv=None, confirm=_tty_confirm) -> int:
     p.add_argument("--max-tail", type=int, default=0)
     p.add_argument("--reroot", action="store_true")
     p = sub.add_parser("export-request")
-    p.add_argument("--kind", required=True, choices=("stakeholder-map", "requirement-review"))
+    p.add_argument("--kind", required=True, choices=("stakeholder-map", "requirement-review", "data-admission"))
     for a in ("--packet", "--runner", "--out"):
         p.add_argument(a, required=True)
     p.add_argument("--ttl-hours", type=float, default=24.0)
@@ -716,6 +752,20 @@ def main(argv=None, confirm=_tty_confirm) -> int:
         p.add_argument(a, required=True)
     p.add_argument("--verdict", action="append", default=[])
     p.add_argument("--notes", default="")
+    p = sub.add_parser("data-admission-packet")
+    for a in ("--project", "--dataset-description", "--out"):
+        p.add_argument(a, required=True)
+    p.add_argument("--provenance", required=True, choices=("SYNTHETIC_FIXTURE", "PUBLIC"))
+    p.add_argument("--dataset-source")
+    p.add_argument("--dataset-licence")
+    p = sub.add_parser("data-admission")
+    p.add_argument("--credential-file")
+    for a in ("--packet", "--out"):
+        p.add_argument(a, required=True)
+    p = sub.add_parser("data-admission-verify")
+    p.add_argument("--statement", required=True)
+    p.add_argument("--packet")
+    p.add_argument("--register", default=str(ROOT / "governance/reviewers/register.json"))
     p = sub.add_parser("import-decision")
     for a in ("--request", "--decision", "--runner", "--register", "--ledger", "--out"):
         p.add_argument(a, required=True)
@@ -781,6 +831,26 @@ def main(argv=None, confirm=_tty_confirm) -> int:
             _write_new(args.out + ".partial", signed)       # the controller reads only the complete file
             _publish_new(args.out + ".partial", args.out)
             print(f"signed {args.cmd} written to {args.out}")
+        elif args.cmd == "data-admission-packet":
+            dataset = {"description": args.dataset_description,
+                       **({"source": args.dataset_source} if args.dataset_source else {}),
+                       **({"licence": args.dataset_licence} if args.dataset_licence else {})}
+            packet = data_admission_packet_of(_read_json(args.project), provenance=args.provenance, dataset=dataset)
+            _write_new(args.out, packet)
+            print(json.dumps({"data_admission_packet": args.out, "project_id": packet["statement"]["project_id"],
+                              "statement_digest": packet["statement_digest"]}, sort_keys=True))
+        elif args.cmd == "data-admission":
+            cred = load_credential(_cred_path(args))
+            signed = data_admission(cred, _read_json(args.packet), confirm=confirm)
+            _write_new(args.out, signed)
+            print(f"signed data-admission statement written to {args.out}: transfer only this file to the plane")
+        elif args.cmd == "data-admission-verify":
+            from asmh.core.api import check_data_packet, verify_data_statement
+            expect = check_data_packet(_read_json(args.packet)) if args.packet else None
+            body = verify_data_statement(_read_json(args.statement),
+                                         ReviewerTrust(ReviewerRegister.load(Path(args.register))), expect=expect)
+            print(json.dumps({"verified": True, "project_id": body["project_id"], "provenance": body["provenance"],
+                              "attested_by": body["attested_by"], "attested_at": body["attested_at"]}, indent=1))
         elif args.cmd == "export-request":
             from asmh.evals import owner_decision as OD
             req = OD.build_request(args.kind, _read_json(args.packet), runner=args.runner,
@@ -804,8 +874,12 @@ def main(argv=None, confirm=_tty_confirm) -> int:
                 raise PolicyDenied("offline owner decisions are signed with an SSH-ED25519 key: the runner verifies "
                                    "with the public register alone (an HMAC key would have to be on the runner)")
             ask = OD.confirm_with_request(s, confirm)
-            inner = (requirement_review(cred, req["packet"], verdicts=args.verdict, notes=args.notes, confirm=ask)
-                     if req["kind"] == OD.REQUIREMENT_REVIEW else stakeholder_map(cred, req["packet"], confirm=ask))
+            if req["kind"] == OD.DATA_ADMISSION:          # CR-0029: the owner's signed data-admission statement
+                inner = data_admission(cred, req["packet"], confirm=ask)
+            elif req["kind"] == OD.REQUIREMENT_REVIEW:
+                inner = requirement_review(cred, req["packet"], verdicts=args.verdict, notes=args.notes, confirm=ask)
+            else:
+                inner = stakeholder_map(cred, req["packet"], confirm=ask)
             _write_new(args.out, OD.seal(req, inner, cred))
             print(f"signed owner decision for request {s['request_id']} written to {args.out}: transfer only this "
                   "file to the runner and run import-decision there")
