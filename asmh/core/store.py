@@ -962,9 +962,62 @@ class _SqlIdem:
         return rec
 
 
+class _WalCheckpointer:
+    """Checkpoint 27 (NFR-PF-01 latency root cause): ONE background thread per process that copies committed WAL
+    frames into the database file (`PRAGMA wal_checkpoint(PASSIVE)`) on a store's own second connection.
+
+    Without it SQLite's automatic checkpoint runs INSIDE the COMMIT that crosses the 1000-frame threshold: about every
+    180 decisions one decision-log commit wrote every page changed since the last checkpoint into the database file and
+    fsynced it, while holding the store's connection lock and the policy engine's log lock, so every concurrent
+    decision waited behind it (local trace: 30-240 ms commits on a contended disk; the CI p95 52.85 ms / p99 185 ms).
+    Here the bulk copy and its fsync run off the commit path, outside the GIL (sqlite3 releases it). Nothing about
+    durability changes: a commit is durable when its WAL frames are fsynced (`synchronous=FULL`), as before. The
+    automatic checkpoint stays as the bound on WAL growth, at WAL_BOUND_FRAMES while the background pass runs (it then
+    only has the frames the pass has not copied yet; at the default 1000 frames it kept firing while a pass held the
+    checkpoint lock and paid a database fsync after almost every commit), back at SQLite's default 1000 frames if the
+    pass stops. PASSIVE never takes the writer lock, never waits and never blocks a writer. A failure only stops the
+    background pass (recorded in `checkpoint_problem`); commits are never affected."""
+    COALESCE_S = 0.05                 # at most one pass per store per 50 ms, so the database fsyncs are batched
+
+    def __init__(self) -> None:
+        import weakref
+        self._ref = weakref.ref
+        self._cv = threading.Condition()
+        self._pending: dict[int, Any] = {}
+        self._thread: threading.Thread | None = None
+
+    def request(self, store: "SqliteStateStore") -> None:
+        with self._cv:
+            if id(store) not in self._pending:
+                self._pending[id(store)] = self._ref(store)
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._run, name="asmh-wal-checkpointer", daemon=True)
+                self._thread.start()
+            self._cv.notify()
+
+    def _run(self) -> None:
+        while True:
+            with self._cv:
+                while not self._pending:
+                    self._cv.wait()
+                batch, self._pending = list(self._pending.values()), {}
+            for ref in batch:
+                store = ref()
+                if store is not None:
+                    store._checkpoint_passive()
+                del store
+            time.sleep(self.COALESCE_S)
+
+
+_CHECKPOINTER = _WalCheckpointer()
+
+
 class SqliteStateStore(StateStore):
     """v1 store on one SQLite file. Use one instance per process; instances in several processes on the same file
     are serialised by SQLite (`BEGIN IMMEDIATE`)."""
+    CHECKPOINT_EVERY = 8              # commits between background checkpoint requests (_WalCheckpointer)
+    WAL_BOUND_FRAMES = 4000           # automatic checkpoint while the background pass runs (16 MiB of 4 KiB pages)
+    DEFAULT_AUTOCHECKPOINT = 1000     # SQLite's default, restored when the background pass stops
 
     def __init__(self, path: str | os.PathLike, *, verify_on_open: bool = True, busy_timeout_ms: int = 2000,
                  checkpoints=(), checkpoint_key: bytes | None = None, sandbox_roots=(), sandbox_uids=(),
@@ -1006,6 +1059,16 @@ class SqliteStateStore(StateStore):
                 raise Unavailable(f"store schema version {row and row[0]} is not {SCHEMA_VERSION}")
         if self._exec("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
             raise Unavailable("SQLite WAL mode is not available for this path")
+        # the file this handle opened: the background checkpoint connection opens only this same file (_WalCheckpointer)
+        st = os.stat(self.path)
+        self._file_id = (st.st_dev, st.st_ino)
+        self._ckpt_lock = threading.Lock()
+        self._ckpt_conn: sqlite3.Connection | None = None
+        self._ckpt_closed = False
+        self._commits = 0
+        self.checkpoint_problem: str | None = None
+        self._autocheckpoint = self.WAL_BOUND_FRAMES
+        self._exec(f"PRAGMA wal_autocheckpoint={self._autocheckpoint}")
         for suffix in ("", "-wal", "-shm"):          # owner-only files (FR-CP-03)
             try:
                 os.chmod(self.path + suffix, 0o600)
@@ -1137,6 +1200,7 @@ class SqliteStateStore(StateStore):
                     if mapped is not None:
                         raise mapped from None
                     raise
+                self._committed()
             finally:
                 uow._open = False
                 self._in_txn = False
@@ -1162,7 +1226,60 @@ class SqliteStateStore(StateStore):
             rows = u._x(f"SELECT {', '.join(_EVENT_COLS)} FROM events ORDER BY seq").fetchall()
         return (self._opened(_row_event(r)) for r in rows)
 
+    # -- background WAL checkpoint (checkpoint 27, NFR-PF-01): the bulk copy runs off the commit path --------------
+    def _committed(self) -> None:
+        """After each commit, under the store lock (the only thread that may touch the main connection)."""
+        self._commits += 1
+        if self.checkpoint_problem is not None:
+            if self._autocheckpoint != self.DEFAULT_AUTOCHECKPOINT:   # no background pass: SQLite's own bound again
+                self._autocheckpoint = self.DEFAULT_AUTOCHECKPOINT
+                try:
+                    self._conn.execute(f"PRAGMA wal_autocheckpoint={self._autocheckpoint}")
+                except sqlite3.Error:
+                    pass
+            return
+        if self._commits % self.CHECKPOINT_EVERY == 0:
+            try:                                   # the commit is done: a checkpoint request never fails it
+                _CHECKPOINTER.request(self)
+            except Exception as exc:  # noqa: BLE001 - e.g. no thread can be started; the automatic checkpoint bounds the WAL
+                self.checkpoint_problem = f"background checkpoint unavailable: {exc}"[:300]
+
+    def _checkpoint_passive(self) -> None:
+        """One PASSIVE checkpoint on this store's own checkpoint connection (the checkpointer thread calls it). It is
+        opened only on the file this handle opened at start (device and inode); a different file at the path (moved,
+        replaced) stops background checkpointing for this handle and is recorded, never followed."""
+        with self._ckpt_lock:
+            if self._ckpt_closed or self.checkpoint_problem is not None:
+                return
+            try:
+                if self._ckpt_conn is None:
+                    st = os.stat(self.path)
+                    if (st.st_dev, st.st_ino) != self._file_id:
+                        raise OSError("the store path no longer names the file this handle opened")
+                    c = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False, timeout=0)
+                    c.execute("PRAGMA synchronous=FULL")
+                    if c.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+                        c.close()
+                        raise OSError("checkpoint connection is not in WAL mode")
+                    self._ckpt_conn = c
+                self._ckpt_conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+            except (OSError, sqlite3.Error) as exc:
+                self.checkpoint_problem = f"background checkpoint stopped: {exc}"[:300]
+                if self._ckpt_conn is not None:
+                    try:
+                        self._ckpt_conn.close()
+                    except sqlite3.Error:
+                        pass
+                    self._ckpt_conn = None
+
     def close(self) -> None:
+        lock = self.__dict__.get("_ckpt_lock")
+        if lock is not None:
+            with lock:
+                self._ckpt_closed = True
+                if self._ckpt_conn is not None:
+                    self._ckpt_conn.close()
+                    self._ckpt_conn = None
         with self._lock:
             self._conn.close()
 

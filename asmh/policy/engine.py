@@ -12,6 +12,7 @@
       same (run, action type, params_digest) denied before                                             -> DENY retry_after_deny
       MODIFY: the engine computes the modified action's own params_digest
       validate d against K5 policy/decision (payload rule)                                             -> else DENY fail_closed
+      the whole evaluation (history read included) took longer than the deadline (NFR-PF-01)           -> DENY fail_closed
       append a `policy.decided` event (K6 section 5 fields + redacted input) in its own transaction; only then return
 
 The decision log is the hash-chained event log of the core state store (S1.1.1), so it shares its tamper evidence.
@@ -36,6 +37,7 @@ from asmh.security.api import telemetry_redact
 RANK = {"DENY": 0, "ASK": 1, "DEFER": 2, "MODIFY": 3, "ALLOW": 4}
 PAYLOAD = {"MODIFY": "modified_action", "ASK": "ask", "DEFER": "defer"}
 NO_BUNDLE = {"version": "none", "digest": "sha256:" + "0" * 64}
+DEFAULT_DEADLINE_S = 0.250        # NFR-PF-01: decisions slower than the p99 bound time out to deny
 
 
 STAGES = ("invalid_input", "floor", "no_bundle", "pdp_error", "pdp", "history", "modify", "invalid_decision",
@@ -114,11 +116,20 @@ class PolicyEngine:
         return sum(n for (r, _, _), n in self._denied.items() if r == run_id)
 
     # ------------------------------------------------------------------ decide
+    def deadline_s(self) -> float:
+        """The decision deadline (NFR-PF-01 "slower decisions time out to deny"): the engine's query timeout if set,
+        else the registry's (the decision point's own timeout), else 250 ms. It bounds the whole evaluation - the
+        history read, the deny floor, the decision point, the optional risk hint and a MODIFY re-check - not only the
+        decision point's query."""
+        t = self.query_timeout_s if self.query_timeout_s is not None else getattr(self.registry, "query_timeout_s", None)
+        return float(t) if isinstance(t, (int, float)) and not isinstance(t, bool) and t > 0 else DEFAULT_DEADLINE_S
+
     def decide(self, raw_input: Mapping[str, Any], *, confinement: Confinement | None = None) -> dict[str, Any]:
         """`confinement`: the run's trusted write roots (from control-plane data, never from the input's params)."""
         start = time.perf_counter()
+        deadline = start + self.deadline_s()
         self.refresh()                                      # history from the durable log, not this object's memory
-        inp, out, stage = self._evaluate(raw_input, confinement)
+        inp, out, stage = self._evaluate(raw_input, confinement, deadline)
         latency_ms = round((time.perf_counter() - start) * 1000, 3)
         return self._log(inp, out, latency_ms, confinement, stage)
 
@@ -141,15 +152,15 @@ class PolicyEngine:
         (INV-16: `policy_allow_current` at I01), where the store refuses a nested transaction. The caller's
         transition records the outcome (its event on success, a `request.rejected` event with the reasons on
         failure), so the result is still in the hash-chained log. Never use it to authorise anything else."""
-        return self._evaluate(raw_input, confinement)[1]
+        return self._evaluate(raw_input, confinement, time.perf_counter() + self.deadline_s())[1]
 
-    def _evaluate(self, raw_input: Mapping[str, Any],
-                  confinement: Confinement | None = None) -> tuple[dict[str, Any], dict[str, Any], str]:
+    def _evaluate(self, raw_input: Mapping[str, Any], confinement: Confinement | None = None,
+                  deadline: float | None = None) -> tuple[dict[str, Any], dict[str, Any], str]:
         decision_id = new_id("pol")
         inp = copy.deepcopy(dict(raw_input)) if isinstance(raw_input, Mapping) else {}
         bundle_ref = NO_BUNDLE
         active = self.registry.active()          # ONE snapshot per decision: it evaluates, is logged and is returned
-        d, stage = self._decide(inp, confinement, active)
+        d, stage = self._decide(inp, confinement, active, deadline)
         if active is not None and stage not in ("invalid_input",):
             bundle_ref = active[0].ref()
         out = {"decision_id": decision_id, "decision": d["decision"], "reasons": list(d["reasons"]),
@@ -169,7 +180,22 @@ class PolicyEngine:
             out = {"decision_id": decision_id, "decision": "DENY", "reasons": ["fail_closed", "invalid_decision"],
                    "obligations": [], "params_digest": out["params_digest"], "bundle": bundle_ref}
             stage = "invalid_decision"
+        elif deadline is not None and out["decision"] != "DENY" and time.perf_counter() > deadline:
+            # NFR-PF-01: a decision slower than the deadline times out to deny, whichever step was slow
+            out = {"decision_id": decision_id, "decision": "DENY", "reasons": ["fail_closed", "decision_deadline"],
+                   "obligations": [], "params_digest": out["params_digest"], "bundle": bundle_ref}
+            stage = "pdp_error"
         return inp, out, stage
+
+    def _query_timeout(self, active: Any, deadline: float | None) -> float | None:
+        """What is left of the decision's deadline for one decision-point query (never more than its own timeout)."""
+        if deadline is None:
+            return self.query_timeout_s
+        left = deadline - time.perf_counter()
+        if left <= 0:
+            raise PdpError("decision deadline passed before the decision point was asked")
+        own = self.query_timeout_s if self.query_timeout_s is not None else getattr(active[1], "timeout_s", None)
+        return min(left, own) if isinstance(own, (int, float)) and own > 0 else left
 
     @staticmethod
     def _params_digest(inp: Mapping[str, Any]) -> str:
@@ -178,7 +204,7 @@ class PolicyEngine:
         return pd if isinstance(pd, str) and re.match(r"^sha256:[0-9a-f]{64}$", pd) else NO_BUNDLE["digest"]
 
     def _decide(self, inp: dict[str, Any], confinement: Confinement | None = None,
-                active: Any = None) -> tuple[Mapping[str, Any], str]:
+                active: Any = None, deadline: float | None = None) -> tuple[Mapping[str, Any], str]:
         def deny(*reasons: str) -> dict[str, Any]:
             return {"decision": "DENY", "reasons": list(reasons), "obligations": []}
 
@@ -201,8 +227,10 @@ class PolicyEngine:
             return deny("deny_floor", floor), "floor"
         if active is None:
             return deny("fail_closed", "no_verified_bundle"), "no_bundle"
+        if deadline is not None and time.perf_counter() >= deadline:
+            return deny("fail_closed", "decision_deadline"), "pdp_error"      # NFR-PF-01: e.g. a long history wait
         try:
-            d2 = active[1].query(inp, timeout_s=self.query_timeout_s)
+            d2 = active[1].query(inp, timeout_s=self._query_timeout(active, deadline))
             if d2.get("decision") not in RANK or not d2.get("reasons"):
                 raise PdpError("malformed decision")
         except PdpError as e:
@@ -219,7 +247,7 @@ class PolicyEngine:
         if prior > 0:
             return deny("retry_after_deny"), "history"
         if d.get("decision") == "MODIFY":
-            why = self._modified_problem(inp, d.get("modified_action"), confinement, active)
+            why = self._modified_problem(inp, d.get("modified_action"), confinement, active, deadline)
             if why == "modified_action_malformed":
                 return deny("fail_closed", why), "modify"
             if why:
@@ -227,7 +255,7 @@ class PolicyEngine:
         return d, "pdp"
 
     def _modified_problem(self, inp: Mapping[str, Any], m: Any, confinement: Confinement | None,
-                          active: Any) -> str | None:
+                          active: Any, deadline: float | None = None) -> str | None:
         """Review P03: a MODIFY is returned only if the modified action, as it will execute, passes everything an
         original request must pass: same action type and target (MODIFY narrows, never redirects), a valid K6 input,
         the deny floor, and the same bundle snapshot answering ALLOW for it (or MODIFY to these exact params)."""
@@ -251,7 +279,7 @@ class PolicyEngine:
         if floor:
             return "deny_floor:" + floor
         try:
-            again = active[1].query(inp2, timeout_s=self.query_timeout_s)
+            again = active[1].query(inp2, timeout_s=self._query_timeout(active, deadline))
         except PdpError:
             return "modified_action_pdp_error"
         if again.get("decision") == "ALLOW":

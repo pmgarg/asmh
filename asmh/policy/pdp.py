@@ -4,6 +4,10 @@
 policy and data (never the caller's directory), and answers `query(input)` within a hard deadline (250 ms by default).
 Every failure (process not running, connection refused, timeout, HTTP error, missing or malformed result) raises
 `PdpError`; the engine turns it into DENY `fail_closed`.
+
+The deadline is ABSOLUTE per query (checkpoint 27, NFR-PF-01 "slower decisions time out to deny"): every connect,
+send and read on the query's socket may wait only for what is left of it. A socket timeout alone bounds each read, so a
+decision point answering a byte at a time held a decision for seconds.
 """
 from __future__ import annotations
 
@@ -25,6 +29,58 @@ DEFAULT_TIMEOUT_S = 0.250
 
 class PdpError(Exception):
     """The decision point did not produce a usable decision (timeout, error, unavailable)."""
+
+
+class _DeadlineSocket(socket.socket):
+    """A TCP socket whose every send and receive waits at most until `deadline` (time.monotonic())."""
+    deadline = 0.0
+
+    def _arm(self) -> None:
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("decision point deadline passed")
+        self.settimeout(left)
+
+    def recv_into(self, *a: Any, **kw: Any) -> int:
+        self._arm()
+        return super().recv_into(*a, **kw)
+
+    def recv(self, *a: Any, **kw: Any) -> bytes:
+        self._arm()
+        return super().recv(*a, **kw)
+
+    def send(self, *a: Any, **kw: Any) -> int:
+        self._arm()
+        return super().send(*a, **kw)
+
+    def sendall(self, *a: Any, **kw: Any) -> None:
+        self._arm()
+        return super().sendall(*a, **kw)
+
+
+class _DeadlineConnection(http.client.HTTPConnection):
+    """Keep-alive HTTP connection to the local decision point whose socket obeys the current query's deadline."""
+    deadline = 0.0
+
+    def set_deadline(self, deadline: float) -> None:
+        self.deadline = deadline
+        if isinstance(self.sock, _DeadlineSocket):
+            self.sock.deadline = deadline
+
+    def connect(self) -> None:
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("decision point deadline passed")
+        s = _DeadlineSocket(socket.AF_INET, socket.SOCK_STREAM)
+        s.deadline = self.deadline
+        try:
+            s.settimeout(left)
+            s.connect((self.host, self.port))
+            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except BaseException:
+            s.close()
+            raise
+        self.sock = s
 
 
 def _free_port() -> int:
@@ -72,7 +128,7 @@ class OpaServer:
     def _conn(self) -> http.client.HTTPConnection:
         c = getattr(self._local, "conn", None)
         if c is None:
-            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=self.timeout_s)
+            c = _DeadlineConnection("127.0.0.1", self.port, timeout=self.timeout_s)
             self._local.conn = c
         return c
 
@@ -88,7 +144,9 @@ class OpaServer:
         c = self._conn()
         c.timeout = t
         try:
-            if c.sock is not None:
+            if isinstance(c, _DeadlineConnection):
+                c.set_deadline(start + t)                 # absolute: connect, send and every read share it
+            elif c.sock is not None:
                 c.sock.settimeout(t)
             c.request("POST", QUERY_PATH, body=body, headers={"Content-Type": "application/json"})
             resp = c.getresponse()
