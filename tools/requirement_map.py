@@ -754,6 +754,392 @@ def swallowed(fn: ast.AST, kind: str) -> dict:
                     out.setdefault(id(s), why)
 
 
+# Checkpoint 26 re-review CP26-06: a marker that EXECUTED is evidence of control flow, not of assertion sufficiency.
+# A marked assertion identifies nothing when, statically, it cannot depend on production behaviour:
+#   * its condition is constant or tautological: a constant truth value (const_truth: `assert True`-like, `not 0`,
+#     `x or True`), an expression that names nothing (literal-only operands), or a comparison of an expression with
+#     itself (`x == x`, `a.f() is a.f()`, also as an operand of `or`);
+#   * an `assert` that calls nothing in asmh/ and none of whose names carries DATA FLOW, within the test, from a value
+#     produced by a call into asmh/: the result of such a call (or of a call on such a value), a fixture or helper
+#     whose own code calls asmh/, a loop variable over / `with .. as` / `except .. as` / walrus binding of one, the
+#     ExceptionInfo of a pytest.raises whose body makes such a call, a container a produced value was appended to,
+#     or an argument PASSED to such a call (production may write through it: tmp_path, a list, a store); a name of
+#     asmh/ itself (a class, an exception type, a constant) is not a produced value;
+#   * a `with pytest.raises` whose body calls nothing in asmh/.
+# Production is the package `asmh` (imported by absolute name; a look-alike package, a tests.* module of the same
+# shape or a test-local class of the same name is not). Data flow is flow-insensitive within the function and its
+# called nested defs, by name. This NARROWS the class only: a non-tautological assertion on a produced value can still
+# be irrelevant or too weak for the requirement (`assert r is not None`, `len(x) >= 0`), and a value can flow through
+# an object it was passed to (residual). Whether the assertion is sufficient for the AT is the independent
+# reviewer's judgement (negative mutation, causality of the root call): EVIDENCE_LIMITS, printed by `check` and bound
+# into every verdict request (tools/requirement_verdict.request).
+PRODUCTION_PACKAGE = "asmh"
+EVIDENCE_LIMITS = (
+    "A marker hit is evidence of control flow (the marked statement executed in the node), not of assertion "
+    "sufficiency. The static checks refuse unreachable, swallowed, constant/tautological and non-causal marked "
+    "assertions (no data flow from a value a call into asmh/ produced in the test); this narrows, but does not "
+    "close, the class of assertions that prove nothing. Whether each marked assertion is sufficient for its "
+    "acceptance test (negative mutation, causality of the root call, no fixture-only proof) is decided by the "
+    "independent reviewer, never by this tool.")
+
+
+# The two design/CI verification tools whose OUTCOME is itself the subject of an acceptance clause ("validate_contracts
+# CHK-12 passes", "NT-G09b is detected", "the CI guard rejects a protected-path change"): running one in a subprocess
+# (its path named in the argv, directly or through a name assigned from it) is a production-equivalent source. The
+# first runs the frozen validator (design/baseline/tools/validate_contracts.py) only after tools/verify_baseline.py
+# matches the release manifest; the second is a protected path; both are in the cp27 governance patch.
+VERIFICATION_SUBJECTS = ("tools/run_contract_validator.py", "tools/check_protected_paths.py")
+_SUBPROCESS_CALLS = frozenset({"run", "check_output", "check_call", "call", "Popen"})
+
+
+def _names_subject(e: ast.AST, subject_names: set[str]) -> bool:
+    """The expression names a verification subject's path: a string constant ending in its file name (alone or with
+    its folder), or a name assigned from one."""
+    for n in ast.walk(e):
+        if isinstance(n, ast.Constant) and isinstance(n.value, str):
+            v = n.value.replace("\\", "/")
+            if any(v == s or v.endswith("/" + s) or v == s.rsplit("/", 1)[1] for s in VERIFICATION_SUBJECTS):
+                return True
+        if isinstance(n, ast.Name) and n.id in subject_names:
+            return True
+    return False
+
+
+def _subject_run(c: ast.AST, subject_names: set[str]) -> bool:
+    """`subprocess.run([sys.executable, .., <verification subject>, ..])` (and check_output / check_call / call /
+    Popen): the argv is a literal list whose first element is sys.executable and whose other elements name the
+    subject's path (`echo <path>` or a path in an environment variable is not a run of it)."""
+    if not isinstance(c, ast.Call) or not c.args:
+        return False
+    f = c.func
+    if not (isinstance(f, ast.Attribute) and f.attr in _SUBPROCESS_CALLS and isinstance(f.value, ast.Name)
+            and f.value.id == "subprocess"):
+        return False
+    argv = c.args[0]
+    if not (isinstance(argv, (ast.List, ast.Tuple)) and argv.elts and isinstance(argv.elts[0], ast.Attribute)
+            and argv.elts[0].attr == "executable" and isinstance(argv.elts[0].value, ast.Name)
+            and argv.elts[0].value.id == "sys"):
+        return False
+    return any(_names_subject(a, subject_names) for a in argv.elts[1:])
+
+
+_MENTIONS: dict[int, tuple] = {}
+
+
+def _mentions_subject(tree: ast.AST) -> bool:
+    hit = _MENTIONS.get(id(tree))
+    if hit is None or hit[0] is not tree:
+        files = tuple(x.rsplit("/", 1)[1] for x in VERIFICATION_SUBJECTS)
+        hit = _MENTIONS[id(tree)] = (tree, any(isinstance(n, ast.Constant) and isinstance(n.value, str)
+                                               and any(f in n.value for f in files) for n in ast.walk(tree)))
+    return hit[1]
+
+
+def _subject_names(stmts) -> set[str]:
+    out: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for s in stmts:
+            if isinstance(s, (ast.Assign, ast.AnnAssign)) and s.value is not None and _names_subject(s.value, out):
+                new = _target_names(s.targets if isinstance(s, ast.Assign) else [s.target]) - out
+                out |= new
+                changed |= bool(new)
+    return out
+
+
+def _is_production_module(mod: str | None) -> bool:
+    return bool(mod) and (mod == PRODUCTION_PACKAGE or mod.startswith(PRODUCTION_PACKAGE + "."))
+
+
+def _bound_by_production_import(imp: ast.AST, rel: str, root: Path, memo: dict) -> set[str]:
+    """Names an import binds to asmh/ (any symbol or module) or to a production name of a tests.* helper module."""
+    out: set[str] = set()
+    if isinstance(imp, ast.ImportFrom) and imp.level == 0 and imp.module:
+        for al in imp.names:
+            if al.name == "*":
+                continue
+            bound = al.asname or al.name
+            if _is_production_module(imp.module):
+                out.add(bound)
+                continue
+            helper = _module_path(root, imp.module)
+            if helper and helper != rel and al.name in production_names(helper, root, memo):
+                out.add(bound)
+            sub = _module_path(root, f"{imp.module}.{al.name}")
+            if sub and sub != rel:
+                out.update(f"{bound}.{n}" for n in production_names(sub, root, memo) if "." not in n)
+    elif isinstance(imp, ast.Import):
+        for al in imp.names:
+            if _is_production_module(al.name):
+                out.add(al.asname or al.name.split(".", 1)[0])
+            elif al.asname:
+                helper = _module_path(root, al.name)
+                if helper and helper != rel:
+                    out.update(f"{al.asname}.{n}" for n in production_names(helper, root, memo) if "." not in n)
+    return out
+
+
+def production_names(rel: str, root: Path, memo: dict | None = None) -> set[str]:
+    """Module-level names of a test / helper / conftest module that are asmh/ or whose own reachable code uses asmh/:
+    imports from asmh, names imported from a tests.* helper where they are such names, module-level defs and classes
+    whose live code references one, and module-level assignments from one (fixpoint; memoised, no cycles)."""
+    memo = {} if memo is None else memo
+    if rel in memo:
+        return memo[rel]
+    memo[rel] = set()
+    src = _source(root / rel)
+    if src is None:
+        return set()
+    key = _file_key(root / rel)
+    if key in _PROD_CACHE:
+        memo[rel] = _PROD_CACHE[key]
+        return memo[rel]
+    names: set[str] = set()
+    top = list(_statements(src[0].body))
+    for s in top:
+        if isinstance(s, (ast.Import, ast.ImportFrom)):
+            names |= _bound_by_production_import(s, rel, root, memo)
+    defs = [s for s in top if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+    live = {id(d): _live_code(d) for d in defs}
+    assigns = [s for s in top if isinstance(s, (ast.Assign, ast.AnnAssign)) and s.value is not None]
+    mentions = _mentions_subject(src[0])
+    subj = _subject_names(top) if mentions else set()
+    runs = {id(d): mentions and any(_subject_run(n, subj | _subject_names(live[id(d)])) for st in live[id(d)]
+                                    for n in own_expressions(st) if isinstance(n, ast.Call)) for d in defs}
+    changed = True
+    while changed:
+        changed = False
+        for d in defs:
+            if d.name in names:
+                continue
+            inner = set()
+            for s in live[id(d)]:
+                if isinstance(s, (ast.Import, ast.ImportFrom)):
+                    inner |= _bound_by_production_import(s, rel, root, memo)
+            if inner or runs[id(d)] or _refs(live[id(d)]) & names:
+                names.add(d.name)
+                changed = True
+        for s in assigns:
+            if _refs([s]) & names:
+                new = _target_names(s.targets if isinstance(s, ast.Assign) else [s.target]) - names
+                if new:
+                    names |= new
+                    changed = True
+    memo[rel] = names
+    # cached per file identity; a module met again while it is being computed (an import cycle among test helpers)
+    # counted as naming nothing, which can only make a name NOT production (fail closed)
+    _PROD_CACHE[key] = frozenset(names)
+    return names
+
+
+_PROD_CACHE: dict[tuple, frozenset] = {}
+
+
+def _file_key(p: Path):
+    try:
+        st = p.stat()
+    except OSError:
+        return None
+    return (str(p), st.st_mtime_ns, st.st_size)
+
+
+def _target_names(targets) -> set[str]:
+    """The names a binding target writes: plain names, the elements of a tuple/list/starred target, and the base name
+    of an attribute or subscript target (`d[k] = v`, `obj.x = v` write into d / obj)."""
+    out: set[str] = set()
+    for t in targets:
+        if t is None:
+            continue
+        if isinstance(t, ast.Name):
+            out.add(t.id)
+        elif isinstance(t, (ast.Tuple, ast.List)):
+            out |= _target_names(t.elts)
+        elif isinstance(t, ast.Starred):
+            out |= _target_names([t.value])
+        elif isinstance(t, (ast.Attribute, ast.Subscript)):
+            b = t.value
+            while isinstance(b, (ast.Attribute, ast.Subscript)):
+                b = b.value
+            if isinstance(b, ast.Name):
+                out.add(b.id)
+    return out
+
+
+def _uses(e: ast.AST, names: set[str]) -> bool:
+    for n in ast.walk(e):
+        if isinstance(n, ast.Name) and n.id in names:
+            return True
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and f"{n.value.id}.{n.attr}" in names:
+            return True
+    return False
+
+
+class _Flow:
+    """Production data flow inside one test function (CP26-06). `callables`: names that are asmh/ or call it (imports,
+    helpers, fixtures, nested defs); `values`: names holding a value a call into asmh/ produced or received."""
+
+    def __init__(self, fn: ast.AST, f: dict, root: Path):
+        memo: dict = {}
+        self.rel, self.root, self.memo = f["file"], root, memo
+        self.callables = set(production_names(f["file"], root, memo))
+        fixtures = set(self.callables)
+        for c in _conftests(f["file"], root):
+            fixtures |= production_names(c, root, memo)
+        a = fn.args
+        params = {x.arg for x in a.posonlyargs + a.args + a.kwonlyargs}
+        self.values = params & fixtures                 # a fixture whose own code uses asmh/
+        src = _source(root / f["file"])
+        top = list(_statements(src[0].body)) if src else []
+        # test-module helpers (module-level defs, names imported from tests.* modules): a helper HANDED a produced
+        # value is a production call (it may call production with its other arguments: _gateway_for(plane, .., ups))
+        self.helpers = {s.name for s in top if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        self.helpers |= {al.asname or al.name for s in top if isinstance(s, ast.ImportFrom) and s.level == 0
+                         and s.module and s.module.split(".", 1)[0] in TEST_ROOTS for al in s.names}
+        # the function's reachable code, with the nested defs its reachable code names (a callback handed to a thread
+        # or a hook runs too): for data flow only - a marker still identifies only a reachable statement
+        named: frozenset = frozenset()
+        while True:
+            self.stmts = reachable(fn.body, named)
+            more = frozenset(n.id for st in self.stmts for n in own_expressions(st) if isinstance(n, ast.Name))
+            if more <= named:
+                break
+            named |= more
+        self.helpers |= {st.name for st in self.stmts if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        self.locals = {n.id for st in self.stmts for n in own_expressions(st)
+                       if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)} | params
+        self.subjects = _subject_names(top) | _subject_names(self.stmts) if src and _mentions_subject(src[0]) \
+            else set()
+        self._solve()
+
+    def call(self, n: ast.AST) -> bool:
+        if not isinstance(n, ast.Call):
+            return False
+        if _uses(n.func, self.callables | self.values) or _subject_run(n, self.subjects):
+            return True
+        return isinstance(n.func, ast.Name) and n.func.id in self.helpers and \
+            any(_uses(x, self.values) for x in list(n.args) + [k.value for k in n.keywords])
+
+    def calls(self, e: ast.AST) -> bool:
+        return any(self.call(n) for n in ast.walk(e))
+
+    def produced(self, e: ast.AST) -> bool:
+        return _uses(e, self.values) or self.calls(e)
+
+    def _bind(self, targets, value) -> bool:
+        if value is None:
+            return False
+        if self.produced(value):
+            new = _target_names(targets) - self.values
+            self.values |= new
+            return bool(new)
+        if _uses(value, self.callables):                # an alias of an asmh/ name (cls = ControlPlane)
+            new = _target_names(targets) - self.callables
+            self.callables |= new
+            return bool(new)
+        return False
+
+    def _solve(self) -> None:
+        defs = {s.name: s for s in self.stmts if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        changed = True
+        while changed:
+            changed = False
+            for s in self.stmts:
+                if isinstance(s, ast.Assign):
+                    changed |= self._bind(s.targets, s.value)
+                elif isinstance(s, (ast.AnnAssign, ast.AugAssign)):
+                    changed |= self._bind([s.target], s.value)
+                elif isinstance(s, (ast.For, ast.AsyncFor)):
+                    changed |= self._bind([s.target], s.iter)
+                elif isinstance(s, (ast.With, ast.AsyncWith)):
+                    body_calls = any(self.calls(x) for b in [s.body] for st in _all_statements(b)
+                                     for x in own_expressions(st))
+                    for it in s.items:
+                        if it.optional_vars is None:
+                            continue
+                        if _is_raises(it.context_expr) and body_calls:
+                            new = _target_names([it.optional_vars]) - self.values
+                            self.values |= new
+                            changed |= bool(new)
+                        else:
+                            changed |= self._bind([it.optional_vars], it.context_expr)
+                elif isinstance(s, (ast.Try, getattr(ast, "TryStar", ast.Try))):
+                    if any(self.calls(x) for st in _all_statements(s.body) for x in own_expressions(st)):
+                        new = {h.name for h in s.handlers if h.name} - self.values
+                        self.values |= new
+                        changed |= bool(new)
+                elif isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) and s.name not in self.callables:
+                    body = reachable(s.body)
+                    if any(self.produced(x) or _uses(x, self.callables) for st in body for x in own_expressions(st)
+                           if isinstance(x, ast.expr)):
+                        self.callables.add(s.name)
+                        changed = True
+                elif isinstance(s, (ast.Import, ast.ImportFrom)):
+                    new = _bound_by_production_import(s, self.rel, self.root, self.memo) - self.callables
+                    self.callables |= new
+                    changed |= bool(new)
+                for n in own_expressions(s):
+                    if isinstance(n, ast.NamedExpr):
+                        changed |= self._bind([n.target], n.value)
+                    if not isinstance(n, ast.Call):
+                        continue
+                    args = list(n.args) + [k.value for k in n.keywords]
+                    if self.call(n):
+                        # an argument handed to production: production may write through it
+                        new = {x.id for a in args for x in ast.walk(a) if isinstance(x, ast.Name)} - self.values
+                        self.values |= new
+                        changed |= bool(new)
+                    elif isinstance(n.func, ast.Attribute) and any(self.produced(a) for a in args):
+                        # out.append(<produced>): a LOCAL container (not a module: json.dumps(<produced>))
+                        new = (_target_names([n.func.value]) & self.locals) - self.values
+                        self.values |= new
+                        changed |= bool(new)
+                    if isinstance(n.func, ast.Name) and n.func.id in defs and any(self.produced(a) for a in args):
+                        d = defs[n.func.id].args
+                        new = {x.arg for x in d.posonlyargs + d.args + d.kwonlyargs} - self.values
+                        self.values |= new
+                        changed |= bool(new)
+
+
+def _same(a: ast.AST, b: ast.AST) -> bool:
+    return ast.dump(a) == ast.dump(b)
+
+
+def _tautology(e: ast.AST) -> str | None:
+    """Why a condition is constant or tautological, or None."""
+    if const_truth(e) is not None:
+        return "its condition is a constant truth value"
+    if not any(isinstance(n, ast.Name) for n in ast.walk(e)):
+        return "its condition names nothing (literal-only operands)"
+    if isinstance(e, ast.Compare):
+        ops = [e.left, *e.comparators]
+        if any(_same(ops[i], ops[i + 1]) for i in range(len(ops) - 1)):
+            return "it compares an expression with itself"
+    if isinstance(e, ast.BoolOp) and isinstance(e.op, ast.Or):
+        for v in e.values:
+            why = _tautology(v)
+            if why:
+                return why
+    return None
+
+
+def non_causal_reason(s: ast.stmt, kind: str, flow: "_Flow") -> str | None:
+    """Why a marked assertion statement cannot depend on production behaviour (CP26-06), or None."""
+    if kind == "assert":
+        why = _tautology(s.test)
+        if why:
+            return why
+        if not flow.produced(s.test):
+            return ("no data flow from a value a call into asmh/ produced in the test reaches its condition "
+                    "(it neither calls asmh/ nor names a produced value)")
+        return None
+    # a `raise` in the body satisfies pytest.raises by itself, whatever it constructs
+    if not any(flow.calls(x) for st in _all_statements(s.body) if not isinstance(st, ast.Raise)
+               for x in own_expressions(st)):
+        return "its pytest.raises body calls nothing in asmh/ (directly or through a helper, fixture or produced value)"
+    return None
+
+
 def _innermost(stmts, line: int):
     cover = [s for s in stmts if s.lineno <= line <= (s.end_lineno or s.lineno)]
     return max(cover, key=lambda s: (s.lineno, -(s.end_lineno or s.lineno)), default=None)
@@ -775,6 +1161,7 @@ def assertions_of(node: str, funcs: dict, root: Path) -> tuple[dict[tuple, list[
     stmts = reachable(fn.body)
     everything = list(_all_statements(fn.body))
     hidden = {k: swallowed(fn, k) for k in _CATCHES}
+    flow = None
     out: dict[tuple, list[int]] = {}
     problems = []
     for line in range(fn.lineno, fn.end_lineno + 1):
@@ -797,6 +1184,13 @@ def assertions_of(node: str, funcs: dict, root: Path) -> tuple[dict[tuple, list[
             if id(inner) in hidden[kind]:
                 problems.append(f"{node}: marker '{m.group(0)}' (line {line}) is on an assertion whose failure is "
                                 f"swallowed (inside {hidden[kind][id(inner)]}): running it proves nothing")
+                continue
+            if flow is None:
+                flow = _Flow(fn, f, root)
+            why = non_causal_reason(inner, kind, flow)
+            if why:
+                problems.append(f"{node}: marker '{m.group(0)}' (line {line}) is on an assertion that cannot depend "
+                                f"on production behaviour: {why} (CP26-06)")
                 continue
             out.setdefault((m.group(1), m.group(2), m.group(3)), []).append(inner.lineno)
     return out, problems
@@ -1043,7 +1437,7 @@ def main(argv: list[str]) -> int:
         return 0
     per, glob = validate(load(a.map), a.phase)
     bad = {k: v for k, v in per.items() if v}
-    print(json.dumps({"global": glob, "rows_with_errors": bad}, indent=1))
+    print(json.dumps({"global": glob, "rows_with_errors": bad, "evidence_limits": EVIDENCE_LIMITS}, indent=1))
     return 1 if glob or bad else 0
 
 

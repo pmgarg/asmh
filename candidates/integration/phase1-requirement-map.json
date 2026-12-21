@@ -741,7 +741,7 @@
       "asmh/core/outbox.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "CHK-10 static ownership on the production contract plus executor kills at every step (at most once per intent) and the INDETERMINATE branch escalated; the AT is the executor/outbox fault injection, component level",
+     "verdict_reason": "CHK-10 static ownership on the production contract plus executor kills at every step (at most once per intent) and the INDETERMINATE branch escalated; the AT is the executor/outbox fault injection, component level. CP27 (CP26-06): the marked CHK-10 assertion runs on the K2 model the plane loads (statemachines.k2(), baseline copy plus approved overlays), not only on the packaged file",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,
@@ -7279,7 +7279,7 @@
       "asmh/verify/protected_store.py"
      ],
      "builder_verdict": "PROVES",
-     "verdict_reason": "access tests from each role profile confirm the K3 tier visibility matrix (each role sees exactly its tiers)",
+     "verdict_reason": "access tests from each role profile confirm the K3 tier visibility matrix (each role sees exactly its tiers). CP27 (CP26-06): the profile assertions read the profiles through asmh.verify.jobs.trust_zones, the source the production mount-plan check enforces",
      "independent_verdict": null,
      "limitations": [],
      "blocked_on": null,

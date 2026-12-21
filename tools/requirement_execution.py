@@ -54,9 +54,13 @@ Sources, and what each one trusts (who can write it):
          PASS). It stores the zip (kvm-<run>-<workflow>.zip) and records SHA, workflow, attempt, job, runner (id,
          name, group, labels, class), artifact id, digest, member digests, receipts and cells, with the workflow's
          KVM ATTEMPT INVENTORY (`kvm_inventories`, one per workflow and head SHA, digest like the CI one): every run of
-         that workflow for the exact head SHA, every attempt, the KVM job's conclusion. A KVM record counts only as an
-         execution its inventory lists as successful; any failed attempt or run of the candidate is a failed outcome
-         of every cell of that workflow (FLAKY beside a pass); a cancelled/skipped job is listed, not a failure.
+         that workflow for the exact head SHA, every attempt, the KVM job's conclusion, its GitHub step list and its
+         STAGE (CP26 re-review: SUCCESS / CANCELLED / PRECONDITION_FAILED: a step before the workflow's first test
+         step failed and no test step ran, e.g. the separation canary / TEST_FAILED: anything else, fail closed; see
+         kvm_stage). A KVM record counts only as an execution its inventory lists as successful; any failed attempt or
+         run of the candidate is a failed outcome of every cell of that workflow (FLAKY beside a pass), a
+         PRECONDITION_FAILED one included under KVM_PRECONDITION_POLICY "B" (the default, current approved semantics;
+         "A" only after an approved CR); a cancelled/skipped job is listed, not a failure.
          `ingest-kvm` of a failed run records its inventory (and no evidence record). verify-ci re-fetches the
          inventories. A workflow run that uploads no kvm-results artifact is refused (BLOCKED KVM): the protected
          patch cp26-kvm-evidence-upload.patch makes the three workflows upload it. A map node kvm:<workflow>:<cell>
@@ -140,7 +144,7 @@ TRACER = "sys.monitoring"
 # CP25-05: the candidate's CI attempt inventory (every run of CI_WORKFLOW for the exact head SHA, every attempt, every
 # shard job, the failing nodes of each failed one), as the GitHub API lists it; kept in the record under ci_inventories
 INVENTORY_FORMAT = "asmh-ci-attempts/1"
-KVM_INVENTORY_FORMAT = "asmh-kvm-attempts/1"
+KVM_INVENTORY_FORMAT = "asmh-kvm-attempts/2"      # /2: per-job steps and stage (CP26 re-review)
 INVENTORY_KEYS = ("format", "repository", "workflow", "head_sha", "runs")
 # A run of these events tests the head commit itself (ci.yml `on:` push, schedule, workflow_dispatch; the KVM
 # workflows push, workflow_dispatch): part of the candidate's attempt history. A pull-request run tests GitHub's merge
@@ -555,6 +559,25 @@ def _inventory_problem(inv) -> str | None:
         for a in run["attempts"]:
             if not isinstance(a, dict) or not isinstance(a.get(jobs), list):
                 return f"run {run['run_id']}: an attempt without its {'shard ' if kind == 'CI' else 'KVM '}jobs"
+            if kind == "KVM":
+                why = _kvm_stage_problem(Path(inv["workflow"]).stem, run["run_id"], a)
+                if why:
+                    return why
+    return None
+
+
+def _kvm_stage_problem(wf: str, rid, a: dict) -> str | None:
+    """A recorded KVM stage label that the recorded steps / conclusion do not give (an edited inventory)."""
+    for j in a["jobs"]:
+        if not isinstance(j, dict):
+            return f"run {rid} attempt {a.get('attempt')}: a KVM job that is not an object"
+        want = kvm_stage(wf, j)
+        if (j.get("stage"), j.get("failed_step")) != want:
+            return (f"run {rid} attempt {a.get('attempt')} job {j.get('job_id')}: recorded stage {j.get('stage')} "
+                    f"({j.get('failed_step')}) is not what its steps give ({want[0]}, {want[1]})")
+    want = kvm_attempt_stage(a.get("conclusion"), a["jobs"])
+    if a.get("stage") != want:
+        return f"run {rid} attempt {a.get('attempt')}: recorded attempt stage {a.get('stage')} is not {want}"
     return None
 
 
@@ -1242,11 +1265,37 @@ def verify_ci(root: Path = ROOT, record_path: Path | None = None, fetch: Callabl
 #                        roles; a partial run's cells are `skipped`) + kvm:kvm-role-sandbox:verdict (receipt summary.json)
 KVM_WORKFLOWS: dict[str, dict] = {
     "kvm-eval-trial": {"job": "eval-trial", "junit": "kvm-eval-trial.xml",
-                       "receipt": ("kvm-eval-trial.json", "KVM_EVAL_TRIAL_MICROVM_OK")},
+                       "receipt": ("kvm-eval-trial.json", "KVM_EVAL_TRIAL_MICROVM_OK"),
+                       "first_test_step": "Composed trial, agent runs and verification in microVMs (no model spend)"},
     "kvm-verify-executor": {"job": "verify-executor", "junit": None,
-                            "receipt": ("microvm-selftest.json", "MICROVM_VERIFICATION_EXECUTOR_OK")},
-    "kvm-role-sandbox": {"job": "role-sandbox", "junit": None, "receipt": ("role-sandbox/summary.json", "PASS")},
+                            "receipt": ("microvm-selftest.json", "MICROVM_VERIFICATION_EXECUTOR_OK"),
+                            "first_test_step": "MicroVM verification executor selftest (in-guest cells)"},
+    "kvm-role-sandbox": {"job": "role-sandbox", "junit": None, "receipt": ("role-sandbox/summary.json", "PASS"),
+                         "first_test_step": "One microVM per Z4 role, role probe inside each (no model spend)"},
 }
+# Checkpoint 26 re-review (section 1, plan item 3): stage-specific KVM outcomes, from the step list of the job as the
+# GitHub API returns it (the authenticated job listing that verify-ci re-fetches; the runner writes the steps of the
+# protected workflow file). Per job execution (kvm_stage):
+#   SUCCESS              conclusion success
+#   CANCELLED            conclusion cancelled / skipped (listed, stated, not a failure, not a pass)
+#   PRECONDITION_FAILED  any other conclusion, the step list well formed and holding the workflow's first test step
+#                        (`first_test_step` above, the step that starts the KVM tests), a step BEFORE it failed and
+#                        the first test step and every later step except GitHub's own post steps were skipped
+#                        (e.g. the separation canary, host prerequisites, the pinned Firecracker fetch, the rootfs);
+#                        an attempt that failed with no KVM job at all (its job never started)
+#   TEST_FAILED          every other failure, fail closed: steps absent / empty / malformed, the test step missing
+#                        (renamed), any test step that started, a failure only after the test step
+# Every execution stays in the inventory with its stage and in the checklist. KVM_PRECONDITION_POLICY decides what a
+# PRECONDITION_FAILED execution does to the cells:
+#   "B"  (current approved semantics, the default) any failed execution, PRECONDITION_FAILED included, is a failed
+#        outcome of every cell of the workflow for that SHA: a same-SHA green run never makes the history clean;
+#   "A"  a PRECONDITION_FAILED execution is listed and stated but not a failed outcome of the cells (no test step ran).
+# A needs an owner-approved CR (draft: impl/phase1-ws-a/cp27/CR-DRAFT-kvm-precondition-failures.md); until then this
+# stays "B". It is a constant of this (to-be-protected) file, never read from builder-writable data.
+KVM_PRECONDITION_POLICY = "B"
+KVM_STAGES = ("SUCCESS", "CANCELLED", "PRECONDITION_FAILED", "TEST_FAILED", "NOT_RUN")
+KVM_STEP_FIELDS = ("number", "name", "status", "conclusion", "started_at", "completed_at")
+KVM_POST_STEPS = ("Complete job",)      # GitHub's own post-job step (and `Post <action>` steps) run after a failure
 KVM_LABELS = ("asmh-free", "kvm", "linux", "self-hosted")
 KVM_RUNNER_CLASS = "self-hosted-kvm-asmh-free"
 KVM_EVENTS = HEAD_EVENTS                         # a pull_request run tests GitHub's merge commit, never the candidate
@@ -1362,13 +1411,17 @@ def kvm_attempt_inventory(wf: str, head: str, fetch: Callable[[str], bytes]) -> 
                     if j.get("run_id") != rid or j.get("head_sha") != head:
                         raise CIRefused(f"run {rid} attempt {n}: job {j.get('id')} is not a job of the run at "
                                         f"{head[:12]}")
-                    entries.append({"job_id": j.get("id"), "job_name": j.get("name"), "conclusion": j.get("conclusion"),
-                                    "started_at": j.get("started_at"), "completed_at": j.get("completed_at"),
-                                    "carried_from": ran.get(_job_key(j)), "runner_name": j.get("runner_name")})
+                    e = {"job_id": j.get("id"), "job_name": j.get("name"), "conclusion": j.get("conclusion"),
+                         "started_at": j.get("started_at"), "completed_at": j.get("completed_at"),
+                         "carried_from": ran.get(_job_key(j)), "runner_name": j.get("runner_name"),
+                         "steps": _kvm_steps(j.get("steps"))}
+                    e["stage"], e["failed_step"] = kvm_stage(wf, e)
+                    entries.append(e)
                 for j, e in zip(mine, entries):
                     if e["carried_from"] is None:
                         ran.setdefault(_job_key(j), n)
-                attempts.append({"attempt": n, "conclusion": ar.get("conclusion"), "jobs": entries})
+                attempts.append({"attempt": n, "conclusion": ar.get("conclusion"), "jobs": entries,
+                                 "stage": kvm_attempt_stage(ar.get("conclusion"), entries)})
             out.append(_run_entry(run, None, attempts))
     except KVMRefused:
         raise
@@ -1376,6 +1429,67 @@ def kvm_attempt_inventory(wf: str, head: str, fetch: Callable[[str], bytes]) -> 
         raise KVMRefused(f"{wf}: the KVM attempt history of head {head[:12]} cannot be read completely ({ex})") \
             from None
     return _inventory(KVM_INVENTORY_FORMAT, path, head, out)
+
+
+def _kvm_steps(steps):
+    """The job's steps as GitHub lists them (KVM_STEP_FIELDS of each, in step-number order); None when absent or not a
+    list of objects (stage classification then fails closed)."""
+    if not isinstance(steps, list) or not all(isinstance(x, dict) for x in steps):
+        return None
+    return [{k: x.get(k) for k in KVM_STEP_FIELDS} for x in steps]
+
+
+def kvm_stage(wf: str, job: dict) -> tuple[str, str | None]:
+    """(stage, the failed step's name or None) of one KVM job execution (see KVM_PRECONDITION_POLICY)."""
+    c = job.get("conclusion")
+    if c == "success":
+        return "SUCCESS", None
+    if c in KVM_NOT_FAILED:
+        return "CANCELLED", None
+    steps = job.get("steps")
+    first = (KVM_WORKFLOWS.get(wf) or {}).get("first_test_step")
+    if not first or not isinstance(steps, list) or not steps:
+        return "TEST_FAILED", None
+    if any(not isinstance(x, dict) or not isinstance(x.get("number"), int) or not isinstance(x.get("name"), str)
+           for x in steps):
+        return "TEST_FAILED", None
+    steps = sorted(steps, key=lambda x: x["number"])
+    if len({x["number"] for x in steps}) != len(steps):
+        return "TEST_FAILED", None
+    at = [i for i, x in enumerate(steps) if x["name"] == first]
+    if len(at) != 1:
+        return "TEST_FAILED", None                          # the test step is not (exactly once) in the list
+    before, after = steps[:at[0]], steps[at[0]:]
+    failed = [x for x in before if x.get("conclusion") not in ("success", "skipped")]
+    if not failed:
+        return "TEST_FAILED", next((x["name"] for x in after if x.get("conclusion") not in ("success", "skipped")),
+                                   None)
+    ran = [x for x in after if x.get("conclusion") != "skipped"
+           and not (x["name"] in KVM_POST_STEPS or x["name"].startswith("Post "))]
+    if ran:
+        return "TEST_FAILED", failed[0]["name"]           # a test step (or a later step) ran after the failure
+    return "PRECONDITION_FAILED", failed[0]["name"]
+
+
+def kvm_attempt_stage(conclusion, jobs: list) -> str | None:
+    """The stage of an attempt in which no KVM job ran (None when a job ran: the job carries its stage)."""
+    if jobs:
+        return None
+    if conclusion == "success":
+        return "NOT_RUN"
+    if conclusion in KVM_NOT_FAILED:
+        return "CANCELLED"
+    return "PRECONDITION_FAILED"                            # failed before its KVM job started: no test step ran
+
+
+def kvm_counts_against_cells(stage: str, policy: str | None = None) -> bool:
+    """Whether a KVM execution of this stage is a failed outcome of the workflow's cells under the policy."""
+    policy = KVM_PRECONDITION_POLICY if policy is None else policy
+    if stage == "TEST_FAILED":
+        return True
+    if stage == "PRECONDITION_FAILED":
+        return policy != "A"                               # B (default) and anything unknown: it counts
+    return False
 
 
 def kvm_outcome(conclusion) -> str:
@@ -1397,6 +1511,12 @@ def _kvm_executions(inv: dict):
                     yield run, a, j, kvm_outcome(j.get("conclusion"))
             if not jobs:
                 yield run, a, None, "not run" if a.get("conclusion") == "success" else kvm_outcome(a.get("conclusion"))
+
+
+def _kvm_execution_stage(wf: str, a: dict, j: dict | None) -> str:
+    """The stage of an execution, recomputed from the recorded steps (never the recorded label: _inventory_problem
+    refuses an inventory whose labels differ)."""
+    return kvm_stage(wf, j)[0] if j is not None else (kvm_attempt_stage(a.get("conclusion"), []) or "NOT_RUN")
 
 
 def _kvm_not_covered(rec: dict, inventories: dict[tuple[str, str], dict]) -> str | None:
@@ -1437,6 +1557,10 @@ def _kvm_attempt_failures(inventories: dict[tuple[str, str], dict], records: lis
         for run, a, j, out in _kvm_executions(inv):
             if out != "failed":
                 continue
+            stage = _kvm_execution_stage(wf, a, j)
+            if not kvm_counts_against_cells(stage):
+                continue                       # policy A only: a pre-test failure is listed, not a cell failure
+            failed_step = kvm_stage(wf, j)[1] if j else None
             j = j or {}
             conclusion = j.get("conclusion") if j else a.get("conclusion")
             ref = {"junit": f"{EVIDENCE_DIR}/kvm-{run['run_id']}-a{a.get('attempt')}-{wf}.attempt", "junit_sha256": "",
@@ -1447,7 +1571,8 @@ def _kvm_attempt_failures(inventories: dict[tuple[str, str], dict], records: lis
                            "runner_class": None, "artifact_id": None, "artifact_digest": None},
                    "verification": KVM_VERIFY_NOTE, "outcome": "failed",
                    "attempt_failure": {"workflow": wf, "run_id": run["run_id"], "attempt": a.get("attempt"),
-                                       "job_id": j.get("job_id"), "conclusion": conclusion}}
+                                       "job_id": j.get("job_id"), "conclusion": conclusion, "stage": stage,
+                                       "failed_step": failed_step, "policy": KVM_PRECONDITION_POLICY}}
             for c in sorted(cells):
                 passed.setdefault(c, []).append(dict(ref))
 
@@ -1647,7 +1772,8 @@ def ingest_kvm(run_id: int | str, root: Path = ROOT, record_path: Path | None = 
     return {"run_id": run_id, "workflow": wf, "run_attempt": attempt, "head_sha": head, "recorded": rec,
             "inventory": {"digest": inv["digest"], "runs": [r["run_id"] for r in inv["runs"]],
                           "executions": [{"run_id": r["run_id"], "attempt": a["attempt"],
-                                          "job_id": (j or {}).get("job_id"), "outcome": o}
+                                          "job_id": (j or {}).get("job_id"), "outcome": o,
+                                          "stage": _kvm_execution_stage(wf, a, j)}
                                          for r, a, j, o in _kvm_executions(inv)]}}
 
 

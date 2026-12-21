@@ -415,7 +415,11 @@ def test_at_fr_vr_02_each_role_sees_exactly_its_tiers(tmp_path):
     from asmh.core.api import PolicyDenied
     from asmh.evals.sealed import EVALUATION_SERVICE, AccessLog, HmacAuthenticator, SealedStore
     from tests.dev import test_verify_protected_store as P
-    tz = yaml.safe_load((ROOT / "asmh/core/contracts/trust-zones.yaml").read_text())
+    from asmh.verify.jobs import trust_zones
+    # CP26-06: the profiles the production mount-plan check enforces (asmh.verify.jobs.trust_zones, which
+    # check_mount_plan reads), and they are exactly the packaged contract file
+    tz = trust_zones()
+    assert tz == yaml.safe_load((ROOT / "asmh/core/contracts/trust-zones.yaml").read_text())
     tier = {"protected_test_store", "expected_answers", "sealed_eval_store"}
     profiles = {pr["id"]: pr for pr in tz["profiles"]}
     assert {"store": "workspace", "mode": "rw"} in profiles["builder"]["mounts"]  # AT-FR-VR-02: POSITIVE builder-mounts-workspace-rw

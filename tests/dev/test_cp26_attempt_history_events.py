@@ -376,6 +376,12 @@ def test_kvm_inventory_altered_with_its_own_digest(repo):
     assert any("digest" in p for p in RE.verify(repo.root, repo.root / EXEC)[1])
     _redigest(inv)
     _write(repo, d)
+    # CP27 (KVM stages): the conclusion rewritten without its stage label is refused offline now
+    assert any("stage" in p for p in RE.verify(repo.root, repo.root / EXEC)[1])
+    assert CELL not in repo.rows()["FR-XX-01"]["acceptance_tests"][0]["executed_nodes"]
+    bad["attempts"][0]["jobs"][0].update(stage="SUCCESS", failed_step=None)
+    _redigest(inv)
+    _write(repo, d)
     assert repo.rows()["FR-XX-01"]["reached"] == "EXECUTED"              # offline: self-consistent (residual)
     probs = RE.verify_ci(repo.root, repo.root / EXEC, fetch=gh)["problems"]
     assert any("differs from GitHub" in p and "KVM" in p for p in probs), probs   # cold-26 negative

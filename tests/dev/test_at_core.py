@@ -1619,7 +1619,15 @@ def test_at_fr_cp_11_static_ownership_holds_and_killing_the_executor_at_every_st
     from tests.dev.test_side_effects import CTRL, PRJ, intent_state, setup
     from asmh.core.intents import recover_intents, submit_intent
     from tests.dev.test_combined_machines import V, M
-    assert V.chk10(M) == []                                                   # (1) CHK-10 on the production contract | AT-FR-CP-11: POSITIVE chk10-static-ownership-passes
+    assert V.chk10(M) == []                                                   # (1) CHK-10 on the packaged baseline copy
+    # CP26-06: and on the K2 model the plane RUNS (statemachines.k2(): baseline copy + approved overlays), rendered in
+    # the validator's shape, so the marked assertion depends on what production loads, not only on the file
+    km = k2()
+    runtime = {"sm": {**{n: {"transitions": [{"id": t.id, "effects": list(t.effects)} for t in m.transitions.values()]}
+                         for n, m in km.machines.items()},
+                      "effect_registry": {e: dict(v) for e, v in km.effect_registry.items()}}}
+    assert len(runtime["sm"]["effect_registry"]) == len(M["sm"]["effect_registry"])                    # same registry size
+    assert V.chk10(runtime) == []                                             # (1) CHK-10 on the runtime model | AT-FR-CP-11: POSITIVE chk10-static-ownership-passes
     from asmh.core.outbox import OutboxDispatcher
     from asmh.core.api import Conflict, ValidationError
     d0 = OutboxDispatcher(InMemoryStateStore())
