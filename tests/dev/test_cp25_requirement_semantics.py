@@ -48,9 +48,10 @@ EXTRA = '''
 
 def test_component_only_proposal_check():
     """Proves AT-FR-XX-01: a unit check with no plane at all."""
+    from asmh.proposals import check_proposal          # CP26-06: a production unit, not the composition root
     AT_LEVEL = "COMPOSED"  # a declaration proves nothing
-    assert AT_LEVEL and len("valid") == 5  # AT-FR-XX-01: POSITIVE unit-valid
-    assert len("direct") == 6  # AT-FR-XX-01: NEGATIVE unit-direct
+    assert AT_LEVEL and check_proposal("valid") == 5  # AT-FR-XX-01: POSITIVE unit-valid
+    assert check_proposal("direct") == 6  # AT-FR-XX-01: NEGATIVE unit-direct
 
 
 def test_dual_polarity_on_the_plane():

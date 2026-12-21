@@ -57,7 +57,7 @@ def test_unrelated_helper_behaviour():
 
 def test_overhead_formula_component():
     """Proves AT-FR-XX-04 (component): the overhead calculation of a constructed trace."""
-    assert round(0.05, 2) < 0.1  # AT-FR-XX-04: POSITIVE overhead-below-ten-percent
+    assert round(len(ControlPlane().commit("trace")) / 100, 2) < 0.1  # AT-FR-XX-04: POSITIVE overhead-below-ten-percent
 '''
 # CP25 (CP24-01): the synthetic production composition root the COMPOSED tests above use
 PLANE = "class ControlPlane:\n    def commit(self, p):\n        return 'committed'\n\n    def write(self, w):\n        return 'denied'\n"

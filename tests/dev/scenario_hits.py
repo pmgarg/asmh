@@ -15,7 +15,14 @@ The record is written as the JUnit testcase property `asmh.scenario_hits` (so it
 artifact digest covers) and, for the whole session, as JSON to the --asmh-scenario-hits path next to the report.
 tools/requirement_execution.py reads the property; tools/requirement_checklist.py refuses a positive/negative case
 whose marked assertion has no hit in its node, and a COMPOSED level without a root call. If no sys.monitoring tool id
-is free the records say tracer null and prove nothing (fail closed)."""
+is free the records say tracer null and prove nothing (fail closed).
+
+A hit is evidence of CONTROL FLOW only (the marked statement executed in the node; the node's thread entered a root
+method), never of assertion sufficiency or of a causal link between the root call and the asserted value (CP26-06).
+tools/requirement_map.assertions_of statically refuses unreachable, swallowed, constant/tautological and non-causal
+marked assertions before a hit can count (requirement_map.EVIDENCE_LIMITS); whether the assertion proves its
+acceptance test is the independent reviewer's judgement. This file and tools/run_tests.py are builder-writable: the
+verdict request binds their digests, and the cp27 governance patch adds them to the protected paths."""
 from __future__ import annotations
 
 import ast

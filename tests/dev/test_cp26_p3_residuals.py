@@ -340,31 +340,37 @@ def test_a_marked_assertion_in_a_nested_def_called_under_a_swallowing_handler_is
 
 
 def test_a_marked_pytest_raises_header_inside_a_baseexception_handler_is_not_identified():
-    body = (HEAD + "def test_swallowed_raises():\n"
+    # CP26-06: the assertions act on a production value, so only the swallowing decides
+    body = (HEAD + "from asmh.sched.composition import ControlPlane\n\n\n"
+            "def test_swallowed_raises():\n"
+            "    cp = ControlPlane()\n"
             "    try:\n"
             "        with pytest.raises(ValueError):  # {A}: NEGATIVE negative-case\n"
-            "            int('x')\n"
+            "            cp.parse('x')\n"
             "    except BaseException:\n"
             "        pass\n"
-            "    assert 1 == 1  # {A}: POSITIVE positive-case\n")
+            "    assert cp.ok == 1  # {A}: POSITIVE positive-case\n")
     marks, probs, _errs = _marks(body, "test_swallowed_raises")
     assert set(marks) == {(ZA, "POSITIVE", "positive-case")}, marks
     assert len([p for p in probs if "swallowed" in p]) == 1, probs
 
 
 def test_positive_control_handlers_that_reraise_or_catch_other_errors_keep_the_marker():
-    body = (HEAD + "def test_kept():\n"
+    # CP26-06: every marked assertion acts on a production value (cp), so only the handler rules decide
+    body = (HEAD + "from asmh.sched.composition import ControlPlane\n\n\n"
+            "def test_kept():\n"
+            "    cp = ControlPlane()\n"
             "    try:\n"
-            "        assert len('a') == 1  # {A}: POSITIVE positive-case\n"
+            "        assert len(cp.get('a')) == 1  # {A}: POSITIVE positive-case\n"
             "    except AssertionError:\n"
             "        print('failed')\n"
             "        raise\n"
             "    try:\n"
-            "        assert len('b') == 1  # {A}: NEGATIVE negative-case\n"
+            "        assert len(cp.get('b')) == 1  # {A}: NEGATIVE negative-case\n"
             "    except (KeyError, ValueError):\n"
             "        pass\n"
             "    try:\n"
-            "        assert len('c') == 1  # {A}: POSITIVE in-try-else-fail\n"
+            "        assert len(cp.get('c')) == 1  # {A}: POSITIVE in-try-else-fail\n"
             "    except Exception as e:\n"
             "        pytest.fail(str(e))\n"
             "    try:\n"
@@ -372,14 +378,14 @@ def test_positive_control_handlers_that_reraise_or_catch_other_errors_keep_the_m
             "    except AssertionError:\n"
             "        pass\n"
             "    else:\n"
-            "        assert len('d') == 1  # {A}: POSITIVE in-else\n"
+            "        assert len(cp.get('d')) == 1  # {A}: POSITIVE in-else\n"
             "    with pytest.raises(AssertionError):  # {A}: NEGATIVE raises-header\n"
-            "        assert len('e') == 2\n"
+            "        assert len(cp.get('e')) == 2\n"
             "    with pytest.raises(ValueError):\n"
             "        int('x')\n"
-            "    assert len('f') == 1  # {A}: POSITIVE after-raises\n"
+            "    assert len(cp.get('f')) == 1  # {A}: POSITIVE after-raises\n"
             "    with suppress(KeyError):\n"
-            "        assert len('g') == 1  # {A}: POSITIVE under-suppress-keyerror\n")
+            "        assert len(cp.get('g')) == 1  # {A}: POSITIVE under-suppress-keyerror\n")
     marks, probs, errs = _marks(body, "test_kept")
     assert probs == [] and errs == [], (probs, errs)
     assert {s for _a, _p, s in marks} == {"positive-case", "negative-case", "in-try-else-fail", "in-else",

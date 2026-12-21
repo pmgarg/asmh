@@ -168,11 +168,13 @@ def test_marker_after_return_or_raise_is_not_an_identified_assertion(before):
 
 @pytest.mark.parametrize("stop", ["continue", "break"])
 def test_marker_after_continue_or_break_in_the_same_block_is_not_identified(stop):
-    body = ("def test_loop():\n"
-            "    for i in range(3):\n"
+    body = ("from asmh.sched.composition import ControlPlane\n\n\n"
+            "def test_loop():\n"
+            "    cp = ControlPlane()\n"
+            "    for i in cp.items():\n"
             f"        {stop}\n"
             "        assert i == 9  # {A}: POSITIVE positive-case\n"
-            "    assert 2 == 2  # {A}: NEGATIVE negative-case\n")
+            "    assert cp.ok == 2  # {A}: NEGATIVE negative-case\n")      # CP26-06: a production value
     _lvl, marks, probs, errs = _static(body, "test_loop")
     assert (ZA, "POSITIVE", "positive-case") not in marks, marks
     assert (ZA, "NEGATIVE", "negative-case") in marks, marks       # after the loop: reachable
@@ -213,17 +215,18 @@ def test_positive_control_reachable_markers_and_composition_still_count():
     body = ("import os\nimport pytest\n\n\n"
             "def test_reachable(tmp_path):\n"
             "    from asmh.sched.composition import ControlPlane\n"
+            "    plane = ControlPlane(tmp_path)\n"
             "    if os.environ.get('NEVER_SET_X'):\n"
             "        return\n"
             "    if False:\n"
             "        pass\n"
             "    else:\n"
-            "        assert ControlPlane is not None  # {A}: POSITIVE positive-case\n"
+            "        assert plane.state() is not None  # {A}: POSITIVE positive-case\n"
             "    def check():\n"
             "        with pytest.raises(ValueError):  # {A}: NEGATIVE negative-case\n"
-            "            raise ValueError('x')\n"
-            "        assert tmp_path  # {B}: POSITIVE after-raises\n"
-            "    check()\n")
+            "            plane.submit('x')\n"
+            "        assert (tmp_path / 'state.db').exists()  # {B}: POSITIVE after-raises\n"
+            "    check()\n")      # CP26-06: every marked assertion acts on a production value
     lvl, marks, probs, errs = _static(body, "test_reachable")
     assert lvl == ("COMPOSED", None), lvl
     assert probs == [] and errs == [], (probs, errs)
@@ -527,7 +530,8 @@ def test_the_verdict_request_binds_the_recorder_code():
     req = V.request(ROOT, row0["requirement"], a, frozen[row0["requirement"]], cat[a["id"]], m.get("composition_roots"),
                     {}, "0" * 40)
     rec = req["evidence_recorder"]
-    assert set(rec) == {"tests/dev/scenario_hits.py", "tools/run_tests.py"}, rec
+    assert set(rec) == {"tests/dev/scenario_hits.py", "tools/run_tests.py", "tools/requirement_map.py",
+                        "tools/requirement_execution.py", "tools/requirement_checklist.py"}, rec      # CP26-06
     assert rec["tests/dev/scenario_hits.py"] == "sha256:" + RE.sha256(ROOT / "tests/dev/scenario_hits.py")
     assert rec["tools/run_tests.py"] == "sha256:" + RE.sha256(ROOT / "tools/run_tests.py")
 
