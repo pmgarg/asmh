@@ -243,3 +243,5 @@ from asmh.verify.product_qualification import FORMAT as PRODUCT_QUALIFICATION_FO
 __all__ += ["PRODUCT_QUALIFICATION_FORMAT", "product_qualification"]
 from asmh.verify.attempts import attempt_regression, attempt_tests, evidence_tests, regression_problems  # noqa: E402
 __all__ += ["attempt_regression", "attempt_tests", "evidence_tests", "regression_problems"]
+from asmh.verify.attempts import recover_attempts  # noqa: E402  (CR-0030: the integration worker recovers its attempts)
+__all__ += ["recover_attempts"]

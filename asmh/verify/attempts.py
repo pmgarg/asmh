@@ -15,6 +15,10 @@ controller in the hash-chained event log as ``record:verification_attempt`` (id:
   - NOT_EXECUTED {reason, finished_at}: only when the verifier provably was never called (failure between STARTED and
     the call).
 
+Subjects: a task's verification (``task``), a system verification request (``system_request``) and, CR-0030, a merge
+request's integration verification of the exact merge tree (``merge_request``, asmh.verify.integration
+verify_merge_tree; its candidate is the prospective merge commit).
+
 ``attempts_of(engine, project_id)`` reads the EVENT LOG (not projections): every attempt ever started in the project,
 each with every version as committed, its actor, and ``problems`` (anything that is not exactly the lifecycle above
 written by the controller, an EXECUTED entry whose environment digest is not the digest of its executor identity or
@@ -91,8 +95,10 @@ def evidence_attempt_problems(record: Mapping[str, Any], attempt: Mapping[str, A
 
 def start_attempt(engine: Any, project_id: str, *, subject: Mapping[str, str], run_id: str | None, candidate: str,
                   clock: Callable[[], str]) -> str:
-    if set(subject) != {"kind", "id"} or subject["kind"] not in ("task", "system_request"):
-        raise ValidationError("attempt subject is {kind: task|system_request, id}")
+    # CR-0030: a merge request's integration verification of the exact merge tree is an attempt too (its per-test
+    # identities and signed evidence are the verified integration baseline's history, asmh.verify.regression)
+    if set(subject) != {"kind", "id"} or subject["kind"] not in ("task", "system_request", "merge_request"):
+        raise ValidationError("attempt subject is {kind: task|system_request|merge_request, id}")
     if not isinstance(candidate, str) or not COMMIT.match(candidate):
         raise ValidationError(f"a verification attempt needs the candidate's full source commit, not {candidate!r}")
     aid = new_id("art")

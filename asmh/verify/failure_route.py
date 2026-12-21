@@ -39,7 +39,8 @@ from asmh.verify.enforcement import DEFECTS, DefectReportDesk
 from asmh.verify.jobs import CONTROLLER
 from asmh.verify.obligations import BUILD_TASK_KINDS, derive_obligations
 from asmh.verify.recovery import DiagnosisBook, FailureFacts
-from asmh.verify.regression import START_BASELINE, observe_pass_to_pass, with_pass_to_pass
+from asmh.verify.regression import (INTEGRATION_BASELINE, START_BASELINE, observe_pass_to_pass,
+                                    with_pass_to_pass)
 from asmh.verify.sanitizer import CapReached, Observation, ProtectedMaterial
 from asmh.verify.service import LEVEL4_AWAITING_PREFIX
 
@@ -305,16 +306,21 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
     baseline = None
     if p2p.tests:
         baseline = {k: p2p.last_good[k] for k in ("kind", "task_id", "run_id", "candidate", "attempt_id", "checkpoint",
-                                                   "seq", "workspace_snapshot_digest") if k in p2p.last_good}
+                                                   "seq", "workspace_snapshot_digest", "verified_baseline",
+                                                   "merge_request", "commit", "tree") if k in p2p.last_good}
         baseline.setdefault("kind", p2p.baseline)
-        if p2p.baseline == START_BASELINE:
+        if p2p.baseline in (START_BASELINE, INTEGRATION_BASELINE):
             # CR-0026 addendum: the restore target (C02's start checkpoint on the dependency's verified tree) is
             # recorded before the repair. Checkpoint 27 (CP26-05): when it cannot be, the verified regression is
             # KEPT and held (T10 in _repair), never downgraded to an ordinary failure repaired from the regressed work
             try:
                 if start_checkpoint is None:
                     raise Conflict("no start checkpoint port composed")
-                cp = start_checkpoint(task_id, p2p.last_good["task_id"])
+                if p2p.baseline == INTEGRATION_BASELINE:
+                    # CR-0030: C02's start checkpoint from the verified merge tree the task was leased on
+                    cp = start_checkpoint(task_id, None, verified_baseline=p2p.last_good["verified_baseline"])
+                else:
+                    cp = start_checkpoint(task_id, p2p.last_good["task_id"])
                 if cp.get("workspace_snapshot_digest") != baseline.get("workspace_snapshot_digest"):
                     raise Conflict("the start checkpoint does not hold the verified start tree")
                 baseline["restore"] = {"run_id": cp["run_id"], "seq": cp["seq"],
@@ -323,8 +329,9 @@ def route_failed_verification(engine: Any, task_id: str, *, desk: DefectReportDe
                 baseline["restore"] = None
                 baseline["unrestorable"] = f"{type(e).__name__}: {e}"[:300]
     unconfirmed = None
-    if not p2p.tests and p2p.failing and p2p.baseline == START_BASELINE \
-            and not p2p.reason.startswith("ABSENT: the task has no dependency"):
+    if not p2p.tests and p2p.failing and ((p2p.baseline == START_BASELINE
+                                           and not p2p.reason.startswith("ABSENT: the task has no dependency"))
+                                          or p2p.baseline == INTEGRATION_BASELINE):
         # checkpoint 27 (CP26-05): a start baseline refused (several dependencies, a start tree that is not the
         # dependency's verified tree, an untrusted record ...) is recorded on the failure: visible, not silent
         unconfirmed = p2p.reason[:300]
@@ -405,16 +412,17 @@ def _repair(engine: Any, p: Any, obs: Mapping, failed: list[dict], own: list[dic
         # (T13 without a restore) is refused: held for the owner (T10: escalation, dependants blocked) until a
         # verified restore can be recorded (reopened: the scheduler's lease step records it, the lease waits for it)
         return _t10(engine, p, "UNRECOVERABLE", f"REGRESSION_UNRESTORABLE: diagnosis {rclass}: the confirmed "
-                    f"regression against the verified {baseline.get('kind')} tree of {baseline.get('task_id')} has no "
+                    f"regression against the verified {baseline.get('kind')} tree of "
+                    f"{baseline.get('task_id') or baseline.get('verified_baseline')} has no "
                     f"restorable checkpoint ({baseline['unrestorable']}); not repaired from the regressed work",
                     clock)
     if unproven:
         # checkpoint 27 cold review (CP26-05): held for the owner (T10: escalation, dependants blocked); the tree the
         # task started on is not proven, so neither a confirmed regression (restore) nor an ordinary repair applies
         return _t10(engine, p, "UNRECOVERABLE", f"START_TREE_UNPROVEN: diagnosis {rclass}: protected test(s) of "
-                    f"{', '.join(sorted(unproven))} passed on the dependency's verified tree and fail now, but the "
-                    f"task's start tree is not proven ({unconfirmed}); not repaired from possibly regressed work",
-                    clock)
+                    f"{', '.join(sorted(unproven))} passed on the verified tree the task started from (its dependency's "
+                    f"or, CR-0030, the verified merge tree) and fail now, but that start is not proven "
+                    f"({unconfirmed}); not repaired from possibly regressed work", clock)
     if rclass not in REPAIRABLE_CLASSES or diag.action not in ("REPAIR", "RETRY"):
         fc = "POLICY" if rclass == "POLICY" else "INFRA_LIMIT" if rclass in INFRA_CLASSES else "UNRECOVERABLE"
         return _t10(engine, p, fc, f"candidate failed verification; diagnosis {rclass}/{diag.action} is not "

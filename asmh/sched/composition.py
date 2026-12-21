@@ -2523,21 +2523,22 @@ class ControlPlane:
 
     # ------------------------------------------------------------------------------------------- per project
     def scheduler(self, project_id: str, *, rng: Any = None) -> Scheduler:
-        """C03.scheduler with C02.checkpoints in its lease step (checkpoint 27, CP26-05, FR-VR-09): the tree a
-        single-dependency build task is leased on (record:start_tree) and the restore target of a held start-tree
-        regression once the owner reopened it (tag_start; the lease waits for it)."""
+        """C03.scheduler with C02.checkpoints in its lease step (checkpoint 27, CP26-05, FR-VR-09): the tree a build
+        task is leased on (record:start_tree; CR-0030: naming the verified integration baseline it was checked out
+        from) and the restore target of a held start-tree regression once the owner reopened it (tag_start; the lease
+        waits for it)."""
         return Scheduler(self.engine, project_id, clock=self.clock.ts, rng=rng,
                          before_lease=self._restore_before_lease, on_leased=self._record_start_tree)
 
     def _record_start_tree(self, task_id: str) -> Any:
-        """The scheduler's ``on_leased`` port: C02 records the tree the task was leased on, for a build task with
-        exactly ONE dependency (the CR-0026 addendum's start baseline; several dependencies have none, named
-        residual). Recorded once, at the first lease only (C02 refuses any other)."""
+        """The scheduler's ``on_leased`` port: C02 records the tree a build task was leased on (the CR-0026 addendum's
+        start baseline for a single dependency; CR-0030: for any number of dependencies, naming the verified
+        integration baseline the work tree was checked out from). Recorded once, at the first lease only (C02 refuses
+        any other)."""
         with self.store.read() as u:
             t = u.projections.get("task", task_id)
             have = u.projections.get(f"record:{START_TREE}", task_id) is not None
-        if t is None or have or t.data.get("kind") not in ("IMPLEMENTATION", "REPAIR") \
-                or len(list(t.data.get("depends_on") or ())) != 1:
+        if t is None or have or t.data.get("kind") not in ("IMPLEMENTATION", "REPAIR"):
             return None
         return self.checkpoints.record_start_tree(task_id)
 
@@ -2550,8 +2551,12 @@ class ControlPlane:
         d = thaw(t.data) if t is not None else {}
         base = (d.get("last_failure") or {}).get("regression_baseline") or {}
         diag = (d.get("current_diagnosis") or {}).get("result") or {}
-        if t is None or t.state != "READY" or diag.get("recovery_class") != "REGRESSION" \
-                or base.get("kind") != "START" or base.get("restore") or not isinstance(base.get("task_id"), str):
+        if t is None or t.state != "READY" or diag.get("recovery_class") != "REGRESSION" or base.get("restore"):
+            return None
+        if base.get("kind") == "INTEGRATION" and isinstance(base.get("verified_baseline"), str):
+            # CR-0030: the held regression against the verified integration baseline the task was leased on
+            return self.checkpoints.tag_start(task_id, verified_baseline=base["verified_baseline"])
+        if base.get("kind") != "START" or not isinstance(base.get("task_id"), str):
             return None
         return self.checkpoints.tag_start(task_id, base["task_id"])
 
