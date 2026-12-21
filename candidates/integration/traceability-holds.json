@@ -2,30 +2,6 @@
  "_doc": "Builder holds on the phase 1 traceability register (tools/traceability_register.py, checkpoint 23). governance/implementation-ledger.json is protected: only the owner's workflow changes it. A hold can only lower what the register shows (adds an open integration item; reopen: true classifies the story INCOMPLETE). It never raises a class, never marks anything ACCEPTED and never removes a ledger item. Each hold names the ledger edit the owner is asked to make; the hold is removed once the ledger carries the same facts.",
  "holds": [
   {
-   "story": "S1.17.7",
-   "since": "2026-12-18",
-   "source": "checkpoint 22 re-review (S1.17.7 misrepresents readiness); owner decision 2026-12-18 10:24 UTC on CR-DRAFT-F-runtime-02 (Option B conditional)",
-   "reopen": true,
-   "item": "FR-RQ-13 / AT-FR-RQ-13 not complete. Owner conditions: an independent human REQUIREMENT_REVIEW of every requirement against the eight C06.7 characteristics (Necessary, Unambiguous, Complete, Singular, Feasible, Verifiable, Correct, Conforming) and of the whole set (completeness, consistency), bound to the exact set digest, invalidated on change, missing/FAIL/UNVERIFIABLE blocking SPEC approval, reviewer independent of the author, and the stakeholder map in phase 1. Checkpoint 23 composes this on the production path (8c14aaa, 5026f42, 7e6266c, dd45665: signed reviewer_cli requirement-review / stakeholder-map, maintenance ingest job, bounded wait and owner escalation), but no person has signed a review yet, the K4 operations are proposed only (CR-DRAFT-F-runtime-02, openapi frozen), the automated reviewer is deferred and needs its own CR, the stakeholder map is not in the K5 discovery report (overlay), and whether only the owner may decide the REVIEW ask is an open owner question.",
-   "ledger_edit": "S1.17.7 status CANDIDATE_READY -> IN_PROGRESS, with these facts as limitations and the integration item above"
-  },
-  {
-   "story": "S1.13.1",
-   "since": "2026-12-18",
-   "source": "checkpoint 22 re-review and correction prompt B1; owner decision 2026-12-18 on CR-DRAFT-Fpolicy-05 (modified A: encrypted disk is a temporary development mitigation only; per-project encryption stays phase 1)",
-   "reopen": true,
-   "item": "Per-project envelope encryption, project-bound keys, data-class tagging and enforcement, owner-signed key revocation/reinstatement/crypto-shred, legal holds and signed deletion proofs are composed by ControlPlane.compose_data_protection (34e4d8d, 1f87220, 6417f93, facd1ba) and tested on the composed plane, but no production composition root composes data protection (the qualified runner and sensitive data classes fail closed: Fcold-05 residual), whole-state rollback of store+KMS+anchor+witness needs an external anchor (CR), and the TLS 1.3 probe has not run against the composed API server. AT-NFR-PR-01/02/04 stay open.",
-   "ledger_edit": "S1.13.1 status CANDIDATE_READY -> IN_PROGRESS; replace the CP18-08 limitation ('no composed store uses envelope encryption') with these facts"
-  },
-  {
-   "story": "S1.13.4",
-   "since": "2026-12-18",
-   "source": "checkpoint 22 re-review and correction prompt B1; owner decision 2026-12-18 on CR-DRAFT-Fpolicy-05",
-   "reopen": true,
-   "item": "Encrypted backups, KMS custody backups and the restore drill (restored data decrypts with the live KMS; shredded projects unrecoverable from every backup) run on the composed plane's maintenance jobs, but no production root registers the backup job or the monthly drill (same composition gap as S1.13.1), and recovery from a lost KMS is not proved (separate custodian target is an owner decision). AT-NFR-PR-07 stays open.",
-   "ledger_edit": "S1.13.4 status CANDIDATE_READY -> IN_PROGRESS with these facts"
-  },
-  {
    "story": "S1.10.2",
    "since": "2026-12-18",
    "source": "owner decision 2026-12-18 10:24 UTC on CR-DRAFT-Fverify-07 (option B rejected: staleness at task, merge, system and release gates in phase 1)",
