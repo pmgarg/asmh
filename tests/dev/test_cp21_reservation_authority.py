@@ -348,14 +348,19 @@ def test_the_composition_passes_the_ledger_path_and_purpose_to_every_gateway(tmp
                                    ledger_path=path, reservation_purpose=RESERVATION_SMOKE)
     g = build({"run_id": "run_1"})
     assert g.paid() and g.ledger_path == path and g.reservation_purpose is RESERVATION_SMOKE
+    # checkpoint 27 CP26-02: "run_1" names no committed run, so the plane's data-admission port refuses every call
+    # before the ledger is read; this test isolates the ledger wiring below it (the port: test_cp27_phase1_data_admission)
+    g.admission = None
     path.write_text(json.dumps(ledger(s("r:s-1", 0.05, usd=0.01))))    # the smoke's reservation closed meanwhile
     with pytest.raises(PolicyDenied, match=r"^\[CLOSED\]"):
         g.handle("/v1/messages", {}, REQ)
     # composed without them, a paid call is refused (no default ledger, no default purpose)
     bare = p.cp.model_gateway_for(ledger_run="r:s-1", ledger=ledger(s("r:s-1", 0.05)), routes=(route,),
                                   transports={}, requirements_of=lambda r: RunRequirements(frozenset({"SOURCE_CODE"})))
+    g2 = bare({"run_id": "run_2"})
+    g2.admission = None
     with pytest.raises(PolicyDenied, match=r"^\[LEDGER\]"):
-        bare({"run_id": "run_2"}).handle("/v1/messages", {}, REQ)
+        g2.handle("/v1/messages", {}, REQ)
 
 
 def test_the_arm_sessions_compose_the_benchmark_purpose_and_the_ledger_path():

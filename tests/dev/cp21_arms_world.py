@@ -31,7 +31,7 @@ from asmh.policy.api import EngineBundleHighWater, PolicyBundleRegistry, PolicyE
 from asmh.security.api import GatewayConfig, ModelRoute, Price, RunRequirements
 from tests.dev.policy_fixtures import PRJ, copy_base, set_meta, sign
 from tests.dev.test_integration_flow import RUN_KEYS, Clock, Platform
-from tests.dev.k5_fixtures import k5_project
+from tests.dev.k5_fixtures import admit_synthetic, k5_project
 
 MODEL = "claude-sonnet-5-5"
 SECRET = "synthetic-test-credential-0001"          # a synthetic value, never a real key
@@ -183,8 +183,11 @@ class World:
         create_project port does: evaluation data names the trial, arm and protocol)."""
         pid = new_id("prj")
         self.eng.create("project", pid, project_id=pid, actor=TRIAL_RUNNER, idempotency_key=f"trial-project:{trial}",
-                        data=k5_project(**{"project_id": pid, "risk_class": "LOW", "owner": "evaluation",
+                        data=k5_project(**{"project_id": pid, "risk_class": "LOW", "owner": "olivia",
                               "evaluation": {"trial_id": trial, "arm": arm, "protocol_digest": digest(PROTOCOL)}}))
+        # checkpoint 27 CP26-02: the benchmark task is a synthetic fixture, admitted by the project's human owner (the
+        # directory's owner; was the placeholder "evaluation", which no directory holds)
+        admit_synthetic(self.cp, pid)
         return pid
 
     def run(self, arm: str, composed, *, trial: str | None = None, budget: float = F_BUDGET, prereg=None,

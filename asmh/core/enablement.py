@@ -52,7 +52,10 @@ def refusal(entity_type: str, state: str, data: Mapping[str, Any], previous_stat
             return off("project_operations")
     if entity_type == "task" and data.get("kind") == "OPERATIONS" and state in OPERATIONS_RUN_STATES:
         return off("operations_lease")
-    return None
+    # checkpoint 27 CP26-02 (CR-0025): the phase's data-admission profile, on every write (no task records a refused
+    # class; a project's data admission is written once, with an admitted provenance)
+    from asmh.core.data_admission import data_refusal
+    return data_refusal(entity_type, data, previous_state, enabled_phase)
 
 
 def subject_refusal(entity_type: str | None, entity: Any, enabled_phase: int = RUNTIME_PHASE) -> str | None:

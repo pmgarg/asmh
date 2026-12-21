@@ -26,6 +26,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
+from asmh.core.data_admission import data_refusal
 from asmh.core.enablement import RUNTIME_PHASE, refusal
 from asmh.core.entities import DEFAULT_DATA_CLASS, EntitySchemaViolation, Overlay, check_write, is_core_entity
 from asmh.core.evaluation import evaluation_refusal
@@ -424,6 +425,7 @@ class TransitionEngine:
                       idempotency_key: str | None = None) -> tuple[Projection, str]:
         cur = u.projections.get(entity_type, entity_id)
         why = refusal(entity_type, state, data, cur.state if cur else None, self.enabled_phase) or \
+            data_refusal(entity_type, data, cur.state if cur else None, self.enabled_phase, actor=cmd.actor) or \
             evaluation_refusal(entity_type, None if cur is None else cur.data, data, cmd.actor)
         if why:
             raise PolicyDenied(why, entity_type=entity_type, entity_id=entity_id)

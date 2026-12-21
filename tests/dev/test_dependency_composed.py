@@ -16,7 +16,7 @@ from tests.dev.test_dep_controller import LOCK, ORG, Registry, publish
 from tests.dev.test_dep_install_hashes import run_import
 from tests.dev.test_dependency_admission import DOC
 from tests.dev.test_integration_flow import Clock, Platform, _policy_engine
-from tests.dev.k5_fixtures import k5_project
+from tests.dev.k5_fixtures import admit_synthetic, k5_project
 
 
 @pytest.fixture
@@ -28,6 +28,7 @@ def plane(base_registry, tmp_path):
                  idempotency_key="c", data=k5_project(**{"project_id": pid, "request_accepted": True, "owner": "olivia",
                                             "risk_class": "LOW", "budget": {"tokens": 1000, "cost_usd": 5.0,
                                                                             "wall_seconds": 3600}}))
+    admit_synthetic(p.cp, pid)          # checkpoint 27 CP26-02: no dependency path for an unadmitted project
     reg = Registry(tmp_path / "registry")
     yield p, pid, reg
     reg.close()
